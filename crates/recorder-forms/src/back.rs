@@ -1855,8 +1855,8 @@ impl FormedRead {
             let descriptor = self.registration.descriptor();
             let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec))).map(|(at, _)| at).collect();
             let col_count = columns.len();
-            let mut flat_bytes: Vec<u8> = Vec::new();
-            let mut raw_packed: Vec<(Key, u64, usize, usize)> = Vec::new();
+            let mut flat_bytes: Vec<u8> = Vec::with_capacity(64 * 1024);
+            let mut raw_packed: Vec<(Key, u64, usize, usize)> = Vec::with_capacity(2048);
             self.cells.for_each_row(|form_key, held: &[Cell<'_>]| {
                 let rank = held.get(usize::from(PACKED_RANK)).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
                 let bytes = held.get(usize::from(PACKED_ROW)).and_then(bytes_of).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;
@@ -1932,6 +1932,52 @@ impl FormedRead {
         let finish = crate::named::finish_of(name);
         let has_finish = finish.is_some();
         let (rows_out_plain, rows_out_arc, varying) = if ordered.len() > 64 {
+            // When resolving a large cold form backed by a raw cache shard (e.g. land.leader-career
+            // with 19k rows sharing ~100-500 distinct trait/leader keys), pre-warm the unique
+            // raw_name_key entries once in parallel so the 12 worker threads don't redundantly
+            // resolve the same keys independently.
+            if ordered.len() >= 1024
+                && let Some(shard) = &raw_shard
+                && ctx.cache_mode != RawCacheMode::None
+            {
+                let mut seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
+                    std::collections::HashSet::with_hasher(crate::chain::FastHash);
+                let mut sample_indices: Vec<usize> = Vec::new();
+                {
+                    let guard = shard.read();
+                    for (idx, (_, _, _, _, raw_name_key)) in ordered.iter().enumerate() {
+                        if let Some(raw) = raw_name_key.as_deref()
+                            && seen.insert(raw)
+                            && guard.get(raw).is_none()
+                        {
+                            sample_indices.push(idx);
+                        }
+                    }
+                }
+                if !sample_indices.is_empty() && sample_indices.len() * 2 <= ordered.len() {
+                    let ordered_ref = &ordered;
+                    let warm_chunk = sample_indices.len().div_ceil(12).max(16);
+                    let warm_chunks: Vec<Vec<usize>> = sample_indices.chunks(warm_chunk).map(|c| c.to_vec()).collect();
+                    let warmed = reader.spread(warm_chunks, |idxs| -> Result<Vec<(Box<[u8]>, Option<Arc<[Shown]>>)>, Refusal> {
+                        let raw_guard = Some(shard.read());
+                        let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
+                        let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::with_capacity(idxs.len());
+                        for idx in idxs {
+                            let (_, _, key_opt, held, raw_name_key) = &ordered_ref[idx];
+                            if let Some(key) = key_opt.as_ref() {
+                                let mut cells = held.clone();
+                                let _ = resolve_one_row(&ctx, key, &mut cells, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)?;
+                            }
+                        }
+                        Ok(pending)
+                    });
+                    let mut all_warmed: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+                    for part in warmed {
+                        all_warmed.extend(part?);
+                    }
+                    shard.insert_batch(all_warmed);
+                }
+            }
             let chunk_size = ordered.len().div_ceil(12).max(32);
             let mut chunks: Vec<Vec<FormKeyRowRaw>> = Vec::with_capacity(ordered.len().div_ceil(chunk_size));
             let mut rest = ordered;
@@ -1944,7 +1990,7 @@ impl FormedRead {
             if has_finish {
                 let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {
                     let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
-                    let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+                    let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
                     let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
                     let mut rows_out: Vec<(RowKey, Vec<Shown>)> = Vec::with_capacity(chunk.len());
                     let mut varying: Vec<Key> = Vec::new();
@@ -1975,7 +2021,7 @@ impl FormedRead {
             } else {
                 let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {
                     let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
-                    let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+                    let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
                     let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
                     let mut rows_out: Vec<(Key, u64, RowKey, widget_data::model::RowCells<Shown>)> = Vec::with_capacity(chunk.len());
                     let mut varying: Vec<Key> = Vec::new();
@@ -2006,7 +2052,7 @@ impl FormedRead {
             }
         } else {
             let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
-            let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+            let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
             let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
             let mut rows_plain: Vec<(RowKey, Vec<Shown>)> = Vec::new();
             let mut rows_arc: Vec<(Key, u64, RowKey, widget_data::model::RowCells<Shown>)> = Vec::new();
@@ -2190,7 +2236,7 @@ impl FormedRead {
             cache_mode,
         };
         let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
-        let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+        let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
         let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
         let mut updates: HashMap<Key, RowUpdate, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
         let mut rows_resolved: u64 = 0;
@@ -2223,7 +2269,7 @@ impl FormedRead {
                 }
                 let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {
                     let guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
-                    let mut local: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+                    let mut local: HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
                     let mut pend: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
                     let mut out: Vec<(Key, RowUpdate)> = Vec::with_capacity(chunk.len());
                     for (form_key, unpacked) in chunk {
@@ -2420,7 +2466,7 @@ impl FormedRead {
 
 fn lookup_raw_cache<'a>(
     raw_guard: Option<&'a dataset::keyed::RawResolved<'_>>,
-    local_cache: &'a HashMap<Box<[u8]>, Option<Arc<[Shown]>>>,
+    local_cache: &'a HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash>,
     bytes: &[u8],
 ) -> Option<Option<&'a Arc<[Shown]>>> {
     if let Some(hit) = raw_guard.and_then(|cache| cache.get(bytes)) {
@@ -2430,7 +2476,7 @@ fn lookup_raw_cache<'a>(
 }
 
 fn cache_insert(
-    local_cache: &mut HashMap<Box<[u8]>, Option<Arc<[Shown]>>>,
+    local_cache: &mut HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash>,
     pending: &mut Vec<(Box<[u8]>, Option<Arc<[Shown]>>)>,
     bytes: &[u8],
     value: Option<Arc<[Shown]>>,
@@ -2447,7 +2493,7 @@ fn resolve_one_row(
     held: &mut [Shown],
     raw_name_key: Option<&[u8]>,
     raw_guard: Option<&dataset::keyed::RawResolved<'_>>,
-    local_cache: &mut HashMap<Box<[u8]>, Option<Arc<[Shown]>>>,
+    local_cache: &mut HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash>,
     pending: &mut Vec<(Box<[u8]>, Option<Arc<[Shown]>>)>,
 ) -> Result<Option<bool>, Refusal> {
     #[cfg(test)]

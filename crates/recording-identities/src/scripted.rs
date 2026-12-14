@@ -393,6 +393,16 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
     if let Some(cached) = held.cache.get(&cache_key) {
         return cached.result.clone();
     }
+    struct ReleaseGuard<'a>(&'a Scripting);
+    impl Drop for ReleaseGuard<'_> {
+        fn drop(&mut self) {
+            if !self.0.content.layers.is_loading() {
+                self.0.content.layers.release_caches();
+            }
+        }
+    }
+    let _release = ReleaseGuard(scripting);
+    let _loading = scripting.content.layers.loading();
     let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
     let t_total = prof.then(std::time::Instant::now);
     let t_pre = prof.then(std::time::Instant::now);

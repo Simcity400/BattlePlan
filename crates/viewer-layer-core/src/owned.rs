@@ -167,7 +167,7 @@ impl Table {
         let slots = mirror.slots();
         let mut live = vec![false; slots];
         let mut keys = vec![0u128; slots];
-        let mut live_slots: Vec<u32> = Vec::new();
+        let mut live_slots: Vec<u32> = Vec::with_capacity(slots);
         for slot in mirror.rows() {
             let at = slot as usize;
             if at < slots {

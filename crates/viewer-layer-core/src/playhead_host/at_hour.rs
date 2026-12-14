@@ -120,6 +120,14 @@ impl Reading {
         self.capture
     }
 
+    pub(super) fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
+    pub(super) fn line(&self) -> &Line {
+        &self.line
+    }
+
     pub fn same(&self, other: &Self) -> bool {
         self.line.id == other.line.id && self.reader.revision() == other.reader.revision()
     }

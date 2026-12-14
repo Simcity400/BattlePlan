@@ -4,7 +4,7 @@ use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_data::date::format_date_time;
-use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Art, Direction, Format, Reason, Text, TextValue, Value};
 use widget_models::table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
 
@@ -32,17 +32,6 @@ pub const HELD_BEFORE: &str = "Held before";
 pub const GAINED: &str = "Gained";
 pub const UNDATED: &str = "Date not recorded";
 pub const TRAITS_LISTED: usize = 3;
-
-fn capped(mut lines: Vec<TipLine>) -> Vec<TipLine> {
-    let more = lines.len().saturating_sub(TRAITS_LISTED);
-    if more > 0 {
-        lines.truncate(TRAITS_LISTED);
-        if let Ok(text) = Text::new(format!("+{more} More")) {
-            lines.push(TipLine::text(TRAITS_LABEL, TextValue::Known(text)).indent());
-        }
-    }
-    lines
-}
 
 fn unresolved(fought: &Value, won: &Value, lost: &Value) -> Value {
     let (Some(f), Some(w), Some(l)) = (fought.measured(), won.measured(), lost.measured()) else {
@@ -93,19 +82,20 @@ fn trait_date(t: &Table, row: usize, date: usize, gain: usize) -> TextValue {
     Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(UNDATED)), TextValue::Known)
 }
 
-type Held = (HashMap<String, Vec<Icon>>, HashMap<String, Vec<TipLine>>, HashMap<String, Art>);
+type Held<'a> = (HashMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)>, HashMap<&'a str, Art>);
 
-fn icons(t: &Table, columns: &[usize; 5]) -> Held {
+fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
     let [parent, name, art, date, gain] = *columns;
-    let mut traits: HashMap<String, Vec<Icon>> = HashMap::new();
-    let mut dated: HashMap<String, Vec<TipLine>> = HashMap::new();
-    let mut skill_sprites: HashMap<String, Art> = HashMap::new();
+    let mut by_parent: HashMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)> = HashMap::new();
+    let mut skill_sprites: HashMap<&'a str, Art> = HashMap::new();
+    let fallback_name = Text::new(NO_TRAITS_NAMED).expect("fixed text");
     for row in 0..t.len() {
         let Cell::Text(TextValue::Known(of)) = t.cell(row, parent) else { continue };
         let Cell::Art(art) = t.cell(row, art) else { continue };
-        if of.as_str() == SKILL_PARENT {
+        let parent_str = of.as_str();
+        if parent_str == SKILL_PARENT {
             if let Cell::Text(TextValue::Known(key)) = t.cell(row, name) {
-                skill_sprites.insert(key.as_str().to_owned(), art.clone());
+                skill_sprites.insert(key.as_str(), art.clone());
             }
             continue;
         }
@@ -113,17 +103,21 @@ fn icons(t: &Table, columns: &[usize; 5]) -> Held {
             Cell::Text(text) => text.text().cloned().or_else(|| Text::new(&*art.short).ok()),
             _ => None,
         };
-        let name = named.unwrap_or_else(|| Text::new(NO_TRAITS_NAMED).expect("fixed text"));
-        let lines = dated.entry(of.as_str().to_owned()).or_default();
-        let line = TipLine::text(name.as_str(), trait_date(t, row, date, gain)).indent();
-        lines.push(if lines.is_empty() { line.divider() } else { line });
-        traits.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name, count: None });
+        let name = named.unwrap_or_else(|| fallback_name.clone());
+        let (icons_vec, lines, extra) = by_parent.entry(parent_str).or_default();
+        if lines.len() < TRAITS_LISTED {
+            let line = TipLine::text(name.as_str(), trait_date(t, row, date, gain)).indent();
+            lines.push(if lines.is_empty() { line.divider() } else { line });
+        } else {
+            *extra += 1;
+        }
+        icons_vec.push(Icon { art: art.clone(), name, count: None });
     }
-    (traits, dated, skill_sprites)
+    (by_parent, skill_sprites)
 }
 
 struct Battles<'a> {
-    career: Result<(&'a Table, [usize; 3]), Reason>,
+    career: Result<(&'a Table, [usize; 3], HashMap<&'a str, usize>), Reason>,
 }
 
 impl<'a> Battles<'a> {
@@ -133,7 +127,18 @@ impl<'a> Battles<'a> {
                 Some(why) => Err(reason(why)),
                 None => {
                     let t = &state.table;
-                    [FOUGHT.key, WON.key, LOST.key].map(|key| t.column(key)).into_iter().collect::<Option<Vec<usize>>>().map(|at| (t, [at[0], at[1], at[2]])).ok_or_else(|| reason(NO_CAREER))
+                    [FOUGHT.key, WON.key, LOST.key]
+                        .map(|key| t.column(key))
+                        .into_iter()
+                        .collect::<Option<Vec<usize>>>()
+                        .map(|at| {
+                            let mut pos = HashMap::with_capacity(t.len());
+                            for (row, entry) in t.rows().iter().enumerate() {
+                                pos.insert(entry.key.as_str(), row);
+                            }
+                            (t, [at[0], at[1], at[2]], pos)
+                        })
+                        .ok_or_else(|| reason(NO_CAREER))
                 }
             },
             Some(Side::Without(why)) => Err(reason(why)),
@@ -144,8 +149,8 @@ impl<'a> Battles<'a> {
 
     fn counts(&self, key: &str) -> [Value; 3] {
         match &self.career {
-            Ok((t, columns)) => match t.position(&RowKey::from(key)) {
-                Some(row) => columns.map(|at| value(t, row, at)),
+            Ok((t, columns, pos)) => match pos.get(key) {
+                Some(&row) => columns.map(|at| value(t, row, at)),
                 None => [(); 3].map(|()| Value::NotRecorded(reason(NOT_IN_CAREER))),
             },
             Err(why) => [(); 3].map(|()| Value::NotRecorded(why.clone())),
@@ -162,7 +167,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
     let (parent, name, art, rank, country, flag, traits) = (parent.map_err(views::not_recorded)?, name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, rank.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, traits.map_err(views::not_recorded)?);
     let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
     let (date, gain) = (at(TRAIT_DATE.key).map_err(views::not_recorded)?, at(TRAIT_GAIN.key).map_err(views::not_recorded)?);
-    let (mut held, mut dated, skill_sprites) = icons(t, &[parent, name, art, date, gain]);
+    let (mut by_parent, skill_sprites) = icons(t, &[parent, name, art, date, gain]);
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
     b.media_rows();
@@ -222,8 +227,14 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
                 vec![TipLine::text(TRAITS_LABEL, TextValue::NotRecorded(why.clone())).divider()]
             }
             _ => {
-                r = r.icons(strip, held.remove(key).unwrap_or_default());
-                capped(dated.remove(key).unwrap_or_default())
+                let (icons_vec, mut lines, extra) = by_parent.remove(key).unwrap_or_default();
+                r = r.icons(strip, icons_vec);
+                if extra > 0
+                    && let Ok(text) = Text::new(format!("+{extra} More"))
+                {
+                    lines.push(TipLine::text(TRAITS_LABEL, TextValue::Known(text)).indent());
+                }
+                lines
             }
         };
         let [f, w, l] = battles.counts(key);

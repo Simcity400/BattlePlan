@@ -476,12 +476,61 @@ impl Live {
                     slice: charted.slice,
                 })
         };
-        let distinct = asks.len() > 1 && (0..asks.len()).all(|i| asks[..i].iter().all(|prev| prev.instance != asks[i].instance));
-        if distinct {
-            on.reader().spread(asks.to_vec(), |ask| on.scoped(|| eval(&ask)))
-        } else {
-            asks.iter().map(eval).collect()
+        if asks.len() <= 1 {
+            return asks.iter().map(eval).collect();
         }
+        // Group asks by instance so distinct instances ALWAYS run in parallel even when two
+        // widgets ask for the same instance (e.g. production.construction-log), and deduplicate
+        // identical (instance, at, scope) asks within each group.
+        let mut groups: Vec<(Instance, Vec<usize>)> = Vec::new();
+        for (idx, ask) in asks.iter().enumerate() {
+            if let Some((_, indices)) = groups.iter_mut().find(|(inst, _)| *inst == ask.instance) {
+                indices.push(idx);
+            } else {
+                groups.push((ask.instance.clone(), vec![idx]));
+            }
+        }
+        let group_results: Vec<Vec<(usize, Result<WindowAnswer, Refusal>)>> = if groups.len() > 1 {
+            on.reader().spread(groups, |(_, indices)| {
+                on.scoped(|| {
+                    let mut done: Vec<(usize, Result<WindowAnswer, Refusal>)> = Vec::with_capacity(indices.len());
+                    for idx in indices {
+                        let ask = &asks[idx];
+                        let dup = done.iter().find(|&&(prev_idx, _)| asks[prev_idx].at == ask.at && asks[prev_idx].scope == ask.scope);
+                        let res = match dup {
+                            Some((_, prev)) => prev.clone(),
+                            None => eval(ask),
+                        };
+                        done.push((idx, res));
+                    }
+                    done
+                })
+            })
+        } else {
+            groups
+                .into_iter()
+                .map(|(_, indices)| {
+                    let mut done: Vec<(usize, Result<WindowAnswer, Refusal>)> = Vec::with_capacity(indices.len());
+                    for idx in indices {
+                        let ask = &asks[idx];
+                        let dup = done.iter().find(|&&(prev_idx, _)| asks[prev_idx].at == ask.at && asks[prev_idx].scope == ask.scope);
+                        let res = match dup {
+                            Some((_, prev)) => prev.clone(),
+                            None => eval(ask),
+                        };
+                        done.push((idx, res));
+                    }
+                    done
+                })
+                .collect()
+        };
+        let mut out: Vec<Option<Result<WindowAnswer, Refusal>>> = (0..asks.len()).map(|_| None).collect();
+        for group in group_results {
+            for (idx, res) in group {
+                out[idx] = Some(res);
+            }
+        }
+        out.into_iter().map(|opt| opt.unwrap_or(Err(Refusal::Cancelled))).collect()
     }
 
     pub fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {

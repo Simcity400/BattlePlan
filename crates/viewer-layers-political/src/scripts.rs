@@ -198,8 +198,9 @@ impl Open {
                 if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     if ms >= 5.0 {
+                        let missed_names: Vec<TableId> = missed.iter().map(|&(t, _)| t).collect();
                         eprintln!(
-                            "[PROF scripts] {:.1}ms (req_vars={:.1} eval={:.1}) h={} raids={} music={} whole={} missed={}",
+                            "[PROF scripts] {:.1}ms (req_vars={:.1} eval={:.1}) h={} raids={} music={} whole={} missed={} ({:?})",
                             ms,
                             t1.duration_since(t0).as_secs_f64() * 1000.0,
                             t1.elapsed().as_secs_f64() * 1000.0,
@@ -208,6 +209,7 @@ impl Open {
                             job.music,
                             job.whole,
                             missed.len(),
+                            missed_names,
                         );
                     }
                 }
@@ -592,6 +594,10 @@ impl Scripts {
             (TableId::VariantDefinitions, u64::MAX),
             (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
             (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
+            (TableId::CharacterOperatives, u64::MAX),
+            (TableId::NavalBases, u64::MAX),
+            (TableId::RaidEquipment, u64::MAX),
+            (TableId::RaidSpeedInputs, u64::MAX),
         ]);
         Self::with(held, needs)
     }
@@ -1006,7 +1012,7 @@ impl Layer for Scripts {
         self.ensure_open();
         self.resolve_viewer(upstream);
         self.receive();
-        self.offer(settling.waits() || (!self.policy.may_lag() && self.product.is_none()));
+        self.offer(settling.waits() || self.product.is_none());
         self.ask_rows();
         Ok(true)
     }

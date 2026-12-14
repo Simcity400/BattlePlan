@@ -191,6 +191,13 @@ impl Reader {
         self.inner.source.runs().iter().find(|held| held.id == run).is_some_and(|held| held.table(table).is_some())
     }
 
+    pub fn key_map(&self, run: RunId, table: TableId) -> Result<Arc<crate::cache::KeyMap>, crate::Refusal> {
+        if let Some(keys) = self.inner.cached_keys(run, table) {
+            return Ok(keys);
+        }
+        self.inner.keys(run, table).map_err(|error| crate::Refusal::refused("unreadable", error.to_string()))
+    }
+
     pub fn line(&self, branch: BranchId, choices: &Choices) -> Result<Line, Refused> {
         let resolved = line::resolve(self.inner.source.runs(), branch, choices)?;
         let line = resolved.line.clone();

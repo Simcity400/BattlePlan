@@ -211,15 +211,53 @@ impl Stockpile {
             if archetypes.is_empty() {
                 return Vec::new();
             }
-            return lexical
-                .rows()
+            let targets: Vec<&[u8]> = archetypes.iter().map(String::as_bytes).collect();
+            let literal_col = self.fields.literal;
+            let all_rows = lexical.rows();
+            if all_rows.len() >= 4096 {
+                let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+                let chunk = all_rows.len().div_ceil(threads);
+                let targets_ref = &targets;
+                let parts: Vec<Vec<u32>> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = all_rows
+                        .chunks(chunk)
+                        .map(|slice| {
+                            scope.spawn(move || {
+                                slice
+                                    .iter()
+                                    .filter_map(|&(row, token)| {
+                                        let bytes = lexical.text(literal_col, row)?;
+                                        let c_bytes = match bytes.iter().position(|&b| b == 0) {
+                                            Some(z) => &bytes[..z],
+                                            None => bytes,
+                                        };
+                                        targets_ref
+                                            .iter()
+                                            .any(|t| c_bytes.len() == t.len() && c_bytes.eq_ignore_ascii_case(t))
+                                            .then(|| u32::try_from(token).ok())
+                                            .flatten()
+                                    })
+                                    .collect()
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                });
+                let mut found: Vec<u32> = parts.into_iter().flatten().collect();
+                found.sort_unstable();
+                return found;
+            }
+            return all_rows
                 .into_iter()
                 .filter_map(|(row, token)| {
-                    let bytes = lexical.text(self.fields.literal, row)?;
-                    let c_bytes = bytes.split(|&b| b == 0).next().unwrap_or(bytes);
-                    archetypes
+                    let bytes = lexical.text(literal_col, row)?;
+                    let c_bytes = match bytes.iter().position(|&b| b == 0) {
+                        Some(z) => &bytes[..z],
+                        None => bytes,
+                    };
+                    targets
                         .iter()
-                        .any(|name| c_bytes.eq_ignore_ascii_case(name.as_bytes()))
+                        .any(|t| c_bytes.len() == t.len() && c_bytes.eq_ignore_ascii_case(t))
                         .then(|| u32::try_from(token).ok())
                         .flatten()
                 })
@@ -453,13 +491,19 @@ impl Stockpile {
                 }
             }
         }
+        let mut batch_art: std::collections::HashMap<u64, Cell> = std::collections::HashMap::new();
         if batch_variants.len() >= 128 {
             batch_variants.sort_unstable();
             batch_variants.dedup();
-            let _ = self.designs.design_batch(at, holders, &batch_variants);
+            let resolved = self.designs.design_batch(at, holders, &batch_variants);
+            batch_art.reserve(batch_variants.len());
+            for (v, design) in batch_variants.into_iter().zip(resolved) {
+                batch_art.insert(v, design.art_cell());
+            }
         }
 
         let mut type_name_cache: std::collections::HashMap<u32, TextValue> = std::collections::HashMap::new();
+        let mut type_art_cache: std::collections::HashMap<(u32, Option<&str>), Cell> = std::collections::HashMap::new();
         let mut shown_rows: Vec<((u32, u32), RowKey, Vec<Cell>)> = Vec::with_capacity(by_country.values().map(BTreeMap::len).sum());
         let ai_need_val = Value::NotApplicable(reason(AI_NEED));
         let no_logistics_val = Value::NotApplicable(reason(NO_LOGISTICS));
@@ -535,8 +579,17 @@ impl Stockpile {
 
                 let name = type_name_cache.entry(token).or_insert_with(|| self.type_name(&lexical, token)).clone();
                 let art = match acc.first_variant {
-                    Some(v) => self.designs.design(at, holders, v).art_cell(),
-                    None => self.type_art(&lexical, token, &name, holder_tag(holders, country_slot)),
+                    Some(v) => match batch_art.get(&v) {
+                        Some(cell) => cell.clone(),
+                        None => self.designs.design(at, holders, v).art_cell(),
+                    },
+                    None => {
+                        let tag = holder_tag(holders, country_slot);
+                        type_art_cache
+                            .entry((token, tag))
+                            .or_insert_with(|| self.type_art(&lexical, token, &name, tag))
+                            .clone()
+                    }
                 };
                 let row_key = RowKey::new(format!("{}/t#{token}", country.key.as_str()));
                 shown_rows.push((

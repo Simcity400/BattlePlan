@@ -40,6 +40,7 @@ pub use answers::Answer;
 pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
 pub use source::Chunks;
+pub use cache::KeyMap;
 pub use cells::{AliveAt, AliveEvents, AliveRef, ColumnAt, ColumnEvents, ColumnRef};
 pub use clock::{Clock, Wall};
 pub use interest::Asker;

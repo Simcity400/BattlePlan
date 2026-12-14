@@ -1042,7 +1042,8 @@ impl Designs {
             };
             let defs_complete = defs.complete();
             let missing_slots: Vec<(u64, Option<u32>)> = if defs_complete {
-                missing.iter().map(|&v| (v, defs.find(u128::from(v)))).collect()
+                use rayon::prelude::*;
+                missing.par_iter().map(|&v| (v, defs.find(u128::from(v)))).collect()
             } else {
                 missing.iter().map(|&v| (v, None)).collect()
             };

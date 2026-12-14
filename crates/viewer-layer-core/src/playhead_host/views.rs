@@ -526,6 +526,7 @@ const MAKE_THREAD: &str = "map views: making";
 struct Kept {
     kinds: Vec<Kind>,
     columns: u64,
+    whole_read: bool,
     gap: bool,
     views: Vec<Set>,
     exact: Option<Arc<ExactColumns>>,
@@ -533,7 +534,7 @@ struct Kept {
 
 impl Kept {
     fn new(kinds: Vec<Kind>) -> Self {
-        Self { kinds, columns: 0, gap: false, views: Vec::new(), exact: None }
+        Self { kinds, columns: 0, whole_read: false, gap: false, views: Vec::new(), exact: None }
     }
 
     fn set(&self, columns: u64) -> Option<usize> {
@@ -1053,7 +1054,18 @@ impl Store {
     }
 
     pub(super) fn declarations(&self) -> Vec<(playhead::Declared, bool)> {
-        let mut wanted: BTreeMap<usize, u64> = reading(&self.shared).iter().enumerate().filter_map(|(table, kept)| Some((table, kept.as_ref()?.columns))).collect();
+        let skip_keyed_only = matches!(self.shared.origin, Origin::Reader(_));
+        let mut wanted: BTreeMap<usize, u64> = reading(&self.shared)
+            .iter()
+            .enumerate()
+            .filter_map(|(table, kept)| {
+                let kept = kept.as_ref()?;
+                if skip_keyed_only && !kept.whole_read {
+                    return None;
+                }
+                Some((table, kept.columns))
+            })
+            .collect();
         for asked in lock(&self.shared.asked).iter() {
             if let Asked::Open { needs, .. } | Asked::Declare { needs, .. } = asked {
                 for need in needs {
@@ -1133,9 +1145,11 @@ impl Store {
                     target.insert(table);
                 }
             }
-            for keyed in &reading.keyed {
-                if keyed.table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(keyed.table), Some(playhead::pages::TableWritten::Written)) {
-                    target.insert(keyed.table);
+            if !matches!(self.shared.origin, Origin::Reader(_)) {
+                for keyed in &reading.keyed {
+                    if keyed.table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(keyed.table), Some(playhead::pages::TableWritten::Written)) {
+                        target.insert(keyed.table);
+                    }
                 }
             }
         }
@@ -1200,7 +1214,10 @@ impl Store {
                     && (!readers[at].tables.is_empty() || readers[at].declared.is_empty())
                     && (whole || readers[at].due(now, epoch))
                     && readers[at].tables.iter().all(|&(table, _)| table_ready(table))
-                    && readers[at].keyed.iter().all(|keyed| table_ready(keyed.table))
+                    && readers[at].keyed.iter().all(|keyed| {
+                        (check_head && kept[keyed.table].as_ref().is_some_and(|k| !k.whole_read))
+                            || table_ready(keyed.table)
+                    })
             })
             .collect();
         places.sort_by_key(|&at| (std::cmp::Reverse(readers[at].cost_ns), at));
@@ -1990,20 +2007,21 @@ enum Version {
 enum RowsAt<'a> {
     Mirror(Option<&'a Mirror>),
     Exact(&'a ScriptValues, Hour, u64),
+    ReaderKeyed(&'a super::at_hour::Reading, Hour, u64),
 }
 
 impl RowsAt<'_> {
     fn ready(self, kept: &Kept, columns: u64, hour: Hour) -> bool {
         match self {
             Self::Mirror(mirror) => kept.answers(columns, mirror, hour),
-            Self::Exact(..) => true,
+            Self::Exact(..) | Self::ReaderKeyed(..) => true,
         }
     }
 
     fn version(self, kept: &Kept) -> Version {
         match self {
             Self::Mirror(_) => Version::Mirror(kept.stamp(u64::MAX)),
-            Self::Exact(_, hour, epoch) => Version::Exact(hour, epoch),
+            Self::Exact(_, hour, epoch) | Self::ReaderKeyed(_, hour, epoch) => Version::Exact(hour, epoch),
         }
     }
 
@@ -2012,8 +2030,204 @@ impl RowsAt<'_> {
             (Self::Mirror(mirror), Some(keys)) => kept.keyed(table, mirror, keys, order, made),
             (Self::Mirror(mirror), None) => kept.view_with_failure(table, columns, mirror, order, made),
             (Self::Exact(source, hour, _), keys) => source.snapshot(hour, columns, keys, order),
+            (Self::ReaderKeyed(reading, hour, _), Some(keys)) => reader_keyed_view(reading, TableId::ALL[table], &kept.kinds, hour, keys, order),
+            (Self::ReaderKeyed(..), None) => (not_declared(TableId::ALL[table]), None),
         }
     }
+}
+
+fn cell_to_field<'a>(kind: Kind, cell: &'a recording::Cell<'a>, format: u16) -> replay_data::rows::Field<'a> {
+    use replay_data::rows::{Field, List, Opaque};
+    match cell {
+        recording::Cell::Value(scalar) => match (kind, scalar) {
+            (Kind::U8, recording::Scalar::Uint(v)) => Field::U8(*v as u8),
+            (Kind::U8, recording::Scalar::Int(v)) => Field::U8(*v as u8),
+            (Kind::I8, recording::Scalar::Int(v)) => Field::I8(*v as i8),
+            (Kind::I8, recording::Scalar::Uint(v)) => Field::I8(*v as i8),
+            (Kind::Bool, recording::Scalar::Bool(v)) => Field::Bool(*v),
+            (Kind::Bool, recording::Scalar::Uint(v)) => Field::Bool(*v != 0),
+            (Kind::Bool, recording::Scalar::Int(v)) => Field::Bool(*v != 0),
+            (Kind::U16, recording::Scalar::Uint(v)) => Field::U16(*v as u16),
+            (Kind::U16, recording::Scalar::Int(v)) => Field::U16(*v as u16),
+            (Kind::I16, recording::Scalar::Int(v)) => Field::I16(*v as i16),
+            (Kind::I16, recording::Scalar::Uint(v)) => Field::I16(*v as i16),
+            (Kind::U32, recording::Scalar::Uint(v)) => Field::U32(*v as u32),
+            (Kind::U32, recording::Scalar::Int(v)) => Field::U32(*v as u32),
+            (Kind::I32, recording::Scalar::Int(v)) => Field::I32(*v as i32),
+            (Kind::I32, recording::Scalar::Uint(v)) => Field::I32(*v as i32),
+            (Kind::U64, recording::Scalar::Uint(v)) => Field::U64(*v),
+            (Kind::U64, recording::Scalar::Int(v)) => Field::U64(*v as u64),
+            (Kind::I64, recording::Scalar::Int(v)) => Field::I64(*v),
+            (Kind::I64, recording::Scalar::Uint(v)) => Field::I64(*v as i64),
+            (Kind::OptionalI32, recording::Scalar::Int(v)) => Field::OptionalI32(Some(*v as i32)),
+            (Kind::OptionalI32, recording::Scalar::Uint(v)) => Field::OptionalI32(Some(*v as i32)),
+            (Kind::OptionalU32, recording::Scalar::Uint(v)) => Field::OptionalU32(Some(*v as u32)),
+            (Kind::OptionalU32, recording::Scalar::Int(v)) => Field::OptionalU32(Some(*v as u32)),
+            (Kind::OptionalI64, recording::Scalar::Int(v)) => Field::OptionalI64(Some(*v)),
+            (Kind::OptionalI64, recording::Scalar::Uint(v)) => Field::OptionalI64(Some(*v as i64)),
+            (Kind::OptionalU64, recording::Scalar::Uint(v)) => Field::OptionalU64(Some(*v)),
+            (Kind::OptionalU64, recording::Scalar::Int(v)) => Field::OptionalU64(Some(*v as u64)),
+            (Kind::Bytes, recording::Scalar::Bytes(b)) => Field::Bytes(b.as_ref()),
+            (Kind::U32List, recording::Scalar::Bytes(b)) => Field::U32List(List::Encoded(b.as_ref())),
+            (Kind::U64List, recording::Scalar::Bytes(b)) => Field::U64List(List::Encoded(b.as_ref())),
+            (Kind::Opaque, recording::Scalar::Bytes(b)) => Field::Opaque(Opaque::Encoded(b.as_ref(), format)),
+            _ => Field::NotRecorded,
+        },
+        recording::Cell::Missing(_) => match kind {
+            Kind::OptionalI32 => Field::OptionalI32(None),
+            Kind::OptionalU32 => Field::OptionalU32(None),
+            Kind::OptionalI64 => Field::OptionalI64(None),
+            Kind::OptionalU64 => Field::OptionalU64(None),
+            _ => Field::NotRecorded,
+        },
+        recording::Cell::Unrecorded | recording::Cell::Absent => Field::NotRecorded,
+    }
+}
+
+fn reader_keyed_view(
+    reading: &super::at_hour::Reading,
+    table: TableId,
+    kinds: &[Kind],
+    hour: Hour,
+    keys: &BTreeSet<u64>,
+    order: &mut Vec<(u128, u32)>,
+) -> (SharedView, Option<view::HeadFailure>) {
+    order.clear();
+    let reader = reading.reader();
+    let line = reading.line();
+    let capture = reading.capture();
+    let recorded_table = recording::TableId::from(table);
+    let Some(stretch) = line.stretches.iter().find(|s| s.first <= hour && hour <= s.last) else {
+        let (view, failure) = view::make_rows(table, replay_columnar::manifest::Status::NotRecorded, capture, |_| String::new(), || unreachable!());
+        return (SharedView::from(view), failure);
+    };
+    let at = recording::At { revision: reader.revision(), line: line.id, hour };
+    let generation = recording::Generation::new(0);
+    let mut matched: Vec<(u128, u32)> = Vec::new();
+    if !keys.is_empty() {
+        let key_map = match reader.key_map(stretch.run, recorded_table) {
+            Ok(km) => km,
+            Err(recording::Refusal::Gap(_)) => {
+                let (view, failure) = view::make_rows(table, replay_columnar::manifest::Status::NotRecorded, capture, |_| String::new(), || unreachable!());
+                return (SharedView::from(view), failure);
+            }
+            Err(refusal) => {
+                let (view, failure) = view::failed_rows(table, io::Error::other(format!("{refusal:?}")));
+                return (SharedView::from(view), failure);
+            }
+        };
+        for (ord, &key) in key_map.keys.iter().enumerate() {
+            if keys.contains(&prefix(key)) {
+                matched.push((key, ord as u32));
+            }
+        }
+        matched.sort_unstable();
+    }
+    if matched.is_empty() {
+        let mut batch = reader.batch(&generation);
+        batch.follow(recording::Follow::Own);
+        let slot = batch.standings(line, recorded_table, hour..=hour);
+        let mut answers = batch.run(None);
+        let standing = match answers.take(slot) {
+            Ok(standings) => standings.runs.iter().find(|r| r.first <= hour && hour <= r.last).map(|r| r.stood.clone()),
+            Err(recording::Refusal::Gap(_)) => None,
+            Err(refusal) => {
+                let (view, failure) = view::failed_rows(table, io::Error::other(format!("{refusal:?}")));
+                return (SharedView::from(view), failure);
+            }
+        };
+        let (status, reason_text) = match standing {
+            Some(recording::Stood::Held { standing: recording::Standing::Complete, .. }) => (replay_columnar::manifest::Status::Complete, String::new()),
+            Some(recording::Stood::Held { standing: recording::Standing::Truncated { missing }, .. }) => (replay_columnar::manifest::Status::Truncated { missing }, String::new()),
+            Some(recording::Stood::Held { standing: recording::Standing::Unavailable(why) | recording::Standing::Withheld(why), .. }) => (replay_columnar::manifest::Status::Unavailable { reason: 0 }, why.to_string()),
+            _ => (replay_columnar::manifest::Status::NotRecorded, String::new()),
+        };
+        let (view, failure) = view::make_rows(table, status, capture, |_| reason_text.clone(), || table.rows_from_wire(&[], &mut |_, _| unreachable!()));
+        return (SharedView::from(view), failure);
+    }
+    // Group matched ordinals by chunk so each batch.cells call only reads touched chunks.
+    let mut by_chunk: BTreeMap<u32, Vec<(usize, u32)>> = BTreeMap::new();
+    for (idx, &(_, ord)) in matched.iter().enumerate() {
+        by_chunk.entry(ord / recording::CHUNK).or_default().push((idx, ord));
+    }
+    let mut batch = reader.batch(&generation);
+    batch.follow(recording::Follow::Own);
+    let mut chunk_slots: Vec<(Vec<usize>, recording::Slot<recording::CellsAt>, Vec<recording::Slot<recording::CellsAt>>)> = Vec::with_capacity(by_chunk.len());
+    for (_, entries) in by_chunk {
+        let idxs: Vec<usize> = entries.iter().map(|&(i, _)| i).collect();
+        let ords: Vec<u32> = entries.iter().map(|&(_, o)| o).collect();
+        let alive_slot = batch.cells(&at, recording::ColumnId { table: recorded_table, field: recording::Field::Alive }, &ords);
+        let col_slots: Vec<_> = (0..kinds.len())
+            .map(|c| batch.cells(&at, recording::ColumnId { table: recorded_table, field: recording::Field::Value(c as u16) }, &ords))
+            .collect();
+        chunk_slots.push((idxs, alive_slot, col_slots));
+    }
+    let mut answers = batch.run(None);
+    let mut alive_flags = vec![false; matched.len()];
+    let mut col_cells: Vec<Vec<recording::Cell<'static>>> = (0..kinds.len()).map(|_| vec![recording::Cell::Unrecorded; matched.len()]).collect();
+    let mut table_standing: Option<recording::Standing> = None;
+    for (idxs, alive_slot, col_slots) in chunk_slots {
+        let alive_at = match answers.take(alive_slot) {
+            Ok(a) => a,
+            Err(recording::Refusal::Gap(_)) => {
+                let (view, failure) = view::make_rows(table, replay_columnar::manifest::Status::NotRecorded, capture, |_| String::new(), || unreachable!());
+                return (SharedView::from(view), failure);
+            }
+            Err(refusal) => {
+                let (view, failure) = view::failed_rows(table, io::Error::other(format!("{refusal:?}")));
+                return (SharedView::from(view), failure);
+            }
+        };
+        if table_standing.is_none() {
+            table_standing = Some(alive_at.standing.clone());
+        }
+        for (&idx, cell) in idxs.iter().zip(alive_at.cells.iter()) {
+            alive_flags[idx] = matches!(
+                cell,
+                recording::Cell::Value(recording::Scalar::Bool(true))
+                    | recording::Cell::Value(recording::Scalar::Uint(1..))
+                    | recording::Cell::Value(recording::Scalar::Int(1..))
+            );
+        }
+        for (c, cslot) in col_slots.into_iter().enumerate() {
+            let cells_at = match answers.take(cslot) {
+                Ok(a) => a,
+                Err(refusal) => {
+                    let (view, failure) = view::failed_rows(table, io::Error::other(format!("{refusal:?}")));
+                    return (SharedView::from(view), failure);
+                }
+            };
+            for (&idx, cell) in idxs.iter().zip(cells_at.cells.into_iter()) {
+                col_cells[c][idx] = cell.into_owned();
+            }
+        }
+    }
+    let (status, reason_text) = match table_standing {
+        Some(recording::Standing::Complete) => (replay_columnar::manifest::Status::Complete, String::new()),
+        Some(recording::Standing::Truncated { missing }) => (replay_columnar::manifest::Status::Truncated { missing }, String::new()),
+        Some(recording::Standing::Unavailable(why) | recording::Standing::Withheld(why)) => (replay_columnar::manifest::Status::Unavailable { reason: 0 }, why.to_string()),
+        _ => (replay_columnar::manifest::Status::NotRecorded, String::new()),
+    };
+    let mut alive_indices: Vec<usize> = Vec::with_capacity(matched.len());
+    let mut alive_keys: Vec<u128> = Vec::with_capacity(matched.len());
+    for (idx, &(key, ord)) in matched.iter().enumerate() {
+        if alive_flags[idx] {
+            alive_indices.push(idx);
+            alive_keys.push(key);
+            order.push((key, ord));
+        }
+    }
+    let format = replay_data::FORMAT_VERSION;
+    let (view, failure) = view::make_rows(table, status, capture, |_| reason_text.clone(), || {
+        table.rows_from_wire(&alive_keys, &mut |row, column| {
+            let Some(&kind) = kinds.get(column) else {
+                return Ok(replay_data::rows::Field::NotRecorded);
+            };
+            let idx = alive_indices[row];
+            Ok(cell_to_field(kind, &col_cells[column][idx], format))
+        })
+    });
+    (SharedView::from(view), failure)
 }
 
 fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[usize], (hour, branch, epoch): (Hour, BranchId, u64), republishing: bool) {
@@ -2021,7 +2235,18 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
     let (mut order, mut made) = (Vec::new(), Made::default());
     let mut readers = lock(&shared.readers);
     let mut published = false;
-    let rows_at = |table| if table == SCRIPT_VALUES.index() { RowsAt::Exact(&shared.script_values, hour, epoch) } else { RowsAt::Mirror(mirrors.get(TableId::ALL[table])) };
+    let rows_at = |table: usize| {
+        if table == SCRIPT_VALUES.index() {
+            RowsAt::Exact(&shared.script_values, hour, epoch)
+        } else if let Origin::Reader(reading) = &shared.origin
+            && kept[table].as_ref().is_some_and(|k| !k.whole_read)
+            && mirrors.get(TableId::ALL[table]).is_none()
+        {
+            RowsAt::ReaderKeyed(reading, hour, epoch)
+        } else {
+            RowsAt::Mirror(mirrors.get(TableId::ALL[table]))
+        }
+    };
     let is_written_fn = |table: usize| matches!(shared.written[table], playhead::pages::TableWritten::Written);
     let mut to_build: Vec<(usize, u64)> = Vec::new();
     for &place in places {
@@ -2677,14 +2902,18 @@ fn declare(shared: &Arc<Shared>, id: u64, needs: &[Need], republishes: bool) {
             });
             let columns = sets.iter().fold(0, |columns, &(set, _, _)| columns | set);
             let widened = columns & !held.columns != 0;
+            let mut any_whole = false;
             for &(set, told, whole) in sets {
                 let at = held.at(set);
                 let made = mine(&mut held.views[at].made);
                 (made.told, made.whole_read) = (told, whole);
-                if !whole {
+                if whole {
+                    any_whole = true;
+                } else {
                     made.bound = usize::MAX;
                 }
             }
+            held.whole_read = any_whole;
             if widened {
                 held.arriving();
             }
@@ -2694,6 +2923,7 @@ fn declare(shared: &Arc<Shared>, id: u64, needs: &[Need], republishes: bool) {
             let sets = read.get(&table).map(Vec::as_slice).unwrap_or_default();
             kept.views.retain(|set| sets.iter().any(|&(columns, _, _)| columns == set.columns));
             kept.columns = kept.views.iter().fold(0, |held, set| held | set.columns);
+            kept.whole_read = sets.iter().any(|&(_, _, whole)| whole);
             if kept.views.is_empty() {
                 *held = None;
             }

@@ -147,12 +147,20 @@ const OVERLAY: &[TableId] = &[
 ];
 
 static OVERLAY_LEARNED: Mutex<Vec<TableId>> = Mutex::new(Vec::new());
+static OVERLAY_WEATHER_WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn overlay_learned() -> Vec<TableId> {
     lock(&OVERLAY_LEARNED).clone()
 }
 
-fn remember_overlay_learned(missed: &[TableId]) {
+fn overlay_weather_wide() -> bool {
+    OVERLAY_WEATHER_WIDE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn remember_overlay_learned(missed: &[TableId], already_declared_weather: bool) {
+    if already_declared_weather && missed.contains(&TableId::WeatherProvinces) {
+        OVERLAY_WEATHER_WIDE.store(true, std::sync::atomic::Ordering::Release);
+    }
     let mut held = lock(&OVERLAY_LEARNED);
     held.extend(missed.iter().copied());
     held.sort_unstable_by_key(|table| table.index());
@@ -240,8 +248,8 @@ const WEATHER_PROVINCE_CLOCK: u64 =
         "clock.source",
     ]);
 
-fn overlay_need(table: TableId, learned: &[TableId]) -> RowNeed {
-    if table == TableId::WeatherProvinces && !learned.contains(&table) {
+fn overlay_need(table: TableId, weather_wide: bool) -> RowNeed {
+    if table == TableId::WeatherProvinces && !weather_wide {
         RowNeed::columns(table, WEATHER_PROVINCE_CLOCK)
     } else {
         RowNeed::every(table)
@@ -994,6 +1002,7 @@ impl Overlay {
         let tables = self.content.tables;
         store.use_columns(TableId::VariantDefinitions);
         let initial_learned = overlay_learned();
+        let initial_wide = overlay_weather_wide();
         let mut initial_declared = overlay_tables();
         initial_declared.extend(BASE_DEFERRED_EXTRAS.iter().copied());
         initial_declared.extend(initial_learned.iter().copied());
@@ -1002,7 +1011,7 @@ impl Overlay {
         let initial_needs: Vec<RowNeed> = initial_declared
             .iter()
             .copied()
-            .map(|table| overlay_need(table, &initial_learned))
+            .map(|table| overlay_need(table, initial_wide))
             .collect();
         let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
         rows.set_lagging(true);
@@ -1385,12 +1394,18 @@ impl Maker {
     }
 
     fn learn(&mut self, missed: &[TableId]) {
-        remember_overlay_learned(missed);
+        let already_weather = self.declared.contains(&TableId::WeatherProvinces);
+        let was_wide = overlay_weather_wide();
+        remember_overlay_learned(missed, already_weather);
+        let now_wide = overlay_weather_wide();
         let before = self.learned.len();
         self.learned.extend(missed.iter().copied());
         self.learned.sort_unstable_by_key(|table| table.index());
         self.learned.dedup();
-        if self.learned.len() != before {
+        if self.learned.len() != before || now_wide != was_wide {
+            if now_wide != was_wide {
+                self.declared.clear();
+            }
             self.declare_now(self.shown, self.by_key, self.left_radar);
         }
     }
@@ -1408,10 +1423,11 @@ impl Maker {
         tables.dedup();
         (self.shown, self.by_key, self.left_radar) = (shown, by_key, left_radar);
         if self.declared != tables {
+            let weather_wide = overlay_weather_wide();
             let needs: Vec<RowNeed> = tables
                 .iter()
                 .copied()
-                .map(|table| overlay_need(table, &self.learned))
+                .map(|table| overlay_need(table, weather_wide))
                 .collect();
             let held = lock(&self.shared.held);
             self.rows.declare_only_needs(&needs);
