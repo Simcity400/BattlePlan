@@ -249,7 +249,11 @@ impl Maker {
         }
     }
 
-    pub(super) fn restart(&mut self, mirrors: &Mirrors, columns: &Columns, whole: Option<u32>) {
+    pub(super) fn restart(&mut self, mirrors: &Mirrors, columns: &Columns, whole: Option<u32>, ours: Option<u32>) {
+        self.ours = ours;
+        self.country = None;
+        self.weighted.clear();
+        self.weights.clear();
         self.store = Store::from_mirrors(mirrors, columns, whole);
         self.census = Census { recount: true, ..Census::default() };
         self.cache.clear();
@@ -447,11 +451,35 @@ impl Maker {
         loop {
             match self.make(carry) {
                 Made::Wants(paths) => {
-                    for path in paths {
-                        let started = Instant::now();
-                        let curve = self.content.curve(&path, network);
-                        self.stats.timed[3] += started.elapsed().as_micros() as u64;
-                        self.stats.marked[2] += 1;
+                    let started = Instant::now();
+                    let count = paths.len();
+                    let built: Vec<(Vec<u32>, Curve)> = if count > 8 {
+                        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(12).min(count);
+                        let chunk = count.div_ceil(threads);
+                        let content = &self.content;
+                        std::thread::scope(|scope| {
+                            let handles: Vec<_> = paths
+                                .chunks(chunk)
+                                .map(|slice| {
+                                    scope.spawn(move || {
+                                        slice.iter().map(|path| (path.clone(), content.curve(path, network))).collect::<Vec<_>>()
+                                    })
+                                })
+                                .collect();
+                            handles.into_iter().flat_map(|h| h.join().expect("curve worker panicked")).collect()
+                        })
+                    } else {
+                        paths
+                            .into_iter()
+                            .map(|path| {
+                                let curve = self.content.curve(&path, network);
+                                (path, curve)
+                            })
+                            .collect()
+                    };
+                    self.stats.timed[3] += started.elapsed().as_micros() as u64;
+                    self.stats.marked[2] += built.len();
+                    for (path, curve) in built {
                         self.keep_curve(path, curve);
                     }
                 }

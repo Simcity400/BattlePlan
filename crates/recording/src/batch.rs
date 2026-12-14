@@ -655,12 +655,61 @@ impl<'r> Ctx<'r> {
     }
 
     fn locate_rest(&self, needs: &mut [Need]) {
-        for need in needs.iter_mut() {
-            if need.entry.is_none() {
+        let missing_entries: Vec<usize> = needs.iter().enumerate().filter(|(_, need)| need.entry.is_none()).map(|(at, _)| at).collect();
+        if !self.inner.threads.spread(missing_entries.len(), self.inner.inline) {
+            for at in missing_entries {
+                let need = &mut needs[at];
                 need.entry = Some(self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour)));
             }
-            if need.keys.is_none() && matches!(need.entry, Some(Ok(_))) {
-                need.keys = self.keys(need.run, need.table).ok();
+        } else {
+            let shared: &[Need] = needs;
+            let results: Vec<(usize, Result<EntryRef, Refusal>)> = self.inner.threads.run(|| {
+                missing_entries
+                    .par_iter()
+                    .with_max_len(4)
+                    .map(|&at| {
+                        let need = &shared[at];
+                        let entry = self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour));
+                        engine_allocation::collect();
+                        (at, entry)
+                    })
+                    .collect()
+            });
+            for (at, entry) in results {
+                needs[at].entry = Some(entry);
+            }
+        }
+        let mut missing_keys: Vec<(RunId, TableId)> = needs
+            .iter()
+            .filter(|need| need.keys.is_none() && matches!(need.entry, Some(Ok(_))))
+            .map(|need| (need.run, need.table))
+            .collect();
+        if missing_keys.is_empty() {
+            return;
+        }
+        missing_keys.sort_unstable();
+        missing_keys.dedup();
+        let resolved: Vec<((RunId, TableId), Option<Arc<KeyMap>>)> = if !self.inner.threads.spread(missing_keys.len(), self.inner.inline) {
+            missing_keys.into_iter().map(|(run, table)| ((run, table), self.keys(run, table).ok())).collect()
+        } else {
+            self.inner.threads.run(|| {
+                missing_keys
+                    .par_iter()
+                    .with_max_len(1)
+                    .map(|&(run, table)| {
+                        let keys = self.keys(run, table).ok();
+                        engine_allocation::collect();
+                        ((run, table), keys)
+                    })
+                    .collect()
+            })
+        };
+        for need in needs.iter_mut() {
+            if need.keys.is_none()
+                && matches!(need.entry, Some(Ok(_)))
+                && let Ok(idx) = resolved.binary_search_by_key(&(need.run, need.table), |&(k, _)| k)
+            {
+                need.keys = resolved[idx].1.clone();
             }
         }
     }
@@ -739,8 +788,12 @@ impl<'r> Ctx<'r> {
                 start = end;
             }
         }
+        let prof_mat = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let mat_t0 = prof_mat.then(Instant::now);
+        let slow_lanes = std::sync::Mutex::new(Vec::<(TableId, ColumnId, f64)>::new());
         let order = &s.order;
         let serve = |(_, lane, range): &mut (LaneKey, Lane, Range<usize>)| {
+            let lane_t0 = prof_mat.then(Instant::now);
             lane.served.clear();
             for &at in &order[range.clone()] {
                 let need = &needs[at];
@@ -761,6 +814,15 @@ impl<'r> Ctx<'r> {
                 let plane = lane.serve(need.kind, entry.first, entry.last, epoch, via.as_ref(), via_cursor, need.hour, need.events, self.follow, &self.inner.work, open);
                 lane.served.push(plane);
             }
+            if let Some(t0) = lane_t0 {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if ms >= 5.0
+                    && let Some(&first_at) = order[range.clone()].first()
+                {
+                    let n = &needs[first_at];
+                    slow_lanes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((n.table, n.column, ms));
+                }
+            }
         };
         if !self.inner.threads.spread(s.lanes.len(), self.inner.inline) {
             s.lanes.iter_mut().for_each(serve);
@@ -772,6 +834,15 @@ impl<'r> Ctx<'r> {
                     engine_allocation::collect();
                 });
             });
+        }
+        if let Some(t0) = mat_t0 {
+            let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if total_ms >= 20.0 {
+                let mut lanes_ms = slow_lanes.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+                lanes_ms.sort_by(|a, b| b.2.total_cmp(&a.2));
+                lanes_ms.truncate(5);
+                eprintln!("[PROF batch-mat] {:.1}ms lanes={} top={:?}", total_ms, s.lanes.len(), lanes_ms);
+            }
         }
         for (_, lane, range) in &mut s.lanes {
             for (&at, plane) in order[range.clone()].iter().zip(lane.served.drain(..)) {

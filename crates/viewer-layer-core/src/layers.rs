@@ -406,22 +406,55 @@ pub trait Layer: Send {
     }
 }
 
+enum UpstreamLayers<'a> {
+    Slice(&'a [Box<dyn Layer>]),
+    Refs { layers: &'a [&'a dyn Layer], vision: Option<&'a crate::vision::Vision> },
+}
+
 pub struct Upstream<'a> {
-    layers: &'a [Box<dyn Layer>],
+    layers: UpstreamLayers<'a>,
 }
 
 impl<'a> Upstream<'a> {
     pub fn new(layers: &'a [Box<dyn Layer>]) -> Self {
-        Self { layers }
+        Self { layers: UpstreamLayers::Slice(layers) }
+    }
+
+    pub fn from_refs(layers: &'a [&'a dyn Layer]) -> Self {
+        Self { layers: UpstreamLayers::Refs { layers, vision: None } }
+    }
+
+    pub(crate) fn from_refs_with_vision(layers: &'a [&'a dyn Layer], vision: Option<&'a crate::vision::Vision>) -> Self {
+        Self { layers: UpstreamLayers::Refs { layers, vision } }
     }
 
     pub fn get<T: 'static>(&self) -> Option<&'a T> {
-        self.layers.iter().find_map(|layer| layer.any().downcast_ref::<T>())
+        match self.layers {
+            UpstreamLayers::Slice(layers) => layers.iter().find_map(|layer| layer.any().downcast_ref::<T>()),
+            UpstreamLayers::Refs { layers, vision } => {
+                if let Some(vision) = vision
+                    && let Some(found) = (vision as &dyn std::any::Any).downcast_ref::<T>()
+                {
+                    return Some(found);
+                }
+                layers.iter().find_map(|layer| layer.any().downcast_ref::<T>())
+            }
+        }
     }
 
     pub fn changed<T: 'static>(&self) -> Change<'a> {
         static NONE: Changed = Changed { kinds: Vec::new(), everything: false };
-        self.layers.iter().find(|layer| layer.any().is::<T>()).and_then(|layer| layer.changed()).unwrap_or(&NONE).read()
+        match self.layers {
+            UpstreamLayers::Slice(layers) => layers.iter().find(|layer| layer.any().is::<T>()).and_then(|layer| layer.changed()).unwrap_or(&NONE).read(),
+            UpstreamLayers::Refs { layers, vision } => {
+                if let Some(vision) = vision
+                    && (vision as &dyn std::any::Any).is::<T>()
+                {
+                    return vision.changed().unwrap_or(&NONE).read();
+                }
+                layers.iter().find(|layer| layer.any().is::<T>()).and_then(|layer| layer.changed()).unwrap_or(&NONE).read()
+            }
+        }
     }
 }
 

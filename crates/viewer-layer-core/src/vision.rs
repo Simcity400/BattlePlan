@@ -327,6 +327,10 @@ impl Dirty64 {
 }
 
 impl Vision {
+    pub(crate) fn empty_placeholder(&self) -> Self {
+        Self::new(Arc::clone(&self.content))
+    }
+
     pub fn new(content: Arc<Content>) -> Self {
         let fold = worker::Folder::new(Arc::clone(&content));
         Self {
@@ -1140,6 +1144,10 @@ impl Layer for Vision {
 
     fn any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 
     fn changed(&self) -> Option<&crate::layers::Changed> {

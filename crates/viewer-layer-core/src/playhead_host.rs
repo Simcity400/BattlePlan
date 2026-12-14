@@ -30,7 +30,7 @@ use std::{
     ops::RangeBounds,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     time::{Duration, Instant},
@@ -497,51 +497,26 @@ struct Away {
     results: Vec<(io::Result<()>, u64, bool)>,
 }
 
-struct Group {
-    at: Vec<usize>,
-    layers: Vec<Box<dyn Layer>>,
-    results: Vec<(io::Result<()>, u64, bool)>,
-    cost: u64,
-}
-
-impl Group {
-    fn compose(&mut self, mirrors: &Mirrors, compose: &[bool], cancel: &AtomicBool) {
-        for member in 0..self.layers.len() {
-            let at = self.at[member];
-            let wanted = compose[at] && !cancel.load(Ordering::Acquire);
-            let (before, rest) = self.layers.split_at_mut(member);
-            let started = Instant::now();
-            let result = if wanted { rest[0].compose_with(mirrors, &Upstream::new(before)) } else { Ok(()) };
-            self.results.push((result, started.elapsed().as_nanos() as u64, wanted));
-        }
-    }
-}
-
-fn groups(upstream: &[Vec<usize>]) -> Vec<usize> {
-    fn root(of: &mut [usize], mut at: usize) -> usize {
-        while of[at] != at {
-            of[at] = of[of[at]];
-            at = of[at];
-        }
-        at
-    }
-    let mut of: Vec<usize> = (0..upstream.len()).collect();
-    for (at, uppers) in upstream.iter().enumerate() {
-        for &upper in uppers {
-            let (a, b) = (root(&mut of, at), root(&mut of, upper));
-            of[a.max(b)] = a.min(b);
-        }
-    }
-    (0..upstream.len()).map(|at| root(&mut of, at)).collect()
-}
-
 const COMPOSING: &str = "playhead host compose";
 
 const COMPOSE_CLASS: viewer_runtime::worker_priority::Class = viewer_runtime::worker_priority::Class::Kept;
 
+struct DagReady {
+    queue: Vec<usize>,
+    remaining: usize,
+}
+
 struct ComposeBatch {
-    queue: Mutex<Vec<Group>>,
-    done: Mutex<Vec<Group>>,
+    todo: Vec<Mutex<Option<Box<dyn Layer>>>>,
+    done: Vec<Mutex<Option<Box<dyn Layer>>>>,
+    shared_vision: std::sync::OnceLock<(usize, crate::vision::Vision)>,
+    results: Vec<std::sync::OnceLock<(io::Result<()>, u64, bool)>>,
+    ancestors: Vec<Vec<usize>>,
+    dependents: Vec<Vec<usize>>,
+    deps_left: Vec<AtomicUsize>,
+    priority: Vec<u64>,
+    ready: Mutex<DagReady>,
+    ready_wake: std::sync::Condvar,
     mirrors: Arc<Mirrors>,
     compose: Arc<[bool]>,
     cancel: Arc<AtomicBool>,
@@ -550,10 +525,71 @@ struct ComposeBatch {
 impl ComposeBatch {
     fn drain(&self) {
         loop {
-            let next = lock(&self.queue).pop();
-            let Some(mut group) = next else { break };
-            group.compose(&self.mirrors, &self.compose, &self.cancel);
-            lock(&self.done).push(group);
+            let next = {
+                let mut ready = lock(&self.ready);
+                loop {
+                    if let Some(at) = ready.queue.pop() {
+                        break Some(at);
+                    }
+                    if ready.remaining == 0 {
+                        break None;
+                    }
+                    ready = self.ready_wake.wait(ready).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            let Some(at) = next else { break };
+            let mut layer = lock(&self.todo[at]).take().expect("ready layer is still pending");
+            let wanted = self.compose[at] && !self.cancel.load(Ordering::Acquire);
+            let started = Instant::now();
+            let result = if wanted {
+                if self.ancestors[at].is_empty() {
+                    layer.compose_with(&self.mirrors, &Upstream::from_refs(&[]))
+                } else {
+                    let shared_vision = self.shared_vision.get();
+                    let vision_match = shared_vision.and_then(|(idx, v)| self.ancestors[at].contains(idx).then_some((*idx, v)));
+                    let guards: Vec<_> = self.ancestors[at]
+                        .iter()
+                        .copied()
+                        .filter(|&u| vision_match.is_none_or(|(idx, _)| u != idx))
+                        .map(|u| lock(&self.done[u]))
+                        .collect();
+                    let refs: Vec<&dyn Layer> = guards
+                        .iter()
+                        .map(|guard| guard.as_ref().expect("ancestor finished before dependent").as_ref())
+                        .collect();
+                    layer.compose_with(&self.mirrors, &Upstream::from_refs_with_vision(&refs, vision_match.map(|(_, v)| v)))
+                }
+            } else {
+                Ok(())
+            };
+            let elapsed = started.elapsed().as_nanos() as u64;
+            if !self.dependents[at].is_empty()
+                && let Some(vision) = layer.any_mut().and_then(|any| any.downcast_mut::<crate::vision::Vision>())
+            {
+                let empty = vision.empty_placeholder();
+                let moved = std::mem::replace(vision, empty);
+                let _ = self.shared_vision.set((at, moved));
+            }
+            *lock(&self.done[at]) = Some(layer);
+            let _ = self.results[at].set((result, elapsed, wanted));
+
+            let mut unlocked = Vec::new();
+            for &dep in &self.dependents[at] {
+                if self.deps_left[dep].fetch_sub(1, Ordering::AcqRel) == 1 {
+                    unlocked.push(dep);
+                }
+            }
+            let mut ready = lock(&self.ready);
+            ready.remaining -= 1;
+            if !unlocked.is_empty() {
+                for dep in unlocked {
+                    ready.queue.push(dep);
+                }
+                ready.queue.sort_unstable_by_key(|&idx| self.priority[idx]);
+                self.ready_wake.notify_all();
+            } else if ready.remaining == 0 {
+                self.ready_wake.notify_all();
+            }
         }
     }
 }
@@ -646,46 +682,79 @@ impl ComposePool {
 fn compose_away(away: &mut Away) {
     let _stage = viewer_runtime::load_record::stage("side.compose_away");
     let count = away.layers.len();
-    let first = groups(&away.upstream);
-    let mut group_of = vec![usize::MAX; count];
-    let mut all: Vec<Group> = Vec::new();
-    for (at, layer) in std::mem::take(&mut away.layers).into_iter().enumerate() {
-        let root = first[at];
-        if group_of[root] == usize::MAX {
-            group_of[root] = all.len();
-            all.push(Group { at: Vec::new(), layers: Vec::new(), results: Vec::new(), cost: 0 });
-        }
-        let group = &mut all[group_of[root]];
-        group.at.push(at);
-        group.layers.push(layer);
-        if away.compose[at] {
-            group.cost += away.cost.get(at).copied().unwrap_or(0).max(1);
+    let active_count = away.compose.iter().filter(|&&c| c).count();
+    if active_count == 0 {
+        away.results = (0..count).map(|_| (Ok(()), 0, false)).collect();
+        return;
+    }
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut deps_left: Vec<AtomicUsize> = Vec::with_capacity(count);
+    for (at, uppers) in away.upstream.iter().enumerate() {
+        deps_left.push(AtomicUsize::new(uppers.len()));
+        for &upper in uppers {
+            dependents[upper].push(at);
         }
     }
-    let (mut waiting, idle): (Vec<Group>, Vec<Group>) = all.into_iter().partition(|group| group.cost > 0);
-    waiting.sort_by_key(|group| group.cost);
-    let threads = waiting.len().min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
+    // Transitive ancestors for each node so `Upstream` exposes all upstream layers (direct and transitive).
+    let mut ancestors: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for at in 0..count {
+        let mut seen = vec![false; count];
+        let mut stack = away.upstream[at].clone();
+        while let Some(u) = stack.pop() {
+            if !seen[u] {
+                seen[u] = true;
+                ancestors[at].push(u);
+                stack.extend_from_slice(&away.upstream[u]);
+            }
+        }
+        ancestors[at].sort_unstable();
+    }
+    // Critical-path priority: own cost + max dependent priority (computed in reverse topological order since upper < at).
+    let mut priority: Vec<u64> = vec![0; count];
+    for at in (0..count).rev() {
+        let own = if away.compose[at] { away.cost.get(at).copied().unwrap_or(0).max(1) } else { 0 };
+        let child_max = dependents[at].iter().map(|&d| priority[d]).max().unwrap_or(0);
+        priority[at] = own.saturating_add(child_max);
+    }
+    let mut initial_ready: Vec<usize> = (0..count).filter(|&at| away.upstream[at].is_empty()).collect();
+    initial_ready.sort_unstable_by_key(|&at| priority[at]);
+    let todo: Vec<Mutex<Option<Box<dyn Layer>>>> = std::mem::take(&mut away.layers)
+        .into_iter()
+        .map(|layer| Mutex::new(Some(layer)))
+        .collect();
+    let done: Vec<Mutex<Option<Box<dyn Layer>>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let results: Vec<std::sync::OnceLock<(io::Result<()>, u64, bool)>> = (0..count).map(|_| std::sync::OnceLock::new()).collect();
+    let threads = active_count.min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
     let batch = Arc::new(ComposeBatch {
-        queue: Mutex::new(waiting),
-        done: Mutex::new(Vec::with_capacity(count)),
+        todo,
+        done,
+        shared_vision: std::sync::OnceLock::new(),
+        results,
+        ancestors,
+        dependents,
+        deps_left,
+        priority,
+        ready: Mutex::new(DagReady { queue: initial_ready, remaining: count }),
+        ready_wake: std::sync::Condvar::new(),
         mirrors: Arc::clone(&away.mirrors),
         compose: Arc::from(away.compose.as_slice()),
         cancel: Arc::clone(&away.cancel),
     });
     let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
     ComposePool::global().run(threads, Arc::clone(&batch));
-    let done = std::mem::take(&mut *lock(&batch.done));
-    let mut layers: Vec<Option<Box<dyn Layer>>> = (0..count).map(|_| None).collect();
-    let mut results: Vec<Option<(io::Result<()>, u64, bool)>> = (0..count).map(|_| None).collect();
-    let idle = idle.into_iter().map(|group| Group { results: group.at.iter().map(|_| (Ok(()), 0, false)).collect(), ..group });
-    for group in done.into_iter().chain(idle) {
-        for ((at, layer), result) in group.at.into_iter().zip(group.layers).zip(group.results) {
-            layers[at] = Some(layer);
-            results[at] = Some(result);
-        }
+    let batch = Arc::try_unwrap(batch).ok().expect("all compose workers finished");
+    let mut layers: Vec<Box<dyn Layer>> = batch
+        .done
+        .into_iter()
+        .map(|cell| cell.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).expect("every layer finished"))
+        .collect();
+    if let Some((vision_idx, vision)) = batch.shared_vision.into_inner()
+        && let Some(slot) = layers[vision_idx].any_mut().and_then(|any| any.downcast_mut::<crate::vision::Vision>())
+    {
+        *slot = vision;
     }
-    away.layers = layers.into_iter().map(|layer| layer.expect("every layer comes back from its group")).collect();
-    away.results = results.into_iter().map(|result| result.expect("every layer of a group has a result")).collect();
+    away.layers = layers;
+    away.results = batch.results.into_iter().map(|cell| cell.into_inner().expect("every layer has a result")).collect();
     if let Some(t0) = prof_t0 {
         let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
         if wall_ms >= 15.0 {

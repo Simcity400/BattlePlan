@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     mem,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         mpsc::{self, Receiver, Sender},
     },
     time::Instant,
@@ -411,8 +411,8 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: viewer_runtime::landed:
 
 pub(super) struct Folder {
     content: Arc<Content>,
-    jobs: Option<Sender<Job>>,
-    made: Option<viewer_runtime::landed::Receiver<Made>>,
+    jobs: Mutex<Option<Sender<Job>>>,
+    made: Mutex<Option<viewer_runtime::landed::Receiver<Made>>>,
     shapes: Vec<Shape>,
     epoch: u64,
     fed: Fed<Made>,
@@ -442,8 +442,8 @@ impl Folder {
     pub(super) fn new(content: Arc<Content>) -> Self {
         Self {
             content,
-            jobs: None,
-            made: None,
+            jobs: Mutex::new(None),
+            made: Mutex::new(None),
             shapes: Vec::new(),
             epoch: 0,
             fed: Fed::default(),
@@ -471,7 +471,7 @@ impl Folder {
     }
 
     pub(super) fn reset(&mut self, mirrors: &Mirrors, columns: &Columns, choice: &Choice) {
-        if self.jobs.is_none() {
+        if self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner).is_none() {
             let (jobs, receive) = mpsc::channel();
             let (send, made) = viewer_runtime::landed::channel();
             let (content, due) = (Arc::clone(&self.content), self.fed.due());
@@ -479,7 +479,8 @@ impl Folder {
                 viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(content, receive, send, due)
             }).is_ok() {
-                (self.jobs, self.made) = (Some(jobs), Some(made));
+                *self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(jobs);
+                *self.made.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(made);
             }
         }
         self.shapes = shapes(columns);
@@ -491,17 +492,17 @@ impl Folder {
         self.start(mirrors, columns, choice, None);
     }
 
-    fn start(&self, mirrors: &Mirrors, columns: &Columns, choice: &Choice, stamp: Option<Hour>) {
+    fn start(&mut self, mirrors: &Mirrors, columns: &Columns, choice: &Choice, stamp: Option<Hour>) {
         let tables = Box::new(Tables::from_mirrors(mirrors, &self.shapes));
         let status_only = global::STATUS_ONLY.iter().filter_map(|&table| Some((table, Standing::of(mirrors.get(table)?)))).collect();
         let kinds = self.shapes.iter().map(|shape| shape.table).chain(global::STATUS_ONLY).filter_map(|table| Some((table, kind(mirrors.get(table)?.status())))).collect();
-        if let Some(jobs) = &self.jobs {
+        if let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner) {
             let _ = jobs.send(Job::Reset { epoch: self.epoch, tables, status_only, kinds, columns: *columns, choice: choice.clone(), stamp, answers: self.asked });
         }
     }
 
     pub(super) fn restart(&mut self, mirrors: &Mirrors, columns: &Columns, choice: &Choice) {
-        if self.jobs.is_none() {
+        if self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner).is_none() {
             return;
         }
         if self.asked == self.answered {
@@ -511,7 +512,7 @@ impl Folder {
         self.epoch += 1;
         self.fed.restart();
         self.start(mirrors, columns, choice, self.fed.applied_hour());
-        if let Some(jobs) = &self.jobs {
+        if let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner) {
             for step in &self.kept {
                 let _ = jobs.send(Job::Step { epoch: self.epoch, step: Arc::clone(step) });
             }
@@ -525,7 +526,7 @@ impl Folder {
     }
 
     pub(super) fn hand(&mut self, steps: &[Arc<Step>]) {
-        let Some(jobs) = &self.jobs else { return };
+        let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner).as_ref() else { return };
         let through = self.fed.through();
         for step in self.fed.hand(steps) {
             let _ = jobs.send(Job::Step { epoch: self.epoch, step: Arc::clone(step) });
@@ -551,7 +552,7 @@ impl Folder {
     }
 
     pub(super) fn exchange(&mut self, wait: bool) {
-        if let Some(receive) = &self.made {
+        if let Some(receive) = self.made.get_mut().unwrap_or_else(PoisonError::into_inner).as_ref() {
             loop {
                 let caught_up = self.fed.arrived() && self.arrived >= self.asked;
                 let made = if wait && !caught_up { receive.recv().ok() } else { receive.try_recv().ok() };

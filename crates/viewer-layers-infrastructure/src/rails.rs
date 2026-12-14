@@ -843,6 +843,99 @@ impl Rails {
         }
         (differing, first)
     }
+
+    fn diff_compose(&mut self, mirrors: &Mirrors, held: Held) {
+        self.edge_keys.clear();
+        self.edge_marked.clear();
+        self.supply.clear();
+        self.supply_gone.clear();
+        self.ports.clear();
+        self.strips.clear();
+        self.pairs.clear();
+        self.pairs_since = None;
+        self.edges_since = None;
+        self.inputs.clear();
+        if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
+            && let Some(columns) = self.columns
+        {
+            for slot in supply.rows() {
+                let at = slot as usize;
+                if self.inputs.len() <= at {
+                    self.inputs.resize(at + 1, 0);
+                }
+                self.inputs[at] = Source::of(&columns, supply, slot);
+            }
+        }
+        if !held.naval_whole {
+            return;
+        }
+        if held.edges {
+            let mut changed_edges: Vec<u128> = Vec::new();
+            for (&from, neighbours) in &self.network.graph {
+                for (&to, &have) in neighbours {
+                    let key = (u64::from(from) << 32) | u64::from(to);
+                    if self.edge_level(mirrors, key) != Some(have) {
+                        changed_edges.push(u128::from(key));
+                    }
+                }
+            }
+            if let Some(edges) = mirrors.get(TableId::RailEdges) {
+                let level_col = self.columns().level;
+                for slot in edges.rows() {
+                    let Some(key) = edges.key(slot) else { continue };
+                    let (from, to) = ((key >> 32) as u32, key as u32);
+                    let level = edges.number(level_col, slot).value();
+                    let want = level.filter(|&l| l > 0 && from != to);
+                    let have = self.network.graph.get(&from).and_then(|n| n.get(&to)).copied();
+                    if want != have {
+                        changed_edges.push(key);
+                    }
+                }
+            }
+            for key in changed_edges {
+                self.mark_edge(key);
+            }
+        }
+        if held.supply {
+            let mut seen_sources: HashSet<u32> = HashSet::new();
+            if let Some(supply) = mirrors.get(TableId::ProvinceSupply) {
+                for slot in supply.rows() {
+                    let Some(key) = supply.key(slot) else { continue };
+                    let province = key as u32;
+                    let is_src = self.inputs.get(slot as usize).copied().unwrap_or(0) != 0;
+                    if is_src {
+                        seen_sources.insert(province);
+                        if !self.network.sources.contains(&province) {
+                            self.supply.mark(slot, self.frame);
+                        }
+                    } else if self.network.sources.contains(&province) {
+                        self.supply.mark(slot, self.frame);
+                    }
+                }
+            }
+            for &old_src in &self.network.sources {
+                if !seen_sources.contains(&old_src) {
+                    self.supply_gone.push(old_src);
+                }
+            }
+        }
+        let mut seen_ports: HashSet<u32> = HashSet::new();
+        if let Some(naval) = mirrors.get(TableId::NavalBases) {
+            for slot in naval.rows() {
+                if let Some(key) = naval.key(slot) {
+                    let province = key as u32;
+                    seen_ports.insert(province);
+                    if !self.network.ports.contains(&province) {
+                        self.ports.mark(province, self.frame);
+                    }
+                }
+            }
+        }
+        let gone_ports: Vec<u32> = self.network.ports.iter().copied().filter(|p| !seen_ports.contains(p)).collect();
+        for province in gone_ports {
+            self.ports.mark(province, self.frame);
+        }
+    }
 }
 
 impl Layer for Rails {
@@ -875,7 +968,14 @@ impl Layer for Rails {
     fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
         let marked = self.marked;
         if self.shown {
-            self.held = None;
+            let held = Self::read_held(mirrors);
+            if self.held == Some(held) && held.naval_whole {
+                self.frame += 1;
+                self.diff_compose(mirrors, held);
+                self.frame -= 1;
+            } else {
+                self.held = None;
+            }
         }
         self.settle_dirty(mirrors)?;
         self.marked = marked;
@@ -908,7 +1008,7 @@ impl Layer for Rails {
             return Ok(());
         }
         let budget = (!gpu.whole && !viewer_runtime::publication_check::on())
-            .then_some(Duration::from_micros(450));
+            .then_some(Duration::from_millis(8));
         let mut buffer = self.buffer.take();
         let mut strips = std::mem::take(&mut self.strips_drawn);
         let pushed = self.push_budgeted(&mut OnGpu { gpu, buffer: &mut buffer, strips: &mut strips, staged: Vec::new(), at: 0 }, budget);

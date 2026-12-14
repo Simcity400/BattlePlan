@@ -394,15 +394,23 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
     if let Some(cached) = held.cache.get(&cache_key) {
         return cached.result.clone();
     }
+    let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+    let t_total = prof.then(std::time::Instant::now);
+    let t_pre = prof.then(std::time::Instant::now);
     if !pre_needed.is_empty()
         && let Err(error) = load_tables(reader, line, held.hour, pre_needed, held)
     {
         return Err(scoped::not_evaluated(key, &error.to_string()));
     }
+    let pre_ms = t_pre.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
     let at = At { revision: reader.revision(), line: line.id, hour: held.hour };
+    let mut read_ms = 0.0f64;
+    let mut read_tables: Vec<Recorded> = Vec::new();
+    let mut eval_ms = 0.0f64;
     loop {
         let mut loaded = std::mem::take(&mut held.loaded);
         let mut read = |needed: &[Recorded], frame: &mut DecodedFrame| -> io::Result<()> {
+            let t_r = prof.then(std::time::Instant::now);
             let tables: Vec<TableId> = needed.iter().map(|&table| TableId::from(table)).collect();
             let generation = Generation::new(0);
             let mut batch = reader.batch(&generation);
@@ -418,10 +426,18 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
                     loaded.push((table, full));
                 }
             }
+            if let Some(t) = t_r {
+                read_ms += t.elapsed().as_secs_f64() * 1000.0;
+                read_tables.extend_from_slice(needed);
+            }
             Ok(())
         };
         let evaluation = Evaluation { localisation: &scripting.localisation, content, scope, key, text };
+        let t_e = prof.then(std::time::Instant::now);
         let expanded = executable_tables::scope(scripting.tables, || scoped::expand_captured(&mut held.frame, evaluation, &mut read));
+        if let Some(t) = t_e {
+            eval_ms += t.elapsed().as_secs_f64() * 1000.0;
+        }
         held.loaded = loaded;
         if !held.loaded.is_empty() {
             held.branch = Some(held.frame.branch);
@@ -438,6 +454,15 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
                         return Err(scoped::not_evaluated(key, &error.to_string()));
                     }
                     continue;
+                }
+                if let Some(t0) = t_total {
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    if ms >= 10.0 {
+                        eprintln!(
+                            "[PROF scripted-detail] {:.1}ms (pre={:.1}ms eval={:.1}ms read={:.1}ms read_tbls={:?}) key={}",
+                            ms, pre_ms, eval_ms - read_ms, read_ms, read_tables, key
+                        );
+                    }
                 }
                 if let Some(inputs) = inputs {
                     record_seen_inputs(&mut held.seen_fields, &inputs);
