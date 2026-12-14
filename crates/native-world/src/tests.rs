@@ -683,8 +683,8 @@ fn mix_names() -> dataset::Names {
     names.insert("zq_dreadhull", "Dreadhull");
     names.insert("zq_screen", "Screen");
     names.insert("zq_capital", "Capital");
-    names.insert("zq_flash_core", "Flash core");
-    names.insert("zq_sun_core", "Sun core");
+    names.insert("nuclear_bomb", "Flash core");
+    names.insert("thermonuclear_bomb", "Sun core");
     names
 }
 
@@ -1280,8 +1280,8 @@ fn nuclear_mix_campaign(count: u32, hours: u32, variant: Variant, include_tokens
         snapshot(synthetic, TableId::TagNames, &names);
         if include_tokens {
             let tokens = [
-                LexicalTokenRow { token: game_model::nukes::NUCLEAR_BOMB_TOKEN, literal: b"zq_flash_core".to_vec() },
-                LexicalTokenRow { token: game_model::nukes::THERMONUCLEAR_BOMB_TOKEN, literal: b"zq_sun_core".to_vec() },
+                LexicalTokenRow { token: engine_reference_values::fixed_tokens::FixedToken::NuclearBomb.id(), literal: b"nuclear_bomb".to_vec() },
+                LexicalTokenRow { token: engine_reference_values::fixed_tokens::FixedToken::ThermonuclearBomb.id(), literal: b"thermonuclear_bomb".to_vec() },
             ];
             snapshot(synthetic, TableId::LexicalTokens, &tokens);
         }

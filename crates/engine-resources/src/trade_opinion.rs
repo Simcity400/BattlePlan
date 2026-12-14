@@ -201,7 +201,7 @@ impl<M: Memory> Context<'_, M> {
         let subject = ptr(self.memory, relation, crelation_status::SUBJECT_RELATION)?;
         Ok(subject != 0
             && field::<u32>(self.memory, subject, csubject_relation::TYPE_ID)?
-                == csubject_relation::TYPE_VALUE
+                == engine_sites::fixed(engine_sites::FixedToken::SubjectRelation)
             && self.equal(
                 field(self.memory, subject, endpoint)?,
                 field(self.memory, relation, crelation_status::TARGET_COUNTRY)?,

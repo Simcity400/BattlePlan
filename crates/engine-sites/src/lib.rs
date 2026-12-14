@@ -7,6 +7,7 @@ mod locate;
 pub use image::{Image, OwnedImage};
 pub use locate::{Located, Summary};
 pub use engine_executable::availability::{Verified, Withheld};
+pub use engine_executable::fixed_tokens::FixedToken;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
@@ -137,6 +138,36 @@ pub fn at(base: usize, key: Rva) -> Option<usize> {
             None
         }
     }
+}
+
+#[inline]
+pub fn proven(token: FixedToken) -> Result<u32, &'static str> {
+    if MODE.load(Ordering::Acquire) != SYNTHETIC {
+        return engine_executable::fixed_tokens::check(token);
+    }
+    match SYNTHETIC_FIXED_WITHHELD.try_with(Cell::get).ok().flatten() {
+        Some(withheld) if withheld == token => Err(token.mismatch()),
+        _ => Ok(token.id()),
+    }
+}
+
+#[inline]
+pub fn fixed(token: FixedToken) -> u32 {
+    if proven(token).is_err() {
+        let _ = FIXED_TAINT.try_with(|cell| {
+            if cell.get().is_none() {
+                cell.set(Some(token));
+            }
+        });
+    }
+    token.id()
+}
+
+#[inline]
+pub fn fixed_row(id: u32) -> Option<FixedToken> {
+    let token = FixedToken::row(id)?;
+    fixed(token);
+    Some(token)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -279,6 +310,8 @@ pub fn name(key: Rva) -> std::borrow::Cow<'static, str> {
 thread_local! {
     static TAINT: Cell<Option<Rva>> = const { Cell::new(None) };
     static SYNTHETIC_WITHHELD: Cell<Option<Rva>> = const { Cell::new(None) };
+    static FIXED_TAINT: Cell<Option<FixedToken>> = const { Cell::new(None) };
+    static SYNTHETIC_FIXED_WITHHELD: Cell<Option<FixedToken>> = const { Cell::new(None) };
     static SYNTHETIC_POSTERN: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -315,6 +348,21 @@ fn taint(key: Rva) {
 
 pub fn take_taint() -> Option<Rva> {
     TAINT.try_with(Cell::take).ok().flatten()
+}
+
+pub fn take_fixed_taint() -> Option<FixedToken> {
+    FIXED_TAINT.try_with(Cell::take).ok().flatten()
+}
+
+pub fn with_synthetic_fixed_withheld<R>(token: FixedToken, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<FixedToken>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = SYNTHETIC_FIXED_WITHHELD.try_with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(SYNTHETIC_FIXED_WITHHELD.with(|cell| cell.replace(Some(token))));
+    f()
 }
 
 pub fn withheld(key: Rva) -> Withheld {

@@ -230,7 +230,7 @@ fn division_status_organisation_batches_keep_every_field_fault_and_later_edge() 
     p32(
         b,
         WAR + crate::crelation::TYPE_ID,
-        crate::cwar_relation::TYPE,
+        engine_sites::FixedToken::WarRelation.id(),
     );
     array(b, A1 + cunit::ORDINARY_ROUTE_DATA, 0x1f000, 3);
     p32(b, 0x1f004, 2);

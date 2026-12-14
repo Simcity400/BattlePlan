@@ -175,7 +175,7 @@ fn host_registration_fixture() -> Vec<u8> {
         &mut bytes,
         CARRIER_NULL,
         false,
-        engine_native_parts::csub_unit_definition::NULL_TOKEN,
+        engine_sites::FixedToken::NullDefinition.id(),
     );
     dword(
         &mut bytes,

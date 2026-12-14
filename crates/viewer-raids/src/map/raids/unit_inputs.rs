@@ -3,7 +3,6 @@ use content_reader_raids::{raids::RaidGraphicsDefines, raids::RaidType};
 use replay_data::{rows::RaidRow, rows::RaidTargetRow, rows::TaskForceRow, rows::tables};
 use replay_frame::frame::DecodedSource;
 use std::collections::BTreeMap;
-pub const NO_BUILDING_TYPE: u32 = 0x4c17;
 const SCALE: i64 = 100_000;
 const SOURCE_NAVAL_BASE: u32 = engine_native_air::craid_source::KIND_NAVAL_BASE;
 const SOURCE_CARRIER: u32 = engine_native_air::craid_source::KIND_CARRIER;
@@ -45,8 +44,12 @@ pub fn source_province<'a>(
             (force.province, Some(force.roster_owner))
         }
         SOURCE_BUILDING => {
+            let none = replay_derive::fixed_layout::recorded_fixed(
+                world.frame(),
+                engine_executable::fixed_tokens::FixedToken::Unselected,
+            )?;
             let (building_type, location, country) =
-                building_source(raid).map_err(str::to_owned)?;
+                building_source(raid, none).map_err(str::to_owned)?;
             let province = building_province(assets, world, building_type, location, country)?
                 .ok_or("a building source whose building has no province")?;
             (province, None)
@@ -75,9 +78,9 @@ pub fn source_province<'a>(
     Ok((province, country))
 }
 
-pub fn building_source(raid: &RaidRow) -> Result<(u32, i32, i32), &'static str> {
+pub fn building_source(raid: &RaidRow, none: u32) -> Result<(u32, i32, i32), &'static str> {
     let source = &raid.source;
-    if source.building_type == NO_BUILDING_TYPE || source.building_location == -1 {
+    if source.building_type == none || source.building_location == -1 {
         return Err("a building source without a building");
     }
     Ok((

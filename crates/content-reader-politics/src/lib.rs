@@ -6,7 +6,6 @@ pub mod autonomy;
 pub mod collections;
 pub mod country_scorers;
 pub mod decisions;
-pub mod diplomacy;
 pub mod dynamic_modifiers;
 pub mod faction_goals;
 pub mod faction_templates;

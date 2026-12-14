@@ -5,10 +5,7 @@ const STRATEGIC_LOCATION_VALUE: u64 = 0x14056F280;
 const TARGETED_RESISTANCE_VALUE: u64 = 0x140333C10;
 const COLLECTION_KEYS: u64 = 0x140A6A4C0;
 
-pub(super) const ELSE_TOKEN: u32 = 0x36D3;
-pub(super) const ELSE_IF_TOKEN: u32 = 0x38ED;
 
-const POLITICAL_PARTY_TOKEN: u32 = 0x3009;
 #[cfg(test)]
 mod tests;
 use crate::{key_names::{self, KeyNames, Load}, native::{Field, Shape}};
@@ -85,14 +82,15 @@ pub(super) const SYNTHETIC_VALUES: &[(&str, u64)] = &[
     ("strategic_province_location", STRATEGIC_LOCATION_VALUE),
 ];
 #[cfg(any(test, feature = "test-support"))]
-pub(super) const SYNTHETIC_TOKENS: &[(&str, u32)] = &[("set_political_party", POLITICAL_PARTY_TOKEN)];
+pub(super) const SYNTHETIC_TOKENS: &[(&str, u32)] =
+    &[("set_political_party", super::FixedToken::PoliticalPartyEffect.id())];
 mod registries;
 mod unit_bonus;
 use grammar::Helper;
 
 fn reader(token: u32) -> Option<KeyReader> {
-    let token = if matches!(token, ELSE_TOKEN | ELSE_IF_TOKEN) {
-        super::IF_TOKEN
+    let token = if super::conditional_marker(token) {
+        super::fixed(super::FixedToken::ConditionalEffect).ok()?
     } else {
         token
     };
@@ -248,10 +246,15 @@ pub(super) fn shape(address: u64, field: &Field<'_>) -> Shape<()> {
         return Shape::Effect;
     }
     let keyword = field.keyword().unwrap_or_default();
-    let token = match keyword.as_slice() {
-        b"else" => Some(ELSE_TOKEN),
-        b"else_if" => Some(ELSE_IF_TOKEN),
-        _ => super::registered(&keyword),
+    let marker = match keyword.as_slice() {
+        b"else" => Some(super::FixedToken::ElseEffect),
+        b"else_if" => Some(super::FixedToken::ElseIfEffect),
+        _ => None,
+    };
+    let token = match marker.map(super::fixed) {
+        Some(Ok(token)) => Some(token),
+        Some(Err(why)) => return Shape::Unsettled(why.to_owned()),
+        None => super::registered(&keyword),
     };
     if let Some(token) = token
         && reader(token).is_some()
@@ -375,7 +378,7 @@ impl<'n> Shaper<'n> {
         let key = keyword.as_deref();
         match reader {
             KeyReader::Conditional => match key {
-                Some(b"limit") if self.token == ELSE_TOKEN => Shape::Skip,
+                Some(b"limit") if super::fixed(super::FixedToken::ElseEffect) == Ok(self.token) => Shape::Skip,
                 Some(b"limit") => self.limit(),
                 _ => self.effect(field),
             },
@@ -423,7 +426,10 @@ impl<'n> Shaper<'n> {
                         unit_bonus::shape(self.names, unit_bonus::Node::Bonus, field)
                             .map(Node::UnitBonus)
                     }
-                    Fallback::PoliticalPartyScript => Shape::EffectKeys(POLITICAL_PARTY_TOKEN),
+                    Fallback::PoliticalPartyScript => match super::fixed(super::FixedToken::PoliticalPartyEffect) {
+                        Ok(token) => Shape::EffectKeys(token),
+                        Err(why) => Shape::Unsettled(why.to_owned()),
+                    },
                     Fallback::EquipmentStatRegistry => {
                         registries::shape(self.names, crate::modifiers::Node::EquipmentBonus, field)
                             .map(Node::Registry)

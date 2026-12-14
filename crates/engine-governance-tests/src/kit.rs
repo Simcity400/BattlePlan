@@ -83,7 +83,7 @@ impl World {
                 world.put(s + slot::APPLIED_DAYS, (-17_i64).to_le_bytes());
                 world.put(s + slot::RESEARCH_SPEED, (150_001_i64).to_le_bytes());
                 if position == 1 {
-                    world.put(s + slot::TECHNOLOGY_HANDLE, slot::IDLE_HANDLE.to_le_bytes());
+                    world.put(s + slot::TECHNOLOGY_HANDLE, engine_sites::FixedToken::IdleResearch.id().to_le_bytes());
                     continue;
                 }
                 let ordinal = position / 2;

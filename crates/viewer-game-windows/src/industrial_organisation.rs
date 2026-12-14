@@ -56,7 +56,6 @@ use viewer_native_gui::native_gui::{
 mod tests;
 
 const FIXED5_SCALE: f64 = 100_000.0;
-const UNSELECTED_POLICY: u32 = 0x4c17;
 const NOT_RECORDED_VALUE: &str = super::DASH;
 const DETAIL_WINDOW_NAME: &str = "industrial_organisation_detail_window";
 const POLICY_WINDOW_NAME: &str = "industrial_organisation_policy_window";
@@ -547,8 +546,16 @@ pub fn extract_details(
     let spell_list = |tokens: &[u32]| -> Vec<Spelled> {
         tokens.iter().map(|&token| spell_token(lexical, token)).collect()
     };
-    let policy = (row.state.policy != UNSELECTED_POLICY)
-        .then(|| spell_token(lexical, row.state.policy));
+    let unselected = engine_executable::fixed_tokens::FixedToken::Unselected;
+    let proven = lexical
+        .as_ref()
+        .ok()
+        .map(|rows| spell(rows, unselected.id()).is_some_and(|text| unselected.spells(text.as_bytes())));
+    let policy = match proven {
+        Some(false) => Some(Spelled::Unspelled { token: row.state.policy, reason: unselected.mismatch().to_owned() }),
+        Some(true) if row.state.policy == unselected.id() => None,
+        _ => Some(spell_token(lexical, row.state.policy)),
+    };
     OrganisationDetails {
         funds_raw: row.state.funds_raw,
         size: row.state.size,

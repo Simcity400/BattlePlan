@@ -372,7 +372,7 @@ fn header(memory: &impl Memory, base: usize, pointer: usize) -> Result<(u32, boo
         0 if vtable
             == engine_sites::at(base, definition::NULL_VTABLE_RVA)
                 .ok_or("subunit module overflow")? as u64
-            && token == definition::NULL_TOKEN =>
+            && token == engine_sites::fixed(engine_sites::FixedToken::NullDefinition) =>
         {
             Ok((token, false))
         }

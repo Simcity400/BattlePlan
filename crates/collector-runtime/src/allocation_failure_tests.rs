@@ -769,7 +769,7 @@ fn a_campaign_set_aside_with_a_pending_gap_commits_under_its_own_name() {
 #[test]
 #[ignore = "launched only by allocation-failure parent tests"]
 fn allocation_safety_child() {
-    synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKEN_IDS).enter();
+    synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKENS).enter();
     let mode = std::env::var("BATTLEPLAN_COLLECTOR_ALLOCATION_TEST")
         .unwrap();
     let phase = Phase::parse(
