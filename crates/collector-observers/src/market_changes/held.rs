@@ -822,6 +822,7 @@ fn apply(state: &mut State, event: &MarketEventRow) -> Result<(), &'static str> 
     if event.kind == AMENDMENT_COST
         || event.kind == CONTRACT_DELIVERED
         || event.kind == CONTRACT_PAYMENT
+        || event.kind == REQUEST_TERMS
     {
         return Ok(());
     }
@@ -970,7 +971,7 @@ fn event_domain(event: &MarketEventRow) -> usize {
         INVENTORY => 0,
         POOL_VALUE | POOL_END => pool_domain(event.mode),
         REQUEST_CREATED | CONTRACT_CREATED | CONTRACT_REMOVED | CONTRACT_DELIVERED
-        | CONTRACT_PAYMENT => 1,
+        | CONTRACT_PAYMENT | REQUEST_TERMS => 1,
         ROUTE_BEGIN..=ROUTE_OPERAND => 1,
         _ => 2,
     }

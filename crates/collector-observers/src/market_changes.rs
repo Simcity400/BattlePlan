@@ -45,6 +45,7 @@ pub const FINAL_BEGIN: u8 = 31;
 pub const FINAL_ITEM: u8 = 32;
 pub const FINAL_END: u8 = 33;
 pub const DELIVERY_UNAVAILABLE: u8 = 34;
+pub const REQUEST_TERMS: u8 = 35;
 const COUNTRY_RESET: u8 = 5;
 const ADMISSION: u8 = 2;
 const HOLDER_MARK: u8 = 3;
@@ -748,13 +749,46 @@ fn contract_removing(
 }
 pub fn publish(events: &mut Vec<MarketEventRow>) -> Result<(), &'static str> {
     events.retain(|row| {
-        row.kind != AMENDMENT_COST && (row.kind < FINAL_BEGIN || row.kind == DELIVERY_UNAVAILABLE)
+        row.kind != AMENDMENT_COST
+            && (row.kind < FINAL_BEGIN
+                || row.kind == DELIVERY_UNAVAILABLE
+                || row.kind == REQUEST_TERMS)
     });
     for event in events {
         OUTPUT_SEQUENCE.fetch_max(event.occurrence, Ordering::AcqRel);
         event.id = OUTPUT_SEQUENCE
             .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
             .map_err(|_| "market output identity exhausted")?;
+    }
+    Ok(())
+}
+fn request_terms(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    event: MarketEventRow,
+) -> Result<(), &'static str> {
+    let pool = pointer
+        .checked_add(engine_production::market_ledger::DRAFT)
+        .and_then(|draft| draft.checked_add(engine_production::market_ledger::DRAFT_EQUIPMENT))
+        .ok_or("market request terms address overflow")?;
+    let header = engine_native::cequipment_variant::pool::entries(memory, base, pool)?;
+    for ordinal in 0..header.count {
+        let item = engine_native_parts::equipment_entry::read(
+            memory,
+            base,
+            header
+                .element(ordinal, engine_native_parts::equipment_entry::STRIDE)
+                .ok_or("market request terms entry address overflow")?,
+            ordinal,
+        )?;
+        append(MarketEventRow {
+            kind: REQUEST_TERMS,
+            ordinal,
+            variant: item.variant_handle,
+            amount_raw: item.amount_raw,
+            ..event
+        })?;
     }
     Ok(())
 }
@@ -926,6 +960,7 @@ fn run(site: usize, args: [usize; 6]) -> usize {
         let witness =
             contract_root(&memory, base, pointer, CONTRACT_REMOVED).and_then(|mut event| {
                 event.flags = u8::from(site == 20);
+                request_terms(&memory, base, pointer, event)?;
                 append(event)
             });
         if let Err(reason) = witness {
