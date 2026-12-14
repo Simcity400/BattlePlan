@@ -253,7 +253,8 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let outcome = if episode.ongoing { known("Ongoing") } else { outcome(&episode, &annexations, &countries) };
         let sub = dates(&episode);
 
-        let mut group = b.group(&war_key, title.clone()).sub(sub).outcome(outcome).opens(episode.ongoing);
+        let ended = (!episode.ongoing).then(|| episode.last.max(episode.first));
+        let mut group = b.group(&war_key, title.clone()).sub(sub).sub_days(episode.first, ended).outcome(outcome).opens(episode.ongoing);
         if let Some(paint) = lead_paint {
             group = group.swatch(paint);
         }

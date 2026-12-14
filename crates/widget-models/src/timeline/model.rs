@@ -27,6 +27,9 @@ pub mod col {
     pub const SUBJECT: &str = "subject";
     pub const SUB_ICON: &str = "sub.icon";
     pub const NOTE: &str = "note";
+    pub const SUB_FROM: &str = "sub.from";
+    pub const SUB_TO: &str = "sub.to";
+    pub const SUB_NAME: &str = "sub.name";
 
     pub const LANE: &str = "lane";
     pub const START: &str = "start";
@@ -48,7 +51,7 @@ pub mod col {
     }
 }
 
-pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT, col::SUB_ICON, col::NOTE];
+pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT, col::SUB_ICON, col::NOTE, col::SUB_FROM, col::SUB_TO, col::SUB_NAME];
 pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL, col::ICON, col::TONE];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,6 +72,9 @@ pub enum L {
     Subject,
     SubIcon,
     Note,
+    SubFrom,
+    SubTo,
+    SubName,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -407,7 +413,7 @@ fn check_lane(lanes: &Table, i: usize) -> Result<(), BuildError> {
     if !matches!(c(L::Name), Cell::Text(_)) {
         return Err(wrong(col::NAME));
     }
-    for (l, name) in [(L::Sub, col::SUB), (L::Pair, col::PAIR), (L::Outcome, col::OUTCOME), (L::Blank, col::BLANK), (L::Detail, col::DETAIL), (L::Subject, col::SUBJECT)] {
+    for (l, name) in [(L::Sub, col::SUB), (L::Pair, col::PAIR), (L::Outcome, col::OUTCOME), (L::Blank, col::BLANK), (L::Detail, col::DETAIL), (L::Subject, col::SUBJECT), (L::SubName, col::SUB_NAME)] {
         if !text_or_empty(c(l)) {
             return Err(wrong(name));
         }
@@ -427,6 +433,11 @@ fn check_lane(lanes: &Table, i: usize) -> Result<(), BuildError> {
     }
     if !matches!(c(L::Opens), Cell::Empty) && opens_of(row).is_none() {
         return Err(wrong(col::OPENS));
+    }
+    match (c(L::SubFrom), c(L::SubTo)) {
+        (Cell::Int(_), Cell::Empty | Cell::Int(_)) | (Cell::Empty, Cell::Empty) => {}
+        (Cell::Int(_) | Cell::Empty, _) => return Err(wrong(col::SUB_TO)),
+        _ => return Err(wrong(col::SUB_FROM)),
     }
     match c(L::Parent) {
         Cell::Empty => {}
@@ -783,6 +794,18 @@ impl LaneMut<'_> {
 
     pub fn sub_icon(self, art: Art) -> Self {
         self.set(L::SubIcon, Cell::Art(art))
+    }
+
+    pub fn sub_days(self, first: i32, last: Option<i32>) -> Self {
+        let s = self.set(L::SubFrom, Cell::Int(i64::from(first)));
+        match last {
+            Some(last) => s.set(L::SubTo, Cell::Int(i64::from(last))),
+            None => s,
+        }
+    }
+
+    pub fn sub_names(self, label: TextValue) -> Self {
+        self.set(L::SubName, Cell::Text(label))
     }
 
     pub fn flag(self, art: Art) -> Self {

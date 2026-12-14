@@ -340,21 +340,22 @@ fn add_run(b: &mut TimelineBuilder, lane: &str, h: &Held, label: TextValue, pain
     let _ = r;
 }
 
-fn spirit_sub(kind: TextValue, runs: &[Held]) -> TextValue {
+fn spirit_sub(kind: TextValue, runs: &[Held]) -> (TextValue, Option<i32>) {
     if !matches!(kind, TextValue::Known(_)) {
-        return kind;
+        return (kind, None);
     }
-    let Some(last) = runs.last() else { return kind };
-    match last.end {
+    let Some(last) = runs.last() else { return (kind, None) };
+    let (text, day) = match last.end {
         None => match last.since {
-            Since::Seen | Since::HeldBefore => known_text(&format!("Active since {}", format_day(last.start))),
-            Since::By => known_text(&format!("First seen {}, after a gap", format_day(last.start))),
+            Since::Seen | Since::HeldBefore => (format!("Active since {}", format_day(last.start)), last.start),
+            Since::By => (format!("First seen {}, after a gap", format_day(last.start)), last.start),
         },
         Some(end) => match last.until {
-            Until::Seen => known_text(&format!("Ended {}", format_day(end.saturating_add(1)))),
-            Until::Unseen => known_text(&format!("Last recorded {}", format_day(end))),
+            Until::Seen => (format!("Ended {}", format_day(end.saturating_add(1))), end.saturating_add(1)),
+            Until::Unseen => (format!("Last recorded {}", format_day(end)), end),
         },
-    }
+    };
+    (known_text(&text), Some(day))
 }
 
 fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec<Held>, show_ended: bool, icons: bool) -> usize {
@@ -379,7 +380,11 @@ fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec
         let name = names.text(tag, idea, None, NAME_AT);
         let kind = names.text(tag, idea, None, KIND_AT);
         let art = names.art(tag, idea, None);
-        let mut lane = b.lane(&key, name.clone()).sub(spirit_sub(kind, runs)).blank(known_text(NOT_ACTIVE));
+        let (sub, day) = spirit_sub(kind, runs);
+        let mut lane = b.lane(&key, name.clone()).sub(sub).blank(known_text(NOT_ACTIVE));
+        if let Some(day) = day {
+            lane = lane.sub_days(day, None);
+        }
         if let Some(art) = &art {
             lane = lane.icon(art.clone());
         }
@@ -497,7 +502,8 @@ fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, (state, cat
             let key = format!("slot:{category}/{}#{n}", slot.token);
             let mut lane = b.lane(&key, slot.name.clone()).within(&group).blank(known_text(EMPTY));
             if let Some(current) = seat_runs.last().filter(|h| h.end.is_none()) {
-                lane = lane.sub(names.text(tag, current.idea, current.character, NAME_AT));
+                let named = names.text(tag, current.idea, current.character, NAME_AT);
+                lane = lane.sub(named.clone()).sub_names(named);
                 if let Some(art) = names.art(tag, current.idea, current.character) {
                     lane = lane.sub_icon(art);
                 }

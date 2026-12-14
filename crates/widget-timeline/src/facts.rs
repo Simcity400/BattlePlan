@@ -57,6 +57,8 @@ pub struct LaneFacts<'a> {
     pub name: &'a TextValue,
     pub sub: Option<&'a TextValue>,
     pub sub_icon: Option<&'a Art>,
+    pub sub_days: [Option<i32>; 2],
+    pub sub_name: Option<&'a TextValue>,
     pub note: Option<&'a TextValue>,
     pub pair: Option<&'a TextValue>,
     pub outcome: Option<&'a TextValue>,
@@ -89,6 +91,8 @@ pub fn lane(t: &Table, i: usize) -> LaneFacts<'_> {
         name,
         sub: text_at(row, L::Sub),
         sub_icon: art_at(row, L::SubIcon),
+        sub_days: [L::SubFrom, L::SubTo].map(|l| row.cells.get(l.at()).and_then(Cell::int).and_then(|h| i32::try_from(h).ok())),
+        sub_name: text_at(row, L::SubName),
         note: text_at(row, L::Note).filter(|n| matches!(n, TextValue::Known(_))),
         pair: text_at(row, L::Pair),
         outcome: text_at(row, L::Outcome),
@@ -134,6 +138,10 @@ impl LaneFacts<'_> {
 
     pub fn note(&self) -> Option<&str> {
         self.note.and_then(TextValue::text).map(|t| t.as_str())
+    }
+
+    pub fn names_day(&self, hour: i32) -> bool {
+        self.sub_days.iter().flatten().any(|&day| widget_core::date::same_day(day, hour))
     }
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
