@@ -363,9 +363,11 @@ fn settle_counted(row: &mut P, open: &Open, now: Option<&BuildingConstructionRow
     row.built += built;
     row.repaired += repaired;
     let Some(now) = now else {
-        let left = (i64::from(new_left) - built).max(0) + (i64::from(repair_left) - repaired).max(0);
-        if let Recorded::Value(unbuilt) = &mut row.left_unbuilt {
-            *unbuilt += left;
+        let (new, repair) = ((i64::from(new_left) - built).max(0), (i64::from(repair_left) - repaired).max(0));
+        let left = new + repair;
+        match &mut row.left_unbuilt {
+            Recorded::Value(unbuilt) => *unbuilt += left,
+            Recorded::NotRecorded => (row.unaccounted_new, row.unaccounted_repair) = (row.unaccounted_new + new, row.unaccounted_repair + repair),
         }
         return Some((P::UNKNOWN_END, if left == 0 { P::NOTHING_LEFT } else { P::COMPLETION_NOT_RECORDED }));
     };

@@ -487,7 +487,7 @@ fn counted_levels_are_the_levels_the_remaining_count_completed() {
         let TableView::Complete(TableRows::StateBuildings(rows)) = &mut *f.tables[TableId::StateBuildings.index()] else {
             unreachable!()
         };
-        rows[0].healthy_level = if f.hour == 100 { 1 } else { 2 };
+        rows[0].healthy_level = 1;
         output(f).repaired_levels = Recorded::Value(Some(if f.hour == 100 { 0 } else { 1 }));
     }
     output(&mut frames[1]).repair_ticks = 1;
@@ -497,7 +497,8 @@ fn counted_levels_are_the_levels_the_remaining_count_completed() {
     assert_eq!(report.compared_tables["ConstructionLineOutput counted repairs"], 1);
     output(&mut frames[1]).repair_ticks = 0;
     output(&mut frames[1]).repair_raw = 0;
-    assert!(!checked(&frames).differences.is_empty(), "a repaired level needs a repair advance");
+    let report = checked(&frames);
+    assert!(report.differences.len() == 1 && report.differences[0].contains("repaired_levels"), "a repaired level needs a repair advance, though damage left net health unchanged: {:?}", report.differences);
 }
 
 #[test]
