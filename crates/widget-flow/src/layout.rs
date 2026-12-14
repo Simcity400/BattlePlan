@@ -228,6 +228,7 @@ struct Columns {
     centre: f32,
     left_label: f32,
     right_label: f32,
+    cued: (bool, bool),
 }
 
 impl Columns {
@@ -259,6 +260,8 @@ impl Columns {
             }
         };
 
+        let side_cued = |side: Side| plan.entries.iter().any(|e| e.side == side && drills(model, &e.end));
+        let cued = (side_cued(Side::Left), side_cued(Side::Right));
         let (mut want_left, mut want_right) = (0.0f32, 0.0f32);
         let (mut bare_left, mut bare_right) = (0.0f32, 0.0f32);
         let mut left_indices = Vec::new();
@@ -272,7 +275,7 @@ impl Columns {
             };
             let (flag_w, fig_w, drawn, held, flag) = entry_info(i);
             let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, if held { &strong_style } else { &name_style }) } else { 0.0 };
-            let cue = if drills(model, &e.end) { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+            let cue = if (if e.side == Side::Left { cued.0 } else { cued.1 }) { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
             let need = flag_w + fig_w + st.label_gap + st.label_gap + cue + name_w;
             *want = want.max(need);
             *bare = bare.max(if flag { need - name_w } else { need });
@@ -322,7 +325,7 @@ impl Columns {
         let right = (x0 + total + st.node_bar_width - spare - right_label).max(left + st.node_bar_width);
         let centre = (f32::midpoint(left + st.node_bar_width, right) - f32::midpoint(st.centre_bar_width, 0.0)).round();
         let names = |side: Side, room: f32| FlagSet::all(fits_side(side, room));
-        Columns { named, names: (names(Side::Left, left_label), names(Side::Right, right_label)), left, right, centre, left_label, right_label }
+        Columns { named, names: (names(Side::Left, left_label), names(Side::Right, right_label)), left, right, centre, left_label, right_label, cued }
     }
 
     fn bar(&self, side: Side) -> f32 {
@@ -335,6 +338,14 @@ impl Columns {
 
     fn names(&self, side: Side) -> FlagSet {
         if side == Side::Right { self.names.1 } else { self.names.0 }
+    }
+
+    fn cued(&self, side: Side) -> bool {
+        match side {
+            Side::Left => self.cued.0,
+            Side::Right => self.cued.1,
+            Side::Centre => false,
+        }
     }
 
     fn label_room(&self, side: Side) -> f32 {
@@ -411,6 +422,7 @@ struct Label<'a> {
     names: FlagSet,
     counted: Option<usize>,
     drills: bool,
+    slot: bool,
 }
 
 fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f32, l: &Label<'_>) {
@@ -418,7 +430,7 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let st = &cx.styles.flow;
     let flag = if l.art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
     let cue = l.drills.then(|| widget_core::paint::drill_cue(cx));
-    let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let cue_w = if l.slot || l.drills { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
     let avail = (room - flag - st.label_gap - st.label_gap - cue_w).max(0.0);
     let min_name = st.name_min_width.min(avail);
     let fig_max = (avail - min_name).max(0.0);
@@ -602,7 +614,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             x,
             row,
             c.columns.label_room(e.side),
-            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()), drills: drills(m, &e.end) },
+            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()), drills: drills(m, &e.end), slot: c.columns.cued(e.side) },
         );
     }
     pen.marks.push(Mark::Follow(None));

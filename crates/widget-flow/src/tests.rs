@@ -1668,6 +1668,16 @@ fn a_pair_grows_in_and_thins_away_a_hidden_part_thins_and_a_drilled_country_slid
         assert!(nodes.iter().all(|(cued, ..)| *cued), "at {w} px every node that breaks down shows the cue: {nodes:?}");
         assert!(nodes.windows(2).all(|p| (p[0].2 - p[1].2).abs() < 0.5), "at {w} px the amounts keep one right edge: {nodes:?}");
     }
+    let many: Vec<(String, String)> = (0..24).map(|i| (format!("S{i}"), format!("Receiver {i}"))).collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let folded = countries(&many, None);
+    for w in (320..=640).step_by(40).map(|w| w as f32) {
+        let d = draw(&kit, &folded, w, 260.0);
+        let right = |n: &&crate::layout::Placed| matches!(&n.target, FlowTarget::Node(crate::End::Node(k)) if k.as_str().starts_with("r:")) || n.target == FlowTarget::Node(crate::End::Others(Side::Right));
+        let ends: Vec<(FlowTarget, f32)> = d.layout.nodes.iter().filter(right).map(|n| (n.target.clone(), n.marks.iter().filter_map(|mk| if let Mark::Text { origin, text, .. } = mk { Some((text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>(), origin.x + text.width)) } else { None }).filter(|(t, _)| t.chars().any(|c| c.is_ascii_digit())).map(|(_, x)| x).fold(f32::MIN, f32::max))).collect();
+        assert!(ends.iter().any(|(t, _)| *t == FlowTarget::Node(crate::End::Others(Side::Right))), "at {w} px the receivers fold into Others");
+        assert!(ends.windows(2).all(|p| (p[0].1 - p[1].1).abs() < 0.5), "at {w} px the Others total ends where the named amounts do: {ends:?}");
+    }
     let (with, without) = (read(&drilled, 640.0), read(&plain, 640.0));
     assert_eq!(with.iter().map(|n| &n.1).collect::<Vec<_>>(), without.iter().map(|n| &n.1).collect::<Vec<_>>(), "with room, the cue's room comes from the label column, so names are whole as without it");
 

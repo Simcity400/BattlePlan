@@ -1052,8 +1052,8 @@ fn the_eye_opens_details_and_the_plus_compares_on_a_row_that_also_opens_its_chil
         (s, intents)
     };
     let eye = p.view.expect("the row offers its details");
-    let tip = tooltip(&m, &d.layout, &TableTarget::View(RowKey::from("a"))).expect("the eye names itself");
-    assert_eq!(tip.title, "Details", "in one word");
+    let tip = tooltip(&m, &d.layout, &TableTarget::View(RowKey::from("a"))).expect("the eye names where it leads");
+    assert_eq!(tip.title, "Division Designer", "by the detail's own name, which the card's click line follows with Open Details");
     let (s, intents) = click(eye);
     assert_eq!(intents, vec![Intent::OpenDetail(widget_core::family::Open::new("template", "a"))], "the eye opens the details, never the children");
     assert!(s.open.is_empty(), "and leaves the children as they were");

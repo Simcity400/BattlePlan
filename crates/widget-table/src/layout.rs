@@ -82,7 +82,6 @@ impl HeadTool {
 pub const SET_AS_BASELINE: &str = "Set As Baseline";
 pub const REMOVE: &str = "Remove";
 pub const COMPARE: &str = "Compare";
-pub const DETAILS: &str = "Details";
 pub const COMPARING: &str = "Comparing";
 
 #[derive(Clone, Debug, PartialEq)]
