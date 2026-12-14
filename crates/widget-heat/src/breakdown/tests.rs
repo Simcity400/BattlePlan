@@ -100,8 +100,8 @@ fn row(k: &str) -> Piece {
 }
 
 fn path_said(p: &Panel<Breakdown>) -> Option<String> {
-    let foot = p.body_rect().map_or(0.0, |b| b.centre().y);
-    p.semantics().into_iter().filter(|n| n.bounds.y0 > foot).filter_map(|n| n.value.map(|v| v.printed)).find(|v| v.contains('\u{203a}'))
+    let below_header = p.body_rect().map_or(0.0, |b| b.y0);
+    p.semantics().into_iter().filter(|n| n.bounds.y0 >= below_header).filter_map(|n| n.value.map(|v| v.printed)).find(|v| v.contains('\u{203a}'))
 }
 
 #[test]
@@ -798,8 +798,8 @@ fn each_earlier_crumb_in_the_foot_steps_back_to_its_level() {
     click(&mut p, &kit, &row("land"));
     click(&mut p, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
     let crumbs = |p: &Panel<Breakdown>| -> Vec<(String, scene_marks::Point)> {
-        let foot = p.body_rect().unwrap().centre().y;
-        p.semantics().into_iter().filter(|n| n.name.starts_with(widget_core::frame::BACK_TO) && n.bounds.y0 > foot).map(|n| (n.name, n.bounds.centre())).collect()
+        let below_header = p.body_rect().unwrap().y0;
+        p.semantics().into_iter().filter(|n| n.name.starts_with(widget_core::frame::BACK_TO) && n.bounds.y0 >= below_header).map(|n| (n.name, n.bounds.centre())).collect()
     };
     let names: Vec<String> = crumbs(&p).into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["Back To Military Factory Spending", "Back To Land"], "the widget title and Land are crumbs; the level shown is not");
