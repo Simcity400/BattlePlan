@@ -1981,7 +1981,7 @@ fn a_folded_legend_opens_from_its_more_key_and_keeps_it_hovered() {
     for i in 0..names.len() {
         edge = edge.part(&format!("p{i}"), known(10));
     }
-    let mut p = panel((340.0, 240.0));
+    let mut p = panel((260.0, 240.0));
     p.set_model(b.build().unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     p.pose(&cx, &Clock::still(0.0));
