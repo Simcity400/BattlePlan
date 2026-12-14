@@ -508,6 +508,7 @@ impl UpdateBackend for ServiceBackend {
                     version: release.version,
                     date: release.date,
                     changes: release.changes,
+                    more: release.more,
                     highlights: release.highlights.map(|highlights| highlights.into_iter().map(|highlight| app_state::update::ReleaseHighlight {
                         label: highlight.label,
                         detail: highlight.detail,
