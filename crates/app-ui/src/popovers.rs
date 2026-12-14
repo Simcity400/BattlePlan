@@ -2311,7 +2311,6 @@ pub(crate) mod tests {
             drawn_view: None,
             sibling: None,
             table: None,
-            sibling: None,
         };
         let (styled, ctx) = kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
