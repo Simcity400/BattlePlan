@@ -325,6 +325,13 @@ fn divisions_manpower_and_strength_split_by_army_group_on_the_chosen_side() {
         ],
         "a group name two countries share is one part, so it has one legend entry and colour; numbered names list in number order"
     );
+    let mut names = crate::Names::default();
+    names.insert("Northern Front", "Nordfront");
+    let localised = &drive(&held, &crate::army::DATASET, &Facts { names: Arc::new(names), ..Facts::default() }, &[("count", "owner"), ("parts", "group-manpower")], 2)[1];
+    assert!(
+        parts(localised).contains(&("part:n:Northern Front".to_owned(), "Nordfront".to_owned())),
+        "a localised name shows translated but keeps the stored name's key, the key the recorder's unlocalised series uses"
+    );
     let measured = |state: &State, column: &str| match cell(state, "AAA#7", column) {
         Cell::Value(value) => value.measured(),
         _ => None,
