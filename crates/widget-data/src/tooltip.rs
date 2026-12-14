@@ -146,6 +146,16 @@ impl Seen {
         self.says_row(row)
     }
 
+    fn unbracket(&self, row: &mut TipRow) {
+        let label = row.label.clone();
+        let (TipValue::Figure(text) | TipValue::Text(text) | TipValue::Partial { figure: text, .. }) = &mut row.value else { return };
+        let Some(open) = text.strip_suffix(')').and_then(|body| body.rfind(" (")) else { return };
+        let inner = &text[open + 2..text.len() - 1];
+        if self.says(inner) || (!label.is_empty() && self.says(&format!("{label} {inner}"))) {
+            text.truncate(open);
+        }
+    }
+
     fn says_row(&self, row: &TipRow) -> bool {
         let bound = |value: &str| matches!(row.value, TipValue::Partial { .. }) && value.strip_prefix(crate::format::AT_LEAST).is_some_and(|rest| self.says(rest.trim()));
         row.figure().is_some_and(|value| self.says(value) || bound(value) || (!row.label.is_empty() && (self.says(&format!("{} {value}", row.label)) || self.says(&format!("{}: {value}", row.label)))))
@@ -423,6 +433,9 @@ impl Tooltip {
         }
         for row in &mut self.rows {
             row.seen |= drawn.says_row(row);
+            if !row.seen {
+                drawn.unbracket(row);
+            }
         }
         self.told()
     }
@@ -673,6 +686,9 @@ mod tests {
         assert!(Tooltip::new("Comintern", Some(64), Vec::new(), at).shown_at(100).heading().2.is_some(), "and keeps any other hour");
         let labelled = Tooltip::new("Clock", None, vec![figure("Playing", "0:30:22")], at).beyond(&super::Seen::of(["Playing 0:30:22"]));
         assert!(labelled.lines().is_empty(), "a label and value printed together count as shown");
+        let shares = Tooltip::new("Eastern Poland", None, vec![figure("Axis", "1,234 (49%)"), figure("Allies", "1,290 (51%)")], at).beyond(&super::Seen::of(["Axis 49%"]));
+        let said: Vec<String> = shares.lines().into_iter().map(|row| row.value.printed().0).collect();
+        assert_eq!(said, ["1,234", "1,290 (51%)"], "a share the row prints leaves the count it qualifies, and one it does not print stays");
         let other = Tooltip::new("Clock", None, vec![figure("Divisions", "12"), figure("Brigades", "12")], at).beyond(&super::Seen::of(["Divisions: 12"]));
         assert_eq!(other.lines().len(), 1, "a figure printed under another label is a separate fact");
     }

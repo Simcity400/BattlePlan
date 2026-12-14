@@ -255,6 +255,7 @@ pub struct Placed {
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
+    pub said: Vec<String>,
     pub date: Option<i32>,
     pub ids: Ids,
     pub stamp: Stamp,
@@ -960,7 +961,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             RowFacts::Item(item) => item.date.and_then(|d| d.hour()),
             _ => None,
         };
-        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, head: heads[i].clone(), marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
+        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, head: heads[i].clone(), marks: row.marks, spoken: row.spoken, unshown: row.unshown, said: row.said, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
     CardLayout { body, cols, meter_cols, geo, head, head_top, tops, bands, viewport, window, extent, scroll, visible, folding, natural }
 }

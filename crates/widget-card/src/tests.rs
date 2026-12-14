@@ -656,6 +656,13 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     assert_eq!(dated.hour, Some(HOUR - 720), "a row whose date is drawn beside it still gets the card's one fact more: its exact hour");
     let current = placed(&d.layout, "current:armament");
     assert_eq!(current.spoken.printed, "38 days left");
+    assert!(current.said.iter().any(|s| s == "38 days left") && current.said.iter().any(|s| s == "Armament Rationalization"), "a row records every string it draws whole: {:?}", current.said);
+    for p in &d.layout.visible {
+        if let Some(tip) = crate::tooltip(&m, &d.layout, &CardTarget::Row(p.key.clone())) {
+            let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
+            assert!(lines.iter().all(|v| !p.said.contains(v)), "{}'s card repeats nothing its row draws whole: {:?} against {:?}", p.key.as_str(), lines, p.said);
+        }
+    }
     assert!(current.spoken.spoken.contains("45.71%"), "the progress is spoken exactly: {}", current.spoken.spoken);
 
     let focus = |active: bool| {

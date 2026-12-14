@@ -631,7 +631,7 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     assert!(texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "a wide segment shows its share");
     let tip = crate::tooltip(&shares, &l, &BarTarget::Row(RowKey::from("big"))).unwrap();
     let other = tip.rows.iter().find(|r| r.label == "Other").expect("Other is one part in the hover");
-    assert!(matches!(&other.value, TipValue::Figure(f) if f.starts_with("3 (")), "{other:?}");
+    assert!(matches!(&other.value, TipValue::Figure(f) if f == "3"), "the share the row prints leaves the card and its count stays: {other:?}");
     let reach = |l: &BarsLayout, i: usize| bar_rects(&l.visible[i]).iter().map(|r| r.from.x1).fold(0.0, f32::max);
     assert_eq!((reach(&l, 0), reach(&l, 1)), (1.0, 1.0), "as shares every bar fills the track");
     let counted = model(&|b| {
@@ -3324,7 +3324,7 @@ fn a_hatched_part_is_drawn_hatched_in_its_own_colour_keyed_in_the_legend_named_i
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Part(RowKey::from("GER"), Arc::from("part:mil.damaged"))).unwrap();
     let row = tip.rows.iter().find(|r| r.label == "Damaged Military").unwrap_or_else(|| panic!("the hover names the hatched part: {:?}", tip.rows));
     assert_eq!(row.swatch, Some(widget_core::paint::Swatch::Paint(Paint::Series(2), Pattern::Hatched)));
-    assert!(matches!(&row.value, TipValue::Figure(f) if f.starts_with("20 (")) && row.strong && row.tone == widget_core::tooltip::Tone::Default, "its count and share, lit as the hovered part in weight, never in the good-news colour: {:?}", tip.rows);
+    assert!(matches!(&row.value, TipValue::Figure(f) if f == "20") && row.strong && row.tone == widget_core::tooltip::Tone::Default, "its count (the row prints its share), lit as the hovered part in weight, never in the good-news colour: {:?}", tip.rows);
 
     let mut ghost = m.clone();
     ghost.spec.0.hatched = Arc::from([Arc::from("part:nuclear")]);

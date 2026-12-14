@@ -5220,6 +5220,18 @@ fn a_pair_of_countries_under_an_arrow_head_reads_as_one_line_with_both_flags() {
     assert_eq!(row.value.printed().0, "United Kingdom \u{2192} Greater Italy");
     assert_eq!((row.art.map(|a| a.short.to_string()), row.pair_art.map(|a| a.short.to_string())), (Some("ENG".to_owned()), Some("ITA".to_owned())), "with each country's flag");
     assert!(crate::family::pair_row(&crate::facts::compose(&m, 0, crowd.index(), None)).is_none(), "a list under a plain head stays a list");
+
+    let mut t = TableBuilder::new(1);
+    let giver = t.who("giver", "Giver").id();
+    let receiver = t.who("receiver", "Receiver").keep().id();
+    let delivered = t.figure("delivered", "Delivered", Format::Integer).id();
+    t.row("l").who(giver, Who::named("United States").art(flag("USA"))).who(receiver, Who::named("United Kingdom").art(flag("ENG"))).value(delivered, known(22_227_332));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&Kit::new(), &m, None, &TableState::default(), body(900.0, 300.0));
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("l"))).unwrap();
+    assert_eq!(tip.title, "United States \u{2192} United Kingdom", "a country beside its partner country is one pair in the heading");
+    assert_eq!((tip.art.as_ref().map(|a| a.short.to_string()), tip.pair_art.as_ref().map(|a| a.short.to_string())), (Some("USA".to_owned()), Some("ENG".to_owned())));
+    assert!(!tip.title_seen && tip.lines().iter().all(|r| r.label != "Receiver"), "and the partner is not said again below it: {:?}", tip.lines());
 }
 
 #[test]

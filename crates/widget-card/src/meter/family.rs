@@ -142,7 +142,7 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
     let sub = facts.sub.map(|s| text_of(s, "Detail").spoken);
-    let seen = l.placed(target.row()).filter(|p| !p.row.shortened()).map(|p| widget_core::tooltip::Seen::of([p.row.spoken.name.as_str(), p.row.spoken.printed.as_str()]).at(model.hour));
+    let seen = l.placed(target.row()).map(|p| widget_core::tooltip::Seen::of(&p.row.said).at(model.hour));
     let tip = Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture).sub(sub);
     Some(match seen {
         Some(seen) => tip.beyond(&seen),

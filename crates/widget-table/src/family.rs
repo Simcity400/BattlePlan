@@ -489,6 +489,16 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         rows.extend(placed.and_then(|p| facts::rank_row(p.rank, None)));
     }
     let out = |column: usize| placed.and_then(|p| p.outs.iter().find(|o| o.column == column));
+    let flag_of = |column: usize| match model.rows().cell(row, column) {
+        crate::model::TableCell::Who(w) => w.art.clone().filter(widget_core::Art::is_flag).map(|art| (art, name_of(&w.name).drawn)),
+        _ => None,
+    };
+    let partner = flag_of(crate::model::INFO + 1).and_then(|_| {
+        (crate::model::INFO + 2..model.columns().len()).find_map(|column| {
+            let look = model.look(column);
+            (look.kind == Kind::Who && !look.hideable && !look.hidden).then(|| flag_of(column).map(|found| (column, found))).flatten()
+        })
+    });
     let mut listed = Vec::new();
     let mut said: Vec<String> = Vec::new();
     let sorted = l.sort.map(|(c, _)| usize::from(c)).filter(|&c| c > 0 && c < model.columns().len());
@@ -499,6 +509,9 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             continue;
         }
         if model.columns()[column].label.is_empty() && look.kind != Kind::Date {
+            continue;
+        }
+        if partner.as_ref().is_some_and(|(paired, _)| *paired == column) {
             continue;
         }
         let focus = matches!(target, TableTarget::Cell(_, c) if *c == model.columns()[column].key);
@@ -531,8 +544,12 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         crate::model::TableCell::Who(w) => w.art.clone(),
         _ => None,
     };
-    let named = matches!(out(crate::model::INFO + 1), Some(o) if !o.partial) && !info.tip_title.as_ref().is_some_and(|t| **t != *name.drawn);
-    let tip = Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).note(info.tip_note.as_deref().map(str::to_owned));
+    let named = partner.is_none() && matches!(out(crate::model::INFO + 1), Some(o) if !o.partial) && !info.tip_title.as_ref().is_some_and(|t| **t != *name.drawn);
+    let (title, pair_art) = match partner {
+        Some((_, (flag, other))) => (format!("{title}{PAIR}{other}"), Some(flag)),
+        None => (title, None),
+    };
+    let tip = Tooltip { pair_art, ..Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).note(info.tip_note.as_deref().map(str::to_owned)) };
     let title_seen = named || seen.says(&tip.title);
     Some(Tooltip { title_seen, hour_seen: info.hour.is_none(), ..tip }.told())
 }

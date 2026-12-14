@@ -157,10 +157,6 @@ impl Family for Card {
     }
 }
 
-fn whole(marks: &[crate::draw::Mark]) -> bool {
-    !marks.iter().any(|m| matches!(m, crate::draw::Mark::Text { text, .. } if text.truncated || text.glyphs.is_empty()))
-}
-
 pub(crate) fn dashes<'a>(cells: impl IntoIterator<Item = &'a widget_core::model::Cell>) -> Option<std::sync::Arc<str>> {
     let mut reasons: Vec<&widget_core::value::Reason> = Vec::new();
     for cell in cells {
@@ -185,8 +181,8 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let mut rows = facts.tip_rows();
             rows.extend(crate::facts::tip_rows(&model.tips, &crate::model::tip::hero(key)));
             let tip = Tooltip::new(facts.title(), hour, rows, l.hero_rect(key)?).art(facts.art.cloned());
-            Some(match l.head.heroes.iter().find(|h| &h.key == key).filter(|h| whole(&h.drawn.marks)) {
-                Some(h) => tip.beyond(&widget_core::tooltip::Seen::of([h.drawn.spoken.name.as_str(), h.drawn.spoken.printed.as_str(), facts.label]).at(model.hour)),
+            Some(match l.head.heroes.iter().find(|h| &h.key == key) {
+                Some(h) => tip.beyond(&widget_core::tooltip::Seen::of(&h.drawn.said).at(model.hour)),
                 None => tip,
             })
         }
@@ -237,8 +233,8 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let sub = sub.or(note);
             let hour = exact.filter(|_| rows.is_empty() && sub.is_none());
             let tip = Tooltip::new(title, hour, rows, anchor).art(art).sub(sub);
-            Some(match l.placed(key).filter(|p| whole(&p.marks)) {
-                Some(p) => tip.beyond(&widget_core::tooltip::Seen::of([p.spoken.name.as_str(), p.spoken.printed.as_str()])),
+            Some(match l.placed(key) {
+                Some(p) => tip.beyond(&widget_core::tooltip::Seen::of(&p.said)),
                 None => tip,
             })
         }
