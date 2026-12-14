@@ -6932,9 +6932,7 @@ dependencies = [
 name = "game-base"
 version = "0.1.0"
 dependencies = [
- "engine-reference-values",
  "replay-spool",
- "test-unify",
 ]
 
 [[package]]
