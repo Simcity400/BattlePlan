@@ -126,9 +126,9 @@ impl TileFacts<'_> {
         }
     }
 
-    pub fn reading(&self, label: &str, legend: &Legend, hidden: &[Arc<str>]) -> TipRow {
+    pub fn reading(&self, label: &str, legend: &Legend, hidden: &[Arc<str>], unit: Option<&str>) -> TipRow {
         match &self.said {
-            Said::Figure(f) => TipRow::of(label, &exact_where_cut(f.text())),
+            Said::Figure(f) => TipRow::of(label, &exact_where_cut(f.text())).unit(unit),
             Said::Category(category, key) => {
                 let mut row = TipRow::new(label, TipValue::Text(category.map_or(*key, |c| &c.label).to_owned()));
                 row.swatch = legend.category_swatch(key);
@@ -152,8 +152,8 @@ impl TileFacts<'_> {
         }
     }
 
-    pub fn tips(&self, label: &str, legend: &Legend) -> Vec<TipRow> {
-        let Said::Parts(parts, _) = &self.said else { return vec![self.reading(label, legend, &[])] };
+    pub fn tips(&self, label: &str, legend: &Legend, unit: Option<&str>) -> Vec<TipRow> {
+        let Said::Parts(parts, _) = &self.said else { return vec![self.reading(label, legend, &[], unit)] };
         parts.iter().map(|p| {
             let mut row = TipRow::of(p.label, p.share.text());
             row.swatch = p.category.and_then(|c| legend.category_swatch(&c.key));

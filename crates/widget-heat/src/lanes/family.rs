@@ -210,7 +210,7 @@ fn reading_at(model: &LanesModel, layout: &LanesLayout, lane: &RowKey, hour: i32
     if tile.hidden(&model.spec.0.hidden) {
         return TipRow::new(label, TipValue::Text(widget_core::legend_toggle::HIDDEN.to_owned()));
     }
-    let mut row = tile.reading(label, &layout.legend, &model.spec.0.hidden);
+    let mut row = tile.reading(label, &layout.legend, &model.spec.0.hidden, model.spec.0.scale.unit.as_deref());
     row.value = scored(row.value, score);
     row
 }
@@ -290,7 +290,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
     let mut rows = match target {
         LaneTarget::Run(_, start) => {
             let run = layout.index.starting(model, lane, *start)?;
-            let mut rows = facts::tile(model, &run.tile).tips(label, &layout.legend);
+            let mut rows = facts::tile(model, &run.tile).tips(label, &layout.legend, model.spec.0.scale.unit.as_deref());
             rows.push(facts::when(run.start, run.last(model.hour)));
             rows
         }

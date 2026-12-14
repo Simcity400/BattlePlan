@@ -75,7 +75,7 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activi
     assert_eq!(gap.rows[0].label, widget_core::missing::RECORDING_GAP);
     assert!(matches!(&gap.rows[0].value, TipValue::Text(t) if !t.contains("paused")), "the gap names its dates, not its cause: {:?}", gap.rows);
     let ro = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("10"))).unwrap();
-    assert!(matches!(&ro.rows[0].value, TipValue::Partial { figure, .. } if figure == "40"), "{:?}", ro.rows);
+    assert!(matches!(&ro.rows[0].value, TipValue::Partial { figure, .. } if figure == "40 %"), "{:?}", ro.rows);
     assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Exact));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
     assert_eq!(other.rows[0].value, TipValue::Text(crate::lanes::facts::IDLE.into()), "an hour no run covers reads as no activity");
@@ -936,7 +936,7 @@ fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
     let readout_plain = |p: &Panel<HeatLanes>| {
         let tip = p.tooltip().ok_or("no tooltip")?;
         match &tip.rows[0].value {
-            TipValue::Partial { figure, .. } if figure == "40" => Ok(()),
+            TipValue::Partial { figure, .. } if figure == "40 %" => Ok(()),
             other => Err(format!("{other:?}")),
         }
     };
@@ -1475,7 +1475,7 @@ fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and
     assert!(matches!(&drilled[..], [Intent::Drill(into)] if &*into.title == "English Channel Air Superiority" && into.ids == [Arc::from("10")]), "a click on a lane drills into its region: {drilled:?}");
     let hover = (s + 10, d.layout.geo.x(s + 10));
     let card = crate::lanes::family::tooltip(&top, &crate::LanesLayout { hover: Some(hover), ..d.layout }, &LaneTarget::Lane(RowKey::from("10"))).unwrap();
-    assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
+    assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 % · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
 
     let m = scored(140, true);
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));
@@ -1609,4 +1609,38 @@ fn a_reading_the_shown_decimals_would_cut_to_a_bound_prints_its_exact_figure_in_
     assert_eq!(crate::lanes::facts::exact_where_cut(&tiny).unabbreviated, format!("{}0.04", widget_core::format::MINUS));
     let plain = widget_core::fact::printed(&Value::known(Fixed::new(-122_831, 5).unwrap()), &format);
     assert_eq!(crate::lanes::facts::exact_where_cut(&plain).unabbreviated, plain.unabbreviated, "a reading the shown decimals hold keeps its shown form");
+}
+
+#[test]
+fn the_hover_card_leads_with_the_lane_under_the_pointer_floating_or_docked() {
+    use widget_core::natural::{Pane, Plate, Reserve};
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 140, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
+    for (k, n, v) in [("1", "Northern France", 70), ("2", "Belarus", 40), ("3", "Novgorod", 55), ("4", "Karelia", 20)] {
+        b.lane(k, LaneHead::named(n));
+        b.run(k, s, None, level(known(v)));
+    }
+    let distinct = b.build().unwrap();
+    for docked in [false, true] {
+        let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (1100.0, 300.0));
+        p.set_body(widget_core::Body::Picture);
+        p.set_model(distinct.clone(), None);
+        if docked {
+            p.set_plate(Some(Plate::Pane(Reserve::Beside(320.0), Pane::Details)));
+        }
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &widget_core::Clock::still(0.0));
+        let l = p.layout().unwrap();
+        assert_ne!(l.visible.first().map(|lane| lane.key.clone()), Some(RowKey::from("3")), "the pointed lane is not the first");
+        let lane = l.placed(&RowKey::from("3")).unwrap();
+        let tile = lane.done.first().or(lane.live.first()).unwrap().rect.to;
+        let at = Point::new(tile.centre().x, tile.centre().y + lane.top + l.geo.rows_top - l.scroll);
+        let _ = p.pointer_move(&cx, at);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &widget_core::Clock::still(0.0));
+        let tip = if docked { p.details().expect("a docked card") } else { p.tooltip().expect("a hover card") };
+        assert_eq!((tip.rows[0].label.as_str(), tip.rows[0].strong), ("Novgorod", true), "docked {docked}: the lane under the pointer leads the card, marked as the hovered lane: {:?}", tip.rows);
+    }
 }
