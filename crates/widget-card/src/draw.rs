@@ -834,7 +834,7 @@ fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&crate::meter::Facts<'_>>,
 pub fn row(f: &mut RowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, specs: (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, (slot, folded, ruled, head, dated): (Slot, bool, bool, Option<&str>, Option<&str>), cx: &Ctx<'_>) -> DrawnRow {
     let head = head.filter(|_| geo.figure_w > 0.0);
     match f {
-        RowFacts::Section(s) => section(s, slot, (folded, ruled), head.or(dated).map(|h| (h, figure_edge(geo, slot, cx))), cx),
+        RowFacts::Section(s) => section(s, slot, (folded, ruled), dated.or(head).map(|h| (h, figure_edge(geo, slot, cx))), cx),
         RowFacts::Item(i) => item(i, later, specs, geo, (slot, head), cx),
         RowFacts::List(l) => list(l, geo, slot.height, cx),
         RowFacts::Meter(m) => meter_row(m, later, specs.1, geo, slot.height, cx),

@@ -2112,7 +2112,7 @@ impl Families {
             return false;
         }
         let said = |row: usize| self.printed[row * self.columns + column].as_str();
-        let filler = |text: &str| text.is_empty() || text == crate::facts::NONE;
+        let filler = |text: &str| text.is_empty() || text == crate::facts::NONE || text == "\u{2014}";
         let named = model.look(column).kind == Kind::Text && column != crate::model::INFO + 1 && said(row) == self.printed[row * self.columns + crate::model::INFO + 1];
         let (cell, above) = (model.rows.cell(row, column), model.rows.cell(p, column));
         self.shared[p * self.columns + column] || (filler(said(row)) && !filler(said(p))) || (!cell.applies() && above.applies()) || named
