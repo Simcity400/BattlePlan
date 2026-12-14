@@ -183,7 +183,6 @@ fn reference_half(half: Half) -> &'static ThemeHalf {
     .unwrap_or_else(|| unreachable!("every built-in theme has both variants"))
 }
 
-/// A new variant for `half`: the reference theme's canvas for that scheme, with the other variant's accent and glow.
 pub fn new_variant(theme: &Theme, half: Half) -> Theme {
     let mut values = reference_half(half).clone();
     if let Some(other) = theme.half(half.other()) {
@@ -752,7 +751,6 @@ fn kind_of(backdrop: Option<&Backdrop>) -> GroundKind {
     }
 }
 
-/// Which backdrop a control edits: the whole window's, or the main view's own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Place {
     Window,
@@ -1014,7 +1012,6 @@ fn fonts(m: &mut Menu<'_>, theme: &Theme, installed: Option<&[scene_text::Instal
     }
 }
 
-/// Leave the editor from `button`: at once when nothing is unsaved, after a confirmation otherwise.
 fn leave(m: &mut Menu<'_>, button: &egui::Response, (app, theme): (&App, &Theme), acts: &mut Vec<Act>) {
     let cancel = || Act::app(AppEvent::Theme(ThemeEvent::Cancel));
     if app.theme().unsaved().is_none() {

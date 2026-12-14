@@ -406,7 +406,6 @@ pub fn parse(bytes: &[u8], stem: &str) -> Result<Theme, String> {
     read_text(bytes, stem)
 }
 
-/// Read a BattlePlan theme file, an older theme file or a VS Code colour theme, from a file, a drop or a paste.
 pub fn read_text(bytes: &[u8], stem: &str) -> Result<Theme, String> {
     if bytes.len() as u64 > THEME_BYTES {
         return Err(TOO_LARGE.to_owned());
@@ -504,7 +503,6 @@ pub fn backdrop_image(data: &Path, name: &str, largest: u32) -> Result<Pixels, S
     Ok(Pixels { name: name.to_owned(), size, rgba: rgba.into() })
 }
 
-/// A stored image read as straight RGBA for drawing as art, or why it can’t be.
 pub fn stored_rgba(data: &Path, name: &str, largest: u32) -> Result<([u32; 2], Vec<u8>), String> {
     off_frame();
     if !app_state::look::stored_name(name) {

@@ -14,7 +14,6 @@ pub const DIM: std::ops::RangeInclusive<u8> = 0..=90;
 pub const DIM_DEFAULT: u8 = 55;
 pub const BLUR: std::ops::RangeInclusive<u8> = 0..=40;
 
-/// How far a dim percentage mixes an image toward the canvas, from 0 to 1.
 pub fn dim_share(dim: u8) -> f32 {
     f32::from(dim.min(*DIM.end())) / 100.0
 }

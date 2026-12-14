@@ -21,7 +21,6 @@ pub const NO_ICONS: &str = "No icons match.";
 pub const IMAGE_COLOURS: &str = "An image keeps its own colours.";
 pub const ICON_MENU: &str = "Icon";
 
-/// What an icon style belongs to: every widget of one kind, or one sidebar row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     Widget(String),
@@ -61,7 +60,6 @@ impl Target {
         }
     }
 
-    /// The settings with this target's style changed by `edit`; a style left empty is removed.
     pub fn with(&self, settings: &Settings, edit: impl FnOnce(&mut IconStyle)) -> Settings {
         let mut next = settings.clone();
         let styles = match self {
@@ -79,7 +77,6 @@ impl Target {
     }
 }
 
-/// How a styled icon is drawn: a glyph in an ink of its own or the default ink, or a stored image.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Drawn {
     Glyph(Icon, Option<scene_marks::Color>),
@@ -113,7 +110,6 @@ pub enum Choice {
     Reset,
 }
 
-/// The menu entries that edit a target's icon, to add to the menu that target already has.
 pub fn entries(settings: &Settings, target: &Target) -> Vec<(Choice, MenuItem<'static>)> {
     let style = target.style(settings);
     let image = matches!(style.icon, Some(Chosen::Image(_)));
@@ -139,7 +135,6 @@ fn id() -> egui::Id {
     egui::Id::new("icon style popover")
 }
 
-/// Carry out a chosen entry: open the icon or colour popover, ask for an image, or reset.
 pub fn choose(ctx: &egui::Context, settings: &Settings, (target, label): (Target, &str), anchor: egui::Rect, choice: Choice, acts: &mut Vec<Act>) {
     match choice {
         Choice::Icon | Choice::Colour => {
@@ -152,7 +147,6 @@ pub fn choose(ctx: &egui::Context, settings: &Settings, (target, label): (Target
     }
 }
 
-/// The open icon or colour popover, drawn each frame while one is open.
 pub fn popover(ctx: &egui::Context, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
     if !kit_ui::popover_is_open(ctx, id()) {
         return;

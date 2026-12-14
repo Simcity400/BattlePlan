@@ -168,7 +168,6 @@ pub struct Side {
     pub icons: SideIcons,
 }
 
-/// The sidebar's own rows as the user styled them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SideIcons {
     pub map: crate::icon_style::Drawn,

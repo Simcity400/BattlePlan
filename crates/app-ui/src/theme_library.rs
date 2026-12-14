@@ -104,7 +104,6 @@ impl CardAct {
     }
 }
 
-/// Read a theme the user pasted, as an imported file is read.
 pub fn pasted(text: &str, settings: &Settings) -> Result<Theme, String> {
     let theme = app_base::theme_file::read_text(text.trim().as_bytes(), PASTED)?;
     if let Some(saved) = settings.themes.iter().find(|saved| saved.id == theme.id) {
@@ -117,7 +116,6 @@ fn import_id() -> egui::Id {
     egui::Id::new("import theme popover")
 }
 
-/// The Import button's popover: paste a theme, choose a file, or drop one on the window.
 pub fn import(m: &mut Menu<'_>, opener: &egui::Response, app: &app_state::app::App, acts: &mut Vec<Act>) {
     let ctx = m.ctx();
     let id = import_id();

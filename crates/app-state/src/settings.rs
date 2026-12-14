@@ -38,7 +38,6 @@ pub enum FrameRate {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CountryColours {
-    /// Stored as `Fixed`, the name earlier builds wrote for the same choice.
     #[default]
     #[serde(rename = "Fixed")]
     Adjusted,

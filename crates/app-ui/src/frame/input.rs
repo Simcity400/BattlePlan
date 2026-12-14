@@ -669,7 +669,6 @@ fn side_icon_menu_id() -> egui::Id {
     egui::Id::new("sidebar icon menu")
 }
 
-/// A right-click (or Shift+F10) on Campaign Map, Analytics or Library opens its icon menu; pages carry the same entries in their own menu.
 fn side_icon_asked(ctx: &egui::Context, ctl: Ctl, response: &egui::Response) {
     let (key, label) = match ctl {
         Ctl::Map => (crate::icon_style::MAP, crate::chrome::CAMPAIGN_MAP),

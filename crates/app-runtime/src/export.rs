@@ -321,7 +321,6 @@ impl Source {
     }
 }
 
-/// The icon the user chose for each widget kind, and its ink, replacing the catalogue's.
 pub(crate) fn with_icons(presentations: &mut BTreeMap<PlacementId, dashboard_engine::Presentation>, placements: &[Placement], icons: &BTreeMap<String, app_state::settings::IconStyle>) {
     for placement in placements {
         let (Some(style), Some(presentation)) = (icons.get(&placement.view.kind), presentations.get_mut(&placement.id)) else { continue };

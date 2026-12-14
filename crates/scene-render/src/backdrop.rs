@@ -38,7 +38,6 @@ pub struct BackdropSpec {
     pub main: Option<MainGround>,
 }
 
-/// The ground behind the main view, drawn inside `rect` (physical pixels) in place of the window's own.
 #[derive(Clone, PartialEq, Debug)]
 pub struct MainGround {
     pub rect: [f32; 4],
@@ -46,7 +45,6 @@ pub struct MainGround {
     pub image: Option<BackdropImage>,
 }
 
-/// A picture drawn over the canvas, covering the window. `rgba` is premultiplied; `dim` mixes it toward the canvas and `blur` is a Gaussian sigma in physical pixels.
 #[derive(Clone, Debug)]
 pub struct BackdropImage {
     pub name: String,

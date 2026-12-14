@@ -20,7 +20,6 @@ pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw fla
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
 pub const STORED_PREFIX: &str = "stored-image/1/";
 
-/// An image the user gave BattlePlan (an icon or a backdrop), drawn from its images folder whatever recording is open.
 pub fn stored(name: &str, short: &str) -> widget_core::art::Art {
     widget_core::art::Art::new(format!("{STORED_PREFIX}{name}"), short)
 }
@@ -71,7 +70,6 @@ pub trait Loader: Send + Sync {
     }
 }
 
-/// Load a handle: a stored image from the data folder, anything else through the recording's loader.
 pub fn load(loader: Option<&dyn Loader>, data: &Path, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
     match (stored_name(handle), loader) {
         (Some(name), _) => load_stored(data, name, size),

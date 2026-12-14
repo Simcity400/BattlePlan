@@ -720,7 +720,6 @@ pub struct FrameContent {
     pub title: String,
     pub short: Option<String>,
     pub icon: Option<Art>,
-    /// The ink a glyph icon is drawn in when the user chose one; the frame's own icon ink otherwise.
     pub icon_ink: Option<scene_marks::Color>,
     pub summary: Option<String>,
     pub country: Option<CountryChip>,

@@ -22,7 +22,6 @@ fn lit(ground: &app_state::settings::Ground) -> bool {
     matches!(ground.backdrop, app_state::settings::Backdrop::Ambient | app_state::settings::Backdrop::Image(_))
 }
 
-/// The ground a page is drawn on, read once from the theme so an export can carry it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageGround {
     pub lit: bool,
