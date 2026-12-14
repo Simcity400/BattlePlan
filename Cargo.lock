@@ -808,6 +808,7 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
+ "widget-data",
 ]
 
 [[package]]
@@ -12172,6 +12173,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "test-unify",
+ "widget-data",
  "widget-models",
  "windows-sys 0.61.2",
 ]

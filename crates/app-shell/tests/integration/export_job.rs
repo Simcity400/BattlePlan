@@ -88,13 +88,13 @@ fn document() -> PagesDocument {
     let mut document = Catalogue::default().document();
     let mut alpha = document.pages[0].clone();
     alpha.id = PageId(ALPHA.to_owned());
-    alpha.label = "Alpha".to_owned();
+    alpha.label = Some("Alpha".to_owned());
     alpha.layouts.truncate(1);
     alpha.current = alpha.layouts[0].id;
     alpha.layouts[0].placements = vec![placed(&catalogue, "factories", "race", 1, 0), placed(&catalogue, "army-size", "race", 2, 1)];
     let mut beta = alpha.clone();
     beta.id = PageId(BETA.to_owned());
-    beta.label = "Beta".to_owned();
+    beta.label = Some("Beta".to_owned());
     beta.layouts[0].placements = vec![placed(&catalogue, "army-size", "table", 1, 0)];
     document.pages = vec![alpha.clone(), beta];
     document.shown = alpha.id;
@@ -696,7 +696,7 @@ fn a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the
         let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: None, control: &control, work: Work { job: 9, generation: 1 } };
         let mut stages = Stages::default();
         let from_job = match app_shell::export::run(&run, &mut stages) {
-            Err(Stopped::Failed { why, partial: None }) => why,
+            Err(Stopped::Failed { why, partial: None, .. }) => why,
             Err(stopped) => panic!("the job ends failed by name with nothing held, not {}", stopped.why()),
             Ok(done) => panic!("{name} published {} without the game's folders", done.path.display()),
         };

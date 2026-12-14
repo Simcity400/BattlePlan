@@ -40,10 +40,6 @@ fn known(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
 }
 
-fn reason(r: &str) -> Reason {
-    Reason::new(r).expect("reason")
-}
-
 fn country(e: usize) -> Who {
     Who::named(NAMES[e], Paint::Series((e % 20) as u8)).art(Art::new(format!("flag:{e}"), TAGS[e]))
 }
@@ -128,7 +124,7 @@ impl Chart {
             Chart::Gaps => {
                 let v = wave(e, hour, 900.0, 0.3);
                 if e == 1 && (1400..1700).contains(&(hour - JAN_1936)) {
-                    Value::partial(Fixed::integer(i128::from(v)), reason("2 states unread"), Bound::AtLeast)
+                    Value::partial(Fixed::integer(i128::from(v)), Reason::label("2 states unread").expect("a label"), Bound::AtLeast)
                 } else {
                     known(v)
                 }

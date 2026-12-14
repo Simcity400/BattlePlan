@@ -757,7 +757,7 @@ fn course_chart(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, rows: Option<&
     if let Some(at) = hover_hour(pen, area, &plot, upto) {
         hover_line(pen, Section::Course as u8, area, &plot, at);
         let labels = [CASUALTIES, PER_DAY, MEN, DIVISIONS, PROGRESS];
-        let fmt = |value: Option<f64>| value.map_or_else(|| DASH.to_owned(), |v| if percent { format!("{}%", v.round() as i64) } else { whole(v.round() as i64) });
+        let fmt = |value: Option<f64>| value.map_or_else(|| DASH.to_owned(), |v| if percent { widget_data::format::percent_text(v.round() as i64) } else { whole(v.round() as i64) });
         let mut lines = Vec::new();
         if percent {
             lines.push(Line::Side(0, ATTACKER.to_owned(), fmt(at_hour(&all[0].points, at))));
@@ -1448,7 +1448,7 @@ fn fleet(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i3
     playhead(pen, Section::Fleet as u8, area, &plot, hour);
     if let Some(at) = hover_hour(pen, area, &plot, hour) {
         hover_line(pen, Section::Fleet as u8, area, &plot, at);
-        let lines = (0..2).map(|side| Line::Side(side, [ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| DASH.to_owned(), |v| format!("{}%", v.round() as i64)))).collect();
+        let lines = (0..2).map(|side| Line::Side(side, [ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| DASH.to_owned(), |v| widget_data::format::percent_text(v.round() as i64)))).collect();
         let x = x_of(area, &plot, f64::from(at));
         pen.card = Some(Card { anchor: Rect::new(x, area.y0, x + 1.0, area.y1), icon: None, title: format!("{} · {}", labels[usize::from(chosen)], hour_of(at)), subtitle: None, lines });
     }

@@ -8,7 +8,7 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, 
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::uncounted::Uncounted;
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
@@ -32,7 +32,7 @@ const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, categorie
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
-    version: 8,
+    version: 9,
     title: "Production lines",
     shape: Shape::Table,
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
@@ -385,7 +385,7 @@ impl ProductionLines {
                 let pct = (i128::from(raw) + 0x4000) >> 15;
                 Fixed::new(pct, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known)
             }
-            None => Value::NotRecorded(reason(EFFICIENCY_MISSING)),
+            None => Value::NotRecorded(label(EFFICIENCY_MISSING)),
         };
         let weekly = match (row.speed, row.cost) {
             (Some(speed), Some(cost)) if cost > 0 => {
@@ -403,7 +403,7 @@ impl ProductionLines {
             (None, None) => None,
         } {
             if !summary.exact {
-                Value::NotRecorded(reason(OUTPUT_INEXACT))
+                Value::NotRecorded(label(OUTPUT_INEXACT))
             } else {
                 let lost = lost.filter(|_| self.banked.get(&handle).is_some());
                 match (Fixed::new(summary.units, 0), summary.whole_life, lost) {
@@ -419,14 +419,14 @@ impl ProductionLines {
         };
         let priority = match row.priority {
             Some(p) => Fixed::new(i128::from(p) + 1, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
-            None => Value::NotRecorded(reason(PRIORITY_MISSING)),
+            None => Value::NotRecorded(label(PRIORITY_MISSING)),
         };
         let cost = match row.cost {
             Some(c) => Fixed::new(i128::from(c), 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
             None => Value::NotRecorded(reason(COST_MISSING)),
         };
         let (mio_name, mio_art, mio_key) = if row.mio == 0 {
-            (TextValue::NotApplicable(reason(NO_MIO)), Cell::Empty, no_org_key())
+            (TextValue::NotApplicable(label(NO_MIO)), Cell::Empty, no_org_key())
         } else {
             let id = lookup_organisation(
                 &self.names,

@@ -362,7 +362,7 @@ impl Journal {
 }
 
 fn days(n: i32) -> String {
-    if n == 1 { "1 day".to_owned() } else { format!("{n} days") }
+    widget_data::format::counted(n, "day", "days")
 }
 
 fn without(stretch: (i32, i32), taken: &[(i32, i32)]) -> Vec<(i32, i32)> {

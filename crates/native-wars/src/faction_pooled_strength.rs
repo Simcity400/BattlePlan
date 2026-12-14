@@ -89,7 +89,7 @@ fn share_note(part: &Value, whole: Option<Fixed>) -> Option<Readout> {
     let part_num = part.measured()?;
     let pct = (part_num.approx_f64() / whole.approx_f64() * 1_000.0).round() / 10.0;
     let primary = format_value(part, &Format::Integer, &FormatOptions::default()).ok()?.drawn;
-    Some(Readout { primary: known_text(&primary), note: Some(known_text(&format!("{pct}%"))), shortfall: None })
+    Some(Readout { primary: known_text(&primary), note: Some(known_text(&widget_data::format::percent_text(pct))), shortfall: None })
 }
 
 struct PoolSpec {
@@ -146,7 +146,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
             .as_ref()
             .and_then(|v| format_value(v, &Format::Integer, &FormatOptions::default()).ok())
             .map(|f| format!("{} manpower", f.drawn)),
-        RESOURCE_POOL => Some(format!("{} {}", rows.len(), if rows.len() == 1 { "resource" } else { "resources" })),
+        RESOURCE_POOL => Some(widget_data::format::counted(rows.len(), "resource", "resources")),
         _ => None,
     };
     for (key, row_who, row_val) in rows {

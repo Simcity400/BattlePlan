@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use dataset::rows::{holders, reason};
+use dataset::rows::{holders, label, reason};
 use dataset::{ART, NAME, State};
 use views::common::COUNTRY;
 use views::series::LABELS;
@@ -294,16 +294,14 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 let sub = match total_steps {
                     Some(0) => track_label,
                     Some(total) if unlocked >= total => {
-                        let step_word = if total == 1 { "step" } else { "steps" };
-                        known(&format!("All {total} {step_word} unlocked"))
+                        known(&format!("All {} unlocked", widget_data::format::counted(total, "step", "steps")))
                     }
                     Some(total) => match next_name {
                         Some(next) => known(&format!("Step {} Of {total} \u{00b7} {}", unlocked + 1, next.as_str())),
                         None => known(&format!("Step {} Of {total}", unlocked + 1)),
                     },
                     None => {
-                        let step_word = if unlocked == 1 { "step" } else { "steps" };
-                        known(&format!("{unlocked} {step_word} unlocked"))
+                        known(&format!("{} unlocked", widget_data::format::counted(unlocked, "step", "steps")))
                     }
                 };
                 let mut meter = b.meter(key, who, mastery, max).sub(sub);
@@ -335,7 +333,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 }
                 let _ = meter;
             } else {
-                let na = Value::NotApplicable(reason("No subdoctrine chosen"));
+                let na = Value::NotApplicable(label("No subdoctrine chosen"));
                 let meter = b.meter(key, Who::new(track_label), na.clone(), na);
                 let bank = cells[c.bank].value();
                 let meter = if bank.is_some_and(Value::is_zero) {

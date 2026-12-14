@@ -1,5 +1,6 @@
 use playback_clock::{Clock, Extent, Sample};
 use serde::{Deserialize, Serialize};
+use widget_data::format::counted;
 
 use crate::machine::{table, Event, Ignored, Kind, Machine, Nothing, Outcome, Token, Transition};
 
@@ -84,11 +85,10 @@ impl Speed {
 
     pub fn label(self) -> String {
         let hours = self.0;
-        let unit = |count: f64, name: &str| format!("{count} {name}{}/s", if count == 1.0 { "" } else { "s" });
         if hours >= 168.0 && hours % 168.0 == 0.0 {
-            unit(hours / 168.0, "week")
+            format!("{}/s", counted(hours / 168.0, "week", "weeks"))
         } else if hours >= 24.0 && hours % 24.0 == 0.0 {
-            unit(hours / 24.0, "day")
+            format!("{}/s", counted(hours / 24.0, "day", "days"))
         } else {
             format!("{} h/s", self.hours_figure())
         }

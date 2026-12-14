@@ -10,6 +10,19 @@ pub fn radius(tokens: &Tokens, role: RadiusRole) -> CornerRadius {
     CornerRadius::same(tokens.radius.get(role).round().clamp(0.0, f32::from(u8::MAX)) as u8)
 }
 
+pub fn last_resort_fonts<'a>(fonts: &mut egui::FontDefinitions, faces: impl IntoIterator<Item = (&'a str, &'static [u8], u32)>) {
+    for (name, bytes, index) in faces {
+        let key = format!("system {name}");
+        if fonts.font_data.contains_key(&key) {
+            continue;
+        }
+        fonts.font_data.insert(key.clone(), std::sync::Arc::new(egui::FontData { index, ..egui::FontData::from_static(bytes) }));
+        for list in fonts.families.values_mut() {
+            list.push(key.clone());
+        }
+    }
+}
+
 pub fn family_name(family: TypeFamily) -> &'static str {
     match family {
         TypeFamily::Interface => "interface",

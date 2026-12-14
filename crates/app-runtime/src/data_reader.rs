@@ -23,6 +23,37 @@ use super::Reads;
 
 pub const NO_SUCH_BRANCH: &str = "the recording holds no such branch";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    NoSuchBranch,
+    NoJoin,
+    Recording(super::Unopened),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    pub cause: Cause,
+    pub why: String,
+}
+
+impl Unread {
+    fn opening(error: std::io::Error) -> Self {
+        Unread { cause: Cause::Recording(super::Unopened::of(&error)), why: error.to_string() }
+    }
+}
+
+impl From<String> for Unread {
+    fn from(why: String) -> Self {
+        Unread { cause: Cause::Recording(super::Unopened::Unreadable), why }
+    }
+}
+
+impl From<&str> for Unread {
+    fn from(why: &str) -> Self {
+        why.to_owned().into()
+    }
+}
+
 const WRITTEN_ONLY: [&str; 3] = [NO_IDENTITIES, recording_facts::session::NO_TENURES, recording_facts::session::NO_COMMANDS];
 
 fn not_read_yet(text: &str) -> Option<&'static str> {
@@ -208,19 +239,19 @@ pub fn lines(reader: &recording::Reader, choices: &Choices) -> Result<Vec<(u64, 
     Ok(out)
 }
 
-pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, String> {
+pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, Unread> {
     open_for(path, branch, joins, show_hidden, None, &OpenControl::default(), &|| {})
 }
 
-fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Result<(u64, Line, timeline::Span), String> {
+fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Result<(u64, Line, timeline::Span), Unread> {
     let runs = &reader.branches().runs;
-    let choices = chosen(runs, joins)?;
+    let choices = chosen(runs, joins).map_err(|why| Unread { cause: Cause::NoJoin, why })?;
     let lines = lines(reader, &choices)?;
     let number = match branch {
         Some(number) => number,
         None => main_of(runs, &lines).ok_or("the recording holds no recorded hour")?,
     };
-    let line = lines.into_iter().find(|(id, _)| *id == number).map(|(_, line)| line).ok_or(NO_SUCH_BRANCH)?;
+    let line = lines.into_iter().find(|(id, _)| *id == number).map(|(_, line)| line).ok_or_else(|| Unread { cause: Cause::NoSuchBranch, why: NO_SUCH_BRANCH.to_owned() })?;
     let span = match (line.stretches.first(), line.stretches.last()) {
         (Some(first), Some(last)) => timeline::Span::new(first.first, last.last),
         _ => None,
@@ -228,9 +259,9 @@ fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64
     Ok((number, line, span.ok_or("the branch holds no recorded hour")?))
 }
 
-pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, request: Option<(&Instance, [i32; 2])>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, String> {
+pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, request: Option<(&Instance, [i32; 2])>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
     use replay::campaign::recorded::{Refreshed, Threads, Views};
-    let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?;
+    let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(Unread::opening)?;
     let (mut number, mut line, mut span) = history(immediate.reader(), branch, joins)?;
     let stale_before = immediate
         .reader()
@@ -241,9 +272,9 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
         && request.is_none_or(|(inst, [from, to])| from >= span.first() && to <= span.last() && needs_group(&stale_before, inst));
     let recorded = if should_refresh {
         drop(immediate);
-        let current = match Recorded::refresh_in_background(path, Threads::Global, control, on_waiting).map_err(|error| error.to_string())? {
+        let current = match Recorded::refresh_in_background(path, Threads::Global, control, on_waiting).map_err(Unread::opening)? {
             Refreshed::Updated { recorded, .. } => *recorded,
-            Refreshed::Kept(_) => Recorded::open_path_immediate(path, Threads::Global).map_err(|error| error.to_string())?,
+            Refreshed::Kept(_) => Recorded::open_path_immediate(path, Threads::Global).map_err(Unread::opening)?,
         };
         (number, line, span) = history(current.reader(), branch, joins)?;
         current

@@ -141,8 +141,8 @@ fn group_coverage_reason(outside: usize) -> Option<String> {
     if outside == 0 {
         return None;
     }
-    let noun = if outside == 1 { "country on the war roster is" } else { "countries on the war roster are" };
-    Some(format!("Partial. Figures cover only the countries listed in the recorded group. {outside} {noun} outside this group."))
+    let counted = widget_data::format::counted(outside, "country on the war roster is", "countries on the war roster are");
+    Some(format!("Partial. Figures cover only the countries listed in the recorded group. {counted} outside this group."))
 }
 
 fn read_meta(beside: &Beside<'_>) -> HashMap<String, WarMeta> {

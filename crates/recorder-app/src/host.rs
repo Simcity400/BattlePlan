@@ -16,6 +16,7 @@ pub enum AppEvent {
     Update(Box<app_update::UpdateState>),
     Reply(String, Box<Reply>),
     Access(egui_winit::accesskit_winit::Event),
+    Fonts,
     Exit,
 }
 

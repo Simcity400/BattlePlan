@@ -125,7 +125,7 @@ fn factors(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         let whole = widget_data::fact::printed(&total, &PERCENT).drawn;
         b.section(label, &format!("{label} \u{b7} {whole}"));
         if parts.is_empty() {
-            b.row(&format!("{prefix}total"), Who::unpainted(TextValue::NotRecorded(dataset::rows::reason(stability_parts::UNRECORDED))), total);
+            b.row(&format!("{prefix}total"), Who::unpainted(TextValue::NotRecorded(dataset::rows::label(stability_parts::UNRECORDED))), total);
         }
         for (key, named, _, effect) in parts {
             b.row(key, Who::unpainted(named), effect);

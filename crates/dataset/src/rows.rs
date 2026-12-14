@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use widget_data::model::{Cell, Column, RowKey, Table};
+use widget_data::value::Wording;
 use widget_data::{Bound, Fixed, Format, Reason, Value};
 
 use crate::{Descriptor, Identities, State};
@@ -11,23 +12,33 @@ const NOT_RECORDED: &str = "not recorded";
 const MAX_CACHED_REASONS: usize = 256;
 
 thread_local! {
-    static REASONS: RefCell<HashMap<Arc<str>, Reason>> = RefCell::new(HashMap::new());
+    static REASONS: RefCell<[HashMap<Arc<str>, Reason>; 2]> = RefCell::new([HashMap::new(), HashMap::new()]);
 }
 
 pub fn reason(text: &str) -> Reason {
+    worded(text, Wording::Explanation)
+}
+
+pub fn label(text: &str) -> Reason {
+    worded(text, Wording::Label)
+}
+
+fn worded(text: &str, wording: Wording) -> Reason {
+    let make = || Reason::worded(text, wording).unwrap_or_else(|_| Reason::new(NOT_RECORDED).expect("fixed reason"));
     let cached = REASONS.try_with(|cache| {
-        let mut map = cache.borrow_mut();
+        let mut maps = cache.borrow_mut();
+        let map = &mut maps[usize::from(wording == Wording::Label)];
         if let Some(reason) = map.get(text) {
             return reason.clone();
         }
-        let made = Reason::new(text).unwrap_or_else(|_| Reason::new(NOT_RECORDED).expect("fixed reason"));
+        let made = make();
         if map.len() >= MAX_CACHED_REASONS {
             map.clear();
         }
         map.insert(Arc::from(text), made.clone());
         made
     });
-    cached.unwrap_or_else(|_| Reason::new(text).unwrap_or_else(|_| Reason::new(NOT_RECORDED).expect("fixed reason")))
+    cached.unwrap_or_else(|_| make())
 }
 
 pub fn count(value: Option<i64>, missing: Option<&str>, partial: Option<&str>) -> Cell {

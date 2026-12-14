@@ -1,38 +1,17 @@
 pub use game_base::calendar::{
     DAYS_PER_WEEK, DAYS_PER_YEAR, GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
-    first_hour_of_month, game_date,
+    first_hour_of_month, game_date, month_abbreviation as short_month, month_name,
 };
 
-pub fn grouped(hour: i32) -> String {
-    let digits = hour.unsigned_abs().to_string();
-    let mut out = String::new();
-    if hour < 0 {
-        out.push('-');
-    }
-    for (at, c) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
+use crate::format::{counted, grouped};
 
 fn unknown_hour(hour: i32) -> String {
-    format!("Hour {}", grouped(hour))
+    let digits = grouped(hour.unsigned_abs());
+    if hour < 0 { format!("Hour -{digits}") } else { format!("Hour {digits}") }
 }
 
 fn named_month(month: u8) -> Option<&'static str> {
     MONTH_NAMES.get(usize::from(month.checked_sub(1)?)).copied()
-}
-
-pub fn month_name(month: u8) -> &'static str {
-    named_month(month).unwrap_or_default()
-}
-
-pub fn short_month(month: u8) -> &'static str {
-    let name = month_name(month);
-    &name[..name.len().min(3)]
 }
 
 pub fn clock(hour: i32) -> Option<GameDate> {
@@ -249,15 +228,13 @@ const DAYS_PER_MONTH: f64 = 30.4;
 
 pub fn lasted(hours: i32) -> String {
     let days = hours.max(0) / HOURS_PER_DAY;
-    let plural = |n: &str, one: &str, many: &str| if n == "1" { format!("{n} {one}") } else { format!("{n} {many}") };
     if days >= DAYS_PER_YEAR {
         let tenths = (days * 10 + DAYS_PER_YEAR / 2) / DAYS_PER_YEAR;
-        let n = if tenths % 10 == 0 { (tenths / 10).to_string() } else { format!("{}.{}", tenths / 10, tenths % 10) };
-        plural(&n, "Year", "Years")
+        if tenths % 10 == 0 { counted(tenths / 10, "Year", "Years") } else { format!("{}.{} Years", tenths / 10, tenths % 10) }
     } else if days >= MONTHS_FROM_DAYS {
-        plural(&((f64::from(days) / DAYS_PER_MONTH).round() as i32).to_string(), "Month", "Months")
+        counted((f64::from(days) / DAYS_PER_MONTH).round() as i32, "Month", "Months")
     } else {
-        plural(&days.to_string(), "Day", "Days")
+        counted(days, "Day", "Days")
     }
 }
 
@@ -283,7 +260,7 @@ pub fn span_label(hours: f64) -> String {
 pub fn missing_time(hours: i64) -> String {
     let day = i64::from(HOURS_PER_DAY);
     if hours < day + day {
-        if hours == 1 { "1 hour".to_owned() } else { format!("{hours} hours") }
+        counted(hours, "hour", "hours")
     } else {
         format!("{} days", (hours + day / 2) / day)
     }

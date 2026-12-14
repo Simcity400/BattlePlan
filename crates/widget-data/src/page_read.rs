@@ -36,7 +36,7 @@ pub struct PageNote {
 
 impl PageNote {
     pub fn value(&self) -> Option<String> {
-        self.progress.map(|(read, asked)| if asked == 1 { format!("{read} of 1 dataset read") } else { format!("{read} of {asked} datasets read") })
+        self.progress.map(|(read, asked)| format!("{read} of {} read", crate::format::counted(asked, "dataset", "datasets")))
     }
 
     pub fn fraction(&self) -> Option<f32> {

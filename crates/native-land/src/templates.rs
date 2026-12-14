@@ -274,7 +274,7 @@ impl Templates {
         }
         match by.find(template_key(slot, self.side, template)) {
             None => Value::Zero,
-            Some(row) => template::count(by.number(self.divisions, row), NOT_COUNTED),
+            Some(row) => template::count(by.number(self.divisions, row), reason(NOT_COUNTED)),
         }
     }
 

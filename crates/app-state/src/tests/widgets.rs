@@ -118,11 +118,11 @@ fn overridden_document(catalogue: &Catalogue) -> PagesDocument {
     none.options.insert("follow".into(), OptionValue::NoCountry);
     let mut ranked = placed(catalogue, "table", 7);
     ranked.table = Box::new(TableChoices { rank: Some(true), ..TableChoices::default() });
-    let layout = |id: u32, placements: Vec<Placement>| Layout { id: LayoutId(id), name: format!("Layout {id}"), placements, alignment: crate::compare::Alignment::Calendar };
+    let layout = |id: u32, placements: Vec<Placement>| Layout { id: LayoutId(id), name: Some(format!("Layout {id}")), placements, alignment: crate::compare::Alignment::Calendar };
     PagesDocument {
         pages: vec![
-            Page { id: PageId("one".into()), label: "One".into(), layouts: vec![layout(1, vec![race, chose, table, tension]), layout(2, vec![pinned, none])], current: LayoutId(1) },
-            Page { id: PageId("two".into()), label: "Two".into(), layouts: vec![layout(1, vec![ranked])], current: LayoutId(1) },
+            Page { id: PageId("one".into()), label: Some("One".into()), layouts: vec![layout(1, vec![race, chose, table, tension]), layout(2, vec![pinned, none])], current: LayoutId(1) },
+            Page { id: PageId("two".into()), label: Some("Two".into()), layouts: vec![layout(1, vec![ranked])], current: LayoutId(1) },
         ],
         shown: PageId("one".into()),
     }

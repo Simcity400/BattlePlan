@@ -98,10 +98,18 @@ impl Fix {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    StoppedEarly,
+    HoursNotRecorded,
+    NotConnected,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub tone: Tone,
     pub title: String,
+    pub problem: Option<Problem>,
     pub quantity: Option<String>,
     pub fix: Option<Fix>,
     pub reason: Option<String>,
@@ -110,7 +118,15 @@ pub struct Notice {
 
 impl Notice {
     pub fn new(tone: Tone, title: impl Into<String>) -> Self {
-        Self { tone, title: title.into(), quantity: None, fix: None, reason: None, details: None }
+        Self { tone, title: title.into(), problem: None, quantity: None, fix: None, reason: None, details: None }
+    }
+
+    pub fn is(&self, problem: Problem) -> bool {
+        self.problem == Some(problem)
+    }
+
+    pub fn problem(self, problem: Problem) -> Self {
+        Self { problem: Some(problem), ..self }
     }
 
     pub fn failed(title: impl Into<String>) -> Self {

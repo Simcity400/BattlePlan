@@ -423,7 +423,7 @@ fn day_row(m: &Moment<'_>, band: Rect, first: bool, pen: &mut Pen<'_, '_>) {
 }
 
 fn countries(n: usize) -> String {
-    if n == 1 { "1 Country".to_owned() } else { format!("{n} Countries") }
+    widget_core::format::counted(n, "Country", "Countries")
 }
 
 fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>) {

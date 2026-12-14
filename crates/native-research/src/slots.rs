@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, NOT_OPENED, ResearchFolder};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{ResearchAssignmentRow, ResearchModifierRow as M, TableId};
 use widget_data::model::{Cell, Column, Paint, RowKey};
@@ -43,7 +43,7 @@ const MODIFIERS_TABLE: u32 = TableId::ResearchModifiers.index() as u32;
 
 pub static SLOTS: Descriptor = Descriptor {
     name: "research.slots",
-    version: 1,
+    version: 2,
     title: "Research slots",
     shape: Shape::Table,
     key: "The country's TAG#slot and slot index (TAG#slot/s/{index}), or TAG#slot when the country's research read is unavailable at the hour",
@@ -1432,8 +1432,8 @@ impl Slots {
                 Cell::Text(known_text(STATUS_IDLE)),
                 Cell::Text(known_text(STATUS_IDLE)),
                 Cell::Empty,
-                Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
-                Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
+                Cell::Value(Value::NotApplicable(label(IDLE_NOT_APPLICABLE))),
+                Cell::Value(Value::NotApplicable(label(IDLE_NOT_APPLICABLE))),
                 Cell::Value(banked),
                 read_cell,
                 Cell::Empty,

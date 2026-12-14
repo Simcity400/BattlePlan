@@ -97,7 +97,7 @@ fn sample_dossier(reference: &str, name: &str, navy: bool, hour: i32) -> Arc<Com
         status: None,
         name: known_text(name),
         portrait: None,
-        portrait_missing: Some(Reason::new("Portrait not recorded").unwrap()),
+        portrait_missing: Some(Reason::label("Portrait not recorded").unwrap()),
         rank: known_text(if navy { "Captain of Tests" } else { "Marshal of Tests" }),
         country: known_text("K00"),
         flag: None,

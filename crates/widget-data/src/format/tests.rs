@@ -563,6 +563,9 @@ fn thousands_separators_and_the_decimal_mark_stay_fixed_on_every_machine() {
     assert_eq!(shown(f(-1_234.5), &Format::Amount), "\u{2212}1,234");
     assert_eq!(format_exact(f(1_234_567.25), &Format::Amount).unwrap(), "1,234,567.25");
     assert_eq!(format_compact(f(1_500.0), &Format::Amount).unwrap().text, "1.5K");
+    assert_eq!((grouped(999_u32), grouped(1_000_u32), grouped(u128::MAX).len()), ("999".to_owned(), "1,000".to_owned(), 51));
+    assert_eq!((grouped_signed(-1_234_567_i64), grouped_signed(i128::MIN).chars().next()), ("\u{2212}1,234,567".to_owned(), Some(MINUS)));
+    assert_eq!((counted(1_usize, "Day", "Days"), counted(0_usize, "Day", "Days"), counted(1.5, "Day", "Days")), ("1 Day".to_owned(), "0 Days".to_owned(), "1.5 Days".to_owned()));
 }
 
 #[test]

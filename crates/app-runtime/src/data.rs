@@ -182,7 +182,7 @@ fn refusal(instance: &Instance, hour: i32, found: Found) -> Failure {
         Found::Nothing => Failure::failed("data.notRecorded", format!("{instance} was not recorded at hour {}.", dated(hour))),
         Found::Outside => Failure::usage("hour.outside", format!("Hour {} {OUTSIDE}", dated(hour))),
         Found::Gap(gap) => Failure::failed("data.notRecorded", gap.reason.to_string()),
-        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Failure::failed(if why.contains("was written without") { "facts.notGiven" } else { "data.unreadable" }, why),
+        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Failure::failed("data.unreadable", why),
         Found::NotUpToDate(reason) => Failure::failed("data.notUpToDate", reason),
     }
 }
@@ -725,7 +725,7 @@ fn log_bounds(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: P
     };
     let first = match probe(from - 1, 0, 1) {
         Ok(read) => read.total,
-        Err(refused) if refused.class == app_agent::Class::Usage || refused.message.contains(OUTSIDE) => 0,
+        Err(refused) if refused.class == app_agent::Class::Usage => 0,
         Err(refused) => return Err(Failure { message: format!("{instance} before hour {from}: {}", refused.message), ..refused }),
     };
     let head_page = probe(to, 0, 1)?;
@@ -1374,13 +1374,39 @@ pub fn joins(texts: &[String]) -> Result<BTreeMap<u64, u64>, Failure> {
     Ok(out)
 }
 
-pub fn open_failure(path: &std::path::Path, error: &str) -> Failure {
-    let code = if error.contains(recording_format::refused::DEVELOPMENT_BUILD) {
-        "recording.olderFormat"
-    } else if error.contains("newer") {
-        "recording.newerFormat"
-    } else {
-        "recording.unreadable"
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unopened {
+    DevelopmentBuild,
+    NewerFormat,
+    Unreadable,
+}
+
+impl Unopened {
+    pub fn of(error: &std::io::Error) -> Self {
+        Self::refused(error.get_ref().and_then(|inner| inner.downcast_ref::<recording_format::Refused>()))
+    }
+
+    pub fn of_file(path: &std::path::Path) -> Self {
+        use std::io::Read;
+        let mut header = Vec::with_capacity(recording_format::header::HEADER_BYTES);
+        let read = std::fs::File::open(path).and_then(|file| file.take(recording_format::header::HEADER_BYTES as u64).read_to_end(&mut header));
+        Self::refused(read.ok().and_then(|_| recording_format::header::check(&header).err()).as_ref())
+    }
+
+    fn refused(refused: Option<&recording_format::Refused>) -> Self {
+        match refused {
+            Some(recording_format::Refused::DevelopmentBuild) => Unopened::DevelopmentBuild,
+            Some(recording_format::Refused::NewerFormat { .. }) => Unopened::NewerFormat,
+            _ => Unopened::Unreadable,
+        }
+    }
+}
+
+pub fn open_failure(path: &std::path::Path, error: &str, unopened: Unopened) -> Failure {
+    let code = match unopened {
+        Unopened::DevelopmentBuild => "recording.olderFormat",
+        Unopened::NewerFormat => "recording.newerFormat",
+        Unopened::Unreadable => "recording.unreadable",
     };
     Failure::failed(code, format!("The recording {} {UNREADABLE}: {error}", path.display()))
 }

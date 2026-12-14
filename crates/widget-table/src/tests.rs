@@ -117,6 +117,10 @@ fn reason(r: &str) -> Reason {
     Reason::new(r).unwrap()
 }
 
+fn label(r: &str) -> Reason {
+    Reason::label(r).unwrap()
+}
+
 fn glyphs(t: &scene_marks::ShapedText) -> String {
     t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()
 }
@@ -1103,14 +1107,14 @@ fn a_pending_name_reads_as_loading_in_print_speech_and_tooltip() {
     let name = t.who("c", "Country").id();
     let v = t.figure("v", "Value", Format::Integer).id();
     t.sort(v, Direction::Descending);
-    t.row("X").who(name, Who::new(TextValue::Pending(reason("Identity loading")))).value(v, known(3));
+    t.row("X").who(name, Who::new(TextValue::Pending(label("Identity loading")))).value(v, known(3));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(500.0, 200.0));
     let p = &d.layout.placed[0];
     assert!(texts(p).iter().any(|t| t.starts_with('\u{2026}')), "{:?}", texts(p));
     assert_eq!(p.name, "Loading");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("X"))).expect("the card gives the reason the row cannot show");
-    assert_eq!(tip.rows.iter().map(|r| &r.value).collect::<Vec<_>>(), [&TipValue::Pending("Identity loading".into())], "the name is listed as loading, and the value the row shows whole is not repeated");
+    assert_eq!(tip.rows.iter().map(|r| &r.value).collect::<Vec<_>>(), [&TipValue::Pending(label("Identity loading"))], "the name is listed as loading, and the value the row shows whole is not repeated");
 }
 
 #[test]

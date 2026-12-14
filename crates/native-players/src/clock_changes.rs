@@ -1,5 +1,5 @@
 use dataset::State;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use views::series::Labels;
 use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_data::model::{Cell, Valid};
@@ -18,12 +18,12 @@ const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::s
 fn text(cell: &Cell) -> TextValue {
     match cell {
         Cell::Text(text) => text.clone(),
-        _ => TextValue::NotRecorded(reason(NOT_STORED)),
+        _ => TextValue::NotRecorded(label(NOT_STORED)),
     }
 }
 
 fn value(cell: &Cell) -> Value {
-    cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_STORED)))
+    cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(label(NOT_STORED)))
 }
 
 fn country(labels: &Labels, cell: &Cell, hour: i32) -> Who {
@@ -40,7 +40,7 @@ fn country(labels: &Labels, cell: &Cell, hour: i32) -> Who {
         None => Who::new(match held {
             Value::NotApplicable(why) => TextValue::NotApplicable(why),
             Value::NotRecorded(why) => TextValue::NotRecorded(why),
-            _ => TextValue::NotRecorded(reason(NOT_STORED)),
+            _ => TextValue::NotRecorded(label(NOT_STORED)),
         }),
     }
 }

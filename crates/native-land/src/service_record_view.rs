@@ -1,6 +1,6 @@
 use dataset::log::Filter;
 use dataset::log_read::Page;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::{ART, NAME};
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
@@ -100,8 +100,7 @@ fn summary_figures_text(medals: &Value, killed: &Value, casualties: &Value) -> T
     let mut parts: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut push_figure = |val: &Value, singular: &str, plural: &str, label: &str| match val.measured().and_then(|v| i64::try_from(v.trunc()).ok()) {
-        Some(1) => parts.push(format!("1 {singular}")),
-        Some(n) => parts.push(format!("{n} {plural}")),
+        Some(n) => parts.push(widget_data::format::counted(n, singular, plural)),
         None => {
             let why = val.reason().map_or("not recorded", |r| r.as_str());
             missing.push(format!("{label}: {why}"));
@@ -206,7 +205,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
 
     t.row("__summary")
         .total()
-        .date(date, Value::NotApplicable(reason("Division summary")))
+        .date(date, Value::NotApplicable(label("Division summary")))
         .who(entry, summary_who)
         .flags(country, summary_flags)
         .text(place, summary_figures_text(&medals_val, &killed_val, &casualties_val))

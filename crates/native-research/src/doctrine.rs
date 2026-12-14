@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
@@ -34,7 +34,7 @@ pub const TOKEN_NOT_RECORDED: &str = "This doctrine's name was not recorded";
 
 pub static DOCTRINE: Descriptor = Descriptor {
     name: "research.doctrine",
-    version: 1,
+    version: 2,
     title: "Doctrine mastery",
     shape: Shape::Table,
     key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks",
@@ -439,7 +439,7 @@ impl Doctrine {
                     None => (
                         Cell::Empty,
                         Cell::Empty,
-                        Cell::Value(Value::NotApplicable(reason("No subdoctrine chosen"))),
+                        Cell::Value(Value::NotApplicable(label("No subdoctrine chosen"))),
                         Cell::Empty,
                         Cell::Empty,
                     ),

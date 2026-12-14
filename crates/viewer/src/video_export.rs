@@ -370,38 +370,11 @@ pub fn proportional_ui_scale(
 }
 
 pub fn format_campaign_date(hour: Hour) -> String {
-    let elapsed = i64::from(hour) - 43_800_000;
-    if elapsed < 0 {
-        return format!("Hour {hour}");
+    use game_base::calendar::{game_date, month_abbreviation};
+    match game_date(hour) {
+        Some(date) => format!("{:02} {} {} · {:02}:00", date.day, month_abbreviation(date.month), date.year, date.hour),
+        None => format!("Hour {hour}"),
     }
-    let day_index = elapsed / 24;
-    let clock = (elapsed % 24) + 1;
-    let year = day_index / 365;
-    let mut doy = day_index % 365;
-    const MONTHS: [(&str, i64); 12] = [
-        ("Jan", 31),
-        ("Feb", 28),
-        ("Mar", 31),
-        ("Apr", 30),
-        ("May", 31),
-        ("Jun", 30),
-        ("Jul", 31),
-        ("Aug", 31),
-        ("Sep", 30),
-        ("Oct", 31),
-        ("Nov", 30),
-        ("Dec", 31),
-    ];
-    let mut month_name = "Jan";
-    for (name, days) in MONTHS {
-        if doy < days {
-            month_name = name;
-            break;
-        }
-        doy -= days;
-    }
-    let day = doy + 1;
-    format!("{day:02} {month_name} {year} · {clock:02}:00")
 }
 
 struct OverlayBurner {

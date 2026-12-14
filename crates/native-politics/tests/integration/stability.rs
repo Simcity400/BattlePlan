@@ -510,7 +510,7 @@ fn stability_factors_group_each_measures_parts_under_its_total_largest_effect_fi
         ("0/1/line:tension", "World tension", 0, effect(2_762)),
         ("0/1/clamp", "Range Limit", 3, effect(-3_262)),
         ("0/1/total", "Total", stability_parts::TOTAL, effect(10_000)),
-        ("1/0/total", "Total", stability_parts::TOTAL, Cell::Value(Value::NotRecorded(Reason::new(stability_parts::UNRECORDED).unwrap()))),
+        ("1/0/total", "Total", stability_parts::TOTAL, Cell::Value(Value::NotRecorded(Reason::label(stability_parts::UNRECORDED).unwrap()))),
     ];
     for (key, name, kind, value) in parts {
         let measure = if key.as_bytes()[2] == b'0' { 0 } else { 1 };

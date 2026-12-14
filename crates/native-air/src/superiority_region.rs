@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::State;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use game_model::air_superiority::{SuperiorityState, sides_lead_and_total, superiority_state, view_lead_and_total};
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
@@ -102,7 +102,7 @@ fn readout(state: TextValue, beside: &Beside<'_>, region: u32) -> Readout {
 }
 
 fn no_activity() -> TextValue {
-    TextValue::NotApplicable(reason("No air activity"))
+    TextValue::NotApplicable(label("No air activity"))
 }
 
 pub const OUTSIDE_THEATRES: &str = "Outside selected air theatres";
@@ -246,7 +246,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
                 let (lead, total_raw) = view_lead_and_total(f_raw, e_raw);
                 let label = match superiority_state(f_raw, e_raw) {
                     Some(st) => known_text(st.label()),
-                    None => TextValue::NotApplicable(reason("No air activity")),
+                    None => TextValue::NotApplicable(label("No air activity")),
                 };
                 (true, lead, total_raw, Value::known(total_fixed), friendly, enemy, label)
             }
@@ -494,7 +494,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
                     known_text(SuperiorityState::Contested.label())
                 }
             }
-            _ => TextValue::NotApplicable(reason("No air activity")),
+            _ => TextValue::NotApplicable(label("No air activity")),
         };
         entries.push(SideRegion {
             region,

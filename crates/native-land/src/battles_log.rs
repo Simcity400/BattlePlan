@@ -60,7 +60,7 @@ const NO_PLACE: &str = "Battle province not recorded";
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "land.battles-log",
-    version: 7,
+    version: 8,
     title: "Land battles",
     shape: Shape::Log,
     key: "One occurrence per land battle (combat, start_hour), born when first observed in LandBattles or LandBattleEnds and amended as casualties, sides, divisions and the outcome arrive; a battle seen only by its result takes its sides and division counts from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions",

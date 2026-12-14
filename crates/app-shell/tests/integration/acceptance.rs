@@ -1073,7 +1073,7 @@ mod fixture {
         let mut document = Catalogue::default().document();
         let page = &mut document.pages[0];
         page.id = PageId(PAGE.to_owned());
-        page.label = LABEL.to_owned();
+        page.label = Some(LABEL.to_owned());
         page.layouts[0].placements = placements.collect();
         document.shown = page.id.clone();
         document
@@ -1156,7 +1156,7 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     let first = document.pages[0].clone();
     let mut second = first.clone();
     second.id = PageId("second".into());
-    second.label = "Second".into();
+    second.label = Some("Second".into());
     let shared = first.layouts[0].placements[0].clone();
     let other = fixture::placement(fixture::VIEWS.len() - 1, 90, Cell { x: app_state::layout::Share::new(1, 2), y: 0, w: app_state::layout::Share::new(1, 2), h: 10 });
     let reused = first.layouts[0].placements[1].clone();
@@ -1280,7 +1280,10 @@ fn sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine() {
     let asking = run.snapshot("asking.json");
     assert!(find(&asking, "Delete “Logistics”?").is_some(), "deleting asks first");
     assert_eq!(labels(&end["app"]["pages"]), defaults, "only the new page is deleted");
-    assert_eq!(labels(&written_pages(&run)["pages"]), defaults, "the deletion is saved");
+    let written = written_pages(&run);
+    let ids: Vec<&str> = written["pages"].as_array().unwrap().iter().map(|page| page["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, app_shell::catalogue::build().pages.iter().map(|page| page.id.0.as_str()).collect::<Vec<_>>(), "the deletion is saved");
+    assert!(written["pages"].as_array().unwrap().iter().all(|page| page.get("label").is_none()), "a built-in page name is not saved as the user's: {written:#}");
 }
 
 #[test]
@@ -1379,7 +1382,7 @@ fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
     assert!(find(&titled, RESET_WIDGET).is_some(), "a custom title can be reset");
     let reset = run.snapshot("reset.json");
     assert!(entry(&reset, placement)["undo_seconds"].as_f64().unwrap() > 5.0, "{:#}", entry(&reset, placement));
-    assert_eq!(entry(&reset, placement)["title"], Value::Null, "the reset took the default title");
+    assert_eq!(entry(&reset, placement)["title"], entry(&probe, placement)["title"], "the reset took the default title");
     assert!(find(&reset, UNDO).is_some(), "the toast offers its undo");
     assert_eq!(entry(&end, placement)["title"], "Mine", "Undo restored it");
 }
@@ -1719,7 +1722,7 @@ fn compared_document(alignment: app_state::compare::Alignment) -> app_state::lay
     document.pages[0].layouts[0].alignment = alignment;
     let mut other = document.pages[0].clone();
     other.id = PageId("second".into());
-    other.label = "Second".into();
+    other.label = Some("Second".into());
     let mut beside = fixture::placement(7, 1, fixture::cell(0));
     beside.reads = Reads::Role(Role(1));
     other.layouts[0].placements = vec![beside];
@@ -4010,7 +4013,7 @@ fn custom_page(placements: Vec<app_state::layout::Placement>) -> app_state::layo
     let mut document = Catalogue::default().document();
     let page = &mut document.pages[0];
     page.id = PageId("custom".into());
-    page.label = "Custom".into();
+    page.label = Some("Custom".into());
     page.layouts[0].placements = placements;
     document.shown = page.id.clone();
     document

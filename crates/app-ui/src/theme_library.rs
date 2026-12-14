@@ -75,6 +75,25 @@ pub const EDIT: &str = "Edit Theme";
 pub const EXPORT: &str = "Export Theme";
 pub const DELETE: &str = "Delete Theme";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CardAct {
+    Duplicate,
+    Edit,
+    Export,
+    Delete,
+}
+
+impl CardAct {
+    fn label(self) -> &'static str {
+        match self {
+            CardAct::Duplicate => DUPLICATE,
+            CardAct::Edit => EDIT,
+            CardAct::Export => EXPORT,
+            CardAct::Delete => DELETE,
+        }
+    }
+}
+
 struct Card<'a> {
     theme: &'a Theme,
     subtitle: &'a str,
@@ -152,13 +171,14 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
             if !card.built_in {
                 m.filler();
             }
-            let actions: &[(Icon, &str, bool)] = if card.built_in { &[(Icon::Copy, DUPLICATE, false)] } else { &[(Icon::Copy, DUPLICATE, false), (Icon::Edit, EDIT, false), (Icon::Upload, EXPORT, false), (Icon::Trash, DELETE, true)] };
-            for &(icon, label, danger) in actions {
+            let actions: &[(Icon, CardAct, bool)] = if card.built_in { &[(Icon::Copy, CardAct::Duplicate, false)] } else { &[(Icon::Copy, CardAct::Duplicate, false), (Icon::Edit, CardAct::Edit, false), (Icon::Upload, CardAct::Export, false), (Icon::Trash, CardAct::Delete, true)] };
+            for &(icon, act, danger) in actions {
+                let label = act.label();
                 let button = m.icon_button(id.with(label), icon, &format!("{label}: {}", theme.name), danger, crate::components::Availability::Open);
-                if label == DELETE {
+                if act == CardAct::Delete {
                     delete = page::confirm_from(m, id.with("delete"), &button, button.clicked(), DELETE_THEME_TITLE, DELETE_THEME);
                 } else if button.clicked() {
-                    pressed = Some(label);
+                    pressed = Some(act);
                 }
             }
         });
@@ -166,14 +186,14 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, format!("Theme: {}", theme.name)));
     let response = kit_ui::on_hover_tooltip(response, &m.kit, if card.built_in { card.subtitle } else { &theme.name }, true);
     match pressed {
-        Some(EDIT) => acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone(), half: page::editing_half(&m.kit) }))),
-        Some(DUPLICATE) => {
+        Some(CardAct::Edit) => acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone(), half: page::editing_half(&m.kit) }))),
+        Some(CardAct::Duplicate) => {
             let copy = page::duplicate(settings, theme);
             let mut next = settings.with_theme(copy.clone(), None);
             next.appearance.theme = copy.id;
             out.push(next);
         }
-        Some(EXPORT) => acts.push(Act::PickExport(theme.clone())),
+        Some(CardAct::Export) => acts.push(Act::PickExport(theme.clone())),
         _ if delete => out.push(settings.without_theme(&theme.id)),
         _ if response.clicked() && !chosen => {
             let mut next = settings.clone();

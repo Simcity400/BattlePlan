@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
-use widget_data::date::{format_day, grouped};
+use widget_data::date::format_day;
+use widget_data::format::grouped;
 use widget_data::model::{CodecError, Reader, Writer};
 
 use crate::fold::Seam;
@@ -248,7 +249,7 @@ impl Uncounted {
 
 fn sentence(out: &mut String, cause: Cause, count: u32, first: i32, last: i32) {
     let (from, to) = (format_day(first), format_day(last));
-    let count_text = grouped(i32::try_from(count).unwrap_or(i32::MAX));
+    let count_text = grouped(count);
     let when = if from == to { format!("on {from}") } else { format!("between {from} and {to}") };
     let _ = match (cause, count) {
         (Cause::Paused, 1) => write!(out, "Anything done while the game was paused at the load on {from} was not recorded"),

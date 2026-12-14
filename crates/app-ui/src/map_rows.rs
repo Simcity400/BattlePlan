@@ -177,7 +177,7 @@ pub fn failure_text(write: &MapWrite) -> Option<String> {
     let labels: Vec<String> = write.unsaved.iter().map(|choice| sentence(choice_label(*choice))).collect();
     let text = match widget_core::format::listed(&labels) {
         None => "Couldn’t save that change.".to_owned(),
-        Some(named) => format!("Couldn’t save your {} to {}.", if labels.len() == 1 { "change" } else { "changes" }, named),
+        Some(named) => format!("Couldn’t save your {} to {}.", widget_core::format::plural(labels.len(), "change", "changes"), named),
     };
     Some(text)
 }

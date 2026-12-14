@@ -428,7 +428,7 @@ impl Painter<'_> {
         self.lens(b, Key::of("knob"), self.r(rect), 13.0 * self.s, Face::Tint, true, 1.0, self.face_shadow(Face::Tint, false), self.look.frosted());
         let d = timeline::date_at(self.state.view.playhead);
         let ink: Color = self.look.glass.face(LensFaceRole::Tint).ink.into();
-        let day = format!("{} {}", d.day, timeline::MONTHS[d.month0]);
+        let day = format!("{} {}", d.day, timeline::month(d.month0));
         let year = d.year.to_string();
         let (bold, light) = (Font::new(12.0, 600).tracked(-0.01).tabular(), Font::new(12.0, 500).tabular());
         let (sb, sl) = (self.text.shape(&day, &bold.style(self.s), None), self.text.shape(&year, &light.style(self.s), None));

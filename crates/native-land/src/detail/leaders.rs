@@ -1,5 +1,5 @@
 
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::{ART, NAME, State};
 use game_model::calendar::game_date;
@@ -462,7 +462,7 @@ fn empty_dossier(
             None,
         ),
     };
-    let portrait_missing = portrait.is_none().then(|| reason(PORTRAIT_NOT_RECORDED));
+    let portrait_missing = portrait.is_none().then(|| label(PORTRAIT_NOT_RECORDED));
     let labels = component_labels(kind);
     let components = labels.map(|label| SkillComponent { label, value: Value::NotRecorded(why.clone()) });
     CommanderDossier {
@@ -577,7 +577,7 @@ pub fn build_dossier(
     };
     let portrait_missing = match &portrait {
         Some(art) => art.why_missing().map(safe_reason),
-        None => Some(reason(PORTRAIT_NOT_RECORDED)),
+        None => Some(label(PORTRAIT_NOT_RECORDED)),
     };
     let rank = cell_text(t.cell(row, rank_c), "Commander rank was not recorded");
     let country = cell_text(t.cell(row, country_c), "Country was not recorded");

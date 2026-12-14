@@ -912,9 +912,9 @@ impl Draw<'_> {
         let height = (text_height.max(kit::button_height(kit)) + 2.0 * pad).max(kit.grown(ROW_HEIGHT));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
         let mut right = rect.right();
-        if let Some((label, enabled)) = row.and_then(|row| row.button.map(|label| (label, row.enabled))) {
+        if let Some((label, enabled, restarts)) = row.and_then(|row| row.button.map(|label| (label, row.enabled, row.restarts))) {
             let mut action_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            let kind = if label.starts_with("Restart") { Kind::Primary } else { Kind::Secondary };
+            let kind = if restarts { Kind::Primary } else { Kind::Secondary };
             let press = kit::button(&mut action_ui, kit, kind, label, enabled);
             self.focus(&press, Focus::UpdateSettings);
             if press.clicked() {
@@ -953,7 +953,7 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
     if let Some(problem) = &snapshot.problem {
         let files = problem.failure() && snapshot.session.is_some();
         let fix = problem.fix.or(files.then_some(Fix::ShowFiles));
-        let again = (problem.title == words::NOT_CONNECTED).then_some(Act::Record);
+        let again = problem.is(crate::fault::Problem::NotConnected).then_some(Act::Record);
         let earlier = snapshot.phase == Phase::Waiting && problem.failure() && problem.quantity.is_none();
         let quantity = if earlier { Some(words::LAST_SESSION.to_owned()) } else { problem.quantity.clone() };
         rows.push(("problem", Notice { fix, quantity, ..problem.clone() }, again));

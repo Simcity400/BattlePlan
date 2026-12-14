@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::level::RECORDED;
-use dataset::rows::{Population, count, reason};
+use dataset::rows::{Population, count, label, reason};
 use dataset::sided::{self, Measure};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
@@ -33,7 +33,7 @@ const UNPLACED_WHY: &str = "Some air superiority scores could not be placed on a
 
 pub static SUPERIORITY: Descriptor = Descriptor {
     name: "air.superiority",
-    version: 2,
+    version: 3,
     title: "Air superiority by region",
     shape: Shape::Table,
     key: "The country's canonical holder slot and the strategic region's recorded id (slot>region), one row per region where the country's friendly or enemy air superiority score is not zero; the companion series is keyed by (slot << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the friendly share in basis points (0..=10000), for 1 the friendly score and for 2 the enemy score in hundred-thousandths",
@@ -137,7 +137,7 @@ fn share_of(readings: &[Score]) -> ShareState {
 
 fn share_cell(state: &ShareState) -> Cell {
     Cell::Value(match *state {
-        ShareState::Absent => Value::NotApplicable(reason(NO_ACTIVITY)),
+        ShareState::Absent => Value::NotApplicable(label(NO_ACTIVITY)),
         ShareState::Known(bps) => Fixed::from_i64(i64::from(bps), 2).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
         ShareState::Missing(why) => Value::NotRecorded(reason(why)),
     })

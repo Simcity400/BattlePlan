@@ -7,7 +7,7 @@ use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seam, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::uncounted::Uncounted;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{OutputPurpose, TableId};
@@ -30,7 +30,7 @@ pub const COLUMNS: [ColumnSpec; 15] = [COUNTRY, PARENT, categories::FACTORY, cat
 
 pub static REFIT_HISTORY: Descriptor = Descriptor {
     name: "naval.refit-history",
-    version: 5,
+    version: 6,
     title: "Naval refit history",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design refitted to>/r<line handle> for each refit line of the country since the branch began, and that key /v<design refitted from> for each design its ships had on it; the type and design parts match production.spending's keys",
@@ -438,7 +438,7 @@ impl RefitHistory {
             let spent = spent.map_or_else(|| Value::NotRecorded(reason(NO_SPENDING)), |raw| partial(Fixed::new(raw, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known)));
             let refitted = match line.runs.values().try_fold(0_i128, |total, run| run.exact.then_some(run.units).flatten().map(|units| total + i128::from(units))) {
                 Some(units) => Fixed::new(units, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), |units| partial(Value::known(units))),
-                None => Value::NotRecorded(reason(INEXACT)),
+                None => Value::NotRecorded(label(INEXACT)),
             };
             let dockyards = match (line.live, line.dockyards) {
                 (true, Some(active)) => Value::known(Fixed::from(active)),

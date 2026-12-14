@@ -20,7 +20,7 @@ pub trait Frames {
     fn view(&self) -> &Shell;
     fn turn(&mut self, dt: f64, app: Vec<AppEvent>, events: Vec<egui::Event>) -> Result<(), String>;
     fn shot(&mut self) -> Result<app_capture::Shot, String>;
-    fn popout_shot(&mut self) -> Result<app_capture::Shot, String>;
+    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String>;
     fn resize(&mut self, size: [u32; 2], scale: Option<f32>) -> Result<(), String>;
     fn size(&self) -> [u32; 2];
     fn scale(&self) -> f32;
@@ -649,7 +649,8 @@ impl<F: Frames> Operator<F> {
 
     fn shot_of(&mut self, region: Option<[f32; 4]>, edge: u32, popout: bool) -> Result<Value, Failure> {
         self.turn(0.0, Vec::new(), Vec::new())?;
-        let shot = if popout { self.frames.popout_shot() } else { self.frames.shot() }.map_err(|why| if why == crate::headless::NO_POPOUT_TO_SHOOT { Failure::usage("popout.none", why) } else { Failure::failed("gpu.lost", why) })?;
+        let shot = if popout { self.frames.popout_shot() } else { self.frames.shot().map(Some) }.map_err(|why| Failure::failed("gpu.lost", why))?;
+        let shot = shot.ok_or_else(|| Failure::usage("popout.none", crate::headless::NO_POPOUT_TO_SHOOT))?;
         let ppp = self.frames.view().pixels_per_point;
         let shot = match region {
             Some(region) => crop(&shot, region, ppp)?,
@@ -796,7 +797,7 @@ impl<F: Frames> Operator<F> {
             let campaigns = app.campaigns();
             let slot = campaigns.slot(role).filter(|slot| slot.path() == Some(path)).ok_or_else(interrupted)?;
             match slot.state() {
-                Campaign::Failed { why, .. } => return Err(data::open_failure(path, why)),
+                Campaign::Failed { why, .. } => return Err(data::open_failure(path, why, data::Unopened::of_file(path))),
                 Campaign::Open { .. } if campaigns.shown_role() == Some(role) && app.sample().is_some() => return Ok(role),
                 Campaign::Opening { .. } => {}
                 _ => return Err(interrupted()),

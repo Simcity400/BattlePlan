@@ -130,7 +130,7 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     }
     let mut b = BarsBuilder::race(hour, DOCTRINES_LABEL, Format::Integer);
     b.axis(AxisChoice::Off);
-    let summary = format!("{} {}", doctrines.len(), if doctrines.len() == 1 { "doctrine" } else { "doctrines" });
+    let summary = widget_data::format::counted(doctrines.len(), "doctrine", "doctrines");
     b.caption(faction.name, Some(&summary));
     for (key, doc_who) in doctrines {
         b.row(key, doc_who, Value::NotApplicable(reason(DOCTRINE_NO_VALUE))).readout(Readout::of(known_text("Shared")));

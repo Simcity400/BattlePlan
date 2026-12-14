@@ -135,16 +135,7 @@ pub fn flag_pixels(i: usize, w: u32, h: u32, tokens: &Tokens) -> Vec<u8> {
 }
 
 fn group(n: f64) -> String {
-    let v = n.round() as i64;
-    let digits = v.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if v < 0 { format!("\u{2212}{out}") } else { out }
+    widget_core::format::grouped_signed(n.round() as i64)
 }
 
 fn compact(n: f64) -> String {

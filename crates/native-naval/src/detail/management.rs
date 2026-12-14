@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::naval_management as rules;
 use game_model::naval_yards::ship_maximum;
@@ -74,7 +74,7 @@ const NOT_HERE: &str = "Not shown here";
 
 pub static NAVAL_MANAGEMENT: Descriptor = Descriptor {
     name: "naval.management",
-    version: 1,
+    version: 2,
     title: "A country's standing naval orders at the hour",
     shape: Shape::Table,
     key: "<slot> the country; <slot>/f<fleet>; <slot>/t<task force>, with /d<ordinal> each repair detachment, /c<kind>.<ordinal> each composition entry (kind 0 intended, 1 composition count) and /s<ship> each ship on a refit line; <slot>/p<province> each repair port, with /q<ordinal> each ship queued there",
@@ -290,7 +290,7 @@ struct Row {
 
 impl Row {
     fn new(name: TextValue, kind: i64) -> Self {
-        let mut cells = vec![Cell::Value(Value::NotApplicable(reason(NOT_HERE))); NAVAL_MANAGEMENT.columns.len()];
+        let mut cells = vec![Cell::Value(Value::NotApplicable(label(NOT_HERE))); NAVAL_MANAGEMENT.columns.len()];
         for (at, spec) in NAVAL_MANAGEMENT.columns.iter().enumerate() {
             if matches!(spec.kind, CellKind::Text) {
                 cells[at] = Cell::Empty;
@@ -599,7 +599,7 @@ impl Management {
 
         listed.extend(budget_of.keys().copied());
         for slot in listed {
-            let mut out = Row::new(TextValue::NotApplicable(reason(NOT_HERE)), COUNTRY);
+            let mut out = Row::new(TextValue::NotApplicable(label(NOT_HERE)), COUNTRY);
             let budget = budget_of.get(&slot).map(|&(_, row)| row);
             let why = absent(&budgets, NO_BUDGET);
             out.value(FACTORIES, number_of(&budgets, self.c.budget[0], budget, &why));

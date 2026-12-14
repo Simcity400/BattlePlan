@@ -61,7 +61,7 @@ fn ended(run: &Run) -> TipValue {
     match run.end {
         Some(_) if run.unseen => TipValue::NotRecorded(why(UNSEEN)),
         Some(end) => date(end),
-        None => TipValue::NotApplicable(why(ONGOING)),
+        None => TipValue::NotApplicable(dataset::rows::label(ONGOING)),
     }
 }
 
