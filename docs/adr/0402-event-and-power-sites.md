@@ -65,13 +65,13 @@ Entry detours copy inputs while their objects are live. Interior taps identify a
 
 Several timed routes need script that vanilla seldom has, so a campaign without it records no calls there. That is the game's behaviour, not a lost observation.
 
-- After a timed or targeted timed entry completes or times out, the game checks `cancel_trigger` only for a definition that is not a mission. The decision parser marks a definition both as timed and as a mission for `days_mission_timeout`, and only as timed for `days_decision_timeout`. So `DecisionTimedCancelCut` and `DecisionTargetedTimedCancelCut` belong to timed decisions declared with `days_decision_timeout`. A mission's cancel trigger stops applying once it completes.
+- A timed or targeted timed entry reaches its post-completion countdown by completing with `is_good = no` or timing out with `is_good = yes`. In that countdown the game checks `cancel_trigger` only for a definition that is not a mission. The decision parser marks a definition both as timed and as a mission for `days_mission_timeout`, and only as timed for `days_decision_timeout`. So `DecisionTimedCancelCut` and `DecisionTargetedTimedCancelCut` belong to timed decisions declared with `days_decision_timeout`. A mission's cancel trigger stops applying once it completes.
 - `DecisionTimedRemoveCut` and `DecisionTargetedTimedRemoveCut` run when `remove_trigger` turns true during that post-completion countdown. `TargetedMissionRemoved` is the shared exit of the targeted timed countdown, cancel and removal.
-- These passes run on the day boundary, not every hour.
+- These passes run once a day for each country, at an hour set by its canonical slot, and again during a decision refresh.
 - `DecisionRefreshReenableBegin` opens every decision refresh outside the hourly update. The game runs one for each country that leaves a faction or whose faction is dismantled, except while loading. That refresh also takes one day off each of the country's re-enable timers, which the recording keeps.
-- `MissionReactivated` cannot run. Automatic activation looks for the mission in the timed list, and if the mission is absent it evaluates the activation trigger and timeout, then scans the same list with the same getter before appending. Nothing between the two scans writes the list, so the second scan never finds a match. The tap stays published: removing a key changes every build's relocation evidence and gains nothing at run time.
+- `MissionReactivated` cannot run. Automatic activation looks for the mission in the timed list, and if the mission is absent it evaluates the activation trigger and timeout, then scans the same list with the same getter before appending. Nothing between the two scans writes the list, so the second scan never finds a match. The tap stays published, because removing a key changes every build's relocation evidence.
 
-Game 1.20.2 (build `1ca0`) has the same structure for all of these. A probe mod drove each route under the recorder CLI, and a save at the following hour matched every country's recorded decision containers.
+Game 1.20.2 (build `1ca0`) has the same structure for all of these. A probe mod drove the six reachable routes under the recorder CLI. After the two cancel cuts, a save matched all 439 recorded decision registries. The earlier removal and refresh checkpoints matched the probing country's containers.
 
 ### Enclosing decision writers
 
