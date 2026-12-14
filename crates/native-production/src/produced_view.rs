@@ -179,13 +179,13 @@ fn chosen_countries(options: &Options, produced: &Produced) -> Option<Vec<usize>
 fn percent(share: f64) -> String {
     let p = share * 100.0;
     if p >= 10.0 {
-        format!("{p:.0}%")
+        widget_data::format::percent_text(format_args!("{p:.0}"))
     } else if p >= 1.0 {
-        format!("{}%", (p * 10.0).round() / 10.0)
+        widget_data::format::percent_text((p * 10.0).round() / 10.0)
     } else if p > 0.0 {
-        "<1%".to_owned()
+        format!("<{}", widget_data::format::percent_text(1))
     } else {
-        "0%".to_owned()
+        widget_data::format::percent_text(0)
     }
 }
 

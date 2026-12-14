@@ -139,8 +139,7 @@ fn withheld(population: &Population) -> Option<String> {
     match (&population.refused, population.unplaced) {
         (Some(why), _) => Some(why.as_str().to_owned()),
         (None, 0) => None,
-        (None, 1) => Some("1 country's power spending is not placed.".to_owned()),
-        (None, n) => Some(format!("{n} countries' power spending is not placed.")),
+        (None, n) => Some(format!("{} power spending is not placed.", widget_data::format::counted(n, "country's", "countries'"))),
     }
 }
 

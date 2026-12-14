@@ -72,7 +72,7 @@ pub fn reaches(key: Key) -> &'static str {
 }
 
 pub fn widgets_count(count: usize) -> String {
-    if count == 1 { "1 Widget".to_owned() } else { format!("{count} Widgets") }
+    widget_core::format::counted(count, "Widget", "Widgets")
 }
 
 pub fn overridden_head(count: usize) -> String {

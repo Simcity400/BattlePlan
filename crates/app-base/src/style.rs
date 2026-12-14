@@ -97,6 +97,7 @@ pub fn fonts_for(families: &scene_text::Families, catalogue: Option<&scene_text:
     for family in [TypeFamily::Diagnostics, TypeFamily::Figures] {
         fonts.families.insert(FontFamily::Name(family_name(family).into()), lead(&chosen[family.index()], mono));
     }
+    chrome_controls::text::last_resort_fonts(&mut fonts, scene_text::cjk_faces_ready().unwrap_or_default().iter().map(|face| (face.name.as_str(), (*face.data).as_ref(), face.index)));
     fonts
 }
 

@@ -82,7 +82,7 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, i
                     m.setting_row(crate::settings_map::MAP_SCALE, Height::Row, |m| {
                         let game = app_state::settings::map_percent(inputs.game.map_scale);
                         let mut shown = f64::from(game);
-                        let reason = format!("{}: {game}%", crate::map_rows::FOLLOWING_GAME);
+                        let reason = format!("{}: {}", crate::map_rows::FOLLOWING_GAME, widget_core::format::percent_text(game));
                         m.range(scale_id(), &mut shown, &crate::settings_page::percent_steps(&app_state::settings::MAP_SCALE), crate::settings_map::MAP_SCALE, Availability::Held(&reason));
                     });
                 }

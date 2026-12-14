@@ -1760,7 +1760,7 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             if st.show_dividers {
                 p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
             }
-            p.name = format!("{spoken}, {count} {}", if count == 1 { "row" } else { "rows" });
+            p.name = format!("{spoken}, {}", widget_core::format::counted(count, "row", "rows"));
         }
         LineKind::Gap(from, through) => {
             let Some((kind, words, spoken)) = gap_said(model, from, through) else { return };

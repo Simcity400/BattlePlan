@@ -122,23 +122,21 @@ fn progress_text(cells: &[Cell], hour: i32) -> TextValue {
             (Some(s), Some(days)) => {
                 let elapsed = (game_day(hour) - game_day(s)).max(0);
                 let remaining = (days - elapsed).max(0);
-                let unit = if remaining == 1 { "day left" } else { "days left" };
-                Text::new(format!("{remaining} {unit}")).map_or_else(|_| TextValue::NotRecorded(reason("Execution progress could not be formatted")), TextValue::Known)
+                Text::new(widget_data::format::counted(remaining, "day left", "days left")).map_or_else(|_| TextValue::NotRecorded(reason("Execution progress could not be formatted")), TextValue::Known)
             }
             _ => TextValue::NotRecorded(reason("Execution progress was not recorded")),
         },
         Some(STATUS_PREPARING) => match &cells[PREPARATION] {
             Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
             Cell::Value(v) => match v.measured() {
-                Some(pct) => Text::new(format!("{}% prepared", pct.trunc())).map_or_else(|_| TextValue::NotRecorded(reason("Preparation could not be formatted")), TextValue::Known),
+                Some(pct) => Text::new(format!("{} prepared", widget_data::format::percent_text(pct.trunc()))).map_or_else(|_| TextValue::NotRecorded(reason("Preparation could not be formatted")), TextValue::Known),
                 None => TextValue::NotRecorded(v.reason().cloned().unwrap_or_else(|| reason("Preparation was not recorded"))),
             },
             _ => TextValue::NotRecorded(reason("Preparation was not recorded")),
         },
         Some(STATUS_COMPLETED | STATUS_ENDED) => match duration {
             Some(days) => {
-                let unit = if days == 1 { "day" } else { "days" };
-                Text::new(format!("{days} {unit}")).map_or_else(|_| TextValue::NotRecorded(reason("Operation length could not be formatted")), TextValue::Known)
+                Text::new(widget_data::format::counted(days, "day", "days")).map_or_else(|_| TextValue::NotRecorded(reason("Operation length could not be formatted")), TextValue::Known)
             }
             None if status.text().map(|t| t.as_str()) == Some(STATUS_ENDED) && start.is_none() => TextValue::NotApplicable(reason("Ended before starting execution")),
             None => TextValue::NotRecorded(reason("Operation length was not recorded")),

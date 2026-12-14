@@ -2,7 +2,7 @@ mod atlas;
 mod fonts;
 
 pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
-pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, ThemeFace, bundled_fonts, tabular_primary_font, theme_faces};
+pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, SystemFace, ThemeFace, bundled_fonts, cjk_faces, cjk_faces_ready, tabular_primary_font, theme_faces};
 
 use fonts::{Fonts, Source};
 use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};

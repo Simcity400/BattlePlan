@@ -67,11 +67,11 @@ pub fn size(bytes: u64) -> String {
 }
 
 pub fn hours_text(hours: u64) -> String {
-    if hours == 1 { "1 Hour".to_owned() } else { format!("{hours} Hours") }
+    widget_core::format::counted(hours, "Hour", "Hours")
 }
 
 fn loads_text(loads: usize) -> String {
-    if loads == 1 { "1 Load".to_owned() } else { format!("{loads} Loads") }
+    widget_core::format::counted(loads, "Load", "Loads")
 }
 
 pub fn date_text(hour: Option<i32>) -> Option<String> {
@@ -592,7 +592,7 @@ pub fn version(state: Option<&UpdateState>, pending: bool) -> Version {
     let enabled = !update_disabled(Some(state)) && !pending;
     match state.status {
         Status::Checking => return Version { status: "Checking".into(), busy: true, quantity: None, button: Some("Check"), enabled: false, blocked: None },
-        Status::Downloading => return Version { status: "Downloading".into(), busy: true, quantity: state.download_percent.map(|percent| format!("{}%", percent.floor())), button: Some("Download"), enabled: false, blocked: None },
+        Status::Downloading => return Version { status: "Downloading".into(), busy: true, quantity: state.download_percent.map(|percent| widget_core::format::percent_text(percent.floor())), button: Some("Download"), enabled: false, blocked: None },
         _ => {}
     }
     if let Some(version) = &state.downloaded_version {
@@ -627,7 +627,7 @@ pub fn update_pill(state: Option<&UpdateState>, pending: bool) -> Option<UpdateP
         Status::Checking => UpdatePill { enabled: false, ..pill(Glyph::Checking, "Checking For Updates".into()) },
         Status::Downloading => {
             let percent = state.download_percent.map_or(0, |percent| percent.floor().clamp(0.0, 100.0) as u8);
-            UpdatePill { enabled: false, ..pill(Glyph::Downloading(percent), format!("Downloading Update \u{b7} {percent}%")) }
+            UpdatePill { enabled: false, ..pill(Glyph::Downloading(percent), format!("Downloading Update \u{b7} {}", widget_core::format::percent_text(percent))) }
         }
         _ => match (&state.downloaded_version, &state.available_version) {
             (Some(version), _) => {

@@ -105,7 +105,8 @@ fn export(event: ExportEvent) -> Act {
 
 pub use app_base::export_meta::{crumbs, file_name, job_of};
 
-pub use app_state::export::{clock, grouped, read_clock};
+pub use app_state::export::{clock, read_clock};
+pub use widget_core::format::grouped;
 
 pub fn refused_title(why: &str) -> &'static str {
     match why {
@@ -159,7 +160,7 @@ pub fn fraction(progress: &Progress) -> Option<f32> {
 
 pub fn chip_text(progress: &Progress) -> String {
     match progress.phase {
-        Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}%", app_state::export::done_percent(progress.frame, progress.frames)),
+        Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}", widget_core::format::percent_text(app_state::export::done_percent(progress.frame, progress.frames))),
         _ => EXPORTING.to_owned(),
     }
 }
@@ -886,10 +887,10 @@ mod tests {
 
     #[test]
     fn figures_read_the_way_the_dialog_shows_them() {
-        assert_eq!(grouped(53_991), "53,991");
-        assert_eq!(grouped(64_784), "64,784");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1_000_000), "1,000,000");
+        assert_eq!(grouped(53_991_u32), "53,991");
+        assert_eq!(grouped(64_784_u32), "64,784");
+        assert_eq!(grouped(999_u32), "999");
+        assert_eq!(grouped(1_000_000_u32), "1,000,000");
         assert_eq!(clock(900.0), "15:00");
         assert_eq!(clock(61.4), "1:01");
         assert_eq!(read_clock("15:00"), Some(900.0));

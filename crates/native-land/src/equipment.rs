@@ -95,8 +95,7 @@ pub fn coverage(unknown: Option<i64>) -> Option<String> {
     match unknown {
         None => Some("Divisions not recorded".to_owned()),
         Some(0) => None,
-        Some(1) => Some("1 division not recorded".to_owned()),
-        Some(n) => Some(format!("{n} divisions not recorded")),
+        Some(n) => Some(format!("{} not recorded", widget_data::format::counted(n, "division", "divisions"))),
     }
 }
 

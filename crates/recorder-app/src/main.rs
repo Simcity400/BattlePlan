@@ -519,6 +519,11 @@ impl ApplicationHandler<AppEvent> for App {
                     window.access(event.window_event);
                 }
             }
+            AppEvent::Fonts => {
+                if let Some(window) = &self.window {
+                    window.refont();
+                }
+            }
             AppEvent::Exit => {
                 self.host.cancel_updates();
                 event_loop.exit();

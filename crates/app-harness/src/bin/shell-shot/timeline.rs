@@ -1,4 +1,6 @@
-pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+pub fn month(month0: usize) -> &'static str {
+    widget_core::date::short_month(month0 as u8 + 1)
+}
 pub const MIN_SPAN: f64 = 12.0;
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -128,7 +130,7 @@ pub fn label_of(level: Level, h: f64) -> String {
     let d = date_at(h);
     match level.unit {
         Unit::Year => d.year.to_string(),
-        Unit::Month => MONTHS[d.month0].to_owned(),
+        Unit::Month => month(d.month0).to_owned(),
         Unit::Hour if level.n >= 24 => d.day.to_string(),
         Unit::Hour => format!("{:02}:00", d.hour),
     }
@@ -138,8 +140,8 @@ pub fn major_of(level: Level, h: f64) -> String {
     let d = date_at(h);
     match level.unit {
         Unit::Year | Unit::Month => d.year.to_string(),
-        Unit::Hour if level.n >= 24 => format!("{} {}", MONTHS[d.month0], d.year),
-        Unit::Hour => format!("{} {} {}", d.day, MONTHS[d.month0], d.year),
+        Unit::Hour if level.n >= 24 => format!("{} {}", month(d.month0), d.year),
+        Unit::Hour => format!("{} {} {}", d.day, month(d.month0), d.year),
     }
 }
 

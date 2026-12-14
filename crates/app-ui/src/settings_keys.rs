@@ -24,7 +24,7 @@ pub const RESET_TO_GAME_DEFAULT: &str = "Reset To Game Default";
 pub const ADD_KEY: &str = "Add A Key";
 
 pub fn count(shown: usize) -> String {
-    if shown == 1 { "1 Action".to_owned() } else { format!("{shown} Actions") }
+    widget_core::format::counted(shown, "Action", "Actions")
 }
 
 pub fn changed_count(count: usize) -> String {

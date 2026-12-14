@@ -79,7 +79,7 @@ pub const CLEAR_SEARCH: &str = "Clear Search";
 
 
 pub fn unreadable_count(count: usize) -> String {
-    if count == 1 { "1 Recording Unreadable".to_owned() } else { format!("{count} Recordings Unreadable") }
+    format!("{} Unreadable", widget_core::format::counted(count, "Recording", "Recordings"))
 }
 
 pub fn open_recovery(gone: bool) -> (&'static str, CampaignEvent) {

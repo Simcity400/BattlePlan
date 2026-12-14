@@ -92,7 +92,7 @@ pub fn role_label(role: ColourRole) -> String {
 }
 
 pub fn uses_label(count: usize) -> String {
-    if count == 1 { "1 Use".to_owned() } else { format!("{count} Uses") }
+    widget_core::format::counted(count, "Use", "Uses")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -356,7 +356,7 @@ fn plane(m: &mut Menu<'_>, id: egui::Id, hsv: &mut Hsv, hue: bool) -> bool {
                 hsv.v = (hsv.v + by * PLANE_STEP).clamp(0.0, 1.0);
                 changed = true;
             }
-            channel(&value, VALUE, hsv.v, PERCENT_HIGH, "%");
+            channel(&value, VALUE, hsv.v, PERCENT_HIGH, widget_core::format::PERCENT_SIGN);
             m.focus_ring(&value, radius);
         }
         m.focus_ring(response, radius);
@@ -364,7 +364,7 @@ fn plane(m: &mut Menu<'_>, id: egui::Id, hsv: &mut Hsv, hue: bool) -> bool {
     if hue {
         channel(&response, HUE, hsv.h, DEGREES_HIGH, "°");
     } else {
-        channel(&response, SATURATION, hsv.s, PERCENT_HIGH, "%");
+        channel(&response, SATURATION, hsv.s, PERCENT_HIGH, widget_core::format::PERCENT_SIGN);
     }
     changed
 }

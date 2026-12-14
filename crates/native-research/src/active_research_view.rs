@@ -77,8 +77,7 @@ fn whole(cell: &Cell) -> Option<i64> {
 
 fn days_note(days: &Value) -> TextValue {
     match days.measured().and_then(|f| i64::try_from(f.trunc()).ok()) {
-        Some(1) => known("1 Day Left"),
-        Some(n) => known(&format!("{n} Days Left")),
+        Some(n) => known(&format!("{} Left", widget_data::format::counted(n, "Day", "Days"))),
         None => TextValue::NotRecorded(days.reason().cloned().unwrap_or_else(|| reason(DAYS_LEFT_NOT_RECORDED))),
     }
 }
@@ -139,7 +138,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         }
     }
     let total = slot_rows.len();
-    let slots_text = format!("{researching} Of {total} {}", if total == 1 { "Slot" } else { "Slots" });
+    let slots_text = format!("{researching} Of {}", widget_data::format::counted(total, "Slot", "Slots"));
     let mut section = b.section("researching", known("Researching")).count(known(&slots_text));
     let mut caption_parts: Vec<String> = Vec::new();
     if let Some(oldest) = oldest_read

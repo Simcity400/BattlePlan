@@ -1,4 +1,5 @@
 use scene_style::{BuiltInTheme, Colour, ColourRole, Corners as DrawnCorners, FloatingSurface, Mode, Overrides, Radii, RadiusRole, Srgb8, ThemeInputs};
+use widget_data::format::percent_text;
 
 use crate::settings::{Backdrop, ChartMotion, Corner, CornerRole, Corners, Half, Panels, Pattern, Settings, Theme, ThemeFonts, ThemeHalf, ThemeStyle};
 
@@ -41,7 +42,7 @@ pub fn hex_of(colour: Colour) -> String {
 }
 
 pub fn opacity_of(colour: Colour) -> String {
-    format!("{}%", (colour.alpha * 100.0).round())
+    percent_text((colour.alpha * 100.0).round())
 }
 
 pub fn typed_hex(text: &str, alpha: f32) -> Option<Colour> {
@@ -154,11 +155,11 @@ pub fn check_style(style: &ThemeStyle) -> Result<(), String> {
     let opacity = style.opacity;
     for (name, value) in [("menu", opacity.menus), ("hover", opacity.hovers), ("popup", opacity.popups), ("dialog", opacity.dialogs)] {
         if !OPACITY.contains(&value) {
-            return Err(format!("{name} opacity runs from {}% to {}%", OPACITY.start(), OPACITY.end()));
+            return Err(format!("{name} opacity runs from {} to {}", percent_text(OPACITY.start()), percent_text(OPACITY.end())));
         }
     }
     if !CORNER_SCALE.contains(&style.corners.scale) {
-        return Err(format!("the corner scale runs from {}% to {}%", CORNER_SCALE.start(), CORNER_SCALE.end()));
+        return Err(format!("the corner scale runs from {} to {}", percent_text(CORNER_SCALE.start()), percent_text(CORNER_SCALE.end())));
     }
     for role in CornerRole::ALL {
         if let Corner::Points(points) = style.corners.get(role)

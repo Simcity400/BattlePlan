@@ -19,6 +19,7 @@ use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as StoredCell, Kind as Stored};
 use replay_columnar::store::{SharedTexts, Store, Value as SValue};
 use replay_data::rows::{LOGS, TableId as RecordedTable};
+use widget_data::format::grouped;
 
 use crate::back;
 use crate::cache::{StaleForms, stale_forms_with};
@@ -182,20 +183,6 @@ pub struct RebuildProgress {
     pub stale_names: Vec<String>,
 }
 
-fn grouped_count(mut n: usize) -> String {
-    if n < 1_000 {
-        return n.to_string();
-    }
-    let mut parts = Vec::new();
-    while n >= 1_000 {
-        parts.push(format!("{:03}", n % 1_000));
-        n /= 1_000;
-    }
-    parts.push(n.to_string());
-    parts.reverse();
-    parts.join(",")
-}
-
 fn format_eta(remaining: Duration) -> String {
     let secs = remaining.as_secs().max(1);
     if secs >= 60 {
@@ -221,9 +208,9 @@ impl RebuildProgress {
 
     pub fn quantity(&self) -> String {
         let base = if self.hours_total > 0 {
-            format!("{} Of {} Hours", grouped_count(self.hours_done.min(self.hours_total)), grouped_count(self.hours_total))
+            format!("{} Of {} Hours", grouped(self.hours_done.min(self.hours_total) as u128), grouped(self.hours_total as u128))
         } else {
-            format!("{} Of {} Forms", grouped_count(self.forms_done.min(self.forms_total)), grouped_count(self.forms_total))
+            format!("{} Of {} Forms", grouped(self.forms_done.min(self.forms_total) as u128), grouped(self.forms_total as u128))
         };
         match self.estimate_remaining() {
             Some(rem) => format!("{base} · {}", format_eta(rem)),

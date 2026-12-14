@@ -581,6 +581,7 @@ pub enum Done {
     Watching { folder: PathBuf, result: Result<Option<crate::watch::Watcher>, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
     Fonts(Option<Arc<scene_text::Catalogue>>),
+    LastResortFonts,
     PickedRecording(Option<PathBuf>),
     #[cfg(windows)]
     RecorderPanel(Result<(), String>),
@@ -2103,8 +2104,21 @@ impl Shell {
         let output = self.frame(input, None);
         self.prewarmed.clear();
         self.prewarmed_art = None;
+        self.find_last_resort_fonts();
         self.first_frame_drawn = true;
         (Turn::Hidden, output)
+    }
+
+    fn find_last_resort_fonts(&mut self) {
+        if !self.first_frame_drawn && scene_text::cjk_faces_ready().is_none() {
+            self.pool.run(
+                || {
+                    dashboard_base::stamps::span("fonts: find system CJK", scene_text::cjk_faces);
+                    Done::LastResortFonts
+                },
+                |why| panicked("system CJK fonts", why, Done::Held),
+            );
+        }
     }
 
     fn saw(&mut self, window: &Window) {
@@ -2717,6 +2731,7 @@ impl Shell {
         if target.is_some() {
             self.prewarmed.clear();
             self.prewarmed_art = None;
+            self.find_last_resort_fonts();
             self.first_frame_drawn = true;
             dashboard_base::stamps::first("first frame drawn");
         }
@@ -8912,6 +8927,16 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::LastResortFonts => {
+                let families = self.look.families.clone();
+                dashboard_base::stamps::span("fonts: refont with system CJK", || {
+                    self.chrome.refont(&families);
+                    if let Some(chrome) = &mut self.popout_chrome {
+                        chrome.refont(&families);
+                    }
+                });
+                self.redraw = true;
+            }
             Done::Fonts(catalogue) => {
                 self.installed = catalogue.map_or(Installed::Unasked, Installed::Ready);
                 self.redraw = true;

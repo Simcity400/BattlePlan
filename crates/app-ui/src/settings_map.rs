@@ -118,7 +118,7 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
                 m.labelled_noted(MAP_SCALE, MAP_SCALE_FOLLOWS, |m| {
                     let game = app_state::settings::map_percent(inputs.game.map_scale);
                     let mut shown = f64::from(game);
-                    let reason = format!("{}: {game}%", gear::FOLLOWING_GAME);
+                    let reason = format!("{}: {}", gear::FOLLOWING_GAME, widget_core::format::percent_text(game));
                     m.range(egui::Id::new(("settings scale", "map.map_scale")), &mut shown, &page::percent_steps(&app_state::settings::MAP_SCALE), MAP_SCALE, Availability::Held(&reason));
                 });
             }),

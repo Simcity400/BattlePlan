@@ -79,11 +79,9 @@ fn preparation_text(cells: &[Cell]) -> TextValue {
                 let h = hours.trunc();
                 let formatted = if h >= 24 {
                     let days = h / 24;
-                    let unit = if days == 1 { "day" } else { "days" };
-                    format!("{days} {unit} {suffix}")
+                    format!("{} {suffix}", widget_data::format::counted(days, "day", "days"))
                 } else {
-                    let unit = if h == 1 { "hour" } else { "hours" };
-                    format!("{h} {unit} {suffix}")
+                    format!("{} {suffix}", widget_data::format::counted(h, "hour", "hours"))
                 };
                 Text::new(formatted).map_or_else(|_| TextValue::NotRecorded(reason("Preparation could not be formatted")), TextValue::Known)
             }

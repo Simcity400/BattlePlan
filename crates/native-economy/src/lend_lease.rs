@@ -163,7 +163,7 @@ impl Rows for LendLease {
             let month = match amount(monthly, variant) {
                 Some(raw) => market::fixed(raw, FIXED5),
                 None => Value::NotApplicable(reason(&match (amount(percentage, variant), amount(once, variant)) {
-                    (Some(share), _) => format!("Production share {}%", market::decimal(share, SHARE_SCALE)),
+                    (Some(share), _) => format!("Production share {}", widget_data::format::percent_text(market::decimal(share, SHARE_SCALE))),
                     (None, Some(single)) => format!("Once {}", market::decimal(single, FIXED5)),
                     (None, None) => "No monthly schedule".to_owned(),
                 })),
@@ -179,7 +179,7 @@ impl Rows for LendLease {
                 schedule.push(format!("Daily {}", market::fuel_text(daily)));
             }
             if fuel_share != 0 {
-                schedule.push(format!("Production share {}%", market::decimal(fuel_share, SHARE_SCALE)));
+                schedule.push(format!("Production share {}", widget_data::format::percent_text(market::decimal(fuel_share, SHARE_SCALE))));
             }
             let schedule = if schedule.is_empty() { "No fuel schedule".to_owned() } else { schedule.join(" · ") };
             let cells = [Cell::Text(market::text("Fuel")), Cell::Empty, Cell::Value(Value::NotApplicable(reason(&schedule))), Cell::Value(fuel_value(fuel.sent, FUEL_SENT_NOT_RECORDED)), Cell::Value(fuel_value(fuel.sunk, FUEL_LOST_NOT_RECORDED))];

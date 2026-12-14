@@ -226,10 +226,7 @@ impl Split {
 }
 
 fn unread(divisions: i64) -> Arc<str> {
-    match divisions {
-        1 => Arc::from("1 division's equipment was not read at this hour"),
-        n => Arc::from(format!("{n} divisions' equipment was not read at this hour")),
-    }
+    Arc::from(format!("{} equipment was not read at this hour", widget_data::format::counted(divisions, "division's", "divisions'")))
 }
 
 fn unpriced(variant: u32) -> Arc<str> {

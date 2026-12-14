@@ -401,7 +401,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let fac_paint = Paint::Series((entry.id % 20) as u8);
         let fac_name = entry.name;
         let active_count = entry.active;
-        let status = if entry.ongoing { format!("{active_count} {}", if active_count == 1 { "Member" } else { "Members" }) } else { "Dissolved".to_owned() };
+        let status = if entry.ongoing { widget_data::format::counted(active_count, "Member", "Members") } else { "Dissolved".to_owned() };
         let sub = match apart.get(&entry.id).and_then(TextValue::text) {
             Some(apart) => format!("{} \u{00b7} {status}", apart.as_str()),
             None => status,

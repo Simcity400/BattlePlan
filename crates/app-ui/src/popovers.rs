@@ -707,7 +707,7 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
     kit_ui::menu_keys(&m.ctx(), &enabled_ids);
 }
 
-pub const PERCENT: &str = "%";
+pub const PERCENT: &str = widget_core::format::PERCENT_SIGN;
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
