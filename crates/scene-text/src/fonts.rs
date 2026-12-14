@@ -292,7 +292,7 @@ pub struct SystemFace {
     pub index: u32,
 }
 
-const CJK_SAMPLES: [char; 3] = ['\u{4e2d}', '\u{3042}', '\u{d55c}'];
+const CJK_SAMPLES: [char; 8] = ['\u{4e2d}', '\u{3042}', '\u{30a2}', '\u{d55c}', '\u{7ebf}', '\u{555f}', '\u{20bb7}', '\u{282e2}'];
 
 static CJK_FACES: OnceLock<Vec<SystemFace>> = OnceLock::new();
 
@@ -410,14 +410,22 @@ impl Catalogue {
 
     pub fn covering(&self, samples: &[char]) -> Vec<SystemFace> {
         let mut db = self.lock();
+        let mut left = samples.to_vec();
         let mut found: Vec<SystemFace> = Vec::new();
-        for &sample in samples {
-            let covers = |data: &[u8], index: u32| FontRef::from_index(data, index).is_ok_and(|font| charmap_covers(&font.charmap(), &[sample]));
-            if found.iter().any(|face| covers((*face.data).as_ref(), face.index)) {
-                continue;
+        for &id in &self.fallbacks {
+            if left.is_empty() {
+                break;
             }
-            let Some(id) = self.fallbacks.iter().copied().find(|id| db.with_face_data(*id, &covers).unwrap_or(false)) else { continue };
-            if let Some((data, index, name)) = Self::shared(&mut db, id) {
+            let takes = db
+                .with_face_data(id, |data, index| {
+                    let Ok(font) = FontRef::from_index(data, index) else { return false };
+                    let charmap = font.charmap();
+                    let before = left.len();
+                    left.retain(|&sample| !charmap_covers(&charmap, &[sample]));
+                    left.len() < before
+                })
+                .unwrap_or(false);
+            if takes && let Some((data, index, name)) = Self::shared(&mut db, id) {
                 found.push(SystemFace { name, data, index });
             }
         }
@@ -622,5 +630,58 @@ mod tests {
         assert_eq!(names, ["Cyrillic", "Latin"], "a sample a found face already covers takes no other face, and one nothing covers is skipped");
         assert!(found.iter().all(|face| FontRef::from_index((*face.data).as_ref(), face.index).is_ok()), "each face parses, so egui can load it");
         assert!(Catalogue::named(std::iter::empty::<(&str, FontData)>()).covering(&['\u{4e2d}']).is_empty(), "no installed CJK font leaves the bundled fonts alone");
+
+        let holding = |chars: &[char]| with_charmap(bundled_fonts()[0].bytes, chars);
+        let catalogue = Catalogue::named([
+            ("Chinese", holding(&['\u{4e2d}', '\u{3042}', '\u{30a2}', '\u{7ebf}', '\u{555f}', '\u{570b}'])),
+            ("Korean", holding(&['\u{4e2d}', '\u{3042}', '\u{d55c}'])),
+            ("Japanese", holding(&['\u{4e2d}', '\u{3042}', '\u{30a2}', '\u{7530}', '\u{20bb7}'])),
+            ("Han", holding(&['\u{4e2d}', '\u{7530}'])),
+        ]);
+        let found = catalogue.covering(&CJK_SAMPLES);
+        let names: Vec<&str> = found.iter().map(|face| face.name.as_str()).collect();
+        assert_eq!(names, ["Chinese", "Korean", "Japanese"], "each face that first holds a script's sample is taken, in fallback order");
+        for c in "\u{20bb7}\u{7530}\u{4e2d}\u{570b}\u{d55c}\u{30a2}\u{7ebf}\u{555f}".chars() {
+            assert!(
+                found.iter().any(|face| FontRef::from_index((*face.data).as_ref(), face.index).is_ok_and(|font| charmap_covers(&font.charmap(), &[c]))),
+                "U+{:X}, which an installed face holds, reaches egui",
+                u32::from(c)
+            );
+        }
+    }
+
+    fn with_charmap(font: &[u8], chars: &[char]) -> FontData {
+        let be16 = |at: usize| usize::from(u16::from_be_bytes([font[at], font[at + 1]]));
+        let be32 = |at: usize| u32::from_be_bytes([font[at], font[at + 1], font[at + 2], font[at + 3]]) as usize;
+        let mut codes: Vec<u32> = chars.iter().map(|&c| u32::from(c)).collect();
+        codes.sort_unstable();
+        let groups = u32::try_from(codes.len()).unwrap();
+        let mut cmap = [0u16, 1, 3, 10].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+        cmap.extend(12u32.to_be_bytes());
+        cmap.extend([12u16, 0].iter().flat_map(|v| v.to_be_bytes()));
+        for word in [16 + 12 * groups, 0, groups].into_iter().chain(codes.iter().flat_map(|&code| [code, code, 1])) {
+            cmap.extend(word.to_be_bytes());
+        }
+        let count = be16(4);
+        let tables: Vec<(&[u8], &[u8])> = (0..count)
+            .map(|i| {
+                let record = 12 + 16 * i;
+                let tag = &font[record..record + 4];
+                (tag, if tag == b"cmap" { &cmap[..] } else { &font[be32(record + 8)..be32(record + 8) + be32(record + 12)] })
+            })
+            .collect();
+        let mut out = font[..12].to_vec();
+        let mut body = Vec::new();
+        let start = 12 + 16 * count;
+        for (tag, table) in &tables {
+            out.extend(*tag);
+            out.extend([0; 4]);
+            out.extend(u32::try_from(start + body.len()).unwrap().to_be_bytes());
+            out.extend(u32::try_from(table.len()).unwrap().to_be_bytes());
+            body.extend(*table);
+            body.resize(body.len().next_multiple_of(4), 0);
+        }
+        out.extend(body);
+        Arc::new(out)
     }
 }
