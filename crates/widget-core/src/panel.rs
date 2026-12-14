@@ -902,15 +902,14 @@ impl<F: Family> Panel<F> {
                     };
                     let shown = keyed_target.as_ref().or(self.detailed.as_ref());
                     let pointed = self.pointer.is_some() && keyed_target.is_none() && self.detailed.is_some();
-                    let resting = shown.is_none() || shown == F::resting(model, &layout, &self.state).as_ref();
                     let tip = F::details(model, &layout, &self.state, shown, self.dock_least)?;
-                    Some((band, Tooltip { click: if pointed { self.click } else { None }, ..tip }, !resting))
+                    Some((band, Tooltip { click: if pointed { self.click } else { None }, ..tip }))
                 });
-                if let Some((_, tip, true)) = &docked {
+                if let Some((_, tip)) = &docked {
                     crate::details::selected(tip.anchor, &body_cx, &mut self.out);
                 }
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
-                if let Some((band, tip, _)) = docked {
+                if let Some((band, tip)) = docked {
                     crate::details::marks(&tip, band, &body_cx, &mut self.out);
                 }
                 if let (Some(stop @ KeyStop::Body(at)), Some(fl)) = (keyed, self.frame_layout.as_ref())

@@ -490,6 +490,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     }
     let out = |column: usize| placed.and_then(|p| p.outs.iter().find(|o| o.column == column));
     let mut listed = Vec::new();
+    let mut said: Vec<String> = Vec::new();
     let sorted = l.sort.map(|(c, _)| usize::from(c)).filter(|&c| c > 0 && c < model.columns().len());
     for column in sorted.into_iter().chain((1..model.columns().len()).filter(|&c| Some(c) != sorted)) {
         let look = model.look(column);
@@ -503,17 +504,46 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let focus = matches!(target, TableTarget::Cell(_, c) if *c == model.columns()[column].key);
         let whole = out(column).is_some_and(|o| !o.partial);
         let shown_whole = whole && !focus;
-        listed.extend(facts::compose(model, row, column, None).tip_rows(focus, &title, whole).into_iter().filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || tip.value.short().is_some()));
+        let cell = facts::compose(model, row, column, None);
+        if whole {
+            said.extend(cell.items().into_iter().map(|item| item.text().drawn.clone()));
+        }
+        if !shown_whole && let Some(pair) = pair_row(&cell) {
+            listed.push(pair);
+            continue;
+        }
+        listed.extend(cell.tip_rows(focus, &title, whole).into_iter().filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || tip.value.short().is_some()));
     }
-    rows.extend(listed);
-    rows.extend(info.tips.iter().map(facts::tip_line));
+    let seen = widget_core::tooltip::Seen::of(said).at(model.hour);
+    rows.extend(listed.into_iter().map(|row| {
+        let dated = seen.dated(&row);
+        row.seen(dated)
+    }));
+    rows.extend(info.tips.iter().map(facts::tip_line).map(|row| {
+        let shown = seen.shows(&row);
+        row.seen(shown)
+    }));
     let art = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) => w.art.clone(),
         _ => None,
     };
     let named = matches!(out(crate::model::INFO + 1), Some(o) if !o.partial) && !info.tip_title.as_ref().is_some_and(|t| **t != *name.drawn);
     let tip = Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).note(info.tip_note.as_deref().map(str::to_owned));
-    Some(Tooltip { title_seen: named, hour_seen: info.hour.is_none(), ..tip }.told())
+    let title_seen = named || seen.says(&tip.title);
+    Some(Tooltip { title_seen, hour_seen: info.hour.is_none(), ..tip }.told())
+}
+
+const PAIR: &str = " \u{2192} ";
+
+fn pair_row(cell: &facts::CellFacts<'_>) -> Option<TipRow> {
+    let facts::Shape::List(list) = &cell.shape else { return None };
+    let ([a, b], [Some(from), Some(to)]) = (list.items.as_slice(), list.arts.as_slice()) else { return None };
+    if !cell.label.contains(PAIR.trim()) {
+        return None;
+    }
+    let mut row = TipRow::new(cell.label, TipValue::Text(format!("{}{PAIR}{}", a.text().drawn, b.text().drawn))).art(Some((*from).clone()));
+    row.pair_art = Some((*to).clone());
+    Some(row)
 }
 
 pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {

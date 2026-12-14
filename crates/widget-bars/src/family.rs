@@ -315,5 +315,6 @@ fn seen(p: &layout::Placed, title: &str, rank: Option<i64>) -> widget_core::tool
     let whole = !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text.truncated));
     let rank = rank.filter(|_| shows(layout::Field::Rank)).map(|n| [n.to_string(), format!("={n}")]);
     let name = (whole && shows(layout::Field::Name)).then(|| title.to_owned());
-    widget_core::tooltip::Seen::of(std::iter::once(p.spoken.printed.clone()).filter(|said| whole && !said.is_empty()).chain(name).chain(rank.into_iter().flatten()))
+    let printed = p.spoken.printed.split(", ").map(str::to_owned).filter(|said| whole && !said.is_empty());
+    widget_core::tooltip::Seen::of(printed.chain(name).chain(rank.into_iter().flatten()))
 }

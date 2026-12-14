@@ -42,7 +42,19 @@ fn fold_list(items: &[(String, usize)], most: usize) -> String {
     }
 }
 
+fn counted_tail(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_suffix(" More")?;
+    let at = rest.rfind('+')?;
+    let (head, count) = rest.split_at(at);
+    let head = head.strip_suffix(", ").or_else(|| head.strip_suffix(" \u{b7} "))?;
+    (count.len() > 1 && count[1..].chars().all(|c| c.is_ascii_digit())).then_some((head, count))
+}
+
 fn listed_value(value: TipValue, most: usize) -> TipValue {
+    let value = match &value {
+        TipValue::Text(text) => counted_tail(text).map_or(value.clone(), |(head, count)| TipValue::Text(format!("{head} {count}"))),
+        _ => value,
+    };
     let TipValue::Text(text) = &value else { return value };
     let items: Vec<&str> = text.split(LISTED).collect();
     if items.len() < 2 || items.iter().any(|item| item.trim().is_empty() || item.split_whitespace().count() > LIST_ITEM_WORDS) {
@@ -97,6 +109,7 @@ fn within_words(whole: &str, part: &str) -> bool {
 
 pub struct Seen {
     texts: Vec<String>,
+    dates: Vec<String>,
     hour: Option<i32>,
 }
 
@@ -112,20 +125,30 @@ impl Seen {
                 }
             }
         }
-        Self { texts: said, hour: None }
+        Self { texts: said, dates: Vec::new(), hour: None }
     }
 
     pub fn at(self, hour: i32) -> Self {
-        Self { hour: Some(hour), ..self }
+        let dates = [crate::date::format_day(hour), crate::date::format_date_time(hour)].iter().map(|date| said_as(date)).collect();
+        Self { hour: Some(hour), dates, ..self }
     }
 
     pub fn says(&self, text: &str) -> bool {
         let text = said_as(text);
-        !text.is_empty() && self.texts.contains(&text)
+        !text.is_empty() && (self.texts.contains(&text) || self.dates.contains(&text))
+    }
+
+    pub fn dated(&self, row: &TipRow) -> bool {
+        row.figure().is_some_and(|value| self.dates.contains(&said_as(value)))
+    }
+
+    pub fn shows(&self, row: &TipRow) -> bool {
+        self.says_row(row)
     }
 
     fn says_row(&self, row: &TipRow) -> bool {
-        row.figure().is_some_and(|value| self.says(value) || (!row.label.is_empty() && (self.says(&format!("{} {value}", row.label)) || self.says(&format!("{}: {value}", row.label)))))
+        let bound = |value: &str| matches!(row.value, TipValue::Partial { .. }) && value.strip_prefix(crate::format::AT_LEAST).is_some_and(|rest| self.says(rest.trim()));
+        row.figure().is_some_and(|value| self.says(value) || bound(value) || (!row.label.is_empty() && (self.says(&format!("{} {value}", row.label)) || self.says(&format!("{}: {value}", row.label)))))
     }
 }
 
@@ -303,6 +326,7 @@ pub struct TipRow {
     pub value: TipValue,
     pub swatch: Option<Swatch>,
     pub art: Option<Art>,
+    pub pair_art: Option<Art>,
     pub tone: Tone,
     pub hour: Option<i32>,
     pub indent: bool,
@@ -313,7 +337,7 @@ pub struct TipRow {
 
 impl TipRow {
     pub fn new(label: impl Into<String>, value: TipValue) -> Self {
-        Self { label: label.into(), value, swatch: None, art: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false }
+        Self { label: label.into(), value, swatch: None, art: None, pair_art: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false }
     }
 
     pub fn seen(self, seen: bool) -> Self {
@@ -495,7 +519,19 @@ impl Tooltip {
 
     pub fn summary_listed(&self, most: usize, listed: usize) -> Vec<TipRow> {
         let (mut lines, states) = self.parted(listed);
-        lines.truncate(most.saturating_sub(states.len()).max(1));
+        let keep = most.saturating_sub(states.len()).max(1);
+        if lines.len() > keep {
+            let joins = |a: &TipRow, b: &TipRow| (a.indent && b.indent) || (!a.indent && !b.indent && !a.label.is_empty() && a.label == b.label);
+            let last = keep - 1;
+            if last > 0 && joins(&lines[last - 1], &lines[last]) {
+                let run: Vec<&TipRow> = lines[last..].iter().take_while(|row| joins(&lines[last - 1], row)).collect();
+                let named = |r: &TipRow| if r.label.is_empty() || !r.indent { r.value.printed().0 } else { r.label.clone() };
+                let items = counted(run.iter().map(|r| named(r)));
+                let label = if lines[last].indent { String::new() } else { lines[last].label.clone() };
+                lines[last] = TipRow { indent: lines[last].indent, ..TipRow::new(label, TipValue::Text(fold_list(&items, listed))) };
+            }
+            lines.truncate(keep);
+        }
         lines.extend(states);
         lines
     }
