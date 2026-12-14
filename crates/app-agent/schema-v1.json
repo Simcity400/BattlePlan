@@ -77,6 +77,64 @@
             "pending"
           ],
           "type": "object"
+        },
+        {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "properties": {
+                  "partial": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "partial",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "notRecorded": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "notRecorded"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "notApplicable": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "notApplicable"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "pending": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "pending"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
         }
       ]
     },
