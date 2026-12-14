@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use scene_style::FloatingSurface;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{Document, Stored};
@@ -187,6 +188,43 @@ impl ThemeFonts {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceOpacity {
+    pub menus: u8,
+    pub hovers: u8,
+    pub popups: u8,
+    pub dialogs: u8,
+}
+
+impl Default for SurfaceOpacity {
+    fn default() -> Self {
+        let [menus, hovers, popups, dialogs] = scene_style::FLOATING_OPACITY;
+        Self { menus, hovers, popups, dialogs }
+    }
+}
+
+impl SurfaceOpacity {
+    pub fn get(self, kind: FloatingSurface) -> u8 {
+        match kind {
+            FloatingSurface::Menu => self.menus,
+            FloatingSurface::Hover => self.hovers,
+            FloatingSurface::Popup => self.popups,
+            FloatingSurface::Dialog => self.dialogs,
+        }
+    }
+
+    pub fn with(mut self, kind: FloatingSurface, value: u8) -> Self {
+        *match kind {
+            FloatingSurface::Menu => &mut self.menus,
+            FloatingSurface::Hover => &mut self.hovers,
+            FloatingSurface::Popup => &mut self.popups,
+            FloatingSurface::Dialog => &mut self.dialogs,
+        } = value;
+        self
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeStyle {
@@ -194,6 +232,7 @@ pub struct ThemeStyle {
     pub pattern: Pattern,
     pub panels: Panels,
     pub glass: u8,
+    pub opacity: SurfaceOpacity,
     pub corners: Corners,
     pub fonts: ThemeFonts,
 }

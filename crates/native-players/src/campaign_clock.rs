@@ -9,7 +9,7 @@ use crate::clock::{CLOCK, PAUSED, PAUSES, PLAYING, RECORDED};
 
 const READS: &[Read] = &[Read { dataset: &CLOCK, params: &[] }];
 const FIGURES: [&dataset::ColumnSpec; 4] = [&RECORDED, &PLAYING, &PAUSED, &PAUSES];
-const ABSENT: &str = "No campaign clock figure was recorded for this stretch.";
+const ABSENT: &str = "No campaign clock figure was recorded in this history.";
 const MISSING: &str = "The dataset holds no campaign clock";
 const EMPTY: &str = "No Player Clock Entries";
 

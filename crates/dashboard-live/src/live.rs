@@ -106,6 +106,7 @@ pub struct LiveMemory {
     pub followed_bytes: usize,
     pub formed_count: usize,
     pub formed_bytes: usize,
+    pub scripted_bytes: usize,
     pub standings_bytes: usize,
     pub walks_kept: usize,
     pub windows_stocks: usize,
@@ -127,6 +128,7 @@ impl std::ops::AddAssign for LiveMemory {
         self.followed_bytes += other.followed_bytes;
         self.formed_count += other.formed_count;
         self.formed_bytes += other.formed_bytes;
+        self.scripted_bytes += other.scripted_bytes;
         self.standings_bytes += other.standings_bytes;
         self.walks_kept += other.walks_kept;
         self.windows_stocks += other.windows_stocks;
@@ -209,6 +211,7 @@ impl Live {
             followed_bytes: self.on.kept_bytes(),
             formed_count,
             formed_bytes,
+            scripted_bytes: self.on.scripted_bytes(),
             standings_bytes: self.on.standings_bytes(),
             walks_kept: self.on.walking().kept,
             spans_count: self.spans.lock().unwrap_or_else(PoisonError::into_inner).len(),
@@ -271,8 +274,7 @@ impl Live {
         let on = &self.on;
         let here = on.at(0);
         let going = || generation.load() == started;
-        asks.iter()
-            .map(|ask| {
+        let eval = |ask: &WindowAsk| -> Result<WindowAnswer, Refusal> {
                 if !going() {
                     return Err(Refusal::Cancelled);
                 }
@@ -449,8 +451,13 @@ impl Live {
                     coverage: Arc::from(charted.coverage),
                     slice: charted.slice,
                 })
-            })
-            .collect()
+        };
+        let distinct = asks.len() > 1 && (0..asks.len()).all(|i| asks[..i].iter().all(|prev| prev.instance != asks[i].instance));
+        if distinct {
+            on.reader().spread(asks.to_vec(), |ask| on.scoped(|| eval(&ask)))
+        } else {
+            asks.iter().map(eval).collect()
+        }
     }
 
     pub fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {

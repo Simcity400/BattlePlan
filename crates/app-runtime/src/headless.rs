@@ -50,20 +50,22 @@ pub fn read_region(gpu: &Gpu, texture: &wgpu::Texture, clip: [u32; 4], mut stagi
         Some(slot) => slot,
         None => &mut temp,
     };
-    if slot.as_ref().is_none_or(|(_, cap)| *cap < needed) {
-        let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
-            label: Some("battleplan readback"),
-            size: needed,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        *slot = Some((buffer, needed));
-    }
-    let (buffer, _) = slot.as_ref().expect("allocated above");
+    let (buffer, cap) = match slot.take() {
+        Some((buffer, cap)) if cap >= needed => (buffer, cap),
+        _ => (
+            gpu.device().create_buffer(&wgpu::BufferDescriptor {
+                label: Some("battleplan readback"),
+                size: needed,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            needed,
+        ),
+    };
     let mut encoder = gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan readback") });
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-        wgpu::TexelCopyBufferInfo { buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } },
+        wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } },
         wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
     let _ = gpu.queue().submit([encoder.finish()]);
@@ -88,6 +90,7 @@ pub fn read_region(gpu: &Gpu, texture: &wgpu::Texture, clip: [u32; 4], mut stagi
         app_capture::Shot::from_padded_rows(width, height, stride as usize, bgra, &data)
     };
     buffer.unmap();
+    *slot = Some((buffer, cap));
     Ok(shot)
 }
 

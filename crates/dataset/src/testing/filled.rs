@@ -3,19 +3,21 @@ use std::sync::Arc;
 use replay_data::rows::{
     AirTheatreGroupRow, AirTheatreMemberRow, AirWingRow, BombingTotalRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, OrdersGroupRow, BuildingBombingDamageCause, ConvoyClientRow, CountryDeployedManpowerRow, CountryMarketRow, CountryStabilityInputRow, DivisionHistoryRow, DivisionRow, DockyardRepairRateRow, MarketEquipment, MarketPool,
     MarketPriceLevel, MilitaryAidRow, NavalLossTotalRow, OperativeMembershipRow, PeaceSettlementRow, Recorded, RegionalConvoyEfficiencyRow, ResourceOriginRow, RowCodec, SettledPeaceAction, SettledPeaceSubject,
-    SettledPeaceTransfer, TableId, TableRows, TradeRouteRow,
+    SettledPeaceTransfer, StabilityPartKeyRow, StabilityPartRow, TableId, TableRows, TradeRouteRow,
 };
 
 use super::scripted::{Moment, moment};
 use super::{FIRST_DAY, object};
 
-pub const SCRIPTED: [TableId; 18] = [
+pub const SCRIPTED: [TableId; 20] = [
     TableId::MilitaryAid,
     TableId::BombingTotals,
     TableId::NavalLossTotals,
     TableId::CountryMarket,
     TableId::DockyardRepairRates,
     TableId::CountryStabilityInputs,
+    TableId::StabilityParts,
+    TableId::StabilityPartKeys,
     TableId::CountryDeployedManpower,
     TableId::OperativeMemberships,
     TableId::RegionalConvoyEfficiency,
@@ -44,6 +46,8 @@ const THEATRE_GROUPS: u64 = 9_400;
 const THEATRES: u64 = 9_500;
 const WINGS: u64 = 9_600;
 const ENEMY_KIND: u8 = 5;
+const TOTAL_HANDLE: u32 = 0;
+const BASE_HANDLE: u32 = 1;
 
 fn within(at: &Moment, from: i32, to: i32) -> bool {
     (from..=to).contains(&at.phase)
@@ -77,6 +81,11 @@ pub fn rows(table: TableId, seed: u64, hour: i32) -> TableRows {
         TableId::CountryMarket => TableRows::CountryMarket(market(&at(7))),
         TableId::DockyardRepairRates => TableRows::DockyardRepairRates(repairs(&at(8))),
         TableId::CountryStabilityInputs => TableRows::CountryStabilityInputs(exiles(&at(9))),
+        TableId::StabilityParts => TableRows::StabilityParts(stability_parts(&at(9))),
+        TableId::StabilityPartKeys => TableRows::StabilityPartKeys(vec![
+            StabilityPartKeyRow { handle: TOTAL_HANDLE, kind: StabilityPartKeyRow::TOTAL, ..Default::default() },
+            StabilityPartKeyRow { handle: BASE_HANDLE, kind: StabilityPartKeyRow::TERM, identity: b"base".to_vec(), ..Default::default() },
+        ]),
         TableId::CountryDeployedManpower => TableRows::CountryDeployedManpower(deployed(&at(9))),
         TableId::OperativeMemberships => TableRows::OperativeMemberships(operatives(&at(10))),
         TableId::RegionalConvoyEfficiency => TableRows::RegionalConvoyEfficiency(efficiencies(&at(12))),
@@ -248,6 +257,18 @@ fn exiles(at: &Moment) -> Vec<CountryStabilityInputRow> {
             }
         })
         .collect()
+}
+
+fn stability_parts(at: &Moment) -> Vec<StabilityPartRow> {
+    let mut rows = Vec::new();
+    for slot in held_slots(at) {
+        let part = |measure, handle, value| StabilityPartRow { country: object(slot), measure, handle, value };
+        let stability = Recorded::Value(40_000 + i64::from(at.phase) * 1_000 + i64::from(slot) * 100);
+        rows.push(part(StabilityPartRow::STABILITY, TOTAL_HANDLE, stability));
+        rows.push(part(StabilityPartRow::STABILITY, BASE_HANDLE, stability));
+        rows.push(part(StabilityPartRow::WAR_SUPPORT, TOTAL_HANDLE, Recorded::NotRecorded));
+    }
+    rows
 }
 
 fn deployed(at: &Moment) -> Vec<CountryDeployedManpowerRow> {

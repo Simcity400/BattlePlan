@@ -40,9 +40,8 @@ pub fn bombing(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     parts.format = Format::Number(NumberFormat::new(2));
     if unseen(&parts) {
         parts.empty = Some((if dealt { NOTHING_SEEN_INFLICTED } else { NOTHING_SEEN_SUFFERED }).to_owned());
-    } else {
-        parts.why = options.country(COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
     }
+    parts.why = options.country(COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
     let basis = format!("{}:{}", options.country(COUNTRY.name).unwrap_or(""), options.choice(DIRECTION.name));
     breakdown::build(look, &Setup { form, basis: &basis, hierarchy: "building" }, options, parts, hour)
 }

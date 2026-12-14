@@ -26,7 +26,7 @@ pub static DATASET: Dataset = Dataset {
         definitions::LEXICON,
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Factions::with(Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };

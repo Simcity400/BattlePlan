@@ -146,7 +146,7 @@ impl Family for Bars {
 
     fn resting(model: &BarsModel, layout: &BarsLayout, _: &BarsState) -> Option<BarTarget> {
         let followed = model.spec.0.followed.clone().filter(|key| layout.visible.iter().any(|p| p.key == *key));
-        followed.into_iter().chain(layout.visible.iter().map(|p| p.key.clone())).map(BarTarget::Row).find(|target| tooltip(model, layout, target).is_some())
+        followed.into_iter().chain(layout.visible.iter().map(|p| p.key.clone())).map(BarTarget::Row).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
 
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
@@ -306,5 +306,17 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         _ if model.spec.0.form == crate::model::Form::Race => (flag(c.art), flag(c.opp_art)),
         _ => (flag(c.art), None),
     };
-    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(main, pair).note(note))
+    let seen = placed.map_or_else(|| widget_core::tooltip::Seen::of(None::<&str>), |p| seen(p, &title, cell(t, i, c.rank).int(), facts.readout.printed())).at(model.hour);
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(main, pair).note(note).beyond(&seen))
+}
+
+fn seen(p: &layout::Placed, title: &str, rank: Option<i64>, readout: Option<String>) -> widget_core::tooltip::Seen {
+    let shows = |field: layout::Field| p.marks.iter().any(|m| matches!(m, Mark::Shown { field: f, shown: widget_core::Shown::Exact } if *f == field));
+    let whole = !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text.truncated));
+    let rank = rank.filter(|_| shows(layout::Field::Rank)).map(|n| [n.to_string(), format!("={n}")]);
+    let name = (whole && shows(layout::Field::Name)).then(|| title.to_owned());
+    let shares = p.marks.iter().any(|m| matches!(m, Mark::Shown { field: layout::Field::Share(_), .. }));
+    let printed = p.spoken.printed.split(", ").map(str::to_owned).filter(|said| whole && !shares && !said.is_empty()).chain(p.said.iter().cloned());
+    let readout = readout.filter(|_| whole && shows(layout::Field::Readout));
+    widget_core::tooltip::Seen::of(printed.chain(name).chain(rank.into_iter().flatten()).chain(readout))
 }

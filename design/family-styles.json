@@ -156,6 +156,7 @@
   "timePlotLeast": 96,
   "namedPlotLeast": 120,
   "namedTimePlotLeast": 200,
+  "plotLeastRatio": 0.5,
   "columnMaxWidth": 2400,
   "iconGlyphSize": 15,
   "iconOpacity": 0.8,
@@ -210,7 +211,6 @@
   "drilledMeasureWidth": 44,
   "drilledFlagWidth": 680,
   "foldTimeWidth": 230,
-  "headerTitleReference": 170,
   "fitSlack": 0.5,
   "footRowHeight": 16,
   "footGap": 2,
@@ -318,7 +318,7 @@
   "subjectNameFont": "type-body-strong",
   "subjectSubFont": "type-label",
   "subjectMarkFont": "type-micro",
-  "subjectLinesCount": 2,
+  "subjectLinesCount": 1,
   "actionGap": 2,
   "headToolSize": 22,
   "headToolBand": "fill-control-hover",
@@ -341,7 +341,6 @@
   },
   "behindBarMaxWidth": 120,
   "behindBarMinWidth": 3,
-  "behindBarOpacity": 0.28,
   "behindBarRadius": "radius-mark",
   "partialTabW": 4,
   "partialTabH": 10,
@@ -430,10 +429,7 @@
    "on": [
     "panel",
     "hoverBand",
-    "selectedBand",
-    "behindBarBand",
-    "hoverBand+behindBarBand",
-    "selectedBand+behindBarBand"
+    "selectedBand"
    ]
   },
   "secondaryInk": {
@@ -441,10 +437,7 @@
    "on": [
     "panel",
     "hoverBand",
-    "selectedBand",
-    "behindBarBand",
-    "hoverBand+behindBarBand",
-    "selectedBand+behindBarBand"
+    "selectedBand"
    ]
   },
   "tertiaryInk": {
@@ -512,9 +505,11 @@
     "selectedBand"
    ]
   },
-  "behindBarBand": {
-   "role": "soft-tint",
-   "opacity": "behindBarOpacity"
+  "behindBarMark": {
+   "role": "data-track",
+   "on": [
+    "panel"
+   ]
   },
   "tertiaryMark": {
    "role": "text-tertiary",
@@ -542,7 +537,12 @@
    ]
   },
   "figureSampleCount": 8,
-  "trackGround": "bar-track",
+  "trackGround": {
+   "role": "data-track",
+   "on": [
+    "panel"
+   ]
+  },
   "axisRule": "axis",
   "skeletonGround": "fill-control-hover",
   "showBehindBars": true,
@@ -591,6 +591,7 @@
   "baseline": "axis",
   "seriesStroke": "stroke-series",
   "focusStroke": "stroke-series-focus",
+  "restStroke": "stroke-series-rest",
   "endDotRadius": 3.6,
   "endDotRing": 2,
   "endLabelWidth": 132,
@@ -614,6 +615,7 @@
   "plotRightPad": 24,
   "endLabelMinColumn": 56,
   "endLabelMaxRatio": 0.34,
+  "maxAspect": 0.66,
   "endLabelOffset": 19,
   "endLabelOverhang": 4,
   "endLabelArt": 24,
@@ -634,7 +636,7 @@
   "wheelZoomRatio": 1.25,
   "minZoomCount": 24,
   "dimOpacity": 0.3,
-  "followRestOpacity": 0.3,
+  "followRestOpacity": 1,
   "readoutPlotMin": 36,
   "readoutFigureFont": "type-figure-large",
   "readoutNameFont": "type-label",
@@ -769,7 +771,7 @@
   "sectionHeight": 20,
   "nameGap": 10,
   "minPlot": 40,
-  "plotMaxWidth": 480,
+  "trackMaxWidth": 480,
   "minBar": 4,
   "barRadiusCapRatio": 0.3333,
   "valueInsidePad": 6,
@@ -929,7 +931,12 @@
     "selectedBand"
    ]
   },
-  "trackGround": "bar-track",
+  "trackGround": {
+   "role": "data-track",
+   "on": [
+    "panel"
+   ]
+  },
   "rowRule": "hairline",
   "grid": "grid",
   "netBaseline": "axis",
@@ -1059,7 +1066,12 @@
    ]
   },
   "otherMark": "text-tertiary",
-  "trackGround": "bar-track",
+  "trackGround": {
+   "role": "data-track",
+   "on": [
+    "panel"
+   ]
+  },
   "rule": "hairline",
   "warnMark": "warning",
   "leftMark": "negative",
@@ -1259,7 +1271,12 @@
   "captionFont": "type-label",
   "hoverBand": "row-hover",
   "rowDivider": "hairline",
-  "track": "bar-track",
+  "track": {
+   "role": "data-track",
+   "on": [
+    "panel"
+   ]
+  },
   "thresholdTick": "text-tertiary",
   "endRule": "axis",
   "fill": {
@@ -1461,6 +1478,7 @@
   "labelMin": 14,
   "labelGap": 6,
   "nodeMaxHeight": 96,
+  "maxAspect": 0.66,
   "flagW": 20,
   "flagH": 13,
   "flagGap": 6,
@@ -1947,6 +1965,7 @@
   "paneWidth": 360,
   "paneLeastWidth": 280,
   "paneLeastHeight": 140,
+  "paneLeastLinesCount": 3,
   "padX": 14,
   "padY": 12,
   "headGap": 8,
@@ -2439,14 +2458,14 @@
   "widgetMenuRowPadY": 4,
   "widgetMenuRowGap": 8,
   "widgetMenuIconSize": 14,
-  "widgetSettingsRowHeight": 32,
+  "widgetSettingsRowHeight": 30,
   "widgetSliderWidth": 70,
   "widgetControlHeight": 26,
   "widgetControlPadX": 9,
   "widgetTabHeight": 22,
   "widgetTabPadX": 7,
   "widgetTabTrackPad": 2,
-  "widgetHeadingHeight": 34,
+  "widgetHeadingHeight": 28,
   "widgetActionSize": 26,
   "subPopoverMaxHeight": 300,
   "subPopoverScrollHeight": 280,

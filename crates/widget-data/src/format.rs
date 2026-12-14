@@ -446,13 +446,22 @@ pub fn format_share_ratio(numerator: i128, denominator: i128) -> Result<String, 
     if numerator == denominator {
         return Ok("100%".to_owned());
     }
-    let tenths = numerator.checked_mul(1_000).ok_or(FormatError::Overflow)? / denominator;
-    Ok(match tenths {
-        0 => "<0.1%".to_owned(),
-        1..=99 if tenths % 10 != 0 => format!("{}.{}%", tenths / 10, tenths % 10),
-        _ => format!("{}%", tenths / 10),
-    })
+    let hundred = numerator.checked_mul(100).ok_or(FormatError::Overflow)?;
+    let doubled = hundred.checked_mul(2).and_then(|h| h.checked_add(denominator)).ok_or(FormatError::Overflow)?;
+    let doubled_whole = denominator.checked_mul(2).ok_or(FormatError::Overflow)?;
+    Ok(whole_share(hundred < denominator, doubled / doubled_whole))
 }
+
+fn whole_share(below_one: bool, rounded: i128) -> String {
+    match rounded {
+        _ if below_one => SHARE_BELOW_ONE.to_owned(),
+        100.. => SHARE_ABOVE_99.to_owned(),
+        n => format!("{n}%"),
+    }
+}
+
+pub const SHARE_BELOW_ONE: &str = "<1%";
+pub const SHARE_ABOVE_99: &str = ">99%";
 
 const COMPACT_TIERS: [(i32, usize, char); 4] =
     [(12, 13, 'T'), (9, 10, 'B'), (6, 7, 'M'), (3, 4, 'K')];
@@ -560,19 +569,12 @@ pub fn format_share(share: Fixed) -> Result<String, FormatError> {
 
 pub fn format_part_share(share: f64) -> String {
     let pct = share * 100.0;
-    if pct <= 0.0 {
+    if pct.is_nan() || pct <= 0.0 {
         "0%".to_owned()
     } else if pct >= 99.995 {
         "100%".to_owned()
-    } else if pct >= 99.5 {
-        ">99%".to_owned()
-    } else if pct >= 10.0 {
-        format!("{}%", pct.round().min(99.0))
-    } else if pct >= 1.0 {
-        let tenths = (pct * 10.0).round() / 10.0;
-        format!("{tenths}%")
     } else {
-        "<1%".to_owned()
+        whole_share(pct < 1.0, pct.round() as i128)
     }
 }
 
@@ -742,7 +744,8 @@ pub fn shorter_forms(value: Fixed, format: &Format) -> Vec<String> {
 pub struct Shared {
     decimals: Option<u8>,
     compact: bool,
-    tier: Option<(i32, char)>,
+    suffixed: Option<u8>,
+    padded: bool,
 }
 
 impl Shared {
@@ -751,17 +754,52 @@ impl Shared {
     }
 
     pub fn fewer(&self) -> Option<Shared> {
-        Some(Shared { decimals: Some(self.decimals?.checked_sub(1)?), ..*self })
+        match self.suffixed {
+            Some(decimals) => Some(Shared { suffixed: Some(decimals.checked_sub(1)?), ..*self }),
+            None => Some(Shared { decimals: Some(self.decimals?.checked_sub(1)?), ..*self }),
+        }
     }
 }
 
 const SET_SIGNIFICANT: usize = 3;
-const SMALL_SIGNIFICANT: usize = 2;
+const MOST_SIGNIFICANT: usize = 4;
 
 pub fn set_forms(values: &[Fixed], format: &Format) -> Vec<Shared> {
-    let full = std::iter::successors(Some(shared_form(format, false)), Shared::fewer);
+    let declared = shared_form(format, false);
+    let most = declared.decimals.map(|limit| values.iter().map(|v| decimal_of(*v, format).cut(usize::from(limit)).fraction.trim_end_matches('0').len()).max().unwrap_or(0));
+    let first = Shared { decimals: most.map(|n| u8::try_from(n).unwrap_or(MAX_DISPLAY_DECIMALS)).or(declared.decimals), padded: most.is_some(), ..declared };
+    let percent = matches!(format, Format::RecordedPercent(_) | Format::Percent2) || matches!(format, Format::Number(number) if number.percent != Percent::No);
+    let full = std::iter::successors(Some(first), Shared::fewer).take(if percent { 1 } else { usize::MAX });
     let compact = set_compact(values, format).into_iter().flat_map(|first| std::iter::successors(Some(first), Shared::fewer));
     full.chain(compact).collect()
+}
+
+fn decimal_of(value: Fixed, format: &Format) -> Decimal {
+    match format {
+        Format::Number(number) if number.percent == Percent::Fraction => Decimal::of(value).shifted(2),
+        _ => Decimal::of(value),
+    }
+}
+
+fn at_decimals(value: Fixed, format: &Format, decimals: usize) -> Option<String> {
+    let (signed, percent, suffix) = match format {
+        Format::Decimal1 | Format::Width | Format::Amount => (false, false, String::new()),
+        Format::RecordedPercent(_) | Format::Percent2 => (false, true, String::new()),
+        Format::Number(number) => (number.signed, number.percent != Percent::No, number.suffix()),
+        _ => return None,
+    };
+    let cut = decimal_of(value, format).cut(decimals);
+    let pct = if percent { "%" } else { "" };
+    if !cut.zero && cut.whole == "0" && cut.fraction.bytes().all(|b| b == b'0') {
+        return Some(render(cut, Style { decimals, signed, percent, suffix: &suffix }));
+    }
+    let sign = if cut.negative && !cut.zero { MINUS.to_string() } else if signed && !cut.zero { "+".to_owned() } else { String::new() };
+    let point = if decimals == 0 { "" } else { "." };
+    Some(format!("{sign}{}{point}{:0<decimals$}{pct}{suffix}", group(&cut.whole), cut.fraction))
+}
+
+fn tier_of(digits: usize) -> Option<usize> {
+    COMPACT_TIERS.iter().position(|&(_, least, _)| digits >= least)
 }
 
 fn set_compact(values: &[Fixed], format: &Format) -> Option<Shared> {
@@ -770,14 +808,16 @@ fn set_compact(values: &[Fixed], format: &Format) -> Option<Shared> {
         Format::Number(number) => number.percent == Percent::No,
         _ => false,
     };
-    let magnitudes: Vec<Decimal> = values.iter().filter(|v| !v.is_zero()).map(|v| Decimal::of(*v)).collect();
-    let largest = magnitudes.iter().map(Decimal::whole_digits).max().filter(|_| compactable)?;
-    let smallest = magnitudes.iter().map(Decimal::whole_digits).min().unwrap_or(largest);
-    let (exp, _, letter) = COMPACT_TIERS.into_iter().find(|(_, least, _)| largest >= *least)?;
-    let tier = usize::try_from(exp).unwrap_or(0);
-    let showing = |digits: usize, significant: usize| if digits > tier { significant.saturating_sub(digits - tier) } else { tier - digits + significant };
-    let decimals = showing(largest, SET_SIGNIFICANT).max(showing(smallest, SMALL_SIGNIFICANT)).min(usize::from(MAX_DISPLAY_DECIMALS));
-    Some(Shared { decimals: Some(u8::try_from(decimals).unwrap_or(MAX_DISPLAY_DECIMALS)), compact: true, tier: Some((exp, letter)) })
+    if !compactable {
+        return None;
+    }
+    let large: Vec<(i32, Decimal)> = values.iter().map(|v| Decimal::of(*v)).filter_map(|m| tier_of(m.whole_digits()).map(|at| (COMPACT_TIERS[at].0, m))).collect();
+    let in_tier = |(exp, m): &(i32, Decimal)| m.whole_digits().saturating_sub(usize::try_from(*exp).unwrap_or(0));
+    let widest = large.iter().map(in_tier).max()?;
+    let wanted = large.iter().map(|m| SET_SIGNIFICANT.saturating_sub(in_tier(m))).max().unwrap_or(0).min(MOST_SIGNIFICANT.saturating_sub(widest)).min(usize::from(MAX_DISPLAY_DECIMALS));
+    let needed = |decimals: usize| large.iter().any(|(exp, m)| m.clone().shifted(-exp).cut(decimals).fraction.ends_with(|c: char| c != '0'));
+    let decimals = (0..=wanted).rev().find(|&d| d == 0 || needed(d)).unwrap_or(0);
+    Some(Shared { compact: true, suffixed: Some(u8::try_from(decimals).unwrap_or(MAX_DISPLAY_DECIMALS)), ..shared_form(format, false) })
 }
 
 fn tiered(value: Fixed, format: &Format, (exp, letter): (i32, char), decimals: usize) -> String {
@@ -806,17 +846,27 @@ pub fn shared_form(format: &Format, compact: bool) -> Shared {
         Format::Number(number) if !number.fixed => Some(number.decimals),
         _ => None,
     };
-    Shared { decimals: decimals.map(|n| n.min(MAX_DISPLAY_DECIMALS)), compact, tier: None }
+    Shared { decimals: decimals.map(|n| n.min(MAX_DISPLAY_DECIMALS)), compact, suffixed: None, padded: false }
 }
 
 pub fn format_shared(value: Fixed, format: &Format, shared: &Shared) -> Result<String, FormatError> {
-    if let (true, Some(tier)) = (shared.compact, shared.tier) {
-        return Ok(tiered(value, format, tier, usize::from(shared.decimals.unwrap_or(0))));
+    if let (true, Some(suffixed)) = (shared.compact, shared.suffixed) {
+        let whole = Decimal::of(value).whole_digits();
+        if let Some(at) = tier_of(whole) {
+            let (exp, _, letter) = COMPACT_TIERS[at];
+            return Ok(tiered(value, format, (exp, letter), usize::from(suffixed)));
+        }
+        return shown_to(value, format, shared.decimals.unwrap_or(MAX_DISPLAY_DECIMALS));
     }
     if shared.compact && let Some(text) = compact_text(value, format) {
         return Ok(text);
     }
-    shown_to(value, format, shared.decimals.unwrap_or(MAX_DISPLAY_DECIMALS))
+    let decimals = shared.decimals.unwrap_or(MAX_DISPLAY_DECIMALS);
+    match shared.padded.then(|| at_decimals(value, format, usize::from(decimals))).flatten() {
+        Some(text) if text.contains('<') => format_shown(value, format),
+        Some(text) => Ok(text),
+        None => shown_to(value, format, decimals),
+    }
 }
 
 pub fn listed(names: &[String]) -> Option<String> {
@@ -883,12 +933,8 @@ pub fn format_value(
 ) -> Result<Formatted, FormatError> {
     let drawn = |value: Fixed| -> Result<(String, String), FormatError> {
         let shown = format_shown(value, format)?;
-        let whole = match format {
-            Format::RecordedPercent(digits) if *digits < MAX_DISPLAY_DECIMALS => format_recorded_percent(value, MAX_DISPLAY_DECIMALS, false),
-            _ => shown.clone(),
-        };
-        let drawn = if options.compact { compact_text(value, format).unwrap_or(shown) } else { shown };
-        Ok((drawn, whole))
+        let drawn = if options.compact { compact_text(value, format).unwrap_or_else(|| shown.clone()) } else { shown.clone() };
+        Ok((drawn, shown))
     };
     Ok(match value {
         Value::Known(known) => {
@@ -980,7 +1026,7 @@ pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
 }
 
 pub fn share_samples() -> impl Iterator<Item = String> {
-    [(1, 1), (99, 100), (99, 1000)].into_iter().filter_map(|(n, d)| format_share_ratio(n, d).ok())
+    [(1, 1), (99, 100), (995, 1000), (1, 1000)].into_iter().filter_map(|(n, d)| format_share_ratio(n, d).ok())
 }
 
 pub fn compact_samples(bound: f64) -> impl Iterator<Item = f64> {

@@ -206,7 +206,7 @@ fn menu(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, columns: Dossie
     let x1 = w - styles.frame.header_pad_right;
     let x0 = (x1 - width).max(0.0);
     let rect = Rect::new(x0, top, x1, top + twice(pad) + row);
-    plate(&mut pen.b, Key::of("leader dossier menu"), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), true);
+    plate(&mut pen.b, Key::of("leader dossier menu"), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), scene_style::FloatingSurface::Menu, true);
     pen.hits.push((rect, Hit::Body));
     let inner_x = x0 + pad + c.widget_menu_row_pad_x;
     let inner_x1 = x1 - pad - c.widget_menu_row_pad_x;
@@ -544,7 +544,7 @@ pub fn lay(paint: &Paint<'_>, size: (f32, f32), tokens: &Tokens, styles: &Family
     let (w, h) = size;
     let mut pen = Pen { b: SceneBuilder::new(), hits: Vec::new(), hints: Vec::new(), nodes: Vec::new(), states: Vec::new(), kit: Kit { tokens, styles, text }, wants: Vec::new(), tokens, text, art };
     let frame = Frame { focus: held.focus, keys: held.keys, pointer: held.pointer };
-    plate(&mut pen.b, Key::of("leader dossier plate"), Rect::new(0.0, 0.0, w, h), tokens, tokens.radius.get(c.overlay_radius), true);
+    plate(&mut pen.b, Key::of("leader dossier plate"), Rect::new(0.0, 0.0, w, h), tokens, tokens.radius.get(c.overlay_radius), scene_style::FloatingSurface::Popup, true);
     let head = header(&mut pen, &frame, styles, held, read, pin_refused, w);
     let header_hints = pen.hints.len();
     let body = Rect::new(0.0, head.height, w, h);

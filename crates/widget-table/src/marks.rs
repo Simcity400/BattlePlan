@@ -146,10 +146,16 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         out.b.clip(r);
     }
     out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, &head_clips, cx, out));
-    if let Some(h) = l.head {
-        column_grips(model, l, state, &head_clips, cx, out);
-        head_cue(model, l, state, h, &head_clips, cx, out);
-        subject_tools(model, l, state, h, &head_clips, cx, out);
+    let active = state.resize_column();
+    if let Some(h) = l.head
+        && (active.is_some() || matches!(state.list.hover, Some(TableTarget::Head(_) | TableTarget::HeadTool(..))))
+    {
+        let stamp = drawn_stamp((l.chrome, active, &state.list.hover));
+        out.group(Key::of(("table", "header controls")), stamp, |out| {
+            column_grips(model, l, active, &head_clips, cx, out);
+            head_cue(model, l, state, h, &head_clips, cx, out);
+            subject_tools(model, l, state, h, &head_clips, cx, out);
+        });
     }
     if let Some(more) = &l.more {
         more_columns(model, l, more, state.list.hover.as_ref() == Some(&TableTarget::Columns), cx, out);
@@ -281,11 +287,6 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
                 subject_head(model, head, h, subject, key, cx, out);
-            } else if let Some((ux, ut)) = &head.unit {
-                let sub_h = cx.ty(TypeRole::Label).line_height;
-                let block_y = block(sub_h);
-                out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
-                out.b.text(key.child("unit"), Point::new(*ux, baseline(block_y + top_h, sub_h, ut)), ut, cx.ink(st.secondary_ink));
             } else if !head.parts.is_empty() {
                 let block_y = block(parts_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
@@ -344,11 +345,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
 
 }
 
-fn column_grips(model: &TableModel, l: &TableLayout, state: &TableState, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
-    let active = state.resize_column();
-    if active.is_none() && !matches!(state.list.hover, Some(TableTarget::Head(_) | TableTarget::HeadTool(..))) {
-        return;
-    }
+fn column_grips(model: &TableModel, l: &TableLayout, active: Option<&str>, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     out.b.set_clip(ClipId::WIDGET);
     let st = &cx.styles.table;
     for (i, head) in l.heads.iter().enumerate() {
@@ -612,13 +609,5 @@ fn nodes(model: &TableModel, l: &TableLayout, p: &Placed, index: Option<u32>, ba
     for c in p.cells() {
         let key = base.child(("cell-node", c.column));
         out.node(Node::new(key, Role::Cell, c.rect).parent(id).name(c.label.clone()).value(c.printed.clone(), c.spoken.clone()));
-    }
-    let under = p.cells().find(|c| Some(c.column) == l.fit.anchor).map(|c| c.rect);
-    if let (Some(rect), Some(row)) = (under, p.row) {
-        for &column in &l.fit.stacked {
-            let facts = crate::facts::compose(model, row, column, None);
-            let printed = crate::cells::stacked_line(model, row, &[column]);
-            out.node(Node::new(base.child(("cell-node", column)), Role::Cell, rect).parent(id).name(model.columns()[column].label.to_string()).value(printed, facts.speech()));
-        }
     }
 }

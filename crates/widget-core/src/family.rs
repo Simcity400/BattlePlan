@@ -111,8 +111,8 @@ pub trait Family {
         None
     }
 
-    fn details(model: &Self::Model, layout: &Self::Layout, state: &Self::State, shown: Option<&Self::Target>) -> Option<Tooltip> {
-        let read = |target: &Self::Target| Self::tooltip(model, layout, target, None).filter(|tip| !tip.lines().is_empty() || tip.shown_note().is_some());
+    fn details(model: &Self::Model, layout: &Self::Layout, state: &Self::State, shown: Option<&Self::Target>, least: usize) -> Option<Tooltip> {
+        let read = |target: &Self::Target| Self::tooltip(model, layout, target, None).filter(|tip| crate::details::docks(tip, least));
         shown.and_then(read).or_else(|| Self::resting(model, layout, state).as_ref().and_then(read))
     }
 

@@ -404,15 +404,11 @@ fn remembered(t: &Table, rows: &[usize], memory: &Memory<'_>, book: &mut SeriesC
 }
 
 fn fresh(t: &Table, rows: &[usize], book: &mut SeriesColours<'_>, held: &mut Held) {
-    for &i in rows.iter().filter(|&&i| dealt(t, i)) {
-        let key = &t.rows()[i].key;
-        if held.dealt.iter().any(|(k, _)| k == key) {
-            continue;
-        }
-        if let Some(slot) = book.first() {
-            held.dealt.push((key.clone(), slot));
-        }
-    }
+    let ranked: Vec<(RowKey, u8)> = rows.iter().filter(|&&i| dealt(t, i)).map(|&i| t.rows()[i].key.clone()).filter(|key| !held.dealt.iter().any(|(k, _)| k == key)).map(|key| {
+        let slot = widget_core::series::slot_named(key.as_str());
+        (key, slot)
+    }).collect();
+    held.dealt.extend(book.deal_ranked(ranked));
 }
 
 fn row_shown(m: &BreakdownModel, tree: &Tree, i: usize, base: Option<f64>, colour: Colour) -> Shown {

@@ -62,7 +62,7 @@ fn header(b: &mut SceneBuilder, paint: &Paint<'_>, kit: &Kit<'_>, cx: &Ctx<'_>, 
     let h = f.header_height + extra as f32 * row_h;
     let c = &cx.styles.chrome;
     let height = paint.size.1.min(h + content_height);
-    crate::plate::plate(b, Key::of("detail plate"), Rect::new(0.0, 0.0, w, height), cx.tokens, cx.tokens.radius.get(c.overlay_radius), true);
+    crate::plate::plate(b, Key::of("detail plate"), Rect::new(0.0, 0.0, w, height), cx.tokens, cx.tokens.radius.get(c.overlay_radius), scene_style::FloatingSurface::Popup, true);
     let first = half(f.header_height - row_h);
     for (at, line) in title.iter().enumerate() {
         let top = first + at as f32 * row_h;

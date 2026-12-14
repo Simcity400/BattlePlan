@@ -69,7 +69,7 @@ pub(super) struct DirectOut<'a> {
 }
 
 impl DirectOut<'_> {
-    fn path_for(&self, seen: &Seen, state: State, frame: Option<&str>) -> PathBuf {
+    pub(super) fn path_for(&self, seen: &Seen, state: State, frame: Option<&str>) -> PathBuf {
         let known = self.page.widgets.iter().any(|widget| widget.placement == seen.placement);
         let title = if known { None } else { Some(seen.title.as_str()) };
         let name = super::file(state, frame, self.label, self.scheme);
@@ -540,12 +540,21 @@ impl Job<'_> {
 
     fn build_reply(&mut self, widgets: Vec<Seen>) -> JobReply {
         let page = self.frames.view().app.pages().document().page(&PageId(self.plan.page.clone())).map(|page| page.label.clone()).unwrap_or_default();
-        let country = self.still_country.clone().or_else(|| self.shown_country());
+        let country = self.still_country.clone();
         JobReply { page_title: page, country, frame: self.frames.size(), widgets, files: std::mem::take(&mut self.files) }
+    }
+
+    fn restore_expanded(&mut self) -> Result<(), Failure> {
+        if self.frames.view().app.expanded().is_some() {
+            self.turn(vec![AppEvent::Expand(app_state::frame::Expand::Restore)])?;
+            self.still()?;
+        }
+        Ok(())
     }
 
     fn shoot(&mut self) -> Result<JobReply, Failure> {
         let plan = self.plan;
+        self.restore_expanded()?;
         let needs_tall = plan.states.iter().any(|state| !matches!(state, State::Expanded));
         if needs_tall {
             self.fit()?;
@@ -558,7 +567,10 @@ impl Job<'_> {
             self.pictured_ok = false;
             self.patience = STILL;
         }
-        self.still_country = self.shown_country();
+        if self.frames.view().needs_countries_table() {
+            self.until(TIP, |shell| !shell.needs_countries_table())?;
+        }
+        self.still_country = self.country_at(Some(self.plan.hour));
         let seen = self.seen();
         if plan.states.iter().any(|state| matches!(state, State::Default | State::Compact)) {
             self.page(&seen)?;
@@ -593,7 +605,7 @@ impl Job<'_> {
     fn page(&mut self, seen: &[(usize, Seen, egui::Rect)]) -> Result<(), Failure> {
         let shot = self.frame()?;
         let judged = self.standings(Some(self.plan.hour));
-        let country = self.still_country.clone().or_else(|| self.shown_country());
+        let country = self.still_country.clone();
         let state = if self.plan.least { State::Compact } else { State::Default };
         for (_, widget, rect) in seen {
             self.keep(&shot, Some(*rect), widget, state, None, judged.get(&widget.placement), true, None, country.clone())?;
@@ -640,7 +652,7 @@ impl Job<'_> {
                     None
                 };
                 let judged = self.standings(Some(self.plan.hour));
-                let country = self.still_country.clone().or_else(|| self.shown_country());
+                let country = self.still_country.clone();
                 self.keep_direct(shot, off, widget, State::Hover, Some(name), judged.get(&widget.placement), true, Some(card.is_some()), country)?;
             }
         }
@@ -662,7 +674,7 @@ impl Job<'_> {
             }
             let shot = self.frame()?;
             let playhead = self.frames.view().app.sample().map(|sample| sample.hour());
-            let country = self.shown_country();
+            let country = self.country_at(playhead);
             let judged = self.standings(playhead);
             for (_, widget, rect) in seen {
                 self.keep(&shot, Some(*rect), widget, State::Playing, Some(name), judged.get(&widget.placement), false, None, country.clone())?;
@@ -681,34 +693,34 @@ impl Job<'_> {
             self.frames.resize(self.plan.size, None).map_err(|why| Failure::failed("gpu.lost", why))?;
         }
         self.step(0.0, Vec::new(), vec![egui::Event::PointerMoved(egui::Pos2::ZERO), egui::Event::PointerGone])?;
-        for (_, widget, _) in seen {
-            let placement = app_state::layout::PlacementId(widget.placement);
-            self.turn(vec![AppEvent::Expand(app_state::frame::Expand::Toggle(placement))])?;
-            self.widget_pictured(widget.placement)?;
-            let expanded = self.frames.view().app.expanded() == Some(placement);
-            let shot = self.frame()?;
-            let judged = self.standings(Some(self.plan.hour)).remove(&widget.placement).filter(|_| expanded);
-            let country = self.still_country.clone().or_else(|| self.shown_country());
-            self.keep_direct(Some(shot), false, widget, State::Expanded, None, judged.as_ref(), true, None, country)?;
-            if expanded {
-                self.turn(vec![AppEvent::Expand(app_state::frame::Expand::Restore)])?;
-            } else if let Some(last) = self.files.last_mut() {
-                last.reason = Some("it didn't expand".to_owned());
+        let outcome = (|| -> Result<(), Failure> {
+            for (_, widget, _) in seen {
+                let placement = app_state::layout::PlacementId(widget.placement);
+                self.turn(vec![AppEvent::Expand(app_state::frame::Expand::Toggle(placement))])?;
+                self.widget_pictured(widget.placement)?;
+                let expanded = self.frames.view().app.expanded() == Some(placement);
+                let shot = self.frame()?;
+                let judged = self.standings(Some(self.plan.hour)).remove(&widget.placement).filter(|_| expanded);
+                let country = self.still_country.clone();
+                self.keep_direct(Some(shot), false, widget, State::Expanded, None, judged.as_ref(), true, None, country)?;
+                if expanded {
+                    self.turn(vec![AppEvent::Expand(app_state::frame::Expand::Restore)])?;
+                } else if let Some(last) = self.files.last_mut() {
+                    last.reason = Some("it didn't expand".to_owned());
+                }
             }
+            Ok(())
+        })();
+        let restored = self.restore_expanded();
+        match (outcome, restored) {
+            (Err(err), _) => Err(err),
+            (Ok(()), Err(err)) => Err(err),
+            (Ok(()), Ok(())) => self.still(),
         }
-        self.still()
     }
 
-    fn shown_country(&self) -> Option<String> {
-        let shell = self.frames.view();
-        let role = shell.app.campaigns().shown_role()?;
-        match shell.app.followed(role) {
-            Followed::Country { tag, .. } | Followed::Gone { tag, .. } => Some(tag.to_owned()),
-            Followed::Player => {
-                let slot = shell.app.campaigns().shown()?.1.player_slot?;
-                let ((_, list), _) = shell.countries_shown()?;
-                list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())
-            }
-        }
+    fn country_at(&self, hour: Option<i32>) -> Option<String> {
+        let hour = hour?;
+        self.frames.view().player_country_at(hour)
     }
 }

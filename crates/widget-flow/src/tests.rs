@@ -560,6 +560,9 @@ fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_on
     assert_eq!(crate::layout::drawn(&layout).into_iter().find(|d| &*d.subject == "HOL" && d.fact == "art").map(|d| d.shown), Some(Shown::Missing));
     let tip = Flow::tooltip(&exact, &layout, &node("HOL"), None).unwrap();
     assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
+    let said = &placed(&layout, &node("HOL")).said;
+    assert!(!said.is_empty(), "a node records the name and figure it prints whole");
+    assert!(tip.lines().iter().all(|r| !said.contains(&r.value.printed().0)), "and its card repeats neither: {said:?} in {:?}", tip.lines());
     assert!(!placed(&layout, &node("HOL")).sem.spoken.contains("picture not available"));
 }
 
@@ -603,8 +606,8 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     let tip = Flow::tooltip(&m, &d.layout, &others, None).unwrap();
     assert_eq!(tip.rows.len(), folded + 1, "the total, then every folded member");
     assert!(tip.rows.iter().any(|r| r.label == "Country 39"));
-    let (summary, more) = tip.summary(3);
-    assert_eq!((summary.len(), more), (3, folded - 2), "the hover counts partners beyond the visible rows");
+    let summary = tip.summary(3);
+    assert_eq!(summary.len(), 3, "the hover keeps its cap of lines and ends in no count it cannot open");
     let centre = inside(p)[0];
     let at = Point::new(centre.x, centre.y + d.layout.offset());
     match d.scene.hit(at).and_then(|k| d.picture.target(k)) {
@@ -1832,7 +1835,7 @@ fn a_figure_without_room_takes_a_shorter_form_and_is_never_cut() {
 }
 
 #[test]
-fn flow_expands_label_columns_and_a_side_of_flags_shows_its_names_whole_or_its_flags_alone() {
+fn flow_expands_label_columns_and_a_side_of_flags_shows_its_names_whole_cut_after_a_word_or_its_flags_alone() {
     let kit = Kit::new();
     let cx = kit.cx();
     let long = "Democratic Republic of the Very Long Federation Name";
@@ -1903,13 +1906,13 @@ fn flow_expands_label_columns_and_a_side_of_flags_shows_its_names_whole_or_its_f
         Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
         _ => None,
     }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
-    assert!(named.is_empty(), "a country whose name does not fit whole beside its flag shows the flag alone, never a cut name: {named:?}");
+    assert!(named.iter().all(|s| widget_core::testing::beside_flag(s, long)), "a country whose name does not fit whole beside its flag is cut after a word, never mid-word or to its tag: {named:?}");
     assert_eq!(placed(l3, &node("l:long")).sem.name, long, "and still names itself");
     let russia: Vec<String> = placed(l3, &node("l:ru")).marks.iter().filter_map(|mk| match mk {
         Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
         _ => None,
     }).filter(|s| s.chars().next().is_some_and(char::is_alphabetic)).collect();
-    assert!(russia.is_empty(), "and the flags on its side stand alone together, so no name looks missing: {russia:?}");
+    assert_eq!(russia.is_empty(), named.is_empty(), "and the names on its side show together or not at all, so no name looks missing: {russia:?} beside {named:?}");
     let mut p4 = panel((900.0, 220.0));
     p4.set_model(m3, None);
     p4.rebuild(&cx, Fades::NONE);

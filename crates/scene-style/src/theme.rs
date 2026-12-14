@@ -24,6 +24,13 @@ impl Mode {
             Self::Light => 1,
         }
     }
+
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -365,7 +372,6 @@ impl Theme {
         self
     }
 
-    #[cfg(test)]
     pub(crate) fn tints(&self) -> [[f32; 2]; GlassSurface::COUNT] {
         self.tints
     }

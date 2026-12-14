@@ -377,6 +377,7 @@ pub struct ChartLayout {
     pub under: Option<Box<ChartLayout>>,
     pub readout: Option<Readout>,
     pub stamps: Stamps,
+    pub max_aspect: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -606,17 +607,20 @@ fn line_look(model: &TimeChartModel, paints: &Paints, key: &RowKey, state: &Char
     let lit = lit(state);
     let fill = spec.followed.as_ref() == Some(key) || lit == Some(key);
     let top = lit.map_or_else(|| spec.emphasis && followed(model, key), |active| active == key);
+    let resting = lit.is_none() && !top && spec.emphasis && spec.form == Form::Lines && spec.followed.as_ref().is_some_and(|f| model.has_line(f));
     let width = cx.stroke(if top {
         st.focus_stroke
     } else if spec.form != Form::Lines && role == Role::Ceiling {
         st.overlay_stroke
+    } else if resting {
+        st.rest_stroke
     } else {
         st.series_stroke
     });
     let mut opacity = 1.0;
     if lit.is_some_and(|f| f != key) {
         opacity *= st.dim_opacity;
-    } else if lit.is_none() && !top && spec.emphasis && spec.form == Form::Lines && spec.followed.as_ref().is_some_and(|f| model.has_line(f)) {
+    } else if resting {
         opacity *= st.follow_rest_opacity;
     }
     let area = spec.area && !matches!(role, Role::Ceiling | Role::Comparison) && (spec.followed.is_none() || fill);
@@ -642,101 +646,30 @@ pub(crate) fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32
     held.has_value() && (held.drawn_min() != 0.0 || held.drawn_max() != 0.0)
 }
 
-fn whole_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_core::Format, cx: &Ctx<'_>) {
+fn set_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_core::Format, cx: &Ctx<'_>) {
     let st = &cx.styles.time_chart;
     let font = |l: &EndLabel| if l.strong { st.end_label_focus_font } else { TypeRole::Data };
-    let kept = |l: &EndLabel, f: &str| before.iter().find(|b| b.key == l.key && b.drawn == f && b.strong == l.strong).map(|b| b.value.clone());
-    let full: Vec<Option<String>> = labels
-        .iter()
-        .map(|l| match &l.reading {
-            Some(Answer::At { value, .. }) => widget_core::format::format_value(value, format, &widget_core::format::FormatOptions::default()).ok().map(|f| f.drawn).filter(|f| *f != l.drawn),
-            _ => None,
-        })
-        .collect();
-    if full.iter().all(Option::is_none) {
+    let figure = |l: &EndLabel| match &l.reading {
+        Some(Answer::At { value, .. }) => value.measured().or_else(|| value.is_zero().then_some(widget_core::Fixed::ZERO)),
+        _ => None,
+    };
+    let values: Vec<widget_core::Fixed> = labels.iter().filter_map(figure).collect();
+    if values.is_empty() {
         return;
     }
+    let forms = widget_core::format::set_forms(&values, format);
+    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).and_then(|v| widget_core::format::format_shared(v, format, form).ok())).collect() };
+    let widest = |texts: &[Option<String>]| texts.iter().zip(labels.iter()).filter_map(|(t, l)| t.as_ref().map(|t| cx.text.width(t, &cx.ty(font(l))))).fold(0.0f32, f32::max);
     let reach = labels.iter().filter_map(|l| valued(l.reading.clone(), Scale::Linear)).fold((0.0f64, 0.0f64), |(lo, hi), (_, v)| (lo.min(f64::from(v)), hi.max(f64::from(v))));
-    let compact = widest_value(&value_texts(Form::Lines, format, reach), cx);
-    let shaped: Vec<Option<ShapedText>> = full.iter().zip(labels.iter()).map(|(f, l)| f.as_ref().map(|f| kept(l, f).unwrap_or_else(|| cx.shape(f, font(l), None)))).collect();
-    if shaped.iter().flatten().any(|v| v.width > compact) {
-        return;
-    }
-    for ((l, f), v) in labels.iter_mut().zip(full).zip(shaped) {
-        if let (Some(f), Some(v)) = (f, v) {
-            l.width += v.width - l.value.width;
-            l.value = v;
-            l.drawn = f;
-        }
-    }
-}
-
-fn figure_parts(text: &str) -> Option<(&str, &str, &str)> {
-    let start = text.find(|c: char| c.is_ascii_digit())?;
-    if !text[..start].chars().all(|c| matches!(c, '+' | '-' | '\u{2212}')) {
-        return None;
-    }
-    let int_end = text[start..].find(|c: char| !(c.is_ascii_digit() || c == ',')).map_or(text.len(), |i| start + i);
-    let (frac, rest) = match text[int_end..].strip_prefix('.') {
-        Some(after) => {
-            let n = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
-            (&after[..n], &after[n..])
-        }
-        None => ("", &text[int_end..]),
-    };
-    (!rest.chars().any(|c| c.is_ascii_digit())).then_some((&text[..int_end], frac, rest))
-}
-
-fn recut(reading: Option<&Answer>, suffix: &str, decimals: usize, format: &widget_core::Format) -> Option<String> {
-    let Some(Answer::At { value, .. }) = reading else { return None };
-    let value = value.measured()?;
-    let exp: u8 = match suffix.chars().next() {
-        Some('K') => 3,
-        Some('M') => 6,
-        Some('B') => 9,
-        Some('T') => 12,
-        _ => 0,
-    };
-    let places = u8::try_from(decimals).ok()?;
-    let denominator = 10_i128.checked_pow(u32::from(value.scale()) + u32::from(exp))?;
-    let scaled = value.units().checked_mul(10_i128.checked_pow(u32::from(places))?)?;
-    let rounded = scaled.unsigned_abs().checked_add(denominator.unsigned_abs() / 2)? / denominator.unsigned_abs();
-    let rounded = i128::try_from(rounded).ok()? * scaled.signum();
-    let signed = matches!(format, widget_core::Format::Number(number) if number.signed);
-    let number = widget_core::NumberFormat::new(places).fixed();
-    let number = if signed { number.signed() } else { number };
-    let shown = widget_core::format::format_shown(widget_core::Fixed::new(rounded, places).ok()?, &widget_core::Format::Number(number)).ok()?;
-    let (head, frac, _) = figure_parts(&shown)?;
-    Some(format!("{head}.{frac:0<decimals$}{suffix}"))
-}
-
-fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_core::Format, share: bool, cx: &Ctx<'_>) {
-    let st = &cx.styles.time_chart;
-    let mut most: Vec<(String, usize)> = Vec::new();
-    for l in labels.iter() {
-        if let Some((_, frac, suffix)) = figure_parts(&l.drawn) {
-            match most.iter_mut().find(|(s, _)| s == suffix) {
-                Some((_, n)) => *n = (*n).max(frac.len()),
-                None => most.push((suffix.to_owned(), frac.len())),
-            }
-        }
-    }
-    for l in labels.iter_mut() {
-        let Some((head, frac, suffix)) = figure_parts(&l.drawn) else { continue };
-        let Some(&(_, n)) = most.iter().find(|(s, _)| s == suffix).filter(|(_, n)| *n > 0) else { continue };
-        let padded = match (share, recut(l.reading.as_ref(), suffix, n, format)) {
-            (false, Some(rounded)) => rounded,
-            _ if n > frac.len() => format!("{head}.{frac:0<n$}{suffix}"),
-            _ => continue,
-        };
-        if padded == l.drawn {
-            continue;
-        }
-        let font = if l.strong { st.end_label_focus_font } else { TypeRole::Data };
-        let value = before.iter().find(|b| b.key == l.key && b.drawn == padded && b.strong == l.strong).map_or_else(|| cx.shape(&padded, font, None), |b| b.value.clone());
+    let room = widest_value(&value_texts(Form::Lines, format, reach), cx);
+    let first_compact = forms.iter().position(widget_core::format::Shared::compacted).unwrap_or(forms.len().saturating_sub(1));
+    let chosen = forms.iter().map(|form| texts(form)).enumerate().find(|(at, t)| *at >= first_compact || widest(t) <= room).map_or_else(|| texts(&forms[forms.len() - 1]), |(_, t)| t);
+    for (l, text) in labels.iter_mut().zip(chosen) {
+        let Some(text) = text.filter(|t| *t != l.drawn) else { continue };
+        let value = before.iter().find(|b| b.key == l.key && b.drawn == text && b.strong == l.strong).map_or_else(|| cx.shape(&text, font(l), None), |b| b.value.clone());
         l.width += value.width - l.value.width;
         l.value = value;
-        l.drawn = padded;
+        l.drawn = text;
     }
 }
 
@@ -1107,9 +1040,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
         let before = prior.as_ref().filter(|p| p.extends).map(|p| p.layout.labels.as_slice()).unwrap_or_default();
         if form != Form::Share {
-            whole_figures(&mut labels, before, &spec.format, cx);
+            set_figures(&mut labels, before, &spec.format, cx);
         }
-        shared_decimals(&mut labels, before, &spec.format, form == Form::Share, cx);
     }
     let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
         keys.iter()
@@ -1249,7 +1181,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     }
     let flagged_name = |l: &EndLabel| l.name.is_some() && l.art.as_ref().is_some_and(widget_core::Art::is_flag);
-    let widest = labels.iter().map(|l| l.width).fold(0.0f32, f32::max);
+    let flagged_names: Vec<&str> = labels.iter().filter(|l| flagged_name(l)).map(|l| l.full_name.as_str()).collect();
+    let mut least = cx.least_widths(&flagged_names, st.end_label_font).into_iter();
+    let widest = labels.iter().map(|l| if flagged_name(l) { l.width - l.name.as_ref().map_or(0.0, |n| n.width) + least.next().unwrap_or(0.0) } else { l.width }).fold(0.0f32, f32::max);
     let names_fit = cx.names && (st.end_label_offset + widest + st.end_label_pad).ceil() <= (body.width() - st.y_axis_min_width - cx.styles.frame.named_time_plot_least).min(body.width() * st.end_label_max_ratio);
     if !names_fit {
         for l in labels.iter_mut().filter(|l| flagged_name(l)) {
@@ -1299,12 +1233,16 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     });
     let named = labels.iter().map(|l| l.width - l.value.width).fold(0.0f32, f32::max);
     let labelled = !labels.is_empty();
+    let flags_named = labels.iter().any(flagged_name);
+    let flagged_only = labels.iter().all(|l| l.value_only || l.art.as_ref().is_some_and(widget_core::Art::is_flag));
+    let keep = if flagged_only { cx.styles.frame.time_plot_least.max((body.width() * cx.styles.frame.plot_least_ratio).floor()) } else { cx.styles.frame.time_plot_least };
     let column_for = |value: f32| {
         if !labelled {
             return st.plot_right_pad;
         }
         let wanted = st.end_label_min_column.max((st.end_label_offset + named + value + st.end_label_pad).ceil());
-        widget_core::fit::label_beside(body.width() - st.y_axis_min_width, wanted, cx.styles.frame.time_plot_least)
+        let wanted = if flags_named { wanted.min((body.width() * st.end_label_max_ratio).floor()).max(st.end_label_min_column) } else { wanted };
+        widget_core::fit::label_beside(body.width() - st.y_axis_min_width, wanted, keep)
     };
     let span = window.1 - window.0;
     let floor = model.floor().max(next.map_or(0, TimeChartModel::floor));
@@ -1389,7 +1327,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let budget = (body.x1 - label_x).max(0.0);
     let flagged = |l: &EndLabel| l.art.as_ref().is_some_and(widget_core::Art::is_flag);
     let room_of = |l: &EndLabel| l.name.as_ref().map_or(0.0, |n| (budget - (l.width - n.width - st.end_label_inner_gap) - st.end_label_inner_gap).max(0.0));
-    let set = widget_core::ctx::FlagSet::all(labels.iter().filter(|l| flagged(l) && l.name.is_some()).all(|l| l.width <= budget || cx.names_fit(&l.full_name, st.end_label_font, room_of(l))));
+    let set = cx.flag_set(labels.iter().filter(|l| flagged(l) && l.name.is_some()).map(|l| (l.full_name.as_str(), if l.width <= budget { f32::INFINITY } else { room_of(l) })), st.end_label_font);
     for l in &mut labels {
         if (l.width > budget || (flagged(l) && set == widget_core::ctx::FlagSet::Bare))
             && let Some(n) = l.name.take()
@@ -1673,7 +1611,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let axis_band = Rect::new(plot.x0, axis_top, plot.x1, body.y1);
     let tick_font = cx.ty(st.tick_font);
     let measured = prior.as_mut().map(|p| std::mem::take(&mut p.layout.tick_widths)).unwrap_or_default();
-    let (fresh_ticks, tick_widths) = if months.is_some() || !stacked.dates { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), state.zoom.is_none() && matches!(spec.span, Span::Trailing { .. }), cx, &measured) };
+    let sliding = state.zoom.is_none() && matches!(spec.span, Span::Trailing { .. });
+    let resting = (!sliding && in_view && playback_in(model, state, window).is_none()).then(|| {
+        let chip = widget_core::date_chip::place_after(model.hour(), true, plot.x1, Rect::new(plot.x0, 0.0, body.x1, cx.styles.date_chip.height), None, cx);
+        let (a, b) = chip.clearance(cx);
+        widget_core::date_axis::Chip { span: (a - plot.x0, b - plot.x0), hour: model.hour() }
+    });
+    let (fresh_ticks, tick_widths) = if months.is_some() || !stacked.dates { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), (sliding, resting), cx, &measured) };
     let same_ticks = prior.as_ref().is_some_and(|p| p.layout.time_ticks.iter().map(|x| &x.0).eq(fresh_ticks.iter()));
     let time_ticks: Vec<(TimeTick, Option<ShapedText>)> = match prior.as_mut().filter(|_| same_ticks) {
         Some(p) => std::mem::take(&mut p.layout.time_ticks),
@@ -1860,6 +1804,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             None => r,
         }),
         stamps,
+        max_aspect: cx.styles.time_chart.max_aspect,
     };
     if layout.months.is_some() {
         layout.stamps.chunks.clear();
@@ -1883,7 +1828,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     }
     let prior_chip = |p: &Prior<'_>| p.layout.playhead.clone();
     let (shown_hour, shown_x) = layout.playback.map_or((model.hour(), plot.x1), |(hour, at)| (hour, layout.to_px(at)));
-    layout.playhead = (in_view && layout.months.is_none()).then(|| date_chip(shown_hour, shown_x, &layout, prior.as_ref().and_then(prior_chip).as_ref(), cx));
+    let resting_chip = |hour: i32, x: f32, l: &ChartLayout, prior: Option<&DateChip>| widget_core::date_chip::place_after(hour, true, x, Rect::new(l.plot.x0, l.axis_band.y0, l.body.x1, l.axis_band.y1), prior, cx);
+    layout.playhead = (in_view && layout.months.is_none()).then(|| {
+        let prior = prior.as_ref().and_then(prior_chip);
+        if layout.playback.is_none() { resting_chip(shown_hour, shown_x, &layout, prior.as_ref()) } else { date_chip(shown_hour, shown_x, &layout, prior.as_ref(), cx) }
+    });
     layout.hover = hover(model, &layout, state, prior.as_ref().and_then(|p| p.layout.hover.as_ref()).and_then(|h| h.chip.as_ref()), cx);
     layout.hidden_ticks = hidden_ticks(&layout, cx);
     if let Some(p) = &prior {
@@ -1929,7 +1878,13 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     let parted = l.form == Form::Lines && model.has_parts();
     dots.retain(|d| l.form != Form::Lines || (parted && Some(&d.key) == nearest.as_ref()));
     let px = l.to_px(at);
-    let chip = Some(date_chip(hour, px, l, prior, cx));
+    let years: Vec<(f32, f32)> = l.time_ticks.iter().filter(|(t, _)| widget_core::date_axis::hidden_by(hour, t)).filter_map(|(t, text)| {
+        let x = l.to_px((i64::from(t.hour) - i64::from(l.origin)) as f32);
+        Some((x, x + text.as_ref()?.width))
+    }).collect();
+    let with_end: Vec<(f32, f32)> = years.iter().copied().chain(l.playhead.as_ref().map(|c| (c.rect.x0, c.rect.x1))).collect();
+    let room = Rect::new(l.plot.x0, l.axis_band.y0, l.body.x1, l.axis_band.y1);
+    let chip = widget_core::date_chip::place_clear(hour, true, px, room, prior, &with_end, cx).or_else(|| widget_core::date_chip::place_clear(hour, true, px, room, prior, &years, cx));
     let held = HoverPlace::held(model, state, hour);
     Some(HoverPlace { hour, at, px, nearest, dots, chip, exact, held })
 }

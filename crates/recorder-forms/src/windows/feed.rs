@@ -35,28 +35,86 @@ impl Read<'_> {
         Ok(())
     }
 
-    fn amended(&self, since: i32) -> Result<bool, Refusal> {
-        if since == self.hour {
-            return Ok(false);
+    fn amended_rows(&self, range: std::ops::RangeInclusive<i32>) -> Result<Option<Vec<(RunId, u64)>>, Refusal> {
+        if range.start() > range.end() {
+            return Ok(Some(Vec::new()));
         }
-        let range = since + 1..=self.hour;
-        if self.reader.log_amended(self.line, TableId::Form(self.form.index), range.clone()) {
-            return Ok(true);
+        let Some(exact) = self.reader.log_amended_rows(self.line, TableId::Form(self.form.index), range.clone()) else {
+            return Ok(None);
+        };
+        if let Some(amended) = self.form.amended {
+            let table = TableId::Form(amended);
+            if self.line.stretches.iter().any(|s| self.reader.run_holds(s.run, table)) {
+                let mut batch = self.reader.batch(self.generation);
+                let slot = batch.born(self.line, table, range);
+                let births = batch.run(None).take(slot)?;
+                if births.stretches.iter().any(|(_, rows)| !rows.is_empty()) {
+                    return Ok(None);
+                }
+            }
         }
-        let Some(amended) = self.form.amended else { return Ok(false) };
-        let table = TableId::Form(amended);
-        if !self.line.stretches.iter().any(|s| self.reader.run_holds(s.run, table)) {
-            return Ok(false);
+        let mut unique: Vec<(RunId, u64)> = Vec::new();
+        for (run, row, _) in exact {
+            if !unique.contains(&(run, row)) {
+                unique.push((run, row));
+            }
         }
-        let mut batch = self.reader.batch(self.generation);
-        let slot = batch.born(self.line, table, range);
-        let births = batch.run(None).take(slot)?;
-        Ok(births.stretches.iter().any(|(_, rows)| !rows.is_empty()))
+        Ok(Some(unique))
+    }
+
+    fn patch_entries(
+        &self,
+        births: &[(Stretch, Range<u64>)],
+        ask: &Ask,
+        amended: &[(RunId, u64)],
+        entries: &mut Vec<FeedEntry>,
+    ) -> Result<(), Refusal> {
+        let mut wanted: Vec<(usize, usize, u64)> = Vec::new();
+        for &(run, row_id) in amended {
+            if let Some(source) = find_source_pos(births, run, row_id)
+                && let Some(stretch_idx) = births
+                    .iter()
+                    .find(|(s, rows)| s.run == run && rows.contains(&row_id))
+                    .and_then(|(s, _)| self.line.stretches.iter().position(|held| held == s))
+            {
+                wanted.push((source as usize, stretch_idx, row_id));
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let at = at_of(self.reader, self.line, self.hour);
+        let table = TableId::Form(self.form.index);
+        let read: Vec<LogAt> = {
+            let mut batch = self.reader.batch(self.generation);
+            let slots: Vec<_> = wanted
+                .iter()
+                .map(|&(_, stretch_idx, row_id)| batch.line_log(&at, table, stretch_idx, row_id..row_id + 1))
+                .collect();
+            let mut answers = batch.run(None);
+            slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
+        };
+        for (&(source, _, _), held) in wanted.iter().zip(&read) {
+            let replacement = match held.row(0) {
+                Some((row, cells)) if !self.form.hidden(cells)? => {
+                    let o = self.form.occurrence(row, cells, self.hour, false)?;
+                    if o.matches(ask.filter.as_ref()) { FeedEntry::of(source, &o) } else { None }
+                }
+                _ => None,
+            };
+            match (entries.binary_search_by_key(&source, FeedEntry::source), replacement) {
+                (Ok(at), Some(entry)) => entries[at] = entry,
+                (Ok(at), None) => {
+                    entries.remove(at);
+                }
+                (Err(at), Some(entry)) => entries.insert(at, entry),
+                (Err(_), None) => {}
+            }
+        }
+        Ok(())
     }
 }
 
-// Offsets refer to visible moments. The compact index survives scrolling and
-// forward playback, while only the requested page resolves scripted children.
 pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, request: (&Ask, &[&str]), prev: Option<&LogCursor>) -> Result<LogCursor, Refusal> {
     let (ask, enabled) = request;
     let read = Read { reader, line, generation, form, hour };
@@ -71,20 +129,117 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
         let gaps = dark_runs(form.name, &answers.take(standing)?, &reader.loads(line))?;
         (rows, gaps)
     };
-    let prev = prev.filter(|c| c.hour <= hour && c.page.ask.filter == ask.filter && c.feed.is_some());
-    let reusable = match prev {
-        Some(cursor) if !read.amended(cursor.hour)? => births_extend(&cursor.births, &births).map(|pieces| (cursor, pieces)),
-        _ => None,
-    };
-    let (prior, added) = match reusable {
-        Some((cursor, pieces)) => (cursor.feed.as_ref(), pieces),
-        None => (None, pieces(&births, 0, u64::MAX)),
-    };
-    let index = if let Some(index) = prior && added.is_empty() {
-        Arc::clone(index)
+    let mut page_reusable = false;
+    let prev_match = prev.filter(|c| c.page.ask.filter == ask.filter && c.feed.is_some());
+    let index = if let Some(cursor) = prev_match
+        && let Some(prior) = cursor.feed.as_ref()
+    {
+        if cursor.hour == hour {
+            page_reusable = true;
+            Arc::clone(prior)
+        } else if cursor.hour < hour {
+            match (births_extend(&cursor.births, &births), read.amended_rows(cursor.hour + 1..=hour)?) {
+                (Some(added), Some(amended)) => {
+                    if added.is_empty() && amended.is_empty() {
+                        page_reusable = true;
+                        Arc::clone(prior)
+                    } else {
+                        let mut fresh = Vec::new();
+                        if !added.is_empty() {
+                            read.scan(added, |source, _, row, cells| {
+                                if !form.hidden(cells)? {
+                                    let o = form.occurrence(row, cells, hour, false)?;
+                                    if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
+                                        fresh.push(entry);
+                                    }
+                                }
+                                Ok(())
+                            })?;
+                        }
+                        if fresh.is_empty() && amended.is_empty() {
+                            page_reusable = true;
+                            Arc::clone(prior)
+                        } else {
+                            let mut entries = prior.entries.clone();
+                            entries.extend(fresh);
+                            if !amended.is_empty() {
+                                read.patch_entries(&births, ask, &amended, &mut entries)?;
+                            }
+                            let built = Arc::new(FeedIndex::new(entries, enabled));
+                            if cursor.page.ask == *ask {
+                                let new_page = built.page(ask.offset, ask.limit);
+                                let old_page = prior.page(ask.offset, ask.limit);
+                                if new_page == old_page {
+                                    let amended_sources: Vec<usize> = amended
+                                        .iter()
+                                        .filter_map(|&(run, row)| find_source_pos(&births, run, row).map(|s| s as usize))
+                                        .collect();
+                                    if !new_page.iter().any(|&(_, s)| amended_sources.contains(&s)) {
+                                        page_reusable = true;
+                                    }
+                                }
+                            }
+                            built
+                        }
+                    }
+                }
+                (None, _) => {
+                    let mut fresh = Vec::new();
+                    read.scan(pieces(&births, 0, u64::MAX), |source, _, row, cells| {
+                        if !form.hidden(cells)? {
+                            let o = form.occurrence(row, cells, hour, false)?;
+                            if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
+                                fresh.push(entry);
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    Arc::new(FeedIndex::new(fresh, enabled))
+                }
+                (_, None) => {
+                    let mut fresh = Vec::new();
+                    read.scan(pieces(&births, 0, u64::MAX), |source, _, row, cells| {
+                        if !form.hidden(cells)? {
+                            let o = form.occurrence(row, cells, hour, false)?;
+                            if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
+                                fresh.push(entry);
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    Arc::new(FeedIndex::new(fresh, enabled))
+                }
+            }
+        } else {
+            // Backward seek: slice prior FeedIndex prefix if births is a prefix of cursor.births
+            match (births_extend(&births, &cursor.births), read.amended_rows(hour + 1..=cursor.hour)?) {
+                (Some(_), Some(amended)) => {
+                    let limit_source: usize = births.iter().map(|(_, r)| (r.end - r.start) as usize).sum();
+                    let cut = prior.entries.partition_point(|e| e.source() < limit_source);
+                    let mut entries = prior.entries[..cut].to_vec();
+                    if !amended.is_empty() {
+                        read.patch_entries(&births, ask, &amended, &mut entries)?;
+                    }
+                    Arc::new(FeedIndex::new(entries, enabled))
+                }
+                _ => {
+                    let mut fresh = Vec::new();
+                    read.scan(pieces(&births, 0, u64::MAX), |source, _, row, cells| {
+                        if !form.hidden(cells)? {
+                            let o = form.occurrence(row, cells, hour, false)?;
+                            if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
+                                fresh.push(entry);
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    Arc::new(FeedIndex::new(fresh, enabled))
+                }
+            }
+        }
     } else {
         let mut fresh = Vec::new();
-        read.scan(added, |source, _, row, cells| {
+        read.scan(pieces(&births, 0, u64::MAX), |source, _, row, cells| {
             if !form.hidden(cells)? {
                 let o = form.occurrence(row, cells, hour, false)?;
                 if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
@@ -93,18 +248,10 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
             }
             Ok(())
         })?;
-        match prior {
-            Some(index) if fresh.is_empty() => Arc::clone(index),
-            Some(index) => {
-                let mut entries = index.entries.clone();
-                entries.extend(fresh);
-                Arc::new(FeedIndex::new(entries, enabled))
-            }
-            None => Arc::new(FeedIndex::new(fresh, enabled)),
-        }
+        Arc::new(FeedIndex::new(fresh, enabled))
     };
     let total = index.total();
-    let rows = if let Some(cursor) = prev && cursor.page.ask == *ask && prior.is_some_and(|old| Arc::ptr_eq(old, &index)) {
+    let rows = if page_reusable && let Some(cursor) = prev_match && cursor.page.ask == *ask {
         cursor.page.rows.clone()
     } else {
         let wanted: BTreeMap<_, _> = index.page(ask.offset, ask.limit).into_iter().map(|(position, source)| (source, position)).collect();

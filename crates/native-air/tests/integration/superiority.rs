@@ -338,6 +338,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let c_kqc_col = per_side.rows.column("part:c:KQC").expect("KQC lone side part");
     assert_eq!(per_side.rows.cell(1, f7_col), &fixed5(850_000), "leader KQA's score represents North Pact; member KQB adds no second part");
     assert_eq!(per_side.rows.cell(1, c_kqc_col), &fixed5(150_000));
+    assert_eq!(per_side.rows.columns()[f7_col].paint, Some(widget_data::series::faction_paint(7)), "a faction side draws in its faction's one colour, the one the race and the timeline give it, not its leader's");
 
     let active_opts = REGION.options([("order".to_owned(), OptionValue::Choice(Arc::from("active")))]).unwrap();
     let by_activity = superiority_region::project(&active_opts, &view_hours[&0], &Population::default(), &beside, 0).unwrap();

@@ -54,11 +54,6 @@ pub fn named(left: &str, right: &str) -> String {
     format!("{right} {DIVIDED_BY} {left}")
 }
 
-pub fn named_lines(left: &str, right: &str) -> (String, String) {
-    let (left, right) = apart(left, right);
-    (format!("{right} {DIVIDED_BY}"), left)
-}
-
 fn padded(text: &str, decimals: u8) -> String {
     let held = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
     match usize::from(decimals).saturating_sub(held) {

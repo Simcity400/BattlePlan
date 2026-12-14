@@ -135,7 +135,7 @@ fn a_cell_the_row_shows_whole_is_listed_for_what_the_row_cannot_say_and_a_whole_
     assert_eq!(row_tip(&m, &d, "own").lines(), [part_row("Actions", "20", "Orders unread")]);
     let early = row_tip(&m, &d, "early");
     assert_eq!(early.lines(), [TipRow::new("Actions", TipValue::NotRecorded(reason("Before recording")))], "a value missing for a reason of a few words is listed, to say it");
-    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).is_none(), "a row that shows every cell whole and exact has no card");
+    assert!(!tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).unwrap().adds(), "a row that shows every cell whole and exact has no card, only its action plate if it acts");
 }
 
 #[test]
@@ -522,6 +522,13 @@ fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
             (exact(&figure) || figure == "None") && f.reason.as_ref() == Some(reason)
         }
         (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),
+        (TipValue::Text(list), Look::Figure | Look::Zero) if f.reason.is_none() => {
+            let counted = list.rsplit_once(" +").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            list.split(", ").any(|item| {
+                let named = item.split(" +").next().unwrap_or(item);
+                named == f.unabbreviated || named == f.drawn || named.split(" \u{d7}").next() == Some(f.drawn.as_str())
+            }) || counted || (!f.exact.is_empty() && *list == f.exact)
+        }
         _ => false,
     }
 }
@@ -577,7 +584,8 @@ proptest! {
                 }
                 let listed = matches!(f.shape, crate::facts::Shape::List(ref l) if !l.items.is_empty() && l.items.iter().all(|i| tip.rows.iter().any(|r| tip_says(r, i.text()))));
                 let shown_in_the_row = whole && matches!(TipValue::of(t), TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) && TipValue::of(t).short().is_none();
-                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
+                let as_drawn = |r: &TipRow| r.label == item.label && matches!(&r.value, TipValue::Figure(s) | TipValue::Partial { figure: s, .. } if !s.is_empty() && cell.printed.contains(s.as_str()));
+                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t) || as_drawn(r)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
                 prop_assert!(tipped, "{} ({:?}) is not in the tooltip with its state: {}", x.fact, t, rows_said(&tip));
             }
         }
@@ -671,7 +679,7 @@ fn a_deep_tree_cell_keeps_room_past_its_indent_and_shows_its_missing_state_with_
 }
 
 #[test]
-fn column_headers_never_repeat_unit_and_stack_distinct_unit_on_subline() {
+fn a_column_head_is_one_line_and_names_a_distinct_unit_on_hover_and_in_speech() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
@@ -683,11 +691,12 @@ fn column_headers_never_repeat_unit_and_stack_distinct_unit_on_subline() {
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
     let head = |key: &str| d.layout.heads.iter().find(|h| &*m.columns()[h.column].key == key).expect("header");
     assert_eq!(glyphs(&head("f").text), "Factories");
-    assert!(head("f").unit.is_none(), "unit matching label word is suppressed");
     assert_eq!(glyphs(&head("p").text), "PP cost");
-    assert!(head("p").unit.is_none(), "unit already inside label is suppressed");
-    assert_eq!(glyphs(&head("s").text), "Spent");
-    assert_eq!(head("s").unit.as_ref().map(|(_, u)| glyphs(u)).as_deref(), Some("PP"));
+    assert_eq!(glyphs(&head("s").text), "Spent (PP)", "a distinct unit is said on the head's one line where it fits");
+    assert!(d.layout.heads.iter().all(|h| (h.rect.height() - kit.styles.table.column_head_height).abs() < 0.5), "every head is one line: no unit line under it");
+    let tip = |key: &str| crate::tooltip(&m, &d.layout, &TableTarget::Head(key.into())).map(|t| t.title);
+    assert_eq!(tip("s"), None, "a head that says its unit needs no hover");
+    assert_eq!(tip("f"), None, "a unit the label already says needs no hover");
     let nodes = d.scene.semantics();
     let fac_node = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Factories")).expect("factories header");
     assert_eq!(fac_node.name, "Factories");
@@ -707,9 +716,7 @@ fn column_headers_never_repeat_unit_and_stack_distinct_unit_on_subline() {
         let (x0, x1) = (head.rect.x0, head.rect.x1);
         let glyph = (head.arrow_x - arrow / 2.0, head.arrow_x + arrow / 2.0);
         assert!(glyph.0 >= x0 - 0.5, "at {w} px the sort arrow {glyph:?} starts outside its column {x0}");
-        for (x, t) in [(head.x, &head.text)].into_iter().chain(head.unit.as_ref().map(|(x, t)| (*x, t))) {
-            assert!(x >= glyph.1 - 0.5 && x + t.width <= x1 + 0.5, "at {w} px {:?} at {x} meets the sort arrow {glyph:?} or leaves its column ending {x1}", glyphs(t));
-        }
+        assert!(head.x >= glyph.1 - 0.5 && head.x + head.text.width <= x1 + 0.5, "at {w} px {:?} at {} meets the sort arrow {glyph:?} or leaves its column ending {x1}", glyphs(&head.text), head.x);
     }
 }
 

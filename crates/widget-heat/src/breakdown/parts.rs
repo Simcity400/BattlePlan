@@ -48,7 +48,8 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
                 let t = cx.shape(&text, st.segment_label_font, None);
                 if t.width <= seg.width() - st.segment_label_pad - st.segment_label_pad {
                     let tx = seg.centre().x - f32::midpoint(t.width, 0.0);
-                    marks.push(text_mark(key("segment label", p), tx, seg.y0, seg.height(), t, layout::ink_on(fill, c.dim(p), cx)));
+                    let under = widget_core::ctx::over(cx.ink(st.track_ground), layout::ground(cx));
+                    marks.push(text_mark(key("segment label", p), tx, seg.y0, seg.height(), t, layout::on_fill(layout::drawn_over(fill, c.dim(p), under, cx), cx)));
                 }
             }
         }

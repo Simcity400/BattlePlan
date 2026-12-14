@@ -556,6 +556,14 @@ fn the_size_ladder_moves_the_bar_under_the_name_then_moves_data_lines_and_rates_
     assert!(tip.rows.iter().any(|r| r.label == "Place"), "the hover card still gives the place: {:?}", tip.rows);
     let said = &placed(&compressed.layout, "goal:2").spoken.spoken;
     assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and a missing expiry is still spoken as missing: {said}");
+    let mut b = CardBuilder::new(HOUR, "Justified", percent());
+    b.item("civil", text("Civil War")).flag(flag("SPR")).sub(text("Spain")).state(StateMark::Ended, text("Used"));
+    b.item("bare", text("Puppet")).flag(flag("COR")).state(StateMark::Running, text("At war"));
+    let targets = b.build().unwrap().into_model();
+    let compressed = draw(&kit, &targets, 260.0, 400.0);
+    assert_eq!(compressed.layout.geo.size, crate::layout::Size::Compressed);
+    assert_eq!(shown_as(&targets, &compressed.layout, "civil", "sub"), Some(Shown::Exact), "a goal keeps the line naming its target, which is part of what the goal is");
+    assert_eq!(placed(&compressed.layout, "civil").slot.height, placed(&compressed.layout, "bare").slot.height, "in the height its row already holds");
 }
 
 #[test]
@@ -656,6 +664,13 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     assert_eq!(dated.hour, Some(HOUR - 720), "a row whose date is drawn beside it still gets the card's one fact more: its exact hour");
     let current = placed(&d.layout, "current:armament");
     assert_eq!(current.spoken.printed, "38 days left");
+    assert!(current.said.iter().any(|s| s == "38 days left") && current.said.iter().any(|s| s == "Armament Rationalization"), "a row records every string it draws whole: {:?}", current.said);
+    for p in &d.layout.visible {
+        if let Some(tip) = crate::tooltip(&m, &d.layout, &CardTarget::Row(p.key.clone())) {
+            let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
+            assert!(lines.iter().all(|v| !p.said.contains(v)), "{}'s card repeats nothing its row draws whole: {:?} against {:?}", p.key.as_str(), lines, p.said);
+        }
+    }
     assert!(current.spoken.spoken.contains("45.71%"), "the progress is spoken exactly: {}", current.spoken.spoken);
 
     let focus = |active: bool| {
@@ -1963,7 +1978,7 @@ fn row_words(p: &crate::Placed) -> Vec<String> {
 }
 
 #[test]
-fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_not_at_all() {
+fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_cut_after_a_word_or_not_at_all() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let long = "Grand Duchy of the Western Marches and Isles";
@@ -1979,13 +1994,12 @@ fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_not_at_all() 
     }
     let meters = b.build().unwrap().into_model();
     let (mut tile_bare, mut meter_bare) = (0, 0);
-    for w in [1200.0, 900.0, 600.0, 420.0, 330.0] {
+    for w in [1200.0, 900.0, 600.0, 420.0, 330.0, 240.0] {
         let d = draw(&kit, &tiles, w, 400.0);
         for k in ["tile:0", "tile:1"] {
             let said = row_words(placed(&d.layout, k));
-            assert!(said.iter().all(|t| !t.contains('\u{2026}')), "at {w} px tile {k} never cuts a name beside its flag: {said:?}");
             if d.layout.geo.tile_names.named() {
-                assert!(said.len() == 1 && names.contains(&said[0].as_str()), "at {w} px tile {k} shows its whole name: {said:?}");
+                assert!(said.len() == 1 && names.iter().any(|n| widget_core::testing::beside_flag(&said[0], n)), "at {w} px tile {k} shows its name, whole or cut after a word: {said:?}");
             } else {
                 tile_bare += 1;
             }
@@ -1993,15 +2007,15 @@ fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_not_at_all() 
         let d = draw(&kit, &meters, w, 400.0);
         for k in ["meter:VES", "meter:GDW"] {
             let said = row_words(placed(&d.layout, k));
-            assert!(said.iter().all(|t| !t.contains('\u{2026}')), "at {w} px card meter row {k} never cuts a name beside its flag: {said:?}");
             if d.layout.geo.meter_names.named() {
-                assert!(said.iter().any(|t| names.contains(&t.as_str())), "at {w} px card meter row {k} shows its whole name: {said:?}");
+                assert!(said.iter().any(|t| names.iter().any(|n| widget_core::testing::beside_flag(t, n))), "at {w} px card meter row {k} shows its name, whole or cut after a word: {said:?}");
             } else {
                 meter_bare += 1;
             }
         }
     }
-    assert!(tile_bare > 0 && meter_bare > 0, "a narrow card shows its flags alone in tiles ({tile_bare}) and meter rows ({meter_bare})");
+    assert!(meter_bare > 0, "a narrow card shows its flags alone in meter rows ({meter_bare}) once even a name's unique prefix has no room");
+    assert_eq!(tile_bare, 0, "a tile keeps each name's unique prefix down to 240 px");
     let mut b = CardBuilder::new(HOUR, "Level", percent());
     for (k, (tag, name)) in [("VES", "Vessin"), ("KOR", "Korrland")].into_iter().enumerate() {
         b.item(&format!("tile:{k}"), text(name)).flag(flag(tag)).look(crate::model::ItemLook::Tile);
@@ -2057,4 +2071,29 @@ fn a_wide_card_list_lays_its_sections_in_two_columns() {
     assert!(at(&wide.layout, "upgrade:0").x0 > at(&wide.layout, "rule:0").x1, "a hover lands on the row drawn there");
     let narrow = draw(&kit, &m, 560.0, 500.0);
     assert!(placed(&narrow.layout, "upgrades").slot.top > placed(&narrow.layout, "rule:2").slot.top, "a tile keeps one column");
+}
+
+#[test]
+fn a_section_whose_items_all_share_one_date_says_it_once_on_its_heading_and_its_items_drop_it() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Rules", percent());
+    b.section("rules", text("Rules")).tally(text("3"));
+    for (key, name) in [("a", "Open Membership"), ("b", "Shared War"), ("c", "Leader Elections")] {
+        b.item(key, text(name)).date(HOUR - 48);
+    }
+    b.section("upgrades", text("Upgrades")).tally(text("2"));
+    b.item("u1", text("Project A")).date(HOUR - 24);
+    b.item("u2", text("Project B")).date(HOUR - 96);
+    b.section("laws", text("Laws")).tally(text("2"));
+    b.item("l1", text("Non-Fascist Countries Only")).figure("Since", text("Since 1 Jan 1936"));
+    b.item("l2", text("Liberate Others")).figure("Since", text("Since 1 Jan 1936"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 600.0);
+    let label = &m.rows.columns()[m.rows.column(col::DATE).unwrap()].label;
+    let said = format!("{label} {}", widget_core::date::format_day(HOUR - 48));
+    assert_eq!(placed(&d.layout, "rules").head.as_deref(), Some(said.as_str()), "the shared date heads its section once");
+    assert!(["a", "b", "c"].iter().all(|k| placed(&d.layout, k).undated), "and its items drop the date they all repeat");
+    assert!(!placed(&d.layout, "u1").undated && placed(&d.layout, "upgrades").head.is_none(), "a section whose dates tell its items apart keeps them");
+    assert_eq!(placed(&d.layout, "laws").head.as_deref(), Some("Since 1 Jan 1936"), "a figure every item of a section shows heads it once, in place of the bare column head");
+    assert!(placed(&d.layout, "l1").undated && placed(&d.layout, "l2").undated, "and its items drop it");
 }

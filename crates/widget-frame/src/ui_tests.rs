@@ -39,6 +39,7 @@ fn content() -> FrameContent {
         editing: false,
         expand_key: None,
         expand_note: None,
+        short: None,
         measure: None,
         busy: false,
         window: None,
@@ -55,13 +56,25 @@ fn subject() -> Subject {
     Subject { subject: "naval losses".into(), things: "battles".into(), loading_label: None, pinned: true }
 }
 
+fn glyphs(t: &scene_marks::ShapedText) -> String {
+    t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()
+}
+
+fn folds_in_order(l: &frame::FrameLayout, w: i32) {
+    let folded = |c: FrameControl| l.folded.contains(&c);
+    assert!(!folded(FrameControl::Time) || w < 230 || (folded(FrameControl::ViewMenu) || l.controls.iter().all(|p| p.control != FrameControl::ViewMenu)) && l.icon.is_none(), "at {w} px the view and the widget icon go before the time: {:?}", l.folded);
+    assert!(!folded(FrameControl::Country) || folded(FrameControl::Time), "at {w} px the time folds before the country: {:?}", l.folded);
+    assert!(!folded(FrameControl::Measure) || folded(FrameControl::Country), "at {w} px the measure folds last: {:?}", l.folded);
+}
+
 #[test]
-fn the_header_collapses_in_its_four_stages_as_it_narrows() {
+fn the_header_folds_its_chips_in_one_order_before_its_title_gives_way() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let c = content();
+    let c = FrameContent { measure: Some("Divisions".into()), expand: Some(widget_core::Expand::Expand), ..content() };
     let mut stages = Vec::new();
+    let mut folded = 0;
     for w in (120..=900).rev().step_by(20) {
         let l = frame::layout(&c, w as f32, 300.0, true, &cx);
         stages.push(l.stage);
@@ -70,61 +83,69 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
         for p in &l.controls {
             assert!(p.hit.width() >= k.styles.frame.hit_target - 1e-3, "{:?} hit {:?}", p.control, p.hit);
         }
-        if l.stage == 0 {
-            assert!(l.summary.is_some());
-        } else {
-            assert!(l.summary.is_none());
-        }
+        assert_eq!(l.summary.is_some(), l.stage == 0, "at {w} px only the widest stage keeps the summary");
+        assert!(l.folded.len() >= folded, "at {w} px nothing comes back as the header narrows: {:?}", l.folded);
+        folded = l.folded.len();
+        folds_in_order(&l, w);
+        let (_, title) = l.title.as_ref().expect("a title");
+        assert!(!title.truncated || l.folded.contains(&FrameControl::Measure), "at {w} px the title is cut only once every chip has folded: {:?}", l.folded);
     }
     let mut sorted = stages.clone();
     sorted.sort_unstable();
     assert_eq!(stages, sorted, "stages only grow as the width falls");
     assert_eq!(stages.first(), Some(&0));
-    assert_eq!(stages.last(), Some(&crate::TIME_FOLDED), "at the narrowest the time folds into the gear and the country stays");
-    let tight = frame::layout(&c, 260.0, 300.0, true, &cx);
-    let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
-    assert_eq!(controls, vec![FrameControl::Country, FrameControl::Time, FrameControl::Menu], "the last full stage keeps the country and time icons and moves the view into the gear");
-    assert_eq!(tight.folded, vec![FrameControl::ViewMenu], "the gear offers what the header folded away");
-    assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "the last stage tightens left padding to 8");
-    assert_eq!(tight.controls.last().unwrap().rect.x1, 260.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
+    let wide = frame::layout(&c, 900.0, 300.0, true, &cx);
+    assert!(wide.folded.is_empty() && wide.measure.is_some(), "with room every chip shows: {:?}", wide.folded);
     let tiny = frame::layout(&c, 200.0, 300.0, true, &cx);
-    assert_eq!(tiny.controls.iter().map(|p| p.control).collect::<Vec<_>>(), vec![FrameControl::Country, FrameControl::Menu], "below 230 px the time folds into the gear too");
-    assert_eq!(tiny.folded, vec![FrameControl::ViewMenu, FrameControl::Time], "the gear offers the folded time");
-    assert!(tiny.icon.is_some(), "the widget icon stays while the title fits whole beside it");
-    let long = FrameContent { title: "Military Factory Spending".into(), ..content() };
-    let squeezed = frame::layout(&long, 200.0, 300.0, true, &cx);
-    assert!(squeezed.icon.is_none(), "the icon gives way only so that the title is not cut");
+    assert!(tiny.folded.contains(&FrameControl::Time) && tiny.folded.contains(&FrameControl::Expand), "below 230 px the time and Expand fold into the gear: {:?}", tiny.folded);
+    let tight = frame::layout(&c, 300.0, 300.0, true, &cx);
+    assert!(tight.controls.iter().any(|p| p.control == FrameControl::Expand), "from 230 px Expand stays");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 300.0 - k.styles.frame.tight_pad_right, "a compact header tightens its right padding");
 }
 
 #[test]
-fn headers_of_one_width_fold_alike_whatever_their_titles_and_a_long_title_is_cut_after_a_whole_word() {
+fn a_long_title_keeps_its_words_and_falls_back_to_its_short_title_before_it_is_cut() {
     crate::install();
     let k = kit();
     let f = &k.styles.frame;
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let top = CountryChip { label: "Top 10".into(), art: Some(widget_core::Icon::Globe.art()), count: Some(10), shown: None };
-    let chips = |l: &frame::FrameLayout| l.controls.iter().map(|p| (p.control, matches!(&p.look, frame::Look::Chip { text: Some(_), .. }), p.rect.width())).collect::<Vec<_>>();
+    let whole = "Political Power Spending Breakdown";
+    let short = "PP Spending Breakdown";
     for country in [content().country, Some(top.clone())] {
-        let short = FrameContent { title: "Fuel".into(), country: country.clone(), expand: Some(widget_core::Expand::Expand), ..content() };
-        let long = FrameContent { title: "Military Factory Spending Of Every Faction".into(), ..short.clone() };
-        for w in (f.fold_time_width as i32..=1000).step_by(10) {
-            let (a, b) = (frame::layout(&short, w as f32, 300.0, true, &cx), frame::layout(&long, w as f32, 300.0, true, &cx));
-            assert_eq!((a.stage, chips(&a), &a.folded), (b.stage, chips(&b), &b.folded), "at {w} px both headers fold to the same step whatever their titles");
-            assert!(b.controls.iter().any(|p| p.control == FrameControl::Time) && b.controls.iter().any(|p| p.control == FrameControl::Expand), "at {w} px the time chip and Expand stay");
-            let (_, title) = b.title.as_ref().expect("a title");
-            if title.truncated {
-                assert!(b.icon.is_none(), "at {w} px the widget icon goes before the title is cut");
-                let text: String = title.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
-                let kept = if text.is_empty() { "" } else { text.strip_suffix('\u{2026}').unwrap_or_else(|| panic!("at {w} px a cut title ends in an ellipsis: {text:?}")) };
-                assert!(kept.is_empty() || long.title.strip_prefix(kept).is_some_and(|rest| rest.starts_with(' ')), "at {w} px the title is cut after a whole word: {kept:?}");
+        let c = FrameContent { title: whole.into(), short: Some(short.into()), country: country.clone(), measure: Some("Political Power".into()), expand: Some(widget_core::Expand::Expand), ..content() };
+        let bare = FrameContent { country: None, views: None, time: None, measure: None, icon: None, short: None, ..c.clone() };
+        let mut was_short = false;
+        for w in (f.fold_time_width as i32..=1000).rev().step_by(10) {
+            let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+            folds_in_order(&l, w);
+            assert!(l.controls.iter().any(|p| p.control == FrameControl::Expand), "at {w} px Expand stays");
+            let (_, title) = l.title.as_ref().expect("a title");
+            let text = glyphs(title);
+            let alone = frame::layout(&bare, w as f32, 300.0, true, &cx);
+            let fits_alone = !alone.title.as_ref().expect("a title").1.truncated;
+            if text == whole {
+                assert!(!title.truncated, "at {w} px the whole title shows whole");
+            } else if text == short {
+                assert!(!fits_alone, "at {w} px the short title shows only where the whole one cannot fit even with every chip folded");
+                assert!(title.truncated, "at {w} px the short title names the whole one on hover and to speech");
+                was_short = true;
+            } else {
+                let kept = text.strip_suffix('\u{2026}').unwrap_or_else(|| panic!("at {w} px a cut title ends in an ellipsis: {text:?}"));
+                assert!(kept.is_empty() || short.strip_prefix(kept).is_some_and(|rest| rest.starts_with(' ')), "at {w} px only the short title is cut, after a whole word: {kept:?}");
+                assert!(l.folded.contains(&FrameControl::Measure), "at {w} px a title is cut only once every chip has folded");
             }
-            let time = b.controls.iter().find(|p| p.control == FrameControl::Time).expect("a time chip");
-            assert!(matches!(&time.look, frame::Look::Chip { text: None, mark: Some(_), .. }), "at {w} px the live chip is its clock and dot alone");
-            let chip = b.controls.iter().find(|p| p.control == FrameControl::Country).expect("a country chip");
-            if country.as_ref() == Some(&top) {
+            assert!(!was_short || text != whole, "at {w} px the whole title does not come back as the header narrows");
+            if let Some(chip) = l.controls.iter().find(|p| p.control == FrameControl::Country)
+                && country.as_ref() == Some(&top)
+            {
                 assert_eq!(chip.label.as_deref(), Some("10"), "at {w} px the Top chip is its globe and count");
             }
+            if let Some(time) = l.controls.iter().find(|p| p.control == FrameControl::Time) {
+                assert!(matches!(&time.look, frame::Look::Chip { text: None, mark: Some(_), .. }), "at {w} px the live chip is its clock and dot alone");
+            }
         }
+        assert!(was_short, "a title too long for the narrowest header shows its short title there");
     }
 }
 
@@ -214,7 +235,7 @@ fn the_expand_button_sits_just_left_of_the_gear_clear_of_every_chip_down_to_230_
 }
 
 #[test]
-fn the_header_keeps_its_title_whole_and_folds_the_measure_into_the_gear_before_the_view_compacts() {
+fn the_header_keeps_its_title_whole_and_names_its_measure_until_every_other_chip_has_folded() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
@@ -230,24 +251,20 @@ fn the_header_keeps_its_title_whole_and_folds_the_measure_into_the_gear_before_t
         }
         assert_ne!(measure, Some(false), "at {w} px the measure is never a second icon beside the gear: it is named or it is in the gear");
         if title.truncated {
-            assert!(l.icon.is_none(), "at {w} px the title is cut only once the icon has gone");
+            assert!(l.icon.is_none() && measure.is_none(), "at {w} px the title is cut only once the icon and every chip have gone");
         }
-        assert!(l.controls.iter().any(|p| p.control == FrameControl::Country), "at {w} px the country stays in the header");
-        if view != Some(true) {
-            assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view compacts");
-        }
-        if view.is_none() {
-            assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view does");
+        if measure.is_none() {
+            assert!(view.is_none() && !l.controls.iter().any(|p| matches!(p.control, FrameControl::Country | FrameControl::Time)), "at {w} px the measure folds last: {:?}", l.folded);
         }
         assert_eq!(l.folded.contains(&FrameControl::Measure), measure.is_none(), "at {w} px the gear offers the measure exactly when the header folded it");
         assert_eq!(l.folded.contains(&FrameControl::ViewMenu), view.is_none(), "at {w} px and the view likewise");
         seen.push((measure, view));
     }
-    for want in [(Some(true), Some(true)), (None, Some(true)), (None, Some(false)), (None, None)] {
+    for want in [(Some(true), Some(true)), (Some(true), Some(false)), (Some(true), None), (None, None)] {
         assert!(seen.contains(&want), "the header passes through {want:?} as it narrows: {seen:?}");
     }
     let compact = frame::layout(&FrameContent { title: "Army Size".into(), measure: Some("Fielded Manpower".into()), ..content() }, 340.0, 300.0, true, &cx);
-    assert!(compact.measure.is_none() && compact.folded.contains(&FrameControl::Measure), "at 340 px the measure has no room for its name, so the gear offers it");
+    assert!(compact.measure.is_some() && !compact.folded.contains(&FrameControl::Measure), "at 340 px the measure keeps its name while other chips fold: {:?}", compact.folded);
     assert!(!compact.title.as_ref().is_some_and(|(_, t)| t.truncated), "and its title whole");
 }
 

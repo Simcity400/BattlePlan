@@ -150,6 +150,13 @@ pub struct Population {
     pub breakdown: Option<Reason>,
 }
 
+impl Population {
+    pub fn memory_bytes(&self) -> usize {
+        self.refused.as_deref().map_or(0, str::len)
+            .saturating_add(self.breakdown.as_deref().map_or(0, str::len))
+    }
+}
+
 pub fn population(state: &State) -> Population {
     state.population.clone()
 }

@@ -361,7 +361,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     let pop_id = Id::new(("widget popover", id.0, popover as u8));
     let base = PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).padding(Vec2::splat(c.widget_menu_pad));
     let config = match popover {
-        Popover::Settings => base.min_width(c.widget_settings_width),
+        Popover::Settings => base.min_width(c.widget_settings_width).expand_in_place(),
         Popover::View => base.min_width(c.widget_menu_min_width),
         Popover::Countries => base.width(c.widget_countries_width),
         Popover::Time => match (placement.time, shown) {
@@ -373,7 +373,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     };
     let out = crate::menu::popover(ctx, kit, config, |m| {
         let Some(entry) = shown else {
-            let head = m.heading(popover_name(popover), PopoverHeadingActions { reset: None, delete: editing(app).is_some().then_some(REMOVE), close: CLOSE });
+            let head = m.heading(popover_name(popover), PopoverHeadingActions { delete: editing(app).is_some().then_some(REMOVE), close: CLOSE, ..Default::default() });
             if head.delete {
                 acts.push(pages(PagesEvent::Remove(id)));
                 m.scope.close();
@@ -721,9 +721,6 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
     kit_ui::menu_keys(&m.ctx(), &enabled_ids);
 }
 
-pub const DATA: &str = "Data";
-pub const CHART: &str = "Chart";
-pub const WIDGET: &str = "Widget";
 pub const PERCENT: &str = "%";
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
@@ -789,13 +786,8 @@ fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(
     let (ctx, kit) = (m.ctx(), m.kit.clone());
     let id = config.id;
     let sub = crate::menu::popover(&ctx, &kit, config, add);
-    if ctx.input(|input| input.pointer.interact_pos().is_some_and(|at| sub.rect.contains(at))) {
-        m.scope.keep_open();
-    }
+    m.scope.child(&ctx, &sub);
     if sub.closed {
-        if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
-            m.scope.consume_escape();
-        }
         kit_ui::popover_close(&ctx, id, false);
     }
     Some(sub.inner)
@@ -882,12 +874,34 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
 fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held, sibling): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption], Option<&Placement>), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    let c = m.kit.c;
     let id = placement.id;
-    let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
+    let title = placement.title.as_ref().unwrap_or(&entry.title);
     let catalogue = app.pages().catalogue();
     let reset = catalogue.reset_target(placement).is_some_and(|target| target != *placement).then_some(RESET_WIDGET);
-    let head = m.heading(&title, PopoverHeadingActions { reset, delete: editing(app).is_some().then_some(REMOVE), close: CLOSE });
+    let editing = editing(app).is_some();
+    let actions = PopoverHeadingActions {
+        add: drilled.map(|_| ADD_AS_WIDGET),
+        export: (!editing).then_some(crate::export::dialog::EXPORT_WIDGET),
+        reset,
+        delete: editing.then_some(REMOVE),
+        close: CLOSE,
+    };
+    let head = m.heading(title, actions);
+    if head.add && let Some((root, title)) = drilled {
+        acts.push(pages(match sibling {
+            Some(drawn) => PagesEvent::AddDrawn(Box::new(drawn.clone())),
+            None => PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() },
+        }));
+        m.scope.close();
+    }
+    if head.export {
+        acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
+        if let Some((path, title)) = drilled {
+            let drill = app_state::export::Drill { path: path.clone(), title: title.clone(), drawn: sibling.cloned() };
+            acts.push(Act::app(AppEvent::Export(app_state::export::ExportEvent::Drilled(Some(drill)))));
+        }
+        m.scope.close();
+    }
     if head.reset {
         acts.push(Act::app(AppEvent::ResetWidget(id)));
     }
@@ -914,9 +928,6 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             }
         }
     }
-    if !data.is_empty() {
-        m.caption(DATA);
-    }
     add_rows(m, placement, entry, acts);
     let board = &native_wars::scoreboard_table::TABLE;
     let scoreboard = placement.view.kind == board.kind && placement.view.view == board.view;
@@ -941,7 +952,16 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         Some(menu) => {
             let (highlight, chart): (Vec<&OptionEntry>, Vec<&OptionEntry>) = chart.into_iter().partition(|option| option.name == views::common::HIGHLIGHT.name);
             let ctx = m.ctx();
-            if crate::table_menu::columns(m, menu, crate::table_choices::revealing(&ctx, id), acts, set) {
+            let reveal = menu.heads && crate::table_choices::revealing(&ctx, id);
+            let group = option_group_id(id, crate::table_menu::COLUMNS);
+            let was_open = open_group(&ctx, id) == Some(group);
+            if menu.heads {
+                let on = menu.columns.iter().filter(|column| column.shown).count();
+                if option_group(m, id, crate::table_menu::COLUMNS, on, menu.columns.len(), reveal) {
+                    crate::table_menu::columns(m, menu, acts, set);
+                }
+            }
+            if !reveal || (was_open && m.reveal_top(group)) {
                 crate::table_choices::revealed(&ctx, id);
             }
             crate::table_menu::table(
@@ -967,10 +987,6 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         }
         None => {
             crate::table_choices::revealed(&m.ctx(), id);
-            if !chart.is_empty() {
-                m.separator();
-                m.caption(CHART);
-            }
             for option in legend_first(chart) {
                 if let Some(value) = control(m, option) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
@@ -979,7 +995,6 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         }
     }
     m.separator();
-    m.caption(WIDGET);
     let ctx = m.ctx();
     let field_id = Id::new(("title", id.0));
     let mut named = drafted(&ctx, field_id, placement.title.clone().unwrap_or_default());
@@ -992,34 +1007,6 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     campaign_field(m, app, placement, acts, set);
     if let Some(zoom) = zoom_row(m, placement) {
         acts.push(set(Change::Zoom(zoom)));
-    }
-    let export = editing(app).is_none();
-    if !export && drilled.is_none() {
-        return;
-    }
-    m.separator();
-    let buttons = Id::new(("widget buttons", id.0));
-    let (export, rooted) = m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(c.popover_gap) }, |m| {
-        let export = export.then(|| m.button_as(buttons.with("export"), Kind::Secondary, Size::Small, Some(Icon::Upload), crate::export::dialog::EXPORT_WIDGET, true));
-        let rooted = drilled.map(|_| m.button_as(buttons.with("rooted"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_AS_WIDGET, true));
-        (export, rooted)
-    });
-    if let (Some(button), Some((root, title))) = (rooted, drilled)
-        && button.clicked()
-    {
-        acts.push(pages(match sibling {
-            Some(drawn) => PagesEvent::AddDrawn(Box::new(drawn.clone())),
-            None => PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() },
-        }));
-        m.scope.close();
-    }
-    if export.is_some_and(|button| button.clicked()) {
-        acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
-        if let Some((path, title)) = drilled {
-            let drill = app_state::export::Drill { path: path.clone(), title: title.clone(), drawn: sibling.cloned() };
-            acts.push(Act::app(AppEvent::Export(app_state::export::ExportEvent::Drilled(Some(drill)))));
-        }
-        m.scope.close();
     }
 }
 
@@ -1314,34 +1301,34 @@ fn thousands(n: u64) -> String {
     widget_core::fact::printed(&value, &widget_core::Format::Integer).drawn
 }
 
-fn toggle_group<'a>(m: &mut Menu<'_>, placement: PlacementId, caption: &str, options: impl IntoIterator<Item = &'a OptionEntry>, resolved: &std::collections::BTreeMap<String, OptionValue>, table: Option<&widget_models::table::Menu>) -> Option<Change> {
-    let mut shown = Vec::new();
-    for option in options {
-        let OptionKind::Toggle { default } = option.kind else { continue };
-        let on = match resolved.get(&option.name) {
-            Some(OptionValue::Toggle(on)) => *on,
-            _ => default,
-        };
-        shown.push((option, on));
-    }
-    if shown.is_empty() {
-        return None;
-    }
+fn option_group_id(placement: PlacementId, caption: &str) -> Id {
+    Id::new(("option group", placement.0, caption))
+}
+
+fn option_groups_key(placement: PlacementId) -> Id {
+    Id::new(("widget option groups", placement.0))
+}
+
+fn open_group(ctx: &egui::Context, placement: PlacementId) -> Option<Id> {
+    ctx.data(|data| data.get_temp::<Id>(option_groups_key(placement)))
+}
+
+fn option_group(m: &mut Menu<'_>, placement: PlacementId, caption: &str, on: usize, total: usize, reveal: bool) -> bool {
     let ctx = m.ctx();
-    let key = Id::new(("widget option groups", placement.0));
+    let key = option_groups_key(placement);
+    let id = option_group_id(placement, caption);
     if m.scope.just_opened {
         ctx.data_mut(|data| data.remove::<Id>(key));
     }
-    let open = ctx.data(|data| data.get_temp::<Id>(key));
-    let menu = m.kit.menu;
+    if reveal {
+        ctx.data_mut(|data| data.insert_temp(key, id));
+    }
+    let open = open_group(&ctx, placement);
     let c = m.kit.c;
-    let id = Id::new(("option group", placement.0, caption));
     let expanded = open == Some(id);
-    let count = crate::settings_map::parts_count(shown.iter().filter(|(_, on)| *on).count(), shown.len());
-    let (group, ()) = m.boxed(taffy::Style { padding: build::pad(menu.pad_x, 0.0), ..build::row(0.0) }, |m| {
-        m.disclosure(id, caption, expanded, Height::Row, |m| m.text(&count, TypeRole::Label, c.overlay_quiet_ink))
-    });
-    ctx.accesskit_node_builder(id, |node| node.set_description(count));
+    let count = format!("{on} / {total}");
+    let (group, ()) = m.disclosure(id, caption, expanded, Height::Row, |m| m.text(&count, TypeRole::Label, c.overlay_quiet_ink));
+    ctx.accesskit_node_builder(id, |node| node.set_description(crate::settings_map::parts_count(on, total)));
     if group.clicked() {
         ctx.data_mut(|data| {
             if expanded {
@@ -1352,9 +1339,25 @@ fn toggle_group<'a>(m: &mut Menu<'_>, placement: PlacementId, caption: &str, opt
         });
         ctx.request_repaint();
     }
-    if !expanded {
+    expanded
+}
+
+fn toggle_group<'a>(m: &mut Menu<'_>, placement: PlacementId, caption: &str, options: impl IntoIterator<Item = &'a OptionEntry>, resolved: &std::collections::BTreeMap<String, OptionValue>, table: Option<&widget_models::table::Menu>) -> Option<Change> {
+    let mut shown = Vec::new();
+    for option in options {
+        let OptionKind::Toggle { default } = option.kind else { continue };
+        let on = match resolved.get(&option.name) {
+            Some(OptionValue::Toggle(on)) => *on,
+            _ => default,
+        };
+        shown.push((option, on));
+    }
+    let on = shown.iter().filter(|(_, enabled)| *enabled).count();
+    if shown.is_empty() || !option_group(m, placement, caption, on, shown.len(), false) {
         return None;
     }
+    let c = m.kit.c;
+    let menu = m.kit.menu;
     let mut change = None;
     for (option, on) in shown {
         let id = Id::new(("group toggle", placement.0, option.name.as_str()));
@@ -2301,19 +2304,19 @@ pub(crate) mod tests {
         let spot = Spot {
             placement: placement.id,
             title: entry.title.clone(),
-            rect: egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(500.0, 450.0)),
+            rect: egui::Rect::from_min_size(egui::pos2(20.0, 140.0), egui::vec2(500.0, 450.0)),
             controls: SpotControls::default(),
             drilled: None,
             held: Vec::new(),
             drawn_view: None,
-            table: None,
             sibling: None,
+            table: None,
         };
         let (styled, ctx) = kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
         let frame = |events| {
             let mut acts = Vec::new();
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 700.0))), events, ..Default::default() };
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 550.0))), events, ..Default::default() };
             let mut output = ctx.run_ui(input, |_| widget_popover(&ctx, &kit, &app, &spot, &placement, Popover::Settings, &chooser, &mut acts));
             output.textures_delta.clear();
             let tree = output.platform_output.accesskit_update.unwrap();
@@ -2326,9 +2329,18 @@ pub(crate) mod tests {
         if kind == native_wars::scoreboard_table::TABLE.kind {
             assert!(labels.iter().any(|label| label == native_wars::scoreboard_table::RANK_BY.label));
         }
-        ctx.memory_mut(|memory| memory.request_focus(Id::new(("option group", placement.id.0, group))));
+        let disclosure = Id::new(("option group", placement.id.0, group));
+        let top = || {
+            let menu = crate::menu::sheets(&ctx).pop().unwrap();
+            let row = menu.laid.shown(disclosure).expect("the group stays visible");
+            menu.origin.1 + row.y0
+        };
+        let before = top();
+        ctx.memory_mut(|memory| memory.request_focus(disclosure));
         frame(vec![key(egui::Key::Enter)]);
+        frame(Vec::new());
         let (_, labels) = frame(Vec::new());
+        assert_eq!(top(), before, "opening {group} must keep its row under the pointer");
         assert!(labels.iter().any(|label| label == off) && !labels.iter().any(|label| Some(label.as_str()) == other), "only the chosen group opens");
         ctx.memory_mut(|memory| memory.request_focus(Id::new(("group toggle", placement.id.0, option.name.as_str()))));
         let (acts, _) = frame(vec![key(egui::Key::Enter)]);
@@ -2375,6 +2387,7 @@ pub(crate) mod tests {
         frame();
         let at = frame();
         assert!(at > 0.0, "choosing columns scrolls the settings down to Columns");
+        assert_eq!(open_group(&ctx, placement.id), Some(option_group_id(placement.id, crate::table_menu::COLUMNS)), "and opens the Columns group");
         assert!(!crate::table_choices::revealing(&ctx, placement.id), "and does so once");
         assert_eq!(frame(), at, "after which the reader scrolls it");
     }

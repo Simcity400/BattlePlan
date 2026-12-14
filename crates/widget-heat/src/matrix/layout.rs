@@ -97,6 +97,7 @@ pub struct PlacedCell {
     pub name: String,
     pub printed: String,
     pub spoken: String,
+    pub said: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -507,7 +508,8 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let wanted = (flag_part + Sums::widest(&sums.names).ceil() + st.pad).max(captions.ceil());
     let flagged = |i: usize| model.rows.column(col::ART).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.art()).is_some_and(widget_core::Art::is_flag);
     let all_flagged = flags && !model.rows.is_empty() && (0..model.rows.len()).all(flagged);
-    let named_in = |gutter: f32| (0..model.rows.len()).all(|i| cx.names_fit(&facts::row_head(model, i).name.drawn, st.name_font, fits(gutter - flag_part - st.pad)));
+    let heads: Vec<(String, bool)> = (0..model.rows.len()).map(|i| (facts::row_head(model, i).name.drawn, flagged(i))).collect();
+    let named_in = |gutter: f32| cx.flag_set(heads.iter().map(|(name, _)| (name.as_str(), fits(gutter - flag_part - st.pad))), st.name_font).named();
     let headed = |gutter: f32| if all_flagged && !named_in(gutter) { (st.flag_w + st.head_gap).min(gutter) } else { gutter };
     let minimum = if all_flagged { st.flag_w + st.head_gap } else { name_width(size, cx) };
     let cols = model.columns.len().max(1) as f32;
@@ -585,7 +587,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         flags,
         names: {
             let room = fits(grid_x0 - st.pad - body.x0 - st.flag_w - st.flag_gap);
-            widget_core::ctx::FlagSet::all((0..model.rows.len()).filter(|&i| flagged(i)).all(|i| cx.names_fit(&facts::row_head(model, i).name.drawn, st.name_font, room)))
+            cx.flag_set(heads.iter().filter(|(_, flagged)| *flagged).map(|(name, _)| (name.as_str(), room)), st.name_font)
         },
         column_flag,
         extent_x,
@@ -721,7 +723,7 @@ fn full_fits(m: &MatrixModel, rows: (usize, usize), column: &str, cw: f32, cx: &
     })
 }
 
-fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>, compact: bool, cx: &Ctx<'_>) -> Option<(f32, ShapedText, Color)> {
+fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>, compact: bool, cx: &Ctx<'_>) -> Option<((f32, ShapedText, Color), String)> {
     let st = &cx.styles.heat_matrix;
     if rect.width() < st.cell_text_min_width || rect.height() < st.cell_text_min_height {
         return None;
@@ -740,7 +742,7 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>
     let ink = readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
     let shaped = cx.shape(&text, font, None);
     let tx = (rect.x0 + f32::midpoint(rect.width(), -shaped.width)).round();
-    Some((tx, shaped, ink))
+    Some(((tx, shaped, ink), text))
 }
 
 struct Frame<'a> {
@@ -782,11 +784,11 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
         let nf = next_row.filter(|(n, _)| n.columns.position(&RowKey(column.clone())).is_some()).map(|(n, j)| facts::cell(n, j, &column));
         let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), f.series, cx);
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
-        let label = cell_label(&cf, &look, rect, f, f.compact.get(k).copied().unwrap_or(true), cx);
+        let (label, said) = cell_label(&cf, &look, rect, f, f.compact.get(k).copied().unwrap_or(true), cx).map_or((None, None), |(label, said)| (Some(label), Some(said)));
         let col_name = facts::column_head(m, c).name.drawn;
         let drills = m.spec.0.drill.is_some() && !cf.parts.is_empty();
         let partial = !cf.own && matches!(&cf.said, Said::Figure(f) if matches!(f.value(), Value::Partial { .. }));
-        cells.push(PlacedCell { column, rect, look, label, drills, partial, shown, name: format!("{} \u{2192} {col_name}", rf.head.name.drawn), printed: cf.printed(), spoken: cf.spoken() });
+        cells.push(PlacedCell { column, rect, look, label, drills, partial, shown, name: format!("{} \u{2192} {col_name}", rf.head.name.drawn), printed: cf.printed(), spoken: cf.spoken(), said });
     }
     let margin = g.margin.map(|r| {
         let shown = rf.margin_shown().unwrap_or(Shown::Exact);

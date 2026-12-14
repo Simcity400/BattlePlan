@@ -1191,6 +1191,17 @@ fn glass_follows_widget_surfaces_and_chrome_glass_the_app_s_own() {
         assert_eq!(recipe(&chrome, surface), recipe(&plain, surface), "chrome glass leaves {surface:?} alone");
     }
 
+    let floating = at(Appearance { opacity: [91, 50, 81, 100], ..Appearance::REFERENCE });
+    assert_eq!(floating.materials, plain.materials);
+    assert_eq!(stronger.floating_materials, plain.floating_materials);
+    let menu = floating.floating_material(FloatingSurface::Menu);
+    let hover = floating.floating_material(FloatingSurface::Hover);
+    let popup = floating.floating_material(FloatingSurface::Popup);
+    let dialog = floating.floating_material(FloatingSurface::Dialog);
+    assert_eq!((menu.tint.alpha, hover.tint.alpha, popup.tint.alpha, dialog.tint.alpha), (0.91, 0.5, 0.81, 1.0));
+    assert_eq!((dialog.blur, dialog.flat_tint.alpha, dialog.window), (0.0, 1.0, [0.0, 1.0]));
+    assert!(hover.window[1] < menu.window[1] && hover.legible && menu.legible);
+
     let solid = at(Appearance { glass: 100.0, chrome_glass: 100.0, ..Appearance::REFERENCE });
     for surface in GlassSurface::ALL {
         let glass = recipe(&solid, surface);
@@ -1231,7 +1242,7 @@ fn the_corner_scale_scales_every_radius_role_but_a_round_one() {
             assert_eq!(double.material(surface).radius, double.radius.get(spec.radius), "the {surface:?} material follows the radius");
             assert_eq!(Material { radius: plain.material(surface).radius, ..double.material(surface) }, plain.material(surface), "radius changes nothing else in the {surface:?} material");
         }
-        assert_eq!(Tokens { radius: plain.radius, focus_ring: plain.focus_ring, appearance: plain.appearance, materials: plain.materials, ..double }, plain, "radius changes nothing else");
+        assert_eq!(Tokens { radius: plain.radius, focus_ring: plain.focus_ring, appearance: plain.appearance, materials: plain.materials, floating_materials: plain.floating_materials, ..double }, plain, "radius changes nothing else");
     }
 }
 
@@ -1443,7 +1454,7 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
         let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
         assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
         match canvas {
-            "#1e1e2e" | "#202020" => assert!(matches!(err, ThemeError::MarkRoleBelowGate { name: "frame.liveMark", .. }), "{canvas}: {err}"),
+            "#1e1e2e" | "#202020" => assert!(matches!(err, ThemeError::MarkRoleBelowGate { ratio, min, .. } if ratio < min), "{canvas}: {err}"),
             "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
             "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
             _ => unreachable!(),

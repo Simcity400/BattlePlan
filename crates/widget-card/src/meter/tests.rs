@@ -491,6 +491,15 @@ fn a_meter_note_shows_whole_then_its_short_form_and_is_never_cut() {
         texts
     };
     assert!(drawn_note("+2 a day", Some("+2")).contains(&"+2 a day".to_owned()), "a note that fits shows whole, never its short form");
+    let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
+    let _ = b.meter("r", Who::named("Rail lines"), known(40), known(100)).note(text("+2 a day"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 120.0);
+    let row = &placed(&d.layout, "r").row;
+    assert!(row.said.iter().any(|s| s == "+2 a day") && row.said.iter().any(|s| s == "Rail lines"), "a meter records the name, figure and note it draws whole: {:?}", row.said);
+    let tip = crate::meter::tooltip(&m, &d.layout, &crate::meter::layout::MeterTarget::Row(widget_core::model::RowKey::from("r"))).expect("a card");
+    let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
+    assert!(lines.iter().all(|v| !row.said.contains(v)) && tip.title_seen, "and its card repeats none of them: {lines:?}");
     let fallback = drawn_note(long, Some("13K / 16.2K"));
     assert!(fallback.contains(&"13K / 16.2K".to_owned()) && !fallback.iter().any(|t| t.starts_with("13,023")), "a note too wide shows its short form: {fallback:?}");
     assert!(!drawn_note(long, None).iter().any(|t| t.starts_with("13,023")), "a note too wide with no short form is left to the hover");
@@ -1008,6 +1017,14 @@ fn a_research_reading_keeps_its_value_and_sign_in_the_figure() {
         assert_eq!(f.printed().drawn, figure, "a live reading of {live} is drawn");
         assert_eq!(f.value.text().exact, exact, "a live reading of {live} is exact in the tooltip");
     }
+    let mut b = MeterBuilder::new(1, "Mastery", Format::Amount);
+    b.figure(widget_models::meter::Figure::OfMax);
+    b.meter("a", Who::named("Grand Battleplan"), Value::known(Fixed::parse("501.5").unwrap()), Value::known(Fixed::integer(500)));
+    b.meter("b", Who::named("Mobile Warfare"), Value::known(Fixed::integer(501)), Value::known(Fixed::integer(500)));
+    let m = b.build().unwrap().into_model();
+    let cols = Cols::of(&m.rows);
+    let drawn: Vec<String> = (0..2).map(|i| compose(&m.rows, &cols, &m.spec.0, i).printed().drawn).collect();
+    assert_eq!(drawn, ["501.5 / 500.0", "501.0 / 500.0"], "the meters of one widget read at one count of decimals (501 / 500 beside 501.5 / 500)");
 }
 
 #[test]
@@ -1389,7 +1406,7 @@ fn a_pair_flag_with_no_name_beside_it_carries_its_tag_when_its_picture_fails() {
 }
 
 #[test]
-fn meter_rows_show_names_beside_flags_whole_or_not_at_all_and_flags_alone_give_the_track_their_room() {
+fn meter_rows_show_names_beside_flags_whole_cut_after_a_word_or_not_at_all_and_flags_alone_give_the_track_their_room() {
     let kit = Kit::new();
     let flag = |tag: &str, name: &str| Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
     let long = "Grand Duchy of the Western Marches and Isles";
@@ -1404,11 +1421,11 @@ fn meter_rows_show_names_beside_flags_whole_or_not_at_all_and_flags_alone_give_t
         }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
     };
     let (mut named, mut bare) = (0, 0);
-    for w in [1200.0, 900.0, 600.0, 420.0, 330.0] {
+    for w in [1200.0, 900.0, 600.0, 420.0, 330.0, 240.0, 180.0] {
         let d = draw(&kit, &m, w, 300.0);
         let (ves, gdw) = (said(&d, "VES"), said(&d, "GDW"));
         if d.layout.columns.names.named() {
-            assert_eq!((ves.as_str(), gdw.as_str()), ("Vessin", long), "at {w} px names beside flags are whole");
+            assert!(ves == "Vessin" && widget_core::testing::beside_flag(&gdw, long), "at {w} px names beside flags are whole or cut after a word: {ves:?} {gdw:?}");
             named += 1;
         } else {
             assert!(ves.is_empty() && gdw.is_empty(), "at {w} px the flags stand alone together: {ves:?} {gdw:?}");

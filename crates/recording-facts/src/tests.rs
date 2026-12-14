@@ -265,6 +265,68 @@ fn a_faction_goal_s_name_description_and_term_are_read_from_the_recording_s_own_
 }
 
 #[test]
+fn faction_goals_are_cached_on_decoded_even_when_unheld_layers_release_caches() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CountingHeld {
+        layers: Arc<content_reader_layers::ResolvedLayers>,
+        tables: Option<engine_executable::executable_tables::Tables>,
+        localisation: Option<Arc<content_reader_localisation::localisation::Localisation>>,
+        layer_reads: AtomicUsize,
+    }
+    impl crate::definitions::Holder for CountingHeld {
+        fn layers(&self) -> Result<crate::definitions::HeldLayers, String> {
+            self.layer_reads.fetch_add(1, Ordering::Relaxed);
+            Ok(crate::definitions::HeldLayers::Direct(Arc::clone(&self.layers)))
+        }
+        fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
+            self.tables
+        }
+        fn localisation(&self) -> Result<Arc<content_reader_localisation::localisation::Localisation>, String> {
+            self.localisation.clone().ok_or_else(|| "no localisation in this test".to_owned())
+        }
+        fn ideas(&self) -> Result<Arc<content_reader_politics::ideas::IdeaContent>, String> {
+            Err("no ideas".to_owned())
+        }
+        fn characters(&self) -> Result<Arc<content_reader_key_names::characters::Characters>, String> {
+            Err("no characters".to_owned())
+        }
+        fn names(&self) -> Result<Arc<content_reader_politics::names::NameLists>, String> {
+            Err("no names".to_owned())
+        }
+        fn events(&self) -> Result<Arc<content_reader_events::events::LazyEvents>, String> {
+            Err("no events".to_owned())
+        }
+        fn release_if_unheld(&self) {
+            self.layers.release_caches();
+        }
+    }
+    let root = std::env::temp_dir().join(format!("recording-facts-faction-goals-cached-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, text) in [
+        ("common/factions/goals/zz_goals.txt", "zz_goal_unity = { name = ZZ_GOAL_UNITY_NAME category = long_term }\n"),
+        ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZ_GOAL_UNITY_NAME:0 \"Unity of the Pact\"\n"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let layers = Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap());
+    let localisation = Arc::new(content_reader_localisation::localisation::read(&layers, "english").unwrap());
+    let held = CountingHeld {
+        layers,
+        tables: Some(content_reader_script::test_game::tables()),
+        localisation: Some(localisation),
+        layer_reads: AtomicUsize::new(0),
+    };
+    let decoded = crate::definitions::Decoded::default();
+    assert!(decoded.faction_goal_details(&held, "zz_goal_unity", &mut |_| Ok(None)).unwrap().is_some());
+    assert!(decoded.faction_goal_details(&held, "zz_goal_unity", &mut |_| Ok(None)).unwrap().is_some());
+    assert!(decoded.faction_goal(&held, "zz_goal_unity", &mut |_| Ok(None)).unwrap().is_some());
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(held.layer_reads.load(Ordering::Relaxed), 1, "faction goals should load from layers once and stay cached on Decoded");
+}
+
+#[test]
 fn an_ability_is_named_by_the_key_its_definition_declares_in_the_recording_s_own_content() {
     let root = std::env::temp_dir().join(format!("recording-facts-abilities-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

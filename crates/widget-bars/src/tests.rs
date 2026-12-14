@@ -146,6 +146,16 @@ fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country
     assert_eq!((t.len(), drawn), (4, vec!["GER", "USA", "FRA"]), "the model keeps every row for a page to draw, and a tile draws the Top and the followed country");
     assert_eq!(crate::layout::foot(&kept).scope.map(|s| s.text).as_deref(), Some("Top 2 Of 4 Countries \u{b7} By Factories"), "and the foot still counts it");
     assert_eq!(BarsModel::from_bytes(&kept.to_bytes()).unwrap(), *kept, "the count round-trips");
+    let parts = [PartSpec::new("dd", "Destroyer", Paint::Series(0)), PartSpec::new("ss", "Submarine", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(1, "Ships", Format::Integer, &parts);
+    b.counted().top(2);
+    for (slot, (tag, value)) in [("USA", 460), ("ENG", 145), ("CHL", 74)].into_iter().enumerate() {
+        let _ = b.share_row(tag, who(tag, u8::try_from(slot).unwrap()).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)), known(value), [(Arc::from("dd"), known(value - 10)), (Arc::from("ss"), known(10))]);
+    }
+    let mut mix = (*b.build().unwrap()).clone();
+    mix.spec.0.total = Some(widget_core::frame::Total { value: known(679), format: Format::Integer, unit: Some("Ships".into()), out: None });
+    let foot = crate::layout::foot(&mix);
+    assert_eq!((foot.scope.map(|s| s.text).as_deref(), foot.total.map(|t| t.said()).as_deref()), (Some("Top 2 Of 3 Countries"), Some("Total 679 Ships In All 3")), "a mix of countries' ships counts its Top the same way, its rows known as countries by their flags where the view keys them by slot");
 }
 
 #[test]
@@ -242,12 +252,42 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
     let capped = b.build().unwrap();
     let page = layout_of(&kit, &capped, None, 1600.0, 180.0);
     let g = &page.geo;
-    assert!(g.plot_right - g.plot_left <= kit.styles.bars.plot_max_width + 0.5, "a page-wide butterfly keeps a reading width: {} px", g.plot_right - g.plot_left);
+    assert!(g.plot_right - g.plot_left <= kit.styles.bars.track_max_width + 0.5, "a page-wide butterfly keeps a reading width: {} px", g.plot_right - g.plot_left);
     assert!(g.pair_x - g.plot_right <= g.gap + 0.5 && g.readout_x - (g.pair_x + g.gutter_right) <= g.gap + 0.5, "its right figures and ratio stay beside the bars: {g:?}");
     let body = canvas(&kit, 1600.0, 180.0);
     let wide = page.natural.width.expect("a butterfly held to its reading width says how wide it is");
     assert!(wide >= g.readout_x + g.readout_w - body.x0 && wide < body.width() / 2.0, "its natural width is the capped content, not the page: {wide} of {}", body.width());
-    assert_eq!(layout_of(&kit, &capped, None, 600.0, 180.0).natural.width, None, "one narrower than its reading width fills the width it is given");
+    assert_eq!(layout_of(&kit, &capped, None, 600.0, 180.0).natural.width, Some(wide), "one narrower than its reading width still wants it, so a column laid at its natural width keeps it");
+}
+
+#[test]
+fn a_page_wide_race_keeps_its_bars_at_a_reading_length_with_each_figure_beside_its_bar() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    for (slot, (tag, value)) in [("GER", 564), ("USA", 520), ("ITA", 286)].into_iter().enumerate() {
+        let _ = b.row(tag, who(tag, u8::try_from(slot).unwrap()), known(value)).country(tag);
+    }
+    let m = b.build().unwrap();
+    let page = layout_of(&kit, &m, None, 1600.0, 200.0);
+    let g = &page.geo;
+    assert!(g.plot_right - g.plot_left <= kit.styles.bars.track_max_width + 0.5, "a race across a page keeps a reading length: {} px", g.plot_right - g.plot_left);
+    assert!((g.right - g.plot_right - g.gutter_right).abs() < 0.5 && g.right < 800.0, "its figures keep their gutter beside the held bars, not at the page's edge: {g:?}");
+    let body = canvas(&kit, 1600.0, 200.0);
+    let wide = page.natural.width.expect("a race held to its reading length says how wide it is");
+    assert!(wide < body.width() / 2.0 && wide >= g.right - body.x0, "so the room past its figures goes to a companion or a centred column: {wide}");
+    let at = |w: f32| layout_of(&kit, &m, None, w, 200.0).natural.width;
+    assert_eq!(at(wide + 2.0 * kit.styles.bars.pad_x), Some(wide), "laid at its natural width it wants the same width, so the plate never flips between a column and the whole");
+    assert_eq!(at(400.0), Some(wide), "a tile narrower than its reading length still wants it");
+
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    b.top(2);
+    for (slot, (tag, value)) in [("GER", 564), ("USA", 520), ("ITA", 286), ("FRA", 120), ("JAP", 90)].into_iter().enumerate() {
+        let _ = b.row(tag, who(tag, u8::try_from(slot).unwrap()), known(value)).country(tag);
+    }
+    let grown = layout_of(&kit, &b.build().unwrap(), None, 1600.0, 800.0);
+    assert_eq!(grown.visible.len(), 5, "a page draws every row past the Top of 2");
+    let rows = 5.0 * kit.styles.bars.row_height;
+    assert!(!grown.natural.grows && grown.natural.height.is_some_and(|h| h >= rows), "and says the height they take, so its foot sits under its last row, never on it: {:?}", grown.natural);
 }
 
 #[test]
@@ -329,15 +369,12 @@ fn a_butterfly_ratio_divides_right_by_left_and_prints_in_the_row_ink_whichever_s
         let kit = Kit::at(Scale::new(scale).unwrap());
         let l = layout_of(&kit, &lend, None, 900.0 * scale, 260.0 * scale);
         let ratio = l.heads.iter().find(|h| h.head == Some(Head::Ratio)).expect("a wide butterfly heads its ratio column");
-        let said = (ratio.over.as_ref().map(|(_, t)| glyph_string(t)), ratio.text.as_ref().map(glyph_string));
-        assert_eq!(said, (None, Some("Sent \u{f7} Received".to_owned())), "at {scale}x a wide butterfly heads its ratio column with what it divides, on one line");
+        assert_eq!(ratio.text.as_ref().map(glyph_string), Some("Sent \u{f7} Received".to_owned()), "at {scale}x a wide butterfly heads its ratio column with what it divides, on one line");
         for w in [640.0, 560.0, 480.0, 360.0] {
             let l = layout_of(&kit, &lend, None, w * scale, 260.0 * scale);
             let ratio = l.heads.iter().find(|h| h.head == Some(Head::Ratio)).expect("a ratio column");
-            let lines: Vec<String> = ratio.over.iter().map(|(_, t)| glyph_string(t)).chain(ratio.text.as_ref().map(glyph_string)).collect();
-            let said = lines.join(" ");
-            assert!(said == "Sent \u{f7} Received" || said == crate::ratio::RATIO && !ratio.whole, "at {w} px and {scale}x the head says what it divides, on one line or two, or reads Ratio and names it on hover where the words would cost the names or figures: {lines:?}");
-            assert_eq!(l.geo.head_lines, lines.len(), "and the head row holds as many lines");
+            let said = ratio.text.as_ref().map(glyph_string).unwrap_or_default();
+            assert!(said == "Sent \u{f7} Received" || said == crate::ratio::RATIO && !ratio.whole, "at {w} px and {scale}x the head says what it divides on one line, or reads Ratio and names it on hover where the words would cost the names or figures: {said:?}");
         }
         for key in ["DEI", "WIDE", "ZERO", "UNDIVIDED"] {
             let spans: Vec<(String, f32, f32)> = l.placed(&RowKey::from(key)).unwrap().marks.iter().filter_map(|m| match m {
@@ -373,6 +410,9 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
     };
     let arrow = |p: &widget_core::Panel<Bars>| p.layout().expect("layout").heads.iter().find_map(|h| h.arrow.map(|(_, d)| (h.head, d)));
     assert_eq!(shown(&p), ["B", "C", "A"]);
+    let tip = crate::tooltip(&m, p.layout().expect("layout"), &BarTarget::Row(RowKey::from("B"))).expect("a card");
+    let printed = &p.layout().expect("layout").visible.iter().find(|r| r.key.as_str() == "B").expect("row").spoken.printed;
+    assert!(tip.lines().is_empty() && tip.title_seen, "a butterfly row's card repeats neither its name, its two sides nor its ratio: {printed} against {:?}", tip.lines());
     assert_eq!(arrow(&p), Some((Some(Head::Left), Direction::Descending)), "the head the rows are ranked by carries the arrow");
     let heads = &p.layout().expect("layout").heads;
     let cue = |head: Head| heads.iter().find(|h| h.head == Some(head)).and_then(|h| h.cue).map(|(_, d)| d);
@@ -628,7 +668,7 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     assert!(texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "a wide segment shows its share");
     let tip = crate::tooltip(&shares, &l, &BarTarget::Row(RowKey::from("big"))).unwrap();
     let other = tip.rows.iter().find(|r| r.label == "Other").expect("Other is one part in the hover");
-    assert!(matches!(&other.value, TipValue::Figure(f) if f.starts_with("3 (")), "{other:?}");
+    assert!(matches!(&other.value, TipValue::Figure(f) if f.starts_with("3 (")), "a share the narrow segment does not print stays beside its count: {other:?}");
     let reach = |l: &BarsLayout, i: usize| bar_rects(&l.visible[i]).iter().map(|r| r.from.x1).fold(0.0, f32::max);
     assert_eq!((reach(&l, 0), reach(&l, 1)), (1.0, 1.0), "as shares every bar fills the track");
     let counted = model(&|b| {
@@ -731,6 +771,28 @@ fn a_shared_rank_reads_as_a_tie_in_the_hover() {
     let rank_of = |key: &str| tip_of(&m, key, BarTarget::Row(RowKey::from(key))).rows.iter().find(|r| r.label == "Rank").map(|r| r.value.clone());
     let figure = |s: &str| Some(TipValue::Figure(s.to_owned()));
     assert_eq!([rank_of("A"), rank_of("B"), rank_of("C"), rank_of("D")], [figure("1"), figure("=2"), figure("=2"), figure("4")], "two rows sharing a place say so, as a league table does");
+    let l = layout_of(&Kit::new(), &m, None, 600.0, 300.0);
+    let drawn = |key: &str| texts(&l, key).into_iter().find(|t| t.len() == 1 || (t.starts_with('=') && t[1..].chars().all(|c| c.is_ascii_digit())));
+    assert_eq!([drawn("A"), drawn("B"), drawn("D")], [Some("1".to_owned()), Some("=2".to_owned()), Some("4".to_owned())], "and the row reads its rank as the card does");
+
+    let hour = |c: i64| {
+        let mut b = BarsBuilder::race(1, "States", Format::Integer);
+        b.sorted(Direction::Descending).ranked();
+        for (k, v) in [("A", 50), ("B", 44), ("C", c), ("D", 10)] {
+            b.row(k, who(k, 0), known(v));
+        }
+        b.build().unwrap()
+    };
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel(&kit, (600.0, 300.0));
+    p.set_model(hour(44), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(hour(40), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let drawn = |key: &str| texts(l, key).into_iter().find(|t| t.len() == 1 || (t.starts_with('=') && t[1..].chars().all(|c| c.is_ascii_digit())));
+    assert_eq!([drawn("B"), drawn("C")], [Some("2".to_owned()), Some("3".to_owned())], "a row whose tie ends with its neighbour's move reads its own rank again, though its own figures did not change");
 }
 
 #[test]
@@ -782,7 +844,7 @@ fn net_bars_show_the_in_out_pair_when_wide() {
     assert_eq!(shown_as(&m, &narrow.layout, "oil", "in"), None);
     let page = layout_of(&kit, &m, None, 1600.0, 240.0);
     let g = &page.geo;
-    assert!(g.plot_right - g.plot_left <= kit.styles.bars.plot_max_width + 0.5, "a page-wide net bar keeps a reading width: {} px", g.plot_right - g.plot_left);
+    assert!(g.plot_right - g.plot_left <= kit.styles.bars.track_max_width + 0.5, "a page-wide net bar keeps a reading width: {} px", g.plot_right - g.plot_left);
     assert!(g.readout_x - g.plot_right <= kit.styles.bars.net_gap + 0.5 && g.pair_x - (g.readout_x + g.readout_w) <= kit.styles.bars.net_gap + 0.5, "its net, in and out columns stay beside the bars, not at the far edge: {g:?}");
 }
 
@@ -2646,6 +2708,9 @@ fn a_country_bar_drills_only_with_an_over_time_view_and_a_detail_comes_first() {
     p.set_model(b.build().unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     p.pose(&cx, &widget_core::Clock::still(0.0));
+    assert_eq!(p.tooltip(), None, "a click hides the card, and a drill clears it, until the pointer reaches another target");
+    let _ = p.pointer_move(&cx, Point::new(at.x, at.y + 500.0));
+    let _ = p.pointer_move(&cx, at);
     assert_eq!(p.tooltip().and_then(|tip| tip.click), Some(widget_core::tooltip::Click::OverTime), "the same row now offers history instead of the old breakdown");
 }
 
@@ -3185,6 +3250,9 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "empty top race states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "empty bars omits empty list chrome: {nodes:?}");
+    let page = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 1600.0, 800.0)).scene.semantics();
+    let dated = format!("No Country Above Zero {}", widget_core::date::format_day(m.hour));
+    assert!(page.iter().any(|n| n.role == Role::Status && n.name == dated), "an expanded empty body says the date it is empty at: {page:?}");
 
     let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);
     custom.empty("No threat contributions yet at this date.");
@@ -3318,7 +3386,7 @@ fn a_hatched_part_is_drawn_hatched_in_its_own_colour_keyed_in_the_legend_named_i
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Part(RowKey::from("GER"), Arc::from("part:mil.damaged"))).unwrap();
     let row = tip.rows.iter().find(|r| r.label == "Damaged Military").unwrap_or_else(|| panic!("the hover names the hatched part: {:?}", tip.rows));
     assert_eq!(row.swatch, Some(widget_core::paint::Swatch::Paint(Paint::Series(2), Pattern::Hatched)));
-    assert!(matches!(&row.value, TipValue::Figure(f) if f.starts_with("20 (")) && row.strong && row.tone == widget_core::tooltip::Tone::Default, "its count and share, lit as the hovered part in weight, never in the good-news colour: {:?}", tip.rows);
+    assert!(matches!(&row.value, TipValue::Figure(f) if f == "20") && row.strong && row.tone == widget_core::tooltip::Tone::Default, "its count (the row prints its share), lit as the hovered part in weight, never in the good-news colour: {:?}", tip.rows);
 
     let mut ghost = m.clone();
     ghost.spec.0.hatched = Arc::from([Arc::from("part:nuclear")]);
@@ -3406,7 +3474,10 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
     };
     let tall = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 540.0, 900.0));
     assert_eq!(seen(&tall).as_deref(), None, "where the value axis names the unit, the foot does not say it again");
-    assert!(tall.layout.axis_unit.is_some());
+    let (unit_x, _) = tall.layout.axis_unit.as_ref().expect("the race's value axis names its unit");
+    let ticks = tall.layout.ticks.as_ref().expect("a value axis");
+    assert!(*unit_x >= tall.layout.geo.plot_left && ticks.height == kit.styles.bars.axis_height, "the axis caption sits on its own line under the axis, never inline before its first tick");
+    assert!(ticks.top + ticks.height + kit.cx().ty(scene_style::TypeRole::Label).line_height <= tall.layout.body.y1 + 0.5, "and the body holds that line");
     let l = &tall.layout;
     let followed = RowKey::from("R40");
     assert_eq!(l.index_of(&m, &followed), Some(10), "Always Show adds a navigable row after the top ten");
@@ -3416,6 +3487,8 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
     let short = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, l.rows_top + 3.0 * l.tops[0].1 + room));
     let placed = short.layout.visible.len();
     assert!((2..10).contains(&placed), "the short race is cut: {placed} rows placed");
+    assert!(short.layout.extent <= short.layout.viewport + 0.5, "a Top it cannot hold draws the rows that fit whole, so nothing scrolls: {} in {}", short.layout.extent, short.layout.viewport);
+    assert_eq!(Bars::drawn_view(&m, &short.layout).and_then(|d| d.shown), u32::try_from(placed - 1).ok(), "and its chip says the count drawn beside the followed row");
     assert_eq!(seen(&short).as_deref(), Some("Manpower"));
     let mut end = BarsState::default();
     end.list.scroll = widget_core::Scroll::new(1_000_000.0);
@@ -3423,6 +3496,28 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
     assert_eq!(seen(&last).as_deref(), Some("Manpower"));
     assert!(last.layout.placed(&followed).is_some());
     assert!(short.layout.placed(&RowKey::from("R40")).is_some(), "the followed row keeps its place");
+}
+
+#[test]
+fn a_butterfly_whose_view_counted_its_top_draws_the_leaders_that_fit_and_says_that_count() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::butterfly(1, "Losses", "Kills", Format::Integer);
+    b.counted_of(10, 74).follow("R40").foot(&widget_models::bars::top_by(10, "Losses"));
+    for i in 0..10i64 {
+        b.sides_row(&format!("R{i}"), who(&format!("Country {i}"), u8::try_from(i).unwrap()), known(1000 - i), known(500)).country(&format!("C{i:02}"));
+    }
+    b.sides_row("R40", who("Country 40", 10), known(17), known(5)).country("C40");
+    let m = b.build().unwrap();
+    let tall = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 900.0));
+    assert_eq!(Bars::drawn_view(&m, &tall.layout), None, "a tile that holds the view's Top draws it whole");
+    let short = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 150.0));
+    let l = &short.layout;
+    let leaders = l.visible.iter().filter(|p| p.key.as_str() != "R40").count();
+    assert!((1..10).contains(&leaders) && l.placed(&RowKey::from("R40")).is_some(), "a short tile draws fewer leaders and keeps the followed row: {leaders}");
+    assert!(l.extent <= l.viewport + 0.5, "so nothing scrolls: {} in {}", l.extent, l.viewport);
+    assert_eq!(Bars::drawn_view(&m, l).and_then(|d| d.shown), u32::try_from(leaders).ok(), "the chip counts the leaders drawn");
+    let foot = Bars::in_view(&m, &BarsState::default(), l).and_then(|f| f.scope).map(|s| s.text).unwrap_or_default();
+    assert_eq!(foot, format!("Top {leaders} By Losses"), "and so does the foot the view words");
 }
 
 #[test]
@@ -3973,13 +4068,14 @@ fn a_race_of_pairs_shows_both_flags_so_flags_alone_still_say_who_and_whom() {
         }
     }
     let narrow = layout_of(&kit, &m, None, 420.0, 200.0);
-    assert!(!narrow.geo.names.named() || narrow.geo.name_w <= 0.5, "a narrow race of long pair names shows the two flags alone");
+    let said: Vec<String> = ["ENG>ITA", "PHI>GER"].iter().map(|k| texts(&narrow, k).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ")).collect();
+    assert!(said.iter().all(|t| t.is_empty() || t.ends_with('\u{2026}') || ["United Kingdom \u{2192} Italy", "Commonwealth of the Philippines \u{2192} German Reich"].contains(&t.as_str())), "a narrow race of long pair names shows each whole, cut after a word that tells it apart, or the two flags alone: {said:?}");
     let tip = crate::tooltip(&m, &narrow, &BarTarget::Row(RowKey::from("ENG>ITA"))).unwrap();
     assert_eq!((tip.art, tip.pair_art), (Some(flag("ENG")), Some(flag("ITA"))));
 }
 
 #[test]
-fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_their_room_to_the_bars() {
+fn country_names_beside_flags_keep_a_unique_prefix_or_stand_alone_and_flags_alone_give_their_room_to_the_bars() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let long = "Grand Duchy of the Western Marches and the Northern Coastal Isles";
@@ -4000,7 +4096,12 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
         for w in [900.0, 760.0, 560.0, 420.0, 330.0, 260.0] {
             let l = layout_of(&kit, m, None, w, 260.0);
             let shown: Vec<String> = keys.iter().map(|k| said(&l, k)).collect();
-            assert!(shown.iter().all(|t| !t.contains('\u{2026}')), "at {w} px no name beside a flag is cut: {shown:?}");
+            for (k, t) in keys.iter().zip(&shown) {
+                let whole = [("VES", "Vessin"), ("KOR", "Korrland of the Upper Valleys"), ("GDW", long)].into_iter().find(|(tag, _)| tag == k).map_or("", |(_, name)| name);
+                if let Some(kept) = t.strip_suffix('\u{2026}') {
+                    assert!(!kept.is_empty() && whole.strip_prefix(kept).is_some_and(|rest| rest.starts_with(' ')), "at {w} px a name beside a flag is cut only after a whole word: {t:?}");
+                }
+            }
             assert!(shown.iter().all(String::is_empty) || shown.iter().all(|t| !t.is_empty()), "at {w} px the names show together or not at all: {shown:?}");
             if shown.iter().all(String::is_empty) {
                 assert!(l.geo.name_w <= 0.5, "at {w} px flags alone keep no empty name column, heading included: {}", l.geo.name_w);
@@ -4008,8 +4109,13 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
         }
     }
     let crowded = layout_of(&kit, &with_long, None, 760.0, 260.0);
-    assert!(said(&crowded, "VES").is_empty() && said(&crowded, "GDW").is_empty(), "a name too long to fit whole sends the whole column to flags rather than being cut");
-    assert!(crowded.geo.plot_right - crowded.geo.plot_left > wide.geo.plot_right - wide.geo.plot_left, "and the bars take the room the names gave up");
+    assert_eq!(said(&crowded, "VES"), "Vessin", "a name that fits stays whole beside one that does not");
+    assert!(said(&crowded, "GDW").starts_with("Grand") && said(&crowded, "GDW").ends_with('\u{2026}'), "a name too long to fit whole keeps the words that tell it apart rather than sending the column to flags: {}", said(&crowded, "GDW"));
+    assert!(crowded.geo.plot_right - crowded.geo.plot_left >= kit.styles.frame.named_plot_least, "and the bars keep their least beside the names");
+    let tight = layout_of(&kit, &with_long, None, 260.0, 260.0);
+    if said(&tight, "VES").is_empty() {
+        assert!(tight.geo.name_w <= 0.5, "flags alone give their room to the bars");
+    }
     let unnamed = Bars::layout(&middling, None, &BarsState::default(), canvas(&kit, 700.0, 260.0), &kit.cx().naming(false));
     assert!(said(&unnamed, "VES").is_empty() && said(&unnamed, "KOR").is_empty(), "with country names off the flags stand alone however wide the widget");
 
@@ -4034,7 +4140,7 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
     let mut stacked = BarsBuilder::stacked(1, "Losses", Format::Integer, &parts);
     stacked.share_row("VES", who(long, 1).art(flag("VES")), known(10), [(Arc::from("air"), known(10))]);
     let stacked = stacked.build().unwrap();
-    let l = layout_of(&kit, &stacked, None, 300.0, 220.0);
+    let l = Bars::layout(&stacked, None, &BarsState::default(), canvas(&kit, 300.0, 220.0), &kit.cx().naming(false));
     assert!(said(&l, "VES").is_empty());
     assert_eq!(l.geo.plot_left, l.geo.media_x + kit.styles.bars.flag_w + kit.styles.bars.flag_gap, "the stacked bar follows its flag when the country name is hidden");
 }

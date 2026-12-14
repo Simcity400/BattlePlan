@@ -309,11 +309,11 @@ fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 200.0);
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
-    assert!(p.cache[0].speech.contains(widget_core::missing::READ_IN_PART) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
+    assert!(p.cache[0].speech.contains(widget_core::missing::PART_NOT_RECORDED) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::READ_IN_PART && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::PART_NOT_RECORDED && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
     let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &[], &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
-    assert_eq!(keys, [widget_core::missing::READ_IN_PART], "the key names what the hatching is");
+    assert_eq!(keys, [widget_core::missing::PART_NOT_RECORDED], "the key names what the hatching is");
 }
 
 #[test]
@@ -597,11 +597,12 @@ fn gap_hours_have_no_run_target() {
     let x = f32::midpoint(l.x(FIRST + 4), l.x(FIRST + 6));
     let at = Point::new(x, y);
     let _ = p.pointer_move(&cx, at);
+    let tip = p.tooltip().unwrap();
     let mut intents = p.press(&cx, at, widget_core::Button::Primary);
     intents.extend(p.release(&cx, at, widget_core::Button::Primary));
     assert!(intents.is_empty(), "a gap has no action: {intents:?}");
     assert!(matches!(p.state().list.hover, Some(TimelineTarget::Gap(_, h)) if h == FIRST + 4), "the gap hour is the gap target, not the run: {:?}", p.state().list.hover);
-    let tip = p.tooltip().unwrap();
+    assert_eq!(p.tooltip(), None, "a click hides the card until the pointer reaches another target");
     let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
     assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span, never its reason");
     let before = Point::new(f32::midpoint(p.layout().unwrap().x(FIRST + 1), p.layout().unwrap().x(FIRST + 2)), y);
@@ -631,11 +632,12 @@ fn clicking_a_recording_gap_between_runs_never_seeks() {
     for y in [band.centre().y, band.y0 + 1.0, band.y1 - 2.0] {
         let at = Point::new(x, y);
         let _ = p.pointer_move(&cx, at);
+        let tip = p.tooltip().unwrap();
         let mut intents = p.press(&cx, at, widget_core::Button::Primary);
         intents.extend(p.release(&cx, at, widget_core::Button::Primary));
         assert!(intents.is_empty(), "a click on the hatched gap at {at:?} has no action: {intents:?}");
         assert_eq!(p.state().list.hover, Some(TimelineTarget::Gap(RowKey::from("l"), FIRST + 4)), "the gap is under {at:?}");
-        let tip = p.tooltip().unwrap();
+        let _ = p.pointer_leave(&cx);
         let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
         assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span at {at:?}, never its reason");
         assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Text(t) if t.contains(paused))));
@@ -1250,6 +1252,24 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("cw"))).unwrap();
     let said: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
     assert!(!said.contains(&crate::facts::OUTCOME), "an outcome its detail already says is said once: {said:?}");
+}
+
+#[test]
+fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("gold", text("Expand the Axis Gold Trade")).sub(text("Active since 22 May 1940"));
+    b.run("gold", "r", FIRST + 100 * DAY, None).paint(Paint::Series(1));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 840.0, 300.0);
+    assert_eq!(shown_as(&d.layout, "gold", "sub"), Some(Shown::Exact), "the lane draws its detail under its name");
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("gold"))).unwrap();
+    let said: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
+    assert!(!said.iter().any(|v| v == "Active since 22 May 1940"), "the card never repeats the detail its row shows whole: {said:?}");
+    assert!(tip.title_seen, "and knows its row shows the name whole");
+    let run = d.layout.hit_rects().into_iter().find_map(|(t, _)| matches!(t, TimelineTarget::Run(..)).then_some(t)).expect("the run is a target");
+    let card = crate::tooltip(&m, &d.layout, &run).unwrap();
+    assert!(card.lines().iter().all(|r| r.value.printed().0 != "Active since 22 May 1940"), "and a run's card in the lane does not repeat it either: {:?}", card.lines());
 }
 
 #[test]
@@ -2032,7 +2052,7 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
         crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
         _ => None,
     }).collect();
-    assert!(drawn.iter().all(|t| !t.chars().any(char::is_alphabetic)), "a country lane whose name does not fit whole beside its flag shows the flag alone, never a cut name: {drawn:?}");
+    assert!(drawn.iter().filter(|t| t.chars().any(char::is_alphabetic)).all(|t| widget_core::testing::beside_flag(t, very_long)), "a country lane whose name does not fit whole beside its flag is cut after a word, never mid-word: {drawn:?}");
     assert!(d.scene.semantics().into_iter().any(|n| n.role == Role::ListItem && n.name == very_long), "and its whole name is still spoken");
 }
 
@@ -2241,11 +2261,11 @@ fn lane_names_and_pair_names_beside_flags_show_whole_together_or_leave_their_fla
             }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
         };
         let (a, b) = (said("a"), said("b"));
-        assert!(a.iter().chain(&b).all(|t| whole.contains(&t.as_str())), "at {w} px every name beside a flag is whole: {a:?} {b:?}");
+        assert!(a.iter().chain(&b).all(|t| whole.iter().any(|n| widget_core::testing::beside_flag(t, n))), "at {w} px every name beside a flag is whole or cut after a word: {a:?} {b:?}");
         assert_eq!(a.is_empty(), b.is_empty(), "at {w} px the lanes are named together or show their flags alone together: {a:?} {b:?}");
         if a.is_empty() { bare += 1 } else { named += 1 }
     }
-    assert!(named > 0 && bare > 0, "a wide timeline names its flags and a narrow one shows them alone: {named} {bare}");
+    assert!(named > 0, "a wide timeline names its flags: {named} named, {bare} alone");
     let unnamed = draw_with(&kit, &kit.cx().naming(false), &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, 1800.0, 200.0));
     assert!(unnamed.layout.placed.iter().all(|p| p.head.iter().all(|mk| !matches!(mk, Mark::Text { text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).any(char::is_alphabetic)))), "with country names off the flags stand alone however wide the timeline");
 }
@@ -2306,7 +2326,7 @@ fn war_titles_beside_their_flags_take_the_plots_spare_room_and_show_whole_at_the
 }
 
 #[test]
-fn a_compact_timeline_shows_its_flags_alone_and_gives_their_names_room_to_the_plot() {
+fn a_compact_timeline_names_its_flags_by_their_unique_prefix_while_the_plot_keeps_its_share() {
     let kit = Kit::new();
     let st = &kit.styles.timeline;
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
@@ -2324,10 +2344,11 @@ fn a_compact_timeline_shows_its_flags_alone_and_gives_their_names_room_to_the_pl
             Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
             _ => None,
         }).filter(|t| t.chars().any(char::is_alphabetic)).collect();
-        assert!(said.is_empty(), "at the compact size lane {k} shows its flags alone rather than squeezing the plot: {said:?}");
+        assert!(said.iter().all(|t| ["Civil war in Arvenia", "Civil war in Free Belmont", "Rebels"].iter().any(|n| widget_core::testing::beside_flag(t, n))), "at the compact size lane {k} shows whole names or prefixes cut after a word: {said:?}");
     }
-    let flags = st.flag_w + st.media_gap + st.pair_gap + kit.cx().text.width("\u{2013}", &kit.cx().ty(st.sub_font)) + st.pair_gap + st.flag_w + st.media_gap;
-    assert!(d.layout.geo.label.1 - d.layout.geo.label.0 <= flags.max(st.label_min) + 1.0, "and the label column holds only the flags: {:?}", d.layout.geo.label);
+    let frame = &kit.styles.frame;
+    let share = frame.named_time_plot_least.min((330.0 * frame.plot_least_ratio).floor()).max(frame.time_plot_least);
+    assert!(d.layout.geo.plot.1 - d.layout.geo.plot.0 >= share - st.plot_gap - 1.0, "and the plot keeps its share: {:?}", d.layout.geo.plot);
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
     b.group("axis", text("Axis")).opens(true).flag(flag("GER"));
     b.run("axis", "r", FIRST + 10 * DAY, None).label(text("Axis"));
@@ -2338,8 +2359,23 @@ fn a_compact_timeline_shows_its_flags_alone_and_gives_their_names_room_to_the_pl
     let factions = b.build().unwrap().into_model();
     let d = draw(&kit, &factions, 330.0, 220.0);
     let said = |k: &str| -> Vec<String> { d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()), _ => None }).collect() };
-    assert!(said("ger").is_empty() && said("boh").is_empty(), "member countries show their flags alone at the compact size");
+    assert!(said("ger").iter().all(|t| widget_core::testing::beside_flag(t, "German Reich")) && said("boh").iter().all(|t| widget_core::testing::beside_flag(t, "Protektorat B\u{f6}hmen-M\u{e4}hren")), "member countries keep a prefix that tells them apart, or their flags alone: {:?} {:?}", said("ger"), said("boh"));
     assert!(said("axis").iter().any(|t| t == "Axis"), "and an alliance under its leader's flag keeps its own name, which no flag says: {:?}", said("axis"));
+    let members = [("ger", "German Reich"), ("ita", "Greater Italy"), ("bal", "Balkan Legionary State"), ("can", "Dominion of Canada"), ("ind", "Dominion of India"), ("hun", "Kingdom of Hungary"), ("yug", "Kingdom of Yugoslavia")];
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.group("axis", text("Axis")).opens(true).flag(flag("GER")).detail("faction", "axis");
+    b.run("axis", "r", FIRST + 10 * DAY, None).label(text("Axis"));
+    for (k, name) in members {
+        b.lane(k, text(name)).within("axis").flag(flag(&k.to_uppercase())).detail("country", k);
+        b.run(k, "r", FIRST + 10 * DAY, None).label(text("Member"));
+    }
+    let factions = b.build().unwrap().into_model();
+    let d = draw(&kit, &factions, 317.0, 400.0);
+    let said = |k: &str| -> Vec<String> { d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()), _ => None }).filter(|t| t.chars().any(char::is_alphabetic)).collect() };
+    for (k, name) in members {
+        assert!(said(k).iter().all(|t| widget_core::testing::beside_flag(t, name)), "{name} shows a prefix that tells it apart or its flag alone: {:?}", said(k));
+    }
+    assert!(["ger", "ita", "bal"].iter().all(|k| !said(k).is_empty()), "a member whose prefix fits keeps it though another member's longer prefix does not fit, so the plot's room past its share goes to the names first: {:?} {:?} {:?}", said("ger"), said("ita"), said("bal"));
 
     let with_members = |count| {
         let mut b = TimelineBuilder::new(FIRST, FIRST);

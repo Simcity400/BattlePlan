@@ -363,6 +363,7 @@ impl App {
             effects.extend(shown.model.act(model::Act::PromptSeen, revision));
             self.alerts.touched();
         }
+        let view_changed = escape || !out.acts.is_empty();
         for act in out.acts {
             effects.extend(shown.model.act(act, revision));
         }
@@ -378,7 +379,7 @@ impl App {
         if let Some(delay) = delay.filter(|delay| !delay.is_zero()) {
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay));
         }
-        let changed = !effects.is_empty();
+        let changed = view_changed || !effects.is_empty();
         if resized.is_some() {
             self.place(event_loop);
         }

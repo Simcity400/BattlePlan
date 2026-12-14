@@ -24,7 +24,7 @@ impl Drill {
 
 pub const TOTAL: &str = "Total";
 const TOTAL_NOT_RECORDED: &str = "Not Recorded";
-pub const PART_NOT_RECORDED: &str = "Part Not Recorded";
+pub const PART_NOT_RECORDED: &str = crate::missing::PART_NOT_RECORDED;
 pub const NOT_RECORDED_KEY: &str = "\u{2014} Not Recorded";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -497,6 +497,7 @@ pub enum TimeMark {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct FrameContent {
     pub title: String,
+    pub short: Option<String>,
     pub icon: Option<Art>,
     pub summary: Option<String>,
     pub country: Option<CountryChip>,

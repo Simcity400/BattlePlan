@@ -979,7 +979,6 @@ fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing
         maximised: false,
     };
     let mut chrome = offscreen_chrome();
-    let in_bar = |chrome: &Chrome| chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(&placed.kind, Kind::Text { text, .. } if text == app_shell::map::LOADING_MAP));
     let mut out = chrome.run_popout(&shown, Vec::new(), [1280, 800], (1.0, 1.0), true);
     let mut plate = None;
     for _ in 0..40 {
@@ -989,7 +988,13 @@ fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing
             plate = update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::ProgressIndicator && node.label().as_deref() == Some(app_shell::map::LOADING_MAP)).and_then(|(_, node)| node.bounds()).or(plate);
         }
     }
-    assert!(!in_bar(&chrome), "the pop-out bar holds no loading chip");
+    let loading: Vec<_> = chrome.menus().iter().flat_map(|sheet| {
+        sheet.laid.items.iter().filter_map(|placed| match &placed.kind {
+            Kind::Text { text, .. } if text == app_shell::map::LOADING_MAP => Some(placed.rect.translate(sheet.origin.0, sheet.origin.1)),
+            _ => None,
+        })
+    }).collect();
+    assert!(matches!(loading.as_slice(), [title] if title.y0 >= out.central.top()), "one loading label in the map area, clear of the pop-out bar: {loading:?}");
     let plate = plate.expect("the loading state is shown in the pop-out");
     let title = egui::Rect::from_min_max(egui::pos2(plate.x0 as f32, plate.y0 as f32), egui::pos2(plate.x1 as f32, plate.y1 as f32));
     assert!(centred(title, out.central), "the loading state sits at the centre of the pop-out's map area: {plate:?} in {:?}", out.central);

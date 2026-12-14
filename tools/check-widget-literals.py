@@ -88,6 +88,7 @@ CONTROL_CALL = re.compile(
     r"|\begui::(?:Checkbox|RadioButton|Slider|ComboBox|DragValue|SelectableLabel)\b"
     r"|\begui::Button::(?:new|selectable|image|image_and_text)\b"
 )
+FLOATING_PLATE = re.compile(r"\bRectStyle::fill\(\s*(?:[\w.]+\.)?ink\(\s*[\w.]+\.overlay_plate\b|\bchrome_controls::menu::plate\s*\(")
 CONTROL_LOOK = re.compile(r"\bLook::(?:Row|Button|Segment|Ghost|Field|Refused|Slider|Search|Nav|NavItem|Swatch)\b|\b(?:Kind|Mark)::(?:Switch|Thumb)\s*\{")
 CONTROL_SIZE = re.compile(
     r"\.(?:field_height|field_pad_x|button_small_height|button_small_pad_x|switch_width|switch_height|switch_knob_size|switch_knob_inset"
@@ -101,7 +102,7 @@ def control_findings(text):
     code = mask_rust(text)
     skip = test_spans(code)
     found = []
-    for pattern, kind in ((CONTROL_CALL, "egui control"), (CONTROL_LOOK, "control look"), (CONTROL_SIZE, "control size")):
+    for pattern, kind in ((CONTROL_CALL, "egui control"), (CONTROL_LOOK, "control look"), (CONTROL_SIZE, "control size"), (FLOATING_PLATE, "floating plate")):
         for m in pattern.finditer(code):
             if any(a <= m.start() < b for a, b in skip):
                 continue

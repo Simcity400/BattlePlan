@@ -205,7 +205,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
         }
         out.still();
         if let Some((x, unit)) = &l.axis_unit {
-            out.b.text(Key::of(("bars", "axis-unit")), Point::new(*x, baseline(ty, ticks.height, unit)), unit, muted);
+            out.b.text(Key::of(("bars", "axis-unit")), Point::new(*x, baseline(ty + ticks.height, cx.ty(scene_style::TypeRole::Label).line_height.ceil(), unit)), unit, muted);
         }
     }
 }
@@ -218,10 +218,6 @@ fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
         let key = Key::of(("bars", "head", k));
         if let Some(t) = &head.text {
             out.b.text(key, Point::new(head.x, baseline(band.y0, band.height(), t)), t, head.ink);
-        }
-        if let Some((x, t)) = &head.over {
-            let y = baseline(band.y0, band.height(), t) - cx.ty(st.head_font).line_height;
-            out.b.text(key.child("over"), Point::new(*x, y), t, head.ink);
         }
         if let Some((rect, colour)) = head.swatch {
             out.b.rect(key.child("swatch"), rect, &RectStyle::fill(colour).radius(cx.radius(st.bar_radius).min(f32::midpoint(rect.height(), 0.0))));
