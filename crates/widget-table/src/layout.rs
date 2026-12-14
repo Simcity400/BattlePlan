@@ -2087,6 +2087,11 @@ impl Families {
                 if !kin[row] || column == crate::model::INFO {
                     return String::new();
                 }
+                if let TableCell::Hour(hour) = model.rows.cell(row, column)
+                    && let Some(day) = cells::day_of(hour)
+                {
+                    return day;
+                }
                 crate::facts::compose(model, row, column, None).items().iter().map(|item| item.text().drawn.as_str()).collect::<Vec<_>>().join(" ")
             })
             .collect();
