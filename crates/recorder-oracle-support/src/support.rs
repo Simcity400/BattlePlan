@@ -78,8 +78,17 @@ pub fn fixed<'a>(tokens: &TokenNames<'a>, token: FixedToken) -> Option<&'a [u8]>
     tokens.get(&token.id()).copied().filter(|spelling| token.spells(spelling))
 }
 
-pub fn is_fixed(tokens: &TokenNames<'_>, id: u32, token: FixedToken) -> bool {
-    id == token.id() && fixed(tokens, token).is_some()
+pub fn is_fixed(tokens: &TokenNames<'_>, id: u32, token: FixedToken) -> Result<bool, &'static str> {
+    fixed_at(id, tokens.get(&id).copied(), token)
+}
+
+pub fn fixed_at(id: u32, spelling: Option<&[u8]>, token: FixedToken) -> Result<bool, &'static str> {
+    match spelling {
+        _ if id != token.id() => Ok(false),
+        None => Err(token.unproven()),
+        Some(spelling) if token.spells(spelling) => Ok(true),
+        Some(_) => Err(token.mismatch()),
+    }
 }
 
 pub fn fixed_id(tokens: &TokenNames<'_>, token: FixedToken) -> io::Result<u32> {

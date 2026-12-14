@@ -1394,7 +1394,7 @@ fn compare_token(
     writer: TokenWriter,
     report: &mut Report,
 ) -> io::Result<()> {
-    if is_fixed(tokens, id, FixedToken::Fixed15Formatter) && matches!(writer, TokenWriter::Token) {
+    if matches!(writer, TokenWriter::Token) && is_fixed(tokens, id, FixedToken::Fixed15Formatter).map_err(invalid)? {
         return Err(invalid(format!(
             "{label} uses reserved token 0x167; the token writer formats fixed15 rather than its lexical name"
         )));

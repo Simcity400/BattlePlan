@@ -119,7 +119,7 @@ pub(super) fn fixture() -> (DecodedFrame, saved::Pack, CountryRow) {
         peace_conference_participant: 0,
         manpower_residual: 0,
     };
-    let frame = DecodedFrame {
+    let mut frame = DecodedFrame {
         branch: 1,
         hour: 0,
         metrics: Metrics::default(),
@@ -128,6 +128,11 @@ pub(super) fn fixture() -> (DecodedFrame, saved::Pack, CountryRow) {
         })
         .map(Into::into),
     };
+    *frame.tables[TableId::LexicalTokens.index()] =
+        TableView::Complete(TableRows::LexicalTokens(vec![LexicalTokenRow {
+            token: engine_executable::fixed_tokens::FixedToken::IdleResearch.id(),
+            literal: b"empty".to_vec(),
+        }]));
     let pack = saved::Pack {
         countries: BTreeMap::from([(b"AAA".to_vec(), saved::Country::default())]),
         ..Default::default()

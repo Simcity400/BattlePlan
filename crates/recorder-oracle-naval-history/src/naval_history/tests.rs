@@ -1145,7 +1145,7 @@ fn sunk_ship_lexical_classes_keep_nul_limits_and_explicit_pointer_presence() {
     actual.attribution_class_present = 1;
     actual.attribution_class_token = 2;
     actual.class_token = 0x167;
-    let reserved = BTreeMap::from([(0x167, b"destroyer".as_slice()), (2, b"none".as_slice())]);
+    let reserved = BTreeMap::from([(0x167, b"long_float".as_slice()), (2, b"none".as_slice())]);
     assert!(
         compare_ship(
             &actual,

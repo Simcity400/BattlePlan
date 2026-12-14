@@ -148,6 +148,13 @@ fn replay_keeping(frames: Vec<DecodedFrame>, kept: &[TableId]) -> Recording {
             TableView::Complete(TableRows::Campaign(vec![replay_data::rows::CampaignRow {
                 id: b"campaign".to_vec(),
             }]));
+        if !kept.contains(&TableId::LexicalTokens) {
+            *frame.tables[TableId::LexicalTokens.index()] =
+                TableView::Complete(TableRows::LexicalTokens(vec![replay_data::rows::LexicalTokenRow {
+                    token: FixedToken::RailwayBuildingTemplate.id(),
+                    literal: b"rail_way".to_vec(),
+                }]));
+        }
         records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
     }
     Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()

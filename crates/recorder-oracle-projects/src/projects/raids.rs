@@ -845,8 +845,15 @@ fn compare_source_building(
     source: &RaidSource,
     saved: &saved::RaidSource,
 ) {
-    let set = !is_fixed(tokens, source.building_type, FixedToken::Unselected)
-        && (source.building_location != -1 || source.building_country > 0);
+    let located = source.building_location != -1 || source.building_country > 0;
+    let set = match located.then(|| is_fixed(tokens, source.building_type, FixedToken::Unselected)) {
+        None => false,
+        Some(Ok(unselected)) => !unselected,
+        Some(Err(why)) => {
+            report.limitation(why, format!("{label}.source_building_type"));
+            return;
+        }
+    };
     match (set, &saved.building_template) {
         (false, None) => {}
         (true, Some(template)) => {

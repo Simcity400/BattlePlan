@@ -1138,7 +1138,10 @@ fn compare_traits(
             continue;
         };
         count += 1;
-        if u32::try_from(row.token_id).is_ok_and(|id| is_fixed(tokens, id, FixedToken::Fixed15Formatter)) {
+        let formatter = u32::try_from(row.token_id).map_or(Ok(false), |id| is_fixed(tokens, id, FixedToken::Fixed15Formatter));
+        if let Err(why) = formatter {
+            report.limitation(why, format!("leader trait {key:?}.token"));
+        } else if formatter == Ok(true) {
             formatted_tokens.push(key);
         } else {
             trait_token_value(

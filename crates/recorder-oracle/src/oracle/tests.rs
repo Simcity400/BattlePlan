@@ -4174,7 +4174,7 @@ fn relation_links_match_the_saved_attache_and_air_access_relations() {
     let names: TokenNames<'static> = [
         (
             engine_executable::fixed_tokens::FixedToken::AttacheRelation.id(),
-            b"attache".as_slice(),
+            b"send_attache".as_slice(),
         ),
         (
             engine_executable::fixed_tokens::FixedToken::AirBaseAccessRelation.id(),
@@ -4204,7 +4204,7 @@ fn relation_links_match_the_saved_attache_and_air_access_relations() {
     .into_iter()
     .collect();
     saved_relation(&mut save, b"D01", b"SOV", None, &[(b"air_base_access", 0)]);
-    saved_relation(&mut save, b"D01", b"SOV", None, &[(b"attache", 1)]);
+    saved_relation(&mut save, b"D01", b"SOV", None, &[(b"send_attache", 1)]);
     save.relation_tuples.push(save::RelationTuple {
         owner: b"SOV".to_vec(),
         target: b"D01".to_vec(),
@@ -4245,7 +4245,7 @@ fn relation_links_match_the_saved_military_access_relations() {
     let names: TokenNames<'static> = [
         (
             engine_executable::fixed_tokens::FixedToken::AttacheRelation.id(),
-            b"attache".as_slice(),
+            b"send_attache".as_slice(),
         ),
         (
             engine_executable::fixed_tokens::FixedToken::AirBaseAccessRelation.id(),
@@ -4312,7 +4312,7 @@ fn relation_links_match_the_saved_air_access_offer() {
     let names: TokenNames<'static> = [
         (
             engine_executable::fixed_tokens::FixedToken::AttacheRelation.id(),
-            b"attache".as_slice(),
+            b"send_attache".as_slice(),
         ),
         (
             engine_executable::fixed_tokens::FixedToken::AirBaseAccessRelation.id(),

@@ -553,32 +553,6 @@ mod tests {
         RelationTupleRow { owner_country: owner, target_country: target, type_id: kind, ordinal: 0, first_country: first, second_country: second, start_hour, end_hour: 0, cancel: 0, retired: 0 }
     }
 
-    fn relation_spellings() -> Vec<LexicalTokenRow> {
-        let spellings: [&[u8]; 17] = [
-            b"naval_blockade",
-            b"air_base_access",
-            b"offer_air_base_access",
-            b"guarantee",
-            b"military_access",
-            b"offer_military_access",
-            b"improve_relation",
-            b"non_aggression_pact",
-            b"boost_party_popularity",
-            b"lend_lease",
-            b"embargo",
-            b"equipment_purchase_contract_relation",
-            b"market_access_rights",
-            b"send_attache",
-            b"docking_rights",
-            b"offer_docking_rights",
-            b"licence_production_access",
-        ];
-        game_model::diplomacy::RELATIONS
-            .into_iter()
-            .zip(spellings)
-            .map(|(row, literal)| LexicalTokenRow { token: row.id(), literal: literal.to_vec() })
-            .collect()
-    }
 
     #[test]
     fn pacts_normalizes_deduplicates_tracks_renewals_gaps_and_blind_hours() {
@@ -586,7 +560,7 @@ mod tests {
             snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }, TagNameRow { number: 3, tag: b"KQC".to_vec() }]);
             snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 1, 101), holder("KQB", 2, 2, 102), holder("KQC", 3, 3, 103)]);
             snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 101, canonical_slot: 1 }, CountryLinkRow { id: 102, canonical_slot: 2 }, CountryLinkRow { id: 902, canonical_slot: 2 }, CountryLinkRow { id: 103, canonical_slot: 3 }]);
-            snapshot(s, TableId::LexicalTokens, &relation_spellings());
+            snapshot(s, TableId::LexicalTokens, &dataset::testing::relation_spellings());
             if h == 3 {
                 return;
             }
@@ -673,7 +647,7 @@ mod tests {
         names.insert("DIPLOMACY_MILACC", "Military Access");
         let facts = Facts { names: Arc::new(names), ..Facts::default() };
         let campaign = make_campaign!(facts, 2, vec![(0, 0, 1)], |s, h| {
-            let mut tokens = relation_spellings();
+            let mut tokens = dataset::testing::relation_spellings();
             tokens.push(LexicalTokenRow { token: 999_001, literal: b"mod_secret_treaty".to_vec() });
             tokens.sort_by_key(|row| row.token);
             snapshot(s, TableId::LexicalTokens, &tokens);

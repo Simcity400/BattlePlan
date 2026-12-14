@@ -296,7 +296,10 @@ pub(super) fn compare_research_slots(
 ) -> io::Result<()> {
     let slots = complete::<tables::ResearchSlots>(frame)?;
     let idle = FixedToken::IdleResearch.id();
-    let empty = recorded_fixed(frame, FixedToken::IdleResearch)?;
+    let empty = match slots.iter().any(|row| row.technology_handle == idle) {
+        true => recorded_fixed(frame, FixedToken::IdleResearch)?,
+        false => &[],
+    };
     type ResearchSlotValues<'a> = (&'a [u8], i64, i64, i64);
     let mut captured_slots: BTreeMap<&[u8], Vec<ResearchSlotValues<'_>>> = BTreeMap::new();
     let mut slot_indices: BTreeMap<&[u8], BTreeSet<u32>> = BTreeMap::new();

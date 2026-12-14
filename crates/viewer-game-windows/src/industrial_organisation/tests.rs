@@ -182,7 +182,8 @@ fn unread_scripted_text() -> Result<Arc<ScriptedContent>, String> {
 }
 
 fn spelled_tokens() -> Vec<LexicalTokenRow> {
-    [(10, "synthetic_policy"), (20, "synthetic_first"), (30, "synthetic_third")]
+    let unselected = engine_executable::fixed_tokens::FixedToken::Unselected.id();
+    [(10, "synthetic_policy"), (20, "synthetic_first"), (30, "synthetic_third"), (unselected, "undefined")]
         .into_iter()
         .map(|(token, literal)| LexicalTokenRow {
             token,
@@ -212,14 +213,15 @@ fn unspelled_tokens_keep_their_identity_and_queue_position() {
 
     let unselected = engine_executable::fixed_tokens::FixedToken::Unselected;
     row.state.policy = unselected.id();
+    assert_eq!(extract_details(&row, &lexical).policy, None);
+    let mut renamed = rows.clone();
+    renamed.retain(|row| row.token != unselected.id());
+    renamed.push(LexicalTokenRow { token: unselected.id(), literal: b"none".to_vec() });
+    let renamed: Result<&[LexicalTokenRow], String> = Ok(&renamed);
     assert!(matches!(
-        extract_details(&row, &lexical).policy,
+        extract_details(&row, &renamed).policy,
         Some(Spelled::Unspelled { reason, .. }) if reason == unselected.mismatch()
     ));
-    let mut proven = rows.clone();
-    proven.push(LexicalTokenRow { token: unselected.id(), literal: b"undefined".to_vec() });
-    let proven: Result<&[LexicalTokenRow], String> = Ok(&proven);
-    assert_eq!(extract_details(&row, &proven).policy, None);
 
     let unread: Result<&[LexicalTokenRow], String> = Err("truncated".to_owned());
     let details = extract_details(&row, &unread);

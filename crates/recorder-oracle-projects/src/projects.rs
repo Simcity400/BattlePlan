@@ -25,9 +25,16 @@ fn token<'a>(
     report: &mut Report,
     label: &str,
 ) -> Option<&'a [u8]> {
-    if value == FixedToken::Fixed15Formatter.id() && tokens.get(&value).is_some_and(|spelling| FixedToken::Fixed15Formatter.spells(spelling)) {
-        report.limitation("the token writer formats reserved lexical token 0x167 as fixed15 numeric text; its raw dictionary literal cannot certify this saved field", label);
-        return None;
+    match is_fixed(tokens, value, FixedToken::Fixed15Formatter) {
+        Ok(false) => {}
+        Ok(true) => {
+            report.limitation("the token writer formats reserved lexical token 0x167 as fixed15 numeric text; its raw dictionary literal cannot certify this saved field", label);
+            return None;
+        }
+        Err(why) => {
+            report.limitation(why, label);
+            return None;
+        }
     }
     let Some(result) = tokens.get(&value).copied() else {
         report.limitation("recorded lexical token spelling is unavailable; this field cannot be compared to its saved literal", format!("{label} (token {value})"));

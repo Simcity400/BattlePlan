@@ -1552,7 +1552,7 @@ fn lexical_writers_keep_exact_bytes_and_scope_unproved_nul_literals() {
         (0, b"".as_slice()),
         (17, exact_bytes.as_slice()),
         (18, token_bytes.as_slice()),
-        (0x167, b"0.75".as_slice()),
+        (0x167, b"long_float".as_slice()),
     ]);
     let mut report = Report::default();
     for writer in [TokenWriter::Token, TokenWriter::String] {
@@ -1576,7 +1576,7 @@ fn lexical_writers_keep_exact_bytes_and_scope_unproved_nul_literals() {
     compare_token(
         &tokens,
         0x167,
-        b"0.75",
+        b"long_float",
         "upgrade",
         TokenWriter::String,
         &mut report,
