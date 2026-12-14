@@ -966,10 +966,10 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     );
     assert_eq!(tip(&model, flood, "Content Identity"), None, "a card names no developer identity");
     assert_eq!(info(&model, flood).hour, Some(1), "the event's card is dated when it fired, the row's own date, never when it was resolved");
-    let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == "Timing").map(|tip| tip.figure.clone());
+    let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == native_politics::feed_log_views::CHOSEN_AFTER).map(|tip| tip.figure.clone());
     assert!(
-        matches!(&timing, Some(widget_models::table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),
-        "a chosen event's hover gives when it fired and when it was chosen: {timing:?}"
+        matches!(&timing, Some(widget_models::table::TipFigure::Text(TextValue::Known(t))) if t.as_str() == "The day it fired"),
+        "a chosen event's hover gives how long after it fired it was chosen, never the dates its row and Resolved column give: {timing:?}"
     );
     let comet = |model: &widget_models::table::TableModel| (0..model.len()).find(|&row| widget_models::table::exact_text(model, row, model.column("event").unwrap()) == "Comet Sighted").expect("the news event's row");
     let waiting = choices.page(5, all());
@@ -984,7 +984,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let ended = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), 13);
     let row = comet(&ended);
     assert_eq!(widget_models::table::exact_text(&ended, row, ended.column("choice").unwrap()), feed_logs::EXPIRED);
-    assert!(tip(&ended, row, "Timing").is_some_and(|timing| timing.contains("\u{2192} expired")), "an expired event's hover gives when it fired and when it expired");
+    assert!(tip(&ended, row, native_politics::feed_log_views::EXPIRED_AFTER).is_some_and(|timing| timing.ends_with("after it fired") || timing == "The day it fired"), "an expired event's hover gives how long it waited, not the dates its row gives");
     assert_eq!(tip(&ended, row, native_politics::feed_log_views::SINCE_FIRED), None, "it is no longer aged");
     let fired = match ended.rows().cell(row, ended.column("date").unwrap()) {
         widget_models::table::TableCell::Hour(at) => at.measured().and_then(|at| i32::try_from(at.trunc()).ok()),

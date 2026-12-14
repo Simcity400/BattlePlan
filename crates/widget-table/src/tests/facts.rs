@@ -272,13 +272,17 @@ fn a_card_reads_a_note_and_a_whole_in_plain_words_and_leaves_out_columns_never_r
     let men = t.figure_as("m", "Manpower", Format::Integer, Kind::OutOf).id();
     let short = t.figure_as("s", "Operatives", Format::Integer, Kind::OutOf).id();
     let cost = t.figure("c", "Cost", Format::Integer).id();
+    let sent = t.figure_as("d", "Delivered", Format::Integer, Kind::OutOf).id();
+    let read = t.figure_as("p", "Paid", Format::Integer, Kind::OutOf).id();
     let planes = "Ki-10 \u{b7} Ki-43 Hayabusa \u{b7} Ki-43 Hayabusa Kai B \u{b7} Ki-43 Hayabusa Kai C";
     for k in ["r", "q"] {
         t.row(k)
             .who(who, Who::named("51. Hikodan").note(planes))
             .figure(men, Figure::of(known(34_719)).out_of(known(40_644)))
             .figure(short, Figure::of(Value::NotRecorded(reason("Agents unread"))).out_of(known(6)))
-            .value(cost, Value::NotRecorded(reason("Costs unread")));
+            .value(cost, Value::NotRecorded(reason("Costs unread")))
+            .figure(sent, Figure::of(Value::NotApplicable(reason("No deliveries yet"))).out_of(known(738)))
+            .figure(read, Figure::of(Value::partial(Fixed::integer(12), reason("Some payments unread"), Bound::AtLeast)).out_of(known(40)));
     }
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(160.0, 300.0));
@@ -291,6 +295,9 @@ fn a_card_reads_a_note_and_a_whole_in_plain_words_and_leaves_out_columns_never_r
     assert!(has_row(&tip, |r| r.label == "Operatives" && matches!(r.value, TipValue::NotRecorded(_))), "a missing part keeps its own line: {said}");
     assert!(has_row(&tip, |r| r.label.is_empty() && r.indent && r.value == TipValue::Figure("of 6".to_owned())), "and its whole continues it: {said}");
     assert!(!has_row(&tip, |r| r.label == "Cost"), "a column no row recorded is left to the foot: {said}");
+    assert!(has_row(&tip, |r| r.label == "Delivered" && r.value == TipValue::Text("No deliveries yet of 738".to_owned())), "a part that does not apply reads beside its label with its whole on one line: {said}");
+    assert!(has_row(&tip, |r| r.label == "Paid" && matches!(&r.value, TipValue::Partial { figure, .. } if figure.ends_with("12 of 40"))), "a part known only in part keeps its whole on its line: {said}");
+    assert!(!has_row(&tip, |r| r.label.is_empty() && matches!(&r.value, TipValue::Figure(f) | TipValue::Partial { figure: f, .. } if f == "of 738" || f == "of 40")), "no whole is stranded on a line of its own: {said}");
 }
 
 #[test]
@@ -510,11 +517,20 @@ fn every_kind(e: &Every) -> TableModel {
     t.build().unwrap().into_model()
 }
 
+fn beside_its_part(row: &TipRow, f: &widget_core::Formatted) -> bool {
+    let joined = match &row.value {
+        TipValue::Partial { figure, .. } | TipValue::Text(figure) => figure,
+        _ => return false,
+    };
+    f.reason.is_none() && joined.rsplit_once(" of ").is_some_and(|(_, whole)| whole == f.unabbreviated)
+}
+
 fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     use widget_core::Look;
     let whole_of = |printed: &str| printed.split_once(" of ").is_some_and(|(a, b)| a == f.unabbreviated || b == f.unabbreviated);
     let exact = |printed: &String| printed == &f.unabbreviated || printed.strip_prefix("of ") == Some(f.unabbreviated.as_str()) || whole_of(printed);
     match (&row.value, f.look) {
+        (TipValue::Text(joined), Look::NotApplicable) => joined.split_once(" of ").is_some_and(|(part, _)| TipValue::of(f).said() == Some(part)),
         (TipValue::Figure(x), Look::Figure | Look::Zero) => f.reason.is_none() && exact(x),
         (TipValue::Partial { figure, reason }, Look::Figure | Look::Zero) => {
             let figure = figure.strip_prefix("of ").unwrap_or(figure);
@@ -584,8 +600,7 @@ proptest! {
                 }
                 let listed = matches!(f.shape, crate::facts::Shape::List(ref l) if !l.items.is_empty() && l.items.iter().all(|i| tip.rows.iter().any(|r| tip_says(r, i.text()))));
                 let shown_in_the_row = whole && matches!(TipValue::of(t), TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) && TipValue::of(t).short().is_none();
-                let as_drawn = |r: &TipRow| r.label == item.label && matches!(&r.value, TipValue::Figure(s) | TipValue::Partial { figure: s, .. } if !s.is_empty() && cell.printed.contains(s.as_str()));
-                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t) || as_drawn(r)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
+                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t) || (item.field == Field::Of && r.label == item.label && beside_its_part(r, t))) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
                 prop_assert!(tipped, "{} ({:?}) is not in the tooltip with its state: {}", x.fact, t, rows_said(&tip));
             }
         }
@@ -672,7 +687,11 @@ fn a_deep_tree_cell_keeps_room_past_its_indent_and_shows_its_missing_state_with_
         });
         let state: Vec<Rect> = state.collect();
         assert!(state.iter().all(|r| area(*r)), "{key}: a state mark is emitted at zero width: {state:?}");
-        assert!(state.iter().any(|r| area(*r) && inside(*r)), "{key} ({end:?}): no mark with area inside its cell {cell:?}: {state:?}");
+        if matches!(end, Value::NotApplicable(_)) {
+            assert!(state.is_empty(), "{key}: a child draws no None filler under a field its parent holds: {state:?}");
+        } else {
+            assert!(state.iter().any(|r| area(*r) && inside(*r)), "{key} ({end:?}): no mark with area inside its cell {cell:?}: {state:?}");
+        }
         let shown = reading(&m, &d).into_iter().find(|x| *x.subject == *key && x.fact == "v").map(|x| x.shown);
         assert_eq!(shown, Some(Shown::of(formatted(end, &Format::Integer).look)), "{key}");
     }

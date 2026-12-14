@@ -693,9 +693,10 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     assert!(said.contains(&"9.99M".to_owned()), "the least important figures turn compact: {said:?}");
     assert!(said.contains(&"9,999,999".to_owned()), "the sorted figure stays exact while the others make room: {said:?}");
     let tip = tooltip(&large, &crowded.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
-    let drawn = |label: &str| crowded.layout.fit.cols.iter().any(|c| &*large.columns()[c.column].label == label);
-    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == if drawn(&r.label) { "9.99M" } else { "9,999,999" })), "the hover gives a drawn figure in its row's form and a folded one whole: {:?} {:?}", tip.rows, crowded.layout.placed(&RowKey::from("A")).unwrap().cells().map(|c| (c.column, c.printed.clone())).collect::<Vec<_>>());
+    let compacted = crowded.layout.placed(&RowKey::from("A")).unwrap().cells().filter(|c| c.printed == "9.99M").count();
     let listed: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).filter(|l| l.starts_with('V')).collect();
+    assert!(listed.len() == compacted && compacted > 0, "the hover lists only the figures its row compacts: {listed:?}");
+    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives a compacted or folded figure in full, never in the row's short form: {:?}", tip.rows);
     assert!(!listed.contains(&"V0"), "the hover never lists a figure the row shows whole: {listed:?}");
     let mut t = TableBuilder::new(1);
     let name = t.who("item", "Equipment").pinned().id();
@@ -1887,15 +1888,17 @@ fn a_date_in_the_tree_column_keeps_room_beside_its_chevron_and_is_never_cut() {
     let kind = t.text("kind", "Kind").id();
     let countries = t.flags("countries", "Countries").id();
     let event = t.who("event", "Event").id();
-    t.row("e1").at(date, at).label(kind, "Decision removed").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision")).open();
+    t.row("e1").at(date, at - 24).label(kind, "Decision removed").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision")).open();
     t.row("e1/0").parent("e1").at(date, at).label(kind, "Option chosen").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Option"));
-    t.row("e2").at(date, at - 24).label(kind, "Decision selected").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision"));
+    t.row("e1/1").parent("e1").at(date, at - 24).label(kind, "Option offered").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Offer"));
+    t.row("e2").at(date, at - 48).label(kind, "Decision selected").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision"));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(410.0, 400.0));
-    for (key, day) in [("e1", whole.clone()), ("e1/0", whole), ("e2", widget_core::date::format_day(at - 24))] {
+    let day = |hours: i32| vec![widget_core::date::format_day(at - hours)];
+    for (key, day) in [("e1", day(24)), ("e1/0", vec![whole]), ("e1/1", Vec::new()), ("e2", day(48))] {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let drawn: Vec<String> = marks_of(row, 1).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
-        assert_eq!(drawn, [day], "row {key} draws its whole date beside the tree's chevron lanes");
+        assert_eq!(drawn, day, "row {key} draws its whole date beside the tree's chevron lanes, and a child on its event's day dittoes it");
     }
 }
 
@@ -2771,6 +2774,31 @@ fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
         } else {
             let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("a"))).unwrap();
             assert!(tip.rows.iter().any(|r| r.label == "Result"), "at {w} px a hidden result is in the hover card: {:?}", tip.rows);
+        }
+    }
+
+    let mut t = TableBuilder::log(60_823_986, None);
+    let date = t.date("d", "Date").keep().id();
+    let unit = t.who("u", "Unit").keep().id();
+    let event = t.status("e", "Result").keep().id();
+    let places: Vec<_> = ["Province", "Front", "Army"].iter().enumerate().map(|(i, label)| t.text(&format!("p{i}"), label).id()).collect();
+    let rows = [("a", "62a División de Infantería", "Defender Won"), ("b", "Comandancia General de Baleares", "Attacker Won"), ("c", "1a División de Caballería", "Lost")];
+    for (k, (key, name, word)) in rows.iter().enumerate() {
+        let mut r = t.row(key).hour(60_823_000 - k as i32 * 400).at(date, 60_823_000 - k as i32 * 400).who(unit, Who::named(name).art(Art::new("unit:inf", "INF"))).status(event, Status { word: TextValue::Known(Text::new(*word).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain });
+        for (i, &p) in places.iter().enumerate() {
+            r = r.label(p, &format!("{name} {i}"));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in [272.0, 300.0, 340.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
+        assert!(d.layout.fit.cols.iter().any(|c| c.column == event.index()), "at {w} px a log keeps what happened, the last thing its rows give up: {:?}", d.layout.fit);
+        assert!(d.layout.fit.content <= d.layout.fit.room + 0.5, "at {w} px the kept columns fit without scrolling");
+        for (key, name, word) in rows {
+            let texts = |column: usize| marks_of(placed_row(&d, key), column).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect::<Vec<_>>().join(" ");
+            assert_eq!(texts(event.index()), word, "at {w} px row {key} says what happened in whole words, never a first word cut short");
+            let named = texts(unit.index());
+            assert!(named.is_empty() || name.starts_with(named.trim_end_matches('\u{2026}')), "at {w} px row {key} names its unit by its opening words or leaves it to its picture, never a word from its middle: {named:?}");
         }
     }
 }
@@ -4062,8 +4090,8 @@ fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), St
         return Err(format!("the followed row {:?} is not kept under top {n}", o.lines[f].id));
     }
     let laid = l.top.unwrap_or(n);
-    if laid < n || (laid > n && l.extent > l.viewport + 0.5) {
-        return Err(format!("top {n} is laid as top {laid}, which a page may only grow to the rows it holds whole: {} in {}", l.extent, l.viewport));
+    if laid != n && l.extent > l.viewport + 0.5 && (laid > n || laid > 1) {
+        return Err(format!("top {n} is laid as top {laid}, which a page may only grow, and a tile only cut, to the rows it holds whole: {} in {}", l.extent, l.viewport));
     }
     for pane in &l.panes {
         let roots = l.nav.iter().filter(|&&(p, x)| p == pane.index && o.lines[x].is_row() && o.lines[x].level == 1 && !m.rows.info(o.lines[x].row as usize).total).count();
@@ -4182,9 +4210,13 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
                     prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
                     prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
                 }
-                KStep::Beta(..) if !track_b && fitted(&report.layouts.0) == fitted(&report.layouts.1) => {
+                KStep::Beta(i, _) if !track_b && fitted(&report.layouts.0) == fitted(&report.layouts.1) => {
                     let foot = usize::from(report.feet.0 != report.feet.1);
-                    prop_assert!(r.groups - r.groups_kept <= 2 + foot, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes, and the foot only when the foot's words change (a dash or a part read in part appearing or going): {} of {} groups drawn, foot changed {}", k, r.groups - r.groups_kept, r.groups, foot == 1);
+                    let kids = steps[k].model.as_ref().map_or(0, |(m, _)| {
+                        let key = m.rows.key(i % m.len().max(1));
+                        (0..m.len()).filter(|&row| m.rows.info(row).parent.as_ref() == Some(key)).count()
+                    });
+                    prop_assert!(r.groups - r.groups_kept <= 2 * (1 + kids) + foot, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes, its children's where they repeat it, and the foot only when the foot's words change (a dash or a part read in part appearing or going): {} of {} groups drawn, foot changed {}", k, r.groups - r.groups_kept, r.groups, foot == 1);
                 }
                 _ => {}
             }
@@ -5353,6 +5385,13 @@ fn a_picture_in_a_name_cell_gives_way_before_a_sorted_heading_is_clipped_and_a_f
         folded |= !col.pictures;
     }
     assert!(folded, "somewhere between 180 and 320 px the pictures give way and the heading stays whole");
+    let card = |w: f32| {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 300.0));
+        let cut = d.layout.placed(&RowKey::from("b")).unwrap().outs.iter().any(|o| o.column == item.index() && o.partial);
+        (cut, tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).and_then(|tip| tip.sub))
+    };
+    assert_eq!(card(180.0), (true, Some("Support Equipment".to_owned())), "a second line the row cuts reads whole on its card");
+    assert_eq!(card(700.0), (false, None), "and one the row shows whole is not repeated");
     let mut t = TableBuilder::new(1);
     let giver = t.who("giver", "Giver").pinned().id();
     let sent = t.figure("sent", "Lend-Lease Sent", Format::Integer).id();
@@ -5444,6 +5483,7 @@ fn a_pair_of_countries_under_an_arrow_head_reads_as_one_line_with_both_flags() {
     let m = t.build().unwrap().into_model();
     let row = crate::family::pair_row(&crate::facts::compose(&m, 0, pair.index(), None)).expect("a two-country cell under an arrow head is a pair");
     assert_eq!(row.value.printed().0, "United Kingdom \u{2192} Greater Italy");
+    assert!(row.label.is_empty(), "the pair is its own line, with no label to push it onto a second one: {:?}", row.label);
     assert_eq!((row.art.map(|a| a.short.to_string()), row.pair_art.map(|a| a.short.to_string())), (Some("ENG".to_owned()), Some("ITA".to_owned())), "with each country's flag");
     assert!(crate::family::pair_row(&crate::facts::compose(&m, 0, crowd.index(), None)).is_none(), "a list under a plain head stays a list");
 
@@ -5806,4 +5846,85 @@ fn a_followed_row_is_not_pinned_when_its_top_ranks_nothing_and_the_body_says_so(
     let m = t.build().unwrap().into_model();
     let l = draw(&kit, &m, None, &TableState::default(), body(605.0, 432.0)).layout;
     assert!(l.panes.iter().any(|p| p.nothing.is_some()) && l.nav.is_empty(), "a top that every row ranks zero in says nothing is ranked rather than pinning the followed row");
+}
+
+#[test]
+fn a_held_followed_row_redraws_its_rank_gap_when_it_turns_to_the_other_side() {
+    let zero = |id| KRow { id, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None };
+    let spec = KSpec { rows: vec![zero(0), zero(1), zero(2)], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 0, paned: true, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
+    let changes = vec![
+        (KStep::Shrink, vec![]),
+        (KStep::Total(256289241643587876), vec![]),
+        (KStep::Cells(vec![(0, Value::Zero)]), vec![]),
+        (KStep::Nothing, vec![]),
+        (KStep::Follow(Some(1388317519109886944)), vec![KPoke::Move(0.5397032, 0.13049757)]),
+        (KStep::Append(1), vec![]),
+        (KStep::Nothing, vec![]),
+    ];
+    kept_case(spec, &changes, false, (589.1954, 578.841), 9904021107527737253).unwrap();
+}
+
+#[test]
+fn a_reversed_sort_redraws_a_cut_top_s_foot() {
+    let row = |id, a, b, t, name: &str, group, total, open, hour, pane| KRow { id, a, b, t, name: name.into(), parent: None, group, total, reveal: None, open, hour, alias: 0, pane, bar: None };
+    let spec = KSpec {
+        rows: vec![
+            row(0, Value::NotRecorded(reason("Not recorded here")), Value::Zero, Value::Zero, "    aa", Some(0), false, false, None, 0),
+            row(1, Value::Zero, known(1000000), Value::Zero, "", None, false, false, None, 0),
+            row(2, Value::Zero, Value::Zero, known(1000000), "", None, false, true, None, 0),
+            row(3, Value::Zero, Value::Zero, Value::Zero, "", None, false, false, None, 0),
+            row(4, Value::Zero, Value::Zero, Value::Zero, "", None, false, false, None, 0),
+            row(5, Value::Zero, Value::Zero, Value::Zero, "GgrLkz  ", None, false, false, Some(1013), 1),
+            row(6, known(-3820967), Value::partial(Fixed::new(465, 0).unwrap(), reason("2 days unread"), Bound::AtLeast), Value::partial(Fixed::new(48, 0).unwrap(), reason("partial"), Bound::Partial), " ", None, true, false, None, 1),
+        ],
+        hour: 1000, gaps: vec![], sorted: Some(true), grouped: true, ranks: 1, top: Some(4), shape: 0, paned: false, followed: Some(18), track_b: true, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![
+        (KStep::AddColumn, vec![]),
+        (KStep::Remove(13389036676983106991), vec![]),
+        (KStep::Cells(vec![(5743135877785207989, Value::partial(Fixed::new(195, 0).unwrap(), reason("2 days unread"), Bound::AtLeast)), (9793169301820370163, known(70503))]), vec![KPoke::Wheel(1000000.0, 1000000.0)]),
+        (KStep::Theme, vec![]),
+        (KStep::Cells(vec![(5466947982194926705, known(2575677)), (5724445252686990338, Value::NotApplicable(reason("No navy"))), (5791684907767065765, Value::partial(Fixed::new(444, 1).unwrap(), reason("partial"), Bound::Partial))]), vec![]),
+        (KStep::Resize(545.6498, 164.83041), vec![]),
+        (KStep::HourCells(22, 3843233071069978943, Value::NotRecorded(reason("Not recorded here"))), vec![]),
+        (KStep::Nothing, vec![]),
+        (KStep::Shrink, vec![]),
+    ];
+    kept_case(spec, &changes, false, (839.2993, 156.12569), 1410228771112153699).unwrap();
+}
+
+#[test]
+fn a_branch_row_that_stops_being_a_heading_draws_its_inapplicable_cells() {
+    let row = |id, a, b, t, reveal, open| KRow { id, a, b, t, name: "".into(), parent: None, group: None, total: false, reveal, open, hour: None, alias: 0, pane: 0, bar: None };
+    let z = || Value::Zero;
+    let na = || Value::NotApplicable(reason("No navy"));
+    let spec = KSpec {
+        rows: vec![
+            row(0, z(), z(), z(), Some(1001), false),
+            row(1, z(), z(), z(), None, false),
+            row(2, Value::Pending(reason("Reading")), z(), z(), None, false),
+            row(3, na(), na(), na(), None, true),
+            row(4, z(), z(), z(), Some(1001), false),
+            row(5, z(), z(), z(), Some(1001), false),
+            row(6, z(), z(), z(), Some(1001), false),
+            row(7, z(), z(), z(), Some(1001), false),
+            row(8, z(), z(), z(), None, false),
+            row(9, z(), z(), z(), None, false),
+            row(10, known(-10000), known(-1), known(1), None, false),
+        ],
+        hour: 1000, gaps: vec![], sorted: Some(false), grouped: false, ranks: 0, top: None, shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![(KStep::Cells(vec![(3140171397006379453, Value::Zero)]), vec![])];
+    kept_case(spec, &changes, false, (280.0, 317.46362), 5929776292009197785).unwrap();
+}
+
+#[test]
+fn a_parent_s_change_redraws_the_children_that_repeated_it() {
+    let row = |id, a, b, parent, open| KRow { id, a, b, t: Value::Zero, name: format!("Row {id}"), parent, group: None, total: false, reveal: None, open, hour: None, alias: 0, pane: 0, bar: None };
+    let spec = KSpec {
+        rows: vec![row(0, known(9), known(5), None, true), row(1, known(4), known(5), Some(0), false), row(2, known(3), known(5), Some(0), false), row(3, known(1), known(2), None, false)],
+        hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![(KStep::Beta(0, known(6)), vec![]), (KStep::Beta(0, known(5)), vec![])];
+    kept_case(spec, &changes, false, (700.0, 400.0), 1).unwrap();
 }

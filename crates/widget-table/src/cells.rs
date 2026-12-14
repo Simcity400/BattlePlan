@@ -658,6 +658,10 @@ fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, wh
     let room = (right - x).max(0.0);
     let width = |s: &str, role: TypeRole| cc.cx.text.width(s, &cc.cx.ty(role));
     let joined = |n: &str| if who { format!(" \u{b7} {n}") } else { format!(" {n}") };
+    let first = widget_core::ctx::word_ends(&f.drawn).first().map_or(f.drawn.as_str(), |&end| &f.drawn[..end]);
+    if width(first, role) > room {
+        return None;
+    }
     let name_fits = width(&f.drawn, role) <= room;
     let note = note.map(|n| n.text().drawn.clone());
     if name_fits && note.as_ref().is_none_or(|n| width(&f.drawn, role) + width(&joined(n), st.note_font) <= room) {
@@ -802,7 +806,9 @@ fn date(cc: &mut CellCx<'_, '_>, i: &Item<'_>, hour: &Value) -> String {
         cc.missing(Field::Value, f, cc.col.end, left, right);
         return f.drawn.clone();
     }
-    let day = day_of(hour).unwrap_or_else(|| f.drawn.clone());
+    let short = cc.col.compact.then(|| hour.measured().and_then(|v| i32::try_from(v.trunc()).ok()).and_then(crate::fit::short_day)).flatten();
+    cc.partial |= short.is_some();
+    let day = short.or_else(|| day_of(hour)).unwrap_or_else(|| f.drawn.clone());
     let ink = if cc.new_day { cc.secondary() } else { cc.ink(st.tertiary_ink) };
     cc.left_text(left, &day, TypeRole::Label, ink, right - left);
     cc.shown(Field::Value, facts::shown(f));
