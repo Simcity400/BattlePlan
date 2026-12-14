@@ -57,7 +57,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &ORGANISATIONS,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Organisations::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
 };

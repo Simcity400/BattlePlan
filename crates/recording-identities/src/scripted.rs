@@ -14,6 +14,9 @@ use replay_data::rows::{TableId as Recorded, full_mask};
 use replay_frame::frame::DecodedFrame;
 
 const CACHE_CAP: usize = 1024;
+const RESULT_CACHE_HALF_CAP: usize = 4096;
+const HELD_FRAMES_CAP: usize = 4;
+const HELD_FRAME_SPAN: i32 = 240;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum OwnedScope {
@@ -395,17 +398,111 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
     }
 }
 
+type ResultKey = (i32, OwnedScope, String, String);
+
+struct ResultCache {
+    revision: recording::Revision,
+    current: HashMap<ResultKey, Result<String, String>>,
+    previous: HashMap<ResultKey, Result<String, String>>,
+}
+
+impl ResultCache {
+    fn new(revision: recording::Revision) -> Self {
+        Self { revision, current: HashMap::new(), previous: HashMap::new() }
+    }
+
+    fn reset_if_stale(&mut self, revision: recording::Revision) {
+        if self.revision != revision {
+            self.revision = revision;
+            self.current.clear();
+            self.previous.clear();
+        }
+    }
+
+    fn get(&mut self, revision: recording::Revision, key: &ResultKey) -> Option<Result<String, String>> {
+        self.reset_if_stale(revision);
+        if let Some(hit) = self.current.get(key) {
+            return Some(hit.clone());
+        }
+        if let Some(hit) = self.previous.remove(key) {
+            let result = hit.clone();
+            if self.current.len() >= RESULT_CACHE_HALF_CAP {
+                self.previous = std::mem::take(&mut self.current);
+            }
+            self.current.insert(key.clone(), hit);
+            return Some(result);
+        }
+        None
+    }
+
+    fn insert(&mut self, revision: recording::Revision, key: ResultKey, value: Result<String, String>) {
+        self.reset_if_stale(revision);
+        if self.current.len() >= RESULT_CACHE_HALF_CAP {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        self.current.insert(key, value);
+    }
+}
+
+#[derive(Default)]
+struct FramePool {
+    frames: Vec<HeldFrame>,
+}
+
+impl FramePool {
+    fn pick(&mut self, revision: recording::Revision, hour: i32) -> usize {
+        if let Some(pos) = self.frames.iter().position(|held| held.revision == revision && held.hour == hour) {
+            let held = self.frames.remove(pos);
+            self.frames.push(held);
+            return self.frames.len() - 1;
+        }
+        let nearest = self
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| held.revision == revision)
+            .min_by_key(|(_, held)| held.hour.abs_diff(hour))
+            .filter(|(_, held)| held.hour.abs_diff(hour) <= HELD_FRAME_SPAN as u32)
+            .map(|(pos, _)| pos);
+        if let Some(pos) = nearest {
+            let held = self.frames.remove(pos);
+            self.frames.push(held);
+            return self.frames.len() - 1;
+        }
+        if self.frames.len() < HELD_FRAMES_CAP {
+            self.frames.push(HeldFrame::unread(revision, hour));
+            return self.frames.len() - 1;
+        }
+        let held = self.frames.remove(0);
+        self.frames.push(held);
+        self.frames.len() - 1
+    }
+
+    fn get_mut(&mut self, index: usize) -> &mut HeldFrame {
+        &mut self.frames[index]
+    }
+}
+
 pub(crate) struct OnLine {
     reader: Reader,
     line: Line,
     localised: Localised,
     content: OnceLock<Result<ScriptedContent, String>>,
-    frame: Mutex<Option<HeldFrame>>,
+    frames: Mutex<FramePool>,
+    results: Mutex<ResultCache>,
 }
 
 impl OnLine {
     pub(crate) fn new(reader: Reader, line: Line, localised: Localised) -> Self {
-        Self { reader, line, localised, content: OnceLock::new(), frame: Mutex::new(None) }
+        let revision = reader.revision();
+        Self {
+            reader,
+            line,
+            localised,
+            content: OnceLock::new(),
+            frames: Mutex::new(FramePool::default()),
+            results: Mutex::new(ResultCache::new(revision)),
+        }
     }
 }
 
@@ -413,6 +510,17 @@ impl ScriptedSource for OnLine {
     fn expand(&self, scope: dataset::Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
         if let Some(plain) = scoped::unscripted(key, text) {
             return plain;
+        }
+        let revision = self.reader.revision();
+        let owned = match scope {
+            dataset::Scope::Country(slot) => OwnedScope::Country(slot),
+            dataset::Scope::Tag(tag) => OwnedScope::Tag(tag.to_owned()),
+            dataset::Scope::Faction(faction) => OwnedScope::Faction(faction),
+            dataset::Scope::Occurrence(held) => OwnedScope::Occurrence(held.clone()),
+        };
+        let result_key: ResultKey = (hour, owned.clone(), key.to_owned(), text.to_owned());
+        if let Some(cached) = self.results.lock().unwrap_or_else(PoisonError::into_inner).get(revision, &result_key) {
+            return cached;
         }
         let scripting = self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why))?;
         let content = content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why))?;
@@ -428,24 +536,17 @@ impl ScriptedSource for OnLine {
         };
         let evaluation = Evaluation { localisation: &scripting.localisation, content, scope: eval_scope, key, text };
         let (needed, probed) = executable_tables::scope(scripting.tables, || scoped::probe_unread(hour, evaluation));
-        if needed.is_empty() {
-            return probed;
-        }
-        let owned = match scope {
-            dataset::Scope::Country(slot) => OwnedScope::Country(slot),
-            dataset::Scope::Tag(tag) => OwnedScope::Tag(tag.to_owned()),
-            dataset::Scope::Faction(faction) => OwnedScope::Faction(faction),
-            dataset::Scope::Occurrence(held) => OwnedScope::Occurrence(held.clone()),
+        let answer = if needed.is_empty() {
+            probed
+        } else {
+            let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+            let slot = guard.pick(revision, hour);
+            let held = guard.get_mut(slot);
+            held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
+            expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
         };
-        let mut guard = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = match &mut *guard {
-            Some(held) => {
-                held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
-                held
-            }
-            slot => slot.insert(HeldFrame::unread(self.reader.revision(), hour)),
-        };
-        expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
+        self.results.lock().unwrap_or_else(PoisonError::into_inner).insert(revision, result_key, answer.clone());
+        answer
     }
 }
 
@@ -481,5 +582,35 @@ mod tests {
         let mut seen = Vec::new();
         record_seen_inputs(&mut seen, &slot_inputs);
         assert_eq!(seen, vec![(countries, slot_read.fields)]);
+    }
+
+    #[test]
+    fn result_cache_keeps_entries_across_rollover_and_resets_on_revision() {
+        let rev1 = recording::Revision { number: 1, length: 100, root: [0; 16] };
+        let rev2 = recording::Revision { number: 2, length: 200, root: [0; 16] };
+        let mut cache = ResultCache::new(rev1);
+        let hot = (100, OwnedScope::Country(1), "k".to_owned(), "[Root.GetName]".to_owned());
+        cache.insert(rev1, hot.clone(), Ok("Germany".to_owned()));
+        for i in 0..RESULT_CACHE_HALF_CAP {
+            cache.insert(rev1, (200 + i as i32, OwnedScope::Country(2), "k".to_owned(), "v".to_owned()), Ok("Other".to_owned()));
+        }
+        assert_eq!(cache.get(rev1, &hot), Some(Ok("Germany".to_owned())), "hot entry survives rollover into previous generation");
+        assert_eq!(cache.get(rev2, &hot), None, "revision change invalidates cached results");
+    }
+
+    #[test]
+    fn frame_pool_separates_live_and_historical_hours() {
+        let rev = recording::Revision { number: 1, length: 100, root: [0; 16] };
+        let mut pool = FramePool::default();
+        let live = pool.pick(rev, 60_812_000);
+        assert_eq!(pool.get_mut(live).hour, 60_812_000);
+        let hist = pool.pick(rev, 60_811_000);
+        assert_eq!(pool.frames.len(), 2, "far historical hour gets its own held frame");
+        assert_eq!(pool.get_mut(hist).hour, 60_811_000);
+        let near_hist = pool.pick(rev, 60_811_024);
+        assert_eq!(pool.frames.len(), 2, "nearby historical hour reuses the historical frame instead of allocating");
+        assert_eq!(pool.get_mut(near_hist).hour, 60_811_000);
+        let back_live = pool.pick(rev, 60_812_000);
+        assert_eq!(pool.get_mut(back_live).hour, 60_812_000, "live hour frame stays intact");
     }
 }

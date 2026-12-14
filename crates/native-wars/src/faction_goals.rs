@@ -39,7 +39,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::FactionGoalStatus, columns: &["manifest"], keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| Box::new(FactionGoals::new(facts)),
 };

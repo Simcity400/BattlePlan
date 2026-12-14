@@ -2501,3 +2501,71 @@ fn reopen_with_reuses_unchanged_runs_and_reads_appended_run() {
         assert_eq!(v1.values.get(10), v2.values.get(10), "hour {hour}");
     }
 }
+
+#[test]
+fn log_amended_checks_exact_hours_inside_an_amendment_block() {
+    use recording_format::{ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+    let log_table = replay_data::rows::LOGS
+        .iter()
+        .copied()
+        .find(|table| !table.schema().is_empty() && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a log table with a numeric first column");
+    let cols: Vec<ColumnKind> = log_table.schema().iter().map(|&kind| ColumnKind::of(kind)).collect();
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let idx = {
+        let started = writer
+            .begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None })
+            .expect("a run begins");
+        started.declare(TableSpec::log(TableId::from(log_table), &cols))
+    };
+    let mut row = vec![recording_format::Cell::Unrecorded; cols.len()];
+    row[0] = recording_format::Cell::number(10);
+    for hour in 0..=25 {
+        let held = writer.run(run).expect("run is open");
+        if hour == 0 {
+            held.log(idx).expect("log").born(1, &row);
+            held.log(idx).expect("log").born(2, &row);
+        }
+        if hour == 2 {
+            held.log(idx).expect("log").amend(0, 0, recording_format::Cell::number(11));
+        }
+        if hour == 15 {
+            held.log(idx).expect("log").amend(0, 0, recording_format::Cell::number(33));
+        }
+        if hour == 20 {
+            held.log(idx).expect("log").amend(1, 0, recording_format::Cell::number(22));
+        }
+        writer.end_hour(run, hour).expect("hour ends");
+    }
+    writer.finish_run(run).expect("run finishes");
+
+    let reader = open_file(writer.into_sink()).expect("recording opens");
+    let line = reader.line(0, &Choices::default()).expect("session line");
+    let table = TableId::from(log_table);
+    assert!(reader.log_amended(&line, table, 2..=2), "hour 2 actually amended row 0");
+    assert!(reader.log_amended(&line, table, 20..=20), "hour 20 actually amended row 1");
+    assert!(!reader.log_amended(&line, table, 5..=10), "hours 5..=10 had no amendments despite sitting inside block 2..=20");
+    assert!(!reader.log_amended(&line, table, 21..=25), "hours after the last amendment have none");
+    assert_eq!(reader.log_amended_rows(&line, table, 5..=10), Some(vec![]));
+    assert_eq!(reader.log_amended_rows(&line, table, 2..=2), Some(vec![(run, 0, 0)]));
+    assert_eq!(reader.log_amended_rows(&line, table, 20..=20), Some(vec![(run, 1, 0)]));
+
+    let read_val = |hour: i32, row_idx: usize| -> i64 {
+        let mut batch = reader.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&reader, &line, hour), table, 0..2);
+        let held = batch.run(None).take(slot).expect("log read");
+        let (_, cells) = held.row(row_idx).expect("row exists");
+        match cells[0] {
+            Cell::Value(Scalar::Int(v)) => v,
+            Cell::Value(Scalar::Uint(v)) => v as i64,
+            ref other => panic!("expected number, got {other:?}"),
+        }
+    };
+    assert_eq!((read_val(1, 0), read_val(1, 1)), (10, 10));
+    assert_eq!((read_val(2, 0), read_val(2, 1)), (11, 10));
+    assert_eq!((read_val(14, 0), read_val(14, 1)), (11, 10));
+    assert_eq!((read_val(15, 0), read_val(15, 1)), (33, 10));
+    assert_eq!((read_val(19, 0), read_val(19, 1)), (33, 10));
+    assert_eq!((read_val(20, 0), read_val(20, 1)), (33, 22));
+}

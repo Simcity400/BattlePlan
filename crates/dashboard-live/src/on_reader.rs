@@ -25,10 +25,10 @@ struct Counting {
     work: Mutex<Work>,
 }
 
-const FOLLOWED_BYTES: usize = 10 << 20;
+const FOLLOWED_BYTES: usize = 64 << 20;
 const FORMED_KEPT: usize = 64;
-const FORMED_BYTES: usize = 8 << 20;
-const FORMED_CACHE_BYTES: usize = 2 << 20;
+const FORMED_BYTES: usize = 64 << 20;
+const FORMED_CACHE_BYTES: usize = 16 << 20;
 
 struct KeptForm {
     instance: Instance,
@@ -559,9 +559,7 @@ impl OnReader {
                                     continue;
                                 }
                                 prev_state_for_dedup = Some(Arc::clone(&entry.state));
-                                if read.attrs_unchanged_since(entry.hour)
-                                    && let Some(cache) = entry.cache.take()
-                                {
+                                if let Some(cache) = entry.cache.take() {
                                     prev_for_inc = Some((Arc::clone(&entry.state), cache, entry.hour));
                                 }
                             }

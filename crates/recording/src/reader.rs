@@ -259,6 +259,24 @@ impl Reader {
         false
     }
 
+    pub fn log_amended_rows(&self, line: &Line, table: TableId, hours: std::ops::RangeInclusive<Hour>) -> Option<Vec<(RunId, u64, u16)>> {
+        let (first, last) = (*hours.start(), *hours.end());
+        let mut out = Vec::new();
+        if first > last {
+            return Some(out);
+        }
+        for stretch in line.stretches.iter() {
+            if stretch.last < first || stretch.first > last {
+                continue;
+            }
+            let lo = stretch.first.max(first);
+            let hi = stretch.last.min(last);
+            let rows = self.inner.source.amended_rows(stretch.run, table, lo..=hi).ok()??;
+            out.extend(rows.into_iter().map(|(row, field)| (stretch.run, row, field)));
+        }
+        Some(out)
+    }
+
     pub fn file(&self) -> Option<&RecordingFile> {
         self.inner.source.file()
     }

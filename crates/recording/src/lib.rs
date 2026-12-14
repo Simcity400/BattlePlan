@@ -476,13 +476,20 @@ impl CarriedView {
     }
 
     pub fn touched_keys_since(&self, hour: Hour) -> Option<Vec<Key>> {
+        self.touched_keys_excluding(hour, None)
+    }
+
+    pub fn touched_keys_excluding(&self, hour: Hour, skip_col: Option<usize>) -> Option<Vec<Key>> {
         match &self.body {
             CarriedViewBody::Planes { keys, alive, columns, .. } => {
                 let mut ordinals: Vec<u32> = Vec::new();
                 if let Some(alive) = alive {
                     ordinals.extend_from_slice(alive.touched_since(hour)?);
                 }
-                for col in columns {
+                for (at, col) in columns.iter().enumerate() {
+                    if skip_col == Some(at) {
+                        continue;
+                    }
                     ordinals.extend_from_slice(col.touched_since(hour)?);
                 }
                 ordinals.sort_unstable();
@@ -500,7 +507,10 @@ impl CarriedView {
                 if let Some(alive) = alive {
                     ordinals.extend_from_slice(alive.touched_since(hour)?);
                 }
-                for col in columns {
+                for (at, col) in columns.iter().enumerate() {
+                    if skip_col == Some(at) {
+                        continue;
+                    }
                     ordinals.extend_from_slice(col.touched_since(hour)?);
                 }
                 ordinals.sort_unstable();
@@ -524,6 +534,57 @@ impl CarriedView {
                     }
                 }
                 Some(dirty)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn column_changed_since(&self, hour: Hour, col: usize) -> Option<bool> {
+        match &self.body {
+            CarriedViewBody::Planes { columns, .. } | CarriedViewBody::Merged { columns, .. } => {
+                columns.get(col).map(|plane| plane.touched_since(hour).is_none_or(|t| !t.is_empty()))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn column_number(&self, key: Key, col: usize) -> Option<i64> {
+        let as_num = |cell: Cell<'_>| match cell {
+            Cell::Value(Scalar::Int(v)) => Some(v),
+            Cell::Value(Scalar::Uint(v)) => i64::try_from(v).ok(),
+            _ => None,
+        };
+        match &self.body {
+            CarriedViewBody::Planes { keys, alive: Some(alive), columns, .. } => {
+                let ord = keys.ordinal(key)? as usize;
+                if alive.state(ord) != crate::plane::VALUE {
+                    return None;
+                }
+                as_num(columns.get(col)?.cell(ord))
+            }
+            CarriedViewBody::Merged { prior, seeded, carry, keys, alive, columns, gone, .. } => {
+                let local_ord = alive
+                    .as_ref()
+                    .and_then(|a| keys.ordinal(key).map(|o| o as usize).filter(|&o| a.state(o) == crate::plane::VALUE));
+                if let Some(ord) = local_ord {
+                    if let Some(v) = columns.get(col).and_then(|c| as_num(c.cell(ord))) {
+                        return Some(v);
+                    }
+                }
+                if *seeded {
+                    if gone.as_ref().is_some_and(|(gk, gp)| gk.ordinal(key).is_some_and(|o| gp.state(o as usize) == crate::plane::VALUE)) {
+                        return None;
+                    }
+                    return prior.get(&key).and_then(|row| row.get(col)).and_then(|c| as_num(c.clone()));
+                }
+                if matches!(carry, Carry::Union | Carry::Add) {
+                    return prior.get(&key).and_then(|row| row.get(col)).and_then(|c| as_num(c.clone()));
+                }
+                None
+            }
+            CarriedViewBody::Table { columns, keys, cells } => {
+                let at = keys.iter().position(|&k| k == key)?;
+                as_num(cells.get(at * columns + col)?.clone())
             }
             _ => None,
         }

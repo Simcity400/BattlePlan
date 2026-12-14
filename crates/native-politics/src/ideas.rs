@@ -1196,8 +1196,29 @@ pub fn hidden(facts: &Facts, key: &NameKey) -> bool {
     category_hidden(&facts.definitions, token, seat)
 }
 
+pub const ACTIVE_IDEAS_STATIC_CACHE: &str = "politics.active-ideas.static";
+pub const ACTIVE_IDEAS_SCRIPTED_CACHE: &str = "politics.active-ideas.scripted";
+
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
-    let (name, look) = keyed_look(facts, key?, asked)?;
+    let key = key?;
+    if let Some(cached) = facts.resolved.cells(ACTIVE_IDEAS_STATIC_CACHE, key, || {
+        let (name, look) = keyed_look(facts, key, asked)?;
+        if look.scripted {
+            let _ = facts.resolved.cells(ACTIVE_IDEAS_SCRIPTED_CACHE, key, || Some(Vec::new()));
+            None
+        } else {
+            Some(vec![
+                Cell::Text(name),
+                look.art.map_or(Cell::Empty, Cell::Art),
+                Cell::Text(look.category),
+                Cell::Text(look.slot),
+                look.description.map_or(Cell::Empty, Cell::Text),
+            ])
+        }
+    }) {
+        return Some(Named::Cells(cached.to_vec()));
+    }
+    let (name, look) = keyed_look(facts, key, asked)?;
     Some(Named::Cells(vec![
         Cell::Text(name),
         look.art.map_or(Cell::Empty, Cell::Art),

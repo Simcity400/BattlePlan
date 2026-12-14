@@ -2000,6 +2000,51 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     assert_eq!(uncarried.iter().map(|occurrence| occurrence.id).collect::<Vec<_>>(), vec![8], "an uncarried join reads nothing of the parent's log");
 }
 
+#[test]
+fn a_log_cursor_patches_amendments_in_place_and_matches_fresh_pages() {
+    use dataset::log::{Amendment, Birth, Entry, Filter, IndexAdd};
+    use dataset::log_read::Ask;
+    let mut lab = Lab::new();
+    let indexed = lab.indexed();
+    let born1 = Birth { id: 1, index: vec![(indexed, 3)], cells: lab.cells(10), children: Vec::new() };
+    let born2 = Birth { id: 2, index: vec![(indexed, 4)], cells: lab.cells(20), children: Vec::new() };
+    let amend_same_index = Amendment { born: 100, id: 1, index: Vec::new(), cells: lab.cells(11), children: Vec::new() };
+    let amend_new_index = Amendment { born: 100, id: 2, index: vec![IndexAdd { column: indexed, prior: vec![4], added: vec![3] }], cells: lab.cells(21), children: Vec::new() };
+    let born3 = Birth { id: 3, index: vec![(indexed, 3)], cells: lab.cells(30), children: Vec::new() };
+    lab.run(
+        0,
+        100,
+        None,
+        &[
+            vec![Entry::Seed, Entry::Sight, Entry::Born(born1), Entry::Born(born2)],
+            vec![Entry::Amend(amend_same_index)],
+            vec![Entry::Amend(amend_new_index), Entry::Born(born3)],
+        ],
+    )
+    .expect("the run records births and amendments");
+    let reader = recording::Reader::open_with(Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens");
+    let line = reader.line(0, &recording::Choices::default()).expect("line 0");
+    let registration = registration(SERVICE_RECORD).expect("registered");
+    let decl = crate::decl::decl_of(SERVICE_RECORD).expect("declared");
+    let instance = crate::instances(registration.descriptor()).remove(0);
+    let form = crate::windows::log_form(&reader, decl, registration, &instance, &Facts::default()).expect("log form");
+    let generation = recording::Generation::default();
+
+    for filter in [None, Some(Filter::one(indexed, 3))] {
+        let ask = Ask { filter, offset: 0, limit: 10 };
+        let c100 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 100, &ask, None, true).expect("h100");
+        let c101 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 101, &ask, Some(&c100), true).expect("h101");
+        let c102 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 102, &ask, Some(&c101), true).expect("h102");
+        let back = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 100, &ask, Some(&c102), true).expect("back to h100");
+
+        for (hour, page) in [(100, &c100.page), (101, &c101.page), (102, &c102.page), (100, &back.page)] {
+            let fresh = crate::windows::page(&reader, &line, &generation, &form, hour, &ask).expect("fresh");
+            assert_eq!(page.total, fresh.total, "total matches fresh at hour {hour}");
+            assert_eq!(page.rows, fresh.rows, "rows match fresh at hour {hour}");
+        }
+    }
+}
+
 fn declared_again(bytes: &[u8], open: bool, change: impl Fn(&mut recording_format::FormDecl)) -> Vec<u8> {
     let file = RecordingFile::open(Arc::new(bytes.to_vec())).expect("the recording opens");
     let mut root = file.root().clone();

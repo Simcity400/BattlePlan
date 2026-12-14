@@ -271,8 +271,7 @@ impl Live {
         let on = &self.on;
         let here = on.at(0);
         let going = || generation.load() == started;
-        asks.iter()
-            .map(|ask| {
+        let eval = |ask: &WindowAsk| -> Result<WindowAnswer, Refusal> {
                 if !going() {
                     return Err(Refusal::Cancelled);
                 }
@@ -449,8 +448,13 @@ impl Live {
                     coverage: Arc::from(charted.coverage),
                     slice: charted.slice,
                 })
-            })
-            .collect()
+        };
+        let distinct = asks.len() > 1 && (0..asks.len()).all(|i| asks[..i].iter().all(|prev| prev.instance != asks[i].instance));
+        if distinct {
+            on.reader().spread(asks.to_vec(), |ask| on.scoped(|| eval(&ask)))
+        } else {
+            asks.iter().map(eval).collect()
+        }
     }
 
     pub fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
