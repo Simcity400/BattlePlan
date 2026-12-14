@@ -272,7 +272,8 @@ impl Columns {
             };
             let (flag_w, fig_w, drawn, held, flag) = entry_info(i);
             let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, if held { &strong_style } else { &name_style }) } else { 0.0 };
-            let need = flag_w + fig_w + st.label_gap + st.label_gap + name_w;
+            let cue = if drills(model, &e.end) { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+            let need = flag_w + fig_w + st.label_gap + st.label_gap + cue + name_w;
             *want = want.max(need);
             *bare = bare.max(if flag { need - name_w } else { need });
             if flag {
@@ -345,6 +346,10 @@ impl Columns {
     }
 }
 
+fn drills(model: &FlowModel, end: &End) -> bool {
+    matches!(end, End::Node(k) if model.spec.0.drill.as_ref().is_some_and(|d| d.part(k.as_str()).is_some()))
+}
+
 fn width_of(side: Side, cx: &Ctx<'_>) -> f32 {
     if side == Side::Centre { cx.styles.flow.centre_bar_width } else { cx.styles.flow.node_bar_width }
 }
@@ -412,7 +417,9 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let cx = pen.cx;
     let st = &cx.styles.flow;
     let flag = if l.art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
-    let avail = (room - flag - st.label_gap - st.label_gap).max(0.0);
+    let cue = l.drills.then(|| widget_core::paint::drill_cue(cx));
+    let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let avail = (room - flag - st.label_gap - st.label_gap - cue_w).max(0.0);
     let min_name = st.name_min_width.min(avail);
     let fig_max = (avail - min_name).max(0.0);
     let room_beside = |figure: &ShapedText| (avail - figure.width).max(0.0);
@@ -438,9 +445,6 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
         Some(n) => cx.fit_entire(&l.name.drawn, font, name_room).or_else(|| cx.fit_entire(&format!("+{n}"), font, name_room)).unwrap_or_else(|| cx.fit_name("", font, 0.0, false, FlagSet::Named)),
         None => cx.fit_name(&l.name.drawn, font, name_room, l.art.is_some_and(widget_core::Art::is_flag), l.names),
     };
-    let cue_w = widget_core::paint::drill_cue_width(cx);
-    let cue = l.drills.then(|| widget_core::paint::drill_cue(cx)).filter(|_| avail - figure.width - name.width >= cue_w);
-    let cue_w = if cue.is_some() { cue_w } else { 0.0 };
     let fig_ink = ink_of(&l.figure, cx.ink(st.figure_ink), cx);
     let name_ink = ink_of(&l.name, name_ink, cx);
     let flag_y = (f32::midpoint(row.0, row.0 + row.1) - f32::midpoint(st.flag_h, 0.0)).round();
@@ -598,7 +602,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             x,
             row,
             c.columns.label_room(e.side),
-            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()), drills: matches!(&e.end, End::Node(k) if m.spec.0.drill.as_ref().is_some_and(|d| d.part(k.as_str()).is_some())) },
+            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()), drills: drills(m, &e.end) },
         );
     }
     pen.marks.push(Mark::Follow(None));
