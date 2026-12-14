@@ -14,6 +14,17 @@ pub fn slot_of(key: u64) -> Paint {
     Paint::Series(u8::try_from(key % scene_style::SERIES_SLOTS as u64).unwrap_or(0))
 }
 
+pub fn faction_paint(faction: u64) -> Paint {
+    static APART: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let apart = APART.get_or_init(|| {
+        let tokens = Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
+        let mut book = SeriesColours::new(&tokens);
+        std::iter::from_fn(|| book.first()).collect()
+    });
+    let at = u64::try_from(apart.len()).ok().filter(|&n| n > 0).and_then(|n| usize::try_from(faction % n).ok());
+    at.and_then(|at| apart.get(at)).copied().map_or_else(|| slot_of(faction), Paint::Series)
+}
+
 pub fn slot_named(name: &str) -> u8 {
     u8::try_from(scene_marks::Key::of(name).0 % scene_style::SERIES_SLOTS as u64).unwrap_or(0)
 }
@@ -169,5 +180,23 @@ mod tests {
         let recorded = scene_marks::Color::rgba(0xcf, 0x5a, 0x7f, 0xff);
         let wanted = |t| SeriesColours::new(t).deal([("a", Paint::Series(a as u8)), ("b", Paint::Series(b as u8)), ("c", Paint::Series(12)), ("ger", Paint::Recorded(recorded))]);
         assert_eq!(wanted(&dark), wanted(&light), "a deal gives each series the same slot in dark and light, so a series keeps its hue (DC36)");
+    }
+
+    #[test]
+    fn a_faction_keeps_its_colour_beside_any_other_factions() {
+        let slot = |id: u64| match faction_paint(id) {
+            Paint::Series(s) => s,
+            other => panic!("a faction takes a series slot, so each scheme draws its own hue: {other:?}"),
+        };
+        assert_eq!(slot(9_000_000_001), slot(9_000_000_001), "a faction's colour is a function of its identity alone");
+        for tokens in [Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE)] {
+            let all: Vec<u64> = (0..SeriesColours::room(&tokens) as u64).collect();
+            for company in [&all[..], &all[3..], &[4, 1][..], &[4][..]] {
+                let dealt = SeriesColours::new(&tokens).deal(company.iter().map(|&id| (id, faction_paint(id))));
+                for &id in company {
+                    assert_eq!(dealt.get(&id), Some(Some(slot(id))), "faction {id} keeps its slot beside {company:?}, so every view draws it alike");
+                }
+            }
+        }
     }
 }
