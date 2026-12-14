@@ -4233,4 +4233,3 @@ fn a_chart_whose_plot_cannot_carry_a_scale_is_a_named_readout() {
     assert!(readout.said.truncated);
     assert_eq!(TimeChart::tooltip(&m, &narrow.layout, &ChartTarget::Readout, None).unwrap().title, readout.spoken);
 }
-

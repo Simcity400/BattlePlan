@@ -1650,7 +1650,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let tick_font = cx.ty(st.tick_font);
     let measured = prior.as_mut().map(|p| std::mem::take(&mut p.layout.tick_widths)).unwrap_or_default();
     let sliding = state.zoom.is_none() && matches!(spec.span, Span::Trailing { .. });
-    let resting = (!sliding && in_view).then(|| {
+    let resting = (!sliding && in_view && playback_in(model, state, window).is_none()).then(|| {
         let chip = widget_core::date_chip::place(model.hour(), true, plot.x1, Rect::new(plot.x0, 0.0, body.x1, cx.styles.date_chip.height), None, cx);
         let (a, b) = chip.clearance(cx);
         widget_core::date_axis::Chip { span: (a - plot.x0, b - plot.x0), hour: model.hour() }
