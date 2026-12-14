@@ -1781,10 +1781,11 @@ fn a_keyed_stack_still_marks_each_flagged_layer_at_its_end() {
     b.legend(true);
     b.line("GER", who("German Reich", 0).art(flag("GER"))).readings([(H1936, known(60)), (H1936 + 100, known(64))]);
     b.line("ITA", who("Greater Italy", 1).art(flag("ITA"))).readings([(H1936, known(10)), (H1936 + 100, known(12))]);
+    b.line("other", who("Other", 2)).readings([(H1936, known(1)), (H1936 + 100, known(1))]);
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 1200.0, 420.0);
     assert!(d.layout.legend.is_some(), "the legend names the layers");
     let ends: Vec<(&str, bool, bool, bool)> = d.layout.labels.iter().map(|e| (e.key.as_str(), e.value_only, e.art.is_some(), e.name.is_some())).collect();
-    assert_eq!(ends, [("GER", false, true, false), ("ITA", false, true, false)], "a wide stack's end labels keep each layer's flag beside its figure, as a narrow one does, with the name left to the legend");
+    assert_eq!(ends, [("GER", false, true, false), ("ITA", false, true, false), ("other", false, false, true)], "a wide stack's end labels keep each layer's flag beside its figure, as a narrow one does, and a layer with no flag keeps its name");
 }
 
 #[test]
