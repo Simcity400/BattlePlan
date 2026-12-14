@@ -312,6 +312,8 @@ pub struct RowCx {
     pub new_day: bool,
     pub rule: bool,
     pub series: Option<Option<u8>>,
+    pub heading: bool,
+    pub quiet: Vec<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1188,7 +1190,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         })
         .collect();
     let fitted_foot = match old.as_mut() {
-        Some(o) if fit_reused && o.measured == measured && o.top == top_n && o.chosen == chosen => o.fitted_foot.take(),
+        Some(o) if fit_reused && o.measured == measured && o.top == top_n && o.chosen == chosen && o.sort == sort => o.fitted_foot.take(),
         _ => fitted_foot(model, state, top_n, &fit, &measured),
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
@@ -1707,7 +1709,7 @@ pub(crate) fn view_marks(key: &RowKey, x1: f32, band: (f32, f32), cx: &Ctx<'_>, 
 
 pub const ROW: u16 = u16::MAX;
 pub const CELL: u16 = u16::MAX - 1;
-const GAP: u16 = CELL - 1;
+pub const GAP: u16 = CELL - 1;
 
 pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Option<usize> {
     let kind = model.look(column).kind;
@@ -2035,6 +2037,8 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         new_day,
         rule,
         series: g.series.get(key),
+        heading: model.heading(row),
+        quiet: if g.families.parent.get(row).copied().flatten().is_some() { g.fit.cols.iter().map(|c| g.families.repeats(model, row, c.column)).collect() } else { Vec::new() },
     }
 }
 
@@ -2199,9 +2203,10 @@ impl Families {
         let filler = |text: &str| text.is_empty() || text == crate::facts::NONE || text == "\u{2014}";
         let named = matches!(model.look(column).kind, Kind::Text | Kind::Status) && self.name.is_some_and(|name| name != column && said(row) == self.printed[row * self.columns + name]);
         let (cell, above) = (model.rows.cell(row, column), model.rows.cell(p, column));
+        let unread = cell.unrecorded().is_some() || cell.shown_values().any(|v| matches!(v, widget_core::Value::NotRecorded(_) | widget_core::Value::Pending(_)));
         let ditto = model.spec().log.is_some() && !said(row).is_empty() && said(row) == said(p);
         let unfit = !cell.applies() && model.look(column).kind.numeric() && said(row) == crate::facts::NONE;
-        self.shared[p * self.columns + column] || ditto || unfit || (filler(said(row)) && !filler(said(p))) || (!cell.applies() && above.applies()) || named
+        self.shared[p * self.columns + column] || ditto || unfit || (filler(said(row)) && !unread && !filler(said(p))) || (!cell.applies() && above.applies()) || named
     }
 
     fn adding(&self, model: &TableModel) -> Vec<bool> {

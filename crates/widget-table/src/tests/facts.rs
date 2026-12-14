@@ -672,7 +672,11 @@ fn a_deep_tree_cell_keeps_room_past_its_indent_and_shows_its_missing_state_with_
         });
         let state: Vec<Rect> = state.collect();
         assert!(state.iter().all(|r| area(*r)), "{key}: a state mark is emitted at zero width: {state:?}");
-        assert!(state.iter().any(|r| area(*r) && inside(*r)), "{key} ({end:?}): no mark with area inside its cell {cell:?}: {state:?}");
+        if matches!(end, Value::NotApplicable(_)) {
+            assert!(state.is_empty(), "{key}: a child draws no None filler under a field its parent holds: {state:?}");
+        } else {
+            assert!(state.iter().any(|r| area(*r) && inside(*r)), "{key} ({end:?}): no mark with area inside its cell {cell:?}: {state:?}");
+        }
         let shown = reading(&m, &d).into_iter().find(|x| *x.subject == *key && x.fact == "v").map(|x| x.shown);
         assert_eq!(shown, Some(Shown::of(formatted(end, &Format::Integer).look)), "{key}");
     }
