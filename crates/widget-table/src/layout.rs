@@ -490,7 +490,7 @@ fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
 
 fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> bool {
     let st = &cx.styles.table;
-    let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
+    let tree = fit::tree_column(model, fit.cols.iter().map(|c| c.column));
     let treed = fit::treed(model, rows);
     let acting = acts_in(model, fit.cols.iter().map(|c| c.column));
     let width = |s: &str, role: TypeRole| cx.text.width(s, &cx.ty(role));
@@ -1340,7 +1340,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         next_scales: &next_scales,
         next_shown: next_shown.as_deref(),
         digits: order.lines.len().max(1).to_string().len(),
-        tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
+        tree: fit::tree_column(model, fit.cols.iter().map(|c| c.column)),
         treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
         cued: any_acts(model, &fitted, cx),
@@ -1576,7 +1576,7 @@ fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
 fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ctx<'_>) -> Fit {
     let over = fit.buttons_over;
     let st = &cx.styles.table;
-    let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
+    let tree = fit::tree_column(model, fit.cols.iter().map(|c| c.column));
     let treed = fit::treed(model, drawn);
     let acting = acts_in(model, fit.cols.iter().map(|c| c.column));
     for (ci, c) in fit.cols.iter_mut().enumerate() {

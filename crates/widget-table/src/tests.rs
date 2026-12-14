@@ -2804,26 +2804,39 @@ fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
 }
 
 #[test]
-fn a_closed_log_reserves_no_child_indent_and_an_open_one_does() {
+fn a_log_s_disclosure_lane_takes_no_date_column_width_and_its_child_indent_only_an_open_row_s() {
     let kit = Kit::new();
-    let mut t = TableBuilder::log(60_823_986, None);
-    let date = t.date("d", "Date").keep().id();
-    let name = t.who("n", "Decision").keep().id();
-    let state = t.status("s", "Status").keep().id();
-    let word = |w: &str| Status { word: TextValue::Known(Text::new(w).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
-    for k in 0..3 {
-        let at = 60_823_000 - k * 400;
-        t.row(&format!("d{k}")).hour(at).at(date, at).who(name, Who::named("Trade ball bearings")).status(state, word("Taken")).branch();
-        t.row(&format!("d{k}/0")).parent(&format!("d{k}")).hour(at).at(date, at + 30).who(name, Who::named("Duration changed")).status(state, word("Changed"));
-    }
-    let m = t.build().unwrap().into_model();
-    let width = |open: bool| {
-        let state = TableState { open: std::sync::Arc::new([(RowKey::from("d0"), open)].into_iter().collect()), ..TableState::default() };
-        let d = draw(&kit, &m, None, &state, body(900.0, 400.0));
-        d.layout.fit.cols.iter().find(|c| c.column == date.index()).map(|c| c.width).unwrap()
+    let cx = kit.cx();
+    let log = |branches: bool| {
+        let mut t = TableBuilder::log(60_823_986, None);
+        let date = t.date("d", "Date").keep().id();
+        let name = t.who("n", "Decision").keep().id();
+        let state = t.status("s", "Status").keep().id();
+        let word = |w: &str| Status { word: TextValue::Known(Text::new(w).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
+        for k in 0..3 {
+            let at = 60_823_000 - k * 400;
+            let r = t.row(&format!("d{k}")).hour(at).at(date, at).who(name, Who::named(&format!("Trade ball bearings {k}"))).status(state, word("Taken"));
+            if branches {
+                r.branch();
+                t.row(&format!("d{k}/0")).parent(&format!("d{k}")).hour(at).at(date, at + 30).who(name, Who::named("Duration changed")).status(state, word("Changed"));
+            }
+        }
+        (t.build().unwrap().into_model(), date.index(), name.index())
     };
+    let widths = |m: &TableModel, shown: &[usize]| {
+        let placed: Vec<usize> = (0..m.len()).collect();
+        let fit = crate::fit::fit(m, (1.0, (0.0, 0.0)), None, (&placed, shown), (&crate::choices::Choices::default(), &crate::fit::Held::new()), &cx);
+        move |column: usize| fit.cols.iter().find(|c| c.column == column).map(|c| c.width).unwrap()
+    };
+    let (plain, _, _) = log(false);
+    let (m, date, name) = log(true);
+    let parents: Vec<usize> = (0..m.len()).filter(|&r| m.rows.info(r).parent.is_none()).collect();
+    let every: Vec<usize> = (0..m.len()).collect();
+    let (closed, open) = (widths(&m, &parents), widths(&m, &every));
+    let flat = widths(&plain, &(0..plain.len()).collect::<Vec<_>>());
+    assert_eq!((closed(date), open(date)), (flat(date), flat(date)), "a log's disclosure and its children's indent take no width from its date column");
     let lane = kit.styles.table.tree_indent;
-    assert!((width(true) - width(false) - lane).abs() < 0.5, "an open row's children take one indent lane beside the disclosure, which a closed log does not reserve: {} closed, {} open", width(false), width(true));
+    assert!((open(name) - closed(name) - lane).abs() < 0.5, "the name column holds the disclosure, and one more lane only while a row is open: {} closed, {} open", closed(name), open(name));
 }
 
 #[test]

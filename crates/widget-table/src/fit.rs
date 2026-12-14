@@ -614,6 +614,13 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     (content + lanes + pad2).max(head).max(floor).ceil()
 }
 
+pub(crate) fn tree_column(model: &TableModel, columns: impl IntoIterator<Item = usize>) -> Option<usize> {
+    let columns: Vec<usize> = columns.into_iter().collect();
+    let first = columns.iter().position(|&c| model.look(c).kind != Kind::Mark)?;
+    let named = model.spec().log.and_then(|_| columns[first + 1..].iter().position(|&c| matches!(model.look(c).kind, Kind::Who | Kind::Text)));
+    Some(named.map_or(first, |k| first + 1 + k))
+}
+
 pub(crate) fn treed(model: &TableModel, placed: &[usize]) -> bool {
     placed.iter().any(|&row| model.rows.info(row).branch || model.rows.info(row).parent.is_some())
 }
@@ -788,7 +795,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     candidates.retain(|c| !hide.contains(c));
     let identity = candidates.first().copied();
     let logged = logged_name(model, &candidates);
-    let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
+    let tree = tree_column(model, candidates.iter().copied()).map(|at| candidates[at]);
     let lanes = tree_lanes(model, (placed, shown), tree, cx);
     let acting = crate::layout::acts_in(model, candidates.iter().copied());
     let buttons_over = acting.is_some() && width < cx.styles.frame.compact_width;
