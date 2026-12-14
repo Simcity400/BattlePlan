@@ -31,6 +31,7 @@ use crate::pool::{InFrame, Pool};
 
 pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
 pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
+pub const FILE_JOB: &str = "file job";
 pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
 pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
@@ -3661,10 +3662,10 @@ impl Shell {
                 std::collections::HashSet::new()
             };
             for (handle, size) in wanted {
-                let (loader, failed, data) = (loader.clone(), Arc::clone(&handle), self.folders.data.clone());
+                let (loader, failed, data, largest) = (loader.clone(), Arc::clone(&handle), self.folders.data.clone(), self.largest_image());
                 self.pool.run(move || {
                     let started = platform::meter::thread_cpu_ns();
-                    let result = crate::art::load(loader.as_deref(), &data, &handle, size);
+                    let result = crate::art::load(loader.as_deref(), (&data, largest), &handle, size);
                     Done::Art(crate::art::Done::Loaded { token, handle, size, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
                 }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable::new(why)), cpu_ns: 0 }));
             }
@@ -9188,7 +9189,14 @@ impl Shell {
                     },
                     other => other,
                 };
+                let failed = match &event {
+                    FilesEvent::NotDone { why, .. } => self.app.files().job().map(|job| (app_state::files::failure(job), why.clone())),
+                    _ => None,
+                };
                 self.step(AppEvent::Files(event), &mut queue);
+                if let Some((title, why)) = failed.filter(|_| self.app.location() != Location::Settings(app_state::app::Section::Appearance)) {
+                    self.post(About::Fact(FILE_JOB.into()), format!("{title} {why}"), Dismissal::ByUser);
+                }
                 self.pump();
             }
             Done::Chosen { job: Some(job) } => self.act(AppEvent::Files(FilesEvent::Start(job))),

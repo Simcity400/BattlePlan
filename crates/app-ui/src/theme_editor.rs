@@ -50,8 +50,8 @@ pub const DIM: &str = "Dim";
 pub const BLUR: &str = "Blur";
 pub const BACKDROP_IMAGE: &str = "Backdrop Image";
 pub const ADD_IMAGE: &str = "Add Image…";
-pub const REMOVE_IMAGE: &str = "Delete Image";
-pub const REMOVE_IMAGE_TITLE: &str = "Delete this image from BattlePlan? Themes that show it draw a solid backdrop until you choose another.";
+pub const REMOVE_IMAGE: &str = "Remove Image";
+pub const REMOVE_IMAGE_TITLE: &str = "Remove this image from your backdrop images? A theme that shows it keeps it until you choose another.";
 pub const IMAGES_STORED: &str = "PNG images are kept in BattlePlan's data folder, on this computer only.";
 pub const CLEAR_NOT_YET: &str = "Not Available Yet";
 pub const PATTERN: &str = "Pattern";
@@ -840,7 +840,8 @@ fn images(m: &mut Menu<'_>, place: Place, theme: &Theme, (settings, chosen): (&S
     let gap = m.kit.space(SpaceRole::Xs);
     let (w, h) = (c.builder_thumb_width, c.builder_thumb_height);
     let radius = m.kit.tokens.radius.get(c.control_radius);
-    let columns = ((m.kit.c.builder_width - c.builder_pad_x - c.builder_pad_x + gap) / (w + gap)).floor().max(1.0) as usize;
+    let remove = m.kit.icon_button().hit;
+    let columns = ((c.builder_min_width - c.builder_pad_x - c.builder_pad_x + gap) / (w + gap + remove + gap)).floor().max(1.0) as usize;
     let mut tiles: Vec<Option<&StoredImage>> = library.iter().map(Some).collect();
     tiles.push(None);
     for row in tiles.chunks(columns) {

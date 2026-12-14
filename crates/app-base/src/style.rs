@@ -19,7 +19,7 @@ pub fn backdrop_image(ground: &app_state::settings::Ground, pixels: &[crate::the
 }
 
 fn lit(ground: &app_state::settings::Ground) -> bool {
-    matches!(ground.backdrop, app_state::settings::Backdrop::Ambient | app_state::settings::Backdrop::Image(_))
+    ground.backdrop == app_state::settings::Backdrop::Ambient
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +40,7 @@ impl PageGround {
     }
 
     pub fn spec(&self, tokens: &Tokens, pixels_per_point: f32) -> scene_render::BackdropSpec {
-        let mut spec = app_capture::look(tokens).backdrop;
+        let mut spec = scene_render::BackdropSpec::ambient(&tokens.backdrop_lit(true), tokens.glass_saturation);
         spec.lit = self.lit;
         spec.image = self.image.clone().map(|image| scene_render::BackdropImage { blur: image.blur * pixels_per_point, ..image });
         spec

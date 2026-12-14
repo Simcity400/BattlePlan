@@ -1026,7 +1026,7 @@ struct Page {
     styles: FamilyStyles,
     art: Art,
     loader: Option<Arc<dyn Loader>>,
-    data: Option<PathBuf>,
+    data: Option<(PathBuf, u32)>,
     live: Arc<Live>,
     header: app_state::export::Header,
 }
@@ -1084,7 +1084,7 @@ impl Page {
                 tiles.push(map::Surface::tile(run, key, body, &tokens, &styles)?);
             }
         }
-        Ok(Page { page, tiles, countries, renderer, tokens, styles, art, loader: run.art.clone(), data: run.recipe.inputs.data.clone(), live, header })
+        Ok(Page { page, tiles, countries, renderer, tokens, styles, art, loader: run.art.clone(), data: run.recipe.inputs.data.clone().map(|data| (data, device.device.limits().max_texture_dimension_2d)), live, header })
     }
 
     fn ask(&mut self, questions: Vec<Question>, generation: u64, control: &Control) -> Result<(), Stopped> {
@@ -1106,7 +1106,7 @@ impl Page {
         let any = !handles.is_empty() || self.art.placeholders != before;
         for (handle, size) in handles {
             let result = match (&self.data, crate::art::stored_name(&handle)) {
-                (Some(data), Some(_)) => crate::art::load(None, data, &handle, size),
+                (Some((data, largest)), Some(_)) => crate::art::load(None, (data, *largest), &handle, size),
                 _ => match &self.loader {
                     Some(loader) => crate::art::dispatch(&**loader, &handle, size),
                     None => Err(dashboard_base::flags::Unavailable::new(crate::art::NO_GAME_FOLDER)),

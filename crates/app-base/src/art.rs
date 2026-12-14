@@ -28,8 +28,7 @@ pub fn stored_name(handle: &str) -> Option<&str> {
     handle.strip_prefix(STORED_PREFIX)
 }
 
-pub fn load_stored(data: &Path, name: &str, size: ArtSize) -> Result<Image, Unavailable> {
-    let largest = size[0].max(size[1]).max(1).saturating_mul(16).min(8192);
+pub fn load_stored((data, largest): (&Path, u32), name: &str, size: ArtSize) -> Result<Image, Unavailable> {
     let ([width, height], rgba) = crate::theme_file::stored_rgba(data, name, largest).map_err(unavailable)?;
     let image = Image { name: name.to_owned(), width, height, rgba, fallback: None };
     Ok(if width > size[0] || height > size[1] { image.sized(contained([width, height], size)) } else { image })
@@ -70,7 +69,7 @@ pub trait Loader: Send + Sync {
     }
 }
 
-pub fn load(loader: Option<&dyn Loader>, data: &Path, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
+pub fn load(loader: Option<&dyn Loader>, data: (&Path, u32), handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
     match (stored_name(handle), loader) {
         (Some(name), _) => load_stored(data, name, size),
         (None, Some(loader)) => dispatch(loader, handle, size),
@@ -800,6 +799,22 @@ impl Art {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_image_far_larger_than_where_it_is_drawn_loads_fitted_to_that_place() {
+        let data = std::env::temp_dir().join(format!("battleplan-stored-art-{}", std::process::id()));
+        std::fs::create_dir_all(data.join(crate::theme_file::IMAGES)).unwrap();
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 600, 300);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&vec![90; 600 * 300 * 3]).unwrap();
+        std::fs::write(data.join(crate::theme_file::IMAGES).join("big.png"), bytes).unwrap();
+        let image = load(None, (&data, 8192), &format!("{STORED_PREFIX}big.png"), [16, 16]).expect("an icon image wider than its slot still loads");
+        assert_eq!([image.width, image.height], [16, 8], "fitted to its slot, keeping its shape");
+        assert!(load(None, (&data, 8192), &format!("{STORED_PREFIX}gone.png"), [16, 16]).is_err(), "a missing file is named, not drawn");
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn a_badge_backs_its_enclosed_hole_with_its_own_rim_and_leaves_the_outside_clear() {
