@@ -400,8 +400,12 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
     }
     let Operator { frames, .. } = operator;
     let Headless { mut shell, .. } = frames;
+    eprintln!("DIAG host: loop ended");
+    let began = Instant::now();
     let ended = shell.end(Vec::new(), Vec::new());
+    eprintln!("DIAG host: end took {:?}", began.elapsed());
     shell.shutdown();
+    eprintln!("DIAG host: shutdown returned");
     if pipe_lost {
         return Err("the session ended because no request could reach it".into());
     }
