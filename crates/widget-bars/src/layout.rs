@@ -2815,7 +2815,7 @@ fn place(
                     r.text(None, Tween::from(x0.round()), vt, ink, (x0, x1));
                     r.shows(field, shown.look);
                     if !shown.look.is_missing() {
-                        r.said.shows(crate::facts::fact(said), shown.drawn.clone());
+                        r.said.shows(crate::facts::fact(said), shown.drawn);
                     }
                 }
             }
