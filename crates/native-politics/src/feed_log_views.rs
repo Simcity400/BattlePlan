@@ -192,6 +192,8 @@ fn hour_of(cell: &Cell, born: i32) -> i32 {
     }
 }
 
+const COOLDOWN: &str = "Cooldown";
+
 fn status(cell: &Cell) -> Status {
     let word = text(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
@@ -201,7 +203,7 @@ fn status(cell: &Cell) -> Status {
         Some(feed_logs::FAILED_WORD) => (StatusMark::Cross, Tone::Negative),
         Some(feed_logs::ABORTED_WORD | feed_logs::CANCELLED_WORD | feed_logs::TIMED_OUT_WORD) => (StatusMark::Cross, Tone::Grey),
         Some(feed_logs::REMOVED_WORD) => (StatusMark::Dash, Tone::Grey),
-        Some(feed_logs::REENABLE_COOLDOWN_WORD) => (StatusMark::Outline, Tone::Grey),
+        Some(feed_logs::REENABLE_COOLDOWN_WORD) => return Status { word: known(COOLDOWN), mark: StatusMark::Outline, tone: Tone::Grey },
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
@@ -418,10 +420,10 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let date = t.date("date", "Date").keep().id();
     let name = t.who("decision", "Decision").keep().id();
     let state = t.status("status", "Status").keep().id();
-    let category = t.text("category", "Category").id();
+    let category = t.text("category", "Category").inapplicable("").id();
     let countries = t.flags("countries", "Countries").id();
     let place = t.text("place", "Place").inapplicable("").id();
-    let left = t.figure_as("left", "Days Left", Format::Integer, Kind::Track).id();
+    let left = t.figure_as("left", "Days Left", Format::Integer, Kind::Track).inapplicable("").id();
     let spent = t.text("cost", "Cost").inapplicable("").id();
     t.title(DECISIONS.title);
     views::log::stored(&mut t, DECISION_SORTS, options);
@@ -512,8 +514,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").keep().id();
-    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::NO_CHOICE)).id();
-    let description = t.text("description", "Description").inapplicable(feed_logs::NOT_WRITTEN_WORD).id();
+    let resolved = t.date("resolved", "Resolved").inapplicable("").id();
     let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);
     views::log::stored(&mut t, CHOICE_SORTS, options);
@@ -552,16 +553,18 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .who(kind, who_item(text(&cells[choice::KIND]), art_of(&cells[choice::ART]).filter(|_| artwork)))
             .flags(country, parties)
             .text(option, lettered(&cells[choice::LETTER], picked))
-            .text(description, text(&cells[choice::DESCRIPTION]))
             .tips(tips);
+        let r = match word_of(&cells[choice::DESCRIPTION]) {
+            Some(said) => r.tip_note(said),
+            None => r,
+        };
         let r = match event_shown(cells, &state, &labels) {
             Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, "Event", &shown.subject()),
             None => r,
         };
-        let r = match (&state, &cells[choice::RESOLVED]) {
-            (ChoiceState::Chosen { at } | ChoiceState::Expired { at }, _) => r.date(resolved, Value::known(widget_data::Fixed::integer(i128::from(*at)))),
-            (_, Cell::Value(absent)) => r.date(resolved, absent.clone()),
-            _ => r,
+        let r = match &state {
+            ChoiceState::Chosen { at } | ChoiceState::Expired { at } => r.date(resolved, Value::known(widget_data::Fixed::integer(i128::from(*at)))),
+            _ => r.date(resolved, Value::NotApplicable(reason(feed_logs::NO_CHOICE))),
         };
         if !o.children.is_empty() {
             r.branch();
@@ -575,7 +578,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 .who(kind, Who::new(text(&child.cells[choice::KIND])))
                 .flags(country, Vec::new())
                 .text(option, text(&child.cells[choice::OPTION]))
-                .text(description, text(&child.cells[choice::DESCRIPTION]));
+                .date(resolved, Value::NotApplicable(reason(feed_logs::NO_CHOICE)));
         }
     }
     t.counted(page.total, "Event", "Events");

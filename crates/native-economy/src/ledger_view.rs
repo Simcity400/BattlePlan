@@ -129,6 +129,7 @@ fn lifecycle(o: &Occurrence) -> Vec<TipLine> {
 
 fn value(cell: &Cell) -> Value {
     match cell {
+        Cell::Value(Value::Partial { value, .. }) => Value::known(*value),
         Cell::Value(value) => value.clone(),
         Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
         _ => Value::NotApplicable(reason(NOT_A_FIGURE)),

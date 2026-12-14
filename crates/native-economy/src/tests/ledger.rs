@@ -187,7 +187,11 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     want.cells[ledger::CONTRACTED] = Cell::Value(Value::NotRecorded(dataset::rows::reason("terms unread")));
     want.cells[ledger::STATUS] = Cell::Text(widget_data::TextValue::Known(widget_data::Text::new(ledger::REQUEST_ENDED).unwrap()));
     accepted.rows.push(dataset::log_read::Row { position: 99, occurrence: want });
+    let sold = accepted.rows.iter_mut().map(|row| &mut row.occurrence).find(|o| (o.born, o.id) == (2, 1)).expect("the contract");
+    sold.cells[ledger::PAID] = Cell::Value(Value::Partial { value: Fixed::from_i64(250_000, 5).unwrap(), reason: dataset::rows::reason(ledger::START_UNSEEN), bound: Bound::AtLeast });
     let model = table(&accepted, labels(&campaign, 9), &[]);
+    let paid = model.column("paid").unwrap();
+    assert_eq!(model.rows().cell(model.rows().position(&RowKey::from("2-1")).unwrap(), paid).value(), Some(&amount(250_000)), "a payment total read in part shows as recorded, with no lower-bound mark");
     let equipment = model.column("equipment").unwrap();
     let shown = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).unwrap(), equipment);
     assert_eq!(shown("2-9"), shown("2-1"), "a request accepted the hour it was posted, its terms unread, shows the equipment of the contract born beside it, though it is dated the hour before");

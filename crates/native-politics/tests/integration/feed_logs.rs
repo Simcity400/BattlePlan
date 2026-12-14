@@ -805,8 +805,10 @@ fn a_description_the_game_picks_by_triggers_is_the_shown_window_or_was_never_wri
     assert!(matches!(described(2), Cell::Text(TextValue::NotRecorded(_))), "without the firing's window decision the text stays not recorded");
     assert!(!matches!(described(3), Cell::Text(TextValue::NotApplicable(_))), "a firing whose window the player already has is not a text the game never wrote");
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
-    let row = (0..model.rows().len()).find(|&row| widget_models::table::exact_text(&model, row, model.column("description").unwrap()) == feed_logs::NOT_WRITTEN_WORD);
-    assert!(row.is_some(), "the table says the column's word for a description never written");
+    let note = |id: u64| model.rows().position(&RowKey::from(format!("{}-{id}", page.rows.iter().find(|row| row.occurrence.id == id).unwrap().occurrence.born).as_str())).and_then(|row| model.rows().info(row).tip_note.clone());
+    assert_eq!(note(0), None, "a description the game never wrote leaves the hover without a note, never a word about it");
+    assert_eq!(note(1).as_deref(), Some("The omen is read aloud in the Korran court."), "the text the game picked is the hover's note");
+    assert_eq!(note(2), None, "and one not recorded leaves no note either");
     let child = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).expect(key), model.column("event").unwrap());
     assert_eq!(child("1-1/0"), "Country event fired", "a firing the game made a new pending event for reads as fired");
     assert_eq!(child("1-3/0"), feed_logs::FIRED_AGAIN, "a firing whose window gate found the pending event the country already held reads as fired again");
@@ -963,7 +965,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(widget_models::table::exact_text(&model, flood, model.column("event").unwrap()), "Spring Floods");
     assert!(["date", "event", "choice"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each event's name and its choice beside its date");
     assert_eq!(widget_models::table::exact_text(&model, flood, model.column("choice").unwrap()), "B \u{b7} Build levees", "the chosen option's letter with its text");
-    assert_eq!(widget_models::table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
+    assert_eq!(model.rows().info(flood).tip_note.as_deref(), Some("Waters rise across the basin."), "the event's text is the hover's note");
     let choice_countries = widget_models::table::exact_text(&model, flood, model.column("country").unwrap());
     assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
     let detail = model.rows().info(flood).detail.clone().expect("an event row opens the game's own event window");

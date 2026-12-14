@@ -552,7 +552,13 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             continue;
         }
         let unit = crate::layout::head_unit(&model.columns()[column].label, look.unit.as_deref()).filter(|_| l.heads.iter().any(|h| h.column == column && !h.whole));
-        let tips = cell.tip_rows(focus, &title, whole && unit.is_none()).into_iter().map(|tip| tip.unit(unit)).filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || (tip.value.short().is_some() && !drawn.contains(&tip.value.printed().0)));
+        let unsaid = look.inapplicable.as_deref() == Some("");
+        let tips = cell
+            .tip_rows(focus, &title, whole && unit.is_none())
+            .into_iter()
+            .map(|tip| tip.unit(unit))
+            .filter(|tip| !(unsaid && matches!(tip.value, TipValue::NotApplicable(_))))
+            .filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || (tip.value.short().is_some() && !drawn.contains(&tip.value.printed().0)));
         listed.extend(tips.map(|tip| {
             let part = shown_whole && matches!(tip.value, TipValue::Partial { .. });
             tip.seen(part)

@@ -50,7 +50,6 @@ pub const EXPIRED: &str = "Expired without a choice";
 pub const NO_OPTIONS: &str = "The event offers no choice";
 pub const UNSEEN: &str = "The recording does not show whether this event waited for a choice";
 pub const NOT_WRITTEN: &str = "The game writes this description only when it shows the event to a player";
-pub const NOT_WRITTEN_WORD: &str = "Not Written";
 const WINDOW_UNKNOWN: u8 = 0;
 const WINDOW_NOT_SHOWN: u8 = 1;
 pub const STOPPED: &str = "The recording stopped following this event before it was answered or expired";
