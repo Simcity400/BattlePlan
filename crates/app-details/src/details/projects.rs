@@ -163,7 +163,7 @@ fn option_label(names: &dataset::Names, option: &content_reader_military::specia
     let described = || option.description.as_deref().map_or(Ok(None), localised);
     match localised(key).and_then(|name| name.map_or_else(described, |name| Ok(Some(name)))) {
         Ok(Some(label)) => label,
-        Ok(None) => key.to_owned(),
+        Ok(None) => option.token.clone(),
         Err(why) => plain(&dash(&why)),
     }
 }
@@ -905,6 +905,7 @@ mod tests {
         assert_eq!(super::option_label(&names, &option("named", Some("sp_reward_option_named"), Some("sp_reward_option_careful_desc"))), "Push Through");
         assert_eq!(super::option_label(&names, &option("careful", None, Some("sp_reward_option_careful_desc"))), "Proceed with care and lose less of the prototype.", "most options carry only a description in the game's text");
         assert_eq!(super::option_label(&names, &option("sp_option_second", None, Some("sp_option_second_desc"))), "sp_option_second", "an option with no text of its own is told apart from its siblings by its recorded id");
-        assert_eq!(super::option_label(&names, &option("token", Some("sp_unlocalised_name"), None)), "sp_unlocalised_name");
+        assert_eq!(super::option_label(&names, &option("sp_option_third", Some("sp_unlocalised_name"), None)), "sp_option_third", "a name key with no text is told by the option's recorded id, never shown as a localisation key");
+        assert_eq!(super::option_label(&names, &option("sp_option_fourth", Some("sp_unlocalised_name"), Some("sp_unlocalised_desc"))), "sp_option_fourth");
     }
 }

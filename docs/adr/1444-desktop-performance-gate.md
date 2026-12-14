@@ -51,7 +51,7 @@ Work-count tests run inside standard Rust test suites on every PR and `main` run
     - Panning: map middle-drag pan cold p50 (caches released) and warm p50.
     - Dragging: timeline scrub drag cold p50 (caches released) and warm p50.
     - Hovering & clicking: map pointer hover cold/warm p50, map click cold/warm.
-    - Export preview scrubbing: cold jump p50 (caches released before every jump), warm jump p50, Preview Date drag frame p50, and distinct shown hours during a continuous drag (`distinctShownHoursDuringDrag >= 2` so dragging never starves the preview picture until mouse-up).
+    - Export preview scrubbing: cold jump p50 (caches released before every jump), warm jump p50, Preview Date drag frame p50, and distinct shown hours during a continuous drag (`distinctShownHoursDuringDrag >= 2` so dragging never starves the preview picture until mouse-up), and a finite `settleAfterUpMs` in every trial, so a preview that moves during the drag but never shows the released hour fails.
   - **Memory (ADR 1431, ratcheted):**
     - Every ADR 1431 scenario (`library`, `analytics_idle`, `analytics_play`, `after_map` Private WS and Commit) plus peak Private WS across both passes (`< 1,000,000,000` B hard ceiling).
 - **Target reporting:** every timed run prints the measured figure, committed baseline, allowed ceiling (`baseline + noise`), target (`50 ms`, `16.67 ms`, `500 ms` for map cold load, or ADR 1431 cap), and distance from target.
