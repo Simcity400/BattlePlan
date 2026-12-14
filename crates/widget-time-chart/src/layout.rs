@@ -1181,7 +1181,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     }
     let flagged_name = |l: &EndLabel| l.name.is_some() && l.art.as_ref().is_some_and(widget_core::Art::is_flag);
-    let widest = labels.iter().map(|l| l.width).fold(0.0f32, f32::max);
+    let flagged_names: Vec<&str> = labels.iter().filter(|l| flagged_name(l)).map(|l| l.full_name.as_str()).collect();
+    let mut least = cx.least_widths(&flagged_names, st.end_label_font).into_iter();
+    let widest = labels.iter().map(|l| if flagged_name(l) { l.width - l.name.as_ref().map_or(0.0, |n| n.width) + least.next().unwrap_or(0.0) } else { l.width }).fold(0.0f32, f32::max);
     let names_fit = cx.names && (st.end_label_offset + widest + st.end_label_pad).ceil() <= (body.width() - st.y_axis_min_width - cx.styles.frame.named_time_plot_least).min(body.width() * st.end_label_max_ratio);
     if !names_fit {
         for l in labels.iter_mut().filter(|l| flagged_name(l)) {
@@ -1231,12 +1233,16 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     });
     let named = labels.iter().map(|l| l.width - l.value.width).fold(0.0f32, f32::max);
     let labelled = !labels.is_empty();
+    let flags_named = labels.iter().any(flagged_name);
+    let flagged_only = labels.iter().all(|l| l.value_only || l.art.as_ref().is_some_and(widget_core::Art::is_flag));
+    let keep = if flagged_only { cx.styles.frame.time_plot_least.max((body.width() * cx.styles.frame.plot_least_ratio).floor()) } else { cx.styles.frame.time_plot_least };
     let column_for = |value: f32| {
         if !labelled {
             return st.plot_right_pad;
         }
         let wanted = st.end_label_min_column.max((st.end_label_offset + named + value + st.end_label_pad).ceil());
-        widget_core::fit::label_beside(body.width() - st.y_axis_min_width, wanted, cx.styles.frame.time_plot_least)
+        let wanted = if flags_named { wanted.min((body.width() * st.end_label_max_ratio).floor()).max(st.end_label_min_column) } else { wanted };
+        widget_core::fit::label_beside(body.width() - st.y_axis_min_width, wanted, keep)
     };
     let span = window.1 - window.0;
     let floor = model.floor().max(next.map_or(0, TimeChartModel::floor));
@@ -1321,7 +1327,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let budget = (body.x1 - label_x).max(0.0);
     let flagged = |l: &EndLabel| l.art.as_ref().is_some_and(widget_core::Art::is_flag);
     let room_of = |l: &EndLabel| l.name.as_ref().map_or(0.0, |n| (budget - (l.width - n.width - st.end_label_inner_gap) - st.end_label_inner_gap).max(0.0));
-    let set = widget_core::ctx::FlagSet::all(labels.iter().filter(|l| flagged(l) && l.name.is_some()).all(|l| l.width <= budget || cx.names_fit(&l.full_name, st.end_label_font, room_of(l))));
+    let set = cx.flag_set(labels.iter().filter(|l| flagged(l) && l.name.is_some()).map(|l| (l.full_name.as_str(), if l.width <= budget { f32::INFINITY } else { room_of(l) })), st.end_label_font);
     for l in &mut labels {
         if (l.width > budget || (flagged(l) && set == widget_core::ctx::FlagSet::Bare))
             && let Some(n) = l.name.take()
@@ -1605,7 +1611,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let axis_band = Rect::new(plot.x0, axis_top, plot.x1, body.y1);
     let tick_font = cx.ty(st.tick_font);
     let measured = prior.as_mut().map(|p| std::mem::take(&mut p.layout.tick_widths)).unwrap_or_default();
-    let (fresh_ticks, tick_widths) = if months.is_some() || !stacked.dates { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), state.zoom.is_none() && matches!(spec.span, Span::Trailing { .. }), cx, &measured) };
+    let sliding = state.zoom.is_none() && matches!(spec.span, Span::Trailing { .. });
+    let resting = (!sliding && in_view && playback_in(model, state, window).is_none()).then(|| {
+        let chip = widget_core::date_chip::place_after(model.hour(), true, plot.x1, Rect::new(plot.x0, 0.0, body.x1, cx.styles.date_chip.height), None, cx);
+        let (a, b) = chip.clearance(cx);
+        widget_core::date_axis::Chip { span: (a - plot.x0, b - plot.x0), hour: model.hour() }
+    });
+    let (fresh_ticks, tick_widths) = if months.is_some() || !stacked.dates { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), (sliding, resting), cx, &measured) };
     let same_ticks = prior.as_ref().is_some_and(|p| p.layout.time_ticks.iter().map(|x| &x.0).eq(fresh_ticks.iter()));
     let time_ticks: Vec<(TimeTick, Option<ShapedText>)> = match prior.as_mut().filter(|_| same_ticks) {
         Some(p) => std::mem::take(&mut p.layout.time_ticks),
@@ -1816,7 +1828,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     }
     let prior_chip = |p: &Prior<'_>| p.layout.playhead.clone();
     let (shown_hour, shown_x) = layout.playback.map_or((model.hour(), plot.x1), |(hour, at)| (hour, layout.to_px(at)));
-    layout.playhead = (in_view && layout.months.is_none()).then(|| date_chip(shown_hour, shown_x, &layout, prior.as_ref().and_then(prior_chip).as_ref(), cx));
+    let resting_chip = |hour: i32, x: f32, l: &ChartLayout, prior: Option<&DateChip>| widget_core::date_chip::place_after(hour, true, x, Rect::new(l.plot.x0, l.axis_band.y0, l.body.x1, l.axis_band.y1), prior, cx);
+    layout.playhead = (in_view && layout.months.is_none()).then(|| {
+        let prior = prior.as_ref().and_then(prior_chip);
+        if layout.playback.is_none() { resting_chip(shown_hour, shown_x, &layout, prior.as_ref()) } else { date_chip(shown_hour, shown_x, &layout, prior.as_ref(), cx) }
+    });
     layout.hover = hover(model, &layout, state, prior.as_ref().and_then(|p| p.layout.hover.as_ref()).and_then(|h| h.chip.as_ref()), cx);
     layout.hidden_ticks = hidden_ticks(&layout, cx);
     if let Some(p) = &prior {
@@ -1862,7 +1878,13 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     let parted = l.form == Form::Lines && model.has_parts();
     dots.retain(|d| l.form != Form::Lines || (parted && Some(&d.key) == nearest.as_ref()));
     let px = l.to_px(at);
-    let chip = Some(date_chip(hour, px, l, prior, cx));
+    let years: Vec<(f32, f32)> = l.time_ticks.iter().filter(|(t, _)| widget_core::date_axis::hidden_by(hour, t)).filter_map(|(t, text)| {
+        let x = l.to_px((i64::from(t.hour) - i64::from(l.origin)) as f32);
+        Some((x, x + text.as_ref()?.width))
+    }).collect();
+    let with_end: Vec<(f32, f32)> = years.iter().copied().chain(l.playhead.as_ref().map(|c| (c.rect.x0, c.rect.x1))).collect();
+    let room = Rect::new(l.plot.x0, l.axis_band.y0, l.body.x1, l.axis_band.y1);
+    let chip = widget_core::date_chip::place_clear(hour, true, px, room, prior, &with_end, cx).or_else(|| widget_core::date_chip::place_clear(hour, true, px, room, prior, &years, cx));
     let held = HoverPlace::held(model, state, hour);
     Some(HoverPlace { hour, at, px, nearest, dots, chip, exact, held })
 }

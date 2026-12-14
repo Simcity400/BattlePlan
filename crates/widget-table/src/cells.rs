@@ -52,7 +52,7 @@ pub struct CellCx<'a, 'b> {
     pub areas: Vec<(crate::layout::TableTarget, Rect)>,
     pub partial: bool,
     pub drawn_value: Option<String>,
-    pub under: Option<String>,
+    pub wraps: bool,
 }
 
 fn magnitude(kind: Kind, v: &Value) -> Option<f64> {
@@ -577,22 +577,11 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     cc.shown(Field::Value, facts::shown(f));
     let tag = country.filter(|_| !f.look.is_missing());
     let flagged = who.and_then(|w| w.art.as_ref()).is_some_and(|a| a.is_flag() || tag.is_some());
-    let flag_only = flagged && (!cc.col.names || !cc.cx.names_fit(&f.drawn, role, right - x));
+    let least = cc.col.least.get(&cc.row).copied().unwrap_or(f.drawn.len());
+    let flag_only = flagged && (!cc.col.names || !cc.cx.names || cc.cx.least_width(&f.drawn, least, role) > right - x);
     let sub = who.and_then(|w| w.sub.as_ref()).map(crate::facts::name_of).filter(|s| s.drawn != f.drawn);
     let sub_style = cc.cx.ty(st.sub_font);
     let name_h = cc.cx.ty(role).line_height;
-    if let Some(under) = cc.under.clone().filter(|_| name_h + sub_style.line_height <= cc.height) {
-        let top = (cc.mid() - f32::midpoint(name_h + sub_style.line_height, 0.0)).round();
-        if !flag_only && let Some(name) = cc.fits(&f.drawn, role, (right - x).max(0.0)) {
-            cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
-        }
-        cc.partial |= flag_only || note.is_some() || sub.is_some();
-        if let Some(line) = cc.fits(&under, st.sub_font, (right - x).max(0.0)) {
-            let quiet = cc.secondary();
-            cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &line)), text: line, ink: quiet });
-        }
-        return format!("{}, {under}", f.drawn);
-    }
     if let Some(sub) = sub.filter(|_| !flag_only && name_h + sub_style.line_height <= cc.height) {
         let top = (cc.mid() - f32::midpoint(name_h + sub_style.line_height, 0.0)).round();
         if let Some(name) = cc.fits(&f.drawn, role, (right - x).max(0.0)) {
@@ -606,7 +595,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         return format!("{}, {}", f.drawn, sub.drawn);
     }
     cc.partial |= flag_only;
-    if !flag_only && status.is_none() && name_h + name_h <= cc.height && let Some(printed) = two_lines(cc, f, note, who.is_some(), (x, right), role, ink) {
+    if !flag_only && status.is_none() && cc.wraps && name_h + name_h <= cc.height && let Some(printed) = two_lines(cc, f, note, who.is_some(), (x, right), role, ink) {
         return printed;
     }
     if let Some(n) = note.filter(|_| who.is_none()) {
@@ -628,22 +617,6 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         printed.push_str(&s);
     }
     printed
-}
-
-pub(crate) fn stacked_line(model: &TableModel, row: usize, columns: &[usize]) -> String {
-    let said = |c: usize| {
-        let facts = facts::compose(model, row, c, None);
-        let f = facts.item(Field::Value)?.text().clone();
-        if f.look == Look::NotApplicable {
-            return None;
-        }
-        let drawn = match model.rows.cell(row, c) {
-            crate::model::TableCell::Hour(v) if !f.look.is_missing() => day_of(v).unwrap_or(f.drawn),
-            _ => f.drawn,
-        };
-        Some(if model.look(c).kind.numeric() { format!("{} {drawn}", model.columns()[c].label) } else { drawn })
-    };
-    columns.iter().filter_map(|&c| said(c)).collect::<Vec<_>>().join(" \u{b7} ")
 }
 
 pub(crate) fn status_mark(marks: &mut Vec<Mark>, mark: StatusMark, r: Rect, colour: Color, stroke: f32) {
@@ -764,7 +737,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
             x += st.icon_gap;
             drawn.push(i.text().exact.clone());
         }
-    } else if cc.col.names && l.items.len() == 1 && !l.arts[0].is_some_and(|a| *a.short == *l.items[0].text().drawn) {
+    } else if cc.col.names && l.items.len() == 1 && !l.arts[0].is_some_and(|a| *a.short == *l.items[0].text().drawn) && cc.cx.least_width(&l.items[0].text().drawn, cc.col.least.get(&cc.row).copied().unwrap_or(l.items[0].text().drawn.len()), st.name_font) <= right - left - st.flag_w - st.flag_gap {
         let (i, a) = (&l.items[0], l.arts[0]);
         let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
         x += cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(0), &facts.art) + st.flag_gap;

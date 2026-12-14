@@ -147,8 +147,33 @@ pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
         _ => None,
     }
     .filter(|_| !says(FrameControl::Time));
-    let said: Vec<String> = content.campaign.iter().cloned().chain(measure).chain(when).collect();
+    let follows = |c: &CountryChip| c.art.as_ref().is_some_and(crate::Art::is_flag) && !c.label.contains(SAID);
+    let country = content.country.as_ref().filter(|c| c.count.is_none() && c.shown.is_none() && !follows(c) && c.art.as_ref().is_none_or(|a| Icon::from_handle(&a.handle).is_none())).filter(|_| content.exported.is_none() && !content.pane && l.controls.iter().all(|p| p.control != FrameControl::Country)).map(|c| c.label.clone());
+    let said: Vec<String> = content.campaign.iter().cloned().chain(country).chain(measure).chain(when).collect();
     (!said.is_empty()).then(|| Scope { text: said.join(" \u{b7} "), note: None })
+}
+
+pub fn header_words(content: &FrameContent, l: &FrameLayout) -> Vec<String> {
+    let measure = content.measure.clone().filter(|_| l.measure.as_ref().is_some_and(|p| matches!(&p.look, Look::Chip { text: Some(_), .. })));
+    std::iter::once(content.title.clone()).chain(measure).chain(l.controls.iter().filter_map(|p| p.label.clone())).filter(|w| !w.is_empty()).collect()
+}
+
+pub fn said_once(scope: Option<Scope>, header: &[String]) -> Option<Scope> {
+    let scope = scope?;
+    let said = |words: &str| header.iter().any(|said| said.eq_ignore_ascii_case(words));
+    let kept: Vec<&str> = scope
+        .text
+        .split(SAID)
+        .filter(|phrase| !said(phrase))
+        .map(|phrase| match phrase.rsplit_once(" By ") {
+            Some((lead, by)) if said(by) => lead,
+            _ => phrase,
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    Some(Scope { text: kept.join(SAID), ..scope })
 }
 
 pub fn foot_height(content: &FootContent<'_>, cx: &Ctx<'_>) -> f32 {
@@ -613,6 +638,32 @@ mod tests {
         assert_eq!(dropped(&elsewhere, &laid(true, true)), Some(Scope { text: "Second Campaign".into(), note: None }), "a widget reading a campaign the top bar does not name says which, at every width");
         let pinned = FrameContent { time: Some(TimeChip::Pinned { hour: Some(hour) }), ..elsewhere };
         assert_eq!(dropped(&pinned, &laid(true, false)), Some(Scope { text: "Second Campaign \u{b7} Pinned 1 Jan 1941".into(), note: None }), "the campaign leads what the foot says the header does not");
+        let spain = widget_data::frame::CountryChip { label: "Nationalist Spain".into(), art: Some(crate::Art::new(format!("{}SPR", crate::art::FLAG_PREFIX), "SPR")), count: None, shown: None };
+        let followed = FrameContent { country: Some(spain), time: Some(TimeChip::Live { playing: false }), measure: None, campaign: None, ..pinned };
+        assert_eq!(dropped(&followed, &laid(true, true)), None, "a folded chip that follows the top bar's country says nothing new");
+        let pinned_country = FrameContent { country: Some(widget_data::frame::CountryChip { label: "United Kingdom \u{b7} Pinned".into(), art: Some(crate::Art::new(format!("{}ENG", crate::art::FLAG_PREFIX), "ENG")), count: None, shown: None }), ..followed.clone() };
+        assert_eq!(dropped(&pinned_country, &laid(true, true)), Some(Scope { text: "United Kingdom \u{b7} Pinned".into(), note: None }), "a pinned country folded into Widget Settings is named in the foot");
+        let group = FrameContent { country: Some(widget_data::frame::CountryChip { label: "Axis".into(), art: None, count: None, shown: None }), ..followed.clone() };
+        assert_eq!(dropped(&group, &laid(true, true)), Some(Scope { text: "Axis".into(), note: None }), "and so is a faction");
+        let top = FrameContent { country: Some(widget_data::frame::CountryChip { label: "Top 10".into(), art: Some(crate::icons::Icon::Globe.art()), count: Some(10), shown: None }), ..followed };
+        assert_eq!(dropped(&top, &laid(true, true)), None, "a Top chip is the scope the foot already counts");
+    }
+
+    #[test]
+    fn the_foot_never_repeats_the_title_or_a_chip_the_header_shows() {
+        use super::{FrameContent, FrameControl, FrameLayout, Look, Placed, Scope, header_words, said_once};
+        let rect = scene_marks::Rect::new(0.0, 0.0, 10.0, 10.0);
+        let chip = |control, label: Option<&str>| Placed { control, rect, hit: rect, look: Look::Chip { text: Some(scene_marks::ShapedText::default()), flag: None, chevron: true, mark: None, glyph: None, date: None }, name: String::new(), label: label.map(str::to_owned) };
+        let laid = FrameLayout { width: 300.0, height: 200.0, stage: 0, body: rect, grip: None, icon: None, back: None, title: None, measure: Some(chip(FrameControl::Measure, None)), summary: None, controls: vec![chip(FrameControl::Country, Some("Axis"))], folded: Vec::new() };
+        let content = FrameContent { title: "Faction Pooled Strength".into(), measure: Some("Factories".into()), ..FrameContent::default() };
+        let header = header_words(&content, &laid);
+        let scope = |text: &str| Some(Scope { text: text.into(), note: None });
+        assert_eq!(said_once(scope("Axis"), &header), None, "a foot that only repeats the header's chip says nothing");
+        assert_eq!(said_once(scope("Top 10 Of 74 Countries \u{b7} Factories"), &header), scope("Top 10 Of 74 Countries"), "the measure the header names is not said again under the picture");
+        assert_eq!(said_once(scope("Top 10 By Factories \u{b7} Aircraft"), &header), scope("Top 10 \u{b7} Aircraft"), "nor as the sort a count is ranked by");
+        assert_eq!(said_once(scope("Faction Pooled Strength \u{b7} 7 Resources"), &header), scope("7 Resources"), "nor the title");
+        let folded = FrameLayout { measure: None, controls: Vec::new(), ..laid };
+        assert_eq!(said_once(scope("Axis \u{b7} Factories"), &header_words(&content, &folded)), scope("Axis \u{b7} Factories"), "what the header folded away is said in the foot");
     }
 
     #[test]

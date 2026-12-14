@@ -1397,7 +1397,7 @@ fn a_pair_flag_with_no_name_beside_it_carries_its_tag_when_its_picture_fails() {
 }
 
 #[test]
-fn meter_rows_show_names_beside_flags_whole_or_not_at_all_and_flags_alone_give_the_track_their_room() {
+fn meter_rows_show_names_beside_flags_whole_cut_after_a_word_or_not_at_all_and_flags_alone_give_the_track_their_room() {
     let kit = Kit::new();
     let flag = |tag: &str, name: &str| Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
     let long = "Grand Duchy of the Western Marches and Isles";
@@ -1412,11 +1412,11 @@ fn meter_rows_show_names_beside_flags_whole_or_not_at_all_and_flags_alone_give_t
         }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
     };
     let (mut named, mut bare) = (0, 0);
-    for w in [1200.0, 900.0, 600.0, 420.0, 330.0] {
+    for w in [1200.0, 900.0, 600.0, 420.0, 330.0, 240.0, 180.0] {
         let d = draw(&kit, &m, w, 300.0);
         let (ves, gdw) = (said(&d, "VES"), said(&d, "GDW"));
         if d.layout.columns.names.named() {
-            assert_eq!((ves.as_str(), gdw.as_str()), ("Vessin", long), "at {w} px names beside flags are whole");
+            assert!(ves == "Vessin" && widget_core::testing::beside_flag(&gdw, long), "at {w} px names beside flags are whole or cut after a word: {ves:?} {gdw:?}");
             named += 1;
         } else {
             assert!(ves.is_empty() && gdw.is_empty(), "at {w} px the flags stand alone together: {ves:?} {gdw:?}");

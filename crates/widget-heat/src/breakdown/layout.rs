@@ -763,11 +763,11 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let last_visible = tops.partition_point(|(t, _)| *t < scroll + whole);
     let drawn = first_visible.saturating_sub(1)..=last_visible;
     let mut pending = Vec::new();
-    let mut names_fit = true;
+    let mut flagged_names: Vec<(String, scene_style::TypeRole, f32)> = Vec::new();
     for (n, (s, &(top, h))) in specs.iter().zip(&tops).enumerate() {
         entries.push(Entry { piece: s.shown.piece.clone(), name: s.shown.name.clone(), span: (top, h) });
         let flag = flag_of(c, s.shown);
-        if !drawn.contains(&n) && (!names_fit || flag.is_none()) {
+        if !drawn.contains(&n) && flag.is_none() {
             continue;
         }
         let mut marks = Vec::new();
@@ -831,14 +831,14 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             x += st.flag_w + st.art_gap;
         }
         let name_room = (right_edge - st.value_gap - x - dot_room).max(0.0);
-        if flagged && names_fit {
-            names_fit = cx.names_fit(&s.shown.name, font, name_room);
+        if flagged {
+            flagged_names.push((s.shown.name.clone(), font, name_room));
         }
         if drawn.contains(&n) {
             pending.push((n, s, top, h, marks, figures, x, name_room, font, flagged, partial, amount));
         }
     }
-    let names = widget_core::ctx::FlagSet::all(names_fit);
+    let names = cx.flag_set_in(flagged_names.iter().map(|(name, font, room)| (name.as_str(), *font, *room)));
     let mut rows = Vec::with_capacity(pending.len());
     for (n, s, top, h, mut marks, figures, x, name_room, font, flagged, partial, amount) in pending {
         let p = &s.shown.piece;
