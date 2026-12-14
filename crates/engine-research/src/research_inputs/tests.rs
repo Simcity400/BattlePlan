@@ -64,7 +64,7 @@ fn fixture(active: bool, applied: bool) -> Vec<u8> {
         (if active {
             7
         } else {
-            cresearch_slot::IDLE_HANDLE
+            engine_sites::FixedToken::IdleResearch.id()
         })
         .to_le_bytes(),
     );

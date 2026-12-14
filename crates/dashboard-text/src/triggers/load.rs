@@ -8,7 +8,6 @@ use super::{
     operands::shown,
 };
 
-const IF: u32 = 0x27C3;
 
 pub(super) enum Unit<'i, 't> {
     One(&'i Item, Child<'t>),
@@ -58,7 +57,7 @@ impl<'a> Evaluator<'_, 'a> {
     fn load_key<'i>(&self, item: &'i Item, out: &mut Vec<Unit<'i, 'a>>) {
         match self.child(item) {
             Ok(None) => {}
-            Ok(Some(Child::Coded(token, _))) if token == IF => {
+            Ok(Some(Child::Coded(token, _))) if engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::ConditionalEffect) == Ok(token) => {
                 out.push(Unit::Chain(self.conditional(item, Key::If)));
             }
             Ok(Some(child)) => out.push(Unit::One(item, child)),

@@ -122,7 +122,7 @@ pub(super) fn capture_with(
     let pointer = usize::try_from(pointer).map_err(|_| "transport subject pointer overflow")?;
     let kind = read::<u32>(memory, at(pointer, crelation::TYPE_ID)?)
         .ok_or("transport subject type unreadable")?;
-    if kind != csubject_relation::TYPE_VALUE {
+    if kind != engine_sites::fixed(engine_sites::FixedToken::SubjectRelation) {
         return Ok(ZeroSubjectInputs {
             relation_type: Some(kind),
             parties: None,
@@ -160,7 +160,7 @@ mod tests {
         bytes[SUBJECT_RELATION..SUBJECT_RELATION + 8].copy_from_slice(&0x300_u64.to_le_bytes());
         bytes[0x300..0x308]
             .copy_from_slice(&(csubject_relation::VTABLE_RVA.0 as u64).to_le_bytes());
-        bytes[0x308..0x30c].copy_from_slice(&csubject_relation::TYPE_VALUE.to_le_bytes());
+        bytes[0x308..0x30c].copy_from_slice(&engine_sites::FixedToken::SubjectRelation.id().to_le_bytes());
         bytes
     }
     #[test]

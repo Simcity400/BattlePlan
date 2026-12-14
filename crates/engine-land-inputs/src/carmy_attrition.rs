@@ -831,7 +831,7 @@ fn at_war(memory: &impl Memory, base: usize, country: usize) -> Field<bool> {
                 .ok_or("attrition relation index invalid")?,
             0,
         )? as usize;
-        if field::<u32>(memory, relation, crelation::TYPE_ID)? == crelation::TENSION_CAP_TYPE {
+        if field::<u32>(memory, relation, crelation::TYPE_ID)? == engine_sites::fixed(engine_sites::FixedToken::WarRelation) {
             return Ok(true);
         }
     }

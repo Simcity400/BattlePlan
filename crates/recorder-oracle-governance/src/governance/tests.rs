@@ -119,7 +119,7 @@ pub(super) fn fixture() -> (DecodedFrame, saved::Pack, CountryRow) {
         peace_conference_participant: 0,
         manpower_residual: 0,
     };
-    let frame = DecodedFrame {
+    let mut frame = DecodedFrame {
         branch: 1,
         hour: 0,
         metrics: Metrics::default(),
@@ -128,6 +128,11 @@ pub(super) fn fixture() -> (DecodedFrame, saved::Pack, CountryRow) {
         })
         .map(Into::into),
     };
+    *frame.tables[TableId::LexicalTokens.index()] =
+        TableView::Complete(TableRows::LexicalTokens(vec![LexicalTokenRow {
+            token: engine_executable::fixed_tokens::FixedToken::IdleResearch.id(),
+            literal: b"empty".to_vec(),
+        }]));
     let pack = saved::Pack {
         countries: BTreeMap::from([(b"AAA".to_vec(), saved::Country::default())]),
         ..Default::default()
@@ -671,11 +676,11 @@ fn idle_research_slot_is_not_equivalent_to_a_new_assignment() {
     *frame.tables[TableId::ResearchSlots.index()] =
         TableView::Complete(TableRows::ResearchSlots(vec![ResearchSlotRow {
             database_index: replay_data::rows::Recorded::Value(
-                (engine_research::cresearch_slot::IDLE_HANDLE) as i32,
+                (engine_executable::fixed_tokens::FixedToken::IdleResearch.id()) as i32,
             ),
             country: 11,
             index: 0,
-            technology_handle: engine_research::cresearch_slot::IDLE_HANDLE,
+            technology_handle: engine_executable::fixed_tokens::FixedToken::IdleResearch.id(),
             technology_present: 0,
             research_speed_raw: 100_000,
             banked_days_raw: 0,
@@ -724,10 +729,10 @@ fn shared_idle_handle_matches_saved_empty_without_a_technology_definition() {
     *frame.tables[TableId::ResearchSlots.index()] =
         TableView::Complete(TableRows::ResearchSlots(vec![ResearchSlotRow {
             database_index: replay_data::rows::Recorded::Value(
-                (engine_research::cresearch_slot::IDLE_HANDLE) as i32,
+                (engine_executable::fixed_tokens::FixedToken::IdleResearch.id()) as i32,
             ),
             country: 11,
-            technology_handle: engine_research::cresearch_slot::IDLE_HANDLE,
+            technology_handle: engine_executable::fixed_tokens::FixedToken::IdleResearch.id(),
             research_speed_raw: engine_research::cresearch_slot::RESEARCH_SPEED_SCALE,
             banked_days_raw: 300_000,
             ..Default::default()

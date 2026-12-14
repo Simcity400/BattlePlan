@@ -165,9 +165,6 @@ pub(super) struct Guarantees {
     pub(super) moved: HashMap<Guarantee, i64>,
 }
 
-fn is_guarantee(key: u128) -> bool {
-    (key >> 16) as u32 == engine_native_parts::cguarantee_relation::TYPE
-}
 
 fn guarantee([first, second, start]: [Option<i64>; 3]) -> Option<Guarantee> {
     Some((first? as u32, second? as u32, start? as i32))
@@ -180,7 +177,8 @@ fn kept(cell: Option<&Kept>) -> Option<i64> {
     }
 }
 
-pub(super) fn guarantees(hour: &Hour<'_>, whole: bool) -> Option<Guarantees> {
+pub(super) fn guarantees(hour: &Hour<'_>, whole: bool, relation: u32) -> Option<Guarantees> {
+    let is_guarantee = |key: u128| (key >> 16) as u32 == relation;
     let table = TableId::RelationTuples;
     if !hour.complete(table) {
         return None;
@@ -205,7 +203,7 @@ pub(super) fn guarantees(hour: &Hour<'_>, whole: bool) -> Option<Guarantees> {
     let rows: Vec<u32> = if whole { view.rows().collect() } else { hour.written_rows(table, Columns::These(&RELATION)) };
     let mut read = HashSet::new();
     for slot in rows {
-        if !read.insert(slot) || !view.key(slot).is_some_and(is_guarantee) {
+        if !read.insert(slot) || !view.key(slot).is_some_and(&is_guarantee) {
             continue;
         }
         let [first, second, start, cancel] = RELATION.map(|column| number(&view, column, slot));

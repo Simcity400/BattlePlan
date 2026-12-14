@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
+use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, label, reason};
@@ -378,6 +379,13 @@ impl Management {
         }
     }
 
+    fn unselected(&self, tokens: &In<'_>, token: u32) -> Result<bool, &'static str> {
+        let unselected = FixedToken::Unselected;
+        let spelling = tokens.find(u128::from(unselected.id())).and_then(|row| tokens.text(self.c.literal, row));
+        spelling.map_or(Err(unselected.unproven()), |spelling| unselected.verify(spelling))?;
+        Ok(!rules::composition_chosen(token, unselected.id()))
+    }
+
     fn spelling(&self, tokens: &In<'_>, token: u32) -> TextValue {
         match tokens.find(u128::from(token)).and_then(|row| tokens.text(self.c.literal, row)) {
             Some(bytes) => std::str::from_utf8(bytes).map_or_else(|_| TextValue::NotRecorded(reason(NOT_TEXT)), |spelling| localised(&self.names, spelling)),
@@ -497,8 +505,12 @@ impl Management {
                         out.text(DESIGN, refit);
                         let after = self.design(at, held, field(5));
                         out.text(AFTER, after);
-                        if let Some(token) = field(6).and_then(|token| u32::try_from(token).ok()).filter(|&token| rules::composition_chosen(token)) {
-                            out.text(TEMPLATE, self.spelling(&tokens, token));
+                        if let Some(token) = field(6).and_then(|token| u32::try_from(token).ok()) {
+                            match self.unselected(&tokens, token) {
+                                Ok(true) => {}
+                                Ok(false) => out.text(TEMPLATE, self.spelling(&tokens, token)),
+                                Err(why) => out.text(TEMPLATE, TextValue::NotRecorded(reason(why))),
+                            }
                         }
                         if let Some(target) = field(2).and_then(|target| u32::try_from(target).ok()).filter(|&target| target != 0) {
                             out.text(PLACE, self.places.port(at, held, &self.designs, target));

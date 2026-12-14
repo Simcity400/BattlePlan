@@ -4,10 +4,18 @@ use recorder_derive_framework::{
     framework::Writers,
 };
 use replay_columnar::{manifest::Status, store::Store};
-use replay_data::rows::{CountryLinkRow, CountryRow, FactionMemberRow, Recorded, SubjectRow, WarRelationRow};
+use replay_data::rows::{CountryLinkRow, CountryRow, FactionMemberRow, LexicalTokenRow, Recorded, SubjectRow, WarRelationRow};
+
+const TEXTS: &[&[u8]] = &[b"x", b"naval_blockade"];
+
+fn blockade_spelling(store: &mut Store, hour: i32) {
+    let blockade = engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation.id();
+    put(store, hour, TableId::LexicalTokens, &[LexicalTokenRow { token: blockade, literal: b"naval_blockade".to_vec() }], Status::Complete);
+}
 
 fn feed(store: &mut Store, hour: i32, currents: Option<&[(u32, u32, i64)]>, war: bool) {
-    store.begin_hour(hour, if hour == 0 { &[b"x"] } else { &[] }).unwrap();
+    store.begin_hour(hour, if hour == 0 { TEXTS } else { &[] }).unwrap();
+    blockade_spelling(store, hour);
     if let Some(currents) = currents {
         let rows: Vec<NavalSupremacyRow> = currents.iter().map(|&(region, country, current)| NavalSupremacyRow { region, country, current, ..Default::default() }).collect();
         put(store, hour, TableId::NavalSupremacy, &rows, Status::Complete);
@@ -115,7 +123,8 @@ fn a_resume_writes_what_a_run_that_never_stopped_writes() {
 }
 
 fn feed_reserved(store: &mut Store, hour: i32, naming: Status) {
-    store.begin_hour(hour, if hour == 0 { &[b"x"] } else { &[] }).unwrap();
+    store.begin_hour(hour, if hour == 0 { TEXTS } else { &[] }).unwrap();
+    blockade_spelling(store, hour);
     put(store, hour, TableId::NavalSupremacy, &[NavalSupremacyRow { region: 7, country: 101, current: 10, ..Default::default() }, NavalSupremacyRow { region: 7, country: 102, current: 5, ..Default::default() }], Status::Complete);
     let ids = [101, 102];
     put(store, hour, TableId::Countries, &ids.map(|id| CountryRow { id, canonical_slot: id - 100, ..Default::default() }), Status::Complete);

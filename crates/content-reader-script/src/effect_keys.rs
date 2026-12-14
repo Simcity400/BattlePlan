@@ -1,5 +1,6 @@
 
 use engine_executable::executable_tables::{RuntimeTable, view};
+use engine_executable::fixed_tokens::FixedToken;
 
 use crate::{key_names::KeyNames, native::{Field, Kind, Shape}, trigger_keys::ScopeStep};
 use content_reader_parser::parser::{Item, c_string};
@@ -13,7 +14,15 @@ pub(crate) mod value_readers;
 pub(crate) const READ_SCRIPT: u64 = 0x140587F40;
 pub(crate) const READ_EFFECT: u64 = 0x140588290;
 pub(crate) const READ_VALUE: u64 = 0x141436660;
-const IF_TOKEN: u32 = 0x27C3;
+fn fixed(token: FixedToken) -> Result<u32, &'static str> {
+    engine_executable::fixed_tokens::check(token)
+}
+
+fn conditional_marker(token: u32) -> bool {
+    [FixedToken::ElseEffect, FixedToken::ElseIfEffect]
+        .into_iter()
+        .any(|marker| fixed(marker) == Ok(token))
+}
 pub static REGISTERED_EFFECTS: RuntimeTable<&'static [(u32, &'static str)]> =
     RuntimeTable::new(|| view(|tables| &tables.registries, |table| &table.effects[..]));
 pub static EFFECT_CLASSES: RuntimeTable<&'static [(u32, u64, u64)]> = RuntimeTable::new(|| {
@@ -101,7 +110,7 @@ pub(crate) fn class_vtable(token: u32) -> Option<u64> {
 pub fn native_class(keyword: &[u8]) -> Option<NativeClass> {
     let token = if keyword.eq_ignore_ascii_case(b"else") || keyword.eq_ignore_ascii_case(b"else_if")
     {
-        IF_TOKEN
+        fixed(FixedToken::ConditionalEffect).ok()?
     } else {
         registered(keyword)?
     };
@@ -155,17 +164,17 @@ pub fn adds_child(item: &Item, names: &KeyNames) -> Result<bool, String> {
 pub fn description_fields(item: &Item) -> Result<Vec<Item>, String> {
     let items = item.value.items().unwrap_or_default();
     let token = if item.keyword_is("else") {
-        Some(key_readers::ELSE_TOKEN)
+        Some(fixed(FixedToken::ElseEffect)?)
     } else if item.keyword_is("else_if") {
-        Some(key_readers::ELSE_IF_TOKEN)
+        Some(fixed(FixedToken::ElseIfEffect)?)
     } else {
         item.keyword().and_then(|key| registered(&key.folded()))
     };
     let Some(token) = token else {
         return Ok(items.to_vec());
     };
-    let class_token = if matches!(token, key_readers::ELSE_TOKEN | key_readers::ELSE_IF_TOKEN) {
-        IF_TOKEN
+    let class_token = if conditional_marker(token) {
+        fixed(FixedToken::ConditionalEffect)?
     } else {
         token
     };
@@ -232,10 +241,10 @@ fn class_shape(readers: (u64, u64), field: &Field<'_>) -> Shape<()> {
 pub fn shape(names: Option<&KeyNames>, field: &Field<'_>) -> Shape<()> {
     let keyword = field.keyword();
     if matches!(keyword.as_deref(), Some(b"else" | b"else_if")) {
-        return class_shape(
-            class(IF_TOKEN).expect("registered conditional effect"),
-            field,
-        );
+        return match fixed(FixedToken::ConditionalEffect) {
+            Ok(token) => class_shape(class(token).expect("registered conditional effect"), field),
+            Err(why) => Shape::Unsettled(why.to_owned()),
+        };
     }
     if let Some(readers) = keyword.as_deref().and_then(registered).and_then(class) {
         return class_shape(readers, field);
@@ -295,7 +304,7 @@ pub(crate) fn synthetic_vocabulary(game: synthetic_game::Executable) -> syntheti
             .iter()
             .find(|&&(kept, _)| kept == name)
             .map(|&(_, token)| token)
-            .or((name == "if").then_some(IF_TOKEN));
+            .or((name == "if").then_some(FixedToken::ConditionalEffect.id()));
         game = match token {
             Some(token) => game.effect_at(token, name, value, keys, class),
             None => game.effect(name, value, keys, class),

@@ -21,10 +21,9 @@ use engine_native_parts::{
     coffer_military_access_relation,
 };
 use crate::{crelation::subject as csubject_relation, cwar_relation};
-use engine_sites::Rva;
+use engine_sites::{FixedToken, Rva};
 
 pub const TYPE_ID: usize = 0x08;
-pub const TENSION_CAP_TYPE: u32 = 0x380a;
 pub const FIRST_COUNTRY: usize = 0x10;
 pub const SECOND_COUNTRY: usize = 0x14;
 pub const START_HOUR: usize = 0x20;
@@ -35,65 +34,26 @@ pub const RETIRED: usize = 0x49;
 
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00d7_9400);
 
-pub const CLASSES: [(Rva, u32); 19] = [
-    (
-        cnaval_blockade_relation::VTABLE_RVA,
-        cnaval_blockade_relation::TYPE,
-    ),
-    (
-        cair_base_access_relation::VTABLE_RVA,
-        cair_base_access_relation::TYPE,
-    ),
-    (
-        coffer_air_base_access_relation::VTABLE_RVA,
-        coffer_air_base_access_relation::TYPE,
-    ),
-    (cguarantee_relation::VTABLE_RVA, cguarantee_relation::TYPE),
-    (
-        cmilitary_access_relation::VTABLE_RVA,
-        cmilitary_access_relation::TYPE,
-    ),
-    (
-        cimprove_relations_relation::VTABLE_RVA,
-        cimprove_relations_relation::TYPE,
-    ),
-    (
-        cnon_aggression_pact_relation::VTABLE_RVA,
-        cnon_aggression_pact_relation::TYPE,
-    ),
-    (
-        coffer_military_access_relation::VTABLE_RVA,
-        coffer_military_access_relation::TYPE,
-    ),
-    (csubject_relation::VTABLE_RVA, csubject_relation::TYPE_VALUE),
-    (
-        cboost_party_popularity_relation::VTABLE_RVA,
-        cboost_party_popularity_relation::TYPE,
-    ),
-    (clend_lease_relation::VTABLE_RVA, clend_lease_relation::TYPE),
-    (cembargo_relation::VTABLE_RVA, cembargo_relation::TYPE),
-    (
-        cequipment_purchase_relation::VTABLE_RVA,
-        cequipment_purchase_relation::TYPE,
-    ),
-    (
-        cmarket_access_rights_relation::VTABLE_RVA,
-        cmarket_access_rights_relation::TYPE,
-    ),
-    (cwar_relation::VTABLE_RVA, cwar_relation::TYPE),
-    (cattache_relation::VTABLE_RVA, cattache_relation::TYPE),
-    (
-        cdocking_rights_relation::VTABLE_RVA,
-        cdocking_rights_relation::TYPE,
-    ),
-    (
-        coffer_docking_rights_relation::VTABLE_RVA,
-        coffer_docking_rights_relation::TYPE,
-    ),
-    (
-        clicence_production_access_relation::VTABLE_RVA,
-        clicence_production_access_relation::TYPE,
-    ),
+pub const CLASSES: [(Rva, FixedToken); 19] = [
+    (cnaval_blockade_relation::VTABLE_RVA, FixedToken::NavalBlockadeRelation),
+    (cair_base_access_relation::VTABLE_RVA, FixedToken::AirBaseAccessRelation),
+    (coffer_air_base_access_relation::VTABLE_RVA, FixedToken::OfferAirBaseAccessRelation),
+    (cguarantee_relation::VTABLE_RVA, FixedToken::GuaranteeRelation),
+    (cmilitary_access_relation::VTABLE_RVA, FixedToken::MilitaryAccessRelation),
+    (cimprove_relations_relation::VTABLE_RVA, FixedToken::ImproveRelationsRelation),
+    (cnon_aggression_pact_relation::VTABLE_RVA, FixedToken::NonAggressionPactRelation),
+    (coffer_military_access_relation::VTABLE_RVA, FixedToken::OfferMilitaryAccessRelation),
+    (csubject_relation::VTABLE_RVA, FixedToken::SubjectRelation),
+    (cboost_party_popularity_relation::VTABLE_RVA, FixedToken::BoostPartyPopularityRelation),
+    (clend_lease_relation::VTABLE_RVA, FixedToken::LendLeaseRelation),
+    (cembargo_relation::VTABLE_RVA, FixedToken::EmbargoRelation),
+    (cequipment_purchase_relation::VTABLE_RVA, FixedToken::EquipmentPurchaseRelation),
+    (cmarket_access_rights_relation::VTABLE_RVA, FixedToken::MarketAccessRightsRelation),
+    (cwar_relation::VTABLE_RVA, FixedToken::WarRelation),
+    (cattache_relation::VTABLE_RVA, FixedToken::AttacheRelation),
+    (cdocking_rights_relation::VTABLE_RVA, FixedToken::DockingRightsRelation),
+    (coffer_docking_rights_relation::VTABLE_RVA, FixedToken::OfferDockingRightsRelation),
+    (clicence_production_access_relation::VTABLE_RVA, FixedToken::LicenceProductionAccessRelation),
 ];
 
 pub const CLASS_VTABLES: [Rva; CLASSES.len()] = {
@@ -106,7 +66,7 @@ pub const CLASS_VTABLES: [Rva; CLASSES.len()] = {
     out
 };
 
-pub fn class_type(vtable_rva: Rva) -> Option<u32> {
+pub fn class_type(vtable_rva: Rva) -> Option<FixedToken> {
     let mut index = 0;
     while index < CLASSES.len() {
         if CLASSES[index].0 == vtable_rva {

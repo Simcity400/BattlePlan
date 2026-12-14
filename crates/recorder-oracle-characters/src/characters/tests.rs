@@ -1281,7 +1281,10 @@ fn nonempty_dictionary_checks_character_and_trait_spellings_and_preserves_missin
 
 #[test]
 fn reserved_trait_formatter_fails_traits_after_independent_leader_comparison() {
-    let (mut frame, pack, country) = fixture();
+    let (mut frame, mut pack, country) = fixture();
+    for character in pack.manager.as_mut().unwrap().characters.values_mut() {
+        character.token = b"long_float".to_vec();
+    }
     let TableView::Complete(TableRows::Characters(rows)) =
         &mut *frame.tables[TableId::Characters.index()]
     else {
@@ -1306,7 +1309,7 @@ fn reserved_trait_formatter_fails_traits_after_independent_leader_comparison() {
             &frame,
             &pack,
             &BTreeMap::from([(102, &country)]),
-            &BTreeMap::from([(0x167, b"script_token".as_slice())]),
+            &BTreeMap::from([(0x167, b"long_float".as_slice())]),
             NO_TRAITS,
             &mut report,
         )

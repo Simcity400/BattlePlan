@@ -28,9 +28,15 @@ fn records(
     for (ordinal, saved) in records.iter().enumerate() {
         let mut row = entry(kind::RECORD, scope, ordinal);
         let fields = if scope == NATIONAL {
-            &[0x4bfe, 0x2e3b, 0x3d2b, 0x4b56, 0x4b58][..]
+            &[
+                FixedToken::NetworkRecordWorth,
+                FixedToken::NetworkRecordStates,
+                FixedToken::NetworkRecordGainFactor,
+                FixedToken::NetworkRecordDetectionFactor,
+                FixedToken::NetworkRecordDetection,
+            ][..]
         } else {
-            &[0x4bfe, 0x2e3b][..]
+            &[FixedToken::NetworkRecordWorth, FixedToken::NetworkRecordStates][..]
         };
         if saved.fields.len() != fields.len() {
             return Err(invalid(
@@ -39,12 +45,8 @@ fn records(
         }
         let mut values = Vec::new();
         for token in fields {
-            let key = tokens.get(token).ok_or_else(|| {
-                invalid(format!(
-                    "network record operand token {token} has no exact recorded spelling"
-                ))
-            })?;
-            let value = saved.fields.get(*key).ok_or_else(|| {
+            let key = fixed(tokens, *token).ok_or_else(|| invalid(token.mismatch()))?;
+            let value = saved.fields.get(key).ok_or_else(|| {
                 invalid(format!(
                     "saved network record lacks {}",
                     String::from_utf8_lossy(key)
@@ -402,8 +404,8 @@ mod tests {
             (0x4bfe, b"owned_worth".as_slice()),
             (0x2e3b, b"states"),
             (0x3d2b, b"intel_network_gain_factor"),
-            (0x4b56, b"enemy_operative_detection_chance"),
-            (0x4b58, b"enemy_operative_detection_chance_factor"),
+            (0x4b56, b"enemy_operative_detection_chance_factor"),
+            (0x4b58, b"enemy_operative_detection_chance"),
         ]);
         let occupied = CountryRow {
             id: 103,

@@ -913,7 +913,7 @@ mod tests {
             self.put(pointer + native::MERGE_AFTER_REPAIR, &rejoin.to_le_bytes());
             self.put(
                 pointer + native::COMPOSITION_TOKEN,
-                &native::NO_AI_COMPOSITION_TOKEN.to_le_bytes(),
+                &engine_sites::FixedToken::Unselected.id().to_le_bytes(),
             );
             self.put(pointer + native::REPAIR_CHILDREN, &[0; 16]);
             for offset in [native::REQUIREMENTS, native::FULFILLMENT] {

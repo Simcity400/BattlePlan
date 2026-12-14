@@ -350,16 +350,17 @@ impl Context<'_, '_> {
         } else {
             kind.nukes
         };
-        let nuke_key = if kind.thermonuclear {
-            engine_native_air::raid_tooltip_operands::THERMONUCLEAR_BOMB_TOKEN
+        let nuke = if kind.thermonuclear {
+            engine_executable::fixed_tokens::FixedToken::ThermonuclearBomb
         } else {
-            engine_native_air::raid_tooltip_operands::NUCLEAR_BOMB_TOKEN
+            engine_executable::fixed_tokens::FixedToken::NuclearBomb
         };
         let name = || {
             self.world
-                .token(nuke_key)
+                .token(nuke.id())
                 .map_err(|why| why.to_string())?
                 .ok_or("nuke name token absent")
+                .and_then(|b| nuke.verify(b).map(|()| b))
                 .and_then(|b| std::str::from_utf8(b).map_err(|_| "nuke token is not UTF8"))
                 .map_err(str::to_owned)
                 .and_then(|key| self.plain(key))
@@ -666,7 +667,7 @@ mod tests {
         let mut frame = frame();
         let mut tokens = frame.complete::<tables::LexicalTokens>().unwrap().to_vec();
         tokens.push(LexicalTokenRow {
-            token: engine_native_air::raid_tooltip_operands::NUCLEAR_BOMB_TOKEN,
+            token: engine_executable::fixed_tokens::FixedToken::NuclearBomb.id(),
             literal: b"nuclear_bomb".to_vec(),
         });
         tokens.sort_by_key(|r| r.token);

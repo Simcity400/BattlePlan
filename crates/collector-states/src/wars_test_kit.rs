@@ -139,12 +139,12 @@ pub fn fixture() -> Vec<u8> {
         1,
     );
     entries64(&mut bytes, O[2], &[WAR2 as u64]);
-    p32(&mut bytes, OTHER + crelation::TYPE_ID, 0x28da);
+    p32(&mut bytes, OTHER + crelation::TYPE_ID, engine_sites::FixedToken::GuaranteeRelation.id());
     p64(&mut bytes, RETIRED, cwar_relation::VTABLE_RVA.0 as u64);
     p32(
         &mut bytes,
         RETIRED + crelation::TYPE_ID,
-        cwar_relation::TYPE,
+        engine_sites::FixedToken::WarRelation.id(),
     );
     bytes[RETIRED + crelation::RETIRED] = 1;
     p32(&mut bytes, RETIRED + crelation::FIRST_COUNTRY, 1);
@@ -164,7 +164,7 @@ pub fn fixture() -> Vec<u8> {
     ] {
         let first = if war == WAR1 { 1u32 } else { 3u32 };
         p64(&mut bytes, war, cwar_relation::VTABLE_RVA.0 as u64);
-        p32(&mut bytes, war + crelation::TYPE_ID, cwar_relation::TYPE);
+        p32(&mut bytes, war + crelation::TYPE_ID, engine_sites::FixedToken::WarRelation.id());
         p32(&mut bytes, war + crelation::FIRST_COUNTRY, first);
         p32(&mut bytes, war + crelation::SECOND_COUNTRY, second);
         p32(&mut bytes, war + crelation::START_HOUR, start as u32);

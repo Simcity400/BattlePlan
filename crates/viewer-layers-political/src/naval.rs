@@ -120,9 +120,10 @@ impl Derived {
             put(&mut self.subjects, subjects, reads::SUBJECTS, &mut moved);
         }
         if parts & reads::TUPLES != 0 {
-            let blockades = match whole(mirrors, TableId::RelationTuples) {
-                Some(rows) => Ok(rows.rows().filter_map(|slot| reads::tuple(rows, columns, slot, naval_dominance::BLOCKADE)).collect()),
-                None => Err(absent(mirrors, TableId::RelationTuples, hour)),
+            let blockades = match (whole(mirrors, TableId::RelationTuples), reads::blockade(whole(mirrors, TableId::LexicalTokens), columns)) {
+                (Some(rows), Ok(blockade)) => Ok(rows.rows().filter_map(|slot| reads::tuple(rows, columns, slot, blockade)).collect()),
+                (Some(_), Err(why)) => Err(why.to_owned()),
+                (None, _) => Err(absent(mirrors, TableId::RelationTuples, hour)),
             };
             put(&mut self.blockades, blockades, reads::TUPLES, &mut moved);
         }
@@ -653,7 +654,10 @@ impl Layer for Naval {
             {
                 parts |= columns.part(table, None);
             }
-            let read = |key: Option<u128>| table != TableId::RelationTuples || key.is_some_and(|key| reads::tuple_kind(key) == naval_dominance::BLOCKADE);
+            let blockade = reads::blockade(mirrors.get(TableId::LexicalTokens), &columns);
+            let read = |key: Option<u128>| {
+                table != TableId::RelationTuples || key.is_some_and(|key| blockade.is_err() || blockade == Ok(reads::tuple_kind(key)))
+            };
             let keys = |keys: Option<&[u128]>, slots: &[u32]| match keys {
                 Some(keys) => keys.iter().any(|&key| read(Some(key))),
                 None => !slots.is_empty() && read(None),

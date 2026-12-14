@@ -54,9 +54,6 @@ pub const VARIANT_MARKET_PRICE: usize = 0x3d0;
 pub const LOW_PRICE_FACTOR_RVA: Rva = Rva(0x33e3350);
 pub const HIGH_PRICE_FACTOR_RVA: Rva = Rva(0x33e3460);
 pub const MARKET_PRICE_FACTOR_RVA: Rva = Rva(0x33e31c8);
-pub const LOW_PRICE_TOKEN: u32 = 0x4ba5;
-pub const NORMAL_PRICE_TOKEN: u32 = 0x77;
-pub const HIGH_PRICE_TOKEN: u32 = 0x4ba7;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Equipment {

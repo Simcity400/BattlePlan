@@ -2,7 +2,6 @@ use super::*;
 use engine_executable::modifier_keys;
 use replay_data::rows::Recorded;
 
-const UNSELECTED_POLICY: u32 = 0x4c17;
 
 pub(super) fn compare(
     frame: &DecodedFrame,
@@ -185,7 +184,7 @@ pub(super) fn compare(
             equal(
                 report,
                 format!("{label}.policy"),
-                if state.policy == UNSELECTED_POLICY {
+                if state.policy == fixed_id(tokens, FixedToken::Unselected)? {
                     None
                 } else {
                     Some(name(state.policy)?.to_vec())

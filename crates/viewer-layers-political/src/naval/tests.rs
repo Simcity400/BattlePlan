@@ -86,7 +86,7 @@ fn record_world(history: &mut BTreeMap<i32, Truth>) -> viewer_layer_core::playhe
     let column = recorded::column;
     static RECORDED: AtomicUsize = AtomicUsize::new(0);
     let name = format!("naval test {}", RECORDED.fetch_add(1, Ordering::Relaxed));
-    recorded::record(&name, 40, |at, store| {
+    recorded::record_naming(&name, 40, &[b"naval_blockade"], |at, store| {
         let write = |store: &mut Store, table: TableId, slot: u32, field: &str, cell: Cell<'_>| store.table(table.index()).unwrap().write(slot, column(table, field), cell).unwrap();
         let supremacy = |store: &mut Store, truth: &mut Truth, slot: u32, key: (u32, u32), current: i64, previous: i64| {
             write(store, TableId::NavalSupremacy, slot, "current", Cell::I64(current));
@@ -103,6 +103,9 @@ fn record_world(history: &mut BTreeMap<i32, Truth>) -> viewer_layer_core::playhe
                     insert(store, TableId::Countries, slot as u32, u128::from(raw));
                     write(store, TableId::Countries, slot as u32, "canonical_slot", Cell::U32(raw - 100));
                 }
+                let blockade = engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation.id();
+                insert(store, TableId::LexicalTokens, 0, u128::from(blockade));
+                write(store, TableId::LexicalTokens, 0, "literal", Cell::Bytes(0));
                 insert(store, TableId::LocalPlayer, 0, 0);
                 write(store, TableId::LocalPlayer, 0, "country", Cell::U32(101));
                 insert(store, TableId::WarRelations, 0, 101 << 32 | 102);

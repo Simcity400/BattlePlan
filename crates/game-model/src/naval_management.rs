@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
 
-pub const UNSELECTED_COMPOSITION: u32 = 0x4c17;
 pub const ANY_CLASS: i32 = -1;
 
-pub fn composition_chosen(token: u32) -> bool {
-    token != UNSELECTED_COMPOSITION
+pub fn composition_chosen(token: u32, unselected: u32) -> bool {
+    token != unselected
 }
 
 pub fn rejoins(target: u64, is_task_force: impl Fn(u64) -> bool) -> Option<u64> {

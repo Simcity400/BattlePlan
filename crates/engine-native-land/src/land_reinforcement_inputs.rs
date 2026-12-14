@@ -659,9 +659,10 @@ pub(crate) fn owned_war_relation(
                 &mut kinds[..read * 4],
             )
             .min(read);
+        let war = engine_sites::fixed(engine_sites::FixedToken::WarRelation);
         if kinds[..typed * 4]
             .chunks_exact(4)
-            .any(|raw| u32::from_le_bytes(raw.try_into().unwrap()) == 0x380a)
+            .any(|raw| u32::from_le_bytes(raw.try_into().unwrap()) == war)
         {
             return Ok(true);
         }

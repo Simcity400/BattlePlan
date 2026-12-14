@@ -33,6 +33,16 @@ impl State {
         if let Some(key) = engine_sites::take_taint() {
             withhold(self.current, key);
         }
+        if let Some(token) = engine_sites::take_fixed_taint()
+            && self.current != TableId::Clock.index()
+        {
+            let _ = WITHHELD_FIXED[self.current].compare_exchange(
+                0,
+                token as usize + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
     }
 }
 
@@ -42,6 +52,13 @@ fn withhold(table: usize, key: engine_sites::Rva) {
     if table != TableId::Clock.index() {
         let _ = WITHHELD[table].compare_exchange(0, key.0 + 1, Ordering::AcqRel, Ordering::Acquire);
     }
+}
+
+static WITHHELD_FIXED: [AtomicUsize; TABLE_COUNT] = [const { AtomicUsize::new(0) }; TABLE_COUNT];
+
+pub fn withheld_fixed(table: TableId) -> Option<engine_sites::FixedToken> {
+    let row = WITHHELD_FIXED[table.index()].load(Ordering::Acquire);
+    row.checked_sub(1).map(|row| engine_sites::FixedToken::ALL[row])
 }
 
 pub fn withheld(table: TableId) -> Option<engine_sites::Rva> {

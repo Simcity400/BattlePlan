@@ -13,7 +13,6 @@ const DEFINITION_INDEX: usize = 0x478;
 const DEFINITIONS: usize = 0x68;
 pub(super) const NULL_DEFINITION_VTABLE_RVA: Rva = Rva(0x029b_5f70);
 pub(super) const NULL_DEFINITION_SINGLETON_RVA: Rva = Rva(0x033e_75a8);
-pub(super) const NULL_DEFINITION_TOKEN: u32 = 0x165;
 
 pub(super) fn native_null_definition(
     memory: &impl Memory,
@@ -25,7 +24,7 @@ pub(super) fn native_null_definition(
         return false;
     };
     if u64::from_le_bytes(header[..8].try_into().unwrap()) != expected as u64
-        || u32::from_le_bytes(header[8..].try_into().unwrap()) != NULL_DEFINITION_TOKEN
+        || u32::from_le_bytes(header[8..].try_into().unwrap()) != engine_sites::fixed(engine_sites::FixedToken::NullDefinition)
     {
         return false;
     }

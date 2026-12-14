@@ -38,11 +38,12 @@ pub static PACT_KINDS: Descriptor = Descriptor {
     missing: "Standard kinds stay named from the recording's localisation even while RelationTuples is empty or unread, and a kind it holds no text for is named in the app's own words with its key in the name note; unsupported or modded relation tokens carry a named refusal instead of a guessed name",
 };
 
-const PACTS_INPUTS: [Input; 4] = [
+const PACTS_INPUTS: [Input; 5] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
     Input { table: TableId::RelationTuples, columns: &["first_country", "second_country", "start_hour", "end_hour"], keyed: false },
+    definitions::LEXICON,
 ];
 
 const KINDS_INPUTS: [Input; 2] = [
@@ -132,6 +133,7 @@ pub struct Pacts {
     links_complete: bool,
     rows: BTreeMap<u128, (u32, u32, i32, i32)>,
     placed: BTreeSet<u64>,
+    lexicon: Lexicon,
 }
 
 impl Default for Pacts {
@@ -151,6 +153,7 @@ impl Default for Pacts {
             links_complete: false,
             rows: BTreeMap::new(),
             placed: BTreeSet::new(),
+            lexicon: Lexicon::default(),
         }
     }
 }
@@ -256,6 +259,12 @@ impl Stream for Pacts {
         let tuples = at.input(3);
         if !tuples.complete() {
             self.dark(Dark::Blind(Arc::from(tuples.refusal())));
+            return;
+        }
+        let tokens = at.input(4);
+        self.lexicon.hour(&tokens);
+        if let Err(why) = self.lexicon.fixed_all(&tokens, &game_model::diplomacy::RELATIONS) {
+            self.dark(Dark::Blind(Arc::from(why)));
             return;
         }
         if let Some(why) = self.holding.refused() {
@@ -456,6 +465,11 @@ impl Fold for PactKinds {
         let tokens = at.input(1);
         let lex_changed = !tokens.quiet() || tokens.moved;
         self.lexicon.hour(&tokens);
+        if let Err(why) = self.lexicon.fixed_all(&tokens, &game_model::diplomacy::RELATIONS) {
+            self.gap(&why);
+            self.seeded = false;
+            return;
+        }
         let kinds_changed = self.update_tuples(&tuples);
         if self.seeded && !kinds_changed && !(lex_changed && !self.counts.is_empty()) {
             return;
@@ -539,12 +553,14 @@ mod tests {
         RelationTupleRow { owner_country: owner, target_country: target, type_id: kind, ordinal: 0, first_country: first, second_country: second, start_hour, end_hour: 0, cancel: 0, retired: 0 }
     }
 
+
     #[test]
     fn pacts_normalizes_deduplicates_tracks_renewals_gaps_and_blind_hours() {
         let campaign = make_campaign!(Facts::default(), 8, vec![(0, 0, 5), (0, 7, 7)], |s, h| {
             snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }, TagNameRow { number: 3, tag: b"KQC".to_vec() }]);
             snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 1, 101), holder("KQB", 2, 2, 102), holder("KQC", 3, 3, 103)]);
             snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 101, canonical_slot: 1 }, CountryLinkRow { id: 102, canonical_slot: 2 }, CountryLinkRow { id: 902, canonical_slot: 2 }, CountryLinkRow { id: 103, canonical_slot: 3 }]);
+            snapshot(s, TableId::LexicalTokens, &dataset::testing::relation_spellings());
             if h == 3 {
                 return;
             }
@@ -631,10 +647,10 @@ mod tests {
         names.insert("DIPLOMACY_MILACC", "Military Access");
         let facts = Facts { names: Arc::new(names), ..Facts::default() };
         let campaign = make_campaign!(facts, 2, vec![(0, 0, 1)], |s, h| {
-            snapshot(s, TableId::LexicalTokens, &[
-                LexicalTokenRow { token: 999_001, literal: b"mod_secret_treaty".to_vec() },
-                LexicalTokenRow { token: BOOST_PARTY_POPULARITY, literal: b"boost_party_popularity".to_vec() },
-            ]);
+            let mut tokens = dataset::testing::relation_spellings();
+            tokens.push(LexicalTokenRow { token: 999_001, literal: b"mod_secret_treaty".to_vec() });
+            tokens.sort_by_key(|row| row.token);
+            snapshot(s, TableId::LexicalTokens, &tokens);
             let rows = if h == 0 {
                 vec![
                     tuple(1, 2, NON_AGGRESSION_PACT, 1, 2, 0),

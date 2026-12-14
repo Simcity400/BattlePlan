@@ -115,7 +115,7 @@ pub fn demand(memory: &impl Memory, base: usize, state: usize) -> Result<Demand,
             .ok_or("war discovery demand overflow")?;
         for index in 0..owned.count {
             let relation = element(memory, owned, index)?;
-            if field::<u32>(memory, relation, crelation::TYPE_ID)? != super::TYPE {
+            if field::<u32>(memory, relation, crelation::TYPE_ID)? != engine_sites::fixed(engine_sites::FixedToken::WarRelation) {
                 continue;
             }
             vtable(memory, base, relation, super::VTABLE_RVA)?;
@@ -422,7 +422,7 @@ fn copy_wars(
         let record = &bytes[index * 53..(index + 1) * 53];
         if pointer(record)
             != engine_sites::at(base, super::VTABLE_RVA).ok_or("war vtable withheld")?
-            || word(&record[8..]) != super::TYPE
+            || word(&record[8..]) != engine_sites::fixed(engine_sites::FixedToken::WarRelation)
         {
             return Err("war overview vtable mismatch");
         }
@@ -886,7 +886,7 @@ fn walk_cached_buffer(
                             }
                         } else {
                             for (index, &source) in pointers[..count].iter().enumerate() {
-                                if word(&types[index * 4..]) == super::TYPE {
+                                if word(&types[index * 4..]) == engine_sites::fixed(engine_sites::FixedToken::WarRelation) {
                                     wars[n] = source;
                                     ordinals[n] = first_ordinal + index as u32;
                                     n += 1;
@@ -1137,7 +1137,7 @@ fn cached_subject(
         return Ok(false);
     }
     vtable(memory, base, pointer, csubject_relation::VTABLE_RVA)?;
-    if field::<u32>(memory, pointer, crelation::TYPE_ID)? != csubject_relation::TYPE_VALUE {
+    if field::<u32>(memory, pointer, crelation::TYPE_ID)? != engine_sites::fixed(engine_sites::FixedToken::SubjectRelation) {
         return Err("war naming subject type mismatch");
     }
     Ok(countries

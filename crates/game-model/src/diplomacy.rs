@@ -1,20 +1,42 @@
-pub const NAVAL_BLOCKADE: u32 = 0x27F8;
-pub const AIR_BASE_ACCESS: u32 = 0x283A;
-pub const OFFER_AIR_BASE_ACCESS: u32 = 0x2855;
-pub const GUARANTEE: u32 = 0x28DA;
-pub const MILITARY_ACCESS: u32 = 0x2934;
-pub const OFFER_MILITARY_ACCESS: u32 = 0x2FC8;
-pub const IMPROVE_RELATIONS: u32 = 0x2CD7;
-pub const NON_AGGRESSION_PACT: u32 = 0x2FBC;
-pub const BOOST_PARTY_POPULARITY: u32 = 0x30ED;
-pub const LEND_LEASE: u32 = 0x314A;
-pub const EMBARGO: u32 = 0x3274;
-pub const EQUIPMENT_PURCHASE: u32 = 0x33E8;
-pub const MARKET_ACCESS_RIGHTS: u32 = 0x3580;
-pub const ATTACHE: u32 = 0x38D9;
-pub const DOCKING_RIGHTS: u32 = 0x3AFA;
-pub const OFFER_DOCKING_RIGHTS: u32 = 0x3AFB;
-pub const LICENCE_PRODUCTION_ACCESS: u32 = 0x4B83;
+use engine_reference_values::fixed_tokens::FixedToken;
+
+pub const NAVAL_BLOCKADE: u32 = FixedToken::NavalBlockadeRelation.id();
+pub const AIR_BASE_ACCESS: u32 = FixedToken::AirBaseAccessRelation.id();
+pub const OFFER_AIR_BASE_ACCESS: u32 = FixedToken::OfferAirBaseAccessRelation.id();
+pub const GUARANTEE: u32 = FixedToken::GuaranteeRelation.id();
+pub const MILITARY_ACCESS: u32 = FixedToken::MilitaryAccessRelation.id();
+pub const OFFER_MILITARY_ACCESS: u32 = FixedToken::OfferMilitaryAccessRelation.id();
+pub const IMPROVE_RELATIONS: u32 = FixedToken::ImproveRelationsRelation.id();
+pub const NON_AGGRESSION_PACT: u32 = FixedToken::NonAggressionPactRelation.id();
+pub const BOOST_PARTY_POPULARITY: u32 = FixedToken::BoostPartyPopularityRelation.id();
+pub const LEND_LEASE: u32 = FixedToken::LendLeaseRelation.id();
+pub const EMBARGO: u32 = FixedToken::EmbargoRelation.id();
+pub const EQUIPMENT_PURCHASE: u32 = FixedToken::EquipmentPurchaseRelation.id();
+pub const MARKET_ACCESS_RIGHTS: u32 = FixedToken::MarketAccessRightsRelation.id();
+pub const ATTACHE: u32 = FixedToken::AttacheRelation.id();
+pub const DOCKING_RIGHTS: u32 = FixedToken::DockingRightsRelation.id();
+pub const OFFER_DOCKING_RIGHTS: u32 = FixedToken::OfferDockingRightsRelation.id();
+pub const LICENCE_PRODUCTION_ACCESS: u32 = FixedToken::LicenceProductionAccessRelation.id();
+
+pub const RELATIONS: [FixedToken; 17] = [
+    FixedToken::NavalBlockadeRelation,
+    FixedToken::AirBaseAccessRelation,
+    FixedToken::OfferAirBaseAccessRelation,
+    FixedToken::GuaranteeRelation,
+    FixedToken::MilitaryAccessRelation,
+    FixedToken::OfferMilitaryAccessRelation,
+    FixedToken::ImproveRelationsRelation,
+    FixedToken::NonAggressionPactRelation,
+    FixedToken::BoostPartyPopularityRelation,
+    FixedToken::LendLeaseRelation,
+    FixedToken::EmbargoRelation,
+    FixedToken::EquipmentPurchaseRelation,
+    FixedToken::MarketAccessRightsRelation,
+    FixedToken::AttacheRelation,
+    FixedToken::DockingRightsRelation,
+    FixedToken::OfferDockingRightsRelation,
+    FixedToken::LicenceProductionAccessRelation,
+];
 
 pub const PACT_TOKENS: [u32; 9] = [
     NON_AGGRESSION_PACT,

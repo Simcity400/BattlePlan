@@ -18,7 +18,6 @@ use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x029d_d388);
 pub const TYPE_ID: usize = 0x08;
-pub use engine_executable::native_values::subject_relation::TYPE_VALUE;
 pub const OVERLORD: usize = 0x10;
 pub const SUBJECT: usize = 0x14;
 pub const START_HOUR: usize = 0x20;
@@ -341,7 +340,7 @@ fn walk_from(
                     }
                     let subject = match batch.subject(at) {
                         Some(subject) => subject,
-                        None => reader.field::<u32>(entry, TYPE_ID)? == TYPE_VALUE,
+                        None => reader.field::<u32>(entry, TYPE_ID)? == engine_sites::fixed(engine_sites::FixedToken::SubjectRelation),
                     };
                     if !subject {
                         continue;
@@ -509,7 +508,7 @@ impl OwnedBatch {
         let mut subjects = [0; BATCH];
         let mut found = 0;
         for (at, bytes) in types[..self.typed * 4].chunks_exact(4).enumerate() {
-            self.subjects[at] = u32::from_le_bytes(bytes.try_into().unwrap()) == TYPE_VALUE;
+            self.subjects[at] = u32::from_le_bytes(bytes.try_into().unwrap()) == engine_sites::fixed(engine_sites::FixedToken::SubjectRelation);
             if self.subjects[at] {
                 subjects[found] = self.entries[at];
                 self.head_of[at] = Some(found as u8);
@@ -848,14 +847,14 @@ impl<'a, M: Memory> Reader<'a, M> {
                 if head.vtable != expected as u64 {
                     return Err("subject relation vtable mismatch");
                 }
-                if head.type_id != TYPE_VALUE {
+                if head.type_id != engine_sites::fixed(engine_sites::FixedToken::SubjectRelation) {
                     return Err("subject matrix contains another relation type");
                 }
                 (head.retired != 0, head.overlord, head.subject)
             }
             None => {
                 self.vtable(pointer, VTABLE_RVA, "subject relation vtable mismatch")?;
-                if self.field::<u32>(pointer, TYPE_ID)? != TYPE_VALUE {
+                if self.field::<u32>(pointer, TYPE_ID)? != engine_sites::fixed(engine_sites::FixedToken::SubjectRelation) {
                     return Err("subject matrix contains another relation type");
                 }
                 (

@@ -19,6 +19,13 @@ pub const PENDING_VARIANT: usize = 0x08;
 pub const PENDING_TARGET_COUNTRY: usize = 0x0c;
 pub const PENDING_TARGET_STATE: usize = 0x10;
 pub const PENDING_IDEOLOGY: usize = 0x18;
-pub const SAVE_TOKENS: [u32; 8] = [
-    0x3d1a, 0x4b20, 0x3d1b, 0x4b21, 0x4b1c, 0x4b1d, 0x4b1e, 0x4b1f,
+pub const SAVE_TOKENS: [engine_sites::FixedToken; 8] = [
+    engine_sites::FixedToken::OperativeBuildNetwork,
+    engine_sites::FixedToken::OperativeQuietNetwork,
+    engine_sites::FixedToken::OperativeCounterIntelligence,
+    engine_sites::FixedToken::OperativeRootOutResistance,
+    engine_sites::FixedToken::OperativeBoostIdeology,
+    engine_sites::FixedToken::OperativeControlTrade,
+    engine_sites::FixedToken::OperativeDiplomaticPressure,
+    engine_sites::FixedToken::OperativePropaganda,
 ];

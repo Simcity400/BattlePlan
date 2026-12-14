@@ -134,11 +134,13 @@ pub fn resource_inputs(
         rows.iter().map(|row| row.state),
         sampled,
     );
-    let infrastructure = token(
-        names,
-        engine_native_parts::cbuilding_database::INFRASTRUCTURE_TOKEN,
-    )
-    .map_err(|reason| invalid(format!("the infrastructure building {reason}")))?;
+    let infrastructure = fixed(names, FixedToken::StateInfrastructureBuilding)
+        .ok_or_else(|| invalid(FixedToken::StateInfrastructureBuilding.mismatch()))
+        .and_then(|literal| {
+            token(names, FixedToken::StateInfrastructureBuilding.id())
+                .map(|_| literal)
+                .map_err(|reason| invalid(format!("the infrastructure building {reason}")))
+        })?;
     let controllers: BTreeMap<u32, u32> = states
         .iter()
         .map(|state| (state.id, state.controller))

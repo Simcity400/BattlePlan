@@ -215,7 +215,7 @@ fn cell_status_fault_is_local_and_partial_subject_preserves_order_and_fault() {
     put32(
         &mut bytes,
         SUBJECT + crelation::TYPE_ID,
-        csubject_relation::TYPE_VALUE,
+        engine_executable::fixed_tokens::FixedToken::SubjectRelation.id(),
     );
     put32(&mut bytes, SUBJECT + crelation::FIRST_COUNTRY, 1);
     put32(&mut bytes, SUBJECT + crelation::SECOND_COUNTRY, 0);

@@ -278,6 +278,7 @@ fn synthetic_projects_campaign(countries: u32, hours: u32) -> Campaign {
             &[
                 LexicalTokenRow { token: 50, literal: b"zz_sp_prism".to_vec() },
                 LexicalTokenRow { token: 51, literal: b"zz_sp_turbine".to_vec() },
+                LexicalTokenRow { token: 0x4c17, literal: b"undefined".to_vec() },
             ],
         );
         snapshot(s, TableId::Characters, &[CharacterRow { id: 77, token: b"zz_sci_maren".to_vec(), ..Default::default() }]);

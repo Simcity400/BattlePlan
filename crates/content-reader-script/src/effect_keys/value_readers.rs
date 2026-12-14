@@ -2,10 +2,7 @@
 use crate::{key_names::KeyNames, native::{Field, Kind, Reader, Shape, Token}, scope::ScopeKind};
 use content_reader_parser::parser::{Item, Operator, Value};
 
-use super::{
-    IF_TOKEN,
-    key_readers::{ELSE_IF_TOKEN, ELSE_TOKEN},
-};
+use super::{FixedToken, conditional_marker, fixed};
 
 mod reader_identity {
     pub(super) const RANDOM_TRAIT_VALUE: u64 = 0x140309020;
@@ -1284,9 +1281,10 @@ fn scope_policy(reader: u64) -> ScopePolicy {
 }
 
 pub(crate) fn read_script_scope(token: u32, enclosing: Option<u32>) -> Option<u32> {
-    let token = match token {
-        ELSE_TOKEN | ELSE_IF_TOKEN => IF_TOKEN,
-        _ => token,
+    let token = if conditional_marker(token) {
+        fixed(FixedToken::ConditionalEffect).ok()?
+    } else {
+        token
     };
     let (_, key_reader) = super::class(token)?;
     match scope_policy(key_reader) {

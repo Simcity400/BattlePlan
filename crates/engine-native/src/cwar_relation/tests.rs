@@ -133,7 +133,7 @@ fn fixture() -> Vec<u8> {
     p32(&mut bytes, OTHER + crelation::TYPE_ID, 0x28da);
     for (war, second) in [(WAR1, 2), (WAR2, 3)] {
         p64(&mut bytes, war, VTABLE_RVA.0 as u64);
-        p32(&mut bytes, war + crelation::TYPE_ID, TYPE);
+        p32(&mut bytes, war + crelation::TYPE_ID, engine_sites::FixedToken::WarRelation.id());
         p32(&mut bytes, war + crelation::FIRST_COUNTRY, 4);
         p32(&mut bytes, war + crelation::SECOND_COUNTRY, second as u32);
         p32(&mut bytes, war + crelation::START_HOUR, i32::MIN as u32);
@@ -1685,7 +1685,7 @@ fn war_census(countries: usize) -> Census {
     for partner in 2..=countries {
         let war = space.alloc(0x168);
         p64(&mut space.bytes, war, VTABLE_RVA.0 as u64);
-        p32(&mut space.bytes, war + crelation::TYPE_ID, TYPE);
+        p32(&mut space.bytes, war + crelation::TYPE_ID, engine_sites::FixedToken::WarRelation.id());
         p32(&mut space.bytes, war + crelation::FIRST_COUNTRY, 1);
         p32(
             &mut space.bytes,

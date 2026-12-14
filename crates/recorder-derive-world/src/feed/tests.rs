@@ -7,12 +7,12 @@ use replay_data::{
         OfferedOption, VerdictEntry, WindowKind, WindowVerdict,
     },
     format::FormatVersion,
-    rows::{CountryCounterInputRow, CountryLinkRow, CountryPowerChangeRow, CountryRow, PoliticsCaptureCoverageRow, PowerAction, PowerCause, PowerCurrency, PowerIdentity, RelationTupleRow},
+    rows::{CountryCounterInputRow, CountryLinkRow, CountryPowerChangeRow, CountryRow, PoliticsCaptureCoverageRow, PowerAction, PowerCause, PowerCurrency, PowerIdentity, RelationTupleRow, LexicalTokenRow},
 };
 
-const TEXTS: &[&[u8]] = &[b"GER", b"POL", b"", b"dec_a"];
+const TEXTS: &[&[u8]] = &[b"GER", b"POL", b"", b"dec_a", b"guarantee"];
 const NONE: u32 = TagHolderRow::NONE;
-const GUARANTEE: u32 = engine_native_parts::cguarantee_relation::TYPE;
+const GUARANTEE: u32 = engine_executable::fixed_tokens::FixedToken::GuaranteeRelation.id();
 
 fn writers() -> Writers {
     let mut writers = Writers::new(vec![Box::new(Feed::default())]);
@@ -119,6 +119,7 @@ fn world(store: &mut Store, hour: i32) {
             testing::put(store, TableId::CountryLinks, &CountryLinkRow { id, canonical_slot: slot }, TEXTS).unwrap();
         }
         testing::put(store, TableId::RelationTuples, &guarantee(1, 2, 0, 1, 2, -50), TEXTS).unwrap();
+        testing::put(store, TableId::LexicalTokens, &LexicalTokenRow { token: GUARANTEE, literal: b"guarantee".to_vec() }, TEXTS).unwrap();
     }
     for (country, owned) in [(1, 5), (2, if hour >= 3 { 0 } else { 3 })] {
         testing::put(store, TableId::CountryCounterInputs, &CountryCounterInputRow { country, owned_state_count: owned, ..CountryCounterInputRow::default() }, TEXTS).unwrap();
@@ -134,7 +135,7 @@ fn world(store: &mut Store, hour: i32) {
 
 fn run(store: &mut Store, writers: &mut Writers, hour: i32, setup: impl FnOnce(&mut Store)) {
     store.begin_hour(hour, if hour == 0 { TEXTS } else { &[] }).unwrap();
-    for table in [TableId::EventFeedHistory, TableId::Countries, TableId::CountryLinks, TableId::CountryCounterInputs, TableId::RelationTuples] {
+    for table in [TableId::EventFeedHistory, TableId::Countries, TableId::CountryLinks, TableId::CountryCounterInputs, TableId::RelationTuples, TableId::LexicalTokens] {
         store.status(table.index(), Status::Complete, true, Some(hour), true).unwrap();
     }
     setup(store);
@@ -300,10 +301,13 @@ fn a_guarantee_is_held_while_a_relation_row_holds_it_and_written_once() {
     for hour in 0..=10 {
         store.begin_hour(hour, if hour == 0 { TEXTS } else { &[] }).unwrap();
         let relations = if hour == 9 { Status::Truncated { missing: 1 } } else { Status::Complete };
-        for table in [TableId::EventFeedHistory, TableId::Countries, TableId::CountryLinks, TableId::CountryCounterInputs] {
+        for table in [TableId::EventFeedHistory, TableId::Countries, TableId::CountryLinks, TableId::CountryCounterInputs, TableId::LexicalTokens] {
             store.status(table.index(), Status::Complete, true, Some(hour), true).unwrap();
         }
         store.status(TableId::RelationTuples.index(), relations, true, Some(hour), true).unwrap();
+        if hour == 0 {
+            testing::put(&mut store, TableId::LexicalTokens, &LexicalTokenRow { token: GUARANTEE, literal: b"guarantee".to_vec() }, TEXTS).unwrap();
+        }
         let put = |store: &mut Store, row: RelationTupleRow| testing::put(store, TableId::RelationTuples, &row, TEXTS).unwrap();
         let gone = |store: &mut Store, row: RelationTupleRow| testing::remove(store, TableId::RelationTuples, key(&row)).unwrap();
         match hour {
@@ -435,7 +439,7 @@ fn an_occurrence_before_the_last_one_read_withholds_the_log() {
 fn a_backlog_read_is_told_apart_from_the_hours_events_and_still_opens_its_cards() {
     let mut store = testing::store();
     store.begin_hour(0, TEXTS).unwrap();
-    for table in [TableId::EventFeedHistory, TableId::Countries, TableId::CountryLinks, TableId::CountryCounterInputs, TableId::RelationTuples] {
+    for table in [TableId::EventFeedHistory, TableId::Countries, TableId::CountryLinks, TableId::CountryCounterInputs, TableId::RelationTuples, TableId::LexicalTokens] {
         store.status(table.index(), Status::Complete, true, Some(0), true).unwrap();
     }
     world(&mut store, 0);

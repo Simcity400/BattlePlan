@@ -1704,7 +1704,7 @@ impl WarImage {
         image.status(SELECTED, 0x21000, 3);
         image.status(RECIPROCAL, 0x31000, 1);
         image.q(CANDIDATE, BASE + cwar_relation::VTABLE_RVA.0);
-        image.d(CANDIDATE + crelation::TYPE_ID, cwar_relation::TYPE);
+        image.d(CANDIDATE + crelation::TYPE_ID, engine_sites::FixedToken::WarRelation.id());
         image.d(CANDIDATE + crelation::FIRST_COUNTRY, 1);
         image.d(CANDIDATE + crelation::SECOND_COUNTRY, 2);
         image.bytes(CANDIDATE + crelation::CANCEL, &[0, 0]);

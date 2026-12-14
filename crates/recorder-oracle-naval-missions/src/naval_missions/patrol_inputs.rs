@@ -12,11 +12,11 @@ pub(super) fn bind(
         return Ok(());
     }
     let lexical = frame.complete::<tables::LexicalTokens>()?;
-    let keys = |tokens: &[u32]| -> io::Result<Vec<&[u8]>> {
+    let keys = |tokens: &[FixedToken]| -> io::Result<Vec<&[u8]>> {
         tokens
             .iter()
             .map(|token| {
-                let mut matches = lexical.iter().filter(|row| row.token == *token);
+                let mut matches = lexical.iter().filter(|row| row.token == token.id());
                 let key = matches
                     .next()
                     .filter(|row| !row.literal.is_empty())
@@ -24,6 +24,7 @@ pub(super) fn bind(
                 if matches.next().is_some() {
                     return Err(invalid("patrol mission save token duplicated"));
                 }
+                token.verify(&key.literal).map_err(invalid)?;
                 Ok(key.literal.as_slice())
             })
             .collect()
@@ -445,14 +446,14 @@ mod tests {
             .chain(engine_native_naval::naval_patrol_inputs::CACHE_SAVE_TOKENS);
         let mut lexical: Vec<_> = tokens
             .zip([
-                b"custom_target".as_slice(),
-                b"custom_progress",
-                b"custom_chance",
-                b"custom_radar",
-                b"custom_air",
+                b"spotting_target".as_slice(),
+                b"spotting_process",
+                b"spotting_speed",
+                b"radar",
+                b"air_superiority",
             ])
             .map(|(token, key)| LexicalTokenRow {
-                token,
+                token: token.id(),
                 literal: key.to_vec(),
             })
             .collect();
@@ -460,7 +461,7 @@ mod tests {
             TableView::Complete(TableRows::LexicalTokens(lexical.clone()));
         *frame.tables[TableId::ReservedCountryNaming.index()] =
             TableView::Complete(TableRows::ReservedCountryNaming(vec![]));
-        let document = SaveDocument::read(b"HOI4txt date=1936.1.1.1 game_unique_id=c version=b countries={X={units={fleet={id={id=1 type=61} task_force={id={id=2 type=61} mission={custom_target={id=91 type=61} custom_progress=-0.00017 custom_chance=0.00001 custom_radar=3 custom_air=2}}}}}}").unwrap();
+        let document = SaveDocument::read(b"HOI4txt date=1936.1.1.1 game_unique_id=c version=b countries={X={units={fleet={id={id=1 type=61} task_force={id={id=2 type=61} mission={spotting_target={id=91 type=61} spotting_process=-0.00017 spotting_speed=0.00001 radar=3 air_superiority=2}}}}}}").unwrap();
         bind(&frame, &document, &mut save).unwrap();
         let key = (2u64 << 32) | 61;
         let parsed = &save.naval_missions.patrol_inputs.as_ref().unwrap()[&key];
@@ -473,6 +474,12 @@ mod tests {
                 .raw,
             300_000
         );
+        let mut renamed = lexical.clone();
+        renamed[0].literal = b"renumbered".to_vec();
+        *frame.tables[TableId::LexicalTokens.index()] =
+            TableView::Complete(TableRows::LexicalTokens(renamed));
+        let refusal = bind(&frame, &document, &mut save).unwrap_err().to_string();
+        assert_eq!(refusal, engine_native_naval::naval_patrol_inputs::SAVE_TOKENS[0].mismatch());
         lexical.push(lexical[0].clone());
         *frame.tables[TableId::LexicalTokens.index()] =
             TableView::Complete(TableRows::LexicalTokens(lexical));

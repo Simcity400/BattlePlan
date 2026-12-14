@@ -206,7 +206,7 @@ fn candidate(
     candidate: usize,
 ) -> Result<[u32; 2], &'static str> {
     verify_vtable(memory, base, candidate, cwar_relation::VTABLE_RVA)?;
-    if value::<u32>(memory, candidate, crelation::TYPE_ID)? != cwar_relation::TYPE {
+    if value::<u32>(memory, candidate, crelation::TYPE_ID)? != engine_sites::proven(engine_sites::FixedToken::WarRelation)? {
         return Err("event feed candidate type mismatch");
     }
     if value::<u8>(memory, candidate, crelation::CANCEL)? != 0

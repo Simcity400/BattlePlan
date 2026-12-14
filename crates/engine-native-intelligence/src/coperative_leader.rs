@@ -1,6 +1,6 @@
 use engine_native_parts::coperative_leader_layout::VTABLE_RVA;
 
-use engine_sites::Rva;
+use engine_sites::{FixedToken, Rva};
 use engine_native_memory::{Memory, cpdx_array::Array, memory::Raw, read, walk::Outcome};
 use engine_native_memory::msvc_string::Literal;
 use engine_native::{ccountry, crelation::subject::{Name, NameWalk}};
@@ -50,13 +50,14 @@ pub const OPERATION_ASSIGNMENT: u32 = 4;
 pub const SET_OWNER_RVA: Rva = Rva(0x00c7_bc30);
 #[cfg(test)]
 pub const SAVE_RVA: usize = 0x00c7_ebf0;
-pub const TOKEN_ASSIGNMENT: u32 = 0x01b7;
-pub const ASSIGNMENT_LITERAL_IDLE: u32 = 0x4a51;
-pub const ASSIGNMENT_LITERAL_TRAINING: u32 = 0x4a52;
-pub const ASSIGNMENT_LITERAL_HIDING: u32 = 0x4a53;
-pub const ASSIGNMENT_LITERAL_MISSION: u32 = 0x394c;
-pub const ASSIGNMENT_LITERAL_OPERATION: u32 = 0x4a50;
-pub const ASSIGNMENT_LITERAL_CAPTURED: u32 = 0x336c;
+pub const ASSIGNMENT_LITERALS: [FixedToken; 6] = [
+    FixedToken::OperativeIdleAssignment,
+    FixedToken::OperativeTrainingAssignment,
+    FixedToken::OperativeHidingAssignment,
+    FixedToken::OperativeMissionAssignment,
+    FixedToken::OperativeOperationAssignment,
+    FixedToken::OperativeCapturedAssignment,
+];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

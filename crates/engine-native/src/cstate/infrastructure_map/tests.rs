@@ -76,7 +76,7 @@ impl World {
         world.put(DEFINITION + template::LOOKUP_ENABLED_CANDIDATE, [1]);
         world.put(DEFINITION + template::DATABASE_ORDINAL, 2_u32.to_le_bytes());
         world.put(DEFINITION + STATE_MAXIMUM, 5_i32.to_le_bytes());
-        world.put(DEFINITION + GROUP, NO_GROUP.to_le_bytes());
+        world.put(DEFINITION + GROUP, engine_sites::FixedToken::NullDefinition.id().to_le_bytes());
         world.put(STATE, ((BASE + cstate::VTABLE_RVA.0) as u64).to_le_bytes());
         world.put(STATE + cstate::ID, 1_u32.to_le_bytes());
         world.put(STATE + cstate::CATEGORY, (CATEGORY as u64).to_le_bytes());

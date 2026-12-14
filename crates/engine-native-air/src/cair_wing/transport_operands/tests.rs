@@ -42,7 +42,7 @@ impl Fixture {
         );
         self.dword(
             pointer + definition::TOKEN,
-            if null { definition::NULL_TOKEN } else { 900 },
+            if null { engine_sites::FixedToken::NullDefinition.id() } else { 900 },
         );
         self.put(pointer + definition::IS_REAL, &[u8::from(!null)]);
     }

@@ -13,7 +13,7 @@ doctest = false
 test-support = ["recorder-derive-framework/test-support"]
 
 [dependencies]
-engine-native-parts.workspace = true
+engine-executable.workspace = true
 content-reader-parser.workspace = true
 content-reader-country-names.workspace = true
 recorder-derive-framework.workspace = true
@@ -36,8 +36,8 @@ content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
+engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-parts = { workspace = true, features = ["layout-fixtures", "test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
@@ -49,8 +49,8 @@ content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
+engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-parts = { workspace = true, features = ["layout-fixtures", "test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }

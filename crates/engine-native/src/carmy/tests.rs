@@ -4356,7 +4356,7 @@ fn exact_organisation_capture_keeps_hostile_later_land_edges_and_independent_ref
     p32(
         b,
         WAR + crate::crelation::TYPE_ID,
-        crate::cwar_relation::TYPE,
+        engine_sites::FixedToken::WarRelation.id(),
     );
     array(b, A1 + cunit::ORDINARY_ROUTE_DATA, 0x1f000, 3);
     p32(b, 0x1f000, 2);

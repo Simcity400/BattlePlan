@@ -20,7 +20,6 @@ pub mod modifiers;
 pub mod movement;
 pub mod naval_modifier_trees;
 pub mod naval_supremacy;
-pub mod nukes;
 pub mod occupation_effect;
 pub mod occupation_map;
 pub mod place_names;

@@ -4,13 +4,14 @@ use std::{
     io,
 };
 
+use engine_reference_values::fixed_tokens::FixedToken;
 use dashboard_text::state_resources::{
     Links, ONE, StateResources, base_amount, infrastructure_factor, resource_bonuses,
 };
 pub use dashboard_text::state_resources::{
     ResourceOperands, building_grants_from, grant_lists, grant_of, resource_operands,
 };
-pub const INFRASTRUCTURE_TOKEN: u32 = engine_native_parts::cbuilding_database::INFRASTRUCTURE_TOKEN;
+pub const INFRASTRUCTURE: FixedToken = FixedToken::StateInfrastructureBuilding;
 use content_reader_layers::ResolvedLayers;
 use content_reader_key_names::buildings::Buildings;
 use content_reader_defines::defines::Defines;
@@ -519,7 +520,9 @@ impl<'a> Hour<'a> {
                 oil_factors.insert(slot, row.factor);
             }
         }
-        let infrastructure_token = INFRASTRUCTURE_TOKEN;
+        let infrastructure_token = INFRASTRUCTURE.id();
+        let spelling = spelled.get(&infrastructure_token).ok_or(INFRASTRUCTURE.unproven())?;
+        INFRASTRUCTURE.verify(spelling)?;
         let infrastructure = building_rows?
             .iter()
             .filter(|row| row.building_type == infrastructure_token)

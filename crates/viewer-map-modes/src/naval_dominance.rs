@@ -14,7 +14,6 @@ use viewer_foundation::visibility::Families;
 
 pub type Fact<T> = Result<T, String>;
 
-pub const BLOCKADE: u32 = 0x27f8;
 
 #[derive(Clone)]
 struct RegionContent {
@@ -263,13 +262,17 @@ impl Relations for FrameRelations<'_> {
     fn blockades(&self) -> Fact<&[(u32, u32)]> {
         self.blockades
             .get_or_init(|| {
+                let blockade = replay_derive::fixed_layout::recorded_fixed(
+                    self.frame,
+                    replay_derive::fixed_layout::FixedToken::NavalBlockadeRelation,
+                )?;
                 let rows = self
                     .frame
                     .complete::<tables::RelationTuples>()
                     .map_err(|e| e.to_string())?;
                 Ok(rows
                     .iter()
-                    .filter(|row| row.type_id == BLOCKADE)
+                    .filter(|row| row.type_id == blockade)
                     .map(|row| (row.first_country, row.second_country))
                     .collect())
             })
@@ -795,7 +798,7 @@ mod tests {
             packets(Recorded::Value(Some(ReverseZeroVisibilityInputs {
                 target: Some(0),
                 subject: Some(ZeroSubjectInputs {
-                    relation_type: Some(engine_executable::native_values::subject_relation::TYPE_VALUE),
+                    relation_type: Some(engine_executable::fixed_tokens::FixedToken::SubjectRelation.id()),
                     parties: Some([Some(11), Some(0)]),
                 }),
                 ..Default::default()

@@ -34,14 +34,12 @@ fn levels(
     let mut projected = Vec::new();
     for row in actual.iter().filter(|row| row.level != 1) {
         let token = match row.level {
-            0 => engine_production::market_ledger::LOW_PRICE_TOKEN,
-            1 => engine_production::market_ledger::NORMAL_PRICE_TOKEN,
-            2 => engine_production::market_ledger::HIGH_PRICE_TOKEN,
+            0 => FixedToken::MarketLowPrice,
+            1 => FixedToken::MarketNormalPrice,
+            2 => FixedToken::MarketHighPrice,
             _ => return Err(invalid("unsupported market price level")),
         };
-        let name = tokens
-            .get(&token)
-            .ok_or_else(|| invalid("market price level token unresolved"))?;
+        let name = fixed(tokens, token).ok_or_else(|| invalid(token.mismatch()))?;
         projected.push((row.variant, name.to_vec()));
     }
     equal(
@@ -668,11 +666,11 @@ mod tests {
     fn market_oracle_projects_only_native_omitted_normal_price_entries() {
         let tokens = BTreeMap::from([
             (
-                engine_production::market_ledger::LOW_PRICE_TOKEN,
+                FixedToken::MarketLowPrice.id(),
                 b"low".as_slice(),
             ),
             (
-                engine_production::market_ledger::HIGH_PRICE_TOKEN,
+                FixedToken::MarketHighPrice.id(),
                 b"high".as_slice(),
             ),
         ]);

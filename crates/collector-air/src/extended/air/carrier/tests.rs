@@ -530,7 +530,7 @@ pub fn coherent_carrier_fixture() -> Vec<u8> {
     kit::put32(
         &mut bytes,
         COHERENT_NULL + definition::TOKEN,
-        definition::NULL_TOKEN,
+        engine_sites::FixedToken::NullDefinition.id(),
     );
     bytes[COHERENT_NULL + definition::IS_REAL] = 0;
 

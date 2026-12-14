@@ -131,8 +131,6 @@ const RAID_SPOTTING: usize = 0x80;
 const RAID_TARGETS: usize = 0x90;
 const RAID_REGION: usize = 0xe8;
 
-pub const RAID_SPOTTING_SAVE_TOKEN: u32 = 0x3bb0;
-pub const RAID_REGION_SAVE_TOKEN: u32 = 0x3c83;
 
 pub fn read_raiding_grid(
     memory: &impl Memory,

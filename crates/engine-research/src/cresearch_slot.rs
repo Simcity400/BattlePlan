@@ -8,7 +8,6 @@ pub const BANKED_DAYS: usize = 0x20;
 pub const APPLIED_DAYS: usize = 0x28;
 pub const RESEARCH_SPEED: usize = 0x38;
 pub const INDEX: usize = 0x40;
-pub use engine_native_memory::cpdx_lexer::IDLE_RESEARCH_TOKEN as IDLE_HANDLE;
 pub const RESEARCH_SPEED_SCALE: i64 = 100_000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +116,7 @@ pub fn decode_raw(
     let technology = usize::try_from(u64::from_le_bytes(raw.owner[8..].try_into().unwrap()))
         .map_err(|_| "research technology address overflow")?;
     if technology == 0 {
-        if technology_handle != IDLE_HANDLE {
+        if technology_handle != engine_sites::fixed(engine_sites::FixedToken::IdleResearch) {
             return Err("idle research slot handle mismatch");
         }
     } else {
@@ -157,11 +156,11 @@ mod tests {
     fn idle_slot_requires_the_shared_empty_handle() {
         let mut raw = Raw::default();
         raw.header[..8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
-        raw.header[8..].copy_from_slice(&IDLE_HANDLE.to_le_bytes());
+        raw.header[8..].copy_from_slice(&engine_sites::FixedToken::IdleResearch.id().to_le_bytes());
         let idle = decode_raw(0, 0, 7, &raw, None).unwrap();
-        assert_eq!(idle.technology_handle, IDLE_HANDLE);
+        assert_eq!(idle.technology_handle, engine_sites::FixedToken::IdleResearch.id());
         assert_eq!(idle.technology_present, 0);
-        for handle in [0, IDLE_HANDLE - 1, IDLE_HANDLE + 1] {
+        for handle in [0, engine_sites::FixedToken::IdleResearch.id() - 1, engine_sites::FixedToken::IdleResearch.id() + 1] {
             raw.header[8..].copy_from_slice(&handle.to_le_bytes());
             assert_eq!(
                 decode_raw(0, 0, 7, &raw, None),

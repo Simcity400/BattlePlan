@@ -3,10 +3,6 @@ use engine_sites::Rva;
 use crate::{Memory, msvc_string, read, read_slice, walk::Outcome};
 use std::sync::atomic::{Ordering, compiler_fence};
 
-pub const IDLE_RESEARCH_TOKEN: u32 = 0x2a4e;
-
-pub const MAXIMUM_SPEED_TOKEN: u32 = 0x2eb2;
-
 pub const INITIALIZED_RVA: Rva = Rva(0x0368f570);
 pub const MAX_TOKEN_ID_RVA: Rva = Rva(0x0368f574);
 pub const STATIC_MAX_TOKEN_ID_RVA: Rva = Rva(0x0368f57c);
@@ -19,7 +15,6 @@ pub const TOKEN_ALLOCATION_RVA: Rva = TOKEN_NAMES_RVA.after(8);
 pub const TOKEN_CAPACITY_RVA: Rva = Rva(0x0368f5ac);
 pub const TOKEN_NAME_STRIDE: usize = 0x20;
 pub const ADD_DYNAMIC_TOKEN_RVA: Rva = Rva(0x0253ded0);
-pub const FIXED15_TOKEN: u32 = 0x167;
 
 const WITNESS_MEMBERS: [Rva; 8] = [
     MAX_TOKEN_ID_RVA,

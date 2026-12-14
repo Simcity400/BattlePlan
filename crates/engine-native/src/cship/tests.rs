@@ -1212,12 +1212,12 @@ fn native_null_model_fixture() -> Vec<u8> {
     dword(
         &mut bytes,
         DEFINITIONS[0] + cequipment_type::TOKEN,
-        hull_variant::NULL_DEFINITION_TOKEN,
+        engine_sites::FixedToken::NullDefinition.id(),
     );
     dword(
         &mut bytes,
         VARIANTS[0] + cequipment_variant::EQUIPMENT_TOKEN,
-        hull_variant::NULL_DEFINITION_TOKEN,
+        engine_sites::FixedToken::NullDefinition.id(),
     );
     dword(
         &mut bytes,

@@ -136,12 +136,13 @@ impl NuclearTypes {
             None => UNNAMED.to_owned(),
             Some(token) => {
                 let spelling = tokens
-                    .find(u128::from(token))
+                    .find(u128::from(token.id()))
                     .and_then(|slot| tokens.text(self.literal, slot))
                     .filter(|bytes| !bytes.is_empty())
                     .and_then(|bytes| std::str::from_utf8(bytes).ok());
-                match spelling {
-                    Some(spelling) => localised_label(&self.names, spelling, UNAVAILABLE),
+                match spelling.map(|spelling| token.verify(spelling.as_bytes()).map(|()| spelling)) {
+                    Some(Ok(spelling)) => localised_label(&self.names, spelling, UNAVAILABLE),
+                    Some(Err(refusal)) => refusal.to_owned(),
                     None => UNAVAILABLE.to_owned(),
                 }
             }

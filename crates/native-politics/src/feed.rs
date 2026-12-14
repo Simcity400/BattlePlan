@@ -14,6 +14,7 @@ use game_model::decisions::{CostAccumulator, CostReading, CurrencyCost, Lifecycl
 use game_model::factions as faction_rules;
 use game_model::guarantees;
 use game_model::nuclear_strikes;
+use engine_reference_values::fixed_tokens::FixedToken;
 use game_model::special_projects::{self, HistoryEntry};
 use game_model::subjects::{self, SubjectRelation};
 use game_model::war_transitions::{
@@ -1811,7 +1812,8 @@ impl Feed {
     fn weapon(&self, tokens: &In<'_>, nuke_type: Option<i64>) -> NameKey {
         let Some(ordinal) = nuke_type.and_then(|ordinal| u32::try_from(ordinal).ok()) else { return kept(&TextValue::NotRecorded(reason("The strike's nuclear type was not recorded"))) };
         let Some(token) = game_model::nukes::type_token(ordinal) else { return kept(&TextValue::NotRecorded(reason("This nuclear weapon is not one the game names"))) };
-        match self.lexicon.spelling(tokens, token) {
+        match self.lexicon.spelling(tokens, token.id()) {
+            Ok(Some(spelled)) if !token.spells(spelled.as_bytes()) => kept(&TextValue::NotRecorded(reason(token.mismatch()))),
             Ok(Some(spelled)) => code(words::WEAPON, [spelling(spelled)]),
             Ok(None) => kept(&TextValue::NotRecorded(reason("This nuclear weapon's name was not recorded"))),
             Err(why) => kept(&TextValue::NotRecorded(reason(&why))),
@@ -2465,6 +2467,13 @@ impl Feed {
         if !history.complete() {
             return;
         }
+        let marker = match self.lexicon.fixed(tokens, FixedToken::Unselected) {
+            Ok(marker) => marker,
+            Err(why) => {
+                dark.push(why);
+                return;
+            }
+        };
         let slice_rows = if scan_all { slices.rows() } else { slices.touched() };
         let mut updated_owners: Vec<(u32, i32)> = Vec::new();
         for (row, key) in slice_rows {
@@ -2501,7 +2510,7 @@ impl Feed {
                         .filter(|&&(_, offset, not_completed)| special_projects::is_project_completed(offset, not_completed))
                         .map(|&(def, _, _)| (def, ps))
                 });
-                for completion in special_projects::collect_completions(&mut self.seen_completions, first, h_stamp, owner, local, &entries, completed_project) {
+                for completion in special_projects::collect_completions(&mut self.seen_completions, first, h_stamp, owner, local, &entries, completed_project, marker) {
                     let date = completion.date.min(at_hour);
                     let actor = if links_ok {
                         match self.link(links, owner) {

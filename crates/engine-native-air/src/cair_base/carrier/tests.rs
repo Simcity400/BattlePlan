@@ -114,7 +114,7 @@ impl Fixture {
         result.qword(DEFINITIONS, NULL_DEFINITION as u64);
         result.qword(DEFINITIONS + 8, GLOBAL as u64);
         result.qword(definition::NULL_OBJECT_RVA.0, NULL_DEFINITION as u64);
-        result.definition(NULL_DEFINITION, definition::NULL_TOKEN, false);
+        result.definition(NULL_DEFINITION, engine_sites::FixedToken::NullDefinition.id(), false);
         result.dword(NULL_DEFINITION + TYPE_INDEX, (-17i32) as u32);
         result
     }

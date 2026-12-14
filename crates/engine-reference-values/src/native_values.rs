@@ -22,10 +22,6 @@ pub mod dlc_feature {
     pub const BY_BLOOD_ALONE: u32 = 0x0000_0100;
 }
 
-pub mod subject_relation {
-    pub const TYPE_VALUE: u32 = 0x30d1;
-}
-
 pub mod fuel_status {
     pub const QUANTITY_SCALE: i64 = 32_768;
     pub const MODIFIER_SCALE: i64 = 100_000;

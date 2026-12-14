@@ -50,6 +50,7 @@ pub struct Executable {
     keywords: BTreeMap<u32, &'static str>,
     modifiers: Vec<&'static str>,
     pinned: bool,
+    unproven: Vec<engine_executable::fixed_tokens::FixedToken>,
     registries: RegistryTables,
     auxiliary: AuxiliaryTables,
     variables: VariableTables,
@@ -76,6 +77,7 @@ impl Executable {
             keywords: BTreeMap::new(),
             modifiers: Vec::new(),
             pinned: false,
+            unproven: Vec::new(),
             registries: RegistryTables::default(),
             auxiliary: AuxiliaryTables {
                 equipment_categories: Ok(Vec::new()),
@@ -124,11 +126,11 @@ impl Executable {
         self
     }
 
-    pub fn fixed_layout(token_ids: &[u32]) -> Self {
-        token_ids
+    pub fn fixed_layout(tokens: &[engine_executable::fixed_tokens::FixedToken]) -> Self {
+        tokens
             .iter()
-            .fold(Self::empty(), |game, &id| {
-                game.keyword(id, &format!("synthetic_token_{id}"))
+            .fold(Self::empty(), |game, token| {
+                game.keyword(token.id(), &format!("synthetic_token_{}", token.id()))
             })
             .modifiers(
                 (0..engine_executable::build::FIXED_MODIFIER_GAP)
@@ -210,6 +212,11 @@ impl Executable {
 
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
+        self
+    }
+
+    pub fn unproven(mut self, token: engine_executable::fixed_tokens::FixedToken) -> Self {
+        self.unproven.push(token);
         self
     }
 
@@ -402,10 +409,13 @@ impl Executable {
             identity: self.identity.clone(),
             version: present(withheld(Part::Version), || self.version.clone()),
             keywords: present(withheld(Part::Keywords), || {
-                synthetic::keyword_table(
-                    self.keywords.iter().map(|(&id, &name)| (id, name)).collect(),
-                    self.modifiers.clone(),
-                    self.pinned,
+                synthetic::prove_fixed_rows(
+                    synthetic::keyword_table(
+                        self.keywords.iter().map(|(&id, &name)| (id, name)).collect(),
+                        self.modifiers.clone(),
+                        self.pinned,
+                    ),
+                    &self.unproven,
                 )
             }),
             registries: present(withheld(Part::Registries), || self.registries),

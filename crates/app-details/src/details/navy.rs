@@ -291,7 +291,7 @@ mod tests {
             row(REFIT_LABEL, "Zed Class"),
             row(AFTER_LABEL, m::NONE),
         ];
-        if game_model::naval_management::composition_chosen(first.composition_token) {
+        if game_model::naval_management::composition_chosen(first.composition_token, engine_executable::fixed_tokens::FixedToken::Unselected.id()) {
             out.push(row(TEMPLATE_LABEL, "Screening Line"));
         }
         out.extend([

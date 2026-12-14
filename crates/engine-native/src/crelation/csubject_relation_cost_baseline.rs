@@ -93,7 +93,7 @@ fn walk_from(
                     if entry == 0 {
                         return Err("null subject relation root entry");
                     }
-                    if reader.field::<u32>(entry, TYPE_ID)? != TYPE_VALUE {
+                    if reader.field::<u32>(entry, TYPE_ID)? != engine_sites::fixed(engine_sites::FixedToken::SubjectRelation) {
                         continue;
                     }
                     entry
@@ -153,7 +153,7 @@ fn relation<M: Memory>(
     pass: &mut Pass<'_>,
 ) -> Result<Option<Row>, &'static str> {
     reader.vtable(pointer, VTABLE_RVA, "subject relation vtable mismatch")?;
-    if reader.field::<u32>(pointer, TYPE_ID)? != TYPE_VALUE {
+    if reader.field::<u32>(pointer, TYPE_ID)? != engine_sites::fixed(engine_sites::FixedToken::SubjectRelation) {
         return Err("subject matrix contains another relation type");
     }
     let retired = reader.field::<u8>(pointer, crelation::RETIRED)? != 0;

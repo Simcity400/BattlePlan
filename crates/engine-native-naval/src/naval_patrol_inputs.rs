@@ -14,8 +14,15 @@ pub const SUBMARINE_VISIBILITY: usize = 0x150;
 pub const FORMATION_CLASS: usize = 0x4b8;
 pub const RADAR_CACHE: usize = 0x20;
 pub const AIR_CACHE: usize = 0x28;
-pub const SAVE_TOKENS: [u32; 3] = [0x3bad, 0x3bb0, 0x3bc4];
-pub const CACHE_SAVE_TOKENS: [u32; 2] = [0x2fcd, 0x302f];
+pub const SAVE_TOKENS: [engine_sites::FixedToken; 3] = [
+    engine_sites::FixedToken::PatrolTarget,
+    engine_sites::FixedToken::NavalMissionSpotting,
+    engine_sites::FixedToken::PatrolSpottingChance,
+];
+pub const CACHE_SAVE_TOKENS: [engine_sites::FixedToken; 2] = [
+    engine_sites::FixedToken::PatrolRadarCache,
+    engine_sites::FixedToken::PatrolAirCache,
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Operands {

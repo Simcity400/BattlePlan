@@ -79,8 +79,11 @@ pub fn keyword_table(
     }
 }
 
-pub fn check_fixed_keyword_row(mut table: KeywordTables, id: u32) -> KeywordTables {
-    table.verify_test_row(id);
+pub fn prove_fixed_rows(
+    mut table: KeywordTables,
+    unproven: &[crate::fixed_tokens::FixedToken],
+) -> KeywordTables {
+    table.prove_fixed_rows(unproven);
     table
 }
 

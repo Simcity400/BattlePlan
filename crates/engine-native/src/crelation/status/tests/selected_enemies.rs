@@ -1,4 +1,5 @@
 use super::*;
+use engine_native_parts::cmilitary_access_relation;
 use std::cell::RefCell;
 
 struct Trace<'a> {
@@ -62,7 +63,7 @@ fn required_enemy_fixture(retired: bool) -> Vec<u8> {
             &mut bytes,
             WAR,
             cwar_relation::VTABLE_RVA,
-            cwar_relation::TYPE,
+            engine_sites::FixedToken::WarRelation.id(),
             2,
             3,
         );
@@ -75,7 +76,7 @@ fn required_enemy_fixture(retired: bool) -> Vec<u8> {
         &mut bytes,
         RELATION[1],
         cmilitary_access_relation::VTABLE_RVA,
-        cmilitary_access_relation::TYPE,
+        engine_sites::FixedToken::MilitaryAccessRelation.id(),
         3,
         1,
     );

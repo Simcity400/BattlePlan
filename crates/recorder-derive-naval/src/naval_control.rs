@@ -36,6 +36,7 @@ const READS: &[Read] = &[
     Read { table: TableId::AirCountryRelations, columns: Columns::Every, watch: Watch::Changed, required: true },
     Read { table: TableId::ReservedCountryNaming, columns: Columns::These(&NAMING), watch: Watch::Changed, required: false },
     Read { table: TableId::CountryCounterInputs, columns: Columns::These(&COUNTERS), watch: Watch::Changed, required: false },
+    Read { table: TableId::LexicalTokens, columns: Columns::These(&[0]), watch: Watch::Changed, required: false },
 ];
 const RELATIONS: std::ops::Range<usize> = 1..8;
 const RESERVED: std::ops::Range<usize> = 8..10;
@@ -79,7 +80,7 @@ struct Concerned {
 }
 
 impl Concerned {
-    fn read(frame: &DecodedFrame, links: &BTreeMap<u32, u32>) -> Self {
+    fn read(frame: &DecodedFrame, links: &BTreeMap<u32, u32>, blockade: u32) -> Self {
         let slot = |raw: u32| if raw == 0 { Some(0) } else { links.get(&raw).copied() };
         let mut out = Self::default();
         let relate = |a: Option<u32>, b: Option<u32>, both: bool, out: &mut Self| {
@@ -109,7 +110,7 @@ impl Concerned {
             }
         }
         if let Ok(rows) = frame.complete::<tables::RelationTuples>() {
-            for row in rows.iter().filter(|row| row.type_id == naval_region_control::NAVAL_BLOCKADE_RELATION_TYPE) {
+            for row in rows.iter().filter(|row| row.type_id == blockade) {
                 relate(slot(row.first_country), slot(row.second_country), false, &mut out);
             }
         }
@@ -269,6 +270,14 @@ impl Writer for NavalControl {
             self.rebuild = true;
             return Ok(());
         }
+        let blockade = match hour.fixed(engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation) {
+            Ok(blockade) => blockade,
+            Err(why) => {
+                out.unavailable(table, why.to_string().as_bytes());
+                self.rebuild = true;
+                return Ok(());
+            }
+        };
         let links_view = hour.table(TableId::CountryLinks);
         let blockade_tuple_changed = || {
             let changes = hour.changes(TableId::RelationTuples);
@@ -278,7 +287,7 @@ impl Writer for NavalControl {
             if !changes.present {
                 return false;
             }
-            let is_blockade = |key: u128| ((key >> 16) as u32) == naval_region_control::NAVAL_BLOCKADE_RELATION_TYPE;
+            let is_blockade = |key: u128| ((key >> 16) as u32) == blockade;
             if hour.deleted_keys(TableId::RelationTuples).any(is_blockade) {
                 return true;
             }
@@ -341,7 +350,7 @@ impl Writer for NavalControl {
         let links: BTreeMap<u32, u32> = frame.complete::<tables::CountryLinks>()?.iter().map(|row| (row.id, row.canonical_slot)).collect();
         let live: BTreeSet<u32> = links.values().copied().collect();
         let world = World::new(&frame, &links);
-        let concerned = Concerned::read(&frame, &links);
+        let concerned = Concerned::read(&frame, &links, blockade);
         let mut contexts = HashMap::new();
         for region in regions {
             let rows = match Self::region(&world, &mut contexts, &frame, &links, &live, &concerned, region) {

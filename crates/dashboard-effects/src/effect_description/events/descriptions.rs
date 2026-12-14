@@ -849,6 +849,7 @@ impl Renderer<'_, '_, '_> {
     }
 
     fn option_has_dependent_tooltip(&mut self, body: &[Item]) -> Result<bool, String> {
+        let dependent = engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::DependentOptionTooltip)?;
         let mut pending = vec![body.to_vec()];
         while let Some(body) = pending.pop() {
             for (item, branches) in self.attached(&body, false) {
@@ -858,7 +859,7 @@ impl Renderer<'_, '_, '_> {
                 if item
                     .keyword()
                     .and_then(|key| content_reader_script::effect_keys::registered(&key.folded()))
-                    == Some(DEPENDENT_OPTION_TOOLTIP_TOKEN)
+                    == Some(dependent)
                 {
                     return Ok(true);
                 }

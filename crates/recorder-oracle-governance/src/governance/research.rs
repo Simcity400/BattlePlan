@@ -295,6 +295,11 @@ pub(super) fn compare_research_slots(
     report: &mut Report,
 ) -> io::Result<()> {
     let slots = complete::<tables::ResearchSlots>(frame)?;
+    let idle = FixedToken::IdleResearch.id();
+    let empty = match slots.iter().any(|row| row.technology_handle == idle) {
+        true => recorded_fixed(frame, FixedToken::IdleResearch)?,
+        false => &[],
+    };
     type ResearchSlotValues<'a> = (&'a [u8], i64, i64, i64);
     let mut captured_slots: BTreeMap<&[u8], Vec<ResearchSlotValues<'_>>> = BTreeMap::new();
     let mut slot_indices: BTreeMap<&[u8], BTreeSet<u32>> = BTreeMap::new();
@@ -306,8 +311,8 @@ pub(super) fn compare_research_slots(
         if !slot_indices.entry(tag).or_default().insert(row.index) {
             return Err(invalid("duplicate research slot index"));
         }
-        let token = if row.technology_handle == engine_research::cresearch_slot::IDLE_HANDLE {
-            b"empty".as_slice()
+        let token = if row.technology_handle == idle {
+            empty
         } else {
             let definition = dictionary
                 .get(
@@ -360,10 +365,8 @@ pub(super) fn compare_research_slots(
                             .is_ok_and(|owner| owner == tag.as_slice())
                     })
                     .map(|row| {
-                        let token = if row.technology_handle
-                            == engine_research::cresearch_slot::IDLE_HANDLE
-                        {
-                            b"empty".as_slice()
+                        let token = if row.technology_handle == idle {
+                            empty
                         } else {
                             dictionary[&(*row
                                 .database_index

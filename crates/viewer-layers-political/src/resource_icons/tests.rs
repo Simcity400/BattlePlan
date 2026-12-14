@@ -196,7 +196,10 @@ fn rows_of(frame: &DecodedFrame, table: TableId) -> &TableRows {
 }
 
 fn campaign(name: &str, refuse: bool) -> (Units, Vec<DecodedFrame>) {
-    let first = fixture::frame();
+    campaign_from(fixture::frame(), name, refuse)
+}
+
+fn campaign_from(first: DecodedFrame, name: &str, refuse: bool) -> (Units, Vec<DecodedFrame>) {
     let strings = strings_of(&first, &TABLES);
     let mut frames = vec![first];
     let kinds = replay_recording::schema::schema().unwrap();
@@ -351,3 +354,15 @@ fn the_window_takes_the_layers_icons_in_the_resources_mode_and_todays_where_it_d
     assert_eq!(left, LeftToLayers::default(), "in another mode the layer draws nothing");
 }
 
+#[test]
+fn a_renamed_infrastructure_keyword_refuses_every_icon_by_its_row() {
+    let infrastructure = engine_executable::fixed_tokens::FixedToken::StateInfrastructureBuilding;
+    let mut first = fixture::frame();
+    let mut tokens = first.complete::<tables::LexicalTokens>().unwrap().to_vec();
+    tokens.iter_mut().find(|row| row.token == infrastructure.id()).expect("the fixture spells infrastructure").literal = b"infrastructure_renamed".to_vec();
+    fixture::put(&mut first, TableRows::LexicalTokens(tokens));
+    let (units, _) = campaign_from(first, "resource icons, renamed infrastructure", false);
+    let side = side(units, content());
+    let refused = layer(&side).icons().map(|icons| icons.len()).expect_err("a renamed infrastructure keyword");
+    assert_eq!(refused, infrastructure.mismatch());
+}

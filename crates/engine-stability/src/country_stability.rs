@@ -1019,7 +1019,7 @@ fn war_flags<M: Memory>(
                 .try_into()
                 .unwrap(),
         );
-        if type_id == cattache_relation::TYPE {
+        if type_id == engine_sites::fixed(engine_sites::FixedToken::AttacheRelation) {
             if let Some(expected_vtable) = attache_vtable {
                 if u64::from_le_bytes(prefix[..8].try_into().unwrap()) != expected_vtable {
                     attache_unknown = true;
@@ -1038,7 +1038,7 @@ fn war_flags<M: Memory>(
             }
             return Ok(());
         }
-        if type_id != cwar_relation::TYPE {
+        if type_id != engine_sites::fixed(engine_sites::FixedToken::WarRelation) {
             return Ok(());
         }
         if u64::from_le_bytes(prefix[..8].try_into().unwrap()) != war_vtable {

@@ -330,6 +330,36 @@ class TestSupportBranch(unittest.TestCase):
         self.assertEqual(rust({LIB: text}, LIB)["test-support-branch"], [8])
 
 
+class FixedTokenRule(unittest.TestCase):
+    def test_keyword_numbers_outside_the_table_and_tests_are_found(self):
+        text = (
+            "const BLOCKADE: u32 = 0x27F8;\n"
+            "const SAVE: [u32; 2] = [0x3bad, 0x3bb0];\n"
+            "fn a(t: u32) -> bool { t == 0x380a || 0x4c17 != t }\n"
+            "fn b(t: u32) -> u8 { match t { 0x3BE4 | 0x37DC => 1, _ => 0 } }\n"
+            "fn c(t: u32) -> bool { matches!(t, 0x4967 | 0x49DA) }\n"
+            "fn d() -> &'static [u32] { &[0x4bfe, 0x2e3b] }\n"
+        )
+        self.assertEqual(rust({LIB: text}, LIB)["fixed-token"], [1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6])
+
+    def test_masks_offsets_bytes_arithmetic_tests_and_the_table_pass(self):
+        text = (
+            "const OFFSET: usize = 0x4c17;\n"
+            "const LEAF: u32 = TEXT + 0x300;\n"
+            "fn a(m: u32, b: u8) -> bool { m & 0x400 != 0 && b == 0xFF }\n"
+            "fn b(at: usize) -> u64 { read(at + 0x27F8) }\n"
+            "#[cfg(test)]\nmod tests { const RAW: u32 = 0x27F8; fn t(x: u32) -> bool { x == 0x380a } }\n"
+        )
+        self.assertEqual(rust({LIB: text}, LIB)["fixed-token"], [])
+        table = "crates/engine-reference-values/src/fixed_tokens.rs"
+        self.assertEqual(rust({table: "const ROW: u32 = 0x27F8;\n"}, table).get("fixed-token", []), [])
+
+    def test_a_new_keyword_number_fails_against_the_base(self):
+        code, out = check({LIB: "fn a() {}\n"}, {LIB: "fn a() {}\nconst WAR: u32 = 0x380a;\n"})
+        self.assertEqual(code, 1)
+        self.assertIn(f"{LIB}: fixed-token: 0 at the base, 1 now; new at line 2", out)
+
+
 class Against(unittest.TestCase):
     def test_existing_instances_pass_and_a_new_one_fails_at_its_line(self):
         base = {LIB: "fn a() { Box::leak(x); }\n"}

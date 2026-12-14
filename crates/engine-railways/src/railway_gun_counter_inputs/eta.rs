@@ -98,7 +98,7 @@ fn equipment_speed(
         .as_ref()
         .map_err(|reason| *reason)?;
     if checked
-        .failure(&[], &[railway_gun_speed::MAXIMUM_SPEED_TOKEN])
+        .failure(&[], &[engine_sites::FixedToken::MaximumSpeed])
         .is_some()
     {
         return Err("railway gun ETA maximum_speed token layout mismatch");

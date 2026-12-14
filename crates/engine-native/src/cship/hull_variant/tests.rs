@@ -268,11 +268,11 @@ fn native_null_world() -> World {
     );
     world.put(
         DEFINITION + cequipment_type::TOKEN,
-        &NULL_DEFINITION_TOKEN.to_le_bytes(),
+        &engine_sites::FixedToken::NullDefinition.id().to_le_bytes(),
     );
     world.put(
         VARIANT + cequipment_variant::EQUIPMENT_TOKEN,
-        &NULL_DEFINITION_TOKEN.to_le_bytes(),
+        &engine_sites::FixedToken::NullDefinition.id().to_le_bytes(),
     );
     world.put(DEFINITION + DEFINITION_INDEX, &(-1_i32).to_le_bytes());
     world
@@ -280,7 +280,7 @@ fn native_null_world() -> World {
 
 fn native_null_source(world: &World) -> SelectedModelVariant {
     SelectedModelVariant {
-        token: NULL_DEFINITION_TOKEN.to_le_bytes(),
+        token: engine_sites::FixedToken::NullDefinition.id().to_le_bytes(),
         ..world.source()
     }
 }

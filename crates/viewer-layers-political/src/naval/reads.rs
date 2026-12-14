@@ -1,11 +1,11 @@
 
-use viewer_layer_core::{layers::{Inputs, List, Num}, owned::opaque};
+use viewer_layer_core::{layers::{Inputs, List, Num, Text}, owned::opaque};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror};
 use replay_data::rows::{DirectedWars, Recorded, ReservedReverseVisibilityInputs, ReverseZeroVisibilityInputs, TableId};
 use std::io;
 use viewer_map_modes::naval_dominance::Supremacy;
 
-pub(super) const TABLES: [TableId; 9] = [
+pub(super) const TABLES: [TableId; 10] = [
     TableId::NavalSupremacy,
     TableId::CountryLinks,
     TableId::Countries,
@@ -15,6 +15,7 @@ pub(super) const TABLES: [TableId; 9] = [
     TableId::CountryCounterInputs,
     TableId::WarRelations,
     TableId::RelationTuples,
+    TableId::LexicalTokens,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +31,7 @@ pub(super) struct Columns {
     directed_wars: List,
     tuple_first: Num<u32>,
     tuple_second: Num<u32>,
+    literal: Text,
 }
 
 impl Columns {
@@ -50,6 +52,7 @@ impl Columns {
             directed_wars: inputs.list(T::CountryCounterInputs, "directed_wars")?,
             tuple_first: inputs.number(T::RelationTuples, "first_country")?,
             tuple_second: inputs.number(T::RelationTuples, "second_country")?,
+            literal: inputs.text(T::LexicalTokens, "literal")?,
         })
     }
 
@@ -69,6 +72,7 @@ impl Columns {
             }
             TableId::WarRelations if column.is_none() => WARS,
             TableId::RelationTuples if read(self.tuple_first.column) || read(self.tuple_second.column) => TUPLES,
+            TableId::LexicalTokens if read(self.literal.column) => TUPLES,
             _ => 0,
         }
     }
@@ -145,6 +149,14 @@ pub(super) fn war(mirror: &Mirror, slot: u32) -> Option<(u32, u32)> {
 
 pub(super) fn tuple_kind(key: u128) -> u32 {
     (key >> 16) as u32
+}
+
+pub(super) fn blockade(mirror: Option<&Mirror>, columns: &Columns) -> Result<u32, &'static str> {
+    let blockade = engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation;
+    let spelling = mirror
+        .and_then(|mirror| mirror.text(columns.literal, mirror.slot(u128::from(blockade.id()))?).value().and_then(|id| mirror.string(id)))
+        .ok_or(blockade.unproven())?;
+    blockade.verify(spelling).map(|()| blockade.id())
 }
 
 pub(super) fn tuple(mirror: &Mirror, columns: &Columns, slot: u32, kind: u32) -> Option<(u32, u32)> {

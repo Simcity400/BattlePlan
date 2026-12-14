@@ -72,6 +72,41 @@ pub fn content_read<T>(result: &io::Result<T>) -> ContentRead<'_, T> {
     result.as_ref().map_err(ToString::to_string)
 }
 
+pub use engine_reference_values::fixed_tokens::FixedToken;
+
+pub fn fixed<'a>(tokens: &TokenNames<'a>, token: FixedToken) -> Option<&'a [u8]> {
+    tokens.get(&token.id()).copied().filter(|spelling| token.spells(spelling))
+}
+
+pub fn is_fixed(tokens: &TokenNames<'_>, id: u32, token: FixedToken) -> Result<bool, &'static str> {
+    fixed_at(id, tokens.get(&id).copied(), token)
+}
+
+pub fn fixed_at(id: u32, spelling: Option<&[u8]>, token: FixedToken) -> Result<bool, &'static str> {
+    match spelling {
+        _ if id != token.id() => Ok(false),
+        None => Err(token.unproven()),
+        Some(spelling) if token.spells(spelling) => Ok(true),
+        Some(_) => Err(token.mismatch()),
+    }
+}
+
+pub fn fixed_id(tokens: &TokenNames<'_>, token: FixedToken) -> io::Result<u32> {
+    fixed(tokens, token).map(|_| token.id()).ok_or_else(|| invalid(token.mismatch()))
+}
+
+pub fn recorded_fixed(frame: &DecodedFrame, token: FixedToken) -> io::Result<&[u8]> {
+    let mut rows = complete::<tables::LexicalTokens>(frame)?
+        .iter()
+        .filter(|row| row.token == token.id());
+    let spelling = rows.next().ok_or_else(|| invalid(token.unproven()))?.literal.as_slice();
+    if rows.next().is_some() {
+        return Err(invalid(format!("{} has several recorded spellings", token.label())));
+    }
+    token.verify(spelling).map_err(invalid)?;
+    Ok(spelling)
+}
+
 pub fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }

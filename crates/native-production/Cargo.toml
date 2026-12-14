@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 dataset.workspace = true
+engine-reference-values.workspace = true
 game-model.workspace = true
 native-economy.workspace = true
 native-naval.workspace = true
