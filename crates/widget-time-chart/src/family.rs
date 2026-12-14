@@ -754,6 +754,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
             (None, None) => stack_sum(model, &said, h),
         };
         rows.push(TipRow::of(TOTAL, &formatted(&total, model)).unit(model.spec().unit.as_deref()).strong());
+        rows.extend(fact_rows(model, "", h, false));
     }
     for ((key, _), row) in said.iter().zip(lines) {
         let row = row.about(series_fact(key));
@@ -768,7 +769,9 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         }
         rows.extend(fact_rows(model, key.as_str(), h, true));
     }
-    rows.extend(fact_rows(model, "", h, false));
+    if !stacked {
+        rows.extend(fact_rows(model, "", h, false));
+    }
     let at = read.unwrap_or(h);
     let tip = Tooltip::new(model.spec().measure.to_string(), Some(at), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
     let _ = ranged;

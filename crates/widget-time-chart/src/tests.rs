@@ -742,6 +742,17 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
     let shown = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap().summary(most);
     assert!(shown.len() <= most && shown.iter().any(|r| r.label == format!("C{}", most + 3)), "the followed series stays on a crowded card, never cut by its cap: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
+
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 20, "Tension", Format::Integer);
+    b.step();
+    for i in 0..most + 2 {
+        b.line(&format!("k{i}"), who(&format!("K{i}"), u8::try_from(i).unwrap())).readings([(H1936, known(i64::try_from(i).unwrap() + 1))]);
+    }
+    b.fact("Uncapped sum", Format::Integer, [(H1936, known(999))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
+    let summed = values(&crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap());
+    assert_eq!(summed.get(1), Some(&("Uncapped sum".to_owned(), figure("999"))), "a fact about the whole chart sits beside the total, so a crowded hover never folds it away: {summed:?}");
 }
 
 #[test]

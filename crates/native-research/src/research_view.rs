@@ -584,7 +584,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                 SlotReading::Saved(raw) if ra <= z.min(hour) && rz >= a => Fixed::from_i64(raw, 5).ok().map(Value::known),
                 _ => None,
             });
-            let mut entry = b.run(&lane_key, &format!("idle@{a}"), a, end).label(known(IDLE)).tone(Tone::Outline).fact(STATUS, known(IDLE));
+            let mut entry = b.run(&lane_key, &format!("idle@{a}"), a, end).label(known(IDLE)).tone(Tone::Outline);
             if let Some(days) = banked_days(saved.as_ref()).text() {
                 entry = entry.fact(SAVED, known(days.as_str()));
             }
