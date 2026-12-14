@@ -13,7 +13,6 @@ pub use app_capture::{Difference, Look, Shot, capture, ctx_revision, present};
 use scene_marks::{Build, Fades, Scene};
 use scene_render::{Placement, Renderer, RendererOptions, Target, WidgetId};
 use scene_text::TextSystem;
-use std::path::Path;
 use std::sync::Arc;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -159,22 +158,6 @@ pub fn render_scenes(gpu: &Gpu, text: &Arc<TextSystem>, size: (u32, u32), look: 
         held.push((id, scene));
     }
     off.shot(gpu)
-}
-
-pub fn golden(name: &str, shot: &Shot) {
-    let root = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR when it runs a test");
-    let path = Path::new(&root).join("goldens").join(format!("{name}.png"));
-    if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
-        shot.write_png(&path).expect("write golden");
-        return;
-    }
-    let want = Shot::read_png(&path).unwrap_or_else(|e| panic!("{}: {e}; run with BATTLEPLAN_BLESS=1 to create it", path.display()));
-    let d = shot.compare_to_golden(&want).expect("golden has the same size");
-    if !d.is_raster_noise() {
-        let failed = std::env::temp_dir().join(format!("{name}.actual.png"));
-        shot.write_png(&failed).expect("write actual");
-        panic!("{name} differs from its golden: {d:?}; actual written to {}", failed.display());
-    }
 }
 
 pub trait Page {

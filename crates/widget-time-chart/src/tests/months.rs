@@ -280,7 +280,8 @@ fn war_years(yearly: bool, head: i32) -> TimeChartModel {
             let unread = game_base::calendar::month_year(m) == (1941, 3);
             (close(m), if unread { Value::NotRecorded(reason("Combat log unread")) } else { known(10) })
         }));
-        b.line("N", who("Navy", 2)).readings(months.iter().map(|&m| (close(m), known(0))));
+        b.line("N", who("Navy", 2)).readings(months.iter().map(|&m| (close(m), known(if game_base::calendar::month_year(m).0 == 1942 { 5 } else { 0 }))));
+        b.line("T", who("Tactical", 3)).readings(months.iter().map(|&m| (close(m), known(0))));
     })
 }
 
@@ -308,21 +309,26 @@ fn yearly_columns_sum_each_parts_months_and_a_part_with_any_unrecorded_month_is_
     assert_eq!(months.columns, crate::months::Columns::Years);
     let years: Vec<(i32, bool)> = months.cols.iter().map(|c| (c.year(), c.open)).collect();
     assert_eq!(years, [(1940, false), (1941, false), (1942, true)], "one column per year; the year in progress is open");
-    assert_eq!(bar(&l, 1), [("G".to_owned(), 1_200), ("A".to_owned(), 120), ("N".to_owned(), 0)], "a whole year sums its twelve months");
+    assert_eq!(bar(&l, 1), [("G".to_owned(), 1_200), ("A".to_owned(), 120), ("N".to_owned(), 0), ("T".to_owned(), 0)], "a whole year sums its twelve months");
     let y1941 = &months.cols[1];
-    assert_eq!(y1941.parts.iter().map(|p| (p.key.as_str(), i64::try_from(p.value.measured().unwrap().trunc()).unwrap())).collect::<Vec<_>>(), [("G", 1_200), ("N", 0)], "Air lost March 1941, so its year draws no partial sum");
+    assert_eq!(y1941.parts.iter().map(|p| (p.key.as_str(), i64::try_from(p.value.measured().unwrap().trunc()).unwrap())).collect::<Vec<_>>(), [("G", 1_200), ("N", 0), ("T", 0)], "Air lost March 1941, so its year draws no partial sum");
     assert_eq!(y1941.missing.iter().map(RowKey::as_str).collect::<Vec<_>>(), ["A"]);
     assert_eq!(labels(&l), ["1940", "1941", "1942"]);
 
     let tip = crate::tooltip(&m, &l, &ChartTarget::Hour(at(1941, 6, 1, 1))).expect("a year has a hover");
     assert_eq!(tip.title, "1941");
-    assert_eq!(tip_rows(&tip), [("Total", "Not Recorded"), ("Ground", "1,200"), ("Air", "Not Recorded"), ("Navy", "0")].map(|(a, b)| (a.to_owned(), b.to_owned())), "Total first, a recorded zero shows 0");
+    assert_eq!(
+        tip_rows(&tip),
+        [("Total", "Not Recorded"), ("Ground", "1,200"), ("Air", "Not Recorded"), ("Navy", "0")].map(|(a, b)| (a.to_owned(), b.to_owned())),
+        "Total first, a recorded zero shows 0 for a series the chart draws, and a series drawn nowhere in the window, which the legend leaves out, is not listed"
+    );
+    assert!(l.legend.as_ref().is_none_or(|(_, entries, _)| entries.iter().all(|e| e.label != "Tactical")), "the legend leaves out the series drawn nowhere, as the card does");
     assert_eq!(tip.note, None, "a hover says no more than the data");
     let open = crate::tooltip(&m, &l, &ChartTarget::Hour(head)).unwrap();
     assert_eq!(open.title, "1942 \u{b7} So Far");
-    assert_eq!(tip_rows(&open)[0], ("Total".to_owned(), "440".to_owned()), "the open year sums January to the chart's hour: 4 \u{d7} 110");
+    assert_eq!(tip_rows(&open)[0], ("Total".to_owned(), "460".to_owned()), "the open year sums January to the chart's hour: 4 \u{d7} 115");
     let totals: Vec<&str> = months.totals.iter().map(|t| t.text.as_str()).collect();
-    assert_eq!(totals, ["1,320", "440 So Far"], "each year's total stands above its column, the open year's saying So Far beside it; a year with a part not recorded gives none");
+    assert_eq!(totals, ["1,320", "460 So Far"], "each year's total stands above its column, the open year's saying So Far beside it; a year with a part not recorded gives none");
     assert!(months.so_far.is_none(), "So Far is said once, on the open year's total");
 
     let closed = war_years(true, at(1941, 12, 31, 24));

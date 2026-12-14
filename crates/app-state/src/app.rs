@@ -740,6 +740,10 @@ impl App {
         self.room
     }
 
+    pub fn page_room(&self) -> crate::layout::Room {
+        crate::layout::Room::new(self.width as f32, self.grid)
+    }
+
     pub fn interface_scale(&self) -> u16 {
         crate::settings::fitted_scale(self.settings.value().map.interface_scale, self.room)
     }
