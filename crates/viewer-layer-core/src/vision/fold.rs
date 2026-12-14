@@ -1189,12 +1189,12 @@ impl Fold {
     }
 
     pub(super) fn settle(&mut self, content: &Content, global: &Global, columns: &Columns, mirrors: &Mirrors, frame: u64) {
+        if !global.fog || global.failed.is_some() {
+            return;
+        }
         let reads = Reads { content, global, columns, mirrors, provinces: mirrors.get(TableId::Provinces) };
         if self.rebuild {
             self.start_over(&reads, frame);
-        }
-        if !global.fog || global.failed.is_some() {
-            return;
         }
         let started = std::time::Instant::now();
         if self.cutoffs_stale {

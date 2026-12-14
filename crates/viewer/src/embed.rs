@@ -936,6 +936,9 @@ impl Map {
         }
         let held = self.held();
         if !held.viewer.export_painted(branch, hour, generation, fraction) {
+            if prof {
+                eprintln!("[PROF export-map-not-painted] h={} why={}", hour, held.viewer.export_painted_diag(branch, hour, generation, fraction));
+            }
             held.painting = None;
             return picture();
         }

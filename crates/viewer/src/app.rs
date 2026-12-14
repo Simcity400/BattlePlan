@@ -2895,6 +2895,27 @@ impl Viewer {
             && self.picture_whole(target, false)
     }
 
+    pub(crate) fn export_painted_diag(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> String {
+        let target = Playhead { branch, hour, fraction };
+        let overlay_coming = self.live_map().is_some_and(|side| side.products().overlay_coming());
+        let pending: Vec<_> = self.scene.iter().flat_map(|s| s.pending_parts()).map(|p| p.name()).collect();
+        format!(
+            "loading={} placed={:?} want={:?} pending={:?} shows={} rendered={:?} overlay_at={:?} coming={} playing={} whole={} ov_h={:?} missed={}",
+            self.map_loading(),
+            self.placed,
+            Stamp { branch, hour, generation: Some(generation) },
+            pending,
+            self.export_shows(branch, hour, fraction, overlay_coming),
+            self.rendered,
+            self.overlay_painted_at,
+            overlay_coming,
+            self.playing,
+            self.picture_whole(target, false),
+            self.overlay_hour,
+            self.overlay_missed.len(),
+        )
+    }
+
     fn export_shows(&self, branch: replay_data::BranchId, hour: i32, fraction: f64, overlay_coming: bool) -> bool {
         let shown = viewer_gpu::icon_tracks::Head { hour, fraction: fraction as f32 };
         let target = Playhead { branch, hour, fraction: f64::from(shown.fraction) };
@@ -4756,8 +4777,16 @@ impl Viewer {
             side.views().show_through(taken);
         }
         self.hover_rows.playing = self.playing && !self.saves_a_frame();
+        let hover_settled = self.saves_a_frame()
+            || (ctx.input(|i| i.pointer.hover_pos()).is_some()
+                && self.playhead_map.as_ref().is_some_and(|side| {
+                    side.on_screen().is_some_and(|on| !on.composing && self.playhead.is_some_and(|p| on.drawn == Some(p.hour)))
+                }));
         if !self.hover_rows.playing
             && !self.for_export()
+            && !self.scrubbing
+            && !self.zoom_moving
+            && hover_settled
             && let Some(head) = self.rows_head()
         {
             let mode = self.shown_mode().clone();
@@ -4801,6 +4830,8 @@ impl Viewer {
                         });
                         let wait = if settled || (playing && !self.scrubbing) || (drawing && self.zoom_moving) {
                             Duration::ZERO
+                        } else if !playing && !self.scrubbing && !self.zoom_moving {
+                            Duration::from_millis(25)
                         } else {
                             Duration::from_millis(4)
                         };

@@ -1113,6 +1113,7 @@ pub struct Shell {
     live_walked: Arc<LiveLane>,
     live_windows: Arc<LiveLane>,
     tab_prewarm: TabPrewarm,
+    refresh_idle_since: Option<std::time::Instant>,
     art_held: Option<(RecordingId, f64)>,
     art_told: Option<u64>,
     unconfirmed: BTreeMap<Doc, String>,
@@ -1829,6 +1830,7 @@ impl Shell {
             live_walked: Arc::default(),
             live_windows: Arc::default(),
             tab_prewarm: TabPrewarm::default(),
+            refresh_idle_since: None,
             art_held: None,
             art_told: None,
             unconfirmed: BTreeMap::new(),
@@ -2865,8 +2867,30 @@ impl Shell {
             }
             self.passes.end(Pass::Dashboard);
         }
-        if !self.map.loading() && !self.analytics_refreshes.is_empty() && matches!(self.app.export().state(), app_state::export::Exporting::Idle) {
-            self.start_next_refresh();
+        if !self.analytics_refreshes.is_empty() {
+            let idle_for_refresh = self.first_frame_drawn
+                && !self.map.loading()
+                && !self.map.showing().is_some_and(|s| matches!(s.shown, Some((_, _, true))))
+                && !self.first_pictures_pending()
+                && self.opening.is_empty()
+                && !self.dashboard.turning()
+                && matches!(self.app.export().state(), app_state::export::Exporting::Idle)
+                && self.live_tables.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0
+                && self.live_windows.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0
+                && self.live_walked.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0;
+            if idle_for_refresh {
+                let now = std::time::Instant::now();
+                let since = *self.refresh_idle_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= std::time::Duration::from_millis(600) {
+                    self.start_next_refresh();
+                } else {
+                    self.due_for("updating recording", 0.15);
+                }
+            } else {
+                self.refresh_idle_since = None;
+            }
+        } else {
+            self.refresh_idle_since = None;
         }
         if self.opening.values().any(|entry| entry.latest.is_some()) || !self.analytics_refreshes.is_empty() {
             self.due_for("updating recording", 0.05);

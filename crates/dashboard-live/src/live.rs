@@ -537,27 +537,28 @@ impl Live {
                 out.extend(at_hour.into_iter().zip(answered).filter_map(|((instance, request), (answer, gapped))| found(instance, answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }
             if windowed.len() > 1 {
-                let mut groups: Vec<(Instance, Vec<&(Instance, Request)>)> = Vec::new();
+                let mut groups: Vec<(Instance, Scope, Vec<&(Instance, Request)>)> = Vec::new();
                 for item in windowed {
-                    if let Some(group) = groups.iter_mut().find(|(inst, _)| inst == &item.0) {
-                        group.1.push(item);
+                    let Some(scope) = item.1.window.clone().filter(|_| wanted.wants(&item.1)) else { continue };
+                    if let Some(group) = groups.iter_mut().find(|(inst, held_scope, _)| inst == &item.0 && *held_scope == scope) {
+                        group.2.push(item);
                     } else {
-                        groups.push((item.0.clone(), vec![item]));
+                        groups.push((item.0.clone(), scope, vec![item]));
                     }
                 }
-                let results = self.on.reader().spread(groups, |(_, items)| {
-                    let mut local = Vec::with_capacity(items.len());
-                    for (instance, request) in items {
-                        if cancel_gen.load() != expected {
-                            break;
-                        }
-                        let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
-                        let answer = self.windowed_for(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], cancel_gen, expected).remove(0);
-                        if let Some(found) = windowed_found(instance, answer, request.hour) {
-                            local.push(Delivery { request: request.clone(), found });
-                        }
+                let results = self.on.reader().spread(groups, |(instance, scope, items)| {
+                    if cancel_gen.load() != expected {
+                        return Vec::new();
                     }
-                    local
+                    let answer = self.windowed_for(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], cancel_gen, expected).remove(0);
+                    let Some(found) = windowed_found(&instance, answer, items[0].1.hour) else {
+                        return Vec::new();
+                    };
+                    items
+                        .into_iter()
+                        .filter(|(_, request)| wanted.wants(request))
+                        .map(|(_, request)| Delivery { request: request.clone(), found: found.clone() })
+                        .collect()
                 });
                 for local in results {
                     out.extend(local);

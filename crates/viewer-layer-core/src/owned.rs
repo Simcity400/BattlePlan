@@ -166,12 +166,12 @@ impl Table {
     pub fn from_mirror(mirror: &Mirror, shape: &Shape) -> Self {
         let slots = mirror.slots();
         let mut table = Self {
-            live: Vec::with_capacity(slots),
-            keys: Vec::with_capacity(slots),
+            live: vec![false; slots],
+            keys: vec![0; slots],
             standing: Standing::of(mirror),
-            numbers: shape.numbers.iter().map(|&column| (column, Vec::with_capacity(slots), Vec::with_capacity(slots))).collect(),
-            lists: shape.lists.iter().map(|&(column, first)| (column, first, Vec::with_capacity(slots), Vec::with_capacity(slots))).collect(),
-            texts: shape.texts.iter().map(|&column| (column, Vec::with_capacity(slots), Vec::with_capacity(slots))).collect(),
+            numbers: shape.numbers.iter().map(|&column| (column, vec![0; slots], vec![UNRECORDED; slots])).collect(),
+            lists: shape.lists.iter().map(|&(column, first)| (column, first, vec![Box::default(); slots], vec![UNRECORDED; slots])).collect(),
+            texts: shape.texts.iter().map(|&column| (column, vec![0; slots], vec![UNRECORDED; slots])).collect(),
             ..Self::default()
         };
         for slot in mirror.rows() {

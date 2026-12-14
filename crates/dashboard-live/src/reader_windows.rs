@@ -399,9 +399,13 @@ impl State<'_> {
     }
 
     fn set(&mut self, key: u128, field: usize, cell: &recording::Cell<'_>) {
+        self.set_number(key, field, number(cell));
+    }
+
+    fn set_number(&mut self, key: u128, field: usize, value: Option<i64>) {
         let row = self.row(key);
         if let Some(cells) = self.rows.get_mut(&row) {
-            cells[field] = number(cell);
+            cells[field] = value;
         }
     }
 
@@ -414,8 +418,22 @@ impl State<'_> {
     }
 
     fn lines(&mut self, line_of: u128, row: Option<u128>, into: &mut Vec<(u64, Held)>) {
+        self.lines_masked(line_of, row, u64::MAX, into);
+    }
+
+    fn lines_masked(&mut self, line_of: u128, row: Option<u128>, mask: u64, into: &mut Vec<(u64, Held)>) {
         let series = self.cells.series;
         for part in 0..series.parts.len() {
+            if mask != u64::MAX {
+                let (value, reason) = self.cells.parts[part];
+                let hit = (value < 64 && (mask & (1u64 << value)) != 0)
+                    || reason.is_some_and(|r| r < 64 && (mask & (1u64 << r)) != 0)
+                    || value >= 64
+                    || reason.is_some_and(|r| r >= 64);
+                if !hit {
+                    continue;
+                }
+            }
             let line = series.line(line_of, part);
             if !series.skip.contains(&line) {
                 let held = self.held(row, part);
@@ -451,10 +469,11 @@ impl State<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Change {
     Holder(u128, bool),
     Alive(u128, bool),
-    Value(u128, usize, recording::Cell<'static>),
+    Value(u128, usize, Option<i64>),
 }
 
 fn joint<'p>(sets: &[&'p [Piece]]) -> Vec<(i32, i32, Vec<&'p PieceKind>)> {
@@ -532,7 +551,7 @@ impl FromReader<'_> {
                     match answers.take(slot) {
                         Ok(recording::Moves::Set(set)) => changes.extend(set.into_iter().map(|(hour, key, cell)| match at_i {
                             0 => (hour, Change::Alive(key, !matches!(cell, recording::Cell::Absent))),
-                            _ => (hour, Change::Value(key, at_i - 1, cell)),
+                            _ => (hour, Change::Value(key, at_i - 1, number(&cell))),
                         })),
                         Ok(recording::Moves::Whole(why)) => return Err(format!("{} moved as a whole ({why:?}) inside hours of one standing", cells.instance)),
                         Err(why) => return refused(why),
@@ -556,7 +575,7 @@ impl FromReader<'_> {
                 let mut state = State { cells, told, rows: std::mem::take(&mut held_cursor.rows), holding: std::mem::take(&mut held_cursor.holding) };
                 let mut moved: Vec<(u64, Held)> = Vec::new();
                 let mut slots: Vec<u32> = Vec::new();
-                let mut rows: Vec<u128> = Vec::new();
+                let mut rows: Vec<(u128, u64)> = Vec::new();
                 let mut next = 0;
                 let mut emitted_first = start_from == from;
                 while next < changes.len() {
@@ -569,33 +588,44 @@ impl FromReader<'_> {
                     slots.clear();
                     rows.clear();
                     while next < changes.len() && changes[next].0 == hour {
-                        match &changes[next].1 {
+                        match changes[next].1 {
                             Change::Holder(key, alive) => {
                                 let mut holder_slots = BTreeSet::new();
-                                state.holding.keyed(*key, *alive, &mut holder_slots);
+                                state.holding.keyed(key, alive, &mut holder_slots);
                                 slots.extend(holder_slots);
                             }
                             Change::Alive(key, alive) => {
-                                state.put(*key, *alive);
-                                rows.push(state.row(*key));
+                                state.put(key, alive);
+                                rows.push((state.row(key), u64::MAX));
                             }
-                            Change::Value(key, field, cell) => {
-                                state.set(*key, *field, cell);
-                                rows.push(state.row(*key));
+                            Change::Value(key, field, value) => {
+                                state.set_number(key, field, value);
+                                let bit = if field < 64 { 1u64 << field } else { u64::MAX };
+                                rows.push((state.row(key), bit));
                             }
                         }
                         next += 1;
                     }
-                    rows.sort_unstable();
-                    rows.dedup();
+                    rows.sort_unstable_by_key(|&(row, _)| row);
+                    let mut write = 0usize;
+                    for read in 0..rows.len() {
+                        let (row, mask) = rows[read];
+                        if write > 0 && rows[write - 1].0 == row {
+                            rows[write - 1].1 |= mask;
+                        } else {
+                            rows[write] = (row, mask);
+                            write += 1;
+                        }
+                    }
+                    rows.truncate(write);
                     match cells.series.key {
                         Key::Slot => {
-                            for &row in &rows {
-                                state.lines(row, Some(row), &mut moved);
+                            for &(row, mask) in &rows {
+                                state.lines_masked(row, Some(row), mask, &mut moved);
                             }
                         }
                         Key::Object => {
-                            for &row in &rows {
+                            for &(row, _) in &rows {
                                 slots.extend(state.holding.slots_of_id(row as u32));
                             }
                             slots.sort_unstable();
@@ -616,7 +646,7 @@ impl FromReader<'_> {
                         timeline.whole(from, std::mem::take(&mut shown));
                         emitted_first = true;
                     } else {
-                        timeline.put(hour, std::mem::take(&mut moved));
+                        timeline.put_unique(hour, &mut moved);
                     }
                 }
                 if !emitted_first {
@@ -710,7 +740,7 @@ impl FromReader<'_> {
                 match answers.take(slot) {
                     Ok(recording::Moves::Set(set)) => changes.extend(set.into_iter().map(|(hour, key, cell)| match at {
                         0 => (hour, Change::Alive(key, !matches!(cell, recording::Cell::Absent))),
-                        _ => (hour, Change::Value(key, at - 1, cell)),
+                        _ => (hour, Change::Value(key, at - 1, number(&cell))),
                     })),
                     Ok(recording::Moves::Whole(why)) => return Err(format!("{} moved as a whole ({why:?}) inside hours of one standing", cells.instance)),
                     Err(why) => return refused(why),
@@ -730,7 +760,7 @@ impl FromReader<'_> {
                     Change::Value(..) => 2,
                 })
             });
-            let mut rows: Vec<u128> = Vec::new();
+            let mut rows: Vec<(u128, u64)> = Vec::new();
             let mut next = 0;
             while next < changes.len() {
                 let hour = changes[next].0;
@@ -738,33 +768,44 @@ impl FromReader<'_> {
                 slots.clear();
                 rows.clear();
                 while next < changes.len() && changes[next].0 == hour {
-                    match &changes[next].1 {
+                    match changes[next].1 {
                         Change::Holder(key, alive) => {
                             let mut holder_slots = BTreeSet::new();
-                            state.holding.keyed(*key, *alive, &mut holder_slots);
+                            state.holding.keyed(key, alive, &mut holder_slots);
                             slots.extend(holder_slots);
                         }
                         Change::Alive(key, alive) => {
-                            state.put(*key, *alive);
-                            rows.push(state.row(*key));
+                            state.put(key, alive);
+                            rows.push((state.row(key), u64::MAX));
                         }
-                        Change::Value(key, field, cell) => {
-                            state.set(*key, *field, cell);
-                            rows.push(state.row(*key));
+                        Change::Value(key, field, value) => {
+                            state.set_number(key, field, value);
+                            let bit = if field < 64 { 1u64 << field } else { u64::MAX };
+                            rows.push((state.row(key), bit));
                         }
                     }
                     next += 1;
                 }
-                rows.sort_unstable();
-                rows.dedup();
+                rows.sort_unstable_by_key(|&(row, _)| row);
+                let mut write = 0usize;
+                for read in 0..rows.len() {
+                    let (row, mask) = rows[read];
+                    if write > 0 && rows[write - 1].0 == row {
+                        rows[write - 1].1 |= mask;
+                    } else {
+                        rows[write] = (row, mask);
+                        write += 1;
+                    }
+                }
+                rows.truncate(write);
                 match cells.series.key {
                     Key::Slot => {
-                        for &row in &rows {
-                            state.lines(row, Some(row), &mut moved);
+                        for &(row, mask) in &rows {
+                            state.lines_masked(row, Some(row), mask, &mut moved);
                         }
                     }
                     Key::Object => {
-                        for &row in &rows {
+                        for &(row, _) in &rows {
                             slots.extend(state.holding.slots_of_id(row as u32));
                         }
                         slots.sort_unstable();
@@ -774,7 +815,7 @@ impl FromReader<'_> {
                         }
                     }
                 }
-                timeline.put(hour, std::mem::take(&mut moved));
+                timeline.put_unique(hour, &mut moved);
             }
         }
         let (out, shown) = timeline.into_parts();

@@ -207,6 +207,24 @@ impl Stockpile {
     }
 
     fn convoy_types(&self, lexical: &dataset::fold::In<'_>) -> Vec<u32> {
+        if let Ok(Some(archetypes)) = self.definitions.equipment_archetypes_in_category("convoy") {
+            if archetypes.is_empty() {
+                return Vec::new();
+            }
+            return lexical
+                .rows()
+                .into_iter()
+                .filter_map(|(row, token)| {
+                    let bytes = lexical.text(self.fields.literal, row)?;
+                    let c_bytes = bytes.split(|&b| b == 0).next().unwrap_or(bytes);
+                    archetypes
+                        .iter()
+                        .any(|name| c_bytes.eq_ignore_ascii_case(name.as_bytes()))
+                        .then(|| u32::try_from(token).ok())
+                        .flatten()
+                })
+                .collect();
+        }
         let Ok(Some(mask)) = self.definitions.unit_category_mask("convoy") else { return Vec::new() };
         lexical
             .rows()
@@ -421,6 +439,25 @@ impl Stockpile {
         self.shown.clear();
         let mut live_series: BTreeMap<u64, Reading> = BTreeMap::new();
         let bound = NEED_BOUND_RAW.unsigned_abs();
+
+        let mut batch_variants: Vec<u64> = Vec::new();
+        for (&country_slot, types) in &by_country {
+            if holders.country(country_slot).is_none() {
+                continue;
+            }
+            for acc in types.values() {
+                if acc.has_activity()
+                    && let Some(v) = acc.first_variant
+                {
+                    batch_variants.push(v);
+                }
+            }
+        }
+        if batch_variants.len() >= 128 {
+            batch_variants.sort_unstable();
+            batch_variants.dedup();
+            let _ = self.designs.design_batch(at, holders, &batch_variants);
+        }
 
         for (&country_slot, types) in &by_country {
             let Some(country) = holders.country(country_slot) else { continue };

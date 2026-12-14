@@ -614,6 +614,47 @@ impl Political {
         Ok(provinces.expect("Provinces is read"))
     }
 
+    fn refresh_all(&mut self, mirrors: &Mirrors) {
+        self.provinces.clear();
+        self.keys.clear();
+        self.edges.clear();
+        self.statuses = mirrors.iter().filter_map(|mirror| mirror.status().map(|status| (mirror.table().index(), status))).collect();
+        self.fill_changed = true;
+        self.changed = stamp();
+        self.void_hours();
+        let columns = self.columns();
+        self.links.clear();
+        if let Some(links) = mirrors.get(TableId::CountryLinks) {
+            for slot in links.rows() {
+                if let (Some(key), Some(canonical)) = (links.key(slot), links.number(columns.link_slot, slot).value()) {
+                    self.links.insert(key as u32, canonical);
+                }
+            }
+        }
+        self.natives.clear();
+        self.native_slot.clear();
+        if let Some(countries) = mirrors.get(TableId::Countries) {
+            for slot in countries.rows() {
+                if let (Some(key), Some(canonical)) = (countries.key(slot), countries.number(columns.country_slot, slot).value()) {
+                    self.natives.insert((canonical, key as u32));
+                    self.native_slot.insert(key as u32, canonical);
+                }
+            }
+        }
+        self.beyond.clear();
+        if let Some(provinces) = mirrors.get(TableId::Provinces) {
+            let max = self.content.max_defined;
+            self.beyond.extend(provinces.rows().filter_map(|slot| provinces.key(slot)).map(|key| key as u32).filter(|&id| id > max));
+        }
+        self.resize();
+        for id in 0..self.count as u32 {
+            self.provinces.mark(id, self.frame);
+        }
+        self.mark_referenced();
+        self.relations_dirty = true;
+        self.zone_dirty = true;
+    }
+
     fn mark_all(&mut self, mirrors: &Mirrors) {
         self.country_of.clear();
         self.owner_of.clear();
@@ -1300,7 +1341,12 @@ impl Layer for Political {
         }
         self.generation.fetch_add(1, Ordering::AcqRel);
         let marked = self.marked;
-        self.not_recorded = Some("composing".into());
+        if self.not_recorded.is_none() && self.count > 0 && self.classes.is_some() && self.core(mirrors).is_ok() {
+            self.frame += 1;
+            self.refresh_all(mirrors);
+        } else {
+            self.not_recorded = Some("composing".into());
+        }
         self.settle_dirty(mirrors);
         self.marked = marked;
         (self.voided_from, self.undated_from, self.zone_first) = (None, None, None);

@@ -360,53 +360,26 @@ impl Store {
         load!(variants, TableId::VariantDefinitions, |t, slot, _key| (t.number(columns.equipment_token, slot).value().unwrap_or(0), t.number(columns.creator_link, slot).value().unwrap_or(0)));
         load!(edges, TableId::RailEdges, |_t, _slot, _key| ());
         load!(cooldowns, TableId::RailCooldowns, |t, slot, _key| t.number(columns.cooldown, slot).value().unwrap_or(0));
-        // Incremental refresh for LexicalTokens: skip reallocating Vec<u8> for unchanged tokens.
+        // Only populate LexicalTokens for tokens actually referenced by VariantDefinitions
+        // instead of hashing all 100k+ tokens on every seek.
+        self.tokens.by_key.clear();
+        self.tokens.by_slot.clear();
         if let Some(t) = tables.get(TableId::LexicalTokens) {
-            let mut live_count = 0usize;
-            for slot in t.rows() {
-                let Some(key) = t.key(slot) else { continue };
-                live_count += 1;
-                let slice = match Source::text(t, columns.literal, slot) {
-                    Ok(Cell::Value(b)) => Some(b),
-                    _ => None,
-                };
-                if let Some((old_slot, old_val)) = self.tokens.by_key.get(&key)
-                    && *old_slot == slot
-                    && old_val.as_deref() == slice
-                {
+            let mut seen_tokens: std::collections::HashSet<u32> = std::collections::HashSet::with_capacity(256);
+            for (_, &(tok, _)) in self.variants.iter() {
+                if tok == 0 || !seen_tokens.insert(tok) {
                     continue;
                 }
-                if let Some(old_key) = self.tokens.by_slot.insert(slot, key)
-                    && old_key != key
-                    && self.tokens.by_key.get(&old_key).is_some_and(|&(s, _)| s == slot)
-                {
-                    self.tokens.by_key.remove(&old_key);
-                }
-                if let Some((old_slot, _)) = self.tokens.by_key.insert(key, (slot, slice.map(ToOwned::to_owned)))
-                    && old_slot != slot
-                    && self.tokens.by_slot.get(&old_slot) == Some(&key)
-                {
-                    self.tokens.by_slot.remove(&old_slot);
+                let key = u128::from(tok);
+                if let Some(slot) = t.slot(key) {
+                    let slice = match Source::text(t, columns.literal, slot) {
+                        Ok(Cell::Value(b)) => Some(b.to_vec()),
+                        _ => None,
+                    };
+                    self.tokens.by_key.insert(key, (slot, slice));
+                    self.tokens.by_slot.insert(slot, key);
                 }
             }
-            if self.tokens.by_slot.len() > live_count {
-                let gone: Vec<(u32, u128)> = self
-                    .tokens
-                    .by_slot
-                    .iter()
-                    .filter(|&(&slot, &key)| !t.live(slot) || t.key(slot) != Some(key))
-                    .map(|(&slot, &key)| (slot, key))
-                    .collect();
-                for (slot, key) in gone {
-                    self.tokens.by_slot.remove(&slot);
-                    if self.tokens.by_key.get(&key).is_some_and(|&(s, _)| s == slot) {
-                        self.tokens.by_key.remove(&key);
-                    }
-                }
-            }
-        } else {
-            self.tokens.by_key.clear();
-            self.tokens.by_slot.clear();
         }
     }
 

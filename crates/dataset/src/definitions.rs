@@ -568,6 +568,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn equipment_archetypes_in_category(&self, _category: &str) -> Result<Option<Vec<String>>, String> {
+        Ok(None)
+    }
+
     fn equipment_stat(&self, _index: u32) -> Result<Option<EquipmentStat>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -984,6 +988,10 @@ impl Definitions {
 
     pub fn equipment_logistics(&self, archetype: &str) -> Result<EquipmentLogistics, String> {
         self.source()?.equipment_logistics(archetype)
+    }
+
+    pub fn equipment_archetypes_in_category(&self, category: &str) -> Result<Option<Vec<String>>, String> {
+        self.source()?.equipment_archetypes_in_category(category)
     }
 
     pub fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {

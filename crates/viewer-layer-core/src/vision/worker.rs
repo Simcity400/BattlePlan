@@ -55,6 +55,7 @@ struct Made {
     worker_ns: u64,
     global: Option<Global>,
     rebuilds: [u64; 4],
+    controllers_whole: Option<Vec<(u32, u32)>>,
     controllers: Vec<(u32, Option<u32>)>,
     notes: Option<Notes>,
 }
@@ -187,6 +188,7 @@ impl Work {
             worker_ns: 0,
             global: None,
             rebuilds: [0; 4],
+            controllers_whole: None,
             controllers: Vec::new(),
             notes: None,
         }
@@ -218,18 +220,42 @@ impl Work {
         changed
     }
 
-    fn settle_controllers(&mut self) -> Vec<(u32, Option<u32>)> {
-        let ids: Vec<u32> = if mem::take(&mut self.controllers_all) {
-            let mut ids: BTreeSet<u32> = self.controllers.keys().copied().collect();
-            if let Some(rows) = self.tables.get(TableId::Provinces) {
-                ids.extend(rows.rows().filter_map(|slot| rows.key(slot)).map(|key| key as u32));
-            }
-            self.controllers_dirty.clear();
-            ids.into_iter().collect()
-        } else {
-            mem::take(&mut self.controllers_dirty).into_iter().collect()
-        };
+    fn settle_controllers(&mut self) -> (Option<Vec<(u32, u32)>>, Vec<(u32, Option<u32>)>) {
         let rows = self.tables.get(TableId::Provinces).filter(|rows| rows.complete());
+        if mem::take(&mut self.controllers_all) {
+            self.controllers_dirty.clear();
+            let mut whole = Vec::new();
+            if let Some(rows) = rows {
+                for slot in rows.rows() {
+                    if let (Some(key), Some(raw)) = (rows.key(slot), rows.number(self.columns.controller, slot).value())
+                        && let Some(&controller) = self.global.links.get(&raw)
+                    {
+                        whole.push((key as u32, controller));
+                    }
+                }
+            }
+            if self.fresh {
+                self.controllers = whole.iter().copied().collect();
+                return (Some(whole), Vec::new());
+            }
+            let next: BTreeMap<u32, u32> = whole.into_iter().collect();
+            let mut changed = Vec::new();
+            for (&province, &old) in &self.controllers {
+                if !next.contains_key(&province) {
+                    changed.push((province, None));
+                } else if next.get(&province) != Some(&old) {
+                    changed.push((province, next.get(&province).copied()));
+                }
+            }
+            for (&province, &slot) in &next {
+                if !self.controllers.contains_key(&province) {
+                    changed.push((province, Some(slot)));
+                }
+            }
+            self.controllers = next;
+            return (None, changed);
+        }
+        let ids: Vec<u32> = mem::take(&mut self.controllers_dirty).into_iter().collect();
         let mut changed = Vec::new();
         for province in ids {
             let controller = rows
@@ -243,7 +269,7 @@ impl Work {
                 changed.push((province, controller));
             }
         }
-        changed
+        (None, changed)
     }
 
     fn notes(&self, content: &Content, gap: Option<&'static str>) -> Notes {
@@ -289,7 +315,7 @@ impl Work {
         let frame = self.frame;
         let fresh = self.fresh;
         let global = self.reread(content);
-        let controllers = self.settle_controllers();
+        let (controllers_whole, controllers) = self.settle_controllers();
         self.fold.settle(content, &self.global, &self.columns, &self.tables, frame);
         let changed = std::mem::take(&mut self.fold.changed);
         let sight = self.fold.sight();
@@ -330,6 +356,7 @@ impl Work {
             worker_ns: started.elapsed().as_nanos() as u64,
             global,
             rebuilds: mem::take(&mut self.rebuilds),
+            controllers_whole,
             controllers,
             notes,
         };
@@ -339,8 +366,26 @@ impl Work {
 }
 
 fn shapes(columns: &Columns) -> Vec<Shape> {
+    shapes_for(columns, true)
+}
+
+fn shapes_for(columns: &Columns, fog: bool) -> Vec<Shape> {
     use TableId as T;
     let shape = Shape::new;
+    if !fog {
+        return vec![
+            shape(T::CountryLinks, &[columns.link_slot.column], &[]),
+            shape(T::Countries, &[columns.country_slot.column], &[]).with_texts(&[columns.country_tag.column]),
+            shape(T::LocalPlayer, &[columns.player_country.column, columns.player_observer.column], &[]),
+            shape(T::WarRelations, &[], &[]),
+            shape(T::Subjects, &[], &[]),
+            shape(T::RelationLinks, &[columns.relation_links.column], &[]),
+            shape(T::CountryVisibility, &[columns.unit_modifier.column], &[]),
+            shape(T::SimulationFeatures, &[columns.dlc_mask.column], &[]),
+            shape(T::Provinces, &[columns.controller.column], &[]),
+            shape(T::FactionMembers, &[columns.faction.column], &[]),
+        ];
+    }
     vec![
         shape(T::CountryLinks, &[columns.link_slot.column], &[]),
         shape(T::Countries, &[columns.country_slot.column], &[]).with_texts(&[columns.country_tag.column]),
@@ -434,6 +479,7 @@ pub(super) struct Folder {
     worker_runs: u64,
     global: Option<Global>,
     rebuilds: [u64; 4],
+    controllers_whole: Option<Vec<(u32, u32)>>,
     controllers: Vec<(u32, Option<u32>)>,
     notes: Notes,
 }
@@ -465,6 +511,7 @@ impl Folder {
             worker_runs: 0,
             global: None,
             rebuilds: [0; 4],
+            controllers_whole: None,
             controllers: Vec::new(),
             notes: Notes::default(),
         }
@@ -483,11 +530,11 @@ impl Folder {
                 *self.made.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(made);
             }
         }
-        self.shapes = shapes(columns);
+        self.shapes = shapes_for(columns, choice.fog);
         self.epoch += 1;
         self.fed.compose(self.shapes.first().and_then(|shape| mirrors.get(shape.table)).and_then(|mirror| mirror.head()));
         (self.asked, self.arrived, self.answered, self.asked_at) = (0, 0, 0, None);
-        (self.global, self.controllers) = (None, Vec::new());
+        (self.global, self.controllers_whole, self.controllers) = (None, None, Vec::new());
         self.kept.clear();
         self.start(mirrors, columns, choice, None);
     }
@@ -510,6 +557,7 @@ impl Folder {
         }
         self.asked += 1;
         self.epoch += 1;
+        self.shapes = shapes_for(columns, choice.fog);
         self.fed.restart();
         self.start(mirrors, columns, choice, self.fed.applied_hour());
         if let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner) {
@@ -608,6 +656,10 @@ impl Folder {
         if made.global.is_some() {
             self.global = made.global;
         }
+        if let Some(whole) = made.controllers_whole {
+            self.controllers_whole = Some(whole);
+            self.controllers.clear();
+        }
         self.controllers.extend(made.controllers);
         if let Some(notes) = made.notes {
             self.notes = notes;
@@ -624,6 +676,10 @@ impl Folder {
         self.worker_held = made.held;
         self.worker_ns += made.worker_ns;
         self.worker_runs += 1;
+    }
+
+    pub(super) fn take_controllers_whole(&mut self) -> Option<Vec<(u32, u32)>> {
+        self.controllers_whole.take()
     }
 
     pub(super) fn take_controllers(&mut self) -> Vec<(u32, Option<u32>)> {

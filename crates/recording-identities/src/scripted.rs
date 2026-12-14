@@ -16,7 +16,7 @@ use replay_frame::frame::DecodedFrame;
 
 const CACHE_CAP: usize = 1024;
 const FRAME_CACHE_BYTES: usize = 1 << 20;
-const FRAME_POOL_BYTES: usize = 8 << 20;
+const FRAME_POOL_BYTES: usize = 16 << 20;
 const RESULT_CACHE_HALF_CAP: usize = 4096;
 const RESULT_CACHE_HALF_BYTES: usize = 1 << 20;
 const HELD_FRAMES_CAP: usize = 16;

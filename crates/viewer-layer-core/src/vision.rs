@@ -717,7 +717,7 @@ impl Vision {
         let columns = self.columns();
         let ours = self.global.ours;
         let level = held(mirrors, TableId::UnitIntel).and_then(|rows| {
-            let mut held = self.unit_rows.get(&unit)?.clone();
+            let held = self.unit_rows.get_mut(&unit)?;
             held.sort_unstable();
             held.iter().find(|&&(_, slot)| rows.live(slot) && rows.number(columns.intel_viewer, slot).value() == Some(ours)).and_then(|&(_, slot)| rows.number(columns.intel_level, slot).value())
         });
@@ -820,6 +820,9 @@ impl Vision {
         }
         if let Some(global) = self.fold.take_global() {
             self.adopt(global);
+        }
+        if let Some(whole) = self.fold.take_controllers_whole() {
+            self.province_controllers = whole.into_iter().collect();
         }
         for (province, controller) in self.fold.take_controllers() {
             match controller {
@@ -1058,19 +1061,35 @@ impl Layer for Vision {
     fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
         let (marked, copying, epoch) = (self.marked, self.copying, self.sight_epoch);
         let fold = std::mem::replace(&mut self.fold, worker::Folder::new(Arc::clone(&self.content)));
+        let columns = self.columns();
         *self = Self { columns: self.columns, choice: self.choice.clone(), copying, fold, sight_epoch: epoch + 1, ..Self::new(Arc::clone(&self.content)) };
-        self.fold.reset(mirrors, &self.columns(), &self.choice);
+        self.fold.reset(mirrors, &columns, &self.choice);
         self.statuses = mirrors.iter().map(|mirror| (mirror.table().index(), kind(mirror.status()))).collect();
+        self.settle_dirty(mirrors);
         if let Some(rows) = mirrors.get(TableId::UnitIntel) {
+            let read_levels = self.global.failed.is_none() && held(mirrors, TableId::UnitIntel).is_some();
+            let ours = self.global.ours;
+            let mut best: HashMap<u64, (u32, u32, Option<i8>)> = HashMap::new();
             for slot in rows.rows() {
-                if let Some(key) = rows.key(slot) {
-                    self.unit_rows.entry((key >> 32) as u64).or_default().push((key as u32, slot));
+                let Some(key) = rows.key(slot) else { continue };
+                let unit = (key >> 32) as u64;
+                let ordinal = key as u32;
+                self.unit_rows.entry(unit).or_default().push((ordinal, slot));
+                if read_levels && rows.number(columns.intel_viewer, slot).value() == Some(ours) {
+                    let level = rows.number(columns.intel_level, slot).value();
+                    best.entry(unit)
+                        .and_modify(|entry| {
+                            if (ordinal, slot) < (entry.0, entry.1) {
+                                *entry = (ordinal, slot, level);
+                            }
+                        })
+                        .or_insert((ordinal, slot, level));
                 }
             }
+            if read_levels {
+                self.levels = best.into_iter().filter_map(|(unit, (_, _, level))| Some((unit, level?))).collect();
+            }
         }
-        let units: Vec<u64> = self.unit_rows.keys().copied().collect();
-        units.into_iter().for_each(|unit| self.mark_unit(unit));
-        self.settle_dirty(mirrors);
         self.marked = marked;
         Ok(())
     }

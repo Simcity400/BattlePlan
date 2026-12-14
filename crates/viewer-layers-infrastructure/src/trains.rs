@@ -391,11 +391,20 @@ impl Work {
         if std::mem::take(&mut self.natives_moved) && self.whole_native() != self.whole {
             self.read_whole(true);
         }
+        let lex = self.tables.get(TableId::LexicalTokens);
         for (at, &table) in ROWS.iter().enumerate() {
             let slots = std::mem::take(&mut self.dirty[at]);
             let Some(rows) = self.tables.get(table) else { continue };
             for slot in slots {
                 self.batch.copy(table, slot, rows, &self.columns, self.whole);
+                if table == TableId::VariantDefinitions
+                    && let Some(lex) = lex
+                    && let Some(tok) = rows.number(self.columns.equipment_token, slot).value()
+                    && tok != 0
+                    && let Some(lex_slot) = lex.slot(u128::from(tok))
+                {
+                    self.batch.copy(TableId::LexicalTokens, lex_slot, lex, &self.columns, self.whole);
+                }
             }
         }
         let metas = ROWS.iter().map(|&table| (table, Meta::of_table(self.tables.get(table)))).chain(STANDING.iter().zip(&self.standing).map(|(&table, standing)| (table, Meta::of_standing(standing.as_ref())))).collect();

@@ -1732,6 +1732,30 @@ impl Timeline {
         }
     }
 
+    pub fn put_unique(&mut self, hour: i32, changes: &mut Vec<(u64, Held)>) {
+        if changes.is_empty() {
+            return;
+        }
+        if changes.len() > 1 && !changes.is_sorted_by_key(|&(k, _)| k) {
+            changes.sort_unstable_by_key(|&(k, _)| k);
+        }
+        let mut moved = Vec::new();
+        for (key, held) in changes.drain(..) {
+            if self.shown.get(&key).unwrap_or(&Held::Absent) == &held {
+                continue;
+            }
+            if held == Held::Absent {
+                self.shown.remove(&key);
+            } else {
+                self.shown.insert(key, held.clone());
+            }
+            moved.push((key, held));
+        }
+        if !moved.is_empty() {
+            self.out.push((hour, moved));
+        }
+    }
+
     pub fn whole(&mut self, hour: i32, now: BTreeMap<u64, Held>) {
         let gone: Vec<(u64, Held)> = self.shown.keys().filter(|key| !now.contains_key(key)).map(|&key| (key, Held::Absent)).collect();
         self.put(hour, gone.into_iter().chain(now).collect());

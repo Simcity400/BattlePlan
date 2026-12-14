@@ -58,7 +58,7 @@ pub struct Context<'a> {
     pub capital_continent: Result<Option<&'a str>, &'a str>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Bucket {
     Default,
     Country(String),
@@ -177,7 +177,7 @@ impl<F: Fn(&str) -> Option<bool>> PoolLimits for F {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Pool {
     id: usize,
     weight: i64,
@@ -397,20 +397,44 @@ impl Content {
     }
 
     fn read(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {
-        let mut content = Self::default();
-        let key_names = layers.key_names()?;
-        let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
-        let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
-            let bytes = path.read_uncovered(layers)?;
-            document(&bytes, names, &key_names)
-                .map_err(|error| invalid(format!("{path}: {error}")))
-        });
-        for (path, items) in paths.iter().zip(parsed) {
-            content
-                .read_document(&items?, names, &path.text())
-                .map_err(|error| invalid(format!("{path}: {error}")))?;
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Cached {
+            buckets: BTreeMap<Bucket, BTreeMap<String, Vec<Pool>>>,
+            pool_count: usize,
         }
-        Ok(content)
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("equipment_graphics/pools/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_u8(u8::from(layers.shows_visual_mods()));
+        for roster in [&names.countries, &names.continents] {
+            hasher.update_u64(roster.len() as u64);
+            for name in roster {
+                hasher.update_str(name);
+            }
+        }
+        let cached = layers.cached_serde("equipment_graphics", "pools", 1, hasher.finish(), |layers| {
+            let mut content = Self::default();
+            let key_names = layers.key_names()?;
+            let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
+            let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
+                let bytes = path.read_uncovered(layers)?;
+                document(&bytes, names, &key_names)
+                    .map_err(|error| invalid(format!("{path}: {error}")))
+            });
+            for (path, items) in paths.iter().zip(parsed) {
+                content
+                    .read_document(&items?, names, &path.text())
+                    .map_err(|error| invalid(format!("{path}: {error}")))?;
+            }
+            Ok(Cached {
+                buckets: Arc::try_unwrap(content.buckets).unwrap_or_else(|arc| (*arc).clone()),
+                pool_count: content.pool_count,
+            })
+        })?;
+        Ok(Self {
+            buckets: Arc::new(cached.buckets),
+            pool_count: cached.pool_count,
+        })
     }
 
     #[cfg(any(test, feature = "test-support"))]

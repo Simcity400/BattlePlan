@@ -1922,6 +1922,23 @@ mod source {
             Ok(EquipmentLogistics { category: equipment.category(kind), supply_truck: kind.supply_truck })
         }
 
+        fn equipment_archetypes_in_category(&self, category: &str) -> Result<Option<Vec<String>>, String> {
+            let decoded = self.decoded();
+            let Some(mask) = decoded.unit_category_mask(&*self.content, category)? else {
+                return Ok(Some(Vec::new()));
+            };
+            let equipment = decoded.equipment(&*self.content)?;
+            let mut out = Vec::new();
+            for kind in &equipment.equipment {
+                if kind.is_archetype && equipment.category(kind) & mask != 0
+                    && let Ok(name) = kind.name_str()
+                {
+                    out.push(name.to_owned());
+                }
+            }
+            Ok(Some(out))
+        }
+
         fn equipment_stat(&self, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
             self.decoded().equipment_stat(&*self.content, index)
         }

@@ -410,6 +410,30 @@ impl Model {
         None
     }
 
+    fn reset_tables(&mut self, tables: Tables, columns: Columns, stamp: Option<Hour>) {
+        self.tables = tables;
+        self.columns = columns;
+        self.stamp = stamp;
+        self.whole = true;
+        self.touched.clear();
+        self.link_raws.clear();
+        self.country_natives.clear();
+        self.provinces.clear();
+        self.operand_slots.clear();
+        self.places.clear();
+        if self.refused.is_some() || self.slot_of.is_empty() {
+            self.refused = Some("composing".into());
+            return;
+        }
+        self.statuses = NAMING.iter().filter_map(|&table| self.tables.get(table).and_then(Table::status).map(|status| (table.index(), status))).collect();
+        self.read_links();
+        self.read_countries();
+        for &id in &self.defined {
+            self.provinces.mark(id, self.frame);
+        }
+        self.every_operand = true;
+    }
+
     fn restart(&mut self) {
         self.slot_of.clear();
         self.whole = true;
@@ -867,9 +891,14 @@ fn run(content: Arc<dyn Atlas>, jobs: mpsc::Receiver<Job>, made: landed::Sender<
             match job {
                 Job::Reset { epoch: next, tables, columns, stamp, placing: drawn } => {
                     (epoch, placing) = (next, drawn);
-                    let mut made = Model::new(Arc::clone(&content), columns, *tables);
-                    made.stamp = stamp;
-                    model = Some(made);
+                    match &mut model {
+                        Some(existing) => existing.reset_tables(*tables, columns, stamp),
+                        None => {
+                            let mut made = Model::new(Arc::clone(&content), columns, *tables);
+                            made.stamp = stamp;
+                            model = Some(made);
+                        }
+                    }
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
                     let Some(model) = &mut model else { continue };
@@ -1183,10 +1212,31 @@ impl Names {
         self.made_token = Some(made.as_ref().map(|_| ()));
         let made = made.into_inner();
         if made.whole {
-            self.areas = made.areas.into_iter().filter_map(|(slot, area)| Some((slot, area?))).collect();
-            (self.drawn_stale, self.sent, self.warned) = (true, None, None);
-            self.unsent.clear();
-            self.unsent_held.clear();
+            let next: BTreeMap<u32, Area> = made.areas.into_iter().filter_map(|(slot, area)| Some((slot, area?))).collect();
+            if self.sent.is_some() {
+                let mut changed = Vec::new();
+                for (&slot, area) in &next {
+                    let same = self.areas.get(&slot).is_some_and(|old| old.tag == area.tag && old.text == area.text && old.placed == area.placed);
+                    if !same {
+                        changed.push(slot);
+                    }
+                }
+                for &slot in self.areas.keys() {
+                    if !next.contains_key(&slot) {
+                        changed.push(slot);
+                    }
+                }
+                self.areas = next;
+                self.warned = None;
+                for slot in changed {
+                    self.owe(slot);
+                }
+            } else {
+                self.areas = next;
+                (self.drawn_stale, self.sent, self.warned) = (true, None, None);
+                self.unsent.clear();
+                self.unsent_held.clear();
+            }
         } else {
             for (slot, area) in made.areas {
                 match area {
