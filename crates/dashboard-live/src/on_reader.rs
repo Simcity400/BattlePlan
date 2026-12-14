@@ -25,10 +25,12 @@ struct Counting {
     work: Mutex<Work>,
 }
 
-const FOLLOWED_BYTES: usize = 10 << 20;
+const FOLLOWED_BYTES: usize = 16 << 20;
 const FORMED_KEPT: usize = 64;
 const FORMED_BYTES: usize = 8 << 20;
 const FORMED_CACHE_BYTES: usize = 2 << 20;
+const WEAK_FORMED_CAP: usize = 32;
+const WEAK_FOLLOWED_CAP: usize = 32;
 
 struct KeptForm {
     instance: Instance,
@@ -37,24 +39,85 @@ struct KeptForm {
     hour: i32,
     state: Arc<State>,
     standing: crate::live::Standing,
-    countries: Option<Arc<State>>,
+    countries_digest: Option<[u8; 32]>,
+    has_varying: bool,
     cache: Option<FormCache>,
     tick: u64,
     bytes: usize,
 }
 
-fn state_bytes(state: &State) -> usize {
-    let rows = state.table.rows().len();
-    let cells: usize = state.table.rows().iter().map(|r| r.cells.len()).sum();
-    rows * 96 + cells * std::mem::size_of::<widget_data::model::Cell>()
+struct WeakForm {
+    instance: Instance,
+    revision: Revision,
+    run: RunId,
+    hour: i32,
+    state: std::sync::Weak<State>,
+    standing: crate::live::Standing,
+    countries_digest: Option<[u8; 32]>,
+    has_varying: bool,
+    tick: u64,
 }
 
-#[derive(Default)]
+struct WeakFollowed {
+    instance: Instance,
+    revision: Revision,
+    run: RunId,
+    hour: i32,
+    state: std::sync::Weak<State>,
+    standing: crate::live::Standing,
+    watched: Vec<(recording::TableId, u64)>,
+    uses_identities: bool,
+    tick: u64,
+}
+
+fn state_bytes(state: &State) -> usize {
+    back::state_bytes(state)
+}
+
 struct Kept {
     tick: u64,
     followed: Vec<(Followed, u64, usize)>,
     formed: Vec<KeptForm>,
-    countries: Option<(Revision, RunId, Arc<State>)>,
+    weak_formed: Vec<WeakForm>,
+    weak_followed: Vec<WeakFollowed>,
+    followed_cap: usize,
+    formed_cap: usize,
+    formed_cache_cap: usize,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            tick: 0,
+            followed: Vec::new(),
+            formed: Vec::new(),
+            weak_formed: Vec::new(),
+            weak_followed: Vec::new(),
+            followed_cap: FOLLOWED_BYTES,
+            formed_cap: FORMED_BYTES,
+            formed_cache_cap: FORMED_CACHE_BYTES,
+        }
+    }
+}
+
+impl Kept {
+    fn push_weak_formed(&mut self, entry: WeakForm) {
+        self.weak_formed.retain(|held| held.instance != entry.instance && held.state.strong_count() > 0);
+        while self.weak_formed.len() >= WEAK_FORMED_CAP {
+            let Some(victim) = self.weak_formed.iter().enumerate().min_by_key(|(_, e)| e.tick).map(|(i, _)| i) else { break };
+            self.weak_formed.swap_remove(victim);
+        }
+        self.weak_formed.push(entry);
+    }
+
+    fn push_weak_followed(&mut self, entry: WeakFollowed) {
+        self.weak_followed.retain(|held| held.instance != entry.instance && held.state.strong_count() > 0);
+        while self.weak_followed.len() >= WEAK_FOLLOWED_CAP {
+            let Some(victim) = self.weak_followed.iter().enumerate().min_by_key(|(_, e)| e.tick).map(|(i, _)| i) else { break };
+            self.weak_followed.swap_remove(victim);
+        }
+        self.weak_followed.push(entry);
+    }
 }
 
 pub struct OnReader {
@@ -68,6 +131,7 @@ pub struct OnReader {
     counting: Counting,
     walks: crate::walked::Walks,
     kept: Mutex<Kept>,
+    release_gen: AtomicU64,
 }
 
 fn refused(name: &'static str, detail: String) -> Refusal {
@@ -122,7 +186,27 @@ impl OnReader {
     pub fn new(reader: Reader, line: Line, facts: Facts) -> Self {
         let asker = reader.kept_asker();
         let tables = recording_facts::Scope::of(&reader);
-        Self { reader, line, facts, asker, tables, declared: Mutex::new(Vec::new()), standings: Mutex::new(Vec::new()), counting: Counting::default(), walks: crate::walked::Walks::default(), kept: Mutex::new(Kept::default()) }
+        Self {
+            reader,
+            line,
+            facts,
+            asker,
+            tables,
+            declared: Mutex::new(Vec::new()),
+            standings: Mutex::new(Vec::new()),
+            counting: Counting::default(),
+            walks: crate::walked::Walks::default(),
+            kept: Mutex::new(Kept::default()),
+            release_gen: AtomicU64::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_caps_for_test(&self, followed: usize, formed: usize, formed_cache: usize) {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.followed_cap = followed;
+        kept.formed_cap = formed;
+        kept.formed_cache_cap = formed_cache;
     }
 
     pub fn standings(&self, table: recording::TableId, from: i32, through: i32, generation: &Generation) -> Result<recording::Standings, recording::Refusal> {
@@ -165,21 +249,33 @@ impl OnReader {
 
     pub fn formed_stats(&self) -> (usize, usize) {
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        let bytes: usize = kept.formed.iter().map(|entry| entry.bytes).sum();
+        let bytes: usize = kept.formed.iter().map(|entry| entry.bytes + entry.cache.as_ref().map_or(0, FormCache::bytes)).sum();
         (kept.formed.len(), bytes)
     }
 
     pub fn release_inactive_caches(&self) {
+        self.release_gen.fetch_add(1, Ordering::AcqRel);
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         kept.followed.clear();
+        kept.followed.shrink_to_fit();
         kept.formed.clear();
-        kept.countries = None;
+        kept.formed.shrink_to_fit();
+        kept.weak_formed.clear();
+        kept.weak_formed.shrink_to_fit();
+        kept.weak_followed.clear();
+        kept.weak_followed.shrink_to_fit();
+        drop(kept);
         self.walks.clear_walks();
+        self.facts.scripted.release_caches();
     }
 
     pub fn standings_bytes(&self) -> usize {
         let cache = self.standings.lock().unwrap_or_else(PoisonError::into_inner);
         cache.iter().map(|(_, s)| s.runs.capacity() * std::mem::size_of::<recording::StandingRun>()).sum()
+    }
+
+    pub fn scripted_bytes(&self) -> usize {
+        self.facts.scripted.cache_bytes()
     }
 
     fn take_kept(&self, asked: &[(Registration, &Instance)]) -> Vec<Option<Followed>> {
@@ -189,19 +285,72 @@ impl OnReader {
         asked.iter().map(|(_, instance)| kept.followed.iter().position(|(followed, ..)| followed.instance() == *instance).map(|at| kept.followed.swap_remove(at).0)).collect()
     }
 
-    fn put_kept(&self, followed: Vec<Followed>) {
+    fn put_kept(&self, followed: Vec<Followed>, gen_before: u64) {
+        let items = followed.into_iter().map(|f| (f, None)).collect();
+        self.put_kept_with_weak(items, gen_before);
+    }
+
+    fn put_kept_with_weak(&self, followed: Vec<(Followed, Option<(Arc<State>, crate::live::Standing)>)>, gen_before: u64) {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.release_gen.load(Ordering::Acquire) != gen_before {
+            return;
+        }
         kept.tick += 1;
         let tick = kept.tick;
-        for followed in followed {
+        let cap = kept.followed_cap;
+        for (followed, weak_info) in followed {
             let bytes = followed.bytes();
             kept.followed.retain(|(held, ..)| held.instance() != followed.instance());
-            kept.followed.push((followed, tick, bytes));
+            if bytes <= cap {
+                kept.weak_followed.retain(|held| held.instance != *followed.instance());
+                kept.followed.push((followed, tick, bytes));
+            } else if followed.pure_snapshot()
+                && let Some((watched, uses_identities)) = followed.watched_columns()
+                && let Some((state, standing)) = weak_info
+            {
+                kept.push_weak_followed(WeakFollowed {
+                    instance: followed.instance().clone(),
+                    revision: followed.revision(),
+                    run: followed.run(),
+                    hour: followed.hour(),
+                    state: Arc::downgrade(&state),
+                    standing,
+                    watched,
+                    uses_identities,
+                    tick,
+                });
+            }
         }
         let mut held: usize = kept.followed.iter().map(|(_, _, bytes)| *bytes).sum();
-        while held > FOLLOWED_BYTES {
-            let Some(oldest) = kept.followed.iter().enumerate().filter(|(_, (_, used, _))| *used != tick).min_by_key(|(_, (_, used, _))| *used).map(|(at, _)| at) else { break };
-            held -= kept.followed.swap_remove(oldest).2;
+        while held > cap {
+            let victim = kept
+                .followed
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, used, _))| *used != tick)
+                .min_by_key(|(_, (_, used, _))| *used)
+                .map(|(at, _)| at)
+                .or_else(|| kept.followed.iter().enumerate().max_by_key(|(_, (_, _, bytes))| *bytes).map(|(at, _)| at));
+            let Some(at) = victim else { break };
+            let (evicted, _, evicted_bytes) = kept.followed.swap_remove(at);
+            held = held.saturating_sub(evicted_bytes);
+            if evicted.pure_snapshot()
+                && let Some((watched, uses_identities)) = evicted.watched_columns()
+                && let Assembled::Table { state, standing } = evicted.assembled()
+                && Arc::strong_count(&state) > 1
+            {
+                kept.push_weak_followed(WeakFollowed {
+                    instance: evicted.instance().clone(),
+                    revision: evicted.revision(),
+                    run: evicted.run(),
+                    hour: evicted.hour(),
+                    state: Arc::downgrade(&state),
+                    standing,
+                    watched,
+                    uses_identities,
+                    tick,
+                });
+            }
         }
     }
 
@@ -368,6 +517,7 @@ impl OnReader {
     }
 
     fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, generation: u64, deadline: Option<Instant>) -> Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> {
+        let gen_before = self.release_gen.load(Ordering::Acquire);
         let reading = self.at(hour);
         let before = self.before(hour);
         let countries = back::countries();
@@ -412,35 +562,102 @@ impl OnReader {
                 }
             }
         }
-        let split_countries = if need_countries && distinct.len() > 1 {
-            distinct.iter().position(|(_, inst)| **inst == countries_instance)
+        let mut kept_folds = if distinct.is_empty() { Vec::new() } else { self.take_kept(&distinct) };
+        let mut weak_hits: Vec<Option<(Arc<State>, crate::live::Standing)>> = vec![None; distinct.len()];
+        if !distinct.is_empty() {
+            struct WeakCand {
+                idx: usize,
+                prev_hour: i32,
+                watched: Vec<(recording::TableId, u64)>,
+                state: Arc<State>,
+                standing: crate::live::Standing,
+            }
+            let weak_cands: Vec<WeakCand> = {
+                let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.weak_followed.retain(|e| e.revision == reading.revision && e.state.strong_count() > 0);
+                let mut cands = Vec::new();
+                for (idx, (_, instance)) in distinct.iter().enumerate() {
+                    if kept_folds[idx].is_some() {
+                        continue;
+                    }
+                    if let Some(entry) = kept.weak_followed.iter().find(|e| {
+                        e.instance == **instance
+                            && e.run == run
+                            && (!e.uses_identities || !self.facts.identities.changes_in(e.hour.min(hour), e.hour.max(hour)))
+                    }) && let Some(state) = entry.state.upgrade()
+                    {
+                        cands.push(WeakCand {
+                            idx,
+                            prev_hour: entry.hour,
+                            watched: entry.watched.clone(),
+                            state,
+                            standing: entry.standing.clone(),
+                        });
+                    }
+                }
+                cands
+            };
+            if !weak_cands.is_empty() {
+                let mut probe = self.reader.batch(asked);
+                probe.follow(recording::Follow::Own);
+                let asks_probe: Vec<_> = weak_cands
+                    .iter()
+                    .map(|cand| {
+                        let (low, high) = if cand.prev_hour <= hour { (cand.prev_hour, hour) } else { (hour, cand.prev_hour) };
+                        let from = At { revision: reading.revision, line: self.line.id, hour: low };
+                        let to = At { revision: reading.revision, line: self.line.id, hour: high };
+                        probe.table_changes(&from, &to, &cand.watched)
+                    })
+                    .collect();
+                let mut probe_answers = probe.run(deadline);
+                let mut advanced: Vec<Instance> = Vec::new();
+                for (cand, ask) in weak_cands.into_iter().zip(asks_probe) {
+                    if let Ok(changes) = probe_answers.take(ask)
+                        && cand.watched.iter().all(|(table, _)| table.recorded().is_some_and(|rec| changes.changed_fields(rec) == Some(0)))
+                    {
+                        weak_hits[cand.idx] = Some((cand.state, cand.standing));
+                        advanced.push(distinct[cand.idx].1.clone());
+                    }
+                }
+                if !advanced.is_empty() {
+                    let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                    if self.release_gen.load(Ordering::Acquire) == gen_before {
+                        kept.tick += 1;
+                        let tick = kept.tick;
+                        for instance in advanced {
+                            if let Some(entry) = kept.weak_followed.iter_mut().find(|e| e.instance == instance) {
+                                entry.hour = hour;
+                                entry.tick = tick;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let active_distinct: Vec<usize> = (0..distinct.len()).filter(|&idx| weak_hits[idx].is_none()).collect();
+        let split_countries = if need_countries && active_distinct.len() > 1 {
+            active_distinct.iter().copied().find(|&idx| *distinct[idx].1 == countries_instance)
         } else {
             None
         };
-        let (countries_plan, other_plan) = if let Some(c_idx) = split_countries {
-            let kept = self.take_kept(&distinct);
-            let mut c_asked = Vec::with_capacity(1);
-            let mut o_asked = Vec::with_capacity(distinct.len() - 1);
-            for (idx, ((registration, instance), kept)) in distinct.iter().zip(kept).enumerate() {
-                let item = Asked { registration: *registration, instance: (*instance).clone(), kept };
-                if idx == c_idx {
-                    c_asked.push(item);
-                } else {
-                    o_asked.push(item);
-                }
-            }
-            (
-                Some(Rows::plan(&mut pre, &mut batch, c_asked, &self.facts, run, before.as_ref(), &reading)),
-                Some(Rows::plan(&mut pre, &mut batch, o_asked, &self.facts, run, before.as_ref(), &reading)),
-            )
-        } else {
-            let planned = (!distinct.is_empty()).then(|| {
-                let kept = self.take_kept(&distinct);
-                let asked_rows = distinct.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
-                Rows::plan(&mut pre, &mut batch, asked_rows, &self.facts, run, before.as_ref(), &reading)
-            });
-            (None, planned)
-        };
+        let active_other: Vec<usize> = active_distinct.iter().copied().filter(|&idx| Some(idx) != split_countries).collect();
+        let countries_plan = split_countries.map(|c_idx| {
+            let (registration, instance) = distinct[c_idx];
+            let kept = kept_folds[c_idx].take();
+            let c_asked = vec![Asked { registration, instance: instance.clone(), kept }];
+            Rows::plan(&mut pre, &mut batch, c_asked, &self.facts, run, before.as_ref(), &reading)
+        });
+        let other_plan = (!active_other.is_empty()).then(|| {
+            let o_asked = active_other
+                .iter()
+                .map(|&idx| {
+                    let (registration, instance) = distinct[idx];
+                    let kept = kept_folds[idx].take();
+                    Asked { registration, instance: instance.clone(), kept }
+                })
+                .collect();
+            Rows::plan(&mut pre, &mut batch, o_asked, &self.facts, run, before.as_ref(), &reading)
+        });
         let hours_read = countries_plan.as_ref().map_or(1, |p| p.hours().max(1)).max(other_plan.as_ref().map_or(1, |p| p.hours().max(1)));
         let mut work = Work::default();
         let any_seeds = countries_plan.as_ref().is_some_and(Rows::has_seeds) || other_plan.as_ref().is_some_and(Rows::has_seeds);
@@ -458,7 +675,7 @@ impl OnReader {
             match guarded(|| plan.seed(seeds, &self.reader, &self.facts, &mut work)) {
                 Ok(Ok(())) => Ok(plan),
                 Ok(Err(refusal)) => {
-                    self.put_kept(plan.kept());
+                    self.put_kept(plan.kept(), gen_before);
                     Err(refusal)
                 }
                 Err(said) => Err(before_stopped(hour, &said)),
@@ -472,59 +689,60 @@ impl OnReader {
             match guarded(|| plan.seed(seeds, &self.reader, &self.facts, &mut work)) {
                 Ok(Ok(())) => Ok(plan),
                 Ok(Err(refusal)) => {
-                    self.put_kept(plan.kept());
+                    self.put_kept(plan.kept(), gen_before);
                     Err(refusal)
                 }
                 Err(said) => Err(before_stopped(hour, &said)),
             }
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
-        self.counting.batches.fetch_add(1, Ordering::Relaxed);
-        self.counting.hours_read.fetch_add(hours_read, Ordering::Relaxed);
-        let mut answers = batch.run(deadline);
-        let countries_ready = countries_plan.map(|plan| match plan {
-            Ok(plan) => match plan.take(&mut answers) {
-                Ok(ready) => Ok(ready),
-                Err((refused_here, kept)) => {
-                    self.put_kept(kept);
-                    Err(refusal(refused_here))
-                }
-            },
-            Err(err) => Err(refusal(err)),
-        });
-        let other_ready = other_plan.map(|plan| match plan {
-            Ok(plan) => match plan.take(&mut answers) {
-                Ok(ready) => Ok(ready),
-                Err((refused_here, kept)) => {
-                    self.put_kept(kept);
-                    Err(refusal(refused_here))
-                }
-            },
-            Err(err) => Err(refusal(err)),
-        });
-        let mut formed_reads: Option<Vec<(usize, Result<FormedRead, recording::Refusal>)>> = Some(formed.into_iter().map(|(position, f)| (position, f.and_then(|f| f.take(&mut answers)))).collect());
-        drop(answers);
+        let need_batch = countries_plan.is_some() || other_plan.is_some() || !formed.is_empty();
+        let (countries_ready, other_ready, mut formed_reads) = if need_batch {
+            self.counting.batches.fetch_add(1, Ordering::Relaxed);
+            self.counting.hours_read.fetch_add(hours_read, Ordering::Relaxed);
+            let mut answers = batch.run(deadline);
+            let countries_ready = countries_plan.map(|plan| match plan {
+                Ok(plan) => match plan.take(&mut answers) {
+                    Ok(ready) => Ok(ready),
+                    Err((refused_here, kept)) => {
+                        self.put_kept(kept, gen_before);
+                        Err(refusal(refused_here))
+                    }
+                },
+                Err(err) => Err(refusal(err)),
+            });
+            let other_ready = other_plan.map(|plan| match plan {
+                Ok(plan) => match plan.take(&mut answers) {
+                    Ok(ready) => Ok(ready),
+                    Err((refused_here, kept)) => {
+                        self.put_kept(kept, gen_before);
+                        Err(refusal(refused_here))
+                    }
+                },
+                Err(err) => Err(refusal(err)),
+            });
+            let formed_reads = Some(formed.into_iter().map(|(position, f)| (position, f.and_then(|f| f.take(&mut answers)))).collect());
+            drop(answers);
+            (countries_ready, other_ready, formed_reads)
+        } else {
+            (None, None, Some(Vec::new()))
+        };
 
         let mut out: Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> = at.iter().map(|_| Err(refused(UNREADABLE, format!("nothing was assembled at hour {hour}")))).collect();
-        let mut countries_state: Option<Arc<State>> = None;
+        let mut countries_state: Option<Arc<State>> = distinct
+            .iter()
+            .enumerate()
+            .find(|(_, (_, inst))| **inst == countries_instance)
+            .and_then(|(idx, _)| weak_hits[idx].as_ref().map(|(state, _)| Arc::clone(state)));
         let run_forms = |formed_reads: Vec<(usize, Result<FormedRead, recording::Refusal>)>, countries_state: &mut Option<Arc<State>>| -> Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> {
             let mut form_out: Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> = Vec::new();
             type PendingForm = (Vec<usize>, Instance, FormedRead, Option<(Arc<State>, FormCache, i32)>, Option<Arc<State>>);
             let mut to_assemble: Vec<PendingForm> = Vec::new();
+            let countries_digest = countries_state.as_deref().map(back::countries_identity_digest);
             {
                 let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(now) = countries_state.take() {
-                    let reuse = kept.countries.as_ref().filter(|(rev, r, prev)| *rev == reading.revision && *r == run && back::countries_same_identities(prev, &now)).map(|(_, _, prev)| Arc::clone(prev));
-                    let held = match reuse {
-                        Some(prev) => prev,
-                        None => {
-                            kept.countries = Some((reading.revision, run, Arc::clone(&now)));
-                            now
-                        }
-                    };
-                    *countries_state = Some(held);
-                }
                 kept.formed.retain(|entry| entry.revision == reading.revision);
+                kept.weak_formed.retain(|entry| entry.revision == reading.revision && entry.state.strong_count() > 0);
                 kept.tick += 1;
                 let tick = kept.tick;
                 for (position, read) in formed_reads {
@@ -544,26 +762,33 @@ impl OnReader {
                                     && entry.run == run
                                     && entry.standing == standing
                                     && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
-                                    && (!read.needs_countries()
-                                        || match (&entry.countries, countries_state.as_ref()) {
-                                            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                                            (None, None) => true,
-                                            _ => false,
-                                        })
+                                    && (!read.needs_countries() || entry.countries_digest == countries_digest)
                             });
                             if let Some(entry) = matched {
-                                if read.unchanged_since(entry.hour) {
+                                if (!entry.has_varying || entry.hour == hour) && read.unchanged_since(entry.hour) {
                                     entry.hour = hour;
                                     entry.tick = tick;
                                     form_out.push((position, Ok((Arc::clone(&entry.state), entry.standing.clone()))));
                                     continue;
                                 }
                                 prev_state_for_dedup = Some(Arc::clone(&entry.state));
-                                if read.attrs_unchanged_since(entry.hour)
-                                    && let Some(cache) = entry.cache.take()
-                                {
+                                if let Some(cache) = entry.cache.take() {
                                     prev_for_inc = Some((Arc::clone(&entry.state), cache, entry.hour));
                                 }
+                            } else if let Some(weak) = kept.weak_formed.iter_mut().find(|entry| {
+                                entry.instance == *instance
+                                    && entry.run == run
+                                    && entry.standing == standing
+                                    && (!entry.has_varying || entry.hour == hour)
+                                    && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
+                                    && (!read.needs_countries() || entry.countries_digest == countries_digest)
+                                    && read.unchanged_since(entry.hour)
+                            }) && let Some(state) = weak.state.upgrade()
+                            {
+                                weak.hour = hour;
+                                weak.tick = tick;
+                                form_out.push((position, Ok((state, weak.standing.clone()))));
+                                continue;
                             }
                             to_assemble.push((vec![position], instance.clone(), read, prev_for_inc, prev_state_for_dedup));
                         }
@@ -593,37 +818,61 @@ impl OnReader {
                     (positions, instance, needs, res)
                 });
                 let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                let allow_commit = self.release_gen.load(Ordering::Acquire) == gen_before;
+                let formed_cap = kept.formed_cap;
+                let formed_cache_cap = kept.formed_cache_cap;
                 kept.tick += 1;
                 let tick = kept.tick;
                 for (positions, instance, needs, res) in results {
                     let res = match res {
                         Ok((state, cache, standing)) => {
-                            let cached_countries = needs.then(|| countries_state.clone()).flatten();
-                            let held_cache = (cache.bytes() <= FORMED_CACHE_BYTES).then_some(cache);
-                            let bytes = state_bytes(&state);
-                            if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
-                                entry.revision = reading.revision;
-                                entry.run = run;
-                                entry.hour = hour;
-                                entry.state = Arc::clone(&state);
-                                entry.standing = standing.clone();
-                                entry.countries = cached_countries;
-                                entry.cache = held_cache;
-                                entry.tick = tick;
-                                entry.bytes = bytes;
-                            } else {
-                                kept.formed.push(KeptForm {
-                                    instance,
-                                    revision: reading.revision,
-                                    run,
-                                    hour,
-                                    state: Arc::clone(&state),
-                                    standing: standing.clone(),
-                                    countries: cached_countries,
-                                    cache: held_cache,
-                                    tick,
-                                    bytes,
-                                });
+                            if allow_commit {
+                                let digest = needs.then_some(countries_digest).flatten();
+                                let has_varying = cache.has_varying();
+                                let held_cache = (cache.bytes() <= formed_cache_cap).then_some(cache);
+                                let bytes = state_bytes(&state);
+                                if bytes <= formed_cap {
+                                    kept.weak_formed.retain(|entry| entry.instance != instance);
+                                    if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
+                                        entry.revision = reading.revision;
+                                        entry.run = run;
+                                        entry.hour = hour;
+                                        entry.state = Arc::clone(&state);
+                                        entry.standing = standing.clone();
+                                        entry.countries_digest = digest;
+                                        entry.has_varying = has_varying;
+                                        entry.cache = held_cache;
+                                        entry.tick = tick;
+                                        entry.bytes = bytes;
+                                    } else {
+                                        kept.formed.push(KeptForm {
+                                            instance,
+                                            revision: reading.revision,
+                                            run,
+                                            hour,
+                                            state: Arc::clone(&state),
+                                            standing: standing.clone(),
+                                            countries_digest: digest,
+                                            has_varying,
+                                            cache: held_cache,
+                                            tick,
+                                            bytes,
+                                        });
+                                    }
+                                } else {
+                                    kept.formed.retain(|entry| entry.instance != instance);
+                                    kept.push_weak_formed(WeakForm {
+                                        instance,
+                                        revision: reading.revision,
+                                        run,
+                                        hour,
+                                        state: Arc::downgrade(&state),
+                                        standing: standing.clone(),
+                                        countries_digest: digest,
+                                        has_varying,
+                                        tick,
+                                    });
+                                }
                             }
                             Ok((state, standing))
                         }
@@ -633,46 +882,100 @@ impl OnReader {
                         form_out.push((position, res.clone()));
                     }
                 }
-                let mut total_bytes: usize = kept.formed.iter().map(|e| e.bytes).sum();
-                while kept.formed.len() > FORMED_KEPT || (kept.formed.len() > 1 && total_bytes > FORMED_BYTES) {
-                    let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
-                    total_bytes = total_bytes.saturating_sub(kept.formed.swap_remove(oldest).bytes);
-                }
-                let mut cache_bytes: usize = kept.formed.iter().filter_map(|e| e.cache.as_ref().map(FormCache::bytes)).sum();
-                while cache_bytes > FORMED_CACHE_BYTES {
-                    let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.cache.is_some() && e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
-                    if let Some(dropped) = kept.formed[oldest].cache.take() {
-                        cache_bytes = cache_bytes.saturating_sub(dropped.bytes());
+                if allow_commit {
+                    let mut total_bytes: usize = kept.formed.iter().map(|e| e.bytes).sum();
+                    while kept.formed.len() > FORMED_KEPT || total_bytes > formed_cap {
+                        let victim = kept
+                            .formed
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, e)| e.tick != tick)
+                            .min_by_key(|(_, e)| e.tick)
+                            .map(|(idx, _)| idx)
+                            .or_else(|| kept.formed.iter().enumerate().max_by_key(|(_, e)| e.bytes).map(|(idx, _)| idx));
+                        let Some(idx) = victim else { break };
+                        let evicted = kept.formed.swap_remove(idx);
+                        total_bytes = total_bytes.saturating_sub(evicted.bytes);
+                        if Arc::strong_count(&evicted.state) > 1 {
+                            kept.push_weak_formed(WeakForm {
+                                instance: evicted.instance,
+                                revision: evicted.revision,
+                                run: evicted.run,
+                                hour: evicted.hour,
+                                state: Arc::downgrade(&evicted.state),
+                                standing: evicted.standing,
+                                countries_digest: evicted.countries_digest,
+                                has_varying: evicted.has_varying,
+                                tick: evicted.tick,
+                            });
+                        }
+                    }
+                    let mut cache_bytes: usize = kept.formed.iter().filter_map(|e| e.cache.as_ref().map(FormCache::bytes)).sum();
+                    while cache_bytes > formed_cache_cap {
+                        let victim = kept
+                            .formed
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, e)| e.cache.is_some() && e.tick != tick)
+                            .min_by_key(|(_, e)| e.tick)
+                            .map(|(idx, _)| idx)
+                            .or_else(|| {
+                                kept.formed
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(idx, e)| e.cache.as_ref().map(|c| (idx, c.bytes())))
+                                    .max_by_key(|&(_, bytes)| bytes)
+                                    .map(|(idx, _)| idx)
+                            });
+                        let Some(idx) = victim else { break };
+                        if let Some(dropped) = kept.formed[idx].cache.take() {
+                            cache_bytes = cache_bytes.saturating_sub(dropped.bytes());
+                        }
                     }
                 }
             }
             form_out
         };
 
-        let other_indices: Vec<usize> = match split_countries {
-            Some(c_idx) => (0..rows.len()).filter(|&i| asked_at[i] != c_idx).collect(),
-            None => (0..rows.len()).collect(),
-        };
-        let other_local: Vec<usize> = match split_countries {
-            Some(c_idx) => other_indices.iter().map(|&i| { let d = asked_at[i]; if d > c_idx { d - 1 } else { d } }).collect(),
-            None => asked_at.clone(),
-        };
+        let other_indices: Vec<usize> = (0..rows.len())
+            .filter(|&i| weak_hits[asked_at[i]].is_none() && Some(asked_at[i]) != split_countries)
+            .collect();
+        let other_local: Vec<usize> = other_indices
+            .iter()
+            .map(|&i| active_other.iter().position(|&d| d == asked_at[i]).expect("active other distinct"))
+            .collect();
         let run_other = |ready: Result<recorder_forms::back::ReadyRows<'_>, Refusal>, local_work: &mut Work| {
             guarded(|| {
                 let followed = match ready?.run(&self.reader, asked, deadline, &self.facts, local_work) {
                     Ok(followed) => followed,
                     Err((refused_here, kept)) => {
-                        self.put_kept(kept);
+                        self.put_kept(kept, gen_before);
                         return Err(refusal(refused_here));
                     }
                 };
-                let assembled: Vec<Assembled> = other_local.iter().map(|&at| followed[at].assembled()).collect();
-                self.put_kept(followed);
+                let distinct_assembled: Vec<Assembled> = followed.iter().map(Followed::assembled).collect();
+                let assembled: Vec<Assembled> = other_local.iter().map(|&at| match &distinct_assembled[at] {
+                    Assembled::Table { state, standing } => Assembled::Table { state: Arc::clone(state), standing: standing.clone() },
+                    Assembled::Readings { held, standing } => Assembled::Readings { held: held.clone(), standing: standing.clone() },
+                    Assembled::Fault(why) => Assembled::Fault(why.clone()),
+                }).collect();
+                let with_weak = followed
+                    .into_iter()
+                    .zip(distinct_assembled)
+                    .map(|(f, a)| {
+                        let weak = match a {
+                            Assembled::Table { state, standing } => Some((state, standing)),
+                            _ => None,
+                        };
+                        (f, weak)
+                    })
+                    .collect();
+                self.put_kept_with_weak(with_weak, gen_before);
                 Ok(assembled)
             })
         };
 
-        let overlap_forms = formed_reads.as_ref().is_some_and(|r| !r.is_empty()) && (other_ready.is_some() || countries_ready.is_some()) && (!need_countries || split_countries.is_some());
+        let overlap_forms = formed_reads.as_ref().is_some_and(|r| !r.is_empty()) && (other_ready.is_some() || countries_ready.is_some()) && (!need_countries || split_countries.is_some() || countries_state.is_some());
         let (countries_assembled, other_assembled, other_work, form_results) = if overlap_forms {
             let reads_for_forms = formed_reads.take().unwrap_or_default();
             let (indep_forms, dep_forms): (Vec<_>, Vec<_>) = reads_for_forms
@@ -698,13 +1001,17 @@ impl OnReader {
                         let followed = match ready?.run(&self.reader, asked, deadline, &self.facts, &mut work) {
                             Ok(followed) => followed,
                             Err((refused_here, kept)) => {
-                                self.put_kept(kept);
+                                self.put_kept(kept, gen_before);
                                 return Err(refusal(refused_here));
                             }
                         };
                         let assembled = followed.into_iter().next().map(|f| {
                             let a = f.assembled();
-                            self.put_kept(vec![f]);
+                            let weak = match &a {
+                                Assembled::Table { state, standing } => Some((Arc::clone(state), standing.clone())),
+                                _ => None,
+                            };
+                            self.put_kept_with_weak(vec![(f, weak)], gen_before);
                             a
                         });
                         Ok(assembled)
@@ -748,6 +1055,11 @@ impl OnReader {
             Some(position) => out[position] = answer,
             None => countries_state = answer.ok().map(|(state, _)| state),
         };
+        for (i, &position) in positions.iter().enumerate() {
+            if let Some((state, standing)) = &weak_hits[asked_at[i]] {
+                place(position, Ok((Arc::clone(state), standing.clone())));
+            }
+        }
         if let Some(c_idx) = split_countries
             && let Some(c_answer) = countries_assembled
         {
@@ -775,7 +1087,7 @@ impl OnReader {
             }
             Some(_) => {
                 for &i in &other_indices {
-                    place(positions[i], self.alone(rows[i], hour, run, before.as_ref(), &reading, asked, deadline));
+                    place(positions[i], self.alone(rows[i], hour, run, before.as_ref(), &reading, asked, deadline, gen_before));
                 }
             }
             None => {}
@@ -825,7 +1137,8 @@ impl OnReader {
         Ok((views::series::state(instance.descriptor, &state), crate::live::Standing::Complete))
     }
 
-    fn alone(&self, row: (Registration, &Instance), hour: i32, run: RunId, before: Option<&At>, reading: &At, asked: &Generation, deadline: Option<Instant>) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+    #[expect(clippy::too_many_arguments, reason = "single-row fallback carries its planning context and cache release generation")]
+    fn alone(&self, row: (Registration, &Instance), hour: i32, run: RunId, before: Option<&At>, reading: &At, asked: &Generation, deadline: Option<Instant>, gen_before: u64) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
         let mut pre = self.reader.batch(asked);
         let mut batch = self.reader.batch(asked);
         let asked_row = vec![Asked { registration: row.0, instance: row.1.clone(), kept: None }];
@@ -848,7 +1161,18 @@ impl OnReader {
         match made {
             Ok(Ok(followed)) => {
                 let made = followed.first().map(Followed::assembled);
-                self.put_kept(followed);
+                let with_weak = followed
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        let weak = (i == 0).then(|| match made.as_ref() {
+                            Some(Assembled::Table { state, standing }) => Some((Arc::clone(state), standing.clone())),
+                            _ => None,
+                        }).flatten();
+                        (f, weak)
+                    })
+                    .collect();
+                self.put_kept_with_weak(with_weak, gen_before);
                 made.map_or_else(|| Err(refused(UNREADABLE, format!("nothing was assembled at hour {hour}"))), |made| shown(made, row.1, hour))
             }
             Ok(Err(refusal)) => Err(refusal),

@@ -369,6 +369,28 @@ pub struct Designs {
 }
 
 impl Designs {
+    pub fn memory_bytes(&self) -> usize {
+        let mut total = size_of::<Self>()
+            .saturating_add(self.memo.capacity().saturating_mul(size_of::<u64>() + size_of::<(Arc<ResolvedDesign>, [u8; 16])>() + 1))
+            .saturating_add(self.name_memo.capacity().saturating_mul(size_of::<u64>() + size_of::<(TextValue, [u8; 16])>() + 1))
+            .saturating_add(self.by_lexical.capacity().saturating_mul(size_of::<u32>() + size_of::<Vec<u64>>() + 1))
+            .saturating_add(self.by_slot.capacity().saturating_mul(size_of::<u32>() + size_of::<Vec<u64>>() + 1))
+            .saturating_add(self.unlinked.capacity().saturating_mul(size_of::<u64>() + 1));
+        for v in self.by_lexical.values() {
+            total = total.saturating_add(v.capacity().saturating_mul(size_of::<u64>()));
+        }
+        for v in self.by_slot.values() {
+            total = total.saturating_add(v.capacity().saturating_mul(size_of::<u64>()));
+        }
+        if let Ok(originals) = self.originals.as_ref() {
+            total = total.saturating_add(originals.capacity().saturating_mul(size_of::<u32>() + size_of::<Vec<u8>>() + 1));
+            for v in originals.values() {
+                total = total.saturating_add(v.capacity());
+            }
+        }
+        total
+    }
+
     pub fn new(names: Arc<Names>, definitions: Arc<Definitions>, first: usize) -> Self {
         Self {
             names,

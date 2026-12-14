@@ -45,7 +45,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ReservedCountryNaming, columns: &["tag"], keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(FactionPools::new(facts), facts, DATASET.inputs),
 };

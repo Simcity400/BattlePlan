@@ -236,6 +236,14 @@ pub trait Fold: Send {
     fn labels(&self) -> Vec<(Arc<str>, crate::keyed::NameKey)> {
         Vec::new()
     }
+
+    fn retained_bytes(&self) -> usize {
+        self.shown().memory_bytes()
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -831,6 +839,22 @@ impl Holding {
             format!("Who holds {name} is not known at this hour")
         })
     }
+
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.rows.capacity().saturating_mul(size_of::<u128>())
+            + self.spelled.capacity().saturating_mul(size_of::<(u128, Arc<str>)>())
+            + self.spelled.iter().map(|(_, s)| s.len()).sum::<usize>()
+            + self.tags.capacity().saturating_mul(size_of::<(u32, Arc<str>)>())
+            + self.tags.iter().map(|(_, s)| s.len()).sum::<usize>()
+            + self.refused.as_ref().map_or(0, String::capacity)
+            + self.slot_tags.capacity().saturating_mul(size_of::<(u32, u32, u32)>())
+            + self.tag_slots.capacity().saturating_mul(size_of::<(u32, u32, u32)>())
+            + self.id_slots.capacity().saturating_mul(size_of::<(u32, u32, u32)>())
+            + self.slot_ids.capacity().saturating_mul(size_of::<(u32, u32, u32)>())
+            + self.unknown.capacity().saturating_mul(size_of::<(u32, u32)>())
+            + self.unresolved.capacity().saturating_mul(size_of::<(u32, u32)>())
+    }
 }
 
 pub fn reason(text: &str) -> Reason {
@@ -954,6 +978,20 @@ impl Holders {
 
     pub fn renamed(&self) -> bool {
         self.renamed
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        let mut total = size_of::<Self>()
+            .saturating_add(self.holding.memory_bytes())
+            .saturating_add(self.countries.capacity().saturating_mul(size_of::<u32>() + size_of::<Country>() + 1))
+            .saturating_add(self.changed.len().saturating_mul(size_of::<u32>()));
+        for country in self.countries.values() {
+            total = total.saturating_add(country.key.as_str().len());
+            for cell in &country.cells {
+                total = total.saturating_add(cell.heap_bytes());
+            }
+        }
+        total
     }
 }
 
@@ -1085,6 +1123,14 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn labels(&self) -> Vec<(Arc<str>, crate::keyed::NameKey)> {
         self.fold.labels()
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.fold.retained_bytes().saturating_add(self.own.as_ref().map_or(0, |o| o.memory_bytes()))
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        self.fold.pure_snapshot()
     }
 }
 
