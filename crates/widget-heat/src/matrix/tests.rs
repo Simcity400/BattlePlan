@@ -402,6 +402,8 @@ fn a_compact_matrix_draws_the_largest_square_top_that_fits_whole_and_says_how_ma
     assert_eq!(HeatMatrix::drawn_view(&m, l).and_then(|v| v.shown), u32::try_from(n).ok(), "the header says the drawn count");
     let wide = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(800.0, 400.0));
     assert!(wide.layout.squared.is_none() && HeatMatrix::drawn_view(&m, &wide.layout).is_none(), "a matrix with room draws its whole Top");
+    assert!(n < 7, "the drawn square leaves out the set's largest value, 7: {n}");
+    assert_eq!(l.census.span, wide.layout.census.span, "the colour scale and its key come from the whole set, so a cell keeps its shade at every size, never a top taken from the drawn rows");
 }
 
 #[test]

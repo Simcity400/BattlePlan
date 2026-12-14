@@ -18,7 +18,7 @@ use crate::organisations::{holder_tag, known_text, spell_token, stirred};
 
 pub const ABSENT: &str = "No stockpile reading for this equipment type at this hour";
 
-pub const STORED: ColumnSpec = ColumnSpec::new("stored", CellKind::Value, "Total units stored in stockpile for this equipment type (sum of StockByVariant.amount, five decimals)")
+pub const STORED: ColumnSpec = ColumnSpec::new("stored", CellKind::Value, "Total units stored for this equipment type: the sum of StockByVariant.amount and, for a convoy type, the country's convoy pool (Countries.convoys_raw), where the game keeps its convoys apart from the equipment stockpile; five decimals")
     .label("Stored")
     .decimals(5);
 pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "Daily units the production lines making this equipment type complete, the military, naval, refit and railway-gun lines alike as the lines table counts them (sum of speed_raw * 100,000 / cost_raw, five decimals); ships and railway guns are deployed rather than stored, and a refit remakes a unit it already holds")
@@ -35,7 +35,7 @@ const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 5,
+    version: 6,
     title: "Equipment stockpile",
     shape: Shape::Table,
     key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
@@ -43,7 +43,7 @@ pub static STOCKPILE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. Equipment type names come from LexicalTokens and the recording's localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. Equipment type names come from LexicalTokens and the recording's localisation",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -53,13 +53,14 @@ const ARCHETYPES: usize = FIRST + designs::INPUTS.len();
 const STOCK: usize = ARCHETYPES + 1;
 const PROD_LINES: usize = ARCHETYPES + 2;
 const LOGISTICS: usize = ARCHETYPES + 3;
+const COUNTRIES: usize = ARCHETYPES + 4;
 
 const ARCHETYPE_FIELDS: [&str; 1] = ["archetype_token"];
 const STOCK_FIELDS: [&str; 1] = ["amount"];
 const LINE_FIELDS: [&str; 4] = ["country", "variant", "cost_raw", "speed_raw"];
 const LOGISTICS_FIELDS: [&str; 4] = ["token", "balance_raw", "stock_raw", "available_raw"];
 
-const INPUTS: [Input; 18] = [
+const INPUTS: [Input; 19] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -78,6 +79,7 @@ const INPUTS: [Input; 18] = [
     Input { table: TableId::StockByVariant, columns: &STOCK_FIELDS, keyed: false },
     Input { table: TableId::ProductionLines, columns: &LINE_FIELDS, keyed: false },
     Input { table: TableId::LogisticsEquipment, columns: &LOGISTICS_FIELDS, keyed: false },
+    Input { table: TableId::Countries, columns: &["convoys_raw"], keyed: false },
 ];
 
 pub static DATASET: Dataset = Dataset {
@@ -99,6 +101,8 @@ const NON_POSITIVE_COST: &str = "A line making it has no positive cost, so its o
 const TYPE_NOT_RECORDED: &str = "Equipment Type Not Recorded";
 const TOO_LARGE: &str = "The figure is too large to show";
 const UNPLACED: &str = "Some stockpile entries could not be placed on a country because no tag holds their country at this hour";
+const POOL_UNREAD: &str = "The game keeps a country's convoys in their own pool, and its total was not read at this hour.";
+const POOL_SHARED: &str = "The game keeps one convoy pool across several convoy types, so this type's share of it is not known.";
 
 fn table_columns() -> Vec<Column> {
     COLUMNS
@@ -152,6 +156,7 @@ struct Fields {
     log_balance: usize,
     log_stock: usize,
     log_available: usize,
+    convoys: usize,
 }
 
 impl Fields {
@@ -169,6 +174,7 @@ impl Fields {
             log_balance: c(TableId::LogisticsEquipment, "balance_raw"),
             log_stock: c(TableId::LogisticsEquipment, "stock_raw"),
             log_available: c(TableId::LogisticsEquipment, "available_raw"),
+            convoys: c(TableId::Countries, "convoys_raw"),
         }
     }
 }
@@ -182,6 +188,7 @@ pub struct Stockpile {
     series: SeriesOut,
     refused: bool,
     series_dark: bool,
+    convoy_types: Option<Vec<u32>>,
 }
 
 impl Stockpile {
@@ -195,6 +202,60 @@ impl Stockpile {
             series: SeriesOut::new(ABSENT),
             refused: true,
             series_dark: true,
+            convoy_types: None,
+        }
+    }
+
+    fn convoy_types(&self, lexical: &dataset::fold::In<'_>) -> Vec<u32> {
+        let Ok(Some(mask)) = self.definitions.unit_category_mask("convoy") else { return Vec::new() };
+        lexical
+            .rows()
+            .into_iter()
+            .filter_map(|(row, token)| {
+                let literal = std::str::from_utf8(lexical.text(self.fields.literal, row)?).ok()?;
+                let equipment = self.definitions.equipment_logistics(literal).ok()?;
+                (equipment.category & mask != 0).then(|| u32::try_from(token).ok()).flatten()
+            })
+            .collect()
+    }
+
+    fn add_convoy_pools(&self, at: &Hour<'_>, tokens: &[u32], by_country: &mut BTreeMap<u32, BTreeMap<u32, TypeAcc>>) {
+        let countries = at.input(COUNTRIES);
+        let unread = |types: &mut BTreeMap<u32, TypeAcc>| {
+            for token in tokens {
+                if let Some(acc) = types.get_mut(token) {
+                    acc.has_stock = true;
+                    acc.stock_missing.get_or_insert(POOL_UNREAD);
+                }
+            }
+        };
+        if !countries.complete() {
+            by_country.values_mut().for_each(unread);
+            return;
+        }
+        let holders = at.holders();
+        for (row, key) in countries.rows() {
+            let Ok(slot) = self.designs.slot(at, key as u32) else { continue };
+            if holders.country(slot).is_none() {
+                continue;
+            }
+            let types = by_country.entry(slot).or_default();
+            match (tokens, countries.number(self.fields.convoys, row)) {
+                ([token], Some(pool)) if pool != 0 || types.contains_key(token) => {
+                    let acc = types.entry(*token).or_default();
+                    acc.has_stock = true;
+                    acc.stock_sum += i128::from(pool);
+                }
+                (_, None) => unread(types),
+                ([_, _, ..], Some(pool)) if pool != 0 => {
+                    for token in tokens {
+                        let acc = types.entry(*token).or_default();
+                        acc.has_stock = true;
+                        acc.stock_missing.get_or_insert(POOL_SHARED);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -351,6 +412,12 @@ impl Stockpile {
             }
         }
 
+        if lexical.complete() && (self.convoy_types.is_none() || stirred(&lexical)) {
+            self.convoy_types = Some(self.convoy_types(&lexical));
+        }
+        let convoy_types = self.convoy_types.clone().unwrap_or_default();
+        self.add_convoy_pools(at, &convoy_types, &mut by_country);
+
         self.shown.clear();
         let mut live_series: BTreeMap<u64, Reading> = BTreeMap::new();
         let bound = NEED_BOUND_RAW.unsigned_abs();
@@ -473,7 +540,7 @@ impl Fold for Stockpile {
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
             return self.refuse(&why);
         }
-        let moved = [ARCHETYPES, LEXICAL, LINKS, STOCK, PROD_LINES, LOGISTICS].iter().any(|&i| stirred(&at.input(i)));
+        let moved = [ARCHETYPES, LEXICAL, LINKS, STOCK, PROD_LINES, LOGISTICS, COUNTRIES].iter().any(|&i| stirred(&at.input(i)));
         let need_series = self.series_dark && stock.complete();
         if !(self.refused || at.fresh || need_series || held || changed.all || !changed.variants.is_empty() || moved) {
             return;

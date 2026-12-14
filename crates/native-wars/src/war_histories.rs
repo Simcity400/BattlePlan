@@ -310,7 +310,7 @@ fn empty(b: &mut TimelineBuilder, dark: bool, whole: bool) {
     let label = |text: &str| Text::new(text).expect("a fixed label");
     match (dark, whole) {
         (true, _) => b.empty_because(label(widget_data::body::STATE_NOT_RECORDED), "Wars are not recorded at this hour"),
-        (false, true) => b.empty_because(label(NO_WARS), "No war has broken out up to this hour"),
+        (false, true) => b.empty_because(label(NO_WARS), crate::war_choice::NO_WAR),
         (false, false) => b.empty(label(NO_WARS)),
     };
 }
@@ -344,9 +344,8 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
         b.trailing(hours);
     }
     if wars.is_empty() && !fought {
-        let name = options.country(views::common::COUNTRY.name).and_then(|tag| countries.tag_name(tag));
-        let why = name.map_or_else(|| crate::war_choice::NOT_IN_A_LISTED_WAR.to_owned(), |name| format!("{name} has fought in no war up to this hour."));
-        b.empty_because(Text::new(NO_WARS).expect("a fixed label"), &why);
+        let player = crate::war_choice::player_name(book.wars.values().find_map(|war| war.viewpoint), &countries);
+        b.empty_because(Text::new(widget_data::body::STATE_NOT_RECORDED).expect("a fixed label"), &crate::war_choice::outside_recorded(player.as_deref()));
     } else if wars.is_empty() {
         empty(&mut b, dark, gaps.is_empty());
     }
