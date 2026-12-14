@@ -36,18 +36,28 @@ jobs:
           repo = "https://github.com/Simcity400/BattlePlan"
           link = (f"{repo}/commit/{after}" if before == "0" * 40
                   else f"{repo}/compare/{before}...{after}")
-          commits = event.get("commits", [])
-          lines = ["**BattlePlan · main**"]
+          commits = [
+              commit for commit in event.get("commits", [])
+              if re.fullmatch(r"[0-9a-f]{40}", commit.get("id", ""))
+          ]
+          count = len(commits)
+          lines = []
           for commit in commits[-10:]:
               sha = commit["id"]
-              if not re.fullmatch(r"[0-9a-f]{40}", sha):
-                  continue
-              title = (commit["message"].splitlines() or [""])[0].strip()[:70]
-              title = re.sub(r"([\\`*_{}\[\]()<>~|#])", r"\\\1", title)
-              lines.append(f"• {sha[:7]} {title}")
-          if len(commits) > 10:
-              lines.append(f"Showing 10 of {len(commits)} commits in this push.")
-          lines.append(f"<{link}>")
+              title = (commit["message"].splitlines() or [""])[0].strip()
+              if len(title) > 108:
+                  title = title[:107].rstrip() + "…"
+              title = re.sub(r"([\\`*_{}\[\]()<>~|#])", r"\\\1", title or "Untitled commit")
+              lines.append(f"[`{sha[:7]}`]({repo}/commit/{sha})  {title}")
+          if count > 10:
+              lines.append(f"\n*Showing the last 10 of {count} commits.*")
+          card = {
+              "author": {"name": "BattlePlan · GitHub", "url": repo},
+              "title": f"{count} new {'commit' if count == 1 else 'commits'} on main" if count else "Main branch updated",
+              "url": link,
+              "description": "\n".join(lines) or "Open on GitHub to see what changed.",
+              "color": 0x5865F2,
+          }
 
           url = os.environ.get("DISCORD_GITHUB_FEED_WEBHOOK_URL", "")
           if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+", url):
@@ -57,8 +67,8 @@ jobs:
               def redirect_request(self, req, fp, code, msg, headers, newurl):
                   return None
 
-          payload = {"content": "\n".join(lines), "username": "BattlePlan GitHub",
-                     "allowed_mentions": {"parse": []}, "flags": 4}
+          payload = {"embeds": [card], "username": "BattlePlan GitHub",
+                     "allowed_mentions": {"parse": [], "replied_user": False}}
           request = urllib.request.Request(
               url + "?wait=true",
               data=json.dumps(payload).encode("utf-8"),
