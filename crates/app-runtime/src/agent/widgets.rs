@@ -279,7 +279,7 @@ pub fn settle(job: &Job, pages: &[PageInfo], views: &[View], reply: Result<JobRe
         Ok(reply) => (Some(reply), None),
         Err(why) => (None, Some(why)),
     };
-    settle_outcome(job, pages, views, reply, error, place)
+    settle_outcome(job, pages, views, reply, error, &BTreeMap::new(), place)
 }
 
 pub fn settle_outcome(
@@ -288,6 +288,7 @@ pub fn settle_outcome(
     views: &[View],
     reply: Option<JobReply>,
     error: Option<String>,
+    state_errors: &BTreeMap<State, String>,
     mut place: impl FnMut(&Path, &str) -> Result<(), String>,
 ) -> Done {
     let plan = &job.plan;
@@ -319,7 +320,14 @@ pub fn settle_outcome(
         let mut placed = blank(placement, state, frame.map(str::to_owned));
         match delivered.remove(&(placement, state, frame.map(str::to_owned))) {
             Some(shot) => keep(shot, &mut placed),
-            None => placed.reason = Some(error.clone().unwrap_or_else(|| "it wasn't on the page in its session".to_owned())),
+            None => {
+                let why = if !state_errors.is_empty() {
+                    state_errors.get(&state).cloned().unwrap_or_else(|| "it wasn't on the page in its session".to_owned())
+                } else {
+                    error.clone().unwrap_or_else(|| "it wasn't on the page in its session".to_owned())
+                };
+                placed.reason = Some(why);
+            }
         }
         files.push(placed);
     }
@@ -369,7 +377,7 @@ pub fn manifest(header: &Header<'_>, pages: &[PageInfo], views: &[View], jobs: &
             let name = placed.file.as_deref().and_then(|file| file.rsplit('/').next()).map(str::to_owned);
             let owed = name.clone().unwrap_or_else(|| file(placed.state, placed.frame.as_deref(), view.label.as_deref(), placed.scheme));
             let hour = time_json(placed.hour.unwrap_or(view.hour));
-            let country = placed.country.clone().or_else(|| country_of(finished));
+            let country = if placed.body.is_some() { placed.country.clone() } else { country_of(finished) };
             if let Some(name) = &name {
                 entry.1.push(json!({ "file": name, "state": placed.state.name(), "frame": placed.frame, "scheme": placed.scheme.name(), "country": country, "hour": hour, "pictured": placed.reason.is_none(), "body": placed.body, "reason": placed.reason, "card": placed.card, "size": placed.size }));
             }
@@ -745,9 +753,6 @@ struct Seed {
     gpu: Gpu,
     instance: wgpu::Instance,
     text: Arc<scene_text::TextSystem>,
-    chosen: platform::Folders,
-    data: PathBuf,
-    config: PathBuf,
     content_cache: PathBuf,
     roots: Vec<PathBuf>,
     explicit_data: bool,
@@ -771,8 +776,7 @@ impl Seed {
         let user = asked.user.clone().or(detected.user);
         let chosen = platform::Folders::under(&data_root, &data_root).with_cache(&cache);
         let args = crate::args::Args { data: Some(data_root), headless: true, game: game.clone(), user: user.clone(), ..crate::args::Args::default() };
-        let (folders, set_aside) = crate::entry::folders(&args, chosen.clone()).map_err(|why| Failure::failed("session.failedToStart", why))?;
-        let config = chosen.config().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
+        let (folders, set_aside) = crate::entry::folders(&args, chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
         let overrides = crate::entry::overrides(&args, set_aside);
         let (recording, reader) = crate::io::open_watched_immediate(pictured, &Default::default(), || Ok(())).map_err(|why| data::open_failure(pictured, &why))?;
         let reader = Arc::new(reader);
@@ -822,9 +826,6 @@ impl Seed {
             gpu,
             instance,
             text,
-            chosen,
-            data: folders.data,
-            config,
             content_cache: folders.content_cache,
             roots: folders.roots,
             explicit_data: folders.explicit_data,
@@ -840,13 +841,18 @@ impl Seed {
 
     fn worker(&self, index: usize) -> Result<Headless, String> {
         let out = self.work_root.join(format!("w{index}"));
-        std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
-        let shared = replay_settings::shared_folders::Store::in_folders(&self.chosen).map_err(|error| error.to_string())?;
+        let worker_data = out.join("data");
+        std::fs::create_dir_all(&worker_data).map_err(|error| format!("{}: {error}", worker_data.display()))?;
+        let chosen = platform::Folders::under(&worker_data, &worker_data).with_cache(&self.content_cache);
+        let config = chosen.config().map_err(|error| error.to_string())?;
+        let shared = replay_settings::shared_folders::Store::in_folders(&chosen).map_err(|error| error.to_string())?;
+        let mut roots = self.roots.clone();
+        roots.push(worker_data.clone());
         let folders = crate::shell::Folders {
-            data: self.data.clone(),
+            data: worker_data,
             content_cache: self.content_cache.clone(),
-            documents: crate::io::Documents::under(&self.config),
-            roots: self.roots.clone(),
+            documents: crate::io::Documents::under(&config),
+            roots,
             explicit_data: self.explicit_data,
             recorder_settings: self.recorder_settings.clone(),
             shared,
@@ -963,17 +969,21 @@ fn run_page_group(
     });
 
     let mut base_acc: Option<JobReply> = None;
-    let mut base_err: Option<String> = None;
+    let mut base_errors: Vec<String> = Vec::new();
+    let mut state_errors: BTreeMap<State, String> = BTreeMap::new();
     let mut base_sec = 0.0_f64;
 
-    let mut fold_phase = |outcome: job::PlanOutcome| {
+    let mut fold_phase = |states: &[State], outcome: job::PlanOutcome| {
         if let Some(reply) = outcome.reply {
             merge_reply(&mut base_acc, reply);
         }
-        if let Some(why) = outcome.error
-            && base_err.is_none()
-        {
-            base_err = Some(why);
+        if let Some(why) = outcome.error {
+            for &state in states {
+                state_errors.entry(state).or_insert_with(|| why.clone());
+            }
+            if !base_errors.contains(&why) {
+                base_errors.push(why);
+            }
         }
     };
 
@@ -981,9 +991,9 @@ fn run_page_group(
         let job = &jobs[at];
         let early: Vec<State> = job.plan.states.iter().copied().filter(|s| matches!(s, State::Default | State::Hover)).collect();
         if !early.is_empty() && !cancel.load(Ordering::Acquire) {
-            let plan = Plan { states: early, ..job.plan.clone() };
+            let plan = Plan { states: early.clone(), ..job.plan.clone() };
             let t0 = Instant::now();
-            fold_phase(run_one(frames, &plan, job.view, true));
+            fold_phase(&early, run_one(frames, &plan, job.view, true));
             base_sec += t0.elapsed().as_secs_f64();
         }
     } else if let Some(at) = base_first
@@ -992,7 +1002,7 @@ fn run_page_group(
         let job = &jobs[at];
         let t0 = Instant::now();
         let outcome = run_one(frames, &job.plan, job.view, true);
-        let mut finished = settle_outcome(job, pages, views, outcome.reply, outcome.error, |_, _| Ok(()));
+        let mut finished = settle_outcome(job, pages, views, outcome.reply, outcome.error, &BTreeMap::new(), |_, _| Ok(()));
         finished.seconds = t0.elapsed().as_secs_f64();
         on_done(finished, job);
     }
@@ -1004,7 +1014,7 @@ fn run_page_group(
         let job = &jobs[at];
         let t0 = Instant::now();
         let outcome = run_one(frames, &job.plan, job.view, true);
-        let mut finished = settle_outcome(job, pages, views, outcome.reply, outcome.error, |_, _| Ok(()));
+        let mut finished = settle_outcome(job, pages, views, outcome.reply, outcome.error, &BTreeMap::new(), |_, _| Ok(()));
         finished.seconds = t0.elapsed().as_secs_f64();
         on_done(finished, job);
     }
@@ -1016,7 +1026,7 @@ fn run_page_group(
         if job.plan.states.contains(&State::Expanded) {
             let plan = Plan { states: vec![State::Expanded], ..job.plan.clone() };
             let t0 = Instant::now();
-            fold_phase(run_one(frames, &plan, job.view, true));
+            fold_phase(&[State::Expanded], run_one(frames, &plan, job.view, true));
             base_sec += t0.elapsed().as_secs_f64();
         }
     }
@@ -1028,7 +1038,7 @@ fn run_page_group(
         let job = &jobs[at];
         let t0 = Instant::now();
         let outcome = run_one(frames, &job.plan, job.view, true);
-        let mut finished = settle_outcome(job, pages, views, outcome.reply, outcome.error, |_, _| Ok(()));
+        let mut finished = settle_outcome(job, pages, views, outcome.reply, outcome.error, &BTreeMap::new(), |_, _| Ok(()));
         finished.seconds = t0.elapsed().as_secs_f64();
         on_done(finished, job);
     }
@@ -1038,11 +1048,12 @@ fn run_page_group(
         if job.plan.states.contains(&State::Playing) && !cancel.load(Ordering::Acquire) {
             let plan = Plan { states: vec![State::Playing], ..job.plan.clone() };
             let t0 = Instant::now();
-            fold_phase(run_one(frames, &plan, job.view, true));
+            fold_phase(&[State::Playing], run_one(frames, &plan, job.view, true));
             base_sec += t0.elapsed().as_secs_f64();
         }
-        let error = if base_acc.is_none() { Some(base_err.unwrap_or_else(|| "no session ran it".to_owned())) } else { base_err };
-        let mut finished = settle_outcome(job, pages, views, base_acc, error, |_, _| Ok(()));
+        let summary = (!base_errors.is_empty()).then(|| base_errors.join("; "));
+        let error = if base_acc.is_none() { Some(summary.unwrap_or_else(|| "no session ran it".to_owned())) } else { summary };
+        let mut finished = settle_outcome(job, pages, views, base_acc, error, &state_errors, |_, _| Ok(()));
         finished.seconds = base_sec;
         on_done(finished, job);
     }
@@ -1052,44 +1063,55 @@ fn run_page_group(
 struct Shared {
     queue: VecDeque<PageGroup>,
     done: Vec<Done>,
+    worker_error: Option<String>,
 }
 
-fn work(
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "worker panicked".to_owned())
+}
+
+#[expect(clippy::too_many_arguments, reason = "worker pool takes jobs, metadata, worker count, lifecycle hooks, progress and cancel")]
+fn work_with<W, Start, Run, Stop>(
     jobs: &[Job],
     pages: &[PageInfo],
     views: &[View],
-    out: &Path,
     workers: usize,
-    seed: &Seed,
     started: &AtomicUsize,
     progress: &(dyn Fn(Value) + Sync),
     cancel: &Arc<AtomicBool>,
-) -> Vec<Done> {
+    start: &Start,
+    run_group: &Run,
+    stop: &Stop,
+) -> Vec<Done>
+where
+    Start: Fn(usize) -> Result<W, String> + Sync,
+    Run: Fn(&mut W, &PageGroup, &mut dyn FnMut(Done, &Job)) + Sync,
+    Stop: Fn(W) + Sync,
+{
     let groups = group_by_page(jobs, pages);
     let workers = workers.min(groups.len()).max(1);
     let shared = Mutex::new(Shared { queue: groups.into(), ..Shared::default() });
     let total = jobs.len();
-    let writer = app_capture::PngWriter::new(PNG_WORKERS);
-    let png = writer.sender().expect("writer running");
     let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
     std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
         for index in 0..workers {
-            let png = png.clone();
-            let _ = std::thread::Builder::new().name(format!("battleplan widgets {index}")).stack_size(crate::window::FRAME_STACK).spawn_scoped(scope, move || {
-                let mut frames = match seed.worker(index) {
-                    Ok(frames) => {
+            match std::thread::Builder::new().name(format!("battleplan widgets {index}")).stack_size(crate::window::FRAME_STACK).spawn_scoped(scope, move || {
+                let mut worker = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start(index))) {
+                    Ok(Ok(worker)) => {
                         started.fetch_add(1, Ordering::Relaxed);
-                        frames
+                        worker
                     }
-                    Err(why) => {
-                        let message = format!("no headless session could start: {why}");
-                        loop {
-                            let Some(group) = lock().queue.pop_front() else { break };
-                            let mut held = lock();
-                            for at in group.jobs {
-                                held.done.push(settle(&jobs[at], pages, views, Err(message.clone()), |_, _| Err("not pictured".to_owned())));
-                            }
-                        }
+                    Ok(Err(why)) => {
+                        lock().worker_error.get_or_insert_with(|| format!("no headless session could start: {why}"));
+                        return;
+                    }
+                    Err(payload) => {
+                        lock().worker_error.get_or_insert_with(|| format!("worker panicked while starting: {}", panic_message(payload.as_ref())));
                         return;
                     }
                 };
@@ -1105,30 +1127,105 @@ fn work(
                     };
                     let Some(group) = group else { break };
                     seen_pages.push(group.page);
-                    run_page_group(&mut frames, &group, jobs, pages, views, out, &png, seed.first_scheme, cancel, |finished, job| {
-                        let secs = finished.seconds;
-                        let mut held = lock();
-                        held.done.push(finished);
-                        let done = held.done.len();
-                        drop(held);
-                        progress(json!({ "what": "pages", "done": done, "of": total, "page": job.plan.page, "scheme": job.plan.scheme.name(), "view": views[job.view].label, "seconds": secs }));
-                    });
+                    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut on_done = |finished: Done, job: &Job| {
+                            let secs = finished.seconds;
+                            let mut held = lock();
+                            held.done.push(finished);
+                            let done = held.done.len();
+                            drop(held);
+                            progress(json!({ "what": "pages", "done": done, "of": total, "page": job.plan.page, "scheme": job.plan.scheme.name(), "view": views[job.view].label, "seconds": secs }));
+                        };
+                        run_group(&mut worker, &group, &mut on_done);
+                    }));
+                    if let Err(payload) = ran {
+                        let why = format!("worker panicked: {}", panic_message(payload.as_ref()));
+                        let mut events = Vec::new();
+                        {
+                            let mut held = lock();
+                            held.worker_error.get_or_insert_with(|| why.clone());
+                            for &at in &group.jobs {
+                                if !held.done.iter().any(|done| done.job == at) {
+                                    let job = &jobs[at];
+                                    held.done.push(settle(job, pages, views, Err(why.clone()), |_, _| Err("not pictured".to_owned())));
+                                    let done = held.done.len();
+                                    events.push(json!({ "what": "pages", "done": done, "of": total, "page": job.plan.page, "scheme": job.plan.scheme.name(), "view": views[job.view].label, "seconds": 0.0 }));
+                                }
+                            }
+                        }
+                        for event in events {
+                            progress(event);
+                        }
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop(worker)));
+                        return;
+                    }
                 }
-                frames.shell.shutdown();
-            });
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop(worker)));
+            }) {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    lock().worker_error.get_or_insert_with(|| format!("failed to spawn widget worker: {error}"));
+                }
+            }
+        }
+        for handle in handles {
+            if let Err(payload) = handle.join() {
+                lock().worker_error.get_or_insert_with(|| format!("worker panicked: {}", panic_message(payload.as_ref())));
+            }
         }
     });
-    drop(png);
-    let errors = writer.finish();
     let mut held = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
     for group in std::mem::take(&mut held.queue) {
-        let why = if cancel.load(Ordering::Acquire) { "the run was cancelled before it".to_owned() } else { "no session ran it".to_owned() };
+        let why = if cancel.load(Ordering::Acquire) {
+            "the run was cancelled before it".to_owned()
+        } else {
+            held.worker_error.clone().unwrap_or_else(|| "no session ran it".to_owned())
+        };
         for at in group.jobs {
             held.done.push(settle(&jobs[at], pages, views, Err(why.clone()), |_, _| Err("not pictured".to_owned())));
         }
     }
+    held.done.sort_by_key(|done| done.job);
+    held.done
+}
+
+#[expect(clippy::too_many_arguments, reason = "top-level worker runner takes jobs, metadata, output folder, worker count, seed, progress and cancel")]
+fn work(
+    jobs: &[Job],
+    pages: &[PageInfo],
+    views: &[View],
+    out: &Path,
+    workers: usize,
+    seed: &Seed,
+    started: &AtomicUsize,
+    progress: &(dyn Fn(Value) + Sync),
+    cancel: &Arc<AtomicBool>,
+) -> Vec<Done> {
+    let writer = app_capture::PngWriter::new(PNG_WORKERS);
+    let Some(png) = writer.sender() else {
+        let why = "PNG writer failed to start".to_owned();
+        let mut done: Vec<Done> = jobs.iter().map(|job| settle(job, pages, views, Err(why.clone()), |_, _| Err("not pictured".to_owned()))).collect();
+        done.sort_by_key(|done| done.job);
+        return done;
+    };
+    let mut done = work_with(
+        jobs,
+        pages,
+        views,
+        workers,
+        started,
+        progress,
+        cancel,
+        &|index| seed.worker(index),
+        &|frames, group, on_done| {
+            run_page_group(frames, group, jobs, pages, views, out, &png, seed.first_scheme, cancel, |finished, job| on_done(finished, job));
+        },
+        &|mut frames| frames.shell.shutdown(),
+    );
+    drop(png);
+    let errors = writer.finish();
     if !errors.is_empty() {
-        for finished in &mut held.done {
+        for finished in &mut done {
             for placed in &mut finished.files {
                 if let Some(rel) = placed.file.as_ref()
                     && let Some(why) = errors.get(&out.join(rel))
@@ -1140,8 +1237,7 @@ fn work(
             }
         }
     }
-    held.done.sort_by_key(|done| done.job);
-    held.done
+    done
 }
 
 struct WorkFolder(Option<PathBuf>);

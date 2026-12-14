@@ -1364,6 +1364,10 @@ where
         rebuilt
     }
 
+    fn style_stale(&self, cx: &Ctx<'_>) -> bool {
+        self.panel.style_stale(cx)
+    }
+
     fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
         self.panel.probe(probe, live)
     }

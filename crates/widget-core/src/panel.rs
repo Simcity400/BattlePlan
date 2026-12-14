@@ -772,6 +772,10 @@ impl<F: Family> Panel<F> {
         self.dirty || self.env_stale(Self::env_of(cx))
     }
 
+    pub fn style_stale(&self, cx: &Ctx<'_>) -> bool {
+        self.scene.mark_count() > 0 && self.env.is_none_or(|held| held.revision != cx.revision || held.art_reset != cx.art.invalidation_revision())
+    }
+
     pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
         let (held, pending, env, scrolled) = (self.scene.clone(), self.dirty, self.env, self.scrolled);
         self.rebuild(probe, Fades::NONE);
