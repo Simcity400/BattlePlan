@@ -1286,7 +1286,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
         treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
-        cued: cue_room(model, &fitted, cx) > 0.0,
+        cued: any_acts(model, &fitted, cx),
         page,
         cx,
     };
@@ -1472,8 +1472,13 @@ fn eyed(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
     opens(model, row, cx) && (info.branch || info.collect.is_some())
 }
 
+fn any_acts(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> bool {
+    rows.iter().any(|&row| row_acts(model, row, cx))
+}
+
 pub(crate) fn cue_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 {
-    if rows.iter().any(|&row| row_acts(model, row, cx)) { widget_core::paint::drill_cue_width(cx) } else { 0.0 }
+    let slotted = acts_in(model, 0..model.columns().len()).is_some();
+    if !slotted && any_acts(model, rows, cx) { widget_core::paint::drill_cue_width(cx) } else { 0.0 }
 }
 
 pub fn view_width(cx: &Ctx<'_>) -> f32 {
@@ -1560,7 +1565,8 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
 pub fn actions_width(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let count = usize::from(eyed(model, row, cx)) + usize::from(model.rows.info(row).collect.is_some());
-    if count == 0 { 0.0 } else { view_width(cx) * count as f32 + st.action_gap * (count - 1) as f32 }
+    let buttons = if count == 0 { 0.0 } else { view_width(cx) * count as f32 + st.action_gap * (count - 1) as f32 };
+    if row_acts(model, row, cx) { buttons.max(widget_core::paint::drill_cue_width(cx)) } else { buttons }
 }
 
 pub(crate) fn actions_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 {
@@ -2007,20 +2013,29 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     let collect = info.collect.as_ref().map(|c| cx.collects(&c.into, &c.option, l.key.as_str()));
     let view = eyed(model, row, cx);
     let cue = row_acts(model, row, cx).then(|| widget_core::paint::drill_cue(cx));
-    let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let buttons = view || collect.is_some();
+    let cue_at = |end: f32, text: &ShapedText| Point::new((end - cx.space(scene_style::SpaceRole::Xs) - text.width).round(), baseline(0.0, height, text));
     match actions_end(g, x0) {
-        Some((end, pinned)) if view || collect.is_some() => {
+        Some((end, pinned)) if buttons || cue.is_some() => {
             let own = if pinned { &mut p.marks } else { &mut p.scrolled };
-            let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), (hot, r.pointed.as_ref()), cx, own, &mut p.areas);
-            p.view = view_rect;
-            p.collect = collect_rect.zip(collect);
+            if buttons {
+                let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), (hot, r.pointed.as_ref()), cx, own, &mut p.areas);
+                p.view = view_rect;
+                p.collect = collect_rect.zip(collect);
+            }
+            if let Some((text, ink)) = cue.filter(|_| !(hot && buttons)) {
+                own.push((ROW, Mark::Text { origin: cue_at(end, &text), text, ink }));
+            }
         }
-        _ if view && hot => p.view = Some(view_marks(&l.key, x1 - cue_w, (0.0, height), cx, &mut p.marks, &mut p.areas)),
-        _ => {}
-    }
-    if let Some((text, ink)) = cue {
-        let x = x1 - cx.space(scene_style::SpaceRole::Xs) - text.width;
-        p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink }));
+        _ => {
+            let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+            if view && hot {
+                p.view = Some(view_marks(&l.key, x1 - cue_w, (0.0, height), cx, &mut p.marks, &mut p.areas));
+            }
+            if let Some((text, ink)) = cue {
+                p.marks.push((ROW, Mark::Text { origin: cue_at(x1, &text), text, ink }));
+            }
+        }
     }
     if r.unranked {
         let text = cx.shape(widget_core::missing::DASH, st.rank_font, None);

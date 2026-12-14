@@ -2520,6 +2520,53 @@ fn a_rows_buttons_show_on_hover_in_room_kept_at_rest_and_a_row_whose_click_acts_
     }
 }
 
+#[test]
+fn a_rows_cue_sits_in_its_name_columns_action_room_and_costs_no_more_than_the_eye_it_replaced() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("t", "Template").id();
+    let n = t.figure("n", "Fielded", Format::Integer).id();
+    t.row("both").who(who, Who::named("Brigada de Infantería")).value(n, known(3)).detail("template", "Division Designer", "both").collect("compare", "templates");
+    t.row("opens").who(who, Who::named("Armored-Division")).value(n, known(2)).detail("template", "Division Designer", "opens");
+    t.row("compares").who(who, Who::named("Army HQ")).value(n, known(1)).collect("compare", "templates");
+    t.row("plain").who(who, Who::named("Cavalry")).value(n, known(0));
+    let m = t.build().unwrap().into_model();
+    let room = |key: &str| crate::layout::actions_width(&m, m.rows.position(&RowKey::from(key)).unwrap(), &cx);
+    let (eye, gap, cue) = (crate::layout::view_width(&cx), kit.styles.table.action_gap, widget_core::paint::drill_cue_width(&cx));
+    assert_eq!(room("both"), eye + gap + eye, "a row with two buttons keeps their room, and its cue rests inside it");
+    assert!(room("opens") == cue && cue < eye, "a row whose click is its only action keeps only the cue's room, less than the eye it replaced: {cue} against {eye}");
+    assert_eq!((room("compares"), room("plain")), (eye, 0.0));
+    let d = draw(&kit, &m, None, &TableState::default(), body(480.0, 220.0));
+    assert!((d.layout.fit.room - d.layout.panes[0].width).abs() < 0.5, "with a name column to hold it, the row end keeps no room for the cue");
+    let cued = |key: &str| texts(placed_row(&d, key)).iter().any(|t| t == widget_core::paint::DRILL_CUE);
+    assert_eq!(["both", "opens", "compares", "plain"].map(cued), [true, true, false, false]);
+}
+
+#[test]
+fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let date = t.date("d", "Date").id();
+    let battle = t.text("b", "Battle").width(Width::Wide).id();
+    let result = t.status("r", "Result").keep().widest(&["Won", "Lost"]).id();
+    let others: Vec<_> = ["Province", "Attackers", "Defenders", "Attacker Lost", "Defender Lost", "Days"].iter().enumerate().map(|(i, label)| t.figure(&format!("f{i}"), label, Format::Integer).id()).collect();
+    for (key, name) in [("a", "17th Battle of Cataluña"), ("b", "16th Battle of Cataluña"), ("c", "15th Battle of Cataluña")] {
+        let mut r = t.row(key).date(date, known(60_759_360)).label(battle, name).status(result, Status { word: TextValue::Known(Text::new("Won").unwrap()), mark: StatusMark::Won, tone: Tone::Positive }).detail("battle", "Land Battle", key);
+        for &c in &others {
+            r = r.value(c, known(3));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in (220..=520).step_by(20).map(|w| w as f32) {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
+        let row = placed_row(&d, "a");
+        let shown = d.layout.fit.cols.iter().any(|c| c.column == result.index());
+        let said = if shown { marks_of(row, result.index()).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect::<Vec<_>>().join(" ") } else { texts(row).join(" ") };
+        assert!(said.contains("Won"), "at {w} px the result keeps its word wherever it is drawn: {said:?} ({})", if shown { "own column" } else { "folded" });
+    }
+}
+
 fn placed_row<'a>(d: &'a Drawn, key: &str) -> &'a Placed {
     d.layout.placed(&RowKey::from(key)).unwrap()
 }
