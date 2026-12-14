@@ -242,33 +242,7 @@ impl Receipt<'_> {
 
     pub fn replace(&self, path: &Path, write: impl FnOnce(&mut BufWriter<&File>) -> io::Result<()>) -> io::Result<Applied> {
         let staged = stage_path(path)?;
-        #[cfg(target_os = "linux")]
-        {
-            let stage = staged.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))?;
-            let unsynced = crate::publication::replace_in_folder(path, stage, |file| {
-                let mut out = BufWriter::new(file);
-                write(&mut out)?;
-                out.flush()
-            })?;
-            Ok(unsynced.map_or_else(Applied::confirmed, |error| Applied::unconfirmed(&error)))
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let file = fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
-            let result = (|| {
-                let mut out = BufWriter::new(&file);
-                write(&mut out)?;
-                out.flush()?;
-                drop(out);
-                file.sync_all()?;
-                drop(file);
-                replace_staged_inner(&staged, path)
-            })();
-            if result.is_err() {
-                let _ = fs::remove_file(&staged);
-            }
-            result
-        }
+        replace_at(&staged, path, write)
     }
 
     pub fn replace_staged(&self, staged: &Path, path: &Path) -> io::Result<Applied> {
@@ -340,6 +314,36 @@ pub fn stage_path(path: &Path) -> io::Result<PathBuf> {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".{}.{}.tmp", std::process::id(), STAGED.fetch_add(1, Ordering::Relaxed)));
     Ok(PathBuf::from(name))
+}
+
+pub fn replace_at(staged: &Path, path: &Path, write: impl FnOnce(&mut BufWriter<&File>) -> io::Result<()>) -> io::Result<Applied> {
+    #[cfg(target_os = "linux")]
+    {
+        let stage = staged.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))?;
+        let unsynced = crate::publication::replace_in_folder(path, stage, |file| {
+            let mut out = BufWriter::new(file);
+            write(&mut out)?;
+            out.flush()
+        })?;
+        Ok(unsynced.map_or_else(Applied::confirmed, |error| Applied::unconfirmed(&error)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let file = fs::OpenOptions::new().write(true).create_new(true).open(staged)?;
+        let result = (|| {
+            let mut out = BufWriter::new(&file);
+            write(&mut out)?;
+            out.flush()?;
+            drop(out);
+            file.sync_all()?;
+            drop(file);
+            replace_staged_inner(staged, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(staged);
+        }
+        result
+    }
 }
 
 fn replace_staged_inner(staged: &Path, path: &Path) -> io::Result<Applied> {

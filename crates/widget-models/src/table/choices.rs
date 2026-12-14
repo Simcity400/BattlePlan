@@ -45,6 +45,7 @@ pub struct Arranged {
     pub optional: bool,
     pub names: Option<bool>,
     pub cramped: bool,
+    pub unrecorded: bool,
 }
 
 impl Choices {
@@ -130,7 +131,7 @@ impl Choices {
                 let column = &model.columns()[c];
                 let locked = Some(c) == first || !model.look(c).hideable;
                 let optional = model.look(c).optional && !locked;
-                Arranged { key: column.key.clone(), label: column.label.clone(), shown: self.shown(model, c, Some(c) == first), locked, optional, names: Self::named(model, c).then(|| self.names(model, c)), cramped: false }
+                Arranged { key: column.key.clone(), label: column.label.clone(), shown: self.shown(model, c, Some(c) == first), locked, optional, names: Self::named(model, c).then(|| self.names(model, c)), cramped: false, unrecorded: false }
             })
             .collect()
     }
@@ -171,6 +172,14 @@ impl Choices {
 
     pub fn shown_as(&self, key: &Arc<str>, shown: bool, optional: bool) -> Choices {
         self.with_column(key, |c| c.shown = (shown == optional).then_some(shown))
+    }
+
+    pub fn kept(&self, model: &TableModel, column: usize) -> bool {
+        model.look(column).hideable && self.column(&model.columns()[column].key).shown == Some(true)
+    }
+
+    pub fn kept_as(&self, key: &Arc<str>) -> Choices {
+        self.with_column(key, |c| c.shown = Some(true))
     }
 
     pub fn named_as(&self, key: &Arc<str>, names: bool) -> Choices {
@@ -231,6 +240,10 @@ impl Menu {
     pub fn moved(&self, key: &str, by: isize) -> Choices {
         let Some(at) = self.columns.iter().position(|c| &*c.key == key) else { return self.choices().clone() };
         self.placed(key, at.saturating_add_signed(by))
+    }
+
+    pub fn kept(&self, key: &Arc<str>) -> Choices {
+        self.choices().kept_as(key)
     }
 
     pub fn shown(&self, key: &Arc<str>, shown: bool) -> Choices {

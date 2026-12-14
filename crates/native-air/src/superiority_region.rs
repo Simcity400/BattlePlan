@@ -38,7 +38,8 @@ pub const READS: &[Read] = &[
     Read { dataset: &THEATRES, params: &[] },
     Read { dataset: &THEATRE_REGIONS, params: &[] },
 ];
-pub const OPTIONS: &[OptionSpec] = &[MODE, SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, ORDER, COUNTRY];
+const VIEWPOINT_COUNTRY: OptionSpec = OptionSpec { kind: COUNTRY.kind.shown_when(views::When::equal(MODE.name, "viewpoint")), ..COUNTRY };
+pub const OPTIONS: &[OptionSpec] = &[MODE, SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, ORDER, VIEWPOINT_COUNTRY];
 
 pub(crate) fn strategic_name(beside: &Beside<'_>, region: u32) -> Option<TextValue> {
     match beside.of(&STRATEGIC_REGIONS) {
@@ -107,6 +108,7 @@ fn no_activity() -> TextValue {
 
 pub const OUTSIDE_THEATRES: &str = "Outside selected air theatres";
 const NO_SELECTED_SIDE: &str = "No selected side has a score";
+pub const NOT_ACTIVE_HERE: &str = "This side is not active in this region";
 
 fn quiet_state(theatres: Option<&BTreeSet<u32>>, region: u32) -> TextValue {
     match theatres {
@@ -121,6 +123,24 @@ const UNRANKED_WHY: &str = "A region's air superiority scores are not recorded a
 const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
 const ENEMIES: &str = "Enemies";
+pub const SUPERIORITY_HEAD: &str = "Superiority";
+pub const EVERY_THEATRE: &str = "Every Theatre";
+
+fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> [widget_data::frame::Phrase; 2] {
+    let counted = widget_data::format::counted(regions, "Region", "Regions");
+    let within = match views::choices::any(options, beside, &THEATRES_OPTION) {
+        Ok(picks) if !picks.every => {
+            let name = picks.state.table.column("name");
+            let names: Vec<&str> = picks.rows.iter().filter_map(|&row| name.and_then(|c| picks.state.table.cell(row, c).text()).and_then(TextValue::text).map(Text::as_str)).collect();
+            match names.as_slice() {
+                [one] => (*one).to_owned(),
+                many => format!("{} Theatres", many.len().max(picks.keys.len())),
+            }
+        }
+        _ => EVERY_THEATRE.to_owned(),
+    };
+    [widget_data::frame::Phrase::said(counted), widget_data::frame::Phrase::said(within)]
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RegionOrder {
@@ -245,6 +265,8 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
             (Some(total_fixed), Some(f_raw), Some(e_raw)) => {
                 let (lead, total_raw) = view_lead_and_total(f_raw, e_raw);
                 let label = match superiority_state(f_raw, e_raw) {
+                    Some(SuperiorityState::Friendly) => known_text(&viewer.label),
+                    Some(SuperiorityState::Enemy) => known_text(ENEMIES),
                     Some(st) => known_text(st.label()),
                     None => TextValue::NotApplicable(label("No air activity")),
                 };
@@ -292,7 +314,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
     b.unit("Air Score").empty_because(NO_AIR_REGIONS, &none);
-    b.readout_header("State").noted();
+    b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
     } else if entries.iter().any(|entry| !entry.known) {
@@ -308,6 +330,14 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
         .readout(readout(entry.state, beside, entry.region));
     }
     b.build().map_err(views::not_built)
+}
+
+fn inactive_sides<'a>(parts: &mut Vec<(Arc<str>, Value)>, sides: impl Iterator<Item = &'a str>) {
+    for side in sides {
+        if !parts.iter().any(|(key, _)| &**key == side) {
+            parts.push((Arc::from(side), Value::NotApplicable(reason(NOT_ACTIVE_HERE))));
+        }
+    }
 }
 
 struct SideMeta {
@@ -489,7 +519,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
         let state_label = match best {
             Some((leader_name, score)) if total_raw > 0 => {
                 if superiority_state(score, total_raw.saturating_sub(score)) == Some(SuperiorityState::Friendly) {
-                    known_text(&format!("{leader_name}: {}", SuperiorityState::Friendly.label()))
+                    known_text(leader_name)
                 } else {
                     known_text(SuperiorityState::Contested.label())
                 }
@@ -537,7 +567,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
     b.unit("Air Score").empty_because(NO_AIR_REGIONS, "No region has seen air combat between these sides at this date");
-    b.readout_header("State").noted();
+    b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(gone) = &kept.gone {
         b.warn(gone);
     }
@@ -545,7 +575,10 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
         b.unranked(UNRANKED_WHY);
     }
     for entry in entries {
-        let parts: Vec<(Arc<str>, Value)> = entry.parts.into_iter().map(|(k, v)| (Arc::from(k.as_str()), v)).collect();
+        let mut parts: Vec<(Arc<str>, Value)> = entry.parts.into_iter().map(|(k, v)| (Arc::from(k.as_str()), v)).collect();
+        if entry.known && !parts.is_empty() {
+            inactive_sides(&mut parts, ordered_sides.iter().map(|side| side.key.as_str()));
+        }
         b.share_row(&entry.region.to_string(), Who::unpainted(entry.name), entry.whole, parts)
             .readout(readout(entry.state, beside, entry.region));
     }
@@ -575,3 +608,25 @@ pub static REGION: View = View {
     choose: None,
     program: Program::Stamped(views::Stamped::Bars(project)),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_side_with_no_presence_in_a_region_is_not_active_there_rather_than_not_recorded() {
+        let mut parts = vec![(Arc::from("f:7"), Value::known(Fixed::integer(98)))];
+        inactive_sides(&mut parts, ["f:7", "c:SIA"].into_iter());
+        assert_eq!(parts.len(), 2);
+        assert!(matches!(&parts[1], (key, Value::NotApplicable(why)) if &**key == "c:SIA" && why.as_str() == NOT_ACTIVE_HERE), "{parts:?}");
+    }
+
+    #[test]
+    fn the_country_chip_shows_only_where_a_country_changes_the_ranking() {
+        let country = OPTIONS.iter().find(|spec| spec.name == COUNTRY.name).expect("a country option");
+        let when = country.kind.when().expect("the country shows by a rule");
+        assert_eq!(when.option, MODE.name);
+        assert!(!when.holds(&MODE.default_value()), "per side, the default, the regions rank the same whichever country the header names, so it shows no country");
+        assert!(when.holds(&views::OptionValue::Choice(Arc::from("viewpoint"))), "a country's viewpoint is chosen by country");
+    }
+}

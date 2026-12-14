@@ -164,6 +164,20 @@ impl Cell {
             _ => None,
         }
     }
+
+    pub fn heap_bytes(&self) -> usize {
+        match self {
+            Cell::Empty | Cell::Paint(_) | Cell::Int(_) => 0,
+            Cell::Key(k) => k.as_str().len(),
+            Cell::Art(a) => a.handle.len().saturating_add(a.short.len()),
+            Cell::Text(t) => match t {
+                TextValue::Known(s) => s.as_str().len(),
+                TextValue::Partial { text, reason, .. } => text.as_str().len().saturating_add(reason.as_str().len()),
+                TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) => r.as_str().len(),
+            },
+            Cell::Value(v) => v.reason().map_or(0, |r| r.as_str().len()),
+        }
+    }
 }
 
 fn index_of<T: PartialEq>(all: &[T], v: &T) -> u8 {

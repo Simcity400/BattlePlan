@@ -108,6 +108,7 @@ impl Spring {
         }
         let x = f64::from(follower.position) - target;
         let tmp = (f64::from(follower.velocity) + w * x) * dt;
-        Follower { position: (target + (x + tmp) * e) as f32, velocity: ((f64::from(follower.velocity) - w * tmp) * e) as f32 }
+        let next = Follower { position: (target + (x + tmp) * e) as f32, velocity: ((f64::from(follower.velocity) - w * tmp) * e) as f32 };
+        if next.position == follower.position && next.velocity.abs() <= follower.velocity.abs() { settled } else { next }
     }
 }

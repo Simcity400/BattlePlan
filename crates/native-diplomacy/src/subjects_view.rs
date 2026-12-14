@@ -61,6 +61,7 @@ struct Overlord {
     first: i32,
     subjects: Vec<Subject>,
     count: usize,
+    former: usize,
 }
 
 fn chosen(options: &Options, beside: &Beside<'_>, labels: &Labels) -> Result<Option<BTreeSet<usize>>, String> {
@@ -97,6 +98,7 @@ fn overlords(options: &Options, labels: &Labels, chosen: Option<&BTreeSet<usize>
         let involved = chosen.is_none_or(|c| lord.country.into_iter().chain(subjects.values().filter_map(|s| s.who.country)).any(|x| c.contains(&x)));
         let count = subjects.values().filter(|s| s.ongoing).count();
         let mut subjects: Vec<Subject> = subjects.into_values().filter(|s| former || s.ongoing).collect();
+        let ended = subjects.iter().filter(|s| !s.ongoing).count();
         if !involved || subjects.is_empty() {
             continue;
         }
@@ -106,7 +108,7 @@ fn overlords(options: &Options, labels: &Labels, chosen: Option<&BTreeSet<usize>
         } else {
             subjects.sort_by(|a, b| a.since.cmp(&b.since).then_with(|| name(a, b)).then_with(|| a.who.key.cmp(&b.who.key)));
         }
-        shown.push(Overlord { who: lord, first, subjects, count });
+        shown.push(Overlord { who: lord, first, subjects, count, former: ended });
     }
     let first_subject = |a: &Overlord, b: &Overlord| a.first.cmp(&b.first).then_with(|| a.who.key.cmp(&b.who.key));
     match options.choice(ORDER.name) {
@@ -117,11 +119,14 @@ fn overlords(options: &Options, labels: &Labels, chosen: Option<&BTreeSet<usize>
     shown
 }
 
-fn count_text(count: usize) -> TextValue {
-    let text = match count {
-        0 => "No subjects".to_owned(),
-        n => widget_data::format::counted(n, "subject", "subjects"),
+fn count_text(count: usize, former: usize) -> TextValue {
+    let text = match (count, former > 0) {
+        (0, false) => "No subjects".to_owned(),
+        (0, true) => "No current subjects".to_owned(),
+        (n, false) => widget_data::format::counted(n, "subject", "subjects"),
+        (n, true) => widget_data::format::counted(n, "current subject", "current subjects"),
     };
+    let text = if former > 0 { format!("{text} \u{b7} {former} former") } else { text };
     TextValue::Known(Text::new(text).expect("a fixed count"))
 }
 
@@ -135,7 +140,7 @@ pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32
     }
     for lord in overlords(options, &labels, chosen.as_ref(), runs) {
         let group = format!("o:{}", lord.who.key);
-        let mut g = b.group(&group, lord.who.name).sub(count_text(lord.count)).opens(true);
+        let mut g = b.group(&group, lord.who.name).sub(count_text(lord.count, lord.former)).opens(true);
         if let Some(paint) = lord.who.paint {
             g = g.swatch(paint);
         }
@@ -272,7 +277,7 @@ mod tests {
         let l8 = model.lanes.position(&RowKey::from("o:s:8")).expect("overlord 8 group");
         assert!(l1 < l8, "overlords in the order of their first subject");
         let sub = |m: &TimelineModel, at: usize| m.lanes.cell(at, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-        assert_eq!((sub(&model, l1).as_deref(), sub(&model, l8).as_deref()), (Some("No subjects"), Some("1 subject")), "each overlord says how many subjects it has at the hour");
+        assert_eq!((sub(&model, l1).as_deref(), sub(&model, l8).as_deref()), (Some("No current subjects \u{b7} 2 former"), Some("1 subject")), "each overlord says how many subjects it has at the hour, and how many former ones it lists below");
         let with = |name: &str, value: OptionValue| DEFAULT.options(vec![(name.into(), value)]).unwrap();
         let at = |o: &views::Options| project(o, &Slice { window: Arc::clone(&window), through: 8 }, &beside, 8).unwrap();
         let pos = |m: &TimelineModel, key: &str| m.lanes.position(&RowKey::from(key));

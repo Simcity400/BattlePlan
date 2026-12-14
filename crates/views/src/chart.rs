@@ -38,7 +38,7 @@ pub const fn show_as(default: &'static str) -> OptionSpec {
 
 pub const SHOW_AS: &str = show_as(COUNT).name;
 pub const BAR_LABELS: OptionSpec = OptionSpec { name: "barLabels", label: "Labels On Bars", kind: OptionKind::Toggle { default: true } };
-pub const MIX_CHART: [OptionSpec; 2] = [show_as(SHARE), BAR_LABELS];
+pub const MIX_CHART: [OptionSpec; 2] = [show_as(COUNT), BAR_LABELS];
 pub const COUNT_AXIS: OptionSpec = OptionSpec { kind: AXIS.kind.shown_when(When::equal(SHOW_AS, COUNT)), ..AXIS };
 pub const AREA_CHART: [OptionSpec; 2] = [WINDOW, END_LABELS];
 pub const fn area_counts(default: &'static str) -> [OptionSpec; 6] {

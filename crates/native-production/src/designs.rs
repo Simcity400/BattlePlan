@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
@@ -8,7 +8,7 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scrip
 use replay_data::rows::{Recorded, TableId, VariantDesignState};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::format::{NumberFormat, Percent};
-use widget_data::{Fixed, Format, TextValue, Value};
+use widget_data::{Art, Fixed, Format, TextValue, Value};
 
 use crate::organisations::{OrgColumns, known_text, lookup_organisation, spell_token, stirred};
 
@@ -97,7 +97,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &DESIGNS,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(EquipmentDesigns::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
 };
@@ -132,8 +132,49 @@ fn table_columns() -> Vec<Column> {
         .collect()
 }
 
-fn customisable(input: &In<'_>) -> BTreeSet<u64> {
-    input.rows().into_iter().map(|(_, key)| (key >> 32) as u64).collect()
+fn collect_customisable_keys(input: &In<'_>) -> HashMap<u64, BTreeSet<u128>> {
+    let mut map: HashMap<u64, BTreeSet<u128>> = HashMap::new();
+    for (_, key) in input.rows() {
+        map.entry((key >> 32) as u64).or_default().insert(key);
+    }
+    map
+}
+
+fn apply_customisable_keys(
+    deleted: impl IntoIterator<Item = u128>,
+    touched: impl IntoIterator<Item = u128>,
+    map: &mut HashMap<u64, BTreeSet<u128>>,
+    dirty: &mut BTreeSet<u64>,
+) {
+    for key in deleted {
+        let variant = (key >> 32) as u64;
+        if let Some(set) = map.get_mut(&variant)
+            && set.remove(&key)
+        {
+            if set.is_empty() {
+                map.remove(&variant);
+            }
+            dirty.insert(variant);
+        }
+    }
+    for key in touched {
+        let variant = (key >> 32) as u64;
+        if map.entry(variant).or_default().insert(key) {
+            dirty.insert(variant);
+        }
+    }
+}
+
+fn apply_customisable_deltas(input: &In<'_>, map: &mut HashMap<u64, BTreeSet<u128>>, dirty: &mut BTreeSet<u64>) {
+    if input.quiet() {
+        return;
+    }
+    apply_customisable_keys(
+        input.deleted().iter().map(|&(_, key)| key),
+        input.touched().into_iter().map(|(_, key)| key),
+        map,
+        dirty,
+    );
 }
 
 fn ship_speed(extra: &In<'_>, design_col: usize, key: u128, index: &Result<u32, String>) -> Value {
@@ -177,6 +218,13 @@ pub struct EquipmentDesigns {
     org_cols: OrgColumns,
     definitions: Arc<dataset::definitions::Definitions>,
     scripted: Arc<Scripted>,
+    variant_owner: HashMap<u64, u32>,
+    unplaced: BTreeSet<u64>,
+    scripted_variants: BTreeSet<u64>,
+    last_hour: Option<i32>,
+    module_keys: HashMap<u64, BTreeSet<u128>>,
+    upgrade_keys: HashMap<u64, BTreeSet<u128>>,
+    customised_err: Option<String>,
     shown: Shown<(u32, u64)>,
     refused: bool,
 }
@@ -198,7 +246,14 @@ impl EquipmentDesigns {
             ship_speed: None,
             literal_col: fold::column(TableId::LexicalTokens, "literal"),
             stat_cols: [STAT_FIELDS[0], STAT_FIELDS[1], STAT_FIELDS[2]].map(|field| fold::column(TableId::VariantStats, field)),
-            shown: Shown::new(table_columns()),
+            variant_owner: HashMap::new(),
+            unplaced: BTreeSet::new(),
+            scripted_variants: BTreeSet::new(),
+            last_hour: None,
+            module_keys: HashMap::new(),
+            upgrade_keys: HashMap::new(),
+            customised_err: None,
+            shown: Shown::full(table_columns()),
             refused: true,
         }
     }
@@ -223,7 +278,88 @@ impl EquipmentDesigns {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.variant_owner.clear();
+        self.unplaced.clear();
+        self.scripted_variants.clear();
+        self.last_hour = None;
+        self.module_keys.clear();
+        self.upgrade_keys.clear();
+        self.customised_err = None;
         self.refused = true;
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "building one design row needs the hour's inputs, cached lookups and speed index")]
+    fn build_row(
+        &mut self,
+        at: &Hour<'_>,
+        definitions: &In<'_>,
+        extra: &In<'_>,
+        lexical: &In<'_>,
+        stats: &In<'_>,
+        orgs: &In<'_>,
+        links: &In<'_>,
+        speed_index: &Result<u32, String>,
+        equip_cache: &mut HashMap<u32, TextValue>,
+        org_cache: &mut HashMap<u64, (TextValue, Option<Art>, bool)>,
+        country_slot: u32,
+        variant: u64,
+        slot_row: u32,
+    ) -> Option<(RowKey, Vec<Cell>)> {
+        let holders = at.holders();
+        let country = holders.country(country_slot)?;
+        let key = u128::from(variant);
+        let design = self.designs.design(at, holders, variant);
+        let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
+        let equipment = equip_cache
+            .entry(token_id)
+            .or_insert_with(|| equipment_type(&self.names, lexical, self.literal_col, token_id))
+            .clone();
+        let obsolete = extra.find(key).and_then(|s| extra.number(self.obsolete_col, s)).is_some_and(|v| v != 0);
+        let state = known_text(if obsolete { "Obsolete" } else { CURRENT });
+        let row_key = RowKey::new(format!("{}/{variant}", country.key.as_str()));
+        let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment)];
+        cells.extend(design.category_cells(&self.names));
+        cells.push(Cell::Text(state));
+        cells.push(Cell::Value(match &self.customised_err {
+            None => {
+                let has = self.module_keys.contains_key(&variant) || self.upgrade_keys.contains_key(&variant);
+                Value::known(Fixed::integer(i128::from(has)))
+            }
+            Some(why) => Value::NotRecorded(reason(why)),
+        }));
+        let ship = matches!(design.category, Ok(Some(category)) if category.factory() == dataset::categories::Factory::Dockyards);
+        for (lane, column) in self.stat_cols.into_iter().enumerate() {
+            cells.push(Cell::Value(if ship && lane == SPEED_LANE { ship_speed(extra, self.design_col, key, speed_index) } else { stat_value(stats, column, variant) }));
+        }
+        let organisation = if stats.complete() { stats.find(key).map(|slot| stats.number(self.organisation_col, slot).unwrap_or(0) as u64) } else { None };
+        let (mio, mio_art, mio_scripted) = match organisation {
+            None if !stats.complete() => (TextValue::NotRecorded(reason(&stats.refusal())), None, false),
+            None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None, false),
+            Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None, false),
+            Some(id) => org_cache
+                .entry(id)
+                .or_insert_with(|| {
+                    let found = lookup_organisation(&self.names, &self.definitions, (&self.scripted, at.hour), holders, links, self.link_col, lexical, self.literal_col, orgs, &self.org_cols, id);
+                    (found.name, found.art, found.scripted)
+                })
+                .clone(),
+        };
+        if mio_scripted {
+            self.scripted_variants.insert(variant);
+        } else {
+            self.scripted_variants.remove(&variant);
+        }
+        cells.push(Cell::Text(mio));
+        cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
+        cells.push(country.cells[COUNTRY_TAG].clone());
+        cells.push(country.cells[COUNTRY_FLAG].clone());
+        Some((row_key, cells))
+    }
+
+    fn update_population(&mut self, holders: &dataset::fold::Holders) {
+        let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
+        let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
+        self.shown.populate(Population { unplaced, refused, ..Population::default() });
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
@@ -234,14 +370,30 @@ impl EquipmentDesigns {
         let stats = at.input(STATS);
         let (orgs, links) = (at.input(ORGS), at.input(LINKS));
         let (modules, upgrades) = (at.input(MODULES), at.input(UPGRADES));
-        let customised = match (modules.complete(), upgrades.complete()) {
-            (true, true) => Ok(customisable(&modules).union(&customisable(&upgrades)).copied().collect::<BTreeSet<u64>>()),
-            (false, _) => Err(modules.refusal()),
-            (_, false) => Err(upgrades.refusal()),
-        };
+        match (modules.complete(), upgrades.complete()) {
+            (true, true) => {
+                self.module_keys = collect_customisable_keys(&modules);
+                self.upgrade_keys = collect_customisable_keys(&upgrades);
+                self.customised_err = None;
+            }
+            (false, _) => {
+                self.module_keys.clear();
+                self.upgrade_keys.clear();
+                self.customised_err = Some(modules.refusal());
+            }
+            (_, false) => {
+                self.module_keys.clear();
+                self.upgrade_keys.clear();
+                self.customised_err = Some(upgrades.refusal());
+            }
+        }
         let speed_index = self.speed_index();
-        let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>)> = BTreeMap::new();
-        let mut unplaced: BTreeSet<u64> = BTreeSet::new();
+        let mut equip_cache: HashMap<u32, TextValue> = HashMap::new();
+        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool)> = HashMap::new();
+        let mut ordered: Vec<(u32, u64, u32)> = Vec::new();
+        self.variant_owner.clear();
+        self.unplaced.clear();
+        self.scripted_variants.clear();
         for (slot_row, key) in definitions.rows() {
             let variant = key as u64;
             let creator = definitions.number(self.creator_col, slot_row).unwrap_or(0) as u32;
@@ -249,53 +401,76 @@ impl EquipmentDesigns {
                 continue;
             }
             let Ok(country_slot) = self.designs.slot(at, creator) else {
-                unplaced.insert(variant);
+                self.unplaced.insert(variant);
                 continue;
             };
-            let Some(country) = holders.country(country_slot) else {
-                unplaced.insert(variant);
+            if holders.country(country_slot).is_none() {
+                self.unplaced.insert(variant);
                 continue;
-            };
-            let design = self.designs.design(at, holders, variant);
-            let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-            let equipment = equipment_type(&self.names, &lexical, self.literal_col, token_id);
-            let obsolete = extra.find(key).and_then(|s| extra.number(self.obsolete_col, s)).is_some_and(|v| v != 0);
-            let state = known_text(if obsolete { "Obsolete" } else { CURRENT });
-            let row_key = RowKey::new(format!("{}/{variant}", country.key.as_str()));
-            let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment)];
-            cells.extend(design.category_cells(&self.names));
-            cells.push(Cell::Text(state));
-            cells.push(Cell::Value(match &customised {
-                Ok(set) => Value::known(Fixed::integer(i128::from(set.contains(&variant)))),
-                Err(why) => Value::NotRecorded(reason(why)),
-            }));
-            let ship = matches!(design.category, Ok(Some(category)) if category.factory() == dataset::categories::Factory::Dockyards);
-            for (lane, column) in self.stat_cols.into_iter().enumerate() {
-                cells.push(Cell::Value(if ship && lane == SPEED_LANE { ship_speed(&extra, self.design_col, key, &speed_index) } else { stat_value(&stats, column, variant) }));
             }
-            let organisation = if stats.complete() { stats.find(u128::from(variant)).map(|slot| stats.number(self.organisation_col, slot).unwrap_or(0) as u64) } else { None };
-            let (mio, mio_art) = match organisation {
-                None if !stats.complete() => (TextValue::NotRecorded(reason(&stats.refusal())), None),
-                None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None),
-                Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None),
-                Some(id) => {
-                    let found = lookup_organisation(&self.names, &self.definitions, (&self.scripted, at.hour), holders, &links, self.link_col, &lexical, self.literal_col, &orgs, &self.org_cols, id);
-                    (found.name, found.art)
-                }
-            };
-            cells.push(Cell::Text(mio));
-            cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
-            cells.push(country.cells[COUNTRY_TAG].clone());
-            cells.push(country.cells[COUNTRY_FLAG].clone());
-            by_key.insert((country_slot, variant), (row_key, cells));
+            self.variant_owner.insert(variant, country_slot);
+            ordered.push((country_slot, variant, slot_row));
+        }
+        ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
+        let mut rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len());
+        for (country_slot, variant, slot_row) in ordered {
+            if let Some((row_key, cells)) = self.build_row(at, &definitions, &extra, &lexical, &stats, &orgs, &links, &speed_index, &mut equip_cache, &mut org_cache, country_slot, variant, slot_row) {
+                rows.push(((country_slot, variant), row_key, cells));
+            }
         }
         self.shown.clear();
-        for (id, (row_key, cells)) in by_key {
-            self.shown.set(id, row_key, cells);
+        self.shown.set_sorted(rows);
+        self.update_population(holders);
+        self.last_hour = Some(at.hour);
+    }
+
+    fn update_variants(&mut self, at: &Hour<'_>, dirty: &BTreeSet<u64>) {
+        let holders = at.holders();
+        let definitions = at.input(DEFINITIONS);
+        let extra = at.input(EXTRA);
+        let lexical = at.input(LEXICAL);
+        let stats = at.input(STATS);
+        let (orgs, links) = (at.input(ORGS), at.input(LINKS));
+        let speed_index = self.speed_index();
+        let mut equip_cache: HashMap<u32, TextValue> = HashMap::new();
+        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool)> = HashMap::new();
+        for &variant in dirty {
+            self.unplaced.remove(&variant);
+            let placed = definitions.find(u128::from(variant)).and_then(|slot_row| {
+                let creator = definitions.number(self.creator_col, slot_row).unwrap_or(0) as u32;
+                if creator == 0 {
+                    return Some(None);
+                }
+                match self.designs.slot(at, creator) {
+                    Ok(country_slot) if holders.country(country_slot).is_some() => Some(Some((country_slot, slot_row))),
+                    _ => {
+                        self.unplaced.insert(variant);
+                        Some(None)
+                    }
+                }
+            });
+            match placed.flatten() {
+                Some((country_slot, slot_row)) => {
+                    if let Some(&old_slot) = self.variant_owner.get(&variant)
+                        && old_slot != country_slot
+                    {
+                        self.shown.remove((old_slot, variant));
+                    }
+                    self.variant_owner.insert(variant, country_slot);
+                    if let Some((row_key, cells)) = self.build_row(at, &definitions, &extra, &lexical, &stats, &orgs, &links, &speed_index, &mut equip_cache, &mut org_cache, country_slot, variant, slot_row) {
+                        self.shown.set((country_slot, variant), row_key, cells);
+                    }
+                }
+                None => {
+                    self.scripted_variants.remove(&variant);
+                    if let Some(old_slot) = self.variant_owner.remove(&variant) {
+                        self.shown.remove((old_slot, variant));
+                    }
+                }
+            }
         }
-        let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
-        let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
-        self.shown.populate(Population { unplaced, refused, ..Population::default() });
+        self.update_population(holders);
+        self.last_hour = Some(at.hour);
     }
 }
 
@@ -315,15 +490,70 @@ impl Fold for EquipmentDesigns {
                 return self.refuse(&why);
             }
         }
-        let moved = [EXTRA, LEXICAL, DEFINITIONS, STATS, MODULES, UPGRADES, ORGS].into_iter().any(|input| stirred(&at.input(input)));
-        if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
+        let definitions = at.input(DEFINITIONS);
+        let extra = at.input(EXTRA);
+        let lexical = at.input(LEXICAL);
+        let stats = at.input(STATS);
+        let modules = at.input(MODULES);
+        let upgrades = at.input(UPGRADES);
+        let orgs = at.input(ORGS);
+        let links = at.input(LINKS);
+        let full = self.refused
+            || at.fresh
+            || holders.whole()
+            || holders.renamed()
+            || changed.all
+            || definitions.whole
+            || definitions.moved
+            || extra.whole
+            || extra.moved
+            || stats.whole
+            || stats.moved
+            || modules.whole
+            || modules.moved
+            || upgrades.whole
+            || upgrades.moved
+            || stirred(&lexical)
+            || stirred(&orgs)
+            || stirred(&links);
+        if full {
+            if self.refused {
+                self.shown.refuse(None);
+                self.refused = false;
+            }
+            return self.rebuild(at);
+        }
+        let mut dirty: BTreeSet<u64> = changed.variants.iter().copied().collect();
+        if !holders.changed().is_empty() {
+            let changed_slots = holders.changed();
+            for (&variant, &owner) in &self.variant_owner {
+                if changed_slots.contains(&owner) {
+                    dirty.insert(variant);
+                }
+            }
+            dirty.extend(self.unplaced.iter().copied());
+        }
+        for input in [&definitions, &extra, &stats] {
+            if !input.quiet() {
+                dirty.extend(input.touched().into_iter().map(|(_, k)| k as u64));
+                dirty.extend(input.deleted().iter().map(|&(_, k)| k as u64));
+            }
+        }
+        if self.customised_err.is_none() {
+            apply_customisable_deltas(&modules, &mut self.module_keys, &mut dirty);
+            apply_customisable_deltas(&upgrades, &mut self.upgrade_keys, &mut dirty);
+        }
+        if self.last_hour != Some(at.hour) && !self.scripted_variants.is_empty() {
+            dirty.extend(self.scripted_variants.iter().copied());
+        }
+        if dirty.is_empty() {
+            self.last_hour = Some(at.hour);
             return;
         }
-        if self.refused {
-            self.shown.refuse(None);
-            self.refused = false;
+        if dirty.len().saturating_mul(8) >= self.variant_owner.len().max(32) {
+            return self.rebuild(at);
         }
-        self.rebuild(at);
+        self.update_variants(at, &dirty);
     }
 
     fn gap(&mut self, why: &str) {
@@ -340,9 +570,7 @@ impl Fold for EquipmentDesigns {
 
 
     fn settle(&mut self) -> bool {
-
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -367,5 +595,40 @@ impl Fold for EquipmentDesigns {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let keys_map = |map: &HashMap<u64, BTreeSet<u128>>| -> usize {
+            map.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<BTreeSet<u128>>() + 1)
+                + map.values().map(|s| s.len().saturating_mul(std::mem::size_of::<u128>())).sum::<usize>()
+        };
+        self.shown
+            .memory_bytes()
+            .saturating_add(self.designs.memory_bytes())
+            .saturating_add(self.variant_owner.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + 1))
+            .saturating_add(self.unplaced.len().saturating_mul(std::mem::size_of::<u64>()))
+            .saturating_add(self.scripted_variants.len().saturating_mul(std::mem::size_of::<u64>()))
+            .saturating_add(keys_map(&self.module_keys))
+            .saturating_add(keys_map(&self.upgrade_keys))
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        self.scripted_variants.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_last_module_key_in_same_tick_preserves_customisable() {
+        let variant = 5001u64;
+        let key = (u128::from(variant) << 32) | 1;
+        let mut map = HashMap::from([(variant, BTreeSet::from([key]))]);
+        let mut dirty = BTreeSet::new();
+        apply_customisable_keys([key], [key], &mut map, &mut dirty);
+        assert!(map.contains_key(&variant), "deleting before touching keeps the moved module key and Customisable = 1");
+        assert!(map[&variant].contains(&key));
     }
 }

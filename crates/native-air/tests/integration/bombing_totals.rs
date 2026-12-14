@@ -325,7 +325,7 @@ fn bombing_totals_keep_the_gap_when_events_were_read_without_country_links() {
     let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4)], span: Span::new(0, 4).unwrap(), witnessed: BTreeMap::new() };
     let by_hour = states(&campaign, Registration::Chain(&bombing_totals::DATASET), &BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults()));
     assert_eq!(cell(&by_hour[&2], "KRR#0", TAKEN_COL.key), &Cell::Value(Value::Zero), "land combat cannot change the air total");
-    let why = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(3));
+    let why = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(3));
     assert_eq!(cell(&by_hour[&4], "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(0, 7).unwrap(), dataset::rows::reason(&why), Bound::AtLeast)));
 }
 
@@ -341,7 +341,7 @@ fn bombing_totals_carry_across_a_load() {
     assert_eq!(taken(&missed[&9]), at_least(90_000_000, &unread), "hours missed at the load make the carried damage a lower bound that names them");
     let partial = states(&loaded_totals(Load::PartialFirstHour), Registration::Chain(&bombing_totals::DATASET), &instance);
     assert_eq!(taken(&partial[&4]), Cell::Value(Value::known(Fixed::new(50_000_000, 7).unwrap())), "before the load every event was read");
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(5));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(5));
     assert_eq!([5, 9].map(|hour| taken(&partial[&hour])), [at_least(60_000_000, &in_part), at_least(100_000_000, &in_part)], "a run that starts an hour after its parent's last read misses that hour's update, so the totals from it on are lower bounds naming it, as in air.bombing");
 }
 

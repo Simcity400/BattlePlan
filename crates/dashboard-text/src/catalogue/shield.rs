@@ -191,31 +191,6 @@ mod tests {
     use super::*;
     use dashboard_core::test_fixtures::game;
 
-    fn shield(overlay: Option<[u32; 2]>, mask: [u32; 2]) -> MaskedShield {
-        let texture = |[width, height]: [u32; 2]| {
-            dds::Texture::from_rgba8(Rgba8Image {
-                width,
-                height,
-                pixels: vec![255; (width * height * 4) as usize],
-            })
-        };
-        MaskedShield {
-            name: "GFX_fixture_shield".into(),
-            small: false,
-            effect: b"gfx/FX/fixture_flag.lua".to_vec(),
-            mask: texture(mask),
-            overlay: overlay.map(texture),
-        }
-    }
-
-    fn flag() -> dds::Texture {
-        dds::Texture::from_rgba8(Rgba8Image {
-            width: 2,
-            height: 1,
-            pixels: vec![9; 8],
-        })
-    }
-
     #[test]
     #[ignore = "requires DXC and a GPU; synthetic content only"]
     fn shields_composite_the_flag_and_overlay_passes_with_their_authored_blend() {

@@ -292,6 +292,16 @@ fn palette_neighbours_stay_apart_and_only_three_slots_may_touch() {
 }
 
 #[test]
+fn a_series_slot_keeps_its_hue_in_both_schemes() {
+    let [dark, light] = [Mode::Dark, Mode::Light].map(|mode| Theme::built_in(mode).series().colours().to_vec());
+    for (slot, (d, l)) in dark.iter().zip(&light).enumerate() {
+        let (a, b) = (d.srgb.oklch().h, l.srgb.oklch().h);
+        let turn = (a - b).rem_euclid(360.0).min((b - a).rem_euclid(360.0));
+        assert!(turn <= 12.0, "slot {slot} is hue {a:.0} in the dark scheme and {b:.0} in the light one");
+    }
+}
+
+#[test]
 fn a_palette_with_neighbours_too_alike_is_refused_by_name() {
     let mut series = APPROVED_DARK.series();
     series[5] = series[4];
@@ -1371,6 +1381,26 @@ fn spring_step_preserves_zero_dt_and_lands_after_complete_decay() {
     assert_eq!(Spring::settling_in(0.4).step(moving, -3.0, 0.0), moving);
     let decayed = Spring::settling_in(1e-37).step(Follower { position: 0.0, velocity: 0.0 }, 40.0, 1.0 / 60.0);
     assert_eq!(decayed, Follower { position: 40.0, velocity: 0.0 }, "a spring that has fully decayed is on its target");
+    for target in [896.0_f32, 33_554.5, -1_024.25, 0.5] {
+        let short = Follower { position: f32::from_bits(target.to_bits() - 1), velocity: 0.0 };
+        let mut f = short;
+        for _ in 0..600 {
+            f = Spring::settling_in(0.4).step(f, target, 1.0 / 60.0);
+        }
+        assert_eq!(f, Follower { position: target, velocity: 0.0 }, "a spring one float short of {target} lands on it rather than resting a float away for ever");
+    }
+    let starting = Spring::settling_in(0.4).step(Follower { position: 240.0, velocity: 0.0 }, 816.0, 1e-7);
+    assert_eq!(starting.position, 240.0, "a step too short to show leaves a starting spring where it was");
+    assert!(starting.velocity > 0.0, "and gathers speed rather than jumping to its target: {starting:?}");
+    for settle in [0.12_f32, 0.2, 0.3, 0.4, 0.6] {
+        for (from, target) in [(240.0_f32, 816.0_f32), (0.0, 896.0), (816.0, 240.0), (-3.0, 1.0), (1.0, 0.0), (12_000.0, 33_554.5)] {
+            let mut f = Follower { position: from, velocity: 0.0 };
+            for _ in 0..1_200 {
+                f = Spring::settling_in(settle).step(f, target, 1.0 / 60.0);
+            }
+            assert_eq!(f, Follower { position: target, velocity: 0.0 }, "a spring from {from} to {target} over {settle}s lands rather than parking where the float grid holds it");
+        }
+    }
 }
 
 #[test]

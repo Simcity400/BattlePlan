@@ -113,7 +113,7 @@ fn battle_counts_carry_across_a_load() {
     let career = dataset_fixtures::states(&missed, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
     let fought = cell(&career[&19], &one, "fought").value().cloned().unwrap();
     let day = widget_data::date::format_day;
-    let missed_words = format!("An hour on {} was not recorded, so anything in it is not counted. An hour on {} was read only in part, so anything in it may not be counted", day(9), day(10));
+    let missed_words = format!("An hour on {} was not recorded, so anything in it is not counted. An hour on {} was only partly recorded, so anything in it may not be counted", day(9), day(10));
     assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == missed_words), "hours missed at the load make the carried count a lower bound naming them: {fought:?}");
 }
 
@@ -249,9 +249,10 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
         "the old Leaders switch, Generals by default"
     );
     let career_instance = crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults());
-    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army"), career_instance.clone()], "the commanders' table, and their careers for the battle counts");
+    let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army"), career_instance.clone(), countries.clone()], "the commanders' table, their careers for the battle counts, and the country names");
     let admirals = view.options([("leaders".to_owned(), OptionValue::Choice(Arc::from("navy")))]).unwrap();
-    assert_eq!(view.sources(&admirals).unwrap(), [force("navy"), career_instance.clone()], "Admirals reads the navy's commanders");
+    assert_eq!(view.sources(&admirals).unwrap(), [force("navy"), career_instance.clone(), countries], "Admirals reads the navy's commanders");
     let career = dataset_fixtures::states(&campaign, Registration::Chain(&crate::leader_career::DATASET), &career_instance);
     let sides = [views::Side::Read(Arc::new(state.clone())), views::Side::Read(Arc::new(career[&55].clone()))];
     let beside = views::Beside::new(view.reads, &sides);
@@ -267,6 +268,16 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
         other => panic!("{key} is a figure: {other:?}"),
     };
     assert_eq!((figure("fought"), figure("unresolved")), (whole(11), whole(4)), "fought as the career carries it, and unresolved is fought less won and lost (11 - 5 - 2)");
+    let flag_name = |model: &widget_models::table::TableModel| match model.rows().cell(first, model.column("country").unwrap()) {
+        TableCell::Flags(widget_models::table::FlagList::Listed(items, _)) => items[0].name.text().map(|t| t.as_str().to_owned()),
+        other => panic!("the country is a flag: {other:?}"),
+    };
+    let mut countries = widget_data::model::Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect());
+    let text = |s: &str| Cell::Text(TextValue::Known(widget_data::Text::new(s).unwrap()));
+    countries.push(RowKey::from("K00#0"), vec![text("Korr Republic"), Cell::Empty, Cell::Empty, text("K00")]).unwrap();
+    let named = [views::Side::Read(Arc::new(state.clone())), views::Side::Read(Arc::new(career[&55].clone())), views::Side::Read(Arc::new(dataset::testing::holders_of(&State::new(countries), 0)))];
+    let named = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::new(view.reads, &named), 55).unwrap();
+    assert_eq!(flag_name(&named).as_deref(), Some("Korr Republic"), "the flag is named as the country, never its tag (ADR 0301)");
     let unread = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::NONE, 55).unwrap();
     let first_unread = unread.rows().position(&RowKey::from(handle(1).to_string().as_str())).unwrap();
     assert!(matches!(unread.rows().cell(first_unread, unread.column("won").unwrap()), TableCell::Figure(f) if matches!(&f.value, Value::NotRecorded(_))), "without the careers the battle counts are not recorded, never zero");
@@ -524,7 +535,7 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
     assert_eq!(model.spec().sort, Some((u16::try_from(medals).unwrap(), widget_data::Direction::Descending)), "most decorated first");
     let one = model.rows().position(&RowKey::from("1")).unwrap();
     match model.rows().cell(one, model.column("division").unwrap()) {
-        TableCell::Who(who) => assert_eq!(who.note.as_ref().map(widget_data::Text::as_str), Some("Zed Rifles"), "template name is shown as the division's note"),
+        TableCell::Who(who) => assert_eq!(who.sub.as_ref().and_then(TextValue::text).map(widget_data::Text::as_str), Some("Zed Rifles"), "the template name always sits on the division's second line"),
         other => panic!("expected division who cell: {other:?}"),
     }
     match model.rows().cell(one, model.column("awards").unwrap()) {
@@ -534,9 +545,7 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
         }
         other => panic!("expected award icon strip: {other:?}"),
     }
-    let rundown: Vec<(String, String)> = model.rows().info(one).tips.iter().map(|t| (t.label.to_string(), format!("{:?}", t.figure))).collect();
-    assert_eq!(rundown.len(), 1, "the row's hover gives the award rundown: {rundown:?}");
-    assert!(rundown[0].0 == "Zorr Star" && rundown[0].1.contains("\u{d7}2"), "each award by name with how many times it was given: {rundown:?}");
+    assert!(model.rows().info(one).tips.is_empty(), "the awards are listed once, by the strip itself, each with how many times it was given");
     assert!(model.spec().warnings.iter().any(|w| w.contains("2 divisions")), "the table says how many divisions are not ranked: {:?}", model.spec().warnings);
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K02")]))]).unwrap();
     let model = program(view)(&only, at, &at.population, &beside, 30).unwrap();

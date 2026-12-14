@@ -1021,6 +1021,7 @@ pub struct Export {
     mint: Mint,
     behind: bool,
     advanced: bool,
+    rendering_hour: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1144,7 +1145,7 @@ impl Kind for ExportEffect {
 
 impl Default for Export {
     fn default() -> Self {
-        Export { state: Exporting::Idle, mint: Mint::default(), behind: false, advanced: false }
+        Export { state: Exporting::Idle, mint: Mint::default(), behind: false, advanced: false, rendering_hour: None }
     }
 }
 
@@ -1168,6 +1169,7 @@ impl Export {
     fn start(&mut self, job: Job) -> Outcome<ExportEffect> {
         let job = Job { framed: Framed { preview: None, pending: None, ..job.framed }, ..job };
         let token = self.mint.next();
+        self.rendering_hour = None;
         self.state = Exporting::Running { job: job.clone(), token, progress: Progress { hour: job.config.first_hour(), ..Progress::default() } };
         Outcome::one(ExportEffect::Start { token, job: Box::new(job) })
     }
@@ -1185,6 +1187,7 @@ impl Export {
             Exporting::Failed { token, partial: Some(_), .. } => Some(*token),
             _ => None,
         };
+        self.rendering_hour = None;
         self.state = next;
         held.map_or_else(Outcome::none, |token| Outcome::one(ExportEffect::Forget { token }))
     }
@@ -1218,7 +1221,9 @@ impl Machine for Export {
         "configuring", "preview" => "configuring" ["render-preview"];
         "configuring", "preview-whole" => "configuring" ["render-preview"];
         "configuring", "preview-shown" => "configuring";
+        "configuring", "preview-shown" => "configuring" ["render-preview"];
         "configuring", "preview-failed" => "configuring";
+        "configuring", "preview-failed" => "configuring" ["render-preview"];
         "configuring", "start" => "configuring" ["pick"];
         "configuring", "start" => "running" ["start"];
         "configuring", "picked" => "configuring";
@@ -1282,6 +1287,7 @@ impl Machine for Export {
                     job.framed.camera.unit = None;
                 }
                 job.framed.map = map;
+                self.rendering_hour = None;
                 *preview = Preview::Stale;
                 *picking = None;
                 Outcome::none()
@@ -1307,6 +1313,7 @@ impl Machine for Export {
                 let crop_only = ExportConfig { crop: config.crop, ..job.config } == config;
                 job.config = config;
                 if !(crop_only && *preview == Preview::Whole) {
+                    self.rendering_hour = None;
                     *preview = Preview::Stale;
                 }
                 Outcome::none()
@@ -1317,6 +1324,7 @@ impl Machine for Export {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 job.framed.drill = drill;
+                self.rendering_hour = None;
                 *preview = Preview::Stale;
                 Outcome::none()
             }
@@ -1325,6 +1333,7 @@ impl Machine for Export {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 *job.framed.camera = camera;
+                self.rendering_hour = None;
                 *preview = Preview::Stale;
                 Outcome::none()
             }
@@ -1333,6 +1342,7 @@ impl Machine for Export {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 *job.framed.layout = layout;
+                self.rendering_hour = None;
                 *preview = Preview::Stale;
                 Outcome::none()
             }
@@ -1346,26 +1356,31 @@ impl Machine for Export {
                     return Outcome::refuse(why);
                 }
                 job.framed.layout.widgets = widgets;
+                self.rendering_hour = None;
                 *preview = Preview::Stale;
                 Outcome::none()
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::Seek(hour)) => {
+                let had_pending = job.framed.pending.is_some();
                 if job.config.output == Output::Picture {
                     let at = f64::from(hour.clamp(job.extent.first, job.extent.last));
-                    if job.config.at == at && job.framed.pending.is_none() {
+                    if job.config.at == at && !had_pending {
                         return Outcome::Ignored(Ignored::Unchanged);
                     }
                     job.config.at = at;
                     job.framed.preview = None;
                 } else {
                     let hour = hour.clamp(job.config.from, job.config.to);
-                    if job.framed.preview == Some(hour) && job.framed.pending.is_none() {
+                    if job.framed.preview == Some(hour) && !had_pending {
                         return Outcome::Ignored(Ignored::Unchanged);
                     }
                     job.framed.preview = Some(hour);
                 }
                 job.framed.pending = None;
-                *preview = Preview::Stale;
+                if had_pending || !matches!(preview, Preview::Rendering(_)) {
+                    self.rendering_hour = None;
+                    *preview = Preview::Stale;
+                }
                 Outcome::none()
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::Frame(place)) => {
@@ -1376,6 +1391,7 @@ impl Machine for Export {
                 if !job.framed.camera.reframe(hour, place) {
                     job.framed.pending = Some(place);
                 }
+                self.rendering_hour = None;
                 *preview = Preview::Stale;
                 Outcome::none()
             }
@@ -1388,6 +1404,7 @@ impl Machine for Export {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 (job.framed.place, job.config.crop) = (Some(place), crop);
+                self.rendering_hour = None;
                 *preview = Preview::Stale;
                 Outcome::none()
             }
@@ -1411,6 +1428,7 @@ impl Machine for Export {
                 if *job == before {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
+                self.rendering_hour = None;
                 *preview = Preview::Stale;
                 Outcome::none()
             }
@@ -1447,11 +1465,13 @@ impl Machine for Export {
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::Preview) => {
                 let token = self.mint.next();
+                self.rendering_hour = Some(job.preview_hour());
                 *preview = Preview::Rendering(token);
                 Outcome::one(ExportEffect::RenderPreview { token, job: Box::new(job.clone()) })
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::PreviewWhole) => {
                 let token = self.mint.next();
+                self.rendering_hour = None;
                 *preview = Preview::RenderingWhole(token);
                 Outcome::one(ExportEffect::RenderPreview { token, job: Box::new(job.whole()) })
             }
@@ -1461,11 +1481,25 @@ impl Machine for Export {
                 Outcome::Ignored(Ignored::Stale)
             }
             (Exporting::Configuring { picking, .. }, ExportEvent::Picked { token, .. }) if *picking != Some(token) => Outcome::Ignored(Ignored::Stale),
-            (Exporting::Configuring { preview, .. }, ExportEvent::PreviewShown { .. }) => {
+            (Exporting::Configuring { job, preview, .. }, ExportEvent::PreviewShown { .. }) => {
+                if matches!(preview, Preview::Rendering(_)) && self.rendering_hour != Some(job.preview_hour()) {
+                    let token = self.mint.next();
+                    self.rendering_hour = Some(job.preview_hour());
+                    *preview = Preview::Rendering(token);
+                    return Outcome::one(ExportEffect::RenderPreview { token, job: Box::new(job.clone()) });
+                }
+                self.rendering_hour = None;
                 *preview = if matches!(preview, Preview::RenderingWhole(_)) { Preview::Whole } else { Preview::Shown };
                 Outcome::none()
             }
-            (Exporting::Configuring { preview, .. }, ExportEvent::PreviewFailed { why, .. }) => {
+            (Exporting::Configuring { job, preview, .. }, ExportEvent::PreviewFailed { why, .. }) => {
+                if matches!(preview, Preview::Rendering(_)) && self.rendering_hour != Some(job.preview_hour()) {
+                    let token = self.mint.next();
+                    self.rendering_hour = Some(job.preview_hour());
+                    *preview = Preview::Rendering(token);
+                    return Outcome::one(ExportEffect::RenderPreview { token, job: Box::new(job.clone()) });
+                }
+                self.rendering_hour = None;
                 *preview = Preview::Failed(why);
                 Outcome::none()
             }
@@ -1537,6 +1571,7 @@ impl Machine for Export {
             (Exporting::Running { .. }, ExportEvent::Hide) => self.set_behind(true),
             (Exporting::Running { .. } | Exporting::Done { .. }, ExportEvent::Show) => self.set_behind(false),
             (Exporting::Configuring { job, .. }, ExportEvent::Closed(recording)) if job.recording == recording => {
+                self.rendering_hour = None;
                 self.state = Exporting::Idle;
                 Outcome::none()
             }

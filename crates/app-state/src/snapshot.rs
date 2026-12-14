@@ -40,6 +40,12 @@ pub struct Snapshot {
     pub awaiting: Vec<Awaited>,
 }
 
+impl Snapshot {
+    pub fn json(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(self)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SettingsView {
     pub folders: FoldersView,

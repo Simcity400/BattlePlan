@@ -1,18 +1,18 @@
 use views::chart::{COLUMNS, MONTH_AXIS, WINDOW};
 use views::common::COUNTRY;
-use views::months::{MonthTable, month_bars};
+use views::months::{MonthTable, Tables, month_bars, month_bars_of};
 use views::series::HOLDERS;
-use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
+use views::{Beside, Choose, Family, Gain, Options, Param, Program, Read, Slice, Stepping, View};
 use widget_data::Format;
 use widget_data::model::Valid;
 use widget_models::time_chart::TimeChartModel;
 
 use crate::month_totals::MONTH_TOTALS;
 use crate::months::{ABSENT, MONTHS};
-
-pub const EQUIPMENT: OptionSpec = OptionSpec { name: "equipment", label: views::MEASURE, kind: OptionKind::Choice { choices: &[("air", "Air"), ("land", "Land")], default: "air" } };
+use crate::spending_views::SCOPE;
 
 const DOCKYARD_PROMPT: &str = "Choose a country to see its dockyard spending over time.";
+const FACTORY_SCOPE: Param = Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" };
 const FACTORY_PROMPT: &str = "Choose a country to see its military factory spending over time.";
 
 const DOCKYARD: MonthTable<'static> = MonthTable {
@@ -49,7 +49,8 @@ fn dockyard_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
 }
 
 fn factory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    month_bars(&FACTORY, options, slice, beside, hour)
+    let which = if options.choice(SCOPE.name) == "all" { Tables::Summed } else { Tables::First };
+    month_bars_of(&FACTORY, options, slice, beside, hour, which)
 }
 
 fn factory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
@@ -77,8 +78,13 @@ pub static FACTORY_MONTHS: View = View {
     group: "Economy",
     label: "Over Time",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Option("equipment"))] }, HOLDERS, Read { dataset: &MONTH_TOTALS, params: &[("scope", Param::Option("equipment"))] }],
-    options: &[COUNTRY, EQUIPMENT, WINDOW, COLUMNS, MONTH_AXIS, views::chart::LEGEND, views::chart::HIDDEN],
+    reads: &[
+        Read { dataset: &MONTHS, params: &[("scope", FACTORY_SCOPE)] },
+        HOLDERS,
+        Read { dataset: &MONTH_TOTALS, params: &[("scope", FACTORY_SCOPE)] },
+        Read { dataset: &MONTH_TOTALS, params: &[("scope", Param::Fixed("air"))] },
+    ],
+    options: &[COUNTRY, SCOPE, WINDOW, COLUMNS, MONTH_AXIS, views::chart::LEGEND, views::chart::HIDDEN],
     choose: Some(Choose { option: COUNTRY.name, prompt: FACTORY_PROMPT }),
     program: Program::TimeChart(Stepping { project: factory, step: factory_step, trailing: views::chart::trailing }),
 };

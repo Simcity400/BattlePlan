@@ -82,6 +82,7 @@ pub struct WindowSided {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Presentation {
     pub title: Option<String>,
+    pub short: Option<String>,
     pub icon: Option<widget_core::Art>,
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
@@ -104,6 +105,7 @@ pub struct Presentation {
     pub pane: bool,
     pub over_time: Option<&'static str>,
     pub dated: bool,
+    pub room: Option<u32>,
 }
 
 impl Presentation {
@@ -140,7 +142,7 @@ impl Cost {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false }
+        Self { title: None, short: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
     }
 }
 
@@ -163,11 +165,15 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
-    fn companion_room(&self, _gap: f32) -> Option<widget_core::natural::Reserve> {
+    fn plate(&self, _room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
         None
     }
 
-    fn set_reserve(&mut self, _reserve: Option<widget_core::natural::Reserve>) {}
+    fn set_plate(&mut self, _plate: Option<widget_core::natural::Plate>) {}
+
+    fn rows_in(&self) -> Option<u32> {
+        None
+    }
 
     fn band(&self) -> Option<Rect> {
         None
@@ -228,6 +234,10 @@ pub trait Hosted: Send {
     fn settled(&self, decision: &Decision) -> bool;
 
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool;
+
+    fn style_stale(&self, _cx: &Ctx<'_>) -> bool {
+        false
+    }
 
     fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted>;
 

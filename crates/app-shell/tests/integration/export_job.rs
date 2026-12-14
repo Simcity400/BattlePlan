@@ -251,7 +251,7 @@ fn an_export_keeps_the_counting_start_only_on_recording_derived_totals() {
     let recipe = gui(&job, &document, &recording, &reader).unwrap();
     let Drawing::Page { content, .. } = recipe.drawing else { panic!("expected a page") };
     assert_eq!(reader.game_start(job.branch), dataset::definitions::game_start_hour("1936.1.1.1"));
-    assert_eq!(content.presentations[&PlacementId(1)].counted.as_ref().map(|scope| scope.text.as_str()), Some("Counted Since 14 Apr 1939"));
+    assert_eq!(content.presentations[&PlacementId(1)].counted.as_ref().map(widget_core::frame::Scope::text).as_deref(), Some("Counted Since 14 Apr 1939"));
     assert!(content.presentations[&PlacementId(2)].counted.is_none());
 }
 

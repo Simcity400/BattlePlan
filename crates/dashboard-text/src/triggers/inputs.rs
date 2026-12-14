@@ -628,6 +628,24 @@ pub struct Inputs {
     at: Option<(BranchId, Hour)>,
 }
 
+impl Inputs {
+    pub fn memory_bytes(&self) -> usize {
+        let mut total = std::mem::size_of::<Self>()
+            .saturating_add(self.reads.capacity().saturating_mul(std::mem::size_of::<Read>()))
+            .saturating_add(self.footprint.capacity().saturating_mul(std::mem::size_of::<TableRead>()));
+        for read in &self.reads {
+            match &read.key {
+                Key::FocusTag(tag) => total = total.saturating_add(tag.capacity()),
+                Key::Text(crate::scripted_text::TextQuery::DateProperty(prop)) => {
+                    total = total.saturating_add(prop.capacity());
+                }
+                _ => {}
+            }
+        }
+        total
+    }
+}
+
 thread_local! {
     static RECORDING: RefCell<Vec<Inputs>> = const { RefCell::new(Vec::new()) };
     static SUSPENDED: Cell<u32> = const { Cell::new(0) };

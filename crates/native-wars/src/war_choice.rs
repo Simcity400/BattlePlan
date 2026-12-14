@@ -26,10 +26,23 @@ pub static WAR_CHOICES: Choices = Choices {
 
 pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind: OptionKind::Row(&WAR_CHOICES) };
 
-pub const NOT_IN_A_LISTED_WAR: &str = "This country has fought in no war the player's war overview lists through this hour.";
 pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
 
-pub const NO_WAR: &str = "The player's war overview lists no war at this hour.";
+pub const NO_WAR: &str = "The player's country has fought in no war up to this hour, and only its wars are recorded.";
+const THE_PLAYERS: &str = "the player's country";
+
+pub fn outside_recorded(player: Option<&str>) -> String {
+    format!("Only the wars {} has fought are recorded.", player.unwrap_or(THE_PLAYERS))
+}
+
+pub fn player_name(slot: Option<u32>, labels: &views::series::Labels) -> Option<String> {
+    labels.who(u64::from(slot?)).0.text().map(|name| name.as_str().to_owned())
+}
+
+pub fn unrecorded_here(player: Option<&str>) -> views::Blocked {
+    let ask = widget_data::body::Ask::titled(widget_data::body::STATE_NOT_RECORDED).because(&outside_recorded(player));
+    views::Blocked::NotHere(ask.offering(widget_data::body::Action::Choose(WAR_CHOICES.choose)))
+}
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";
 pub const UNATTRIBUTED: &str = "Part of these casualties the game attributes to no single enemy";
 pub const UNREAD: &str = "This war's contributions were not read at this hour";
@@ -218,7 +231,11 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
                 None => wars.iter().collect(),
             };
             if candidates.is_empty() {
-                return Ok(views::Followed::Absent(if viewpoint_tag.is_some() { NOT_IN_A_LISTED_WAR } else { NO_WAR }.to_owned()));
+                if viewpoint_tag.is_some() && !wars.is_empty() {
+                    let player = read_meta(beside).values().find_map(|meta| meta.viewpoint);
+                    return Err(unrecorded_here(player_name(player, &views::series::Labels::of(beside)).as_deref()));
+                }
+                return Ok(views::Followed::Absent(NO_WAR.to_owned()));
             }
             let main = war_overview::main_war(candidates.iter().map(|(id, grouped)| Candidate {
                 active: grouped.active,

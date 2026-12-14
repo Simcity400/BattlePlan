@@ -15,7 +15,8 @@ const POPULARITY_GAME_DECIMALS: u8 = 2;
 
 const LOOK: Look = Look { measure: "Party Popularity", format: Format::RecordedPercent(POPULARITY_GAME_DECIMALS), decimals: 5, step: true, absent: ABSENT };
 
-const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Share, area: true, drawn: &[] };
+const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Stacked, area: true, drawn: &[] };
+const WHOLE: i128 = 100;
 
 pub const UNIT: &str = "Popularity";
 pub const NOT_LISTED: &str = "This ideology was not recorded at this hour, so its game name is shown";
@@ -111,6 +112,7 @@ fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let mut model = series::chart_marked(&LOOK, &lines(options, beside), slice, hour, &markers(options, slice, beside, hour))?.into_model();
     model.spec.0.ruled = true;
     model.spec.0.soft = true;
+    model.spec.0.axis.full = Some(widget_data::Fixed::integer(WHOLE));
     Valid::new(model).map_err(views::not_built)
 }
 

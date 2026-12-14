@@ -452,7 +452,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     by_dealt.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let expected: Vec<String> = by_dealt.into_iter().take(3).map(|(_, k)| k).collect();
     assert_eq!(keys(&model.rows), expected, "the countries that dealt the most casualties first, as the footer says");
-    assert_eq!((model.spec.0.order, model.spec.0.foot.as_deref(), model.spec.0.ratio), (Some(widget_models::bars::Head::Right), Some("Top 3 By Casualties Dealt"), Some((widget_models::bars::RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS))));
+    assert_eq!((model.spec.0.order, widget_data::frame::said(&model.spec.0.foot).as_str(), model.spec.0.ratio), (Some(widget_models::bars::Head::Right), "Top 3 By Casualties Dealt", Some((widget_models::bars::RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS))));
     let (left, right) = (model.rows.column(widget_models::bars::col::LEFT).unwrap(), model.rows.column(widget_models::bars::col::RIGHT).unwrap());
     assert_eq!(model.rows.cell(0, left).value().and_then(Value::measured), Some(Fixed::from(taken(0, 10))), "casualties taken on the left");
     assert_eq!(model.rows.cell(0, right).value().and_then(Value::measured), Some(Fixed::from(dealt(0, 10))), "casualties dealt on the right");
@@ -539,7 +539,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     let b_unknown = butterfly(&unknown(&crate::casualties::BUTTERFLY), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     let r_unknown = race(&unknown(&crate::casualties::RACE), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     assert_eq!(keys(&b_unknown.rows), ["KAA#0", "KBB#1", "KCC#2"], "unknown attackers add to casualties taken, so the butterfly still ranks by dealt");
-    assert_eq!((b_unknown.spec.0.order, b_unknown.spec.0.foot.as_deref()), (Some(widget_models::bars::Head::Right), Some("Top 10 By Casualties Dealt")), "the footer and the arrow name the dealt head the rows are ranked by");
+    assert_eq!((b_unknown.spec.0.order, widget_data::frame::said(&b_unknown.spec.0.foot).as_str()), (Some(widget_models::bars::Head::Right), "Top 10 By Casualties Dealt"), "the footer and the arrow name the dealt head the rows are ranked by");
     assert_eq!(keys(&r_unknown.rows), ["KBB#1", "KCC#2", "KAA#0"], "with unknown attackers shown the race still ranks by attributed taken");
     let value = r_unknown.rows.column(widget_models::bars::col::VALUE).unwrap();
     assert_eq!(r_unknown.rows.cell(1, value).value().and_then(Value::measured), Some(Fixed::from(1_300)), "and KCC's bar shows its taken with the unknown share added");

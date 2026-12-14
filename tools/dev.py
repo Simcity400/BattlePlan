@@ -6,12 +6,14 @@ Tasks:
   app           build and run the desktop app with live styles, rebuilding and relaunching it where it was on a source change
   bench         time a warm headless shot and a one-line visual edit against ADR 1416
   memory-bench  measure desktop Private WS, Commit and GPU-dedicated memory against ADR 1431
+  perf-gate     run the timed desktop release performance gate against ADR 1444 ratcheting baselines
   recordings  copy recordings into scratch once, hashed (--add FILE [--name N] [--expect SHA256]); --verify rehashes
   run         any local tool once under the same preflight and record (-- command ...); --game takes the game lock
   runs        the ledger of every run as a Markdown table
   scratch     the scratch folder's size; --clean deletes it
   shot        build the app as `app` does and write PNGs of it without a window, once (shot --help for the steps)
   startup-bench  time a pre-built release `battleplan.exe` across truly cold and normal relaunches against ADR 1430
+  widgets     build as `shot` does and picture every dashboard widget in every state, a folder each (widgets --help)
 
 Folders: --scratch or BATTLEPLAN_DEV_SCRATCH (recording copies, the recorder's cache; never inside the repository or
 %LOCALAPPDATA%\\BattlePlan) and --results or BATTLEPLAN_DEV_RESULTS (one folder per run and runs.jsonl). Nothing
@@ -38,6 +40,11 @@ The shot: `python tools/dev.py shot [--script FILE] [--out DIR] [--scheme dark|l
 `app` does, runs a copy once with --headless and exits with the app's exit code. Each run has its own folder under
 <scratch>/shot and a fresh settings folder and profile, so nothing reaches the user's data and runs from several
 worktrees share nothing. Agents use it to see a visual change while working.
+
+The widgets: `python tools/dev.py widgets --recording NAME --out DIR [-- dev widgets arguments]` builds as `shot` does and
+runs `battleplan-cli dev widgets` against the scratch copy: one folder per widget holding it in every state (default,
+compact, hover, expanded, playing; dark and light; other countries and hours on request), with an index and a manifest.
+Agents reviewing widgets use it instead of scripting `shot`.
 
 Exit 0 when the task succeeded and every run it made was accepted, 1 when a run was refused, 2 when the task could not run.
 """
@@ -233,7 +240,10 @@ A fresh settings folder names no game folders, so it opens on Settings > Folders
 as placeholders: go to a page in the script, and pass -- --game DIR --user DIR (only read) when the art matters.
 --data uses a settings and pages folder inside scratch instead of a fresh one; a run holds it, so give concurrent runs
 their own. --theme shows a theme file as the chosen theme. Design files are read live (--dev-styles design), so a token
-edit shows without a rebuild. A run is stopped after 10 min."""
+edit shows without a rebuild. A run is stopped after 10 min.
+
+To review dashboard widgets, every widget in every state cropped into a folder each, use `dev.py widgets` instead of a
+script per state (widgets --help)."""
 SCHEMES = {None: [(None, None)], "dark": [("dark", "Dark")], "light": [("light", "Light")], "both": [("dark", "Dark"), ("light", "Light")]}
 SHOT_MINUTES = 10
 SETTLE = [{"frames": {"count": 3, "dt": 1 / 60}}, "settle"]
@@ -317,6 +327,82 @@ def shot_task(args, build=None):
         worst = worst or (1 if code is None else code)
     if recording and not recordings.unchanged(work, args.recording):
         print(f"dev.py shot: the scratch copy of {args.recording} changed during the run", file=sys.stderr)
+        worst = worst or 1
+    print(f"built in {seconds:.1f} s; {time.monotonic() - started:.1f} s in all")
+    return worst
+
+
+WIDGETS_HELP = """Builds the app through the fast dev-app profile, as `shot` does, then runs `battleplan-cli dev widgets` from a copy of it
+against a scratch recording, writing one folder of pictures per widget into --out (inside scratch): every widget in every
+state, both schemes, with index.md saying what each file shows and manifest.json listing them all.
+
+    python tools/dev.py recordings --add C:\\path\\to\\Spain.battleplan      once: a scratch copy named Spain
+    python tools/dev.py widgets --recording Spain --out <scratch>\\review\\widgets -- --country ENG --game DIR --user DIR
+
+Everything after -- goes to the command (`battleplan-cli dev widgets --help` lists it: --hour, --also-hour, --country,
+--page, --widget, --scheme, --state, --size, --scale, --parallel, --overwrite, --game, --user). The game and Paradox
+folders are only read, for art; without them a fresh profile draws named placeholders. The recording is never written: a
+copy whose analytics are stale for this build is pictured from a rebuilt copy, so it needs no warming first, and it is
+checked unchanged afterwards. Each run has its own app copy, profile and agent folder under <scratch>/widgets, deleted
+afterwards. A run is stopped after --minutes (default 60)."""
+
+
+def widgets_task(args, build=None):
+    work = scratch.root(args.scratch)
+    recording = recordings.get(work, args.recording)["path"]
+    out = scratch.within(Path(args.out), work)
+    extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
+    scratch.require_free(work)
+    started = time.monotonic()
+    built, seconds = build() if build else app_loop.build(app_loop.load_cargo_scheduler())
+    if not built:
+        print(f"dev.py widgets: the build failed after {seconds:.1f} s", file=sys.stderr)
+        return 2
+    folder = work / "widgets" / "runs" / record.new_id("widgets", f"{secrets.token_hex(4)}-{ROOT.name}-{os.getpid()}")
+    folder.mkdir(parents=True)
+    try:
+        exe = app_loop.stage(app_loop.built(), folder / "app", app_loop.rust_sysroot_libs())
+        profile = folder / "profile"
+        profile.mkdir()
+        environment = app_loop.environment(exe.parent, {**os.environ, "APPDATA": str(profile), "LOCALAPPDATA": str(profile), "BATTLEPLAN_AGENT_DIR": str(folder / "agent")})
+        command = [str(exe), "dev", "widgets", recording, "--out", str(out), "--confirm", "--progress", *extra]
+        job = machine.OwnedJob()
+        ran = time.monotonic()
+        try:
+            job.configure(affinity=0, priority=0x20, kill_on_close=True)
+            with open(folder / "reply.json", "wb") as reply, open(folder / "progress.log", "wb") as progress:
+                process = job.start(command, cwd=folder, stdout=reply, stderr=progress, stdin=subprocess.DEVNULL, env=environment)
+                try:
+                    code = process.wait(timeout=args.minutes * 60)
+                except subprocess.TimeoutExpired:
+                    job.terminate()
+                    process.wait()
+                    code = None
+        finally:
+            job.close()
+        text = (folder / "reply.json").read_text(encoding="utf-8", errors="replace").strip()
+        envelope = json.loads(text.splitlines()[-1]) if text else {}
+        result = envelope.get("result") or {}
+        if code is None:
+            print(f"dev.py widgets: stopped at the {args.minutes:g} min limit", file=sys.stderr)
+        elif not envelope.get("ok"):
+            print(f"dev.py widgets: {json.dumps(envelope.get('error') or text[-2000:])}", file=sys.stderr)
+            print((folder / "progress.log").read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr)
+        else:
+            shown = result.get("unpictured") or []
+            print(f"widgets: {result.get('widgets')} widgets, {result.get('files')} files in {time.monotonic() - ran:.1f} s "
+                  f"({result.get('sessions')} sessions); {out}; index {result.get('index')}")
+            if result.get("unpicturedTotal"):
+                print(f"{result['unpicturedTotal']} widget-states not pictured (all in manifest.json):")
+                for entry in shown[:20]:
+                    print(f"  {entry['widget']} {entry['title']} {entry['file']}: {entry['reason']}")
+            for warning in envelope.get("warnings") or []:
+                print(f"warning {warning['code']}: {warning['message']}")
+    finally:
+        scratch.clean(folder)
+    worst = 1 if code is None else code
+    if not recordings.unchanged(work, args.recording):
+        print(f"dev.py widgets: the scratch copy of {args.recording} changed during the run", file=sys.stderr)
         worst = worst or 1
     print(f"built in {seconds:.1f} s; {time.monotonic() - started:.1f} s in all")
     return worst
@@ -409,6 +495,31 @@ def memory_bench_task(args):
         return memory_bench.run_bench(exe, rec_path, args.page, args.size, Path(folder), game=args.game, user=args.user)
 
 
+def perf_gate_task(args):
+    cmd = [sys.executable, str(ROOT / "tools" / "check-desktop-perf.py")]
+    if args.against:
+        cmd += ["--against", args.against]
+    if args.exe:
+        cmd += ["--exe", args.exe]
+    if args.recording:
+        cmd += ["--recording", args.recording]
+    if args.scratch:
+        cmd += ["--scratch", args.scratch]
+    if args.game:
+        cmd += ["--game", args.game]
+    if args.user:
+        cmd += ["--user", args.user]
+    if args.tighten:
+        cmd.append("--tighten")
+    if args.init:
+        cmd.append("--init")
+    if args.tree_only:
+        cmd.append("--tree-only")
+    if args.json:
+        cmd += ["--json", args.json]
+    return subprocess.call(cmd, cwd=ROOT)
+
+
 def startup_bench_task(args):
     work = scratch.root(args.scratch)
     budget = startup_bench.load_budget(ROOT / "docs/adr/1430-desktop-cold-start.md")
@@ -477,6 +588,17 @@ def parse(argv):
     one.add_argument("--user", help="Paradox user directory")
     one.add_argument("--out", help="directory for captures and summary.json (default temporary folder in scratch)")
     one.add_argument("--scratch", help="scratch folder (default BATTLEPLAN_DEV_SCRATCH)")
+    one = tasks.add_parser("perf-gate", help="run the timed desktop release performance gate against ADR 1444 ratcheting baselines")
+    one.add_argument("--against", metavar="REF", help="verify committed baseline did not loosen compared to REF")
+    one.add_argument("--exe", help="path to release battleplan.exe (default BATTLEPLAN_RELEASE_EXE or target/release/battleplan.exe)")
+    one.add_argument("--recording", help="scratch recording name or .battleplan path (default BATTLEPLAN_PERF_RECORDING)")
+    one.add_argument("--scratch", help="scratch folder (default BATTLEPLAN_DEV_SCRATCH)")
+    one.add_argument("--game", help="optional read-only game install directory")
+    one.add_argument("--user", help="optional read-only Paradox user directory")
+    one.add_argument("--tighten", action="store_true", help="ratchet down any improved baselines")
+    one.add_argument("--init", action="store_true", help="initialize perf/desktop-baseline.toml from a measured run")
+    one.add_argument("--tree-only", action="store_true", help="validate baseline and ratchet only; skip timed run")
+    one.add_argument("--json", help="optional JSON report output path")
     one = tasks.add_parser("startup-bench", help="measure release cold-start and normal-relaunch phases against ADR 1430")
     one.add_argument("--bin", required=True, help="path to a pre-built release battleplan executable")
     one.add_argument("--recording", help="optional scratch recording name from `dev.py recordings --add` (e.g. Spain)")
@@ -502,6 +624,13 @@ def parse(argv):
     one.add_argument("--theme", help="a theme file shown as the chosen theme, as --dev-theme")
     one.add_argument("--scratch")
     one.add_argument("extra", nargs=argparse.REMAINDER, help="-- then more battleplan arguments (--size WxH, --scale S, --hour H, ...)")
+    one = tasks.add_parser("widgets", help="build as shot does and picture every dashboard widget in every state, a folder each",
+                           description=WIDGETS_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    one.add_argument("--recording", required=True, help="the recording, by the name `dev.py recordings --add` gave its scratch copy")
+    one.add_argument("--out", required=True, help="the folder to write, inside scratch: new or empty (or an earlier run's, with -- --overwrite)")
+    one.add_argument("--minutes", type=float, default=60, help="stop the run after this long (default 60)")
+    one.add_argument("--scratch")
+    one.add_argument("extra", nargs=argparse.REMAINDER, help="-- then more `dev widgets` arguments (--country TAG, --game DIR, --user DIR, ...)")
     one = tasks.add_parser("recordings", help="copy recordings into scratch, hashed")
     one.add_argument("--add", nargs="+", metavar="FILE")
     one.add_argument("--name", help="name of the single recording added (default its file name)")
@@ -533,12 +662,14 @@ TASKS = {
     "bench": bench_task,
     "frame-cost": frame_cost.run,
     "memory-bench": memory_bench_task,
+    "perf-gate": perf_gate_task,
     "recordings": recordings_task,
     "run": run_task,
     "runs": runs_task,
     "scratch": scratch_task,
     "shot": shot_task,
     "startup-bench": startup_bench_task,
+    "widgets": widgets_task,
 }
 
 

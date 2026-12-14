@@ -115,8 +115,9 @@ const LINES_SHIPS: &[Read] = &[Read { dataset: &PRODUCED, params: SERIES_SHIPS }
 
 const RACE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
 const RACE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
-const MIX_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
-const MIX_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
+const MIX_SHOWN: OptionSpec = views::chart::show_as(views::chart::COUNT);
+const MIX_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES, MIX_SHOWN, views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
+const MIX_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES, MIX_SHOWN, views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 const TABLE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES];
 const TABLE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES];
 const LINES_CHART: [OptionSpec; 8] = [views::chart::WINDOW, views::chart::END_LABELS, views::chart::LOG, views::chart::AXIS, views::chart::AXIS_FROM, views::chart::AXIS_TO, views::chart::LINES_LEGEND, views::chart::HIDDEN];

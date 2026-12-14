@@ -22,7 +22,8 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
 
 pub const RATIO: OptionSpec = views::chart::RATIO;
 
-const NO_AIR_ACTIVITY: &str = "No Air Activity";
+pub const NO_AIR_ACTIVITY: &str = "No Air Activity";
+pub const REGION_HEAD: &str = "Region";
 pub const READS: &[Read] = &[
     Read { dataset: &STATISTICS, params: &[] },
     LABELS,
@@ -94,6 +95,11 @@ struct Entry {
     activity: Option<Fixed>,
     ours: Value,
     enemy: Value,
+    quiet: bool,
+}
+
+fn quiet(state: &State, row: usize, channels: &[usize]) -> bool {
+    channels.iter().all(|&col| matches!(state.table.cell(row, col).value(), Some(value) if value.measured().is_some_and(Fixed::is_zero) && !matches!(value, Value::Partial { .. })))
 }
 
 pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
@@ -109,6 +115,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
     let name_col = col(COL_NAME).map_err(views::not_recorded)?;
     let ours_col = col(CHANNEL_COLS[pair]).map_err(views::not_recorded)?;
     let enemy_col = col(CHANNEL_COLS[pair + PAIRS]).map_err(views::not_recorded)?;
+    let every_channel: Vec<usize> = CHANNEL_COLS.iter().filter_map(|key| state.table.column(key)).collect();
 
     let mut entries = Vec::new();
     for row in 0..state.table.len() {
@@ -123,7 +130,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         let ours = non_negative(state.table.cell(row, ours_col));
         let enemy = non_negative(state.table.cell(row, enemy_col));
         let activity = activity_of(&ours, &enemy);
-        entries.push(Entry { region, name, activity, ours, enemy });
+        entries.push(Entry { region, name, activity, ours, enemy, quiet: quiet(state, row, &every_channel) });
     }
     let chosen = picked(options);
     if let Some(within) = regions_of_chosen(options, beside).map_err(views::not_recorded)? {
@@ -134,7 +141,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         for &region in &chosen {
             if !entries.iter().any(|entry| entry.region == region) {
                 let missing = Value::NotRecorded(reason(NO_ROW));
-                entries.push(Entry { region, name: region_label(beside, region), activity: None, ours: missing.clone(), enemy: missing });
+                entries.push(Entry { region, name: region_label(beside, region), activity: None, ours: missing.clone(), enemy: missing, quiet: false });
             }
         }
     }
@@ -142,14 +149,18 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
     if let (true, Some(top)) = (chosen.is_empty(), options.count(TOP_REGIONS.name)) {
         entries.truncate(top as usize);
     }
+    if chosen.is_empty() && entries.iter().all(|entry| entry.quiet) {
+        entries.clear();
+    }
 
     let left_header = state.table.columns()[ours_col].label.as_ref();
     let right_header = state.table.columns()[enemy_col].label.as_ref();
     let format = Format::Number(NumberFormat::new(2));
     let mut b = BarsBuilder::butterfly(hour, left_header, right_header, format);
+    b.name_header(REGION_HEAD);
     let viewer_name = views::series::Labels::of(beside).who(u64::from(viewer.slot)).0.text().map(|name| name.as_str().to_owned());
     match viewer_name.filter(|_| chosen.is_empty() && population.refused.is_none()) {
-        Some(name) => b.empty_because(NO_AIR_ACTIVITY, &format!("No region has seen air combat involving {name} at this date")),
+        Some(name) => b.empty_because(NO_AIR_ACTIVITY, &name),
         None => b.empty(NO_AIR_ACTIVITY),
     };
     if options.toggle(RATIO.name) {

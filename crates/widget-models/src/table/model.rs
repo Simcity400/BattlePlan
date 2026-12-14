@@ -411,6 +411,7 @@ impl TipLine {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Detail {
     pub detail: Arc<str>,
+    pub name: Arc<str>,
     pub subject: Arc<str>,
 }
 
@@ -717,9 +718,14 @@ pub enum StatusMark {
     Dot,
     Outline,
     Fill,
+    Half,
+    Cross,
+    Dash,
+    Won,
+    Lost,
 }
 
-const STATUS_MARKS: &[StatusMark] = &[StatusMark::Dot, StatusMark::Outline, StatusMark::Fill];
+const STATUS_MARKS: &[StatusMark] = &[StatusMark::Dot, StatusMark::Outline, StatusMark::Fill, StatusMark::Half, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Status {
@@ -1074,6 +1080,31 @@ impl TableModel {
         }
         let mut readings = self.readings(column).peekable();
         readings.peek().is_some() && readings.all(|cell| !cell.applies())
+    }
+
+    pub fn constant(&self, column: usize) -> Option<usize> {
+        let look = self.look(column);
+        let worded = matches!(look.kind, Kind::Text | Kind::Who | Kind::Date | Kind::Status | Kind::Pair | Kind::Flags);
+        let counted = matches!(look.kind, Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share);
+        if column == INFO + 1 || look.pinned || !(worded || counted) {
+            return None;
+        }
+        let zero = |cell: &TableCell| cell.value().is_some_and(Value::is_zero);
+        let mut rows = (0..self.rows.len()).filter(|&row| !self.rows.info(row).total && !self.heading(row));
+        let first = rows.next()?;
+        let cell = self.rows.cell(first, column);
+        if !cell.applies() || cell.unrecorded().is_some() || (counted && !zero(cell)) {
+            return None;
+        }
+        let mut others = 0;
+        for row in rows {
+            let other = self.rows.cell(row, column);
+            if if worded { other != cell } else { !zero(other) } {
+                return None;
+            }
+            others += 1;
+        }
+        (others > 0).then_some(first)
     }
 
     pub fn unheld(&self, column: usize) -> Option<Vec<Reason>> {
@@ -1526,6 +1557,7 @@ impl Codec for RowInfo {
         w.opt(&self.reveal, |w, h| put_i32(w, *h));
         w.opt(&self.detail, |w, d| {
             w.str(&d.detail);
+            w.str(&d.name);
             w.str(&d.subject);
         });
         opt_str(w, &self.country);
@@ -1555,7 +1587,7 @@ impl Codec for RowInfo {
             pane: r.opt(u16_of)?,
             hour: r.opt(i32_of)?,
             reveal: r.opt(i32_of)?,
-            detail: r.opt(|r| Ok(Detail { detail: r.str()?, subject: r.str()? }))?,
+            detail: r.opt(|r| Ok(Detail { detail: r.str()?, name: r.str()?, subject: r.str()? }))?,
             country: read_opt_str(r)?,
             tip_title: read_opt_str(r)?,
             tip_note: read_opt_str(r)?,

@@ -36,7 +36,7 @@ fn decoded_source_keeps_trigger_short_circuits_and_native_scope_order() {
     let operands: &dyn RecordedSource = source;
     assert_eq!(
         world::core_gap(operands).as_deref(),
-        Some("provinces: read only in part (3 rows missing)")
+        Some("provinces: only partly recorded (3 rows not recorded)")
     );
     with_world_traits(source, "", Err("none"), Err("none"), None, |world| {
         for (body, expected) in [

@@ -937,6 +937,28 @@ impl CompactStore {
         }
     }
 
+    pub(crate) fn memory_bytes(&self) -> usize {
+        let mut total = size_of::<Self>()
+            + self.columns.capacity().saturating_mul(size_of::<Column>())
+            + self.columns.iter().map(|c| c.key.len().saturating_add(c.label.len())).sum::<usize>()
+            + self.missing.as_deref().map_or(0, str::len)
+            + self.population.memory_bytes()
+            + self.blocks.capacity().saturating_mul(size_of::<RowBlock>())
+            + self.block_starts.capacity().saturating_mul(size_of::<u32>())
+            + self.palette.capacity().saturating_mul(size_of::<Cell>())
+            + self.palette_idx.capacity().saturating_mul(size_of::<Cell>() + size_of::<u32>() + 1);
+        for block in &self.blocks {
+            total = total.saturating_add(match block {
+                RowBlock::Live(b) => b.memory_bytes(),
+                RowBlock::Frozen(f) => size_of::<FrozenBlock>().saturating_add(f.compressed.len()),
+            });
+        }
+        for cell in &self.palette {
+            total = total.saturating_add(cell.heap_bytes());
+        }
+        total
+    }
+
     pub(crate) fn materialize(&self) -> State {
         let mut table = Table::new(self.columns.clone());
         self.for_each_row(|_, key, cells| {

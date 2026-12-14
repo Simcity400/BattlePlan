@@ -128,6 +128,17 @@ impl TableView {
     pub fn is_not_selected(&self) -> bool {
         matches!(self, Self::Unavailable { reason } if reason == NOT_SELECTED)
     }
+
+    pub fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Complete(rows) | Self::Truncated { rows, .. } => {
+                    rows.allocated_bytes().saturating_add(rows.heap_bytes())
+                }
+                Self::Unavailable { reason } => reason.capacity(),
+                Self::NotRecorded { .. } => 0,
+            }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +196,14 @@ enum Projection {
 }
 
 impl SharedView {
+    pub fn table_ptr(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.0.retained_bytes()
+    }
+
     pub fn sampled_at(&self) -> Option<Hour> {
         if undeclared::is(&self.0) {
             undeclared::status(|| undeclared::read(&self.0));

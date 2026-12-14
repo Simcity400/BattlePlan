@@ -11,7 +11,7 @@ use widget_data::model::{Cell, Column, RowKey, Table, Valid};
 use widget_data::{Format, Value};
 
 use crate::occupation_trend::MEASURE;
-use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
+use crate::occupiers::{ABSENT, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
 
 const READS: &[Read] = &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS];
 
@@ -35,7 +35,7 @@ pub fn measures(options: &Options) -> (u32, Option<u32>) {
 }
 
 fn label(part: u32) -> &'static str {
-    if part == COMPLIED { COMPLIANCE.label } else { RESISTANCE.label }
+    if part == COMPLIED { crate::occupation_trend::AVERAGE_COMPLIANCE } else { crate::occupation_trend::AVERAGE_RESISTANCE }
 }
 
 fn base(key: &RowKey) -> &str {

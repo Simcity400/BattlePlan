@@ -4,8 +4,8 @@ use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Table, Valid};
-use widget_data::{Format, TextValue, Value};
-use widget_models::table::{MarkCell, TableBuilder, TableModel, TipLine, Who};
+use widget_data::{Direction, Format, TextValue, Value};
+use widget_models::table::{TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::chosen;
 use crate::template::known;
@@ -25,8 +25,6 @@ const MISSING: &str = "Division templates were not recorded";
 const OBSOLETE: &str = "A group of obsolete templates has no stats of its own";
 const UNKNOWN: &str = "A group of templates whose status was not recorded has no stats of its own";
 pub const NO_DESIGNER_STATS: &str = "The recording holds no division designer stats for templates";
-const PRIORITY_SPRITE: &str = "GFX_division_priority_icon_strip";
-const DEFAULT_PRIORITY: i128 = 1;
 
 pub const DESIGNER_STATS: [(&str, &str); 26] = [
     ("production-cost", "Production Cost"),
@@ -59,6 +57,7 @@ pub const DESIGNER_STATS: [(&str, &str); 26] = [
 const LEAD: usize = 5;
 const NARROWING: [u16; LEAD] = [4, 1, 5, 6, 3];
 const FIELDED_PRIORITY: u16 = 2;
+const RECORDED_NARROWING: [u16; 3] = [3, 4, 5];
 
 enum Status {
     Current,
@@ -104,13 +103,6 @@ fn tips(t: &Table, row: usize, details: &[usize]) -> Vec<TipLine> {
         tips.push(if at == 0 || at == 2 { line.divider() } else { line });
     }
     tips
-}
-
-fn priority_badge(t: &Table, row: usize, priority: usize, rank: usize) -> Option<MarkCell> {
-    let level = chosen::number(t, row, rank).filter(|&level| level != DEFAULT_PRIORITY)?;
-    let frame = u32::try_from(level).ok()?;
-    let name = chosen::text(t, row, priority);
-    Some(MarkCell::Art(dataset::art::sprite_frame(PRIORITY_SPRITE, frame, name.text()?.as_str())))
 }
 
 fn stat(t: &Table, row: usize, column: Option<usize>) -> Value {
@@ -174,37 +166,41 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (country, name, counter, fielded, width, priority, ordinal, obsolete, manpower) = (at("country").map_err(views::not_recorded)?, at("name").map_err(views::not_recorded)?, at("counter").map_err(views::not_recorded)?, at("fielded").map_err(views::not_recorded)?, at("width").map_err(views::not_recorded)?, at("priority").map_err(views::not_recorded)?, at("ordinal").map_err(views::not_recorded)?, at("obsolete").map_err(views::not_recorded)?, at("manpower").map_err(views::not_recorded)?);
-    let (rank, training) = (at("priority-level").map_err(views::not_recorded)?, at("training-time").map_err(views::not_recorded)?);
+    let training = at("training-time").map_err(views::not_recorded)?;
     let details = DETAILS.map(|(key, _)| at(key)).into_iter().collect::<Result<Vec<_>, _>>().map_err(views::not_recorded)?;
     let designer: Vec<Option<usize>> = DESIGNER_STATS.iter().map(|(key, _)| t.column(key)).collect();
     let format_of = |column: Option<usize>| column.map_or(Format::Decimal1, |column| t.columns()[column].format.clone());
     let mut rows = chosen::rows(t, country, tag)?;
     rows.sort_by_key(|&row| (chosen::number(t, row, ordinal).is_none(), chosen::number(t, row, ordinal), t.rows()[row].key.as_str().parse::<u64>().ok()));
+    let designed = rows.iter().any(|&row| designer.iter().flatten().any(|&column| t.cell(row, column).value().and_then(Value::measured).is_some()));
     let mut b = TableBuilder::new(hour);
-    b.noun("Template", "Templates");
-    let who = b.who("template", "Template").pinned().hint("Sorted by the game\u{2019}s roster order").id();
-    let default_name = rows.iter().find(|&&row| chosen::number(t, row, rank) == Some(DEFAULT_PRIORITY)).and_then(|&row| chosen::text(t, row, priority).text().map(|name| name.as_str().to_owned()));
-    let badge = match &default_name {
-        Some(name) => b.mark("priority", "Priority").inapplicable(name).id(),
-        None => b.mark("priority", "Priority").id(),
-    };
+    b.noun("Template", "Templates").media_rows();
+    let who = b.who("template", "Template").pinned().id();
+    let badge = b.text("priority", "Priority").tone(Tone::Secondary).id();
     let stat_cols: Vec<_> = DESIGNER_STATS
         .iter()
         .zip(&designer)
         .enumerate()
         .map(|(index, ((key, label), &column))| {
             let col = b.figure(key, label, format_of(column)).absent(chosen::absent());
-            match NARROWING.get(index) {
+            match NARROWING.get(index).filter(|_| designed) {
                 Some(&narrowing) => col.priority(narrowing).id(),
                 None => col.optional().id(),
             }
         })
         .collect();
-    let fielded_col = b.figure("fielded", "Fielded", Format::Integer).priority(FIELDED_PRIORITY).absent(chosen::absent()).id();
-    let width_col = b.figure("width", "Combat Width", Format::Width).optional().absent(chosen::absent()).id();
-    let manpower_col = b.figure("manpower", "Manpower", Format::Integer).optional().absent(chosen::absent()).id();
-    let training_col = b.figure("training-time", "Training Time", Format::Integer).unit("Days").optional().absent(chosen::absent()).id();
-    b.product_order();
+    let fielded_col = b.figure("fielded", "Fielded", Format::Integer).priority(FIELDED_PRIORITY).keep().absent(chosen::absent()).id();
+    let recorded = |b: &mut TableBuilder, key: &str, label: &str, format: Format, unit: Option<&str>, narrowing: u16| {
+        let mut col = b.figure(key, label, format).absent(chosen::absent());
+        if let Some(unit) = unit {
+            col = col.unit(unit);
+        }
+        if designed { col.optional().id() } else { col.priority(narrowing).id() }
+    };
+    let width_col = recorded(&mut b, "width", "Combat Width", Format::Width, None, RECORDED_NARROWING[0]);
+    let manpower_col = recorded(&mut b, "manpower", "Manpower", Format::Integer, None, RECORDED_NARROWING[1]);
+    let training_col = recorded(&mut b, "training-time", "Training Time", Format::Integer, Some("Days"), RECORDED_NARROWING[2]);
+    b.sort(fielded_col, Direction::Descending);
     if let Some(why) = chosen::withheld(population, "template") {
         b.warn(&why);
     }
@@ -239,11 +235,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
             hour,
             stats: DESIGNER_STATS.iter().zip(&stats).zip(&designer).map(|(((key, _), value), &column)| ((*key).to_owned(), printed(value, &format_of(column)))).collect(),
         });
-        let mut r = b.row(key).who(who, who_cell);
-        r = match priority_badge(t, row, priority, rank) {
-            Some(mark) => r.mark(badge, mark),
-            None => r.blank(badge),
-        };
+        let mut r = b.row(key).who(who, who_cell).text(badge, chosen::text(t, row, priority));
         for (&col, value) in stat_cols.iter().zip(stats) {
             r = r.value(col, value);
         }
@@ -254,7 +246,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
             .value(training_col, chosen::value(t, row, training))
             .tips(tips(t, row, &details));
         if let Some(shown) = shown {
-            r = r.detail(DETAIL, &shown.subject());
+            r = r.detail(DETAIL, "Division Designer", &shown.subject());
         }
         if let Some(parent) = parent {
             r = r.parent(parent);
@@ -269,7 +261,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
             return;
         }
         let na = || Value::NotApplicable(reason(why));
-        let mut r = b.row(key).who(who, Who::new(known(label)).note(&children.len().to_string())).blank(badge);
+        let mut r = b.row(key).who(who, Who::new(known(label)).note(&children.len().to_string())).text(badge, TextValue::NotApplicable(reason(why)));
         for &col in &stat_cols {
             r = r.value(col, na());
         }

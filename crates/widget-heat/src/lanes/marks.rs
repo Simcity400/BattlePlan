@@ -147,6 +147,10 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     for (i, t) in l.ticks.iter().enumerate() {
         out.b.text(Key::of(("heat-lanes", "tick", i)), Point::new(t.x, baseline(g.axis.y0, g.axis.height(), &t.text)), &t.text, muted);
     }
+    if let Some(t) = &l.now {
+        let (y0, h) = g.now_band.map_or((g.axis.y0, g.axis.height()), |b| (b.y0, b.height()));
+        out.b.text(Key::of(("heat-lanes", "now")), Point::new(t.x, baseline(y0, h, &t.text)), &t.text, muted);
+    }
     if let Some(chip) = &l.playhead_chip {
         date_chip::marks(Key::of(("heat-lanes", "playhead-chip")), chip, Look::Playhead, cx, out);
     }
@@ -242,6 +246,9 @@ fn done(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
     }
     if let Some((x, band, t, ink)) = &p.name {
         out.b.text(k("name"), Point::new(x.round(), baseline(0.0, *band, t)), t, *ink);
+    }
+    if let Some((x, t, ink)) = &p.cue {
+        out.b.text(k("cue"), Point::new(*x, baseline(0.0, p.name_band.height(), t)), t, *ink);
     }
     out.area(LaneTarget::Lane(p.key.clone()), p.name_band);
     if p.remove.width() > 0.0 {

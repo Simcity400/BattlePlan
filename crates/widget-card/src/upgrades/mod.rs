@@ -7,7 +7,7 @@ mod tests;
 use scene_marks::Rect;
 use widget_core::fact::Shown;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{Seen, TipRow, TipValue, Tooltip};
 use widget_core::{Bound, Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Value};
 use widget_models::upgrades::{Branch, Held, Upgrade, UpgradesDelta, UpgradesModel};
 
@@ -92,6 +92,10 @@ impl Family for Upgrades {
 
     fn tooltip(model: &UpgradesModel, layout: &UpgradesLayout, target: &UpgradesTarget, posed: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
+    }
+
+    fn resting(model: &UpgradesModel, layout: &UpgradesLayout, _: &UpgradesState) -> Option<UpgradesTarget> {
+        [UpgradesTarget::Lead, UpgradesTarget::Latest].into_iter().find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
 }
 
@@ -189,7 +193,7 @@ fn upgrade_tip(model: &UpgradesModel, branch: &Branch, upgrade: &Upgrade, anchor
     if let Some(why) = &model.tree.0.lead.work {
         rows.push(TipRow { divider: !rows.is_empty(), ..TipRow::new(marks::WORK_NOT_RECORDED, TipValue::NotRecorded(why.clone())) });
     }
-    Tooltip::new(words(&upgrade.name), Some(model.hour), rows, anchor).art(upgrade.art.clone()).sub(Some(sub(branch, upgrade, created)))
+    Tooltip::new(words(&upgrade.name), Some(model.hour), rows, anchor).art(upgrade.art.clone()).sub(Some(sub(branch, upgrade, created))).shown_at(model.hour)
 }
 
 pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarget) -> Option<Tooltip> {
@@ -211,16 +215,17 @@ pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarge
                 let held = marks::count(&held);
                 rows.push(TipRow::new(UPGRADES, if held.look.is_missing() { TipValue::of(&held) } else { TipValue::Figure(format!("{} / {}", held.drawn, marks::count(&of).drawn)) }));
             }
-            if let Some(why) = &lead.work {
+            if let Some(why) = lead.work.as_ref().filter(|_| l.size != Size::Wide) {
                 rows.push(TipRow::new(marks::WORK_NOT_RECORDED, TipValue::NotRecorded(why.clone())));
             }
-            Some(Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))))
+            let tip = Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))).shown_at(model.hour);
+            Some(tip.beyond(&Seen::of(&l.lead_text.said)))
         }
         UpgradesTarget::Latest => {
             let at = l.latest?;
             let branch = tree.branches.as_ref().ok()?.get(at.branch)?;
             let upgrade = branch.upgrades.get(at.upgrade)?;
-            Some(upgrade_tip(model, branch, upgrade, l.placed(l.lead)))
+            Some(upgrade_tip(model, branch, upgrade, l.placed(l.lead)).beyond(&Seen::of(&l.lead_text.said)))
         }
         UpgradesTarget::Branch(key) => {
             let branches = tree.branches.as_ref().ok()?;
@@ -235,7 +240,7 @@ pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarge
                     TipRow::new(words(&u.name), if held.look.is_missing() { TipValue::of(&held) } else { TipValue::Figure(format!("{} / {}", held.drawn, u.levels)) })
                 })
                 .collect();
-            Some(Tooltip::new(words(&branch.name), Some(model.hour), rows, l.placed(row.label)).sub(Some(words(&lead.sub))))
+            Some(Tooltip::new(words(&branch.name), Some(model.hour), rows, l.placed(row.label)).sub(Some(words(&lead.sub))).shown_at(model.hour))
         }
         UpgradesTarget::Upgrade(branch, upgrade) => {
             let (_, slot) = l.slot(branch, upgrade, model)?;

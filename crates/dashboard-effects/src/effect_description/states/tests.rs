@@ -1609,7 +1609,7 @@ fn state_tables_refuse_gaps_and_name_a_late_country() {
                     missing: 1,
                 },
                 [
-                    format!("{words}: read only in part (1 rows missing)"),
+                    format!("{words}: only partly recorded (1 rows not recorded)"),
                     format!("hour 1 {table:?} is truncated (1 missing rows)"),
                 ],
             ),

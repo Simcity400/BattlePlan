@@ -707,6 +707,7 @@ fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, laid: &Laid, acts: &m
             node.set_label(*title);
         });
         if response.gained_focus() && held != Some(*surface) {
+            crate::popovers::keys_arrived(ctx, *surface);
             acts.push(Act::KeysInto { into: *surface, back });
         }
     }
@@ -739,6 +740,7 @@ fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, laid: &Laid, acts: &m
             memory.request_focus(stop_id(*into));
         });
         ctx.data_mut(|data| data.insert_temp(fresh_id, (Some((app.location(), app.pages().document().shown.clone())), false)));
+        crate::popovers::keys_arrived(ctx, *into);
         acts.push(Act::KeysInto { into: *into, back: false });
     }
     if let Some(surface) = held.filter(|surface| stops.iter().any(|(stop, ..)| stop == surface)) {
@@ -820,6 +822,7 @@ fn region_step(ctx: &egui::Context, laid: &Laid, stops: &[(app_state::input::Sur
         Some(Region::Page) => {
             let (into, ..) = stops[0];
             ctx.memory_mut(|memory| memory.request_focus(stop_id(into)));
+            crate::popovers::keys_arrived(ctx, into);
             acts.push(Act::KeysInto { into, back: false });
         }
         None => {}

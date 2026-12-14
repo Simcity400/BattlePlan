@@ -55,6 +55,10 @@ pub fn grid_width(view_width: f32, metrics: app_state::layout::GridMetrics) -> f
     (view_width - inset(metrics) - inset(metrics)).max(0.0).round()
 }
 
+pub fn tooltip_id(at: usize) -> egui::Id {
+    egui::Id::new(("tooltip", at))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Encoders {
     pub media_foundation: Option<String>,
@@ -211,6 +215,8 @@ pub struct Inspected {
 
 pub trait ChromeHost: PreparedPass {
     fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat);
+    fn set_native_texture(&mut self, device: &wgpu::Device, id: Option<egui::TextureId>, view: &wgpu::TextureView) -> egui::TextureId;
+    fn free_native_texture(&mut self, id: egui::TextureId);
     fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool);
     fn pop_out(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> Box<dyn ChromeHost>;
     fn refont(&mut self, families: &scene_text::Families);

@@ -68,10 +68,10 @@ fn who_of(labels: &Labels, cell: &Cell) -> Option<Who> {
 fn status_of(cell: &Cell) -> Status {
     let word = text_of(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
-        Some(STATUS_RUNNING) => (StatusMark::Dot, Tone::Positive),
-        Some(STATUS_PREPARING) => (StatusMark::Dot, Tone::Accent),
+        Some(STATUS_RUNNING) => (StatusMark::Half, Tone::Positive),
+        Some(STATUS_PREPARING) => (StatusMark::Outline, Tone::Accent),
         Some(STATUS_COMPLETED) => (StatusMark::Fill, Tone::Positive),
-        Some(STATUS_ENDED) => (StatusMark::Outline, Tone::Grey),
+        Some(STATUS_ENDED) => (StatusMark::Dash, Tone::Grey),
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
@@ -145,15 +145,18 @@ fn progress_text(cells: &[Cell], hour: i32) -> TextValue {
     }
 }
 
+const SINCE: &str = "Since";
+const SINCE_HINT: &str = "The day the operation reached its status: first seen preparing, began running, completed or ended";
+
 pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
-    let parties = t.flags("parties", "Countries").id();
+    let date = t.date("date", SINCE).hint(SINCE_HINT).id();
+    let parties = t.flags("parties", "Owner And Target").led().keep().id();
     let operation = t.who("operation", "Operation").id();
-    let progress = t.text("progress", "Progress").id();
-    let state = t.status("status", "Status").id();
+    let progress = t.text("progress", "Duration").id();
+    let state = t.status("status", "Status").keep().id();
     let outcome = t.text("outcome", "Outcome").id();
     t.title(OPERATIONS_LOG.title);
     views::log::gaps(&mut t, page);
@@ -186,9 +189,9 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         let why = match options.choice(ROLE.name) {
-            "target" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operation has targeted {name}"), "No espionage operation has been run"),
-            "either" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operation involves {name}"), "No espionage operation has been run"),
-            _ => views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has run no espionage operation"), "No espionage operation has been run"),
+            "target" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operations have targeted {name}"), "No espionage operations have been run"),
+            "either" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operations involve {name}"), "No espionage operations have been run"),
+            _ => views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has run no espionage operations"), "No espionage operations have been run"),
         };
         t.empty(EMPTY, why.as_deref());
     }

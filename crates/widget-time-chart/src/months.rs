@@ -124,6 +124,7 @@ impl MonthSlot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoFar {
+    pub text: String,
     pub shaped: ShapedText,
     pub centre: f32,
     pub value: f32,
@@ -139,6 +140,7 @@ pub struct MonthsPlace {
     pub labels: Stamp,
     pub so_far: Option<SoFar>,
     pub from_note: Option<SoFar>,
+    pub totals: Vec<SoFar>,
     pub rows: u8,
 }
 
@@ -481,6 +483,7 @@ pub struct Before {
     pub labels: Stamp,
     pub stamps: Vec<(i32, Stamp)>,
     pub so_far: Option<SoFar>,
+    pub totals: Vec<SoFar>,
 }
 
 pub fn rows(columns: Columns, cx: &Ctx<'_>) -> u8 {
@@ -508,8 +511,8 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
     } else {
         None
     };
-    let Before { slots: mut before_slots, labels: before_labels, stamps: before_stamps, so_far: before_so_far } =
-        before.unwrap_or(Before { slots: Vec::new(), labels: Stamp::fresh(), stamps: Vec::new(), so_far: None });
+    let Before { slots: mut before_slots, labels: before_labels, stamps: before_stamps, so_far: before_so_far, totals: before_totals } =
+        before.unwrap_or(Before { slots: Vec::new(), labels: Stamp::fresh(), stamps: Vec::new(), so_far: None, totals: Vec::new() });
     let stamp_of = |month: i32| before_stamps.binary_search_by_key(&month, |s| s.0).ok().map(|i| before_stamps[i].1);
     let said = |s: &MonthSlot| s.labels.iter().map(|l| (l.text.clone(), l.centre, l.row)).collect::<Vec<_>>();
     let before_said: Vec<Vec<(String, f32, u8)>> = before_slots.iter().map(said).collect();
@@ -542,17 +545,42 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
         slots.push(MonthSlot { cols: g, months, x0: x, x1: x + w, bar, labels, rule, stamp });
         x += w;
     }
-    let so_far = slots.iter().find(|s| !s.folded() && cols[s.cols.0].open && cols[s.cols.0].drawn() && s.x1 - s.x0 >= st.month_so_far_min).map(|s| {
+    let totals = year_totals(model, columns, &cols, &slots, &before_totals, cx);
+    let so_far = slots.iter().filter(|_| totals.is_empty()).find(|s| !s.folded() && cols[s.cols.0].open && cols[s.cols.0].drawn() && s.x1 - s.x0 >= st.month_so_far_min).map(|s| {
         let col = &cols[s.cols.0];
         let value = col.extent().1;
         let shaped = before_so_far.as_ref().map_or_else(|| cx.shape(SO_FAR, st.month_so_far_font, None), |b| b.shaped.clone());
-        SoFar { shaped, centre: f32::midpoint(s.x0, s.x1), value }
+        SoFar { text: SO_FAR.to_owned(), shaped, centre: f32::midpoint(s.x0, s.x1), value }
     });
     let from_note = slots.iter().find(|s| cols[s.cols.0].from.is_some() && cols[s.cols.0].drawn() && !cols[s.cols.0].open && s.x1 - s.x0 >= st.month_so_far_min).map(|s| {
         let col = &cols[s.cols.0];
-        SoFar { shaped: cx.shape(&col.from.map(from_text).unwrap_or_default(), st.month_so_far_font, None), centre: f32::midpoint(s.x0, s.x1), value: col.extent().1 }
+        let text = col.from.map(from_text).unwrap_or_default();
+        SoFar { shaped: cx.shape(&text, st.month_so_far_font, None), text, centre: f32::midpoint(s.x0, s.x1), value: col.extent().1 }
     });
     let now_said: Vec<Vec<(String, f32, u8)>> = slots.iter().map(said).collect();
     let labels = if before_said == now_said { before_labels } else { Stamp::fresh() };
-    MonthsPlace { columns, cols, months, slots, colours, labels, so_far, from_note, rows }
+    MonthsPlace { columns, cols, months, slots, colours, labels, so_far, from_note, totals, rows }
+}
+
+fn year_totals(model: &TimeChartModel, columns: Columns, cols: &[MonthCol], slots: &[MonthSlot], before: &[SoFar], cx: &Ctx<'_>) -> Vec<SoFar> {
+    let st = &cx.styles.time_chart;
+    if columns != Columns::Years {
+        return Vec::new();
+    }
+    let worded = |compact: bool| -> Option<Vec<SoFar>> {
+        let options = widget_core::format::FormatOptions { compact, ..widget_core::format::FormatOptions::default() };
+        let mut out = Vec::new();
+        for s in slots.iter().filter(|s| !s.folded() && cols[s.cols.0].drawn()) {
+            let col = &cols[s.cols.0];
+            let Some(figure) = col.total().and_then(|v| widget_core::format::format_value(&v, &model.spec().format, &options).ok()) else { continue };
+            let text = if col.open { format!("{} {SO_FAR}", figure.drawn) } else { figure.drawn };
+            let shaped = before.iter().find(|b| b.text == text).map_or_else(|| cx.shape(&text, st.month_so_far_font, None), |b| b.shaped.clone());
+            if shaped.width > s.x1 - s.x0 {
+                return None;
+            }
+            out.push(SoFar { text, shaped, centre: f32::midpoint(s.x0, s.x1), value: col.extent().1 });
+        }
+        Some(out)
+    };
+    worded(false).or_else(|| worded(true)).unwrap_or_default()
 }

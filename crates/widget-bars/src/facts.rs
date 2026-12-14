@@ -134,7 +134,7 @@ impl Said<'_> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rank {
     At(i64),
-    Withheld(Arc<str>),
+    Tied(i64),
 }
 
 pub struct Facts<'a> {
@@ -174,6 +174,16 @@ fn exceeds(parts: &[Part<'_>], whole: &Value) -> bool {
         }
     }
     sum > whole
+}
+
+pub fn tied(t: &Table, cols: &Cols, i: usize) -> bool {
+    let rank_at = |j: Option<usize>| j.filter(|&j| j < t.len()).and_then(|j| cell(t, j, cols.rank).int());
+    rank_at(Some(i)).is_some_and(|n| rank_at(i.checked_sub(1)) == Some(n) || rank_at(Some(i + 1)) == Some(n))
+}
+
+pub fn ranked(t: &Table, cols: &Cols, i: usize) -> Option<String> {
+    let n = cell(t, i, cols.rank).int()?;
+    Some(if tied(t, cols, i) { format!("={n}") } else { n.to_string() })
 }
 
 pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Facts<'a> {
@@ -224,11 +234,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
         Form::Net => Shape::Net { value: required(cols.value, &INTEGER), inflow: held(t, i, cols.inflow), outflow: held(t, i, cols.outflow), caption: text_at(t, i, cols.caption) },
     };
     let readout = Said { primary: text_at(t, i, cols.readout), note: text_at(t, i, cols.note), shortfall: text_at(t, i, cols.shortfall) };
-    let rank = match (cell(t, i, cols.rank).int(), &spec.unranked) {
-        (Some(n), _) => Some(Rank::At(n)),
-        (None, Some(why)) if spec.ranks => Some(Rank::Withheld(why.clone())),
-        _ => None,
-    };
+    let rank = cell(t, i, cols.rank).int().map(|n| if tied(t, cols, i) { Rank::Tied(n) } else { Rank::At(n) });
     let unsplit = spec.unsplit.as_ref().filter(|_| matches!(form, Form::Shares | Form::Stacked | Form::Race)).and_then(|w| Reason::new(w.clone()).ok());
     Facts { unsplit, name: cell(t, i, cols.name).text(), rank, art: None, opp_art: None, shape, withheld, readout }
 }
@@ -247,7 +253,7 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
     match &p.share {
         Some(s) if matches!(count.look, Look::Figure | Look::Zero) && matches!(s.text().look, Look::Figure | Look::Zero) => {
             let share = s.text();
-            let figure = format!("{} ({})", count.unabbreviated, share.unabbreviated);
+            let figure = if p.count.format().is_percent() { share.unabbreviated.clone() } else { format!("{} ({})", count.unabbreviated, share.unabbreviated) };
             let value = match count.reason.as_ref().or(share.reason.as_ref()) {
                 Some(reason) => TipValue::Partial { figure, reason: reason.clone(), bound: Bound::Partial },
                 None => TipValue::Figure(figure),
@@ -326,7 +332,7 @@ impl Facts<'_> {
             }
             Shape::Sides { left, right, ratio } => {
                 said.extend([spoken_as(left), spoken_as(right)]);
-                said.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", ratio::RATIO, r.text(*decimals))));
+                said.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", ratio::named(left.label, right.label), r.text(*decimals))));
             }
             Shape::Split { ours, theirs, .. } => {
                 said.extend(ours.iter().map(|f| f.text().spoken.clone()));
@@ -371,7 +377,7 @@ impl Facts<'_> {
                         Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
                         Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
                     };
-                    rows.push((About::Row, TipRow::new(ratio::RATIO, value)));
+                    rows.push((About::Row, TipRow::new(ratio::named(left.label, right.label), value)));
                 }
             }
             Shape::Split { ours, theirs, .. } => match (opponent, theirs) {
@@ -405,7 +411,7 @@ impl Facts<'_> {
         }
         match &self.rank {
             Some(Rank::At(n)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::Figure(n.to_string())))),
-            Some(Rank::Withheld(why)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::NotApplicable(Reason::from(why.to_string()))))),
+            Some(Rank::Tied(n)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::Figure(format!("={n}"))))),
             None => {}
         }
         rows

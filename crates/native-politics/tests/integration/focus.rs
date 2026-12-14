@@ -309,18 +309,18 @@ fn national_focus_card_leads_with_the_focus_in_progress_then_completed_focuses_n
     assert_eq!(card(&campaign, None, 4).err(), Some(views::common::choose_country()));
     let before_step = card(&campaign, Some("KRR"), 3).unwrap();
     let at3 = |key: &str, column: &str| before_step.rows.cell(before_step.rows.position(&RowKey::from(key)).unwrap(), before_step.rows.column(column).unwrap()).clone();
-    assert_eq!(words(&at3("KRR#0/current", col::SUB)).as_deref(), Some("Day 2 Of 10"), "no due date before the first progress step");
+    assert_eq!(words(&at3("KRR#0/done/2", col::SUB)).as_deref(), Some("Day 2 Of 10"), "no due date before the first progress step");
 
     let model = card(&campaign, Some("KRR"), 4).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let at = |key: &str, column: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no row {key}: {keys:?}")), model.rows.column(column).unwrap()).clone();
-    assert_eq!(words(&at("KRR#0/current", col::TITLE)).as_deref(), Some("Bridge Plan"));
-    assert_eq!(at("KRR#0/current", col::LOOK), Cell::Int(widget_models::card::ItemLook::Lead.code()), "the focus in progress is the card's lead");
-    assert_eq!(words(&at("KRR#0/current", col::SUB)).as_deref(), Some(&format!("Day 3 Of 10 · Due {}", widget_data::date::format_day(4 + 8 * 24))[..]));
-    assert_eq!(at("KRR#0/current", col::FIGURE), Cell::Empty, "the lead's figure is its meter");
-    assert_eq!(at("KRR#0/current", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_KRR_synth_bridge", "Bridge Plan"))));
+    assert_eq!(words(&at("KRR#0/done/2", col::TITLE)).as_deref(), Some("Bridge Plan"));
+    assert_eq!(at("KRR#0/done/2", col::LOOK), Cell::Int(widget_models::card::ItemLook::Lead.code()), "the focus in progress is the card's lead, keyed as the completed focus it becomes so it moves into Completed rather than leaving and entering");
+    assert_eq!(words(&at("KRR#0/done/2", col::SUB)).as_deref(), Some(&format!("Day 3 Of 10 · Due {}", widget_data::date::format_day(4 + 8 * 24))[..]));
+    assert_eq!(at("KRR#0/done/2", col::FIGURE), Cell::Empty, "the lead's figure is its meter");
+    assert_eq!(at("KRR#0/done/2", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_KRR_synth_bridge", "Bridge Plan"))));
     assert_eq!(at("KRR#0/done/1", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_goal_synth_charter", "Grand Charter"))));
-    let meter = model.meters.rows.position(&RowKey::from("KRR#0/current")).expect("meter row");
+    let meter = model.meters.rows.position(&RowKey::from("KRR#0/done/2")).expect("meter row");
     assert_eq!(
         model.meters.rows.cell(meter, model.meters.rows.column(widget_models::meter::col::VALUE).unwrap()),
         &Cell::Value(widget_data::Value::known(widget_data::Fixed::new(2000, 4).unwrap()))
@@ -374,17 +374,17 @@ fn national_focus_card_handles_paused_one_day_left_and_missing_duration() {
         witnessed: BTreeMap::new(),
     };
     let one_left = card(&camp, Some("KRR"), 1).unwrap();
-    let at1 = |col_name: &str| one_left.rows.cell(one_left.rows.position(&RowKey::from("KRR#0/current")).unwrap(), one_left.rows.column(col_name).unwrap()).clone();
+    let at1 = |col_name: &str| one_left.rows.cell(one_left.rows.position(&RowKey::from("KRR#0/done/0")).unwrap(), one_left.rows.column(col_name).unwrap()).clone();
     assert_eq!(words(&at1(col::SUB)).as_deref(), Some(&format!("Day 10 Of 10 · Due {}", widget_data::date::format_day(1 + 24))[..]), "one day left is due a day later");
 
     let paused = card(&camp, Some("KRR"), 2).unwrap();
-    let at2 = |col_name: &str| paused.rows.cell(paused.rows.position(&RowKey::from("KRR#0/current")).unwrap(), paused.rows.column(col_name).unwrap()).clone();
+    let at2 = |col_name: &str| paused.rows.cell(paused.rows.position(&RowKey::from("KRR#0/done/0")).unwrap(), paused.rows.column(col_name).unwrap()).clone();
     assert_eq!(words(&at2(col::SUB)).as_deref(), Some("Day 10 Of 10 · Paused"));
 
     let no_dur = card(&camp, Some("MNN"), 1).unwrap();
-    let atm = |col_name: &str| no_dur.rows.cell(no_dur.rows.position(&RowKey::from("MNN#1/current")).unwrap(), no_dur.rows.column(col_name).unwrap()).clone();
+    let atm = |col_name: &str| no_dur.rows.cell(no_dur.rows.position(&RowKey::from("MNN#1/done/0")).unwrap(), no_dur.rows.column(col_name).unwrap()).clone();
     assert_eq!(words(&atm(col::SUB)).as_deref(), Some("Day 3"));
-    let meter = no_dur.meters.rows.position(&RowKey::from("MNN#1/current")).expect("meter row");
+    let meter = no_dur.meters.rows.position(&RowKey::from("MNN#1/done/0")).expect("meter row");
     assert!(matches!(no_dur.meters.rows.cell(meter, no_dur.meters.rows.column(widget_models::meter::col::VALUE).unwrap()), Cell::Value(widget_data::Value::NotRecorded(why)) if why.as_str() == national_focus::NO_DURATION), "a focus whose duration was not read has no fill, naming why");
 }
 

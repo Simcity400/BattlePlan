@@ -294,7 +294,7 @@ mod tests {
             motion.aim(&expanded, &motions, false);
             motion.step(1.0 / 60.0);
         }
-        assert_eq!(motion.expansion(), Some(Expansion { placement: PlacementId(4), grow: 1.0, others: 0.0 }), "at rest it fills the area and the others are gone");
+        assert_eq!(motion.expansion(), Some(Expansion { placement: PlacementId(4), grow: 1.0, others: 0.0 }), "at rest it lies on its plate and the others are gone");
         motion.aim(&goals(), &motions, false);
         motion.step(0.010);
         let back = motion.expansion().expect("the widget is lying back");

@@ -239,6 +239,9 @@ pub fn moves(ctx: &Ctx<'_>, from: &At, to: &At, column: ColumnId) -> Result<Move
     let keys = ctx.keys(run, column.table)?;
     let (mut entry, mut epoch) = ctx.epoch_at(held, info, column, low)?;
     let mut start = epoch.changes.through(low);
+    if (epoch.last >= high || entry.last >= held.last) && epoch.changes.hours.get(start).is_none_or(|&hour| hour > high) {
+        return Ok(Moves::Set(set));
+    }
     let mut now = Plane::new(kind);
     now.assign(&epoch.snapshot);
     now.apply(&epoch.changes, 0..start);

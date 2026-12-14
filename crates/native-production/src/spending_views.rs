@@ -728,8 +728,19 @@ fn construction_ic(options: &Options, beside: &Beside<'_>) -> Detail {
     Detail::Table(DetailTable { title: CONSTRUCTION_IC_TITLE.into(), columns: vec![head("Building", false, None), head("Work", false, None), head("Used", true, Some("IC"))], rows, note: None, roomy: true })
 }
 
+pub const SPLIT_NOT_RECORDED: &str = "This recording holds no split of these factories by line: it was made before the recorder read them";
+
+fn unsplit(parts: &mut [Part]) {
+    for top in parts.iter_mut().filter(|top| top.key == civilian_use::CONSTRUCTION || top.key == civilian_use::NATIONAL_PROJECTS) {
+        if top.children.is_empty() && top.value.measured().is_some_and(|v| !v.is_zero()) {
+            top.children.push(Part::new(civilian_use::UNSPLIT, Who::unpainted(TextValue::NotRecorded(reason(SPLIT_NOT_RECORDED))), top.value.clone()));
+        }
+    }
+}
+
 pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let (mut parts, owner) = civilian_parts(options, state, beside, hour)?;
+    unsplit(&mut parts.parts);
     let mut listed = projects(beside, &owner, hour);
     if let Ok(listed) = &mut listed {
         listed.sort_by(|a, b| b.order.cmp(&a.order));
@@ -827,3 +838,31 @@ const BUILDING_BASE: View = View {
 pub static BUILDING_PARTS: View = BUILDING_BASE;
 pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, USE_DECIMALS, LABELS_ON_RING], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
 pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, USE_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(key: &str, value: Value, children: Vec<Part>) -> Part {
+        Part::new(key, Who::unpainted(TextValue::Known(widget_data::Text::new(key).unwrap())), value).children(children)
+    }
+
+    #[test]
+    fn a_use_the_recording_holds_no_split_of_drills_to_one_part_named_not_recorded() {
+        let hundred = Value::known(widget_data::Fixed::integer(100));
+        let mut parts = vec![
+            part(civilian_use::CONSTRUCTION, hundred.clone(), Vec::new()),
+            part(civilian_use::NATIONAL_PROJECTS, Value::Zero, Vec::new()),
+            part("consumer-goods", hundred.clone(), Vec::new()),
+        ];
+        unsplit(&mut parts);
+        let only = &parts[0].children;
+        assert_eq!(only.len(), 1, "construction with no split read becomes one part, never a whole left Not Accounted For");
+        assert_eq!((only[0].key.as_str(), &only[0].value), (civilian_use::UNSPLIT, &hundred));
+        assert!(matches!(&only[0].who.name, TextValue::NotRecorded(why) if why.as_str() == SPLIT_NOT_RECORDED), "it reads Not Recorded, with why on hover");
+        assert!(parts[1].children.is_empty() && parts[2].children.is_empty(), "nothing to split, or a use the game never splits, is left alone");
+        let mut split = vec![part(civilian_use::CONSTRUCTION, hundred.clone(), vec![part("new", hundred, Vec::new())])];
+        unsplit(&mut split);
+        assert_eq!(split[0].children.len(), 1, "a recorded split is kept as it is");
+    }
+}

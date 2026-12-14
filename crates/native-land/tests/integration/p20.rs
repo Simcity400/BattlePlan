@@ -318,17 +318,16 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     };
     assert_eq!(flag_name(model.rows().cell(0, country_col)).as_deref(), Some("Korr Republic"));
     assert_eq!(flag_name(model.rows().cell(3, country_col)).as_deref(), Some("Peqq Union"));
+    let killer_col = model.column("killer").unwrap();
+    assert!(matches!(model.rows().cell(0, killer_col), TableCell::Flags(FlagList::Absent(Value::NotApplicable(_)))), "a division raised has no removal, which does not apply rather than reading None, so the column hides when nothing applies: {:?}", model.rows().cell(0, killer_col));
+    assert!(!model.look(model.column("event").unwrap()).hideable, "what happened stays in sight when the table narrows");
     let tips = |row: usize| -> Vec<(String, TipFigure)> { model.rows().info(row).tips.iter().map(|t| (t.label.to_string(), t.figure.clone())).collect() };
     let date = |hour: i32| TipFigure::Text(known(&format_date_time(hour)));
-    assert_eq!(tips(0), [(division_log_view::OBSERVED.to_owned(), date(2))]);
+    assert!(tips(0).is_empty(), "an event observed the day it happened adds nothing to its row's date");
     assert_eq!(
         tips(1),
-        [
-            (division_log_view::OBSERVED.to_owned(), date(5)),
-            (division_log_view::AFTER.to_owned(), date(4)),
-            (division_log_view::KILLER_DIVISION.to_owned(), TipFigure::Text(known("9223372049739677763"))),
-        ],
-        "the hover dates the observation apart from the event, gives the inexact event's lower bound and names the killer division by its recorded id"
+        [(division_log_view::AFTER.to_owned(), date(4))],
+        "the hover gives the inexact event's lower bound, and never a recorded id"
     );
 
     let empty_page = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter::one(division_log::COUNTRY as u8, 99)) });
@@ -811,27 +810,35 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     assert_eq!(model.rows().key(3).as_str(), "22-3", "a battle after the gap keeps counting ids on the same line");
     assert!(!model.rows().info(0).live);
     assert!(model.rows().info(3).live);
-    let side_tips: Vec<(&str, Option<&str>, bool)> = model
-        .rows()
-        .info(0)
-        .tips
-        .iter()
-        .map(|t| match &t.figure {
-            TipFigure::Text(text) => (&*t.label, text.text().map(|n| n.as_str()), t.divider),
-            TipFigure::Value(..) => (&*t.label, None, t.divider),
-        })
-        .collect();
-    assert_eq!(
-        side_tips,
-        [(battles_log_view::ATTACKERS, Some("Korr Republic"), true), (battles_log_view::DEFENDERS, Some("Menn Directorate"), false)],
-        "the hover names each side's countries as they were at the battle"
-    );
+    let flagged = |key: &str| -> Vec<String> {
+        match model.rows().cell(0, model.column(key).unwrap()) {
+            TableCell::Flags(widget_models::table::FlagList::Listed(flags, _)) => flags.iter().filter_map(|who| who.name.text().map(|n| n.as_str().to_owned())).collect(),
+            other => panic!("a side is a flag list: {other:?}"),
+        }
+    };
+    assert_eq!((flagged("attackers"), flagged("defenders")), (vec!["Korr Republic".to_owned()], vec!["Menn Directorate".to_owned()]), "each side has its own column, named as it was at the battle");
+    assert!(model.column("sides").is_none(), "no column mixes the two sides' flags");
+    assert!(model.rows().info(0).tips.iter().all(|tip| &*tip.label != battles_log_view::ATTACKERS && &*tip.label != battles_log_view::DEFENDERS), "the hover does not repeat the side columns");
     for (at, row) in page.rows.iter().rev().enumerate() {
         let key = battles_log::battle_key(&row.occurrence).expect("every tracked battle carries its key");
         let detail = model.rows().info(at).detail.clone().expect("a battle row opens the battle window");
         assert_eq!(&*detail.detail, battles_log_view::DETAIL);
         assert_eq!(&*detail.subject, format!("{}@{}.{}", key.encode(), row.occurrence.born, row.occurrence.id));
     }
+
+    assert!(matches!(model.rows().cell(0, battle_col), TableCell::Who(who) if who.art.is_none()), "no battle icon repeated on every row");
+    let result_col = model.column("result").unwrap();
+    assert!(!model.look(result_col).hideable, "who won is kept when the table narrows");
+    let outcome = |options: &views::Options| match (program.project)(options, &page, &beside, 26).unwrap().rows().cell(0, result_col) {
+        TableCell::Status(status) => (status.word.text().map(|w| w.as_str().to_owned()), status.mark, status.tone),
+        other => panic!("a result is a status: {other:?}"),
+    };
+    let follow = |tag: &str| view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    use widget_models::table::{StatusMark, Tone};
+    let word = |w: &str| Some(w.to_owned());
+    assert_eq!(outcome(&follow("KRR#0")), (word(battles_log_view::WON), StatusMark::Won, Tone::Positive), "Korr attacked and won");
+    assert_eq!(outcome(&follow("MNN#1")), (word(battles_log_view::LOST), StatusMark::Lost, Tone::Negative), "Menn defended and lost");
+    assert_eq!(outcome(&none), (word(battles_log::ATTACKER_WON), StatusMark::Fill, Tone::Plain), "with no country chosen a result names the winning side");
 
     let empty_page = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 99)) });
     let empty_model = (program.project)(&none, &empty_page, &beside, 26).unwrap();

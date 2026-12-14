@@ -164,20 +164,28 @@ mod tests {
     }
 
     #[test]
-    fn a_name_beside_a_flag_is_whole_or_left_out_and_the_set_is_named_only_when_every_name_fits_whole() {
-        use crate::ctx::FlagSet;
+    fn a_name_beside_a_flag_shows_at_least_its_shortest_prefix_unique_in_its_set_or_every_flag_stands_alone() {
+        use crate::ctx::{FlagSet, unique_ends};
         let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
         let cx = Ctx::new(&tokens, &styles, &text, 0);
         let name = "Nationalist Spain";
         let width = |s: &str| cx.text.width(s, &cx.ty(TypeRole::Body));
         let whole = width(name);
+        let cut = width("Nationalist\u{2026}");
+        let ends = unique_ends(["United Kingdom", "United States", "Soviet Union", "Nationalist Spain", "Soviet Union"]);
+        assert_eq!(ends, ["United Kingdom".len(), "United States".len(), "Soviet".len(), "Nationalist".len(), "Soviet".len()], "each name's least is its shortest whole-word prefix no other name of the set shares; a name twice in a set is one name");
+        assert_eq!(unique_ends(["Spain", "Spain Republic"]), ["Spain".len(), "Spain Republic".len()], "a name another one begins with keeps itself whole, and so does the longer one");
         let set = cx.flag_set([("Vessin", whole), (name, whole)], TypeRole::Body);
         assert_eq!(set, FlagSet::Named, "a set whose every name fits shows them all");
         assert_eq!(cx.fit_beside(name, TypeRole::Body, whole, true, set).map(|t| glyph_text(&t)).as_deref(), Some(name), "a name that fits is drawn whole beside its flag");
-        let set = cx.flag_set([("Vessin", whole - 1.0), (name, whole - 1.0)], TypeRole::Body);
-        assert_eq!(set, FlagSet::Bare, "one name a point too long shows every flag alone, rather than one name cut");
-        assert!(cx.fit_name("Vessin", TypeRole::Body, whole - 1.0, true, set).glyphs.is_empty(), "and the short name goes with it, so no row looks missing");
-        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, true, FlagSet::Named), None, "a name beside a flag is never cut: the flag already says who it is");
+        let set = cx.flag_set([("Vessin", cut), (name, cut)], TypeRole::Body);
+        assert_eq!(set, FlagSet::Named, "a name too long to show whole still shows while its unique prefix fits");
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, cut, true, set).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "cut after that whole word, with the ellipsis");
+        assert_eq!(cx.flag_set([("Nationalist China", cut), (name, cut)], TypeRole::Body), FlagSet::Bare, "a prefix two names of the set share tells neither apart, so every flag stands alone");
+        assert_eq!(cx.flag_set([("Nationalist China", whole), (name, whole)], TypeRole::Body), FlagSet::Named, "until each can show the word that tells it apart");
+        let set = cx.flag_set([("Vessin", cut - 1.0), (name, cut - 1.0)], TypeRole::Body);
+        assert_eq!(set, FlagSet::Bare, "one prefix a point too long shows every flag alone, so no row looks missing");
+        assert!(cx.fit_name("Vessin", TypeRole::Body, cut - 1.0, true, set).glyphs.is_empty(), "and the short name goes with it");
         assert_eq!(cx.fit_beside(name, TypeRole::Body, width("Nationalist\u{2026}"), false, set).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name with no flag beside it shortens after a whole word whatever the set");
         let unnamed = cx.naming(false);
         assert_eq!(unnamed.flag_set([("Vessin", whole), (name, whole)], TypeRole::Body), FlagSet::Bare, "with country names off every flag stands alone, however much room there is");

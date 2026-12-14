@@ -20,7 +20,7 @@ const SHARED: [&str; 18] = ["confirm", "session", "recording", "hour", "from", "
 fn effect(command: &Command) -> &'static str {
     match command.effect {
         Effect::Read => "Read-only.",
-        Effect::WritesFile => "Writes the out file; needs confirm, so ask the user first.",
+        Effect::WritesFile => "Writes --out; needs confirm, so ask the user first.",
         Effect::Records => "Records the game; needs confirm, so ask the user first.",
         Effect::Sessions => "Starts or stops headless sessions.",
         Effect::DrivesApp if command.actions.is_empty() => "Changes the app; on the user's window it needs confirm, so ask first.",

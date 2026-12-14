@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 platform.workspace = true
 png.workspace = true
+replay-settings.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true
 scene-style.workspace = true

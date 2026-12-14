@@ -19,7 +19,7 @@ pub static READS: &[Read] = &[
 ];
 
 fn opinion() -> Scale {
-    Scale::diverging(Format::Number(NumberFormat::new(0).signed())).around(Fixed::ZERO)
+    Scale::diverging(Format::Number(NumberFormat::new(0).signed())).around(Fixed::ZERO).unit("Opinion")
 }
 
 pub const LOOK: MatrixLook = MatrixLook {
@@ -36,6 +36,7 @@ pub const LOOK: MatrixLook = MatrixLook {
     drill: None,
     status: None,
     round: None,
+    axes: ("From", "Towards"),
 };
 
 const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];

@@ -43,6 +43,7 @@ pub struct PrototypeReward {
 pub struct PrototypeOption {
     pub token: String,
     pub name: Option<String>,
+    pub description: Option<String>,
     pub output: Output,
 }
 
@@ -302,7 +303,7 @@ impl Catalog {
         layers.cached_content(
             "raids",
             "special_projects",
-            1,
+            2,
             |layers| Self::read_uncached(layers),
         )
     }
@@ -515,6 +516,9 @@ fn read_reward(reward: &mut PrototypeReward, fields: &[content_reader_parser::pa
                         if value.keyword_is("name") {
                             option.name = Some(string(&value.value)?);
                         }
+                        if value.keyword_is("desc") {
+                            option.description = Some(string(&value.value)?);
+                        }
                     }
                 }
             }
@@ -536,7 +540,7 @@ mod tests {
         let rewards = root.join("common/special_projects/prototype_rewards");
         std::fs::create_dir_all(&projects).unwrap();
         std::fs::create_dir_all(&rewards).unwrap();
-        std::fs::write(rewards.join("mod.txt"), "mod_reward={narrative={name=mod_name desc=mod_description} option={token=first narrative={name=first_name} iteration_output={country_effects={add_stability=0.1}}} option={token=first iteration_output={scientist_effects={add_scientist_level=1}}}}").unwrap();
+        std::fs::write(rewards.join("mod.txt"), "mod_reward={narrative={name=mod_name desc=mod_description} option={token=first narrative={name=first_name} iteration_output={country_effects={add_stability=0.1}}} option={token=first narrative={desc=first_description} iteration_output={scientist_effects={add_scientist_level=1}}}}").unwrap();
         std::fs::write(projects.join("mod.txt"), "mod_project={generic_prototype_rewards={mod_reward} unique_prototype_rewards={mod_inline={option={token=inline iteration_output={facility_state_effects={add_manpower=5}}}}}}").unwrap();
         let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
         let catalog = Catalog::read(&layers).unwrap();
@@ -552,6 +556,11 @@ mod tests {
         );
         assert_eq!(generic.options[0].output.country_effects.len(), 1);
         assert_eq!(generic.options[1].output.scientist_effects.len(), 1);
+        assert_eq!(
+            generic.options.iter().map(|option| (option.name.as_deref(), option.description.as_deref())).collect::<Vec<_>>(),
+            [(Some("first_name"), None), (None, Some("first_description"))],
+            "an option's narrative gives its name and description keys"
+        );
         assert_eq!(
             catalog
                 .reward_at("mod_project", 1, "mod_inline")

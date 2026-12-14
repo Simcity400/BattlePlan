@@ -361,8 +361,9 @@ impl MapView {
         self.held.as_ref()?.pane_cut.as_deref().map(cut_note)
     }
 
-    pub fn pane_cut_foot(&self) -> Option<String> {
-        self.held.as_ref()?.pane_cut.as_deref().map(|name| format!("{} · {EXPAND_TO_INSPECT}", shown_name(name)))
+    pub fn pane_cut_foot(&self) -> Option<widget_core::frame::Scope> {
+        use widget_core::frame::{Phrase, Scope};
+        self.held.as_ref()?.pane_cut.as_deref().map(|name| Scope::of([Phrase::said(shown_name(name)), Phrase::said(EXPAND_TO_INSPECT)]))
     }
 
     pub fn input(&mut self, event: egui::Event) {

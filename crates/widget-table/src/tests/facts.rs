@@ -135,7 +135,7 @@ fn a_cell_the_row_shows_whole_is_listed_for_what_the_row_cannot_say_and_a_whole_
     assert_eq!(row_tip(&m, &d, "own").lines(), [part_row("Actions", "20", "Orders unread")]);
     let early = row_tip(&m, &d, "early");
     assert_eq!(early.lines(), [TipRow::new("Actions", TipValue::NotRecorded(label("Before recording")))], "a value missing for a reason written as a short label is listed, to say it");
-    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).is_none(), "a row that shows every cell whole and exact has no card");
+    assert!(!tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).unwrap().adds(), "a row that shows every cell whole and exact has no card, only its action plate if it acts");
 }
 
 #[test]
@@ -265,6 +265,42 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
 }
 
 #[test]
+fn a_card_reads_a_note_and_a_whole_in_plain_words_and_leaves_out_columns_never_recorded() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("w", "Air Wing").id();
+    let men = t.figure_as("m", "Manpower", Format::Integer, Kind::OutOf).id();
+    let short = t.figure_as("s", "Operatives", Format::Integer, Kind::OutOf).id();
+    let cost = t.figure("c", "Cost", Format::Integer).id();
+    let sent = t.figure_as("d", "Delivered", Format::Integer, Kind::OutOf).id();
+    let read = t.figure_as("p", "Paid", Format::Integer, Kind::OutOf).id();
+    let planes = "Ki-10 \u{b7} Ki-43 Hayabusa \u{b7} Ki-43 Hayabusa Kai B \u{b7} Ki-43 Hayabusa Kai C";
+    for k in ["r", "q"] {
+        t.row(k)
+            .who(who, Who::named("51. Hikodan").note(planes))
+            .figure(men, Figure::of(known(34_719)).out_of(known(40_644)))
+            .figure(short, Figure::of(Value::NotRecorded(label("Agents unread"))).out_of(known(6)))
+            .value(cost, Value::NotRecorded(label("Costs unread")))
+            .figure(sent, Figure::of(Value::NotApplicable(label("No deliveries yet"))).out_of(known(738)))
+            .figure(read, Figure::of(Value::partial(Fixed::integer(12), label("Some payments unread"), Bound::AtLeast)).out_of(known(40)));
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(160.0, 300.0));
+    let tip = row_tip(&m, &d, "r");
+    let said = rows_said(&tip);
+    assert!(!tip.rows.iter().any(|r| r.label.contains("note") || r.label.contains("(of)")), "no line carries an internal label: {said}");
+    let note = tip.rows.iter().find(|r| r.value == TipValue::Figure(planes.to_owned())).expect("the cut note is listed");
+    assert!(note.label.is_empty() && note.indent, "a note continues its name's line: {said}");
+    assert!(has_row(&tip, |r| r.label == "Manpower" && r.value == TipValue::Figure("34,719 of 40,644".to_owned())), "a part and its whole read as one line: {said}");
+    assert!(has_row(&tip, |r| r.label == "Operatives" && matches!(r.value, TipValue::NotRecorded(_))), "a missing part keeps its own line: {said}");
+    assert!(has_row(&tip, |r| r.label.is_empty() && r.indent && r.value == TipValue::Figure("of 6".to_owned())), "and its whole continues it: {said}");
+    assert!(!has_row(&tip, |r| r.label == "Cost"), "a column no row recorded is left to the foot: {said}");
+    assert!(has_row(&tip, |r| r.label == "Delivered" && r.value == TipValue::Text("No deliveries yet of 738".to_owned())), "a part that does not apply reads beside its label with its whole on one line: {said}");
+    assert!(has_row(&tip, |r| r.label == "Paid" && matches!(&r.value, TipValue::Partial { figure, .. } if figure.ends_with("12 of 40"))), "a part known only in part keeps its whole on its line: {said}");
+    assert!(!has_row(&tip, |r| r.label.is_empty() && matches!(&r.value, TipValue::Figure(f) | TipValue::Partial { figure: f, .. } if f == "of 738" || f == "of 40")), "no whole is stranded on a line of its own: {said}");
+}
+
+#[test]
 fn sort_ranks_on_what_is_reported() {
     let kit = Kit::new();
     let mk = |x: Value| {
@@ -362,7 +398,7 @@ fn what_is_only_painted_is_also_said() {
     assert!(head.name.contains("per day"), "the header's unit is said: {}", head.name);
     let parts = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Balance")).expect("the parts header");
     assert!(parts.value.as_ref().is_some_and(|v| v.spoken.starts_with("Short, Not recorded; Over") && !v.spoken.contains("Shortages unread")), "a header part that was not recorded is said as missing data, never by its reason: {:?}", parts.value);
-    let scope = crate::layout::foot(&now, &TableState::default()).scope.map(|s| (s.text, s.note));
+    let scope = crate::layout::foot(&now, &TableState::default()).scope.map(|s| (s.text(), s.note));
     assert_eq!(scope, Some(("Counted at noon \u{b7} per day".to_owned(), Some("The game counts factories once a day, at noon.".to_owned()))), "the end note goes to the frame's foot, which speaks it, with the sorted column's unit, and its reason is the foot's note");
     let cx = kit.cx();
     let zero = marks_of(placed(&d, "x"), 4).into_iter().find_map(|k| if let Mark::Text { ink, text, .. } = k { glyphs(text).contains('0').then_some(*ink) } else { None }).expect("a drawn zero");
@@ -481,16 +517,35 @@ fn every_kind(e: &Every) -> TableModel {
     t.build().unwrap().into_model()
 }
 
+fn beside_its_part(row: &TipRow, f: &widget_core::Formatted) -> bool {
+    let joined = match &row.value {
+        TipValue::Partial { figure, .. } | TipValue::Text(figure) => figure,
+        _ => return false,
+    };
+    f.reason.is_none() && joined.rsplit_once(" of ").is_some_and(|(_, whole)| whole == f.unabbreviated)
+}
+
 fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     use widget_core::Look;
-    let exact = |printed: &String| printed == &f.unabbreviated;
+    let whole_of = |printed: &str| printed.split_once(" of ").is_some_and(|(a, b)| a == f.unabbreviated || b == f.unabbreviated);
+    let exact = |printed: &String| printed == &f.unabbreviated || printed.strip_prefix("of ") == Some(f.unabbreviated.as_str()) || whole_of(printed);
     match (&row.value, f.look) {
+        (TipValue::Text(joined), Look::NotApplicable) => joined.split_once(" of ").is_some_and(|(part, _)| TipValue::of(f).said() == Some(part)),
         (TipValue::Figure(x), Look::Figure | Look::Zero) => f.reason.is_none() && exact(x),
         (TipValue::Partial { figure, reason, .. }, Look::Figure | Look::Zero) => {
-            let figure = if f.at_least { figure.strip_prefix(widget_core::format::AT_LEAST).map(str::trim_start).map(str::to_owned).unwrap_or_default() } else { figure.clone() };
+            let figure = figure.strip_prefix("of ").unwrap_or(figure);
+            let figure = if f.at_least { figure.strip_prefix(widget_core::format::AT_LEAST).map(str::trim_start).map(str::to_owned).unwrap_or_default() } else { figure.to_owned() };
             (exact(&figure) || figure == "None") && f.reason.as_ref() == Some(reason)
         }
         (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),
+        (TipValue::List(list), Look::Figure | Look::Zero) if f.reason.is_none() => list.more > 0 || list.items.iter().any(|(item, _)| *item == f.unabbreviated || *item == f.drawn),
+        (TipValue::Text(list), Look::Figure | Look::Zero) if f.reason.is_none() => {
+            let counted = list.rsplit_once(" +").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            list.split(", ").any(|item| {
+                let named = item.split(" +").next().unwrap_or(item);
+                named == f.unabbreviated || named == f.drawn || named.split(" \u{d7}").next() == Some(f.drawn.as_str())
+            }) || counted || (!f.exact.is_empty() && *list == f.exact)
+        }
         _ => false,
     }
 }
@@ -546,7 +601,7 @@ proptest! {
                 }
                 let listed = matches!(f.shape, crate::facts::Shape::List(ref l) if !l.items.is_empty() && l.items.iter().all(|i| tip.rows.iter().any(|r| tip_says(r, i.text()))));
                 let shown_in_the_row = whole && matches!(TipValue::of(t), TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) && TipValue::of(t).short().is_none();
-                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
+                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t) || (item.field == Field::Of && r.label == item.label && beside_its_part(r, t))) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
                 prop_assert!(tipped, "{} ({:?}) is not in the tooltip with its state: {}", x.fact, t, rows_said(&tip));
             }
         }
@@ -633,14 +688,18 @@ fn a_deep_tree_cell_keeps_room_past_its_indent_and_shows_its_missing_state_with_
         });
         let state: Vec<Rect> = state.collect();
         assert!(state.iter().all(|r| area(*r)), "{key}: a state mark is emitted at zero width: {state:?}");
-        assert!(state.iter().any(|r| area(*r) && inside(*r)), "{key} ({end:?}): no mark with area inside its cell {cell:?}: {state:?}");
+        if matches!(end, Value::NotApplicable(_)) {
+            assert!(state.is_empty(), "{key}: a child draws no None filler under a field its parent holds: {state:?}");
+        } else {
+            assert!(state.iter().any(|r| area(*r) && inside(*r)), "{key} ({end:?}): no mark with area inside its cell {cell:?}: {state:?}");
+        }
         let shown = reading(&m, &d).into_iter().find(|x| *x.subject == *key && x.fact == "v").map(|x| x.shown);
         assert_eq!(shown, Some(Shown::of(formatted(end, &Format::Integer).look)), "{key}");
     }
 }
 
 #[test]
-fn column_headers_never_repeat_unit_and_stack_distinct_unit_on_subline() {
+fn a_column_head_is_one_line_and_names_a_distinct_unit_on_hover_and_in_speech() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
@@ -652,11 +711,12 @@ fn column_headers_never_repeat_unit_and_stack_distinct_unit_on_subline() {
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
     let head = |key: &str| d.layout.heads.iter().find(|h| &*m.columns()[h.column].key == key).expect("header");
     assert_eq!(glyphs(&head("f").text), "Factories");
-    assert!(head("f").unit.is_none(), "unit matching label word is suppressed");
     assert_eq!(glyphs(&head("p").text), "PP cost");
-    assert!(head("p").unit.is_none(), "unit already inside label is suppressed");
-    assert_eq!(glyphs(&head("s").text), "Spent");
-    assert_eq!(head("s").unit.as_ref().map(|(_, u)| glyphs(u)).as_deref(), Some("PP"));
+    assert_eq!(glyphs(&head("s").text), "Spent (PP)", "a distinct unit is said on the head's one line where it fits");
+    assert!(d.layout.heads.iter().all(|h| (h.rect.height() - kit.styles.table.column_head_height).abs() < 0.5), "every head is one line: no unit line under it");
+    let tip = |key: &str| crate::tooltip(&m, &d.layout, &TableTarget::Head(key.into())).map(|t| t.title);
+    assert_eq!(tip("s"), None, "a head that says its unit needs no hover");
+    assert_eq!(tip("f"), None, "a unit the label already says needs no hover");
     let nodes = d.scene.semantics();
     let fac_node = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Factories")).expect("factories header");
     assert_eq!(fac_node.name, "Factories");
@@ -676,9 +736,7 @@ fn column_headers_never_repeat_unit_and_stack_distinct_unit_on_subline() {
         let (x0, x1) = (head.rect.x0, head.rect.x1);
         let glyph = (head.arrow_x - arrow / 2.0, head.arrow_x + arrow / 2.0);
         assert!(glyph.0 >= x0 - 0.5, "at {w} px the sort arrow {glyph:?} starts outside its column {x0}");
-        for (x, t) in [(head.x, &head.text)].into_iter().chain(head.unit.as_ref().map(|(x, t)| (*x, t))) {
-            assert!(x >= glyph.1 - 0.5 && x + t.width <= x1 + 0.5, "at {w} px {:?} at {x} meets the sort arrow {glyph:?} or leaves its column ending {x1}", glyphs(t));
-        }
+        assert!(head.x >= glyph.1 - 0.5 && head.x + head.text.width <= x1 + 0.5, "at {w} px {:?} at {} meets the sort arrow {glyph:?} or leaves its column ending {x1}", glyphs(&head.text), head.x);
     }
 }
 

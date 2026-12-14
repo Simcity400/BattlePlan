@@ -46,7 +46,8 @@ A label written as a string (or as a string made owned with `.into()`, `.to_owne
 that constant as a string or a list of pairs, when its `crate::` path names the module of the same
 crate that defines it as a string, or when exactly one checked file defines a string constant of
 that name. A word is the text between spaces, slashes or hyphens, read from its first letter.
-It passes when that letter is uppercase or when it is a known unit (UNITS): every word is
+It passes when that letter is uppercase or when it, or the whole slashed unit it sits in
+("km/h"), is a known unit (UNITS): every word is
 capitalised, small words too ("Find A Country", "Number Of Ships"). Exits 1 naming the file, line
 and label of each refusal.
 
@@ -65,7 +66,7 @@ import check_support
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_DIGEST = check_support.script_digest(__file__)
-UNITS = frozenset("eapm pp".split())
+UNITS = frozenset("eapm pp km/h".split())
 FIELDS = {
     "OptionSpec": ("label",),
     "View": ("title", "label"),
@@ -131,6 +132,7 @@ SITE = re.compile(r"\bStatus\s*::\s*(?:new|failed)\b|\bstatus\s*::\s*failure\b|\
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 WORD = re.compile(r"[^\s/-]+")
+UNIT = re.compile(r"\S+")
 OPEN = {"(": ")", "[": "]", "{": "}"}
 CLOSE = frozenset(OPEN.values())
 LEX_RE = re.compile(
@@ -578,14 +580,21 @@ def lowercase_word(label, site=None):
     it is a short label, not a key or a sentence."""
     if site in CELL_WORDS and not cell_word(label):
         return None
-    for word in WORD.findall(label):
-        letters = word.lstrip("(\"'“‘[«")
-        if not letters or not letters[0].isalpha() or letters[0].isupper():
+    for token in UNIT.findall(label):
+        if bare(token) in UNITS:
             continue
-        if letters.rstrip(".,:;)\"'”’]»?!…").lower() in UNITS:
-            continue
-        return word
+        for word in WORD.findall(token):
+            letters = word.lstrip("(\"'“‘[«")
+            if not letters or not letters[0].isalpha() or letters[0].isupper():
+                continue
+            if bare(word) in UNITS:
+                continue
+            return word
     return None
+
+
+def bare(word):
+    return word.lstrip("(\"'“‘[«").rstrip(".,:;)\"'”’]»?!…").lower()
 
 
 def checked(relative):

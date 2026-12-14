@@ -17,7 +17,6 @@ mod export_job;
 mod export_map;
 mod export_sinks;
 mod identity;
-mod look;
 #[cfg(windows)]
 mod shutdown;
 mod special_project_window;

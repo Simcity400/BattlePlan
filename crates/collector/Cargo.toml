@@ -128,6 +128,7 @@ collector-spool = { workspace = true, features = ["advisor_changes", "advisor_po
 collector-states = { workspace = true, features = ["default", "test-support"] }
 collector-visibility = { workspace = true, features = ["default", "test-support", "visibility_changes"] }
 collector-workers = { workspace = true, features = ["default", "executor_join_help", "test-support"] }
+content-reader-abilities = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
@@ -193,6 +194,7 @@ collector-spool = { workspace = true, features = ["advisor_changes", "advisor_po
 collector-states = { workspace = true, features = ["default", "test-support"] }
 collector-visibility = { workspace = true, features = ["default", "test-support", "visibility_changes"] }
 collector-workers = { workspace = true, features = ["default", "executor_join_help", "test-support"] }
+content-reader-abilities = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }

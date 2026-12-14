@@ -25,7 +25,7 @@ pub const RULES_STATUS_KEY: &str = "status/rules";
 pub const UPGRADES_STATUS_KEY: &str = "status/upgrades";
 
 pub const SINCE_BEFORE: &str = "Held when the recording began, and the game keeps no date for when a faction rule or upgrade began";
-pub const SINCE_UNRECORDED: &str = "It began during an unrecorded stretch, so when is not recorded";
+pub const SINCE_UNRECORDED: &str = "It began in hours that were not recorded, so when is not recorded";
 
 pub static FACTION_RULES: Descriptor = Descriptor {
     name: "wars.faction-rules",

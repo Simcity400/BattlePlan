@@ -15,7 +15,6 @@ use views::{Beside, Population, Program};
 use widget_data::format::format_shown;
 use widget_data::model::{Cell, RowKey};
 use widget_data::{Fixed, Format, TextValue, Value};
-use widget_models::table::TableCell;
 
 fn instance() -> dataset::Instance {
     CLOCK.instance(CLOCK.defaults())
@@ -194,11 +193,11 @@ fn players_clock_handles_fractional_ticks_unknown_pause_overlaps_and_absent_comm
 }
 
 #[test]
-fn campaign_clock_view_projects_formatted_table_and_refuses_withheld_hours() {
-    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("campaign-clock", "default", "Campaign Clock", "Overview", "Table"));
+fn campaign_clock_view_projects_its_figures_and_refuses_withheld_hours() {
+    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("campaign-clock", "default", "Campaign Clock", "Overview", "Figures"));
     assert_eq!(DEFAULT.hosted(), Ok(()));
-    let Program::Stamped(views::Stamped::Table(project)) = DEFAULT.program else {
-        panic!("campaign-clock/default must be a table view");
+    let Program::Stamped(views::Stamped::Card(project)) = DEFAULT.program else {
+        panic!("campaign-clock/default must be a card of figures");
     };
     let options = DEFAULT.options(Vec::new()).unwrap();
 
@@ -208,16 +207,10 @@ fn campaign_clock_view_projects_formatted_table_and_refuses_withheld_hours() {
 
     let state = &decoded[&12];
     let model = project(&options, state, &Population::default(), &Beside::NONE, 12).unwrap();
-    assert_eq!(model.len(), 1);
-    let rec_col = model.column(RECORDED.key).unwrap();
-    let play_col = model.column(PLAYING.key).unwrap();
-    let pause_col = model.column(PAUSED.key).unwrap();
-    let cov_col = model.column(COVERAGE.key).unwrap();
-    assert_eq!(model.columns()[rec_col].format, Format::ClockSeconds);
-    assert_eq!(format_shown(model.rows().cell(0, rec_col).value().unwrap().measured().unwrap(), &Format::ClockSeconds).unwrap(), "0:04:00");
-    assert_eq!(format_shown(model.rows().cell(0, play_col).value().unwrap().measured().unwrap(), &Format::ClockSeconds).unwrap(), "0:02:00");
-    assert_eq!(format_shown(model.rows().cell(0, pause_col).value().unwrap().measured().unwrap(), &Format::ClockSeconds).unwrap(), "0:02:00");
-    assert!(matches!(model.rows().cell(0, cov_col), TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Complete"));
+    let heroes: Vec<(&str, &Format)> = model.spec.0.heroes.iter().map(|hero| (&*hero.key, &hero.format)).collect();
+    assert_eq!(heroes, [(RECORDED.key, &Format::ClockSeconds), (PLAYING.key, &Format::ClockSeconds), (PAUSED.key, &Format::ClockSeconds), (PAUSES.key, &Format::Integer)]);
+    let figure = |key: &str| model.head.get(key).value().and_then(|value| value.measured()).map(|value| format_shown(value, &Format::ClockSeconds).unwrap());
+    assert_eq!((figure(RECORDED.key).as_deref(), figure(PLAYING.key).as_deref(), figure(PAUSED.key).as_deref()), (Some("0:04:00"), Some("0:02:00"), Some("0:02:00")));
 
     let gap_err = project(&options, &decoded[&15], &Population::default(), &Beside::NONE, 15).unwrap_err();
     assert!(!gap_err.to_string().is_empty());
@@ -276,9 +269,9 @@ fn every_pause_and_speed_change_is_listed_with_its_real_time_and_the_player_who_
         let said = model.spec().empty.clone().unwrap();
         (said.message.to_string(), said.why.map(|w| w.to_string()))
     };
-    assert_eq!(empty(None), (clock_changes::EMPTY.to_owned(), Some(clock_changes::EMPTY_DETAIL.to_owned())), "seven fully recorded days with no change say so");
+    assert_eq!(empty(None), (clock_changes::EMPTY.to_owned(), None), "seven fully recorded days with no change say so, and nothing more");
     let speedless = clock_log::coverage(clock_log::Trouble::Speedless, [5, 6, 7].into_iter());
-    assert_eq!(empty(Some(speedless.clone())), (clock_changes::NO_PAUSES.to_owned(), Some(speedless.clone())), "where only game speed went unrecorded, the pauses are known and said, and the span speed was not recorded for is named");
+    assert_eq!(empty(Some(speedless.clone())), (clock_changes::NO_PAUSES.to_owned(), Some(clock_changes::SPEED_UNKEPT.to_owned())), "where only game speed went unrecorded, the pauses are known and said, with one short line that does not move as the hour does");
     assert!(speedless.starts_with(clock_log::SPEED_UNRECORDED) && speedless.contains(&widget_data::date::format_hour_span(5, 7)), "{speedless}");
     let missed = clock_log::coverage(clock_log::Trouble::Missed, [5, 9].into_iter());
     assert_eq!(empty(Some(missed.clone())), ("Nothing Seen".to_owned(), Some(missed)), "where pause and speed went unrecorded, no change is asserted");

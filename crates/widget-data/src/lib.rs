@@ -31,7 +31,7 @@ pub use hold::{HeldOption, OptionHold};
 pub use model::{Cell, Codec, Column, Model, Paint, Refusal, RowKey, Scalars, Spec, Table, Valid};
 pub use scene_style::ColourRole;
 pub use series::{Dealt, SeriesColours};
-pub use tooltip::{TipRow, TipValue, Tone, Tooltip};
+pub use tooltip::{Seen, TipRow, TipValue, Tone, Tooltip};
 pub use value::{Bound, Direction, Reason, Text, TextValue, Value, ValueKind};
 pub use family::{DetailSubject, Endpoint, Intent, Open};
 pub use frame::{CountryChip, Exported, FrameContent, FrameControl, StaticTime, TimeChip, ViewDrawn, ViewSwitch};

@@ -223,7 +223,17 @@ fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by
         }
     })
     .join();
+    let untabled = std::thread::spawn({
+        let held = held(None);
+        move || {
+            let decoded = crate::definitions::Decoded::default();
+            [("unit category names", decoded.unit_category_mask(&held, "convoy").map(drop)), ("equipment stat names", decoded.equipment_stat(&held, 0).map(drop))]
+        }
+    })
+    .join();
     std::fs::remove_dir_all(&root).unwrap();
+    let untabled = untabled.expect("a recording with no executable tables refuses what they name, never a panic");
+    assert!(untabled.iter().all(|(names, read)| read.as_ref().is_err_and(|why| why.contains(names) && why.ends_with("it carries no executable tables"))), "the absent tables are named: {untabled:?}");
     let loaders = loaders.expect("every definition loader without the recording's registries refuses, never a panic");
     let unnamed: Vec<_> = loaders.iter().filter(|(_, read)| !read.as_ref().is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES))).collect();
     assert!(unnamed.is_empty(), "these loaders read without the recording's registries instead of refusing by name: {unnamed:?}");
@@ -262,6 +272,86 @@ fn a_faction_goal_s_name_description_and_term_are_read_from_the_recording_s_own_
     assert_eq!(scripted.description, Ok(None), "a goal with no description has none");
     assert_eq!((scripted.term.as_deref(), scripted.term_name.as_deref()), (Some("medium_term"), None), "a term the localisation does not name is kept unnamed");
     assert_eq!(absent, Ok(None), "a goal the content does not define is absent, not refused");
+}
+
+#[test]
+fn faction_goals_are_cached_on_decoded_even_when_unheld_layers_release_caches() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CountingHeld {
+        layers: Arc<content_reader_layers::ResolvedLayers>,
+        tables: Option<engine_executable::executable_tables::Tables>,
+        localisation: Option<Arc<content_reader_localisation::localisation::Localisation>>,
+        layer_reads: AtomicUsize,
+    }
+    impl crate::definitions::Holder for CountingHeld {
+        fn layers(&self) -> Result<crate::definitions::HeldLayers, String> {
+            self.layer_reads.fetch_add(1, Ordering::Relaxed);
+            Ok(crate::definitions::HeldLayers::Direct(Arc::clone(&self.layers)))
+        }
+        fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
+            self.tables
+        }
+        fn localisation(&self) -> Result<Arc<content_reader_localisation::localisation::Localisation>, String> {
+            self.localisation.clone().ok_or_else(|| "no localisation in this test".to_owned())
+        }
+        fn ideas(&self) -> Result<Arc<content_reader_politics::ideas::IdeaContent>, String> {
+            Err("no ideas".to_owned())
+        }
+        fn characters(&self) -> Result<Arc<content_reader_key_names::characters::Characters>, String> {
+            Err("no characters".to_owned())
+        }
+        fn names(&self) -> Result<Arc<content_reader_politics::names::NameLists>, String> {
+            Err("no names".to_owned())
+        }
+        fn events(&self) -> Result<Arc<content_reader_events::events::LazyEvents>, String> {
+            Err("no events".to_owned())
+        }
+        fn release_if_unheld(&self) {
+            self.layers.release_caches();
+        }
+    }
+    let root = std::env::temp_dir().join(format!("recording-facts-faction-goals-cached-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, text) in [
+        ("common/factions/goals/zz_goals.txt", "zz_goal_unity = { name = ZZ_GOAL_UNITY_NAME category = long_term }\n"),
+        ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZ_GOAL_UNITY_NAME:0 \"Unity of the Pact\"\n"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let layers = Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap());
+    let localisation = Arc::new(content_reader_localisation::localisation::read(&layers, "english").unwrap());
+    let held = CountingHeld {
+        layers,
+        tables: Some(content_reader_script::test_game::tables()),
+        localisation: Some(localisation),
+        layer_reads: AtomicUsize::new(0),
+    };
+    let decoded = crate::definitions::Decoded::default();
+    assert!(decoded.faction_goal_details(&held, "zz_goal_unity", &mut |_| Ok(None)).unwrap().is_some());
+    assert!(decoded.faction_goal_details(&held, "zz_goal_unity", &mut |_| Ok(None)).unwrap().is_some());
+    assert!(decoded.faction_goal(&held, "zz_goal_unity", &mut |_| Ok(None)).unwrap().is_some());
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(held.layer_reads.load(Ordering::Relaxed), 1, "faction goals should load from layers once and stay cached on Decoded");
+}
+
+#[test]
+fn an_ability_is_named_by_the_key_its_definition_declares_in_the_recording_s_own_content() {
+    let root = std::env::temp_dir().join(format!("recording-facts-abilities-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let path = root.join("common/abilities/zz.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "ability = { zz_last_stand = { name = ABILITY_ZZ_LAST_STAND desc = ABILITY_ZZ_LAST_STAND_DESC } }").unwrap();
+    let terrain = root.join("common/terrain/00_terrain.txt");
+    std::fs::create_dir_all(terrain.parent().unwrap()).unwrap();
+    std::fs::write(terrain, "categories = { plains = { } }").unwrap();
+    let held = Held { layers: Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap()), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let decoded = crate::definitions::Decoded::default();
+    let (named, absent) = (decoded.ability_name_key(&held, "zz_last_stand"), decoded.ability_name_key(&held, "zz_absent"));
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(named, Ok(Some("ABILITY_ZZ_LAST_STAND".to_owned())), "the game names an ability by its declared key, not its token");
+    assert_eq!(absent, Ok(None), "an ability the content does not define is absent, not refused");
 }
 
 #[test]

@@ -136,6 +136,7 @@ impl Numbering {
 
 #[derive(Clone, Debug, Default)]
 pub struct Tally {
+    hour: i32,
     births: Vec<(Stretch, Range<u64>)>,
     counts: HashMap<Arc<str>, u32>,
 }
@@ -347,15 +348,264 @@ pub struct LogCursor {
     feed: Option<Arc<native_politics::feed_view::FeedIndex>>,
 }
 
+fn piece_row_count(pieces: &[Piece]) -> u64 {
+    pieces.iter().map(|piece| piece.rows.end - piece.rows.start).sum()
+}
+
+fn find_source_pos(births: &[(Stretch, Range<u64>)], run: RunId, row: u64) -> Option<u64> {
+    let mut at = 0u64;
+    for (stretch, rows) in births {
+        if stretch.run == run && rows.contains(&row) {
+            return Some(at + (row - rows.start));
+        }
+        at += rows.end - rows.start;
+    }
+    None
+}
+
 #[expect(clippy::too_many_arguments, reason = "a numbering pass reads one line of one form at one hour, from the tally of an earlier pass, into the occurrences found")]
-fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, births: &[(Stretch, Range<u64>)], from: Option<&Tally>, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<Option<Tally>, Refusal> {
+fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, births: &[(Stretch, Range<u64>)], from: Option<&Tally>, fresh_found: bool, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<Option<Tally>, Refusal> {
     let Some(numbering) = &form.numbering else { return Ok(None) };
-    let (mut counts, walked) = match from.and_then(|tally| births_extend(&tally.births, births).map(|added| (tally, added))) {
-        Some((tally, added)) => (tally.counts.clone(), added),
-        None => (HashMap::new(), pieces(births, 0, births.iter().map(|(_, rows)| rows.end - rows.start).sum())),
-    };
-    let owners: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, _))| ((*run, *row), at)).collect();
+    let total_rows: u64 = births.iter().map(|(_, rows)| rows.end - rows.start).sum();
     let index = TableId::Form(form.index);
+    let owners: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, _))| ((*run, *row), at)).collect();
+
+    if !fresh_found
+        && let Some((tally, added)) = from.and_then(|tally| births_extend(&tally.births, births).map(|added| (tally, added)))
+    {
+        let mut counts = tally.counts.clone();
+        for piece in &added {
+            let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
+            let mut start = piece.rows.start;
+            while start < piece.rows.end {
+                let end = (start + SCANNED).min(piece.rows.end);
+                let held = {
+                    let mut batch = reader.batch(generation);
+                    let slot = batch.line_log(&at_of(reader, line, hour), index, stretch, start..end);
+                    batch.run(None).take(slot)?
+                };
+                if held.rows.len() as u64 != end - start {
+                    return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), end - start)));
+                }
+                for at in 0..held.rows.len() {
+                    let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                    let number = match form.counted_as(cells, numbering.by)? {
+                        Some(place) => {
+                            let count = counts.entry(place).or_insert(0);
+                            *count = count.saturating_add(1);
+                            widget_data::model::Cell::Value(Value::known(Fixed::integer(i128::from(*count))))
+                        }
+                        None => widget_data::model::Cell::Value(Value::NotRecorded(dataset::rows::reason(numbering.missing))),
+                    };
+                    if let Some(&owner) = owners.get(&(piece.stretch.run, row.row)) {
+                        *found[owner].3.cells.get_mut(numbering.at).ok_or_else(|| damaged(form.name, "an occurrence shorter than its numbered column"))? = number;
+                    }
+                }
+                start = end;
+            }
+        }
+        return Ok(Some(Tally { hour, births: births.to_vec(), counts }));
+    }
+
+    if fresh_found && let Some(tally) = from {
+        let delta: Option<(i8, Vec<Piece>)> = if let Some(added) = births_extend(&tally.births, births) {
+            (piece_row_count(&added) < total_rows).then_some((1, added))
+        } else if let Some(dropped) = births_extend(births, &tally.births) {
+            (piece_row_count(&dropped) < total_rows).then_some((-1, dropped))
+        } else {
+            None
+        };
+        if let Some((sign, diff)) = delta {
+            let lo = tally.hour.min(hour);
+            let hi = tally.hour.max(hour);
+            let common = if sign > 0 { &tally.births } else { births };
+            let key_field = form.key_at.map(|k| FIRST_CELL + k);
+            let mut valid = true;
+            if lo < hi
+                && let Some(amended) = form.amended
+            {
+                let amended_table = TableId::Form(amended);
+                let mut any_held = false;
+                let mut any_missing = false;
+                for s in line.stretches.iter() {
+                    if s.last <= lo || s.first > hi {
+                        continue;
+                    }
+                    if reader.run_holds(s.run, amended_table) {
+                        any_held = true;
+                    } else {
+                        any_missing = true;
+                    }
+                }
+                if any_held && any_missing {
+                    valid = false;
+                } else if any_held {
+                    if reader.log_amended(line, amended_table, (lo + 1)..=hi) {
+                        valid = false;
+                    } else {
+                        let mut batch = reader.batch(generation);
+                        let slot = batch.born(line, amended_table, (lo + 1)..=hi);
+                        let births_am = batch.run(None).take(slot)?;
+                        if births_am.stretches.iter().any(|(_, rows)| rows.start < rows.end) {
+                            valid = false;
+                        }
+                    }
+                }
+            }
+            if valid
+                && lo < hi
+                && let Some(key_field) = key_field
+            {
+                match reader.log_amended_rows(line, index, (lo + 1)..=hi) {
+                    Some(list) => {
+                        let mut key_checks: Vec<(usize, u64)> = Vec::new();
+                        for &(run, row_id, field) in &list {
+                            if field != key_field {
+                                continue;
+                            }
+                            if let Some(stretch_idx) = common
+                                .iter()
+                                .find(|(s, rows)| s.run == run && rows.contains(&row_id))
+                                .and_then(|(s, _)| line.stretches.iter().position(|held| held == s))
+                                && !key_checks.contains(&(stretch_idx, row_id))
+                            {
+                                key_checks.push((stretch_idx, row_id));
+                            }
+                        }
+                        if !key_checks.is_empty() {
+                            let (lo_rows, hi_rows) = {
+                                let mut batch = reader.batch(generation);
+                                let l_slots: Vec<_> = key_checks
+                                    .iter()
+                                    .map(|&(stretch_idx, row_id)| batch.line_log(&at_of(reader, line, lo), index, stretch_idx, row_id..row_id + 1))
+                                    .collect();
+                                let h_slots: Vec<_> = key_checks
+                                    .iter()
+                                    .map(|&(stretch_idx, row_id)| batch.line_log(&at_of(reader, line, hi), index, stretch_idx, row_id..row_id + 1))
+                                    .collect();
+                                let mut answers = batch.run(None);
+                                let lo_rows: Vec<LogAt> = l_slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?;
+                                let hi_rows: Vec<LogAt> = h_slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?;
+                                (lo_rows, hi_rows)
+                            };
+                            for (l_held, h_held) in lo_rows.iter().zip(&hi_rows) {
+                                let l_key = match l_held.row(0) {
+                                    Some((_, cells)) => form.counted_as(cells, numbering.by)?,
+                                    None => None,
+                                };
+                                let h_key = match h_held.row(0) {
+                                    Some((_, cells)) => form.counted_as(cells, numbering.by)?,
+                                    None => None,
+                                };
+                                if l_key != h_key {
+                                    valid = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        if reader.log_amended(line, index, (lo + 1)..=hi) {
+                            valid = false;
+                        }
+                    }
+                }
+            }
+            let mut counts = tally.counts.clone();
+            let read_hour = if sign < 0 { tally.hour } else { hour };
+            if valid {
+            'diff: for piece in &diff {
+                let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
+                let mut start = piece.rows.start;
+                while start < piece.rows.end {
+                    let end = (start + SCANNED).min(piece.rows.end);
+                    let held = {
+                        let mut batch = reader.batch(generation);
+                        let slot = batch.line_log(&at_of(reader, line, read_hour), index, stretch, start..end);
+                        batch.run(None).take(slot)?
+                    };
+                    if held.rows.len() as u64 != end - start {
+                        return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), end - start)));
+                    }
+                    for at in 0..held.rows.len() {
+                        let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                        if let Some(place) = form.counted_as(cells, numbering.by)? {
+                            if sign > 0 {
+                                let count = counts.entry(place).or_insert(0);
+                                *count = count.saturating_add(1);
+                            } else if let Some(count) = counts.get_mut(&place) && *count > 0 {
+                                *count -= 1;
+                                if *count == 0 {
+                                    counts.remove(&place);
+                                }
+                            } else {
+                                valid = false;
+                                break 'diff;
+                            }
+                        }
+                    }
+                    start = end;
+                }
+            }
+            }
+            if valid {
+                let mut assigned: Vec<(usize, widget_data::model::Cell)> = Vec::new();
+                if let Some((_, first_run, first_row, _)) = found.first()
+                    && let Some(first_pos) = find_source_pos(births, *first_run, *first_row)
+                {
+                    let suffix = pieces(births, first_pos, total_rows);
+                    let mut running = counts.clone();
+                    'suffix: for piece in suffix.iter().rev() {
+                        let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
+                        let mut end = piece.rows.end;
+                        while end > piece.rows.start {
+                            let start = end.saturating_sub(SCANNED).max(piece.rows.start);
+                            let held = {
+                                let mut batch = reader.batch(generation);
+                                let slot = batch.line_log(&at_of(reader, line, hour), index, stretch, start..end);
+                                batch.run(None).take(slot)?
+                            };
+                            if held.rows.len() as u64 != end - start {
+                                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), end - start)));
+                            }
+                            for at in (0..held.rows.len()).rev() {
+                                let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                                let number = match form.counted_as(cells, numbering.by)? {
+                                    Some(place) => {
+                                        let Some(count) = running.get_mut(&place) else {
+                                            valid = false;
+                                            break 'suffix;
+                                        };
+                                        if *count == 0 {
+                                            valid = false;
+                                            break 'suffix;
+                                        }
+                                        let current = *count;
+                                        *count -= 1;
+                                        widget_data::model::Cell::Value(Value::known(Fixed::integer(i128::from(current))))
+                                    }
+                                    None => widget_data::model::Cell::Value(Value::NotRecorded(dataset::rows::reason(numbering.missing))),
+                                };
+                                if let Some(&owner) = owners.get(&(piece.stretch.run, row.row)) {
+                                    assigned.push((owner, number));
+                                }
+                            }
+                            end = start;
+                        }
+                    }
+                }
+                if valid {
+                    for (owner, number) in assigned {
+                        *found[owner].3.cells.get_mut(numbering.at).ok_or_else(|| damaged(form.name, "an occurrence shorter than its numbered column"))? = number;
+                    }
+                    return Ok(Some(Tally { hour, births: births.to_vec(), counts }));
+                }
+            }
+        }
+    }
+
+    let mut counts: HashMap<Arc<str>, u32> = HashMap::new();
+    let walked = pieces(births, 0, total_rows);
     for piece in &walked {
         let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
         let mut start = piece.rows.start;
@@ -386,7 +636,7 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             start = end;
         }
     }
-    Ok(Some(Tally { births: births.to_vec(), counts }))
+    Ok(Some(Tally { hour, births: births.to_vec(), counts }))
 }
 
 fn births_extend(prev: &[(Stretch, Range<u64>)], next: &[(Stretch, Range<u64>)]) -> Option<Vec<Piece>> {
@@ -445,8 +695,124 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
         }
         let index = TableId::Form(form.index);
         let children_table = TableId::Form(form.children);
-        let mut amended_in_range = reader.log_amended(line, index, (prev.hour + 1)..=hour)
-            || form.amended.is_some_and(|amended| reader.log_amended(line, TableId::Form(amended), (prev.hour + 1)..=hour));
+        let exact_amended = reader.log_amended_rows(line, index, (prev.hour + 1)..=hour);
+        let mut patch_rows: Vec<(RunId, u64)> = Vec::new();
+        let idx_am = match exact_amended {
+            Some(ref list) if list.is_empty() => false,
+            Some(ref list) => {
+                let key_field = form.key_at.map(|k| FIRST_CELL + k);
+                let tracks_key = form.numbering.is_some() || form.named.as_ref().is_some_and(|(naming, ..)| naming.hides.is_some());
+                let mut semantic_changed: Vec<(RunId, u64, bool, bool)> = Vec::new();
+                for &(run, row, field) in list {
+                    if !patch_rows.contains(&(run, row)) {
+                        patch_rows.push((run, row));
+                    }
+                    let check_filter = ask.filter.is_some() && field == INDEX;
+                    let check_key = tracks_key && Some(field) == key_field;
+                    if check_filter || check_key {
+                        if let Some(entry) = semantic_changed.iter_mut().find(|e| e.0 == run && e.1 == row) {
+                            entry.2 |= check_filter;
+                            entry.3 |= check_key;
+                        } else {
+                            semantic_changed.push((run, row, check_filter, check_key));
+                        }
+                    }
+                }
+                if semantic_changed.is_empty() {
+                    false
+                } else {
+                    let mut checks: Vec<(usize, u64, bool, bool)> = Vec::new();
+                    for &(run, row_id, check_filter, check_key) in &semantic_changed {
+                        if let Some(stretch_idx) = prev
+                            .births
+                            .iter()
+                            .find(|(s, rows)| s.run == run && rows.contains(&row_id))
+                            .and_then(|(s, _)| line.stretches.iter().position(|held| held == s))
+                        {
+                            checks.push((stretch_idx, row_id, check_filter, check_key));
+                        }
+                    }
+                    if checks.is_empty() {
+                        false
+                    } else {
+                        let (prev_rows, now_rows) = {
+                            let mut batch = reader.batch(generation);
+                            let p_slots: Vec<_> = checks
+                                .iter()
+                                .map(|&(stretch_idx, row_id, _, _)| batch.line_log(&at_of(reader, line, prev.hour), index, stretch_idx, row_id..row_id + 1))
+                                .collect();
+                            let n_slots: Vec<_> = checks
+                                .iter()
+                                .map(|&(stretch_idx, row_id, _, _)| batch.line_log(&at_of(reader, line, hour), index, stretch_idx, row_id..row_id + 1))
+                                .collect();
+                            let mut answers = batch.run(None);
+                            let prev_rows: Vec<LogAt> = p_slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?;
+                            let now_rows: Vec<LogAt> = n_slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?;
+                            (prev_rows, now_rows)
+                        };
+                        let mut changed = false;
+                        for ((&(_, _, check_filter, check_key), p_held), n_held) in checks.iter().zip(&prev_rows).zip(&now_rows) {
+                            let p_cells = p_held.row(0).map(|(_, cells)| cells);
+                            let n_cells = n_held.row(0).map(|(_, cells)| cells);
+                            if check_filter
+                                && let Some(filter) = &ask.filter
+                            {
+                                let p_match = match p_cells {
+                                    Some(cells) => {
+                                        let idx = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?).map_err(|why| damaged(form.name, format!("{why:?}")))?;
+                                        filter.matches_pairs(&idx)
+                                    }
+                                    None => false,
+                                };
+                                let n_match = match n_cells {
+                                    Some(cells) => {
+                                        let idx = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?).map_err(|why| damaged(form.name, format!("{why:?}")))?;
+                                        filter.matches_pairs(&idx)
+                                    }
+                                    None => false,
+                                };
+                                if p_match != n_match {
+                                    changed = true;
+                                    break;
+                                }
+                            }
+                            if check_key {
+                                if let Some(numbering) = &form.numbering {
+                                    let p_key = match p_cells {
+                                        Some(cells) => form.counted_as(cells, numbering.by)?,
+                                        None => None,
+                                    };
+                                    let n_key = match n_cells {
+                                        Some(cells) => form.counted_as(cells, numbering.by)?,
+                                        None => None,
+                                    };
+                                    if p_key != n_key {
+                                        changed = true;
+                                        break;
+                                    }
+                                }
+                                let p_hidden = match p_cells {
+                                    Some(cells) => form.hidden(cells)?,
+                                    None => false,
+                                };
+                                let n_hidden = match n_cells {
+                                    Some(cells) => form.hidden(cells)?,
+                                    None => false,
+                                };
+                                if p_hidden != n_hidden {
+                                    changed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        changed
+                    }
+                }
+            }
+            None => reader.log_amended(line, index, (prev.hour + 1)..=hour),
+        };
+        let comp_am = form.amended.is_some_and(|amended| reader.log_amended(line, TableId::Form(amended), (prev.hour + 1)..=hour));
+        let mut amended_in_range = idx_am || comp_am;
         let query_amended = if !amended_in_range
             && let Some(amended) = form.amended
         {
@@ -540,16 +906,55 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                                 total += 1;
                             }
                         }
-                        let limit = usize::try_from(ask.limit).unwrap_or(usize::MAX);
-                        if found.len() > limit {
-                            let drop_n = found.len() - limit;
-                            found.drain(..drop_n);
-                        }
+                        let lo = total.saturating_sub(u64::from(ask.limit));
+                        found.retain(|&(position, ..)| position >= lo);
                     }
                     if !found.is_empty() && !new_child_stretches.is_empty() {
                         apply_children(reader, line, generation, form, hour, &new_child_stretches, &mut found)?;
                     }
-                    let tally = numbered(reader, line, generation, form, hour, &births, prev.tally.as_ref(), &mut found)?;
+                    let tally = numbered(reader, line, generation, form, hour, &births, prev.tally.as_ref(), false, &mut found)?;
+                    if !patch_rows.is_empty() && !found.is_empty() {
+                        let mut to_refresh: Vec<(usize, usize, u64)> = Vec::new();
+                        for &(run, row_id) in &patch_rows {
+                            if let Some(pos) = found.iter().position(|&(_, r, rid, _)| r == run && rid == row_id)
+                                && let Some(stretch_idx) = births
+                                    .iter()
+                                    .find(|(s, rows)| s.run == run && rows.contains(&row_id))
+                                    .and_then(|(s, _)| line.stretches.iter().position(|held| held == s))
+                            {
+                                to_refresh.push((pos, stretch_idx, row_id));
+                            }
+                        }
+                        if !to_refresh.is_empty() {
+                            let refreshed: Vec<LogAt> = {
+                                let mut batch = reader.batch(generation);
+                                let slots: Vec<_> = to_refresh
+                                    .iter()
+                                    .map(|&(_, stretch_idx, row_id)| batch.line_log(&at_of(reader, line, hour), index, stretch_idx, row_id..row_id + 1))
+                                    .collect();
+                                let mut answers = batch.run(None);
+                                slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
+                            };
+                            let mut refreshed_entries: Vec<(u64, RunId, u64, Occurrence)> = Vec::with_capacity(to_refresh.len());
+                            for (&(pos, _, _), held) in to_refresh.iter().zip(&refreshed) {
+                                let Some((row, cells)) = held.row(0) else { continue };
+                                let mut occurrence = form.occurrence(row, cells, hour, include_children)?;
+                                if let Some(numbering) = &form.numbering
+                                    && let Some(prev_num) = found[pos].3.cells.get(numbering.at)
+                                    && let Some(slot) = occurrence.cells.get_mut(numbering.at)
+                                {
+                                    *slot = prev_num.clone();
+                                }
+                                refreshed_entries.push((found[pos].0, found[pos].1, found[pos].2, occurrence));
+                            }
+                            if include_children && !refreshed_entries.is_empty() {
+                                children(reader, line, generation, form, hour, &mut refreshed_entries)?;
+                            }
+                            for ((pos, _, _), entry) in to_refresh.into_iter().zip(refreshed_entries) {
+                                found[pos] = entry;
+                            }
+                        }
+                    }
                     let head = if prev.births.is_empty() { births.first().map_or(hour, |(stretch, _)| stretch.first) } else { prev.head };
                     let lo = total.saturating_sub(u64::from(ask.limit));
                     let from = if lo == 0 { head } else { found.first().map_or(hour, |(.., occurrence)| occurrence.born) };
@@ -563,11 +968,11 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
             }
         }
     }
-    page_fresh(reader, line, generation, form, hour, ask, include_children)
+    page_fresh(reader, line, generation, form, hour, ask, include_children, prev.and_then(|p| p.tally.as_ref()))
 }
 
 pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask) -> Result<Page, Refusal> {
-    Ok(page_fresh(reader, line, generation, form, hour, ask, true)?.page)
+    Ok(page_fresh(reader, line, generation, form, hour, ask, true, None)?.page)
 }
 
 pub fn scan_index_filtered(
@@ -639,7 +1044,7 @@ pub fn scan_index_filtered(
     Ok(Some(out))
 }
 
-fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, include_children: bool) -> Result<LogCursor, Refusal> {
+fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, include_children: bool, prev_tally: Option<&Tally>) -> Result<LogCursor, Refusal> {
     let index = TableId::Form(form.index);
     let births = {
         let mut batch = reader.batch(generation);
@@ -700,7 +1105,7 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
             children(reader, line, generation, form, hour, &mut found)?;
         }
     }
-    let tally = numbered(reader, line, generation, form, hour, &births, None, &mut found)?;
+    let tally = numbered(reader, line, generation, form, hour, &births, prev_tally, true, &mut found)?;
     let from = if lo == 0 { head } else { found.first().map_or(hour, |(.., occurrence)| occurrence.born) };
     let mut gaps = all_gaps.clone();
     gaps.retain(|run| run.last >= from);

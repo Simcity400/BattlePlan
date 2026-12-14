@@ -11,14 +11,18 @@ fn notes(n: u32) -> CampaignNotes {
 pub fn unknown_version_is_refused_by_name<T: crate::document::Document>(value: T) {
     let text = serde_json::to_string(&Stored(value.clone())).unwrap();
     assert!(text.starts_with(&format!("{{\"version\":{},\"document\":", T::VERSION)), "{text}");
-    assert_eq!(serde_json::from_str::<Stored<T>>(&text).unwrap(), Stored(value));
+    assert_eq!(T::read(text.as_bytes()).unwrap(), Stored(value.clone()));
+    let mut pretty = Vec::new();
+    T::write(&Stored(value.clone()), &mut pretty).unwrap();
+    assert_eq!(T::read(&pretty).unwrap(), Stored(value.clone()), "a written document reads back");
+    assert_eq!(value.json().unwrap(), serde_json::from_str::<serde_json::Value>(&text).unwrap()["document"], "a document's own JSON is what its file holds");
     for version in [0, 1, 2, 3, 16, 99].into_iter().filter(|version| *version != T::VERSION && !T::CONVERTS.contains(version)) {
         let other = text.replacen(&format!("\"version\":{}", T::VERSION), &format!("\"version\":{version}"), 1);
-        let refused = serde_json::from_str::<Stored<T>>(&other).unwrap_err().to_string();
+        let refused = T::read(other.as_bytes()).unwrap_err().to_string();
         assert!(refused.starts_with(&format!("The {} file is version {version}, which this BattlePlan cannot read", T::NAME)), "a version the document neither writes nor converts is refused by name: {refused}");
         assert_eq!(restored::<T>(Ok(Version { version }), || unreachable!("an unknown version is never parsed")), Restored::Unreadable(Unreadable::UnknownVersion(version)));
     }
-    let unversioned = serde_json::from_str::<Stored<T>>("{\"document\":{}}").unwrap_err().to_string();
+    let unversioned = T::read(b"{\"document\":{}}").unwrap_err().to_string();
     assert!(unversioned.contains("does not hold its version"), "{unversioned}");
 }
 

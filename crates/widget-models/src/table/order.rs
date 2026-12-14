@@ -373,6 +373,7 @@ pub struct Retained {
     pub pick: Option<Vec<u32>>,
     pub ghost: Option<usize>,
     pub nothing: Option<widget_data::body::Empty>,
+    pub ranked: u32,
 }
 
 pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Option<u32>) -> Retained {
@@ -445,7 +446,7 @@ pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Optio
         dropped |= !kept;
     }
     if !dropped {
-        return Retained { nothing, ..Retained::default() };
+        return Retained { nothing, ranked: counted, ..Retained::default() };
     }
     let mut after = false;
     for (k, l) in lines.iter().enumerate().rev() {
@@ -459,7 +460,7 @@ pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Optio
         }
     }
     let pick = keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| (range.start + i) as u32).collect();
-    Retained { pick: Some(pick), ghost, nothing }
+    Retained { pick: Some(pick), ghost, nothing, ranked: counted }
 }
 
 fn line_for(store: &Store, row: usize, level: u32, pane: u16) -> Line {

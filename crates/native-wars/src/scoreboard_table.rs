@@ -18,6 +18,7 @@ const AVAILABLE: &str = "all.available";
 const BUILT: &str = "all.built";
 const ABSENT: &str = "The recording holds no figure for this country at this hour.";
 const MISSING: &str = "This column is not on the scoreboard";
+const KEPT_NARROW: [&str; 2] = [FACTORIES, STATES.key];
 pub const NO_COLUMNS: &str = "No Columns Chosen";
 pub const SHOW_FIRST: &str = "Show Factories";
 
@@ -280,7 +281,8 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     for def in &shown {
         let at = t.column(def.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
         let spec = &t.columns()[at];
-        let id = b.figure(def.key, def.toggle.label, spec.format.clone()).hint(def.hint).bars().absent(absent.clone()).id();
+        let column = b.figure(def.key, def.toggle.label, spec.format.clone()).hint(def.hint).bars().absent(absent.clone());
+        let id = if KEPT_NARROW.contains(&def.key) { column.id() } else { column.priority(1).id() };
         built.push((at, def.key, id));
     }
     let sort_col = match built.iter().find(|(_, k, _)| *k == rank_key).map(|(_, _, id)| *id) {
@@ -309,7 +311,10 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
         b.top(top);
     }
     if let Some(follow) = options.country(FOLLOW.name) {
-        b.follow(follow);
+        b.follow(match dataset::rows::holder(t, follow) {
+            Ok(Some(at)) => t.rows()[at].key.as_str(),
+            _ => follow,
+        });
     }
     b.emphasis(options.emphasis());
     let found = contenders(options, t);

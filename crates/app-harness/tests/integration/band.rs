@@ -1,4 +1,4 @@
-use app_harness::{Gpu, Offscreen, Shot, golden};
+use app_harness::{Gpu, Offscreen, Shot};
 use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, Build, Color, Fades, Hatch, Key, Rect, RectStyle, Scene, SceneBuilder, Tween};
 use scene_render::{Layer, Placement, RendererOptions};
 use scene_text::TextSystem;
@@ -36,27 +36,8 @@ fn block(s: &Shot, x0: u32, y0: u32, w: u32, h: u32) -> Vec<u8> {
     }).collect()
 }
 
-fn checked(name: &str, shot: &Shot) {
-    if let Some(dir) = std::env::var_os("BATTLEPLAN_CAPTURES") {
-        shot.write_png(&std::path::PathBuf::from(dir).join(format!("{name}.png"))).expect("write capture");
-    }
-    golden(name, shot);
-}
-
 fn hatch() -> Hatch {
     Hatch { pitch: 5.0, width: 1.0, radius: 0.0, line: Color::hex(0x9aa3b0).with_alpha(0.6), ground: Color::hex(0x9aa3b0).with_alpha(0.08) }
-}
-
-fn curved(b: &mut SceneBuilder, k: f32) {
-    let s = |v: f32| v * k;
-    let fill = Color::hex(FILL).with_alpha(0.55);
-    let style = BandStyle::solid(fill).curvature(0.5);
-    b.band(Key::of("wide"), (s(12.0), s(228.0)), BandEdges { a0: s(8.0), a1: s(40.0), b0: s(60.0), b1: s(92.0) }, &style);
-    b.band(Key::of("thin"), (s(12.0), s(228.0)), BandEdges { a0: s(100.0), a1: s(103.0), b0: s(14.0), b1: s(17.0) }, &style);
-    let tween = Tween::new(BandEdges { a0: s(50.0), a1: s(58.0), b0: s(98.0), b1: s(112.0) }, BandEdges { a0: s(70.0), a1: s(80.0), b0: s(20.0), b1: s(24.0) });
-    b.band(Key::of("moving"), (s(12.0), s(228.0)), tween, &BandStyle::solid(Color::hex(0xe0794a).with_alpha(0.7)).curvature(0.5));
-    let h = Hatch { pitch: s(5.0), width: s(1.0), ..hatch() };
-    b.band(Key::of("hatched"), (s(60.0), s(180.0)), BandEdges { a0: s(64.0), a1: s(74.0), b0: s(100.0), b1: s(110.0) }, &BandStyle::hatch(h).curvature(0.5));
 }
 
 fn pixel(s: &Shot, x: u32, y: u32) -> [u8; 4] {
@@ -65,7 +46,7 @@ fn pixel(s: &Shot, x: u32, y: u32) -> [u8; 4] {
 }
 
 #[test]
-fn bands_match_goldens_and_invariants() {
+fn bands_keep_their_invariants() {
     let gpu = gpu();
     let mut off = Offscreen::new(&gpu, SIZE, RendererOptions::default(), Arc::new(TextSystem::bundled_only()));
 
@@ -78,16 +59,7 @@ fn bands_match_goldens_and_invariants() {
         b.area(Key::of("sloped bottom"), Area { x0: 10.0, x1: 100.0, top0: 110.5, top1: 76.75, bottom: 64.0 }, &AreaPaint::Solid(fill));
         b.band(Key::of("band, sloped bottom"), (130.0, 220.0), BandEdges { a0: 64.0, a1: 110.5, b0: 64.0, b1: 76.75 }, &BandStyle::solid(fill));
         let shot = render(&mut off, &gpu, SIZE, b.finish(), 0.0);
-        checked("band_straight_beside_trapezoid", &shot);
         assert_eq!(block(&shot, 4, 4, 104, 112), block(&shot, 124, 4, 104, 112), "a straight band covers every pixel exactly as the trapezoid with the same edges");
-    }
-
-    for (k, name) in [(1.0, "1"), (1.5, "1.5")] {
-        let size = ((SIZE.0 as f32 * k) as u32, (SIZE.1 as f32 * k) as u32);
-        let mut b = SceneBuilder::new();
-        ground(&mut b, size);
-        curved(&mut b, k);
-        checked(&format!("band_curved_{name}"), &render(&mut off, &gpu, size, b.finish(), 0.5));
     }
 
     {

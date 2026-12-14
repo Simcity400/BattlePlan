@@ -83,7 +83,7 @@ impl CellFacts<'_> {
             Said::Word(w) => (*w).to_owned(),
             Said::Category(c) => c.label.to_string(),
         };
-        if self.own { OWN.to_owned() } else if self.empty { NONE_BETWEEN.to_owned() } else { said }
+        if self.own { OWN.to_owned() } else if self.empty { NONE.to_owned() } else { said }
     }
 
     pub fn tip(&self, label: &str) -> TipRow {
@@ -167,8 +167,25 @@ pub struct RowFacts<'a> {
     pub trailing: Option<Formatted>,
     pub margin: Option<Fact<'a>>,
     pub cap: Option<Fact<'a>>,
+    pub rest: Option<Fact<'a>>,
     pub art: Option<Arc<str>>,
 }
+
+pub fn rest_of(m: &MatrixModel, i: usize) -> Option<Value> {
+    m.spec.0.margin.as_ref()?.rest.as_ref()?;
+    let total = at(&m.rows, i, col::MARGIN, MCell::base).value()?;
+    let own = m.rows.rows()[i].key.as_str();
+    let cells: Vec<Value> = m.columns.rows().iter().filter(|c| c.key.as_str() != own).map(|c| match entry_of(m, i, c.key.as_str()) {
+        Entry::Value(Value::NotApplicable(_)) | Entry::Word(_) | Entry::Category(_) => Value::Zero,
+        Entry::Value(v) => v.clone(),
+    }).collect();
+    if !matches!(total, Value::Known(_) | Value::Zero) || cells.iter().any(|v| !matches!(v, Value::Known(_) | Value::Zero)) {
+        return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason")));
+    }
+    Some(Value::sum(&cells).and_then(|shown| total.difference(&shown)).unwrap_or_else(|_| Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))))
+}
+
+pub const UNSUMMED: &str = "Some of the row's figures are not known exactly, so what lies outside these countries cannot be worked out.";
 
 pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
     let spec = &m.spec.0;
@@ -190,7 +207,8 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
         (None, Some(_)) => None,
         (None, None) => spec.margin.as_ref().map(|mg| Fact::new(&mg.header, Cow::Owned(Value::NotRecorded(widget_data::value::Reason::new(super::matrix_model::NO_ENTRY).expect("a fixed reason"))), &mg.format)),
     };
-    RowFacts { head: row_head(m, i), trailing, margin, cap: fact(col::CAP), art: None }
+    let rest = spec.margin.as_ref().zip(rest_of(m, i)).and_then(|(mg, v)| Some(Fact::new(mg.rest.as_deref()?, Cow::Owned(v), &mg.format)));
+    RowFacts { head: row_head(m, i), trailing, margin, cap: fact(col::CAP), rest, art: None }
 }
 
 impl RowFacts<'_> {
@@ -218,6 +236,9 @@ impl RowFacts<'_> {
             let of = self.cap.as_ref().map(|c| c.text()).filter(|c| !c.look.is_missing()).map(|c| format!(" of {}", c.spoken)).unwrap_or_default();
             said.push(format!("{} {}{of}", m.label, m.text().spoken));
         }
+        if let Some(r) = &self.rest {
+            said.push(format!("{} {}", r.label, r.text().spoken));
+        }
         said.extend(self.trailing.as_ref().map(|t| t.spoken.clone()));
         said.join(", ")
     }
@@ -232,6 +253,7 @@ impl RowFacts<'_> {
             }
             _ => rows.extend(margin.into_iter().chain(cap)),
         }
+        rows.extend(self.rest.as_ref().map(|r| TipRow::of(r.label, r.text())));
         if let Some(t) = &self.trailing {
             rows.push(TipRow::of("", t));
         }

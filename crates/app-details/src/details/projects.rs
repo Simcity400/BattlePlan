@@ -157,6 +157,17 @@ pub fn named(names: &dataset::Names, key: &str) -> TipValue {
     }
 }
 
+fn option_label(names: &dataset::Names, option: &content_reader_military::special_projects::PrototypeOption) -> String {
+    let localised = |key: &str| names.get(key).map(|name| name.filter(|name| !name.trim().is_empty()));
+    let key = option.name.as_deref().unwrap_or(&option.token);
+    let described = || option.description.as_deref().map_or(Ok(None), localised);
+    match localised(key).and_then(|name| name.map_or_else(described, |name| Ok(Some(name)))) {
+        Ok(Some(label)) => label,
+        Ok(None) => option.token.clone(),
+        Err(why) => plain(&dash(&why)),
+    }
+}
+
 fn plain(value: &TipValue) -> String {
     match value {
         TipValue::Text(text) | TipValue::Figure(text) => text.clone(),
@@ -511,8 +522,7 @@ fn pending(
                 shown.push(indented(TipRow::new(plain(&named(names, description)), text(""))));
             }
             for option in &reward.options {
-                let key = option.name.clone().unwrap_or_else(|| option.token.clone());
-                shown.push(TipRow::new(OPTION, named(names, &key)).strong());
+                shown.push(TipRow::new(OPTION, text(option_label(names, option))).strong());
                 match content {
                     Ok(content) => effects_rows(shown, &content.project_output(frame, subject.slot, at.clone(), &option.output), subject.slot, hour),
                     Err(why) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
@@ -559,10 +569,7 @@ fn iterations(
                     let reward_name = plain(&named(names, found.name.as_deref().unwrap_or(&found.token)));
                     let option_name = option.as_ref().map_or_else(
                         |why| plain(&dash(why)),
-                        |option| {
-                            let name = found.options.iter().find(|candidate| candidate.token.eq_ignore_ascii_case(option)).and_then(|candidate| candidate.name.clone()).unwrap_or_else(|| option.clone());
-                            plain(&named(names, &name))
-                        },
+                        |option| found.options.iter().find(|candidate| candidate.token.eq_ignore_ascii_case(option)).map_or_else(|| plain(&named(names, option)), |candidate| option_label(names, candidate)),
                     );
                     (reward_name, option_name)
                 }
@@ -883,4 +890,22 @@ fn runs_text(runs: &[GameRun]) -> String {
         .trim_end_matches(':')
         .trim()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use content_reader_military::special_projects::PrototypeOption;
+
+    #[test]
+    fn a_reward_option_is_named_by_its_name_then_its_description_and_otherwise_by_its_own_id_never_its_reward() {
+        let mut names = dataset::Names::default();
+        names.insert("sp_reward_option_named", "Push Through");
+        names.insert("sp_reward_option_careful_desc", "Proceed with care and lose less of the prototype.");
+        let option = |token: &str, name: Option<&str>, description: Option<&str>| PrototypeOption { token: token.to_owned(), name: name.map(str::to_owned), description: description.map(str::to_owned), ..PrototypeOption::default() };
+        assert_eq!(super::option_label(&names, &option("named", Some("sp_reward_option_named"), Some("sp_reward_option_careful_desc"))), "Push Through");
+        assert_eq!(super::option_label(&names, &option("careful", None, Some("sp_reward_option_careful_desc"))), "Proceed with care and lose less of the prototype.", "most options carry only a description in the game's text");
+        assert_eq!(super::option_label(&names, &option("sp_option_second", None, Some("sp_option_second_desc"))), "sp_option_second", "an option with no text of its own is told apart from its siblings by its recorded id");
+        assert_eq!(super::option_label(&names, &option("sp_option_third", Some("sp_unlocalised_name"), None)), "sp_option_third", "a name key with no text is told by the option's recorded id, never shown as a localisation key");
+        assert_eq!(super::option_label(&names, &option("sp_option_fourth", Some("sp_unlocalised_name"), Some("sp_unlocalised_desc"))), "sp_option_fourth");
+    }
 }

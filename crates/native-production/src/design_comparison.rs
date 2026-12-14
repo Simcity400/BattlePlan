@@ -20,6 +20,7 @@ use crate::detail::produced::{PAYLOAD, PRODUCED_MODELS, TYPE_KEY};
 pub const KIND: &str = "design-comparison";
 const CHOOSE: &str = "Choose Designs";
 const NOT_READ: &str = "The equipment designs were not read at this hour";
+const NOT_A_STAT: &str = "This design's equipment has no such stat";
 
 static DESIGN_CHOICES: Choices = Choices { dataset: &DESIGNS, key: "", label: DESIGN_NAME.key, art: Some(FLAG.key), group: Some(COUNTRY.key), choose: CHOOSE, find: "Find A Design", every: None, unset: Unset::Lead(most_produced_of) };
 
@@ -95,6 +96,18 @@ pub fn item(designs: &State, labels: &Labels, key: &str) -> Item {
     Item { key: Arc::from(key), name, art: art(DESIGN_ART.key), flag: flag.or_else(|| art(FLAG.key)), tag: Some(Arc::from(tag)), country: Some(country), present: row.is_some() }
 }
 
+fn has_stats(t: &widget_data::model::Table, design: &str) -> bool {
+    t.rows().iter().any(|row| row.key.as_str().strip_prefix(design).is_some_and(|rest| rest.starts_with('/')))
+}
+
+fn stat_value(t: &widget_data::model::Table, value_col: Option<usize>, design: &str, statted: bool, stat: &str) -> Value {
+    match (value_col, t.position(&RowKey::new(format!("{design}/{stat}")))) {
+        (Some(column), Some(row)) => t.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_READ))),
+        (Some(_), None) if statted => Value::NotApplicable(reason(NOT_A_STAT)),
+        _ => Value::NotRecorded(reason(NOT_READ)),
+    }
+}
+
 fn comparison(options: &Options, stats: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let designs = read(beside, &DESIGNS).map_err(views::not_recorded)?;
     let labels = Labels::of(beside);
@@ -108,13 +121,8 @@ fn comparison(options: &Options, stats: &State, _: &Population, beside: &Beside<
     let t = &stats.table;
     let value_col = t.column(VALUE.key);
     let keys: Vec<Arc<str>> = items.iter().map(|item| Arc::clone(&item.key)).collect();
-    let value = |i: usize, stat: &Stat| -> Value {
-        let key = RowKey::new(format!("{}/{}", keys[i], stat.key));
-        match (value_col, t.position(&key)) {
-            (Some(column), Some(row)) => t.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_READ))),
-            _ => Value::NotRecorded(reason(NOT_READ)),
-        }
-    };
+    let statted: Vec<bool> = keys.iter().map(|key| has_stats(t, key)).collect();
+    let value = |i: usize, stat: &Stat| stat_value(t, value_col, &keys[i], statted[i], &stat.key);
     compare::build(&Sheet { hour, option: DESIGNS_OPTION.name, noun: ("Design", "Designs"), choose: CHOOSE, items, stats: rows, shows: Shows::NonZero, value: &value })
 }
 
@@ -166,6 +174,17 @@ mod tests {
             t.push(RowKey::from(key), vec![text(kind), payload]).unwrap();
         }
         State::new(t)
+    }
+
+    #[test]
+    fn a_stat_a_designs_equipment_does_not_have_does_not_apply_and_a_design_with_no_stats_read_is_not_recorded() {
+        let mut t = Table::new(vec![Column::new(VALUE.key, VALUE.label)]);
+        t.push(RowKey::from("KQA#1/501/maximum_speed"), vec![Cell::Value(Value::known(widget_data::Fixed::integer(4)))]).unwrap();
+        let at = Some(0);
+        assert!(has_stats(&t, "KQA#1/501") && !has_stats(&t, "KQA#1/50"), "a design's stats are its own rows, never a longer id's");
+        assert_eq!(stat_value(&t, at, "KQA#1/501", true, "maximum_speed"), Value::known(widget_data::Fixed::integer(4)));
+        assert!(matches!(stat_value(&t, at, "KQA#1/501", true, "naval_speed"), Value::NotApplicable(_)), "the design table holds every stat a design has, so one it lacks is not its stat, never Not Recorded beside its own Max Speed");
+        assert!(matches!(stat_value(&t, at, "KQA#1/503", false, "maximum_speed"), Value::NotRecorded(_)), "a design with no stats read at all is not recorded");
     }
 
     #[test]

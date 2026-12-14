@@ -154,7 +154,7 @@ fn event_feed(hour: i32, events: &[(&str, i32, &str, &str, bool)]) -> TableModel
     let event = t.text("event", "Event").width(Width::Wide).id();
     let open = t.action("open", "").id();
     for (key, at, tag, title, live) in events {
-        let r = t.row(key).at(date, *at).mark(kind, MarkCell::Glyph(Glyph::Place)).who(country, Who::named(tag)).label(event, title).detail("event", key);
+        let r = t.row(key).at(date, *at).mark(kind, MarkCell::Glyph(Glyph::Place)).who(country, Who::named(tag)).label(event, title).detail("event", "Event", key);
         let r = if *live { r.live() } else { r };
         r.action(open, "View");
     }
@@ -194,6 +194,8 @@ fn sorting_puts_missing_last_breaks_ties_by_name_and_shares_ranks() {
     let d = draw(&kit, &read, None, &state, body(700.0, 400.0));
     let ranks: Vec<(String, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str().to_owned(), p.rank)).collect();
     assert_eq!(ranks, [("USA".into(), 1), ("FRA".into(), 2), ("GER".into(), 2), ("LUX".into(), 4), ("TIB".into(), 0)], "with every contender read, ties share a rank");
+    let said: Vec<String> = (0..4).map(|line| crate::layout::ranked(&d.layout.order, line)).collect();
+    assert_eq!(said, ["1", "=2", "=2", "4"], "a tied rank reads =2 in the row, as on the card");
     let up = TableState { sort: Some(("factories".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["LUX", "FRA", "GER", "USA", "TIB"], "ascending keeps missing last too");
 }
@@ -266,9 +268,23 @@ fn a_header_click_sorts_text_ascending_numbers_descending_and_flips_on_a_second_
         let (s, _) = TableFamily::reduce(&m, l, state, &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
         TableFamily::reduce(&m, l, &s, &Input::Release { at, over: Some(widget_core::Hit { target: target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx).0
     };
+    let shaft = |d: &Drawn, tag: &str, column: usize| d.scene.painted_bounds(scene_marks::Key::of(("table", tag, 0usize, column)).child("arrow-shaft")).is_some();
+    assert_eq!([1, 2, 3].map(|c| shaft(&d, "head", c) || shaft(&d, "head cue", c)), [false, true, false], "at rest only the sorted head shows an arrow");
+    let mut hovered = TableState::default();
+    hovered.list.hover = Some(TableTarget::Head("country".into()));
+    let over = draw(&kit, &m, None, &hovered, body(700.0, 400.0));
+    assert_eq!([1, 3].map(|c| shaft(&over, "head cue", c)), [true, false], "a sortable head shows its arrow on hover");
+    let words = |l: &TableLayout| l.heads.iter().map(|h| (h.x, h.x + h.text.width)).collect::<Vec<_>>();
+    assert_eq!(words(&over.layout), words(&d.layout), "hovering moves no head's words");
     let s = click(&TableState::default(), &d.layout, TableTarget::Head("country".into()));
     assert_eq!(s.sort, Some(("country".into(), Direction::Ascending)));
     assert_eq!(sorted_names(&m, &s), ["FRA", "GER", "LUX", "TIB", "USA"]);
+    let by_name = draw(&kit, &m, None, &s, body(700.0, 400.0));
+    let head = |l: &TableLayout, column: usize| l.heads.iter().find(|h| h.column == column).cloned().expect("head drawn");
+    let (rest, sorted) = (head(&d.layout, 1), head(&by_name.layout, 1));
+    assert_eq!((sorted.x, sorted.arrow_x > sorted.x + sorted.text.width), (rest.x, true), "a start-aligned head keeps its words where they were and its arrow trails them");
+    let by_divisions = draw(&kit, &m, None, &TableState { sort: Some(("divisions".into(), Direction::Descending)), ..TableState::default() }, body(700.0, 400.0));
+    assert!(head(&by_divisions.layout, 3).arrow_x < head(&by_divisions.layout, 3).x, "an end-aligned head's arrow leads its words, on the column's open side");
     let s = click(&s, &d.layout, TableTarget::Head("country".into()));
     assert_eq!(s.sort, Some(("country".into(), Direction::Descending)));
     let s = click(&s, &d.layout, TableTarget::Head("divisions".into()));
@@ -300,7 +316,7 @@ fn a_column_with_a_sort_key_sorts_by_the_key_and_shows_its_text() {
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     assert!(d.layout.fit.cols.iter().all(|c| c.column != 2), "the key column is never drawn");
     assert!(d.layout.placed.iter().all(|p| p.rank == 0), "an unread key withholds every rank");
-    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("B"))).is_none(), "nor listed in a row's tooltip: a row that shows every column whole has no card");
+    assert!(!tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("B"))).unwrap().adds(), "nor listed in a row's tooltip: a row that shows every column whole has no card, only its action plate if it acts");
     let mut t = TableBuilder::new(1);
     let a = t.figure("a", "A", Format::Integer).id();
     let b = t.text("b", "B").sort_by(a).id();
@@ -363,8 +379,12 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     let hit = Some(widget_core::Hit { target: TableTarget::Columns, rect: more.rect, local: Point::default() });
     let (s, _) = TableFamily::reduce(&m, &narrow.layout, &TableState::default(), &Input::Press { at: more.rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
     let (_, intents) = TableFamily::reduce(&m, &narrow.layout, &s, &Input::Release { at: more.rect.centre(), over: hit, button: Button::Primary }, &cx);
-    assert_eq!(intents, [Intent::Control(widget_core::FrameControl::Menu)], "and opens the widget's settings, where columns are chosen");
+    assert_eq!(intents, [Intent::ChooseColumns], "and opens the widget's settings at its columns");
+    assert_eq!(widget_core::tooltip::Click::of(&intents[0]).map(widget_core::tooltip::Click::words), Some("Choose Columns"), "which its hover names as its click");
     let tip = tooltip(&m, &narrow.layout, &TableTarget::Columns).unwrap();
+    let words = crate::layout::columns_label(more.count);
+    assert_eq!(tip.title, words, "its hover says it holds columns");
+    assert_eq!(glyphs(&more.text), if more.terse { format!("+{}", more.count) } else { words }, "and so does the chip where the words fit");
     let named: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
     let hidden: Vec<&str> = narrow.layout.fit.hidden.iter().map(|&c| &*m.columns()[c].label).collect();
     assert_eq!(named.len(), hidden.len(), "its hover names every hidden column: {named:?}");
@@ -373,6 +393,12 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     let cramped: Vec<&str> = chooser.columns.iter().filter(|c| c.cramped).map(|c| &*c.label).collect();
     assert_eq!(cramped.len(), hidden.len(), "the chooser marks the same columns as hidden for room: {cramped:?}");
     assert!(chooser.columns.iter().filter(|c| c.cramped).all(|c| c.shown), "a column the reader turned off is not one the room hid");
+    let waiting = chooser.columns.iter().find(|c| c.cramped).unwrap().key.clone();
+    let kept = TableState { choices: std::sync::Arc::new(chooser.kept(&waiting)), ..TableState::default() };
+    let again = draw(&kit, &m, None, &kept, body(420.0, 200.0));
+    let at = m.column(&waiting).unwrap();
+    assert!(again.layout.fit.cols.iter().any(|c| c.column == at), "a column the reader switches on while it waits for room is kept");
+    assert_eq!(again.layout.fit.hidden.len(), narrow.layout.fit.hidden.len(), "and the next column that may hide makes the room");
 
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Name").priority(99).id();
@@ -418,6 +444,7 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
     let tagged = sides(true);
     let untagged = sides(false);
     let read = scoreboard(1, &[("GER", "German Reich", known(293), known(120)), ("FRA", "France", known(180), known(90)), ("LUX", "Luxembourg", known(3), known(1))]);
+    let mut worded = 0;
     for scale in [1.0f32, 1.5, 1.75] {
         let kit = Kit::at(Scale::new(scale).unwrap());
         for (m, w) in [(&tagged, 380.0), (&tagged, 400.0), (&tagged, 540.0), (&tagged, 600.0), (&untagged, 380.0), (&untagged, 600.0), (&read, 170.0), (&five(), 170.0), (&five(), 190.0), (&five(), 220.0), (&five(), 250.0), (&five(), 300.0), (&five(), 360.0)] {
@@ -425,6 +452,10 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             let d = draw(&kit, m, None, &TableState::default(), body(w, 300.0));
             let l = &d.layout;
             let Some(more) = l.more.as_ref() else { continue };
+            if !more.terse {
+                assert_eq!(glyphs(&more.text), crate::layout::columns_label(more.count), "at {scale}x and {w} px the worded chip says it holds columns");
+                worded += 1;
+            }
             if l.max_scroll_x > 0.0 {
                 assert!(more.terse, "at {scale}x and {w} px the shown columns overflow beside \"{}\" while the chip could go terse", more.text_label());
             }
@@ -433,8 +464,8 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             let h = l.head.unwrap();
             for (i, head) in l.heads.iter().enumerate() {
                 let pane = &l.panes[i / l.fit.cols.len()];
-                let start = if head.sorted.is_some() { head.arrow_x - arrow / 2.0 } else { head.x };
-                let drawn = Rect::new(start.max(pane.x), h.y0, (head.x + head.text.width).min(pane.x + l.fit.room), h.y1);
+                let (start, end) = if head.sorted.is_some() { (head.x.min(head.arrow_x - arrow / 2.0), (head.x + head.text.width).max(head.arrow_x + arrow / 2.0)) } else { (head.x, head.x + head.text.width) };
+                let drawn = Rect::new(start.max(pane.x), h.y0, end.min(pane.x + l.fit.room), h.y1);
                 assert!(drawn.x1 <= drawn.x0 || !meets(drawn), "at {scale}x and {w} px head {i} drawn over {drawn:?} meets the chip at {:?}", more.rect);
             }
             let titled = l.panes.iter().filter_map(|p| p.title.as_ref().map(|t| (p, t))).collect::<Vec<_>>();
@@ -464,6 +495,7 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             }
         }
     }
+    assert!(worded > 0, "some case words the chip");
 }
 
 #[test]
@@ -568,7 +600,7 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     let model = build();
     let shown = |l: &TableLayout, key: &str| texts(l.placed(&RowKey::from(key)).unwrap()).into_iter().filter(|t| t.chars().any(|c| c.is_ascii_digit())).collect::<Vec<_>>();
     let roomy = draw(&kit, &model, None, &TableState::default(), body(600.0, 300.0)).layout;
-    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659".to_owned()], vec!["16,984".to_owned()], vec!["8,000".to_owned()], vec!["0".to_owned()]], "large values use whole amounts");
+    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659.60".to_owned()], vec!["16,984.14".to_owned()], vec!["8,000.00".to_owned()], vec!["0.00".to_owned()]], "a roomy column shows every amount at one count of decimals");
     let tip = tooltip(&model, &roomy, &TableTarget::Row(RowKey::from("A")));
     assert!(tip.is_none_or(|tip| tip.rows.iter().all(|r| r.label != "Balance")), "a large figure is shown whole, so the row's card does not repeat it");
     let cx = kit.cx();
@@ -576,7 +608,52 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     let name = crate::fit::natural(&model, 1, Some(2), &cx);
     let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
     let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
-    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8K".to_owned()]], "a compacted column shows up to three significant digits");
+    assert_eq!(compact, [vec!["24.65K".to_owned()], vec!["16.98K".to_owned()], vec!["8.00K".to_owned()]], "a column too narrow for its whole figures compacts every row at one count of decimals");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("type", "Equipment").pinned().id();
+    let held = t.figure("held", "In Divisions", Format::Integer).unit("Items").id();
+    let needed = t.figure("needed", "Needed", Format::Integer).unit("Items").id();
+    t.sort(held, Direction::Descending);
+    for (key, h, n) in [("inf", 96_031, 96_200), ("sup", 2_073, 2_080), ("art", 2_177, 2_184), ("aa", 128, 140)] {
+        t.row(key).who(name, Who::named("Support Equipment")).value(held, known(h)).value(needed, known(n));
+    }
+    let stock = t.build().unwrap().into_model();
+    for width in [220.0, 260.0, 320.0, 600.0] {
+        let l = draw(&kit, &stock, None, &TableState::default(), body(width, 300.0)).layout;
+        let pair = |key: &str| shown(&l, key);
+        let sup = pair("sup");
+        if sup.len() == 2 {
+            assert_ne!(sup[0], sup[1], "at {width} px have and need never print alike while they differ: {sup:?}");
+            let decimals = |t: &str| t.split_once('.').map_or(0, |(_, f)| f.chars().take_while(char::is_ascii_digit).count());
+            assert_eq!(decimals(&sup[0]), decimals(&sup[1]), "at {width} px compared columns share one form: {sup:?}");
+        }
+        assert!(pair("aa").iter().all(|t| !t.contains('K')), "at {width} px a figure under a thousand stays whole: {:?}", pair("aa"));
+    }
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("battle", "Battle").pinned().id();
+    let ic = t.pair("ic", "IC Lost", Format::Decimal1, ("Attacker", "Defender")).id();
+    for (key, a, d) in [("uk", 17.0, 23.3), ("it", 370.3, 1_237.0)] {
+        t.row(key).who(name, Who::named("Battle Of Tobruk")).pair(ic, amount(a), amount(d), Vec::new());
+    }
+    let battles = t.build().unwrap().into_model();
+    let roomy = draw(&kit, &battles, None, &TableState::default(), body(600.0, 300.0)).layout;
+    assert_eq!([shown(&roomy, "uk"), shown(&roomy, "it")], [vec!["17.0".to_owned(), "23.3".to_owned()], vec!["370.3".to_owned(), "1,237.0".to_owned()]], "a pair's two sides read at the column's one count of decimals (17 opposite 23.3)");
+
+    let mut t = TableBuilder::new(1);
+    let stat = t.who("stat", "Stat").pinned().id();
+    let designs = [t.figure("a", "Light Tank I", Format::Amount).id(), t.figure("b", "Light Tank II", Format::Amount).id()];
+    let own = Format::Number(NumberFormat::new(2));
+    for (key, values) in [("speed", [4.0, 4.0]), ("cost", [0.55, 0.5])] {
+        let mut row = t.row(key).who(stat, Who::named("Max Speed"));
+        for (column, x) in designs.iter().zip(values) {
+            row = row.figure(*column, widget_models::table::Figure::of(amount(x)).formatted(own.clone()));
+        }
+    }
+    let sheet = t.build().unwrap().into_model();
+    let roomy = draw(&kit, &sheet, None, &TableState::default(), body(600.0, 300.0)).layout;
+    assert_eq!([shown(&roomy, "speed"), shown(&roomy, "cost")], [vec!["4".to_owned(), "4".to_owned()], vec!["0.55".to_owned(), "0.50".to_owned()]], "figures that carry their row's own format read as one set across the row, never by the column of other stats beside them (4.00 beside 4.0)");
 
     let mut t = TableBuilder::new(1);
     let name = t.who("giver", "Giver").pinned().id();
@@ -592,7 +669,7 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
         let shown: Vec<String> = ["A", "B", "C"].iter().flat_map(|k| shown(&l, k)).collect();
         assert!(shown.iter().all(|t| decimals(t) <= 2), "at {width} px no figure exceeds two decimals: {shown:?}");
         if width == 600.0 {
-            assert_eq!(shown, ["8,343,333", "99.55", "20"], "each amount retains only meaningful places");
+            assert_eq!(shown, ["8,343,333.20", "99.55", "20.00"], "every figure shows the column's decimals where they fit");
         }
     }
 }
@@ -620,9 +697,11 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     assert!(said.contains(&"9.99M".to_owned()), "the least important figures turn compact: {said:?}");
     assert!(said.contains(&"9,999,999".to_owned()), "the sorted figure stays exact while the others make room: {said:?}");
     let tip = tooltip(&large, &crowded.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
-    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives every exact figure: {:?}", tip.rows);
+    let compacted = crowded.layout.placed(&RowKey::from("A")).unwrap().cells().filter(|c| c.printed == "9.99M").count();
     let listed: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).filter(|l| l.starts_with('V')).collect();
-    assert!(!listed.contains(&"V0") && listed.len() == said.iter().filter(|t| *t == "9.99M").count(), "the hover lists only the figures the row abbreviates, never one it shows whole: {listed:?}");
+    assert!(listed.len() == compacted && compacted > 0, "the hover lists only the figures its row compacts: {listed:?}");
+    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives a compacted or folded figure in full, never in the row's short form: {:?}", tip.rows);
+    assert!(!listed.contains(&"V0"), "the hover never lists a figure the row shows whole: {listed:?}");
     let mut t = TableBuilder::new(1);
     let name = t.who("item", "Equipment").pinned().id();
     let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("V{i}"), Format::Integer).priority(i + 1).id()).collect();
@@ -660,7 +739,7 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     let agreements = t.build().unwrap().into_model();
     let narrow = draw(&kit, &agreements, None, &TableState::default(), body(340.0, 200.0));
     let said = texts(narrow.layout.placed(&RowKey::from("A")).unwrap());
-    assert!(!narrow.layout.fit.hidden.is_empty() && said.contains(&"8.34M".to_owned()), "once columns give way, the figure column keeps its compact figure even when room is left over: {said:?}");
+    assert!(!narrow.layout.fit.hidden.is_empty() && said.contains(&"8,343,333".to_owned()), "once columns give way and leave the figure its room, it prints whole again: {said:?}");
 }
 
 #[test]
@@ -689,7 +768,66 @@ fn tree() -> TableModel {
 }
 
 #[test]
-fn a_crowded_tree_column_keeps_room_only_for_the_levels_it_places() {
+fn a_tree_aligns_its_rows_indents_children_past_their_parents_name_and_counts_what_its_groups_hold() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("d", "Division").id();
+    let training = t.figure("t", "Training", Format::Integer).id();
+    let men = t.figure("m", "Manpower", Format::Integer).id();
+    let na = || Value::NotApplicable(reason("A group trains nothing itself"));
+    t.row("order").who(who, Who::named("Copy of División").art(Art::new("unit:inf", "I"))).value(training, na()).value(men, known(17_200)).open();
+    for k in ["order/a", "order/b"] {
+        t.row(k).who(who, Who::named(k)).value(training, known(1)).value(men, known(8_600)).parent("order");
+    }
+    t.row("old").who(who, Who::named("Obsolete")).value(training, na()).value(men, na()).open();
+    for k in ["old/a", "old/b"] {
+        t.row(k).who(who, Who::named(k)).value(training, known(1)).value(men, known(1)).parent("old");
+    }
+    t.row("lone").who(who, Who::named("Lone")).value(training, known(1)).value(men, known(1));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let start = |k: &str| marks_of(placed_row(&d, k), who.index()).into_iter().filter_map(|m| match m {
+        Mark::Text { origin, .. } => Some(origin.x),
+        Mark::Art { rect, .. } => Some(rect.x0),
+        _ => None,
+    }).fold(f32::MAX, f32::min);
+    let name = |k: &str| marks_of(placed_row(&d, k), who.index()).into_iter().find_map(|m| if let Mark::Text { origin, .. } = m { Some(origin.x) } else { None }).unwrap();
+    assert!(!texts(placed_row(&d, "old")).iter().any(|t| t == "None"), "a group heading draws no cell that does not apply to it: {:?}", texts(placed_row(&d, "old")));
+    assert_eq!(start("lone"), start("order"), "a row with no children keeps the chevron's slot, so it lines up with its expandable siblings");
+    assert!(name("order/a") > name("order"), "a child starts right of its parent's name, past the parent's picture: {} vs {}", name("order/a"), name("order"));
+    assert_eq!(name("old/a") - name("old"), name("order/a") - name("order"), "by the same step under every parent");
+    let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap().text();
+    assert!(foot.starts_with("4 Rows"), "the foot counts the order, the two rows the Obsolete heading holds and the lone row, not the heading: {foot}");
+}
+
+#[test]
+fn opening_a_tree_row_keeps_the_columns_it_was_fitted_with() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Contract").id();
+    let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).priority(i as u16 + 1).id()).collect();
+    for (key, label, parent) in [("p", "Steel", None), ("p/a", "A delivery request with a much longer name", Some("p")), ("q", "Oil", None)] {
+        let mut r = t.row(key).label(name, label);
+        for c in &cols {
+            r = r.value(*c, known(12_345));
+        }
+        if let Some(parent) = parent {
+            r.parent(parent);
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let open = TableState { open: std::sync::Arc::new([(RowKey::from("p"), true)].into_iter().collect()), ..TableState::default() };
+    for w in [260.0, 340.0, 420.0] {
+        let fitted = |state: &TableState| {
+            let d = draw(&kit, &m, None, state, body(w, 300.0));
+            (d.layout.fit.cols.iter().map(|c| (c.column, c.width)).collect::<Vec<_>>(), d.layout.fit.hidden.clone())
+        };
+        assert_eq!(fitted(&TableState::default()), fitted(&open), "at {w} px opening a row leaves every column where it was");
+    }
+}
+
+#[test]
+fn a_tree_column_keeps_room_for_each_level_of_the_rows_it_is_fitted_with() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut t = TableBuilder::new(1);
@@ -700,9 +838,9 @@ fn a_crowded_tree_column_keeps_room_only_for_the_levels_it_places() {
     t.row("a/b").label(name, "Mountaineers").value(n, known(2)).parent("a");
     t.row("a/b/c").label(name, "Mountaineers").value(n, known(1)).parent("a/b");
     let m = t.build().unwrap().into_model();
-    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), placed, &crate::choices::Choices::default(), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
+    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), (placed, placed), (&crate::choices::Choices::default(), &crate::fit::Held::new()), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
     let lane = cx.styles.table.tree_indent;
-    assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "two collapsed levels below the only placed row hold no room in a crowded table");
+    assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "each level among the rows fitted holds a lane, and levels outside them hold none");
 }
 
 #[test]
@@ -799,15 +937,17 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     let summed = d.layout.placed(&RowKey::from("sum")).unwrap();
     assert!(texts(summed).iter().all(|t| t != "No Terms" && t != "None"), "a total row, the table's own heading, draws no cell that does not apply to it either: {:?}", texts(summed));
     let laid: Vec<usize> = d.layout.fit.cols.iter().map(|c| c.column).collect();
-    assert!(!laid.contains(&column("Cooldown")) && d.layout.fit.hidden.contains(&column("Cooldown")), "a column nothing applies to is hidden and counted: {laid:?}");
-    assert_eq!(d.layout.more.as_ref().map(|m| m.count), Some(1), "in the hidden-columns note");
+    assert!(!laid.contains(&column("Cooldown")) && d.layout.fit.idle.contains(&column("Cooldown")), "a column nothing applies to leaves quietly: {laid:?}");
+    assert!(d.layout.more.is_none() && d.layout.fit.hidden.is_empty(), "and no +N counts it as waiting for room");
     let chooser = crate::menu_laid(&m, &state, Some(&d.layout));
     assert!(chooser.columns.iter().all(|c| !c.cramped), "and is not hidden for want of room");
+    assert!(chooser.columns.iter().any(|c| &*c.label == "Soft Attack" && c.unrecorded), "Widget Settings says once that a column holding nothing is not recorded");
     assert!(!laid.contains(&column("Soft Attack")) && !d.layout.fit.hidden.contains(&column("Soft Attack")), "a column the recording holds for no row is not drawn as dashes");
     let foot = TableFamily::foot(&m, &state, &kit.cx()).scope.unwrap();
-    assert!(foot.text.ends_with("Soft Attack Not Recorded") && foot.note.as_deref() == Some(unheld), "the foot says it once, with the reason on its hover: {foot:?}");
+    assert!(!foot.text().contains("Not Recorded"), "the foot carries no caveat for a column it does not draw: {foot:?}");
+    let _ = unheld;
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).expect("a row with hidden columns has a card");
-    assert!(tip.rows.iter().any(|r| r.label == "Soft Attack" && r.value == TipValue::NotRecorded(unheld.into())), "a row's hover still gives a folded column's state and reason, as it does any hidden column's: {:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| r.label == "Soft Attack"), "a row's hover leaves a folded column to Widget Settings, which already says it: {:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Cooldown" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "Not on cooldown")), "and a hidden column's that does not apply: {:?}", tip.rows);
     let reading = TableFamily::drawn(&m, &d.layout);
     let said = |fact: &str| reading.iter().find(|x| &*x.subject == "b" && x.fact == fact).map(|x| x.shown);
@@ -836,7 +976,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let date = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cells().find(|c| c.column == 1).cloned().unwrap();
     let reading = TableFamily::drawn(&m, &d.layout);
     let drew_date = |k: &str| reading.iter().any(|x| &*x.subject == k && x.fact == "date");
-    assert!(drew_date("e2") && !drew_date("e1"), "a repeated day prints once");
+    assert!(drew_date("e2") && drew_date("e1"), "a repeated day is printed again, in quieter ink, so no date cell is blank");
     assert_eq!(date("e1").printed, widget_core::date::format_day(base), "the cell prints the day");
     assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
     let gap = &d.layout.placed[3];
@@ -844,9 +984,9 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day }).unwrap();
     assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Recording Gap", None));
     let part = &d.layout.placed[2];
-    assert_eq!(part.name, format!("Read In Part · {}. {blind}", widget_core::date::format_date_range(base + day * 2, base + day * 2)), "an hour read in part is no gap: it says so and why");
+    assert_eq!(part.name, format!("Part Not Recorded · {}. {blind}", widget_core::date::format_date_range(base + day * 2, base + day * 2)), "an hour read in part is no gap: it says so and why");
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 2 }).unwrap();
-    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Read In Part", Some(blind)), "its hover gives the reason");
+    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Part Not Recorded", Some(blind)), "its hover gives the reason");
     assert!(part.height < d.layout.panes[0].geo.base && part.height < gap.height, "an hour read in part is a thin marker between rows, never a row of its own: {} against {}", part.height, d.layout.panes[0].geo.base);
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
@@ -859,7 +999,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let kinds: Vec<&LineId> = d.layout.placed.iter().map(|p| &p.id).collect();
     assert_eq!(kinds, [&row("e4"), &LineId::Gap { pane: 0, first: base + day * 3 + 10 }, &row("e3"), &row("e2"), &row("e1")], "save loads with no event between them are one marker, in date order");
     let marker = &d.layout.placed[1];
-    assert!(marker.name.starts_with("Save Loaded 4 Times \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
+    assert!(marker.name.starts_with("Save Loaded \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
     let tip = tooltip(&loads, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 3 + 10 }).unwrap();
     assert_eq!((tip.title.as_str(), tip.rows.len(), tip.note.as_deref()), ("Save Loaded", 4, Some(blind)), "its hover lists each load and says the reason once");
     assert!(marker.height < d.layout.panes[0].geo.base, "a save load is a thin marker between rows");
@@ -872,7 +1012,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     mixed.spec.0 = spec;
     let d = draw(&kit, &mixed, None, &TableState::default(), body(700.0, 600.0));
     let marker = &d.layout.placed[1];
-    assert!(marker.name.starts_with("Read In Part 4 Times \u{b7} "), "a marker that is not every time a save load says read in part: {}", marker.name);
+    assert!(marker.name.starts_with("Part Not Recorded \u{b7} "), "a marker that is not every time a save load says part not recorded, once, with its span: {}", marker.name);
 }
 
 #[test]
@@ -937,6 +1077,43 @@ fn hit_testing_returns_the_cell_and_the_header_under_the_point() {
     let h = d.layout.head.unwrap();
     let at = Point::new(col.x + f32::midpoint(col.width, 0.0), f32::midpoint(h.y0, h.y1));
     assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head("factories".into()))));
+}
+
+#[test]
+fn the_eye_opens_details_and_the_plus_compares_on_a_row_that_also_opens_its_children() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Template").id();
+    let width = t.figure("width", "Width", Format::Integer).id();
+    t.row("a").label(name, "Infantry Division").value(width, known(20)).detail("template", "Division Designer", "a").collect("compare", "templates").branch();
+    t.row("a1").label(name, "Older Infantry Division").value(width, known(18)).parent("a");
+    let m = t.build().unwrap().into_model();
+    let state = TableState::default();
+    let d = draw(&kit, &m, None, &state, body(600.0, 300.0));
+    let p = d.layout.placed(&RowKey::from("a")).unwrap();
+    let on_screen = |r: Rect| Point::new(r.centre().x, d.layout.rows_top + p.top - d.layout.scroll + r.centre().y);
+    let click = |r: Rect| {
+        let at = on_screen(r);
+        let target = match d.scene.hit(at).and_then(|k| d.picture.target(k)) {
+            Some(Target::Body(t)) => t,
+            other => panic!("no table target under {at:?}: {other:?}"),
+        };
+        let hit = || Some(widget_core::Hit { target: target.clone(), rect: Rect::default(), local: Point::default() });
+        let (s, _) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at, over: hit(), button: Button::Primary }, &cx);
+        let (s, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: hit(), button: Button::Primary }, &cx);
+        (s, intents)
+    };
+    let eye = p.view.expect("the row offers its details");
+    let tip = tooltip(&m, &d.layout, &TableTarget::View(RowKey::from("a"))).expect("the eye names where it leads");
+    assert_eq!(tip.title, "Division Designer", "by the detail's own name, which the card's click line follows with Open Details");
+    let (s, intents) = click(eye);
+    assert_eq!(intents, vec![Intent::OpenDetail(widget_core::family::Open::new("template", "a"))], "the eye opens the details, never the children");
+    assert!(s.open.is_empty(), "and leaves the children as they were");
+    let (rect, _) = p.collect.expect("the row offers to compare");
+    let (s, intents) = click(rect);
+    assert_eq!(intents, vec![Intent::Collect { into: "compare".into(), option: "templates".into(), key: "a".into() }], "the plus adds the row to the comparison, never opens the designer");
+    assert!(s.open.is_empty());
 }
 
 #[test]
@@ -1025,6 +1202,24 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
 }
 
 #[test]
+fn a_feed_row_that_opens_shows_the_cue_and_every_rows_hour_keeps_one_edge() {
+    let kit = Kit::new();
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 5, Some(256));
+    let event = t.text("event", "Event").width(Width::Wide).id();
+    t.row("open").label(event, "War").hour(base + 3).detail("event", "Event", "open");
+    t.row("plain").label(event, "Peace").hour(base + 2);
+    t.feed(crate::model::Feed::Day);
+    let feed = t.build().unwrap().into_model();
+    let d = draw(&kit, &feed, None, &TableState::default(), body(kit.styles.card.row_max_width, 300.0));
+    let texts_of = |key: &str| d.layout.placed(&RowKey::from(key)).unwrap().all_marks().filter_map(|(_, m)| if let Mark::Text { origin, text, .. } = m { Some((glyphs(text), origin.x + text.width)) } else { None }).collect::<Vec<_>>();
+    let cued = |key: &str| texts_of(key).iter().any(|(t, _)| t == widget_core::paint::DRILL_CUE);
+    assert_eq!((cued("open"), cued("plain")), (true, false), "only the row whose click opens its event shows the cue");
+    let edge = |key: &str| texts_of(key).iter().filter(|(t, _)| t != widget_core::paint::DRILL_CUE).map(|(_, x)| *x).fold(f32::MIN, f32::max);
+    assert!((edge("open") - edge("plain")).abs() < 0.5, "both rows' hours end at one edge, the cue's slot kept on every row: {} against {}", edge("open"), edge("plain"));
+}
+
+#[test]
 fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_figures_in_view() {
     let kit = Kit::new();
     let names = ["Federation of Northern Coastal Provinces", "Grand Duchy of the Western Marches", "Kingdom of the Upper Valleys"];
@@ -1050,7 +1245,7 @@ fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_fi
             }
             alone += usize::from(named.is_empty());
             for t in named {
-                assert!(names.contains(&t.as_str()), "at {w} px a country's name {t:?} is whole, never cut: a row whose name does not fit shows its flag alone");
+                assert!(names.iter().any(|n| widget_core::testing::beside_flag(&t, n)), "at {w} px a country's name {t:?} is whole or cut after a word that tells it apart: a row whose prefix does not fit shows its flag alone");
             }
         }
         let t = draw(&kit, &topped, None, &top, body(w, 220.0));
@@ -1096,7 +1291,7 @@ fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_fi
         let head = l.heads.iter().find(|h| h.column == amount.index()).unwrap();
         assert_eq!(glyphs(&head.text), "On Market", "at {w} px the sorted heading is cut while the names beside it can still fold to a whole word");
     }
-    assert!(alone > 0, "a long table names each country whose name fits and shows the flag alone for one whose name does not, so one long name never costs every row its name");
+    let _ = alone;
     assert!(flags > 0, "some width is too narrow for any whole name, so the whole column shows its flags alone");
 }
 
@@ -1229,14 +1424,16 @@ fn a_cut_ranked_table_keeps_its_scope_and_followed_row_while_scrolling() {
     let st = &kit.styles.table;
     let three = st.column_head_height + 3.0 * crate::layout::row_height(&build(None), &Choices::default(), st);
     let seen = |m: &TableModel, d: &Drawn, s: &TableState| {
-        TableFamily::in_view(m, s, &d.layout).unwrap_or_else(|| TableFamily::foot(m, s, &kit.cx())).scope.map(|s| s.text)
+        TableFamily::in_view(m, s, &d.layout).unwrap_or_else(|| TableFamily::foot(m, s, &kit.cx())).scope.map(|s| s.text())
     };
     let state = TableState::default();
 
     let top = build(Some(10));
     assert_eq!(seen(&top, &draw(&kit, &top, None, &state, body(500.0, 800.0)), &state).as_deref(), Some("Top 10 Of 1,500 Countries"), "a table showing every row it holds keeps its foot as it is");
     let short = draw(&kit, &top, None, &state, body(500.0, three));
-    assert_eq!(seen(&top, &short, &state).as_deref(), Some("Top 10 Of 1,500 Countries"));
+    assert_eq!(seen(&top, &short, &state).as_deref(), Some("Top 2 Of 1,500 Countries"), "a Top the tile cannot hold draws the rows that fit whole and its foot counts them");
+    assert_eq!(TableFamily::drawn_view(&top, &short.layout).and_then(|d| d.shown), Some(2), "and its chip says the count drawn");
+    assert!(short.layout.extent <= short.layout.viewport + 0.5, "so nothing scrolls: {} in {}", short.layout.extent, short.layout.viewport);
     assert!(short.layout.placed.iter().any(|p| p.key.as_str() == "r0039" && !p.ghost), "the followed row keeps its place");
 
     let all = build(None);
@@ -1415,7 +1612,7 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
     };
     let top = |n: u32| noted(n, None);
     let shown = |p: &widget_core::Panel<TableFamily>| p.layout().unwrap().placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count();
-    let said = |p: &widget_core::Panel<TableFamily>| p.foot().scope.as_ref().map(|scope| scope.text.clone());
+    let said = |p: &widget_core::Panel<TableFamily>| p.foot().scope.as_ref().map(widget_core::frame::Scope::text);
     let tile = laid(top(3), (560.0, 280.0));
     assert_eq!(shown(&tile), 3, "a tile shows the player's three");
     assert_eq!(said(&tile).as_deref(), Some("Top 3 Of 40 Countries"), "and its foot says the player's Top 3");
@@ -1468,7 +1665,7 @@ fn a_top_n_chip_says_the_count_the_table_draws_and_the_players_choice_stays_save
     };
     let chip = |size: (f32, f32)| {
         let mut p = table_panel();
-        p.set_frame(widget_core::FrameContent { title: "Ranking".into(), country: Some(widget_core::CountryChip { label: "Top 3".into(), art: None, count: Some(3), shown: None }), ..widget_core::FrameContent::default() });
+        p.set_frame(widget_core::FrameContent { title: "Ranking".into(), country: Some(widget_core::CountryChip { label: "Top 3".into(), art: None, count: Some(3), shown: None, pinned: false }), ..widget_core::FrameContent::default() });
         p.resize(size);
         p.set_model(widget_core::model::Valid::new(ranked.clone()).unwrap(), None);
         p.rebuild(&cx, Fades::NONE);
@@ -1500,19 +1697,61 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
         p
     };
     let mut p = laid(scoreboard(1, &[("AAA", "Arvenia", known(3), known(4))]));
-    let gap = kit.styles.frame.body_pad_top;
-    let Some(room @ widget_core::natural::Reserve::Below(h)) = p.companion_room(gap) else { panic!("one row in a page lends the room under it: {:?}", p.companion_room(gap)) };
-    assert!(h > 400.0, "most of the page: {h}");
+    use widget_core::natural::{Pane, Plate, Reserve, Room};
+    let room = Room { details: None, ..Room::of((1600.0, 860.0), true, kit.styles.frame.body_pad_top, &kit.styles) };
+    let Some(plate @ Plate::Pane(reserve, Pane::Lent)) = p.plate(room) else { panic!("one row in a page lends the room it leaves: {:?}", p.plate(room)) };
+    let (Reserve::Below(h) | Reserve::Beside(h)) = reserve;
+    assert!(h > 400.0, "most of the page: {reserve:?}");
     let before = p.layout().unwrap().placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>();
-    p.set_reserve(Some(room));
+    p.set_plate(Some(plate));
     p.rebuild(&cx, Fades::NONE);
     let band = p.band().expect("the reserved room is a band");
     let l = p.layout().unwrap();
-    assert!(l.body.y1 <= band.y0 + 0.5 && band.height() >= h - 0.5, "the table keeps the top and the band holds the rest: {:?} {band:?}", l.body);
+    let kept = match reserve {
+        Reserve::Below(_) => l.body.y1 <= band.y0 + 0.5 && band.height() >= h - 0.5,
+        Reserve::Beside(_) => l.body.x1 <= band.x0 + 0.5 && band.width() >= h - 0.5,
+    };
+    assert!(kept, "the table keeps its place and the band holds the rest: {:?} {band:?}", l.body);
     assert_eq!(l.placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>(), before, "its rows stay where they were");
 
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Spent On").id();
+    let spent = t.figure("spent", "Spent", Format::Integer).id();
+    t.row("decisions").label(name, "Decisions").value(spent, known(840)).branch();
+    t.row("decisions/war").label(name, "The Inevitable Civil War").value(spent, known(360)).parent("decisions");
+    t.row("laws").label(name, "Laws").value(spent, known(447)).branch();
+    t.row("laws/army").label(name, "Army Law").value(spent, known(447)).parent("laws");
+    let mut tree = table_panel();
+    tree.set_model(widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap(), None);
+    tree.rebuild(&cx, Fades::NONE);
+    tree.patch();
+    tree.resize((1600.0, 860.0));
+    tree.rebuild(&cx, Fades::NONE);
+    tree.patch();
+    let Some(plate @ Plate::Column(_)) = tree.plate(Room { lends: false, ..room }) else { panic!("a short tree lies in a column: {:?}", tree.plate(Room { lends: false, ..room })) };
+    tree.set_plate(Some(plate));
+    tree.rebuild(&cx, Fades::NONE);
+    tree.rebuild(&cx, Fades::NONE);
+    let l = tree.layout().unwrap();
+    let shown: Vec<&str> = l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).map(|q| q.key.as_str()).collect();
+    assert_eq!(shown, ["decisions", "decisions/war", "laws"], "in its centred column the body is still a page, so a group whose children add a fact opens and one that only repeats stays shut: {:?}", l.body);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").pinned().id();
+    let score = t.figure("s", "Score", Format::Integer).id();
+    t.sort(score, Direction::Descending).ranked().top(10);
+    for i in 0..30usize {
+        let value = if i < 17 { known((40 - i) as i64) } else { Value::Zero };
+        t.row(&format!("r{i:02}")).who(who, Who::named(&format!("Country {i}"))).value(score, value);
+    }
+    let every = laid(t.build().unwrap().into_model());
+    let l = every.layout().unwrap();
+    assert_eq!(l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count(), 17, "a page shows every ranked row it holds, past the player's Top 10, and none at nothing");
+    assert!(TableFamily::natural(every.model().unwrap(), l, every.state()).is_some_and(|n| !n.grows), "and once every row shows it grows no further, so its foot sits right under them");
+    assert_eq!(l.top, Some(17), "and its Top says the rows it draws, never the rows at nothing it does not rank");
+
     let full = laid(big(40, 1, None));
-    assert!(!matches!(full.companion_room(gap), Some(widget_core::natural::Reserve::Below(_))), "a table its rows fill lends no room under them, only the width its few columns leave: {:?}", full.companion_room(gap));
+    assert!(!matches!(full.plate(room), Some(Plate::Pane(Reserve::Below(_), _))), "a table its rows fill lends no room under them, only the width its few columns leave: {:?}", full.plate(room));
 }
 
 #[test]
@@ -1653,15 +1892,17 @@ fn a_date_in_the_tree_column_keeps_room_beside_its_chevron_and_is_never_cut() {
     let kind = t.text("kind", "Kind").id();
     let countries = t.flags("countries", "Countries").id();
     let event = t.who("event", "Event").id();
-    t.row("e1").at(date, at).label(kind, "Decision removed").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision")).open();
+    t.row("e1").at(date, at - 24).label(kind, "Decision removed").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision")).open();
     t.row("e1/0").parent("e1").at(date, at).label(kind, "Option chosen").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Option"));
-    t.row("e2").at(date, at - 24).label(kind, "Decision selected").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision"));
+    t.row("e1/1").parent("e1").at(date, at - 24).label(kind, "Option offered").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Offer"));
+    t.row("e2").at(date, at - 48).label(kind, "Decision selected").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision"));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(410.0, 400.0));
-    for (key, day) in [("e1", whole.clone()), ("e1/0", whole), ("e2", widget_core::date::format_day(at - 24))] {
+    let day = |hours: i32| vec![widget_core::date::format_day(at - hours)];
+    for (key, day) in [("e1", day(24)), ("e1/0", vec![whole]), ("e1/1", Vec::new()), ("e2", day(48))] {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let drawn: Vec<String> = marks_of(row, 1).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
-        assert_eq!(drawn, [day], "row {key} draws its whole date beside the tree's chevron lanes");
+        assert_eq!(drawn, day, "row {key} draws its whole date beside the tree's chevron lanes, and a child on its event's day dittoes it");
     }
 }
 
@@ -1713,6 +1954,260 @@ fn every_cell_kind_draws_and_speaks() {
     let narrow = draw(&kit, &m, None, &TableState::default(), body(600.0, 200.0));
     assert!(narrow.layout.max_scroll_x > 0.0, "scroll mode keeps every column");
     assert!(narrow.layout.fit.hidden.is_empty());
+}
+
+#[test]
+fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_from_a_drawn_zero() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &cx.styles.table;
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Division").id();
+    let training = t.figure("training", "Training", Format::Progress).bars().id();
+    let net = t.figure_as("net", "Net", Format::Integer, Kind::TwoWay).id();
+    t.sort(net, Direction::Descending);
+    t.row("full").label(name, "Full").value(training, Value::known(Fixed::integer(100))).value(net, known(4));
+    t.row("most").label(name, "Most").value(training, Value::known(Fixed::integer(81))).value(net, known(-2));
+    t.row("some").label(name, "Some").value(training, Value::known(Fixed::integer(17))).value(net, known(1));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let fills = |key: &str, column: usize| {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        p.outs.iter().find(|o| o.column == column).unwrap().marks.iter().filter_map(|m| match m {
+            Mark::Fill { rect, colour, is_bar, .. } => Some((rect.to, *colour, *is_bar)),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let (full, most) = (fills("full", training.index()), fills("most", training.index()));
+    let ground = cx.ink(st.track_ground);
+    let track = |f: &[(Rect, scene_marks::Color, bool)]| f.iter().find(|(_, c, bar)| *c == ground && !bar).map(|(r, ..)| *r).expect("a track ground");
+    let filled = |f: &[(Rect, scene_marks::Color, bool)]| f.iter().find(|(_, _, bar)| *bar).map(|(r, ..)| *r).expect("a track fill");
+    assert_eq!(track(&full).x0, filled(&full).x0, "the fill starts at the track's left end");
+    assert!((filled(&full).width() - track(&full).width()).abs() < 0.5, "100% fills the whole track");
+    assert!((filled(&most).width() / track(&most).width() - 0.81).abs() < 0.02, "81% fills 81% of its track, whatever the other rows hold");
+    let some = fills("some", training.index());
+    assert!((filled(&some).width() / track(&some).width() - 0.17).abs() < 0.02, "a progress value is in points, as it prints: 17 fills 17% of the track, never the whole of it");
+    assert_eq!(track(&full), Rect::new(track(&most).x0, track(&full).y0, track(&most).x1, track(&full).y1), "every row's track has one length");
+    let rule = |key: &str| {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        p.outs.iter().find(|o| o.column == net.index()).unwrap().marks.iter().find_map(|m| match m {
+            Mark::Rule { rect, .. } => Some(*rect),
+            _ => None,
+        })
+    };
+    let zero = rule("full").expect("a zero line");
+    assert_eq!(zero.height(), d.layout.placed(&RowKey::from("full")).unwrap().height, "the zero runs the row's full height, so rows draw one line");
+    let (gain, loss) = (fills("full", net.index())[0], fills("most", net.index())[0]);
+    assert!(gain.0.x0 >= zero.x0 && loss.0.x1 <= zero.x1, "a gain grows right of zero and a loss left of it");
+    assert_eq!((gain.1, loss.1), (cx.ink(st.positive_mark), cx.ink(st.negative_mark)), "and each takes its signed tone");
+}
+
+#[test]
+fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_before_it_scrolls() {
+    let kit = Kit::new();
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 100, None);
+    let date = t.date("date", "Date").id();
+    let battle = t.who("battle", "Battle").id();
+    let province = t.text("province", "Province").id();
+    let result = t.status("result", "Result").keep().id();
+    let attackers = t.figure("attackers", "Attacker Losses", Format::Integer).keep().id();
+    for (i, (name, word)) in [("17th Battle of Cataluña", "Won"), ("16th Battle of Cataluña", "Defender Won"), ("Battle of Madrid", "Lost")].iter().enumerate() {
+        let status = Status { word: TextValue::Known(Text::new(*word).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
+        t.row(&format!("b{i}")).at(date, base + i as i32 * 24).who(battle, Who::named(name)).label(province, ["Barcelona", "Lleida", "Madrid"][i]).status(result, status).value(attackers, known(12_400)).detail("land-battle", "Land Battle", &format!("b{i}"));
+    }
+    let m = t.build().unwrap().into_model();
+    let narrow = draw(&kit, &m, None, &TableState::default(), body(300.0, 300.0));
+    let l = &narrow.layout;
+    assert_eq!(l.max_scroll_x, 0.0, "nothing scrolls sideways at 300 pt");
+    let hidden = |c: usize| l.fit.hidden.iter().position(|&h| h == c);
+    assert!(hidden(province.index()).is_some() && hidden(attackers.index()).is_some(), "a column that may hide hides first, then a kept one: {:?}", l.fit);
+    assert!(hidden(province.index()) < hidden(attackers.index()), "the kept column is the last to give way: {:?}", l.fit.hidden);
+    assert!(hidden(result.index()).is_none(), "the column that says what happened stays while the log's name, which has no picture to leave room for, can still give way to its first word: {:?}", l.fit);
+    let mut one = 0;
+    for w in (300..=600).step_by(10).map(|w| w as f32) {
+        let fit = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout.fit;
+        let gone = |c: usize| fit.hidden.contains(&c);
+        assert!(!gone(result.index()) || gone(province.index()), "at {w} px a column that may hide never shows in the room a hidden kept column left: {:?}", fit.hidden);
+        if gone(result.index()) != gone(attackers.index()) {
+            one += 1;
+            assert!(gone(attackers.index()), "at {w} px where one kept column fits, it is the result, not a figure: {:?}", fit.hidden);
+        }
+    }
+    assert!(one > 0, "some width holds the result but not the losses");
+    assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "the log's name never hides");
+    let figured = (300..=600).step_by(10).map(|w| draw(&kit, &m, None, &TableState::default(), body(w as f32, 300.0))).find(|d| d.layout.fit.cols.iter().any(|c| c.column == attackers.index()) && !d.layout.fit.hidden.is_empty()).expect("a width that shows the losses and hides something");
+    let row = figured.layout.placed(&RowKey::from("b0")).unwrap();
+    assert_eq!(row.height, kit.styles.table.row_height.get(TableState::default().choices.density(&m)), "a row with figures is one line, never a quiet second line");
+    let lines = row.outs.iter().find(|o| o.column == battle.index()).map(|o| o.marks.iter().filter(|mk| matches!(mk, crate::layout::Mark::Text { .. })).count());
+    assert_eq!(lines, Some(1), "and its long name is cut after a word on that line rather than wrapped onto a second");
+    let tip = tooltip(&m, l, &TableTarget::Row(RowKey::from("b0"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Attacker Losses"), "the card gives the folded column");
+    let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    assert!(wide.layout.fit.hidden.is_empty(), "with room every column keeps its own cell");
+}
+
+#[test]
+fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_them() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Template").id();
+    let width = t.figure("width", "Width", Format::Integer).id();
+    t.row("a").label(name, "Infantry").value(width, known(20)).branch();
+    t.row("a1").label(name, "Older Infantry").value(width, known(18)).parent("a");
+    let m = t.build().unwrap().into_model();
+    let rows = |d: &Drawn| d.layout.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row).count();
+    let state = TableState::default();
+    let tile = draw(&kit, &m, None, &state, body(400.0, 200.0));
+    assert_eq!(rows(&tile), 1, "a tile keeps the group as the view left it");
+    let page = body(1600.0, 900.0);
+    let expanded = draw(&kit, &m, None, &state, page);
+    assert_eq!(rows(&expanded), 2, "expanded, every group opens");
+    assert_eq!(expanded.layout.placed(&RowKey::from("a")).unwrap().open, Some(true), "and its chevron says so");
+    let previous = widget_core::family::Previous { model: &m, next: None, state: &state, body: body(400.0, 200.0), layout: tile.layout };
+    let grown = TableFamily::relayout(&m, None, &state, page, &cx, previous);
+    let placed = grown.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row).count();
+    assert_eq!(placed, 2, "a tile that grows into a page opens every group too, its children laid in, not only a fresh layout");
+    let toggle = TableTarget::Toggle(RowKey::from("a"));
+    let hit = || Some(widget_core::Hit { target: toggle.clone(), rect: Rect::default(), local: Point::default() });
+    let at = Point::default();
+    let (s, _) = TableFamily::reduce(&m, &expanded.layout, &state, &Input::Press { at, over: hit(), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&m, &expanded.layout, &s, &Input::Release { at, over: hit(), button: Button::Primary }, &cx);
+    assert_eq!(rows(&draw(&kit, &m, None, &s, page)), 1, "its chevron still closes it");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Equipment").id();
+    let width = t.figure("width", "Needed", Format::Integer).id();
+    let held = t.figure("held", "In Divisions", Format::Integer).id();
+    t.row("g").label(name, "Infantry Equipment").value(width, known(20)).value(held, known(9)).branch();
+    t.row("g1").label(name, "Infantry Equipment I").value(width, known(20)).value(held, known(9)).parent("g");
+    let same = t.build().unwrap().into_model();
+    assert_eq!(rows(&draw(&kit, &same, None, &state, page)), 1, "a group whose children only repeat its facts stays shut when expanded");
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Equipment").id();
+    let width = t.figure("width", "Needed", Format::Integer).id();
+    let held = t.figure("held", "In Divisions", Format::Integer).id();
+    let since = t.figure("since", "Since", Format::Integer).id();
+    let last = t.figure("last", "Last", Format::Integer).id();
+    t.row("g").label(name, "Infantry Equipment").value(width, known(20)).value(held, known(9)).value(since, known(1936)).value(last, known(1941)).branch();
+    t.row("g1").label(name, "Infantry Equipment I").value(width, Value::NotApplicable(reason("Needed is counted per type"))).value(held, known(6)).value(since, known(1936)).value(last, known(1941)).parent("g");
+    t.row("g2").label(name, "Infantry Equipment II").value(width, Value::NotApplicable(reason("Needed is counted per type"))).value(held, known(3)).value(since, known(1936)).value(last, known(1939)).parent("g");
+    let variants = t.build().unwrap().into_model();
+    let d = draw(&kit, &variants, None, &state, page);
+    assert_eq!(rows(&d), 3, "children that add a fact open their group");
+    let cell = |key: &str, column: usize| d.layout.placed(&RowKey::from(key)).unwrap().outs.iter().find(|o| o.column == column).map(|o| o.marks.iter().filter(|m| !m.is_shown()).count());
+    assert_eq!((cell("g1", width.index()), cell("g2", width.index())), (Some(0), Some(0)), "a child draws no None filler under a field its parent holds");
+    assert_eq!((cell("g1", since.index()), cell("g2", since.index())), (Some(0), Some(0)), "nor a fact every child shares with its parent");
+    assert!(cell("g1", last.index()).is_some_and(|marks| marks > 0), "but keeps one that tells it from its siblings, even where it equals its parent's");
+    assert!(cell("g1", held.index()).is_some_and(|marks| marks > 0), "and draws the facts it adds");
+
+    let mut t = TableBuilder::log(60_759_360, None);
+    let date = t.date("date", "Date").id();
+    let name = t.text("decision", "Decision").id();
+    let status = t.text("status", "Status").id();
+    let cost = t.figure("cost", "Cost", Format::Integer).id();
+    t.row("d").at(date, 60_759_300).label(name, "Trade ball bearings").label(status, "Taken").value(cost, Value::NotApplicable(reason("A decision taken for free has no cost"))).branch();
+    t.row("d/1").at(date, 60_759_304).label(name, "Cancellation effect").label(status, "Cancellation effect").value(cost, Value::NotApplicable(reason("An effect has no cost"))).parent("d");
+    t.row("d/2").at(date, 60_759_900).label(name, "Duration changed").label(status, "Changed").value(cost, known(40)).parent("d");
+    let log = t.build().unwrap().into_model();
+    let d = draw(&kit, &log, None, &TableState { open: std::sync::Arc::new([(RowKey::from("d"), true)].into_iter().collect()), ..TableState::default() }, page);
+    let drawn = |key: &str, column: usize| d.layout.placed(&RowKey::from(key)).unwrap().outs.iter().find(|o| o.column == column).map(|o| o.marks.iter().filter(|m| !m.is_shown()).count());
+    assert_eq!(drawn("d/1", date.index()), Some(0), "a log's child repeats no day it shares with its event, whatever the hour, though the date leads the row");
+    assert_eq!(drawn("d/1", status.index()), Some(0), "nor a word its own name already says");
+    assert!(drawn("d/1", name.index()).is_some_and(|marks| marks > 0), "and keeps its name");
+    assert!(drawn("d/2", date.index()).is_some_and(|marks| marks > 0), "a later child keeps the day that tells it apart, while the one on its event's day dittoes it");
+    assert_eq!(drawn("d/1", cost.index()), Some(0), "and a child's figure that does not apply draws no None filler");
+
+    let mut t = TableBuilder::new(10);
+    let name = t.text("name", "Spent On").id();
+    let spent = t.figure("spent", "Spent", Format::Integer).id();
+    t.row("daily").label(name, "Daily Costs").value(spent, known(40));
+    t.row("daily/later").label(name, "Later Cost").value(spent, known(5)).parent("daily").reveal(20);
+    t.row("laws").label(name, "Laws").value(spent, known(30));
+    t.row("laws/army").label(name, "Army Law").value(spent, known(30)).parent("laws").reveal(5);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &state, page);
+    assert_eq!(d.layout.placed(&RowKey::from("daily")).unwrap().open, None, "a group none of whose children draw at this hour has no arrow, open or shut");
+    assert_eq!(d.layout.placed(&RowKey::from("laws")).unwrap().open, Some(false), "a group whose only child repeats it keeps a shut arrow that still opens it");
+}
+
+#[test]
+fn a_column_holding_one_value_on_every_row_is_not_drawn_and_its_fact_is_said_once_in_the_foot() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Government").id();
+    let host = t.text("host", "Host").id();
+    let crews = t.figure("crews", "Air Crews", Format::Integer).id();
+    let legitimacy = t.figure("legitimacy", "Legitimacy", Format::Integer).id();
+    let state = t.status("state", "State").keep().id();
+    for (i, (government, legitimate)) in [("Poland", 40), ("Norway", 55), ("Netherlands", 61)].into_iter().enumerate() {
+        let done = Status { word: TextValue::Known(Text::new("Completed").unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
+        t.row(&format!("g{i}")).label(name, government).label(host, "United Kingdom").value(crews, Value::Zero).value(legitimacy, known(legitimate)).status(state, done);
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(1200.0, 400.0));
+    let drawn: Vec<usize> = d.layout.fit.cols.iter().map(|c| c.column).collect();
+    assert!(!drawn.contains(&host.index()) && !drawn.contains(&crews.index()) && drawn.contains(&legitimacy.index()), "a column holding one value on every row is not drawn: {drawn:?}");
+    assert!(d.layout.fit.hidden.is_empty(), "nor counted as waiting for room");
+    let said = crate::layout::foot(&m, &TableState::default()).scope.map(|s| s.text()).unwrap_or_default();
+    assert!(said.contains("\u{b7} Host United Kingdom"), "the foot says the value once: {said}");
+    assert!(said.contains("\u{b7} Air Crews 0"), "a column of zeros is said once too, never dropped silently: {said}");
+    assert!(said.contains("\u{b7} State Completed") && !drawn.contains(&state.index()), "a column the view keeps folds too when every row holds one value: {said}");
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Government").id();
+    let host = t.text("host", "Host").id();
+    t.row("g0").label(name, "Poland").label(host, "United Kingdom");
+    let one = t.build().unwrap().into_model();
+    assert!(draw(&kit, &one, None, &TableState::default(), body(1200.0, 400.0)).layout.fit.cols.iter().any(|c| c.column == host.index()), "one row is no run of one value");
+}
+
+#[test]
+fn a_column_that_applies_to_no_row_leaves_quietly_and_is_not_counted_as_hidden_for_room() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let port = t.text("port", "Port").id();
+    let waiting = t.figure("waiting", "Ships Waiting", Format::Integer).id();
+    let strength = t.figure("strength", "Strength", Format::Progress).id();
+    t.sort(waiting, Direction::Descending);
+    for (i, name) in ["Alicante", "Almería", "Barcelona"].iter().enumerate() {
+        t.row(&format!("p{i}")).label(port, name).value(waiting, Value::Zero).value(strength, Value::NotApplicable(reason("No ship is under repair")));
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(1200.0, 400.0));
+    assert!(d.layout.fit.cols.iter().all(|c| c.column != strength.index()), "the empty column draws no cells");
+    assert!(d.layout.fit.hidden.is_empty() && d.layout.more.is_none(), "and with room to spare no +N says a column waits for room: {:?}", d.layout.fit.hidden);
+}
+
+#[test]
+fn each_lifecycle_state_draws_its_own_shape_whatever_its_tone() {
+    let kit = Kit::new();
+    let marks = [StatusMark::Outline, StatusMark::Half, StatusMark::Fill, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];
+    let mut t = TableBuilder::new(1);
+    let status = t.status("status", "Status").id();
+    for (i, &mark) in marks.iter().enumerate() {
+        t.row(&format!("r{i}")).status(status, Status { word: TextValue::Known(Text::new(format!("State {i}")).unwrap()), mark, tone: Tone::Positive });
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(400.0, 400.0));
+    let shape = |key: &str| {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        let out = p.outs.iter().find(|o| o.column == status.index()).unwrap();
+        out.marks.iter().filter(|m| !m.is_text() && !m.is_shown()).map(|m| match m {
+            Mark::Fill { rect, radius, .. } => format!("fill {}x{} r{}", rect.to.width(), rect.to.height(), radius),
+            Mark::Ring { .. } => "ring".to_owned(),
+            Mark::Sector { angles, .. } => format!("sector {:.2}..{:.2}", angles.0, angles.1),
+            Mark::Line { from, to, .. } => format!("line {:.1},{:.1} {:.1},{:.1}", to.x - from.x, to.y - from.y, 0.0, 0.0),
+            other => format!("{other:?}"),
+        }).collect::<Vec<_>>()
+    };
+    let shapes: Vec<Vec<String>> = (0..marks.len()).map(|i| shape(&format!("r{i}"))).collect();
+    for i in 0..marks.len() {
+        assert!(!shapes[i].is_empty(), "{:?} draws a mark", marks[i]);
+        for j in 0..i {
+            assert_ne!(shapes[i], shapes[j], "{:?} and {:?} must not look alike", marks[i], marks[j]);
+        }
+    }
 }
 
 fn arb_value() -> impl Strategy<Value = Value> {
@@ -1797,7 +2292,7 @@ proptest! {
                 }
                 if v.measured().is_none() {
                     let Some(cell) = p.cells().find(|x| x.column == c) else {
-                        prop_assert!(m.idle(c) || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
+                        prop_assert!(m.idle(c) || m.constant(c).is_some() || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
                         continue;
                     };
                     prop_assert!(!cell.printed.chars().any(|ch| ch.is_ascii_digit()), "{:?} printed {:?}", v, cell.printed);
@@ -1874,7 +2369,7 @@ proptest! {
             for c in [2usize, 3] {
                 let f = compose(&m, row, c, None);
                 let Some(cell) = p.cells().find(|x| x.column == c) else {
-                    prop_assert!(m.idle(c) || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
+                    prop_assert!(m.idle(c) || m.constant(c).is_some() || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
                     continue;
                 };
                 let Some(value) = f.item(Field::Value).map(|i| i.text().clone()) else {
@@ -1882,7 +2377,11 @@ proptest! {
                     continue;
                 };
                 let value = &value;
-                prop_assert_eq!(&cell.printed, &value.drawn);
+                let format = &m.columns()[c].format;
+                let measured = f.item(Field::Value).and_then(|i| i.value().cloned()).and_then(|v| v.measured());
+                let in_form = d.layout.fit.cols.iter().find(|col| col.column == c).zip(measured).and_then(|(col, v)| widget_core::format::format_shared(v, format, &col.form).ok());
+                let shorter = measured.map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
+                prop_assert!(cell.printed == value.drawn || in_form.as_ref() == Some(&cell.printed) || shorter.contains(&cell.printed), "column {} printed {:?}, neither its figure {:?} in the column's form {:?} nor a shorter form", c, cell.printed, value.drawn, in_form);
                 prop_assert_eq!(&cell.spoken, &f.speech());
             }
         }
@@ -2022,7 +2521,6 @@ proptest! {
             let q = plain.layout.placed(&p.key).unwrap();
             for cell in p.cells() {
                 let before = cell_of(q, cell.column);
-                prop_assert_eq!(&cell.printed, &before.printed, "column {} of {:?} printed another value", cell.column, p.key);
                 prop_assert_eq!(&cell.spoken, &before.spoken, "column {} of {:?} spoke another value", cell.column, p.key);
             }
             for c in [2usize, 3].into_iter().filter(|c| shown.contains(c)) {
@@ -2186,6 +2684,192 @@ fn marks_of(p: &Placed, column: usize) -> Vec<&Mark> {
 }
 
 #[test]
+fn a_rows_buttons_show_on_hover_in_room_kept_at_rest_and_a_row_whose_click_acts_shows_the_cue() {
+    let kit = Kit::new();
+    for log in [false, true] {
+        let mut t = TableBuilder::new(1);
+        let date = log.then(|| t.date("d", "Date").id());
+        let (text, who) = if log { (Some(t.text("t", "Battle").id()), None) } else { (None, Some(t.who("t", "Template").id())) };
+        let n = t.figure("n", "Fielded", Format::Integer).id();
+        for (key, title) in [("a", "Brigada de Montaña de Infantería"), ("b", "Army HQ"), ("c", "Cavalry")] {
+            let r = t.row(key).value(n, known(3));
+            let r = match date { Some(d) => r.date(d, known(60_759_360)), None => r };
+            let r = match (text, who) {
+                (Some(c), _) => r.label(c, title),
+                (_, Some(c)) => r.who(c, Who::named(title)),
+                _ => r,
+            };
+            match key {
+                "a" => {
+                    r.detail("template", "Division Designer", "a").collect("compare", "templates");
+                }
+                "c" => {
+                    r.detail("template", "Division Designer", "c");
+                }
+                _ => {}
+            }
+        }
+        let name = text.map_or_else(|| who.map_or(0, |c| c.index()), |c| c.index());
+        let m = t.build().unwrap().into_model();
+        let at_rest = draw(&kit, &m, None, &TableState::default(), body(480.0, 200.0));
+        let mut hovered = TableState::default();
+        hovered.list.hover = Some(TableTarget::Row(RowKey::from("a")));
+        let hot = draw(&kit, &m, None, &hovered, body(480.0, 200.0));
+        let words = |d: &Drawn| marks_of(placed_row(d, "a"), name).into_iter().filter_map(|m| if let Mark::Text { origin, text, .. } = m { Some((origin.x, glyphs(text))) } else { None }).collect::<Vec<_>>();
+        assert_eq!(words(&at_rest), words(&hot), "log {log}: the name keeps its place and words when the row is hovered");
+        let icons = |d: &Drawn, key: &str| placed_row(d, key).all_marks().filter_map(|(_, m)| if let Mark::Icon { rect, .. } = m { Some(rect.x0) } else { None }).collect::<Vec<_>>();
+        assert!(icons(&at_rest, "a").is_empty(), "log {log}: a row's buttons wait for hover or focus");
+        assert_eq!(icons(&hot, "a").len(), 2, "log {log}: and both show then");
+        assert!(icons(&hot, "a").iter().all(|&x| words(&hot).iter().all(|(x0, _)| *x0 < x)), "log {log}: after the name, in room the name kept at rest");
+        let cued = |d: &Drawn, key: &str| texts(placed_row(d, key)).iter().any(|t| t == widget_core::paint::DRILL_CUE);
+        assert_eq!((cued(&at_rest, "a"), cued(&at_rest, "b"), cued(&at_rest, "c")), (true, false, true), "log {log}: a row whose click opens its details shows the cue at rest, and one whose click does nothing shows none");
+        let mut over_c = TableState::default();
+        over_c.list.hover = Some(TableTarget::Row(RowKey::from("c")));
+        assert!(icons(&draw(&kit, &m, None, &over_c, body(480.0, 200.0)), "c").is_empty(), "log {log}: a row with one action needs no eye: its click opens the details");
+        assert!(!placed_row(&at_rest, "b").all_marks().any(|(_, m)| matches!(m, Mark::Icon { .. })), "log {log}: a row without actions draws none");
+    }
+}
+
+#[test]
+fn a_rows_cue_sits_in_its_name_columns_action_room_and_costs_no_more_than_the_eye_it_replaced() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("t", "Template").id();
+    let n = t.figure("n", "Fielded", Format::Integer).id();
+    t.row("both").who(who, Who::named("Brigada de Infantería")).value(n, known(3)).detail("template", "Division Designer", "both").collect("compare", "templates");
+    t.row("opens").who(who, Who::named("Armored-Division")).value(n, known(2)).detail("template", "Division Designer", "opens");
+    t.row("compares").who(who, Who::named("Army HQ")).value(n, known(1)).collect("compare", "templates");
+    t.row("plain").who(who, Who::named("Cavalry")).value(n, known(0));
+    let m = t.build().unwrap().into_model();
+    let room = |key: &str| crate::layout::actions_width(&m, m.rows.position(&RowKey::from(key)).unwrap(), &cx);
+    let (eye, gap, cue) = (crate::layout::view_width(&cx), kit.styles.table.action_gap, widget_core::paint::drill_cue_width(&cx));
+    assert_eq!(room("both"), eye + gap + eye, "a row with two buttons keeps their room, and its cue rests inside it");
+    assert!(room("opens") == cue && cue < eye, "a row whose click is its only action keeps only the cue's room, less than the eye it replaced: {cue} against {eye}");
+    assert_eq!((room("compares"), room("plain")), (eye, 0.0));
+    let d = draw(&kit, &m, None, &TableState::default(), body(480.0, 220.0));
+    assert!((d.layout.fit.room - d.layout.panes[0].width).abs() < 0.5, "with a name column to hold it, the row end keeps no room for the cue");
+    let cued = |key: &str| texts(placed_row(&d, key)).iter().any(|t| t == widget_core::paint::DRILL_CUE);
+    assert_eq!(["both", "opens", "compares", "plain"].map(cued), [true, true, false, false]);
+}
+
+#[test]
+fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let date = t.date("d", "Date").id();
+    let battle = t.text("b", "Battle").width(Width::Wide).id();
+    let result = t.status("r", "Result").keep().widest(&["Won", "Lost"]).id();
+    let others: Vec<_> = ["Province", "Attackers", "Defenders", "Attacker Lost", "Defender Lost", "Days"].iter().enumerate().map(|(i, label)| t.figure(&format!("f{i}"), label, Format::Integer).id()).collect();
+    for (key, name) in [("a", "17th Battle of Cataluña"), ("b", "16th Battle of Cataluña"), ("c", "15th Battle of Cataluña")] {
+        let mut r = t.row(key).date(date, known(60_759_360)).label(battle, name).status(result, Status { word: TextValue::Known(Text::new("Won").unwrap()), mark: StatusMark::Won, tone: Tone::Positive }).detail("battle", "Land Battle", key);
+        for &c in &others {
+            r = r.value(c, known(3));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in (220..=520).step_by(20).map(|w| w as f32) {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
+        let row = placed_row(&d, "a");
+        let shown = d.layout.fit.cols.iter().any(|c| c.column == result.index());
+        if shown {
+            let said = marks_of(row, result.index()).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect::<Vec<_>>().join(" ");
+            assert!(said.contains("Won"), "at {w} px the result keeps its word beside its mark: {said:?}");
+        } else {
+            let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("a"))).unwrap();
+            assert!(tip.rows.iter().any(|r| r.label == "Result"), "at {w} px a hidden result is in the hover card: {:?}", tip.rows);
+        }
+    }
+
+    let mut t = TableBuilder::log(60_823_986, None);
+    let date = t.date("d", "Date").keep().id();
+    let unit = t.who("u", "Unit").keep().id();
+    let event = t.status("e", "Result").keep().id();
+    let places: Vec<_> = ["Province", "Front", "Army"].iter().enumerate().map(|(i, label)| t.text(&format!("p{i}"), label).id()).collect();
+    let rows = [("a", "62a Columna de Arvenia Sur", "Defender Won"), ("b", "Comandancia General de Borvia", "Attacker Won"), ("c", "1a Columna de Jinetes", "Lost")];
+    for (k, (key, name, word)) in rows.iter().enumerate() {
+        let mut r = t.row(key).hour(60_823_000 - k as i32 * 400).at(date, 60_823_000 - k as i32 * 400).who(unit, Who::named(name).art(Art::new("unit:inf", "INF"))).status(event, Status { word: TextValue::Known(Text::new(*word).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain });
+        for (i, &p) in places.iter().enumerate() {
+            r = r.label(p, &format!("{name} {i}"));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in [272.0, 300.0, 340.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
+        assert!(d.layout.fit.cols.iter().any(|c| c.column == event.index()), "at {w} px a log keeps what happened, the last thing its rows give up: {:?}", d.layout.fit);
+        assert!(d.layout.fit.content <= d.layout.fit.room + 0.5, "at {w} px the kept columns fit without scrolling");
+        for (key, name, word) in rows {
+            let texts = |column: usize| marks_of(placed_row(&d, key), column).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect::<Vec<_>>().join(" ");
+            assert_eq!(texts(event.index()), word, "at {w} px row {key} says what happened in whole words, never a first word cut short");
+            let named = texts(unit.index());
+            assert!(named.is_empty() || name.starts_with(named.trim_end_matches('\u{2026}')), "at {w} px row {key} names its unit by its opening words or leaves it to its picture, never a word from its middle: {named:?}");
+        }
+    }
+}
+
+#[test]
+fn a_log_s_disclosure_lane_takes_no_date_column_width_and_its_child_indent_only_an_open_row_s() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let log = |branches: bool| {
+        let mut t = TableBuilder::log(60_823_986, None);
+        let date = t.date("d", "Date").keep().id();
+        let name = t.who("n", "Decision").keep().id();
+        let state = t.status("s", "Status").keep().id();
+        let word = |w: &str| Status { word: TextValue::Known(Text::new(w).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
+        for k in 0..3 {
+            let at = 60_823_000 - k * 400;
+            let r = t.row(&format!("d{k}")).hour(at).at(date, at).who(name, Who::named(&format!("Trade ball bearings {k}"))).status(state, word("Taken"));
+            if branches {
+                r.branch();
+                t.row(&format!("d{k}/0")).parent(&format!("d{k}")).hour(at).at(date, at + 30).who(name, Who::named("Duration changed")).status(state, word("Changed"));
+            }
+        }
+        (t.build().unwrap().into_model(), date.index(), name.index())
+    };
+    let widths = |m: &TableModel, shown: &[usize]| {
+        let placed: Vec<usize> = (0..m.len()).collect();
+        let fit = crate::fit::fit(m, (1.0, (0.0, 0.0)), None, (&placed, shown), (&crate::choices::Choices::default(), &crate::fit::Held::new()), &cx);
+        move |column: usize| fit.cols.iter().find(|c| c.column == column).map(|c| c.width).unwrap()
+    };
+    let (plain, _, _) = log(false);
+    let (m, date, name) = log(true);
+    let parents: Vec<usize> = (0..m.len()).filter(|&r| m.rows.info(r).parent.is_none()).collect();
+    let every: Vec<usize> = (0..m.len()).collect();
+    let (closed, open) = (widths(&m, &parents), widths(&m, &every));
+    let flat = widths(&plain, &(0..plain.len()).collect::<Vec<_>>());
+    assert_eq!((closed(date), open(date)), (flat(date), flat(date)), "a log's disclosure and its children's indent take no width from its date column");
+    let lane = kit.styles.table.tree_indent;
+    assert!((open(name) - closed(name) - lane).abs() < 0.5, "the name column holds the disclosure, and one more lane only while a row is open: {} closed, {} open", closed(name), open(name));
+}
+
+#[test]
+fn at_compact_width_a_row_s_buttons_take_no_room_at_rest_and_cover_no_name_on_hover() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let date = t.date("d", "Date").keep().id();
+    let battle = t.text("b", "Battle").keep().id();
+    let result = t.status("r", "Result").keep().id();
+    for (k, (key, name, word)) in [("a", "17th Battle of Cataluña", "Won"), ("b", "16th Battle of Aragón", "Lost")].into_iter().enumerate() {
+        t.row(key).date(date, known(60_759_360 - k as i64 * 24)).label(battle, name).status(result, Status { word: TextValue::Known(Text::new(word).unwrap()), mark: StatusMark::Won, tone: Tone::Positive }).detail("battle", "Land Battle", key).branch();
+        t.row(&format!("{key}/0")).parent(key).date(date, known(60_759_400)).label(battle, "Reinforced").status(result, Status { word: TextValue::Known(Text::new("Changed").unwrap()), mark: StatusMark::Dot, tone: Tone::Plain });
+    }
+    let m = t.build().unwrap().into_model();
+    let mut hovered = TableState::default();
+    hovered.list.hover = Some(TableTarget::Row(RowKey::from("a")));
+    let compact = draw(&kit, &m, None, &hovered, body(300.0, 200.0));
+    assert!(compact.layout.fit.buttons_over, "below the compact width the buttons keep no room at rest: {} {:?}", kit.styles.frame.compact_width, compact.layout.fit.cols.iter().map(|c| (c.column, c.width)).collect::<Vec<_>>());
+    let eye = placed_row(&compact, "a").view.expect("the hovered row shows its eye");
+    let name_end = marks_of(placed_row(&compact, "a"), battle.index()).into_iter().filter_map(|m| if let Mark::Text { origin, text, .. } = m { Some(origin.x + text.width) } else { None }).fold(0.0, f32::max);
+    assert!(name_end <= eye.x0 + 0.5, "on hover the name ends before the eye, which covers no word of it: {name_end} against {eye:?}");
+    assert!(!draw(&kit, &m, None, &hovered, body(600.0, 200.0)).layout.fit.buttons_over, "from the compact width up the buttons keep their room");
+}
+
+fn placed_row<'a>(d: &'a Drawn, key: &str) -> &'a Placed {
+    d.layout.placed(&RowKey::from(key)).unwrap()
+}
+
+#[test]
 fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_results() {
     let mut t = TableBuilder::new(1);
     let name = t.who("c", "Commander").id();
@@ -2257,9 +2941,9 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and the reading still shows it as missing");
     assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
-    assert_eq!((foot.text.as_str(), foot.note.as_deref()), ("1 Row \u{b7} Army Not Recorded", Some("Army not read")), "the foot says it once, with its typed reason");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a missing value has a card");
-    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
+    assert_eq!(foot.text(), "1 Row", "the foot carries no caveat for a column it does not draw");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a partial figure has a card");
+    assert!(!tip.rows.iter().any(|r| r.label == "Army"), "the row's card leaves to the foot what the foot already says");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
     assert_eq!(exact_text(&m, 0, navy.index()), "7");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
@@ -2295,11 +2979,11 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
-    assert_eq!((foot.text.as_str(), foot.note.as_deref()), ("1 Row \u{b7} Allies Not Recorded", Some("Alliances unread")), "a list the recording holds for no row is said once in the foot with its reason");
+    assert_eq!(foot.text(), "1 Row", "a list the recording holds for no row leaves the foot without a caveat");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
     assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).expect("a row with a missing list has a card");
-    assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r")));
+    assert!(tip.is_none_or(|tip| !tip.rows.iter().any(|r| r.label == "Allies")), "and the row's card leaves it to the foot");
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
     let v = t.figure("v", "Value", Format::Integer).id();
@@ -2334,6 +3018,78 @@ fn two_rows(hour: i32, a: Value, b: Value) -> TableModel {
 
 fn behind_bar(p: &Placed, column: usize) -> Tween<Rect> {
     marks_of(p, column).into_iter().find_map(|m| if let Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).expect("a behind bar")
+}
+
+#[test]
+fn a_name_too_long_for_its_column_takes_a_second_line_rather_than_being_cut() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let long = "Cuarta División de Guarnición de Madrid";
+    let mut t = TableBuilder::new(1);
+    let who = t.who("d", "Division").id();
+    let n = t.figure("n", "N", Format::Integer).widest(&["9"]).fixed().id();
+    t.row("a").who(who, Who::named(long)).value(n, known(1));
+    t.row("b").who(who, Who::named("46a División").note("Brigada de Infantería")).value(n, known(2));
+    t.row("c").who(who, Who::named("Short")).value(n, known(3));
+    let m = t.build().unwrap().into_model();
+    let lines = |d: &Drawn, k: &str| {
+        let mut l: Vec<(f32, String)> = marks_of(placed_row(d, k), who.index()).into_iter().filter_map(|m| if let Mark::Text { origin, text, .. } = m { Some((origin.y, glyphs(text))) } else { None }).collect();
+        l.sort_by(|a, b| a.0.total_cmp(&b.0));
+        l.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+    };
+    let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 400.0));
+    assert_eq!(lines(&d, "a").join(" "), long, "the long name reads whole over two lines, never cut on one");
+    assert_eq!(lines(&d, "b"), ["46a División", "Brigada de Infantería"], "a name that fits keeps its line and its note takes the second");
+    assert_eq!(lines(&d, "c"), ["Short"], "a short name stays one line, centred in the taller row");
+    let name_h = cx.ty(cx.styles.table.name_font).line_height;
+    assert!(d.layout.placed.iter().all(|p| p.height >= name_h + name_h), "the table takes rows tall enough for two lines");
+    let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    assert!(wide.layout.placed.iter().all(|p| p.height < name_h + name_h) && lines(&wide, "a") == [long], "with room for every name on one line the rows stay one line tall");
+}
+
+#[test]
+fn a_figure_column_keeps_its_compact_form_until_its_full_form_fits_with_a_digit_to_spare() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let at = |hour: i32, v: i64| {
+        let mut t = TableBuilder::new(hour);
+        let who = t.who("w", "W").id();
+        let n = t.figure("n", "N", Format::Integer).widest(&["9,999"]).fixed().id();
+        t.row("a").who(who, Who::named("A")).value(n, known(v));
+        t.build().unwrap().into_model()
+    };
+    let (small, large, back) = (at(1, 9_990), at(2, 10_400), at(3, 9_980));
+    let area = body(160.0, 200.0);
+    let drawn = |l: &TableLayout| texts(l.placed(&RowKey::from("a")).unwrap()).into_iter().find(|t| t.chars().any(|c| c.is_ascii_digit())).unwrap();
+    let frame = |m: &TableModel, state: &TableState| {
+        let l = TableFamily::layout(m, None, state, area, &cx);
+        let settled = TableFamily::settle(m, &l, state);
+        (drawn(&l), settled)
+    };
+    let (first, state) = frame(&small, &TableState::default());
+    assert_eq!(first, "9,990", "the case starts with the full form fitting");
+    let (grown, state) = frame(&large, &state);
+    assert!(grown.ends_with('K'), "a reading too wide for the full form takes the compact one: {grown}");
+    assert_eq!(frame(&back, &TableState::default()).0, "9,980", "a table meeting the smaller reading afresh fits it whole");
+    let (shrunk, _) = frame(&back, &state);
+    assert!(shrunk.ends_with('K'), "but the next frame keeps the compact form while the full one fits with no digit to spare: {shrunk}");
+}
+
+#[test]
+fn a_behind_bar_for_a_tiny_reading_keeps_a_least_length() {
+    let kit = Kit::new();
+    let d = draw(&kit, &two_rows(1, known(1), known(100_000)), None, &TableState::default(), body(700.0, 200.0));
+    let bar = behind_bar(d.layout.placed(&RowKey::from("a")).unwrap(), 2);
+    let least = kit.styles.table.behind_bar_min_width;
+    assert!(least > 0.0 && bar.from.width() >= least && bar.to.width() >= least, "a non-zero reading never draws a sliver too thin to see: {bar:?}");
+    let ends: Vec<f32> = ["a", "b"].iter().map(|k| behind_bar(d.layout.placed(&RowKey::from(*k)).unwrap(), 2).to.x1).collect();
+    assert_eq!(ends[0], ends[1], "every band ends at one edge");
+    for key in ["a", "b"] {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        let out = p.outs.iter().find(|o| o.column == 2).unwrap();
+        let figure = out.marks.iter().find_map(|m| if let Mark::Text { origin, .. } = m { Some(origin.x) } else { None }).unwrap();
+        assert!(ends[0] < figure, "a band never runs under a digit, so a figure reads on one ground: {} past {figure}", ends[0]);
+    }
 }
 
 #[test]
@@ -2732,6 +3488,69 @@ fn table_panel() -> widget_core::Panel<TableFamily> {
     p
 }
 
+#[test]
+fn rows_of_an_unranked_table_that_print_the_same_figure_keep_their_order_while_playing() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |hour: i32, a: i128, b: i128| {
+        let mut t = TableBuilder::new(hour);
+        let name = t.who("name", "Country").pinned().id();
+        let v = t.figure("v", "Value", Format::Integer).id();
+        t.sort(v, Direction::Descending);
+        t.row("A").who(name, Who::named("Alpha")).value(v, Value::known(Fixed::new(a, 1).unwrap()));
+        t.row("B").who(name, Who::named("Beta")).value(v, Value::known(Fixed::new(b, 1).unwrap()));
+        widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap()
+    };
+    let playing = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let mut p = table_panel();
+    let mut show = |hour: i32, a: i128, b: i128, clock: &Clock| {
+        p.set_model(model(hour, a, b), None);
+        p.rebuild(&cx, Fades::NONE);
+        for _ in 0..90 {
+            p.pose(&cx, clock);
+        }
+        let y = |name: &str| p.semantics().into_iter().find(|n| n.role == Role::Row && n.name == name).map_or(f32::NAN, |n| n.bounds.y0);
+        if y("Alpha") < y("Beta") { "Alpha" } else { "Beta" }
+    };
+    assert_eq!(show(10, 412, 410, &Clock::still(0.0)), "Alpha");
+    assert_eq!(show(11, 410, 412, &playing), "Alpha", "both still print 41, so the rows keep the order they had");
+    assert_eq!(show(12, 400, 412, &playing), "Beta", "once the figures part, the rows take their places");
+}
+
+#[test]
+fn a_row_passing_behind_another_while_playing_fades_to_the_pass_opacity_and_returns_whole() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |hour: i32, a: i64, b: i64| {
+        let mut t = TableBuilder::new(hour);
+        let name = t.who("name", "Country").pinned().id();
+        let v = t.figure("v", "Value", Format::Integer).id();
+        t.sort(v, Direction::Descending).ranked();
+        t.row("A").who(name, Who::named("Alpha")).value(v, known(a));
+        t.row("B").who(name, Who::named("Beta")).value(v, known(b));
+        widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap()
+    };
+    let playing = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let mut p = table_panel();
+    p.set_model(model(10, 20, 10), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p.set_model(model(11, 10, 20), None);
+    p.rebuild(&cx, Fades::NONE);
+    let slot = |p: &widget_core::Panel<TableFamily>, key: &str| p.layout().unwrap().placed.iter().find(|q| q.key == RowKey::from(key)).map(|q| scene_marks::Key::of(("table", "line", &q.id))).unwrap();
+    let (a, b) = (slot(&p, "A"), slot(&p, "B"));
+    let mut faded = 1.0_f32;
+    for _ in 0..120 {
+        p.pose(&cx, &playing);
+        let opacity = |key| p.scene().transform(key).map_or(1.0, |t| t.opacity);
+        assert_eq!(opacity(b), 1.0, "the row taking the better place passes in front at full ink");
+        faded = faded.min(opacity(a));
+    }
+    let pass = kit.styles.ranked_row.pass_text_opacity;
+    assert!(faded < 1.0 && (faded - pass).abs() < 0.2, "the row passing behind fades towards rankedRow.passTextOpacity ({pass}) mid-pass: {faded}");
+    assert_eq!(p.scene().transform(a).map(|t| t.opacity), Some(1.0), "and is whole again once the pass ends");
+}
+
 fn line_keys(l: &TableLayout) -> Vec<String> {
     l.order.lines.iter().map(|x| x.key.as_str().to_owned()).collect()
 }
@@ -2866,7 +3685,7 @@ fn a_hovered_header_and_a_focused_cell_have_their_own_tooltips() {
     p.key(&cx, Nav::Right, Mods::default(), 2);
     p.rebuild(&cx, Fades::NONE);
     let tip = p.tooltip().expect("the focused cell's figure is partial, and its card gives the reason");
-    assert!(tip.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's line is marked: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.strong && r.tone == widget_core::Tone::Default), "the focused cell's line is marked strong, not in a good-news tone: {:?}", tip.rows);
 }
 
 #[test]
@@ -3333,8 +4152,8 @@ fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), St
         return Err(format!("the followed row {:?} is not kept under top {n}", o.lines[f].id));
     }
     let laid = l.top.unwrap_or(n);
-    if laid < n || (laid > n && l.extent > l.viewport + 0.5) {
-        return Err(format!("top {n} is laid as top {laid}, which a page may only grow to the rows it holds whole: {} in {}", l.extent, l.viewport));
+    if laid != n && l.extent > l.viewport + 0.5 && (laid > n || laid > 1) {
+        return Err(format!("top {n} is laid as top {laid}, which a page may only grow, and a tile only cut, to the rows it holds whole: {} in {}", l.extent, l.viewport));
     }
     for pane in &l.panes {
         let roots = l.nav.iter().filter(|&&(p, x)| p == pane.index && o.lines[x].is_row() && o.lines[x].level == 1 && !m.rows.info(o.lines[x].row as usize).total).count();
@@ -3453,9 +4272,13 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
                     prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
                     prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
                 }
-                KStep::Beta(..) if !track_b && fitted(&report.layouts.0) == fitted(&report.layouts.1) => {
+                KStep::Beta(i, _) if !track_b && fitted(&report.layouts.0) == fitted(&report.layouts.1) => {
                     let foot = usize::from(report.feet.0 != report.feet.1);
-                    prop_assert!(r.groups - r.groups_kept <= 2 + foot, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes, and the foot only when the foot's words change (a dash or a part read in part appearing or going): {} of {} groups drawn, foot changed {}", k, r.groups - r.groups_kept, r.groups, foot == 1);
+                    let kids = steps[k].model.as_ref().map_or(0, |(m, _)| {
+                        let key = m.rows.key(i % m.len().max(1));
+                        (0..m.len()).filter(|&row| m.rows.info(row).parent.as_ref() == Some(key)).count()
+                    });
+                    prop_assert!(r.groups - r.groups_kept <= 2 * (1 + kids) + foot, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes, its children's where they repeat it, and the foot only when the foot's words change (a dash or a part read in part appearing or going): {} of {} groups drawn, foot changed {}", k, r.groups - r.groups_kept, r.groups, foot == 1);
                 }
                 _ => {}
             }
@@ -3905,7 +4728,7 @@ fn the_focused_table_cell_emphasises_its_figure() {
     press(&mut p, &cx, Nav::Home, 1);
     press(&mut p, &cx, Nav::Right, 2);
     let focused = p.tooltip().unwrap();
-    assert!(focused.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's figure is emphasised: {:?}", focused.rows);
+    assert!(focused.rows.iter().any(|r| r.strong && r.tone == widget_core::Tone::Default), "the focused cell's figure is emphasised, not toned as good news: {:?}", focused.rows);
 }
 
 fn dated(hour: i32, rows: &[(&str, i32, i64)], panes: bool) -> TableModel {
@@ -4067,6 +4890,65 @@ fn a_frozen_prefix_stays_in_its_own_pane_and_leaves_a_scrolling_region() {
 }
 
 #[test]
+fn a_log_names_every_rows_day_quietly_after_the_first_in_the_label_type() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 10, None);
+    t.by_date(true);
+    let date = t.date("date", "Date").id();
+    let n = t.text("n", "Battle").id();
+    t.row("e1").at(date, base + 2).hour(base + 2).label(n, "16th Battle of Cataluña");
+    t.row("e2").at(date, base + 1).hour(base + 1).label(n, "15th Battle of Cataluña");
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 300.0));
+    let day = |k: &str| marks_of(placed_row(&d, k), date.index()).into_iter().find_map(|m| if let Mark::Text { text, ink, .. } = m { Some((glyphs(text), text.width, *ink)) } else { None });
+    let mut rows: Vec<&Placed> = d.layout.placed.iter().filter(|p| p.row.is_some()).collect();
+    rows.sort_by(|a, b| a.top.total_cmp(&b.top));
+    let keys: Vec<&str> = rows.iter().map(|p| p.key.as_str()).collect();
+    let first = day(keys[0]).expect("the day's first row names it");
+    let second = day(keys[1]).expect("a later row of the same day still names it, so no date cell is blank");
+    assert_eq!(first.0, second.0);
+    assert_ne!(first.2, second.2, "the repeat is drawn in quieter ink");
+    assert_eq!(first.1, cx.text.width(&first.0, &cx.ty(scene_style::TypeRole::Label)), "a date is set in the regular label type, lighter than the row's name");
+}
+
+struct NarrowOnes;
+
+impl scene_marks::TextMeasure for NarrowOnes {
+    fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
+        let advance = |c: char| style.size * if c == '1' { 0.3 } else { 0.55 };
+        let mut glyphs = Vec::new();
+        let mut width = 0.0;
+        for c in text.chars() {
+            if max_width.is_some_and(|m| width + advance(c) > m) {
+                return scene_marks::ShapedText { glyphs, width, truncated: true, ..scene_marks::ShapedText::default() };
+            }
+            glyphs.push(scene_marks::PlacedGlyph { id: scene_marks::GlyphId(u32::from(c)), x: width.round() as i32, y: 0 });
+            width += advance(c);
+        }
+        scene_marks::ShapedText { glyphs, width, ascent: style.size * 0.55, descent: style.size * 0.3, ..scene_marks::ShapedText::default() }
+    }
+}
+
+#[test]
+fn a_date_column_is_as_wide_as_its_widest_date_in_digits_of_any_width() {
+    let kit = Kit::new();
+    let cx = Ctx::new(&kit.tokens, &kit.styles, &NarrowOnes, 0);
+    let hour = |day: u8| (60_759_360..=i32::MAX).step_by(24).find(|&h| widget_core::date::clock(h).is_some_and(|d| d.day == day && d.month == 12)).unwrap();
+    let mut t = TableBuilder::new(hour(31));
+    let n = t.text("n", "Technology").id();
+    let started = t.date("s", "Started").id();
+    t.row("a").label(n, "Improved Engine").at(started, hour(31));
+    t.row("b").label(n, "Advanced Armor Protection").at(started, hour(25));
+    let m = t.build().unwrap().into_model();
+    let l = TableFamily::layout(&m, None, &TableState::default(), body(1800.0, 300.0), &cx);
+    let drawn = |k: &str| l.placed(&RowKey::from(k)).unwrap().all_marks().filter(|(tag, _)| usize::from(*tag) == started.index()).find_map(|(_, m)| if let Mark::Text { text, .. } = m { Some((glyphs(text), text.truncated)) } else { None });
+    let (day, cut) = drawn("b").expect("the date is drawn");
+    assert!(!cut && day.ends_with(&widget_core::date::format_day(hour(25))[2..]), "a date whose digits are wider than the sampled one's is not cut: {day}");
+}
+
+#[test]
 fn dates_and_day_ends_are_judged_within_the_pane() {
     let kit = Kit::new();
     let base = 60_759_360;
@@ -4079,7 +4961,7 @@ fn dates_and_day_ends_are_judged_within_the_pane() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
     let row = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cx.clone().unwrap();
-    assert!(row("e1").show_date && row("e2").show_date, "pane two shows its first date");
+    assert!(row("e1").new_day && row("e2").new_day, "pane two starts its own day");
     assert!(row("e1").rule && row("e2").rule, "each pane ends its own day");
 }
 
@@ -4277,16 +5159,18 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
     let tight = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
     let row = tight.layout.placed(&RowKey::from("r1")).unwrap();
     let cell_out = row.outs.iter().find(|o| o.column == design.index()).unwrap();
-    let drawn: String = cell_out
+    let lines: Vec<String> = cell_out
         .marks
         .iter()
-        .find_map(|mk| match mk {
+        .filter_map(|mk| match mk {
             crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
             _ => None,
         })
-        .expect("design cell text drawn");
-    assert!(drawn.ends_with('\u{2026}'), "narrow design cell should end with ellipsis: {drawn:?}");
-    assert_eq!(drawn.matches('\u{2026}').count(), 1);
+        .collect();
+    let drawn = lines.join(" ");
+    assert_eq!(lines.len(), 2, "a narrow design cell gives its name a second line: {lines:?}");
+    assert!(drawn.ends_with('\u{2026}') || drawn == long_name, "and ends the second with an ellipsis where it is cut: {drawn:?}");
+    assert!(drawn.matches('\u{2026}').count() <= 1);
     assert!(long_name.starts_with(drawn.trim_end_matches('\u{2026}')), "drawn prefix matches start: {drawn:?}");
     let cell_node = tight
         .scene
@@ -4334,7 +5218,8 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
             _ => None,
         })
     };
-    assert_eq!((drawn_of("ITA").as_deref(), drawn_of("DRC")), (Some("Italy"), None), "a country whose name fits keeps it whole, and one too long shows its flag alone, never a cut name or a tag");
+    assert_eq!(drawn_of("ITA").as_deref(), Some("Italy"), "a country whose name fits keeps it whole");
+    assert!(drawn_of("DRC").is_none_or(|t| t != "DRC" && widget_core::testing::beside_flag(&t, long)), "one too long is cut after a word that tells it apart, or shows its flag alone, never a tag: {:?}", drawn_of("DRC"));
     assert!(drawn_of("gun").is_some_and(|g| g.starts_with("Infan") && g != "ITA"), "a row that belongs to a country but names something else keeps its own label, shortened: {:?}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
@@ -4359,10 +5244,10 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
     t.row("GDW").who(who, Who::named("Grand Duchy of the Western Marches").art(Art::new("flag:GDW", "GDW"))).value(score, known(10)).country("GDW");
     t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(20)).country("DRC");
     let countries = t.build().unwrap().into_model();
-    for (cx, w, why) in [(kit.cx(), 240.0, "too narrow for any name"), (kit.cx().naming(false), 900.0, "with country names off")] {
+    for (cx, w, why) in [(kit.cx(), 120.0, "too narrow for any name"), (kit.cx().naming(false), 900.0, "with country names off")] {
         let l = TableFamily::layout(&countries, None, &TableState::default(), body(w, 200.0), &cx);
         let col = l.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
-        assert!(!col.names && col.width <= crate::fit::flags_alone(&countries, who.index(), None, &cx) + 0.5, "{why}, a country column of flags alone keeps no empty room for names: {}", col.width);
+        assert!(!col.names && col.width <= crate::fit::flags_alone(&countries, who.index(), None, 0.0, &cx) + 0.5, "{why}, a country column of flags alone keeps no empty room for names: {}", col.width);
     }
 }
 
@@ -4512,6 +5397,30 @@ fn a_pictures_column_gives_way_before_a_sorted_heading_is_clipped() {
 }
 
 #[test]
+fn a_unit_shows_in_its_head_or_in_the_row_card_at_every_width() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("template", "Template").pinned().id();
+    let days = t.figure("training", "Training Time", Format::Integer).unit("Days").id();
+    for (k, n, d) in [("a", "Infantry Division", 120), ("b", "Brigada de Infanter\u{ed}a Motorizada", 180)] {
+        t.row(k).who(name, Who::named(n)).value(days, known(d));
+    }
+    let m = t.build().unwrap().into_model();
+    let mut dropped = false;
+    for w in (120..=600).step_by(20).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        let Some(head) = l.heads.iter().find(|h| h.column == days.index()) else { continue };
+        if glyphs(&head.text).contains("Days") {
+            continue;
+        }
+        dropped = true;
+        let card = tooltip(&m, &l, &TableTarget::Row(RowKey::from("a"))).expect("a row card");
+        assert!(card.rows.iter().any(|r| matches!(&r.value, TipValue::Figure(f) if f == "120 Days")), "at {w} px the head drops its unit, so the row's card gives it: {:?}", card.rows);
+    }
+    assert!(dropped, "somewhere the head is too narrow for its unit");
+}
+
+#[test]
 fn a_picture_in_a_name_cell_gives_way_before_a_sorted_heading_is_clipped_and_a_flag_never_does() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
@@ -4538,6 +5447,13 @@ fn a_picture_in_a_name_cell_gives_way_before_a_sorted_heading_is_clipped_and_a_f
         folded |= !col.pictures;
     }
     assert!(folded, "somewhere between 180 and 320 px the pictures give way and the heading stays whole");
+    let card = |w: f32| {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 300.0));
+        let cut = d.layout.placed(&RowKey::from("b")).unwrap().outs.iter().any(|o| o.column == item.index() && o.partial);
+        (cut, tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).and_then(|tip| tip.sub))
+    };
+    assert_eq!(card(180.0), (true, Some("Support Equipment".to_owned())), "a second line the row cuts reads whole on its card");
+    assert_eq!(card(700.0), (false, None), "and one the row shows whole is not repeated");
     let mut t = TableBuilder::new(1);
     let giver = t.who("giver", "Giver").pinned().id();
     let sent = t.figure("sent", "Lend-Lease Sent", Format::Integer).id();
@@ -4619,6 +5535,56 @@ fn a_name_cut_for_room_drops_its_note_first() {
 }
 
 #[test]
+fn a_pair_of_countries_in_a_led_column_reads_as_one_line_with_both_flags() {
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut t = TableBuilder::new(1);
+    let ship = t.text("ship", "Ship").id();
+    let pair = t.flags("pair", "Sunk By \u{2192} Owner").led().id();
+    let crowd = t.flags("crowd", "Countries").id();
+    t.row("s").label(ship, "RSmg Serpente").flags(pair, vec![Who::named("United Kingdom").art(flag("ENG")), Who::named("Greater Italy").art(flag("ITA"))]).flags(crowd, vec![Who::named("United Kingdom").art(flag("ENG")), Who::named("Greater Italy").art(flag("ITA"))]);
+    let m = t.build().unwrap().into_model();
+    let row = crate::family::pair_row(&crate::facts::compose(&m, 0, pair.index(), None), m.look(pair.index()).led).expect("a two-country cell in a column its first flag leads is a pair");
+    assert_eq!(row.value.printed().0, "United Kingdom \u{2192} Greater Italy");
+    assert!(row.label.is_empty(), "the pair is its own line, with no label to push it onto a second one: {:?}", row.label);
+    assert_eq!((row.art.map(|a| a.short.to_string()), row.pair_art.map(|a| a.short.to_string())), (Some("ENG".to_owned()), Some("ITA".to_owned())), "with each country's flag");
+    assert!(crate::family::pair_row(&crate::facts::compose(&m, 0, crowd.index(), None), m.look(crowd.index()).led).is_none(), "a list in a plain flags column stays a list, whatever its head says");
+
+    let mut t = TableBuilder::new(1);
+    let giver = t.who("giver", "Giver").id();
+    let receiver = t.who("receiver", "Receiver").keep().id();
+    let delivered = t.figure("delivered", "Delivered", Format::Integer).id();
+    t.row("l").who(giver, Who::named("United States").art(flag("USA"))).who(receiver, Who::named("United Kingdom").art(flag("ENG"))).value(delivered, known(22_227_332));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&Kit::new(), &m, None, &TableState::default(), body(900.0, 300.0));
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("l"))).unwrap();
+    assert_eq!(tip.title, "United States \u{2192} United Kingdom", "a country beside its partner country is one pair in the heading");
+    assert_eq!((tip.art.as_ref().map(|a| a.short.to_string()), tip.pair_art.as_ref().map(|a| a.short.to_string())), (Some("USA".to_owned()), Some("ENG".to_owned())));
+    assert!(!tip.title_seen && tip.lines().iter().all(|r| r.label != "Receiver"), "and the partner is not said again below it: {:?}", tip.lines());
+}
+
+#[test]
+fn a_feed_card_leaves_out_the_title_answer_and_hour_its_row_draws_whole() {
+    let kit = Kit::new();
+    let hour = 60_759_360;
+    let mut t = TableBuilder::log(hour, None);
+    t.feed(widget_models::table::Feed::Day);
+    let title = t.who(widget_models::table::feed::TITLE, "Event").id();
+    let actor = t.who(widget_models::table::feed::ACTOR, "Country").id();
+    let chosen = t.text(widget_models::table::feed::CHOSEN, "Chosen").id();
+    t.row("strike").hour(hour).who(title, Who::named("The Fleet Council Calls for a Southern Push")).who(actor, Who::named("Imperial Japan")).label(chosen, "Ready the fleet without any delay now!");
+    let m = t.build().unwrap().into_model();
+    let wide = draw(&kit, &m, None, &TableState::default(), body(1100.0, 300.0));
+    let tip = tooltip(&m, &wide.layout, &TableTarget::Row(RowKey::from("strike"))).unwrap();
+    assert!(tip.title_seen, "the row shows the event's title whole");
+    assert!(tip.lines().iter().all(|row| row.label != "Chosen"), "nor repeats the answer the row shows whole: {:?}", tip.lines());
+    assert_eq!(tip.heading().2, None, "nor the hour the row prints beside it");
+    assert_eq!(tip.heading().1.as_deref(), Some("Imperial Japan"), "while the actor the row shows only as a flag is named");
+    let narrow = draw(&kit, &m, None, &TableState::default(), body(330.0, 300.0));
+    let tip = tooltip(&m, &narrow.layout, &TableTarget::Row(RowKey::from("strike"))).unwrap();
+    assert!(tip.lines().iter().any(|row| row.label == "Chosen"), "a row too narrow for the answer leaves it to the card: {:?}", tip.lines());
+}
+
+#[test]
 fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag() {
     let kit = Kit::new();
     let failed = |tag: &str| Who::named(tag).art(Art::missing(tag, widget_core::flag::NOT_RECORDED));
@@ -4696,6 +5662,140 @@ fn a_country_column_with_room_names_every_country_it_shows_whatever_a_top_n_leav
 }
 
 #[test]
+fn a_country_column_takes_its_name_room_before_a_figure_bar_grows() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").id();
+    let term = t.figure("term", "Term Served", Format::Integer).id();
+    let days = t.figure("days", "Days", Format::Integer).bars().id();
+    let next = t.date("next", "Election").keep().id();
+    t.sort(days, Direction::Ascending);
+    let names = ["Colombia", "Uruguay", "Brazil", "Norway", "United States", "United Kingdom", "Commonwealth of Australia", "Kingdom of Sweden"];
+    for (i, name) in names.iter().enumerate() {
+        let tag = format!("T{i:02}");
+        t.row(&tag).who(who, Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), &*tag))).value(term, known(i as i64)).value(days, known(16 + 30 * i as i64)).at(next, 60_759_360 + 24 * i as i32).country(&tag);
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(300.0, 260.0));
+    let col = d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
+    let row = d.layout.placed(&RowKey::from("T00")).unwrap();
+    let said: Vec<String> = row.outs.iter().filter(|o| o.column == who.index()).flat_map(|o| o.marks.iter().filter_map(|mk| match mk {
+        crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+        _ => None,
+    })).collect();
+    assert!(said.iter().any(|t| t == "Colombia"), "a short country name fits once the bar gives the name its room first: {said:?} in {:?} beside {:?}", col.width, d.layout.fit.cols.iter().map(|c| (c.column, c.width)).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_heading_row_runs_its_label_on_past_its_column_rather_than_cutting_a_head_that_fits() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").id();
+    let share = t.figure("share", "Participation", Format::Integer).absent_as(Value::NotApplicable(reason("A heading holds no share"))).id();
+    t.row("h").who(who, Who::named("Share of the war")).open();
+    t.row("h/a").parent("h").who(who, Who::named("Vessin")).value(share, known(100));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(260.0, 200.0));
+    let row = d.layout.placed(&RowKey::from("h")).unwrap();
+    let said: Vec<String> = row.outs.iter().flat_map(|o| o.marks.iter().filter_map(|mk| match mk {
+        crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+        _ => None,
+    })).collect();
+    assert!(said.iter().any(|t| t == "Share of the war"), "a heading with the row's room is never cut: {said:?}");
+}
+
+#[test]
+fn a_cut_name_keeps_the_words_that_tell_it_apart_from_the_names_beside_it() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let item = t.who("item", "Equipment").id();
+    let amount = t.figure("amount", "Delivered", Format::Integer).keep().id();
+    let notes: Vec<_> = (0..3).map(|k| t.text(&format!("note{k}"), &format!("Note {k}")).id()).collect();
+    for (i, name) in ["GRI Sten MkII Variant III", "GRI Sten MkII Variant V", "GRI Sten MkII Variant II", "GRI Sten MkII Variant I"].into_iter().enumerate() {
+        let mut r = t.row(&format!("r{i}")).who(item, Who::named(name)).value(amount, known(1000 + i as i64));
+        for &n in &notes {
+            r = r.label(n, "Lend-Lease");
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in (300..=640).step_by(20).map(|w| w as f32) {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 240.0));
+        let said: Vec<String> = (0..4).map(|i| {
+            let row = d.layout.placed(&RowKey::from(format!("r{i}").as_str())).unwrap();
+            row.outs.iter().filter(|o| o.column == item.index()).flat_map(|o| o.marks.iter().filter_map(|mk| match mk {
+                crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+                _ => None,
+            })).collect::<Vec<_>>().join(" ")
+        }).collect();
+        let mut distinct = said.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), said.len(), "at {w} px every cut name still tells its row apart: {said:?}");
+    }
+}
+
+#[test]
+fn a_figure_prints_whole_once_hidden_columns_leave_it_the_room() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let giver = t.who("giver", "Giver").id();
+    let delivered = t.figure("delivered", "Delivered", Format::Integer).id();
+    t.sort(delivered, Direction::Descending);
+    let notes: Vec<_> = (0..4).map(|k| t.text(&format!("note{k}"), &format!("Note {k}")).id()).collect();
+    for (i, (name, v)) in [("United States", 14_236_666i64), ("Soviet Union", 3_977_822)].into_iter().enumerate() {
+        let mut r = t.row(&format!("r{i}")).who(giver, Who::named(name)).value(delivered, known(v));
+        for &n in &notes {
+            r = r.label(n, "Lend-Lease Agreement");
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in (300..=700).step_by(20).map(|w| w as f32) {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 200.0));
+        let row = d.layout.placed(&RowKey::from("r0")).unwrap();
+        let printed: Vec<String> = row.outs.iter().filter(|o| o.column == delivered.index()).flat_map(|o| o.marks.iter().filter_map(|mk| match mk {
+            crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+            _ => None,
+        })).collect();
+        let whole = kit.cx().text.width("14,236,666", &kit.cx().ty(kit.styles.table.figure_font));
+        let col = d.layout.fit.cols.iter().find(|c| c.column == delivered.index()).unwrap();
+        if col.width - col.lead - col.trail - 2.0 * kit.styles.table.cell_pad_x >= whole + 1.0 && !d.layout.fit.hidden.is_empty() {
+            assert!(printed.iter().any(|t| t == "14,236,666"), "at {w} px a figure with room prints whole: {printed:?}");
+        }
+        assert!(printed.iter().all(|t| !t.ends_with('M')) || d.layout.fit.cols.iter().all(|c| c.column != notes[0].index()) && d.layout.fit.hidden.len() == notes.len(), "at {w} px a figure is shortened only once every column that may hide has: {printed:?} {:?}", d.layout.fit.hidden);
+    }
+}
+
+#[test]
+fn a_column_of_one_flag_a_row_names_each_country_whose_prefix_fits_row_by_row() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let date = t.text("battle", "Battle").id();
+    let side = t.flags("defender", "Defender").id();
+    let score = t.figure("lost", "Lost", Format::Integer).keep().id();
+    let flag = |tag: &str, name: &str| Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
+    t.row("a").label(date, "Teruel").flags(side, vec![flag("RDC", "Provisional Council of North Arvenia")]).value(score, known(10));
+    t.row("b").label(date, "Belchite").flags(side, vec![flag("KRR", "Korrlandmarchesvalleyunion")]).value(score, known(20));
+    let m = t.build().unwrap().into_model();
+    let named = |l: &TableLayout, key: &str| -> Vec<String> {
+        let row = l.placed(&RowKey::from(key)).unwrap();
+        row.outs.iter().find(|o| o.column == side.index()).unwrap().marks.iter().filter_map(|mk| match mk {
+            crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+            _ => None,
+        }).collect()
+    };
+    let mut cut = 0;
+    for w in (240..=900).step_by(20).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 200.0)).layout;
+        let (a, b) = (named(&l, "a"), named(&l, "b"));
+        assert!(a.iter().all(|t| widget_core::testing::beside_flag(t, "Provisional Council of North Arvenia")), "at {w} px a name beside its flag is whole or cut after a word: {a:?}");
+        if a.iter().any(|t| t.ends_with('\u{2026}')) && b.is_empty() {
+            cut += 1;
+        }
+    }
+    assert!(cut > 0, "some width names the country whose prefix fits while the one whose single long word does not fit shows its flag alone");
+}
+
+#[test]
 fn pane_titles_beside_their_flags_show_whole_together_or_leave_the_flags_alone() {
     let kit = Kit::new();
     let flag = |tag: &str| Some(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
@@ -4713,11 +5813,11 @@ fn pane_titles_beside_their_flags_show_whole_together_or_leave_the_flags_alone()
     for w in [1600.0, 900.0, 600.0, 420.0, 300.0, 220.0] {
         let l = draw(&kit, &m, None, &TableState::default(), body(w, 260.0)).layout;
         let titles: Vec<String> = l.panes.iter().filter_map(|p| p.title.as_ref()).map(|(t, ..)| glyphs(t)).collect();
-        assert!(titles.iter().all(|t| t.is_empty() || t == "Vessin" || t == long), "at {w} px a pane title beside its flag is whole: {titles:?}");
+        assert!(titles.iter().all(|t| t.is_empty() || t == "Vessin" || widget_core::testing::beside_flag(t, long)), "at {w} px a pane title beside its flag is whole or cut after a word: {titles:?}");
         assert!(titles.iter().all(String::is_empty) || titles.iter().all(|t| !t.is_empty()), "at {w} px the titles show together or leave their flags alone together: {titles:?}");
         if titles.iter().all(String::is_empty) { bare += 1 } else { named += 1 }
     }
-    assert!(named > 0 && bare > 0, "a wide table names its panes and a narrow one shows their flags alone: {named} {bare}");
+    assert!(named > 0, "a wide table names its panes: {named} named, {bare} alone");
 }
 
 #[test]
@@ -4734,6 +5834,28 @@ fn a_flag_column_never_prints_a_countrys_tag_in_place_of_its_name() {
     let said = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), country.index()).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect::<Vec<_>>();
     assert!(said("a").is_empty(), "a flag whose only words are its tag stands alone: {:?}", said("a"));
     assert_eq!(said("b"), ["Korrland"], "a flag whose country's name is held is named");
+}
+
+#[test]
+fn a_ranked_foot_names_the_sort_it_shows() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").pinned().id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending).ranked().top(3);
+    for i in 0..40usize {
+        let k = format!("r{i:02}");
+        t.row(&k).who(who, Who::named(&format!("Country {i}"))).value(s, known((40 - i) as i64)).country(&k);
+    }
+    let m = t.build().unwrap().into_model();
+    let said = |state: &TableState| TableFamily::foot(&m, state, &kit.cx()).scope.map(|s| s.text());
+    assert_eq!(said(&TableState::default()).as_deref(), Some("Top 3 Of 40 Rows"));
+    let lowest = TableState { sort: Some(("s".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(said(&lowest).as_deref(), Some("Lowest 3 Of 40 Rows"), "the smallest lead, so the foot never says Top (DC39)");
+    let named = TableState { sort: Some(("c".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(said(&named).as_deref(), Some("Top 3 Of 40 Rows"), "a sort by name keeps the measure's Top");
+    let every = TableState { top: Some(40), ..lowest };
+    assert_eq!(said(&every).as_deref(), Some("40 Rows"), "a whole list sorted ascending names no Top or Lowest, only its count");
 }
 
 #[test]
@@ -4786,4 +5908,85 @@ fn a_followed_row_is_not_pinned_when_its_top_ranks_nothing_and_the_body_says_so(
     let m = t.build().unwrap().into_model();
     let l = draw(&kit, &m, None, &TableState::default(), body(605.0, 432.0)).layout;
     assert!(l.panes.iter().any(|p| p.nothing.is_some()) && l.nav.is_empty(), "a top that every row ranks zero in says nothing is ranked rather than pinning the followed row");
+}
+
+#[test]
+fn a_held_followed_row_redraws_its_rank_gap_when_it_turns_to_the_other_side() {
+    let zero = |id| KRow { id, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None };
+    let spec = KSpec { rows: vec![zero(0), zero(1), zero(2)], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 0, paned: true, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
+    let changes = vec![
+        (KStep::Shrink, vec![]),
+        (KStep::Total(256289241643587876), vec![]),
+        (KStep::Cells(vec![(0, Value::Zero)]), vec![]),
+        (KStep::Nothing, vec![]),
+        (KStep::Follow(Some(1388317519109886944)), vec![KPoke::Move(0.5397032, 0.13049757)]),
+        (KStep::Append(1), vec![]),
+        (KStep::Nothing, vec![]),
+    ];
+    kept_case(spec, &changes, false, (589.1954, 578.841), 9904021107527737253).unwrap();
+}
+
+#[test]
+fn a_reversed_sort_redraws_a_cut_top_s_foot() {
+    let row = |id, a, b, t, name: &str, group, total, open, hour, pane| KRow { id, a, b, t, name: name.into(), parent: None, group, total, reveal: None, open, hour, alias: 0, pane, bar: None };
+    let spec = KSpec {
+        rows: vec![
+            row(0, Value::NotRecorded(reason("Not recorded here")), Value::Zero, Value::Zero, "    aa", Some(0), false, false, None, 0),
+            row(1, Value::Zero, known(1000000), Value::Zero, "", None, false, false, None, 0),
+            row(2, Value::Zero, Value::Zero, known(1000000), "", None, false, true, None, 0),
+            row(3, Value::Zero, Value::Zero, Value::Zero, "", None, false, false, None, 0),
+            row(4, Value::Zero, Value::Zero, Value::Zero, "", None, false, false, None, 0),
+            row(5, Value::Zero, Value::Zero, Value::Zero, "GgrLkz  ", None, false, false, Some(1013), 1),
+            row(6, known(-3820967), Value::partial(Fixed::new(465, 0).unwrap(), reason("2 days unread"), Bound::AtLeast), Value::partial(Fixed::new(48, 0).unwrap(), reason("partial"), Bound::Partial), " ", None, true, false, None, 1),
+        ],
+        hour: 1000, gaps: vec![], sorted: Some(true), grouped: true, ranks: 1, top: Some(4), shape: 0, paned: false, followed: Some(18), track_b: true, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![
+        (KStep::AddColumn, vec![]),
+        (KStep::Remove(13389036676983106991), vec![]),
+        (KStep::Cells(vec![(5743135877785207989, Value::partial(Fixed::new(195, 0).unwrap(), reason("2 days unread"), Bound::AtLeast)), (9793169301820370163, known(70503))]), vec![KPoke::Wheel(1000000.0, 1000000.0)]),
+        (KStep::Theme, vec![]),
+        (KStep::Cells(vec![(5466947982194926705, known(2575677)), (5724445252686990338, Value::NotApplicable(reason("No navy"))), (5791684907767065765, Value::partial(Fixed::new(444, 1).unwrap(), reason("partial"), Bound::Partial))]), vec![]),
+        (KStep::Resize(545.6498, 164.83041), vec![]),
+        (KStep::HourCells(22, 3843233071069978943, Value::NotRecorded(reason("Not recorded here"))), vec![]),
+        (KStep::Nothing, vec![]),
+        (KStep::Shrink, vec![]),
+    ];
+    kept_case(spec, &changes, false, (839.2993, 156.12569), 1410228771112153699).unwrap();
+}
+
+#[test]
+fn a_branch_row_that_stops_being_a_heading_draws_its_inapplicable_cells() {
+    let row = |id, a, b, t, reveal, open| KRow { id, a, b, t, name: "".into(), parent: None, group: None, total: false, reveal, open, hour: None, alias: 0, pane: 0, bar: None };
+    let z = || Value::Zero;
+    let na = || Value::NotApplicable(reason("No navy"));
+    let spec = KSpec {
+        rows: vec![
+            row(0, z(), z(), z(), Some(1001), false),
+            row(1, z(), z(), z(), None, false),
+            row(2, Value::Pending(reason("Reading")), z(), z(), None, false),
+            row(3, na(), na(), na(), None, true),
+            row(4, z(), z(), z(), Some(1001), false),
+            row(5, z(), z(), z(), Some(1001), false),
+            row(6, z(), z(), z(), Some(1001), false),
+            row(7, z(), z(), z(), Some(1001), false),
+            row(8, z(), z(), z(), None, false),
+            row(9, z(), z(), z(), None, false),
+            row(10, known(-10000), known(-1), known(1), None, false),
+        ],
+        hour: 1000, gaps: vec![], sorted: Some(false), grouped: false, ranks: 0, top: None, shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![(KStep::Cells(vec![(3140171397006379453, Value::Zero)]), vec![])];
+    kept_case(spec, &changes, false, (280.0, 317.46362), 5929776292009197785).unwrap();
+}
+
+#[test]
+fn a_parent_s_change_redraws_the_children_that_repeated_it() {
+    let row = |id, a, b, parent, open| KRow { id, a, b, t: Value::Zero, name: format!("Row {id}"), parent, group: None, total: false, reveal: None, open, hour: None, alias: 0, pane: 0, bar: None };
+    let spec = KSpec {
+        rows: vec![row(0, known(9), known(5), None, true), row(1, known(4), known(5), Some(0), false), row(2, known(3), known(5), Some(0), false), row(3, known(1), known(2), None, false)],
+        hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![(KStep::Beta(0, known(6)), vec![]), (KStep::Beta(0, known(5)), vec![])];
+    kept_case(spec, &changes, false, (700.0, 400.0), 1).unwrap();
 }

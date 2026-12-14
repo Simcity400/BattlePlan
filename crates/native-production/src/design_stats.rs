@@ -67,7 +67,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &DESIGN_STATS,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(DesignStats::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
@@ -125,16 +125,53 @@ fn table_columns() -> Vec<Column> {
     COLUMNS.iter().map(|spec| Column::new(spec.key, spec.label)).collect()
 }
 
+struct StatCache {
+    cells: Vec<(Cell, Cell, String)>,
+    cache_stats: Vec<u32>,
+    missing: Missing,
+    unlisted: Value,
+}
+
+impl StatCache {
+    fn build(names: &Names, definitions: &Definitions) -> Self {
+        let cells: Vec<(Cell, Cell, String)> = stat_names(names, definitions)
+            .into_iter()
+            .enumerate()
+            .map(|(idx, name)| {
+                let spelled = match &name.keyword {
+                    TextValue::Known(text) => text.as_str().to_owned(),
+                    _ => idx.to_string(),
+                };
+                (Cell::Text(name.label), Cell::Text(name.keyword), spelled)
+            })
+            .collect();
+        let cache_stats: Vec<u32> = VariantStatsRow::cache_stats_for(cells.len()).collect();
+        let missing = Missing {
+            withheld: Value::NotRecorded(reason(WITHHELD)),
+            no_stats_row: Value::NotRecorded(reason(NO_STATS_ROW)),
+            no_cache: Value::NotRecorded(reason(NO_CACHE)),
+            made_before: Value::NotRecorded(reason(&widget_data::missing::made_before(EVERY_STAT))),
+            unreadable: Value::NotRecorded(reason(UNREADABLE)),
+            no_design_state: Value::NotRecorded(reason(&format!("{NO_CACHE}: its design state was not recorded at this hour"))),
+            too_large: Value::NotRecorded(reason("The value is too large to show")),
+        };
+        let unlisted = Value::NotApplicable(reason(UNLISTED));
+        Self { cells, cache_stats, missing, unlisted }
+    }
+}
+
 pub struct DesignStats {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     designs: Designs,
-    stat_names: Option<Vec<StatName>>,
+    stats_cache: Option<StatCache>,
     creator_col: usize,
     equipment_col: usize,
     design_col: usize,
     lane_cols: [usize; 10],
     literal_col: usize,
+    variant_owner: HashMap<u64, u32>,
+    unplaced: BTreeSet<u64>,
     shown: Shown<(u32, u64, u32)>,
     refused: bool,
 }
@@ -145,13 +182,15 @@ impl DesignStats {
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
-            stat_names: None,
+            stats_cache: None,
             creator_col: fold::column(TableId::VariantDefinitions, "creator_link"),
             equipment_col: fold::column(TableId::VariantDefinitions, "equipment_token"),
             design_col: fold::column(TableId::VariantDefinitions, "design"),
             lane_cols: LANE_FIELDS.map(|field| fold::column(TableId::VariantStats, field)),
             literal_col: fold::column(TableId::LexicalTokens, "literal"),
-            shown: Shown::new(table_columns()),
+            variant_owner: HashMap::new(),
+            unplaced: BTreeSet::new(),
+            shown: Shown::full(table_columns()),
             refused: true,
         }
     }
@@ -161,6 +200,8 @@ impl DesignStats {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.variant_owner.clear();
+        self.unplaced.clear();
         self.refused = true;
     }
 
@@ -217,32 +258,14 @@ impl DesignStats {
         let extra = at.input(EXTRA);
         let stats = at.input(STATS);
         let lexical = at.input(LEXICAL);
-        let stat_names = self.stat_names.get_or_insert_with(|| stat_names(&self.names, &self.definitions));
-        let stat_cells: Vec<(Cell, Cell, String)> = stat_names
-            .iter()
-            .enumerate()
-            .map(|(idx, name)| {
-                let spelled = match &name.keyword {
-                    TextValue::Known(text) => text.as_str().to_owned(),
-                    _ => idx.to_string(),
-                };
-                (Cell::Text(name.label.clone()), Cell::Text(name.keyword.clone()), spelled)
-            })
-            .collect();
-        let cache_stats: Vec<u32> = VariantStatsRow::cache_stats_for(stat_cells.len()).collect();
-        let missing = Missing {
-            withheld: Value::NotRecorded(reason(WITHHELD)),
-            no_stats_row: Value::NotRecorded(reason(NO_STATS_ROW)),
-            no_cache: Value::NotRecorded(reason(NO_CACHE)),
-            made_before: Value::NotRecorded(reason(&widget_data::missing::made_before(EVERY_STAT))),
-            unreadable: Value::NotRecorded(reason(UNREADABLE)),
-            no_design_state: Value::NotRecorded(reason(&format!("{NO_CACHE}: its design state was not recorded at this hour"))),
-            too_large: Value::NotRecorded(reason("The value is too large to show")),
-        };
-        let unlisted = Value::NotApplicable(reason(UNLISTED));
+        if self.stats_cache.is_none() {
+            self.stats_cache = Some(StatCache::build(&self.names, &self.definitions));
+        }
+        let stat_count = self.stats_cache.as_ref().map_or(0, |c| c.cells.len());
         let mut equip_cache: HashMap<u32, Cell> = HashMap::new();
         let mut ordered: Vec<(u32, u64, u32)> = Vec::new();
-        let mut unplaced: BTreeSet<u64> = BTreeSet::new();
+        self.unplaced.clear();
+        self.variant_owner.clear();
         for (slot_row, key) in definitions.rows() {
             let variant = key as u64;
             let creator = definitions.number(self.creator_col, slot_row).unwrap_or(0) as u32;
@@ -250,19 +273,20 @@ impl DesignStats {
                 continue;
             }
             let Ok(country_slot) = self.designs.slot(at, creator) else {
-                unplaced.insert(variant);
+                self.unplaced.insert(variant);
                 continue;
             };
             if holders.country(country_slot).is_none() {
-                unplaced.insert(variant);
+                self.unplaced.insert(variant);
                 continue;
             }
+            self.variant_owner.insert(variant, country_slot);
             ordered.push((country_slot, variant, slot_row));
         }
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
-        let mut vals = vec![Value::Zero; stat_cells.len()];
+        let mut vals = vec![Value::Zero; stat_count];
         self.shown.clear();
-        let mut rows: Vec<((u32, u64, u32), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len() * stat_cells.len());
+        let mut rows: Vec<((u32, u64, u32), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len() * stat_count);
         for (country_slot, variant, slot_row) in ordered {
             let Some(country) = holders.country(country_slot) else { continue };
             let design_name = Cell::Text(self.designs.design_name(at, holders, variant));
@@ -272,12 +296,13 @@ impl DesignStats {
                 .or_insert_with(|| Cell::Text(equipment_type(&self.names, &lexical, self.literal_col, token_id)))
                 .clone();
             let prefix = format!("{}/{variant}/", country.key.as_str());
-            self.fill_values(&extra, &stats, variant, &cache_stats, &missing, &mut vals);
-            for (stat_idx, (val, (label, keyword, spelled))) in vals.iter_mut().zip(&stat_cells).enumerate() {
+            let sc = self.stats_cache.as_ref().expect("stat cache initialised");
+            self.fill_values(&extra, &stats, variant, &sc.cache_stats, &sc.missing, &mut vals);
+            for (stat_idx, (val, (label, keyword, spelled))) in vals.iter_mut().zip(&sc.cells).enumerate() {
                 let stat = stat_idx as u32;
                 let raw = std::mem::replace(val, Value::Zero);
                 let value = match raw {
-                    Value::Zero if stat != BUILD_COST => unlisted.clone(),
+                    Value::Zero if stat != BUILD_COST => sc.unlisted.clone(),
                     other => other,
                 };
                 let mut key_buf = String::with_capacity(prefix.len() + spelled.len());
@@ -288,7 +313,84 @@ impl DesignStats {
             }
         }
         self.shown.set_sorted(rows);
-        let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
+        self.update_population(holders);
+    }
+
+    fn update_variants(&mut self, at: &Hour<'_>, dirty: &BTreeSet<u64>) {
+        let holders = at.holders();
+        let definitions = at.input(DEFINITIONS);
+        let extra = at.input(EXTRA);
+        let stats = at.input(STATS);
+        let lexical = at.input(LEXICAL);
+        if self.stats_cache.is_none() {
+            self.stats_cache = Some(StatCache::build(&self.names, &self.definitions));
+        }
+        let stat_count = self.stats_cache.as_ref().map_or(0, |c| c.cells.len());
+        let mut equip_cache: HashMap<u32, Cell> = HashMap::new();
+        let mut vals = vec![Value::Zero; stat_count];
+        for &variant in dirty {
+            self.unplaced.remove(&variant);
+            let placed = definitions.find(u128::from(variant)).and_then(|slot_row| {
+                let creator = definitions.number(self.creator_col, slot_row).unwrap_or(0) as u32;
+                if creator == 0 {
+                    return Some(None);
+                }
+                match self.designs.slot(at, creator) {
+                    Ok(country_slot) if holders.country(country_slot).is_some() => Some(Some((country_slot, slot_row))),
+                    _ => {
+                        self.unplaced.insert(variant);
+                        Some(None)
+                    }
+                }
+            });
+            match placed.flatten() {
+                Some((country_slot, slot_row)) => {
+                    if let Some(&old_slot) = self.variant_owner.get(&variant)
+                        && old_slot != country_slot
+                    {
+                        for stat in 0..stat_count as u32 {
+                            self.shown.remove((old_slot, variant, stat));
+                        }
+                    }
+                    self.variant_owner.insert(variant, country_slot);
+                    let Some(country) = holders.country(country_slot) else { continue };
+                    let design_name = Cell::Text(self.designs.design_name(at, holders, variant));
+                    let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
+                    let equipment = equip_cache
+                        .entry(token_id)
+                        .or_insert_with(|| Cell::Text(equipment_type(&self.names, &lexical, self.literal_col, token_id)))
+                        .clone();
+                    let prefix = format!("{}/{variant}/", country.key.as_str());
+                    let sc = self.stats_cache.as_ref().expect("stat cache initialised");
+                    self.fill_values(&extra, &stats, variant, &sc.cache_stats, &sc.missing, &mut vals);
+                    for (stat_idx, (val, (label, keyword, spelled))) in vals.iter_mut().zip(&sc.cells).enumerate() {
+                        let stat = stat_idx as u32;
+                        let raw = std::mem::replace(val, Value::Zero);
+                        let value = match raw {
+                            Value::Zero if stat != BUILD_COST => sc.unlisted.clone(),
+                            other => other,
+                        };
+                        let mut key_buf = String::with_capacity(prefix.len() + spelled.len());
+                        key_buf.push_str(&prefix);
+                        key_buf.push_str(spelled);
+                        let cells = vec![design_name.clone(), equipment.clone(), label.clone(), keyword.clone(), Cell::Value(value)];
+                        self.shown.set((country_slot, variant, stat), RowKey::new(key_buf), cells);
+                    }
+                }
+                None => {
+                    if let Some(old_slot) = self.variant_owner.remove(&variant) {
+                        for stat in 0..stat_count as u32 {
+                            self.shown.remove((old_slot, variant, stat));
+                        }
+                    }
+                }
+            }
+        }
+        self.update_population(holders);
+    }
+
+    fn update_population(&mut self, holders: &dataset::fold::Holders) {
+        let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
         self.shown.populate(Population { unplaced, refused, ..Population::default() });
     }
@@ -310,15 +412,52 @@ impl Fold for DesignStats {
                 return self.refuse(&why);
             }
         }
-        let moved = stirred(&at.input(EXTRA)) || stirred(&at.input(STATS)) || stirred(&at.input(LEXICAL)) || stirred(&at.input(DEFINITIONS));
-        if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
+        let definitions = at.input(DEFINITIONS);
+        let extra = at.input(EXTRA);
+        let stats = at.input(STATS);
+        let lexical = at.input(LEXICAL);
+        let full = self.refused
+            || at.fresh
+            || holders.whole()
+            || changed.all
+            || definitions.whole
+            || definitions.moved
+            || extra.whole
+            || extra.moved
+            || stats.whole
+            || stats.moved
+            || stirred(&lexical)
+            || stirred(&at.input(FIRST + 3));
+        if full {
+            if self.refused {
+                self.shown.refuse(None);
+                self.refused = false;
+            }
+            return self.rebuild(at);
+        }
+        let mut dirty: BTreeSet<u64> = changed.variants.iter().copied().collect();
+        if !holders.changed().is_empty() {
+            let changed_slots = holders.changed();
+            for (&variant, &owner) in &self.variant_owner {
+                if changed_slots.contains(&owner) {
+                    dirty.insert(variant);
+                }
+            }
+            dirty.extend(self.unplaced.iter().copied());
+        }
+        for input in [&definitions, &extra, &stats] {
+            if !input.quiet() {
+                dirty.extend(input.touched().into_iter().map(|(_, k)| k as u64));
+                dirty.extend(input.deleted().iter().map(|&(_, k)| k as u64));
+            }
+        }
+        if dirty.is_empty() {
             return;
         }
-        if self.refused {
-            self.shown.refuse(None);
-            self.refused = false;
+        if dirty.len().saturating_mul(8) >= self.variant_owner.len().max(32) {
+            return self.rebuild(at);
         }
-        self.rebuild(at);
+        self.update_variants(at, &dirty);
     }
 
     fn gap(&mut self, why: &str) {
@@ -355,5 +494,17 @@ impl Fold for DesignStats {
 
     fn state(&self) -> Arc<State> {
         self.shown.state()
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.shown
+            .memory_bytes()
+            .saturating_add(self.designs.memory_bytes())
+            .saturating_add(self.variant_owner.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + 1))
+            .saturating_add(self.unplaced.len().saturating_mul(std::mem::size_of::<u64>()))
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        true
     }
 }

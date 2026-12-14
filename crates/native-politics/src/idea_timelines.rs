@@ -23,7 +23,7 @@ pub const SPIRITS_CHOOSE: &str = "Choose a country to see its national spirits o
 pub const IDEAS_CHOOSE: &str = "Choose a country to see its laws, advisors and other ideas over time.";
 pub const NO_SPIRITS: &str = "No National Spirits";
 pub const NO_IDEAS: &str = "No Idea Slots Recorded";
-pub const NOT_HELD: &str = "Not Held";
+pub const NOT_ACTIVE: &str = "Not Active";
 pub const EMPTY: &str = "Empty";
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
@@ -379,7 +379,7 @@ fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec
         let name = names.text(tag, idea, None, NAME_AT);
         let kind = names.text(tag, idea, None, KIND_AT);
         let art = names.art(tag, idea, None);
-        let mut lane = b.lane(&key, name.clone()).sub(spirit_sub(kind, runs)).blank(known_text(NOT_HELD));
+        let mut lane = b.lane(&key, name.clone()).sub(spirit_sub(kind, runs)).blank(known_text(NOT_ACTIVE));
         if let Some(art) = &art {
             lane = lane.icon(art.clone());
         }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use widget_core::model::Valid;
 use scene_marks::{ArtId, Fades, Patch, Point, Rect, RampId, Scene};
 use scene_render::{Layer, Placement};
-use scene_style::{FamilyStyles, Mode, RampKind, Scale, Theme, Tokens};
+use scene_style::{FamilyStyles, RampKind, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_bars::{AxisChoice, Bars, BarsBuilder, BarsModel, PartSpec, Readout, Who};
 use widget_core::body::{Choice, EmptyReason, Failure, LoadingLabel, Refusal, Retry, Span, Subject};
@@ -214,8 +214,8 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         icon: Some(icon.art()),
         summary: (!summary.is_empty()).then(|| summary.into()),
         country: match kind {
-            Kind::Race | Kind::Need => Some(CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])), count: None, shown: None }),
-            Kind::Chart(c) if c.countries() => Some(CountryChip { label: format!("{} Countries", c.lines()), art: Some(widget_core::Icon::Globe.art()), count: u32::try_from(c.lines()).ok(), shown: None }),
+            Kind::Race | Kind::Need => Some(CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])), count: None, shown: None, pinned: false }),
+            Kind::Chart(c) if c.countries() => Some(CountryChip { label: format!("{} Countries", c.lines()), art: Some(widget_core::Icon::Globe.art()), count: u32::try_from(c.lines()).ok(), shown: None, pinned: false }),
             _ => None,
         },
         views: (kind == Kind::Race).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], ids: Vec::new(), current: 0 }),
@@ -233,6 +233,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         expand: None,
         expand_key: None,
         expand_note: None,
+        short: None,
         counted: None,
         campaign: None,
         pane: false,
@@ -484,12 +485,4 @@ impl FamilyPage {
 pub fn flags(styles: &FamilyStyles, tokens: &Tokens) -> Vec<(ArtId, u32, u32, Vec<u8>)> {
     let (w, h) = ((styles.bars.flag_w * 2.0).round() as u32, (styles.bars.flag_h * 2.0).round() as u32);
     (0..NAMES.len()).map(|i| (ArtId(i as u32 + FLAG_BASE), w, h, flag_pixels(i, w, h, tokens))).collect()
-}
-
-pub fn single(kind: Kind, hour: i32, size: (f32, f32), mode: Mode, scale: f32, text: &TextSystem) -> Patch {
-    let tokens = Tokens::resolve(Theme::built_in(mode), Scale::new(scale).expect("scale"));
-    let styles = FamilyStyles::at(Scale::new(scale).expect("scale"));
-    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
-    let mut live = Live::new(kind, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }

@@ -4570,7 +4570,7 @@ impl Viewer {
             projection: view.map_or(viewer_gpu::camera::Projection::FitHeight, |view| view.camera.defines.projection),
             fog: self.perspective.fog,
             graphics: self.graphics,
-            sound: self.audio_focus,
+            sound: self.audio_focus && !self.muted,
             audio: self.volumes,
             overlay,
             player_counters: self.player_counters,

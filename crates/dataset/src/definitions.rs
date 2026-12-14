@@ -748,6 +748,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn ability_name_key(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn faction_upgrade_group_name_key(&self, _token: &str) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -1179,6 +1183,10 @@ impl Definitions {
 
     pub fn faction_upgrade_name_key(&self, token: &str) -> Result<Option<String>, String> {
         self.source()?.faction_upgrade_name_key(token)
+    }
+
+    pub fn ability_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.ability_name_key(token)
     }
 
     pub fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {

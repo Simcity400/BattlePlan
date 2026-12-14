@@ -193,7 +193,7 @@ fn operations_campaign() -> Campaign {
                 terminal: 1,
                 bonus: 0,
                 detected: 1,
-                effect_description: b"Signals intercepted".to_vec(),
+                effect_description: b"(\x12MNN\x11HMannar\x11!)\n\x11H\x13GFX_text_signals_token Signals\x11! intercepted".to_vec(),
                 description_error: 0,
                 description_required: 19,
             }],
@@ -236,7 +236,7 @@ fn operations_log_records_lifecycle_completions_orphans_blind_and_gaps() {
     let h7 = baked.page(7, all());
     assert_eq!(h7.total, 4, "two initial operations, one orphan completion, one new operation");
     assert!(h7.bounded, "blind hour 6 makes count a lower bound");
-    assert!(h7.rows.iter().any(|r| named(&r.occurrence.cells[operations_log::OUTCOME]) == Some("Signals intercepted · Detected")));
+    assert!(h7.rows.iter().any(|r| named(&r.occurrence.cells[operations_log::OUTCOME]) == Some("(Mannar) Signals intercepted · Detected")), "the game's colour, flag and icon codes and its line break are not shown as text");
 
     let filtered = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::COUNTRY as u8, 0)) });
     assert_eq!(filtered.total, 2, "Korr (slot 0) participated in op 10 and op 30");

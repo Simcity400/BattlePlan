@@ -64,6 +64,7 @@ fn month_bars_draw_each_calendar_months_closing_reading_on_a_month_axis_and_a_cl
 
     let tip = crate::tooltip(&m, l, &ChartTarget::Hour(at(1940, 2, 10, 1))).expect("a month has a hover");
     assert_eq!(tip.title, "February 1940");
+    assert!(tip.hour.is_none() && tip.rows.iter().all(|r| r.hour.is_none()), "the month names its card; no row or heading is dated to the hour it closes on: {tip:?}");
     let rows: Vec<(String, String)> = tip.rows.iter().map(|r| (r.label.clone(), format!("{:?}", r.value))).collect();
     assert!(rows.iter().any(|(label, v)| label == "Ground" && v.contains("500")) && rows.iter().any(|(label, v)| label == "Air" && v.contains('9')), "{rows:?}");
     assert!(rows.first().is_some_and(|(label, v)| label == crate::family::TOTAL && v.contains("509")), "the hover leads with the month's total: {rows:?}");
@@ -80,7 +81,11 @@ fn month_bars_draw_each_calendar_months_closing_reading_on_a_month_axis_and_a_cl
     let _ = panel.press(&cx, inside, widget_core::Button::Primary);
     let _ = panel.release(&cx, inside, widget_core::Button::Primary);
     panel.rebuild(&cx, Fades::NONE);
-    assert!(panel.tooltip().is_some_and(|tip| tip.title == "February 1940"), "a click on a month with no year to open keeps the hover");
+    assert_eq!(panel.tooltip(), None, "a click hides the card until the pointer reaches another target");
+    let _ = panel.pointer_move(&cx, Point::new(inside.x, pl.plot.y1 + 400.0));
+    let _ = panel.pointer_move(&cx, inside);
+    panel.rebuild(&cx, Fades::NONE);
+    assert!(panel.tooltip().is_some_and(|tip| tip.title == "February 1940"), "a click on a month with no year to open pins nothing: back on it, its card is as before");
     let mut keyed = shown_panel(&kit, m, (700.0, 300.0));
     for (nav, title) in [(Nav::Home, "January 1940"), (Nav::Right, "February 1940"), (Nav::Right, "March 1940"), (Nav::Left, "February 1940")] {
         let _ = keyed.key(&cx, nav, Mods::default(), 0);
@@ -275,7 +280,8 @@ fn war_years(yearly: bool, head: i32) -> TimeChartModel {
             let unread = game_base::calendar::month_year(m) == (1941, 3);
             (close(m), if unread { Value::NotRecorded(reason("Combat log unread")) } else { known(10) })
         }));
-        b.line("N", who("Navy", 2)).readings(months.iter().map(|&m| (close(m), known(0))));
+        b.line("N", who("Navy", 2)).readings(months.iter().map(|&m| (close(m), known(if game_base::calendar::month_year(m).0 == 1942 { 5 } else { 0 }))));
+        b.line("T", who("Tactical", 3)).readings(months.iter().map(|&m| (close(m), known(0))));
     })
 }
 
@@ -303,20 +309,30 @@ fn yearly_columns_sum_each_parts_months_and_a_part_with_any_unrecorded_month_is_
     assert_eq!(months.columns, crate::months::Columns::Years);
     let years: Vec<(i32, bool)> = months.cols.iter().map(|c| (c.year(), c.open)).collect();
     assert_eq!(years, [(1940, false), (1941, false), (1942, true)], "one column per year; the year in progress is open");
-    assert_eq!(bar(&l, 1), [("G".to_owned(), 1_200), ("A".to_owned(), 120), ("N".to_owned(), 0)], "a whole year sums its twelve months");
+    assert_eq!(bar(&l, 1), [("G".to_owned(), 1_200), ("A".to_owned(), 120), ("N".to_owned(), 0), ("T".to_owned(), 0)], "a whole year sums its twelve months");
     let y1941 = &months.cols[1];
-    assert_eq!(y1941.parts.iter().map(|p| (p.key.as_str(), i64::try_from(p.value.measured().unwrap().trunc()).unwrap())).collect::<Vec<_>>(), [("G", 1_200), ("N", 0)], "Air lost March 1941, so its year draws no partial sum");
+    assert_eq!(y1941.parts.iter().map(|p| (p.key.as_str(), i64::try_from(p.value.measured().unwrap().trunc()).unwrap())).collect::<Vec<_>>(), [("G", 1_200), ("N", 0), ("T", 0)], "Air lost March 1941, so its year draws no partial sum");
     assert_eq!(y1941.missing.iter().map(RowKey::as_str).collect::<Vec<_>>(), ["A"]);
     assert_eq!(labels(&l), ["1940", "1941", "1942"]);
 
     let tip = crate::tooltip(&m, &l, &ChartTarget::Hour(at(1941, 6, 1, 1))).expect("a year has a hover");
     assert_eq!(tip.title, "1941");
-    assert_eq!(tip_rows(&tip), [("Total", "Not Recorded"), ("Ground", "1,200"), ("Air", "Not Recorded"), ("Navy", "0")].map(|(a, b)| (a.to_owned(), b.to_owned())), "Total first, a recorded zero shows 0");
+    assert_eq!(
+        tip_rows(&tip),
+        [("Total", "Not Recorded"), ("Ground", "1,200"), ("Air", "Not Recorded"), ("Navy", "0")].map(|(a, b)| (a.to_owned(), b.to_owned())),
+        "Total first, a recorded zero shows 0 for a series the chart draws, and a series drawn nowhere in the window, which the legend leaves out, is not listed"
+    );
+    assert!(l.legend.as_ref().is_none_or(|(_, entries, _)| entries.iter().all(|e| e.label != "Tactical")), "the legend leaves out the series drawn nowhere, as the card does");
     assert_eq!(tip.note, None, "a hover says no more than the data");
+    assert!(tip.title_seen, "the axis already names 1941 under the column, so the card does not say it again");
+    let whole = crate::tooltip(&m, &l, &ChartTarget::Hour(at(1940, 6, 1, 1))).expect("a year has a hover");
+    assert!(whole.title_seen && tip_rows(&whole).iter().all(|(_, v)| v != "0"), "a whole year leaves out the parts it holds none of, which its column already shows by drawing nothing: {:?}", tip_rows(&whole));
     let open = crate::tooltip(&m, &l, &ChartTarget::Hour(head)).unwrap();
     assert_eq!(open.title, "1942 \u{b7} So Far");
-    assert_eq!(tip_rows(&open)[0], ("Total".to_owned(), "440".to_owned()), "the open year sums January to the chart's hour: 4 \u{d7} 110");
-    assert!(months.so_far.is_some(), "a wide open column says So Far");
+    assert_eq!(tip_rows(&open)[0], ("Total".to_owned(), "460".to_owned()), "the open year sums January to the chart's hour: 4 \u{d7} 115");
+    let totals: Vec<&str> = months.totals.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(totals, ["1,320", "460 So Far"], "each year's total stands above its column, the open year's saying So Far beside it; a year with a part not recorded gives none");
+    assert!(months.so_far.is_none(), "So Far is said once, on the open year's total");
 
     let closed = war_years(true, at(1941, 12, 31, 24));
     let l = draw(&kit, &closed, None, &ChartState::default(), 700.0, 300.0).layout;
@@ -508,4 +524,16 @@ fn an_unread_month_run_is_a_hatched_band_named_in_the_key_a_lower_bound_keeps_it
     assert!(reading.iter().any(|x| x.fact == "lower bound" && x.shown == widget_core::Shown::Missing), "{reading:?}");
     let total = crate::months::total(&m, None, crate::layout::window_of(&m, None)).unwrap();
     assert!(matches!(total.value, Value::Partial { bound: Bound::AtLeast, .. }), "a partial month makes the total a lower bound: {:?}", total.value);
+}
+
+#[test]
+fn a_month_chart_keys_only_the_parts_it_draws() {
+    let kit = Kit::new();
+    let m = spring_1940(|b| {
+        b.line("R", who("Repairs", 2)).readings([(at(1940, 1, 10, 1), known(0)), (at(1940, 4, 1, 1), known(0))]);
+    });
+    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    let (_, entries, _) = d.layout.legend.expect("a month chart keys its parts");
+    let names: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
+    assert!(names.contains(&"Ground") && names.contains(&"Air") && !names.contains(&"Repairs"), "a part that stays at zero draws nothing, so the key does not list it: {names:?}");
 }

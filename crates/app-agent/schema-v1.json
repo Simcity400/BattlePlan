@@ -6937,6 +6937,307 @@
       },
       "summary": "Runs the ship-name witness.",
       "unstable": true
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "alsoHour": {
+            "description": "another hour, pictured in default, hover and expanded",
+            "items": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "type": "array"
+          },
+          "branch": {
+            "description": "a history number from `recording branches` (default the main history)",
+            "type": "integer"
+          },
+          "confirm": {
+            "description": "the user agreed to this command's effect; ask before adding it",
+            "type": "boolean"
+          },
+          "country": {
+            "description": "another header country by tag, pictured in default, hover and expanded",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "game": {
+            "description": "the game install, read for art only (default found as Settings > Folders finds it)",
+            "type": "string"
+          },
+          "hour": {
+            "description": "the hour pictured in every state (default a week before the history's last, so playback has room)",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "out": {
+            "description": "the folder to write: new or empty, or an earlier run's with --overwrite",
+            "type": "string"
+          },
+          "overwrite": {
+            "description": "replace the files an earlier run wrote into --out",
+            "type": "boolean"
+          },
+          "page": {
+            "description": "only this page, by id or title",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "parallel": {
+            "description": "headless sessions at once (default 6)",
+            "type": "integer"
+          },
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          },
+          "scale": {
+            "description": "pixels per point (default 1)",
+            "type": "number"
+          },
+          "scheme": {
+            "description": "colour schemes (default dark, light); the first pictures every state",
+            "items": {
+              "enum": [
+                "dark",
+                "light"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "size": {
+            "description": "WxH frame (default 1920x1080); pages grow taller until every widget shows",
+            "type": "string"
+          },
+          "state": {
+            "description": "states pictured (default all)",
+            "items": {
+              "enum": [
+                "default",
+                "compact",
+                "hover",
+                "expanded",
+                "playing"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "user": {
+            "description": "the Paradox user folder, read for art only (default found the same way)",
+            "type": "string"
+          },
+          "widget": {
+            "description": "only this widget: PAGE/N or its exact title",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "recording",
+          "out"
+        ],
+        "type": "object"
+      },
+      "confirm": "always",
+      "effect": "writes-file",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording was made by a development build of BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.required",
+          "meaning": "writing --out needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "path.exists",
+          "meaning": "--out holds files; add --overwrite to replace an earlier run's"
+        },
+        {
+          "class": "refused",
+          "code": "path.protected",
+          "meaning": "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"
+        },
+        {
+          "class": "refused",
+          "code": "path.isRecording",
+          "meaning": "--out is a recording"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a file could not be written"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history"
+        },
+        {
+          "class": "usage",
+          "code": "branch.unknown",
+          "meaning": "the recording holds no such history"
+        },
+        {
+          "class": "usage",
+          "code": "page.unknown",
+          "meaning": "no page has that id or title"
+        },
+        {
+          "class": "usage",
+          "code": "widget.unknown",
+          "meaning": "no widget is PAGE/N or has that title"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "no headless session could start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the run"
+        }
+      ],
+      "example": [
+        "dev",
+        "widgets",
+        "spain.battleplan",
+        "--out",
+        "C:\\review\\widgets",
+        "--country",
+        "ENG",
+        "--confirm"
+      ],
+      "name": "dev widgets",
+      "positional": [
+        "recording"
+      ],
+      "result": {
+        "properties": {
+          "files": {
+            "type": "integer"
+          },
+          "hour": {
+            "$ref": "#/$defs/Time"
+          },
+          "index": {
+            "type": "string"
+          },
+          "manifest": {
+            "type": "string"
+          },
+          "out": {
+            "type": "string"
+          },
+          "recording": {
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "rebuiltCopy": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "rebuiltCopy"
+            ],
+            "type": "object"
+          },
+          "seconds": {
+            "type": "number"
+          },
+          "sessions": {
+            "type": "integer"
+          },
+          "unpictured": {
+            "items": {
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "widget",
+                "title",
+                "file",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "unpicturedTotal": {
+            "type": "integer"
+          },
+          "widgets": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "out",
+          "index",
+          "manifest",
+          "widgets",
+          "files",
+          "seconds",
+          "sessions",
+          "hour",
+          "recording",
+          "unpictured",
+          "unpicturedTotal"
+        ],
+        "type": "object"
+      },
+      "summary": "Pictures every dashboard widget, or the ones named, in every state: one folder of crops per widget, an index and a manifest.",
+      "unstable": true
     }
   ],
   "effects": {

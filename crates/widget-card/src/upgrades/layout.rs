@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use scene_marks::Rect;
-use scene_style::UpgradesStyle;
+use scene_marks::{Rect, ShapedText};
+use scene_style::{TypeRole, UpgradesStyle};
 use widget_core::list::{ListState, Rows};
-use widget_core::{Ctx, Value};
+use widget_core::{Ctx, TextValue, Value};
 use widget_models::upgrades::{Branch, Held, Tree, Upgrade, UpgradesModel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +95,7 @@ pub struct UpgradesLayout {
     pub dims: Dims,
     pub x: (f32, f32),
     pub lead: Rect,
+    pub lead_text: LeadText,
     pub section: Rect,
     pub rows: Vec<Row>,
     pub refusal: Option<Rect>,
@@ -103,6 +104,40 @@ pub struct UpgradesLayout {
     pub latest: Option<Latest>,
     pub next: Option<f32>,
     pub order: Vec<(UpgradesTarget, (f32, f32), String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeadText {
+    pub room: f32,
+    pub name: ShapedText,
+    pub sub: Option<ShapedText>,
+    pub said: Vec<String>,
+}
+
+impl LeadText {
+    fn of(model: &UpgradesModel, size: Size, d: &Dims, latest: Option<Latest>, lead: Rect, cx: &Ctx<'_>) -> LeadText {
+        let st = &cx.styles.upgrades;
+        let tree = &model.tree.0;
+        let text_x = lead.x0 + d.flag.0 + st.flag_gap;
+        let right = super::marks::right_side(model, size, latest, lead, cx, None);
+        let room = (right.left - st.kpi_gap - text_x).max(0.0);
+        let mut said = right.said;
+        let mut fit = |text: &TextValue, font: TypeRole| {
+            let words = super::marks::text_of(text).drawn;
+            let t = cx.fit_label(&words, font, room);
+            if !t.truncated && !t.glyphs.is_empty() {
+                said.push(words);
+            }
+            t
+        };
+        let name = fit(&tree.lead.name, st.lead_font);
+        let sub = (size != Size::Compact).then(|| fit(&tree.lead.sub, st.sub_font));
+        if let Ok(branches) = &tree.branches {
+            let (held, of) = super::marks::all_totals(branches);
+            said.push(format!("{} {} / {}", super::UPGRADES, super::marks::count(&held).drawn, super::marks::count(&of).drawn));
+        }
+        LeadText { room, name, sub, said }
+    }
 }
 
 impl UpgradesLayout {
@@ -190,6 +225,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
     let top = section.y1;
     let mut order = vec![(UpgradesTarget::Lead, (lead.y0, lead.height()), text(&tree.lead.name))];
     let latest = latest(tree);
+    let lead_text = LeadText::of(model, size, &d, latest, lead, cx);
     if size == Size::Wide && latest.is_some() {
         order.push((UpgradesTarget::Latest, (lead.y0, lead.height()), "Latest Upgrade".to_owned()));
     }
@@ -204,7 +240,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
             let room = (x1 - x0).max(0.0);
             let minimum = match size {
                 Size::Wide => d.medallion + st.name_gap + st.name_min,
-                Size::Standard | Size::Compact => d.medallion + st.pip_gap,
+                Size::Standard | Size::Compact => d.medallion + st.figure_gap,
             };
             let columns = widest.min((room / minimum) as usize).max(1);
             let pitch = match size {
@@ -214,7 +250,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
             let mut row_top = top;
             for (b, branch) in branches.iter().enumerate() {
                 let height = branch.upgrades.len().div_ceil(columns).max(1) as f32 * d.row;
-                let below = st.pip_drop + st.pip;
+                let below = st.level_height;
                 let slots = (0..branch.upgrades.len())
                     .map(|u| {
                         let line = row_top + (u / columns) as f32 * d.row;
@@ -247,7 +283,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
         let (now, then) = (u.work.as_ref()?, nu.work.as_ref()?);
         (nb.key == b.key && nu.key == u.key && now.level == then.level).then(|| then.fraction()).flatten()
     });
-    let mut l = UpgradesLayout { body, size, dims: d, x, lead, section, rows, refusal, extent, scroll: 0.0, latest, next, order };
+    let mut l = UpgradesLayout { body, size, dims: d, x, lead, lead_text, section, rows, refusal, extent, scroll: 0.0, latest, next, order };
     let scroll = widget_core::list::track(&l).clamp(state.list.scroll.at());
     l.scroll = scroll;
     l

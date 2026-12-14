@@ -376,14 +376,18 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
     match model.rows().cell(0, model.column("entry").unwrap()) {
         TableCell::Who(who) => {
             assert_eq!(who.name.text().map(Text::as_str), Some("1st Zorr Guard"));
-            assert_eq!(who.note.as_ref().map(Text::as_str), Some("Zorr Rifles \u{00b7} Regular"));
+            assert_eq!(who.sub.as_ref().and_then(TextValue::text).map(Text::as_str), Some("1 medal \u{00b7} 4 kills \u{00b7} 240 casualties"), "the lifetime figures sit under the division's name");
         }
         other => panic!("expected who summary cell: {other:?}"),
     }
-    match model.rows().cell(0, model.column("place").unwrap()) {
-        TableCell::Text(TextValue::Known(text), _) => assert_eq!(text.as_str(), "1 medal \u{00b7} 4 kills \u{00b7} 240 casualties"),
-        other => panic!("expected summary figures text: {other:?}"),
+    assert!(matches!(model.rows().cell(0, model.column("place").unwrap()), TableCell::Text(TextValue::NotApplicable(_), _)), "the place column holds places only");
+    match model.rows().cell(0, model.column("country").unwrap()) {
+        TableCell::Flags(widget_models::table::FlagList::Listed(flags, _)) => assert_eq!(flags.first().and_then(|who| who.name.text()).map(Text::as_str), Some("Korr Republic"), "the owner is named, never shown by its tag"),
+        other => panic!("expected the owner's flag: {other:?}"),
     }
+    let card: Vec<&str> = model.rows().info(0).tips.iter().map(|t| &*t.label).collect();
+    assert!(!card.contains(&"Medals"), "the card does not repeat the figures the row shows: {card:?}");
+    assert!(card.contains(&"Template") && card.contains(&"Experience level"), "and gives the template and level the row has no room for: {card:?}");
     match model.rows().cell(0, model.column("status").unwrap()) {
         TableCell::Status(st) => assert_eq!(st.word.text().map(Text::as_str), Some("Destroyed")),
         other => panic!("expected destroyed status: {other:?}"),

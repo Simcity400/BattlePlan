@@ -262,13 +262,13 @@ impl Stream for WorldTensionStream {
     }
 }
 
-const SIGNED_PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: true, percent: Percent::Points, unit: None });
+const SIGNED_PERCENT: Format = Format::Number(NumberFormat { decimals: 1, fixed: true, signed: true, percent: Percent::Points, unit: None });
 
 pub const LINES_LOOK: Look = Look { measure: "Contribution To World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
 pub const STACK_LOOK: Look = Look { measure: "Contribution To World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
-const PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: false, percent: Percent::Points, unit: None });
+const PERCENT: Format = Format::Number(NumberFormat { decimals: 1, fixed: true, signed: false, percent: Percent::Points, unit: None });
 
 pub const SHARE_LOOK: Look = Look { measure: "Share Of World Tension", format: PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 

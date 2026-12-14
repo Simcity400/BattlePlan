@@ -395,7 +395,7 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
     assert_eq!(spec.form, Form::Paired);
     assert_eq!((spec.left_header.as_deref(), spec.right_header.as_deref(), spec.name_header.as_deref()), (Some("Losses"), Some("Kills"), Some("Country")));
     assert_eq!((spec.ratio, spec.order), (Some((RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS)), Some(Head::Left)), "enemy losses over own losses: more is better; rows come ranked by own losses");
-    assert_eq!(spec.foot.as_deref(), Some("Top 10 By Losses"));
+    assert_eq!(widget_data::frame::said(&spec.foot), "Top 10 By Losses \u{b7} Aircraft", "the foot names the unit the figures count");
     assert_eq!(spec.unit.as_deref(), Some("Aircraft"));
     assert_eq!(spec.unranked, None);
     assert_eq!(bar_keys(&b0), vec!["KRR#0", "MNN#1"]);
@@ -410,7 +410,7 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
         .unwrap();
     let b0_dealt = butterfly_fn(&dealt_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_dealt), vec!["MNN#1", "KRR#0"]);
-    assert_eq!((b0_dealt.spec.0.order, b0_dealt.spec.0.foot.as_deref()), (Some(Head::Right), Some("Top 10 By Kills")));
+    assert_eq!((b0_dealt.spec.0.order, widget_data::frame::said(&b0_dealt.spec.0.foot).as_str()), (Some(Head::Right), "Top 10 By Kills \u{b7} Aircraft"));
     assert_eq!(bar_cell(&b0_dealt, "KRR#0", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
     assert_eq!(bar_cell(&b0_dealt, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
 
@@ -420,14 +420,14 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
     let b0_tf = butterfly_fn(&top_follow_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_tf), vec!["KRR#0", "MNN#1"]);
     assert_eq!(b0_tf.spec.0.followed, Some(RowKey::from("MNN#1")));
-    assert_eq!(b0_tf.spec.0.foot.as_deref(), Some("Top 1 By Losses"));
+    assert_eq!(widget_data::frame::said(&b0_tf.spec.0.foot), "Top 1 By Losses \u{b7} Aircraft");
 
     let only_absent_opts = butterfly
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))])
         .unwrap();
     let b0_absent = butterfly_fn(&only_absent_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_absent), vec!["PQQ#2"]);
-    assert_eq!(b0_absent.spec.0.foot.as_deref(), Some("Chosen Countries By Losses"));
+    assert_eq!(widget_data::frame::said(&b0_absent.spec.0.foot), "Chosen Countries By Losses \u{b7} Aircraft");
     assert_eq!(bar_cell(&b0_absent, "PQQ#2", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(0, 5).unwrap())), "a country with no air losses is a recorded zero, not absent");
 
     let h3 = &by_hour[&3];
@@ -490,7 +490,7 @@ fn air_losses_keep_the_gap_when_events_were_read_without_country_links() {
     let by_hour = states(&campaign, reg, &instance);
     let stream = series(&campaign, reg, &instance);
     assert_eq!(stream.at(2, part_key(0, TAKEN_PART)), Held::Value(200_000), "an empty event list needs no country links");
-    let why = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(3));
+    let why = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(3));
     let partial = Cell::Value(Value::partial(Fixed::new(200_000, 5).unwrap(), dataset::rows::reason(&why), Bound::AtLeast));
     assert_eq!(cell(&by_hour[&4], "KRR#0", TAKEN_COL.key), &partial);
     assert_eq!(cell(&by_hour[&4], "KRR#0", "cause:1"), &partial);
@@ -516,7 +516,7 @@ fn air_losses_carry_across_a_load() {
     let partial = loaded_losses(Load::PartialFirstHour);
     let read = states(&partial, Registration::Chain(&losses::DATASET), &instance);
     assert_eq!(taken(&read[&4]), Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), "before the load every event was read");
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(5));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(5));
     assert_eq!(taken(&read[&9]), Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&in_part), Bound::AtLeast)), "a run that starts an hour after its parent's last read misses that hour's update, so the losses from it on are a lower bound naming it");
     assert_eq!(series(&partial, Registration::Chain(&losses::DATASET), &instance).at(9, part_key(0, TAKEN_PART)), Held::AtLeast(1_000_000, Arc::from(in_part.as_str())), "and so is the line");
 }

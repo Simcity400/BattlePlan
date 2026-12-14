@@ -48,6 +48,14 @@ fn fixed5_raw(cell: &Cell) -> Option<i64> {
     i64::try_from(fixed.units().checked_mul(scale)?).ok()
 }
 
+fn lead_key(current_key: &str, current: &[Cell], name: &TextValue) -> String {
+    let completes = !matches!(name, TextValue::NotApplicable(_)) && whole(&current[ROLE_AT]) != Some(CONTINUOUS);
+    match whole(&current[LISTED_AT]).filter(|_| completes) {
+        Some(listed) => format!("{}/done/{listed}", current_key.strip_suffix("/current").unwrap_or(current_key)),
+        None => current_key.to_owned(),
+    }
+}
+
 fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
@@ -69,6 +77,8 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     };
     let name = text(&current[NAME_AT]);
     let paused = whole(&current[PAUSED_AT]);
+    let lead_key = lead_key(current_key, current, &name);
+    let current_key = lead_key.as_str();
     if matches!(name, TextValue::NotApplicable(_)) {
         builder.item(current_key, widget_models::card::named(NONE)).look(ItemLook::Lead).sub(banked_days(current[PROGRESS_AT].value()));
     } else {

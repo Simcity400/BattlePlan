@@ -185,6 +185,7 @@ pub fn columns_of(registrations: &[Registration]) -> Vec<ColumnId> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     pub batches: u64,
+    pub tables_read: u64,
     pub built: u64,
     pub stepped: u64,
     pub reused: u64,
@@ -197,6 +198,7 @@ pub struct Work {
 impl std::ops::AddAssign for Work {
     fn add_assign(&mut self, other: Work) {
         self.batches += other.batches;
+        self.tables_read += other.tables_read;
         self.built += other.built;
         self.stepped += other.stepped;
         self.reused += other.reused;
@@ -298,6 +300,10 @@ fn has_rows(read: &Took<'_>) -> Option<bool> {
     }
 }
 
+pub fn state_bytes(state: &State) -> usize {
+    state.memory_bytes()
+}
+
 impl Followed {
     pub fn instance(&self) -> &Instance {
         &self.instance
@@ -311,9 +317,62 @@ impl Followed {
         self.revision
     }
 
+    pub fn run(&self) -> RunId {
+        self.run
+    }
+
+    pub fn pure_snapshot(&self) -> bool {
+        matches!(self.registration, Registration::Chain(ds) if ds.seed == Seed::Hour)
+            && matches!(&self.fold, Folding::Chain(fold) if fold.fault().is_none() && fold.pure_snapshot())
+    }
+
+    pub fn watched_columns(&self) -> Option<(Vec<(TableId, u64)>, bool)> {
+        let Registration::Chain(ds) = self.registration else { return None };
+        if ds.seed != Seed::Hour {
+            return None;
+        }
+        let mut watched: Vec<(TableId, u64)> = Vec::new();
+        let mut uses_identities = false;
+        for input in ds.inputs {
+            if input.table == RecordedTable::TagHolders {
+                uses_identities = true;
+            }
+            let mut mask = 0u64;
+            for &name in input.columns {
+                let col = dataset::fold::column(input.table, name);
+                if col >= 64 {
+                    return None;
+                }
+                mask |= 1u64 << col;
+            }
+            let table = TableId::from(input.table);
+            if let Some((_, held)) = watched.iter_mut().find(|(t, _)| *t == table) {
+                *held |= mask;
+            } else {
+                watched.push((table, mask));
+            }
+        }
+        Some((watched, uses_identities))
+    }
+
     pub fn bytes(&self) -> usize {
         let tables: usize = self.driver.tables().iter().filter_map(|(table, ..)| self.store.table_state(table.index())).map(|state| state.bytes().total()).sum();
-        tables + self.store.strings().bytes() + self.slots.iter().map(|slots| slots.capacity() * 4).sum::<usize>()
+        let fold_bytes = match &self.fold {
+            Folding::Chain(fold) if fold.fault().is_none() => fold.retained_bytes(),
+            Folding::Stream(_) => {
+                self.settled
+                    .population
+                    .state
+                    .len()
+                    .saturating_mul(size_of::<u64>() + size_of::<Held>() + 32)
+                    .saturating_add(self.settled.entries.capacity().saturating_mul(size_of::<dataset::log::Entry>()))
+            }
+            _ => 0,
+        };
+        tables
+            .saturating_add(self.store.strings().bytes())
+            .saturating_add(self.slots.iter().map(|slots| slots.capacity().saturating_mul(size_of::<u32>())).sum::<usize>())
+            .saturating_add(fold_bytes)
     }
 
     pub fn assembled(&self) -> Assembled {
@@ -578,6 +637,7 @@ fn step_store(
     Ok(())
 }
 
+#[derive(Debug)]
 enum Way {
     Reuse,
     Step { from: i32 },
@@ -632,10 +692,11 @@ impl<'r> Rows<'r> {
                     Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
                     Registration::Stream(dataset) => dataset.kind != Kind::Series,
                 };
+                let forward_only = registration.seed() != Seed::Hour;
                 let same = kept.as_ref().filter(|kept| kept.revision == at.revision && kept.run == run);
                 let way = match same {
                     Some(kept) if kept.hour == hour => Way::Reuse,
-                    Some(kept) if kept.steppable && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
+                    Some(kept) if kept.steppable && (!forward_only || hour > kept.hour) && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
                     _ => Way::Fresh,
                 };
                 let kept = match way {
@@ -668,6 +729,28 @@ impl<'r> Rows<'r> {
 
     pub fn has_seeds(&self) -> bool {
         self.plans.iter().any(|plan| plan.before.is_some())
+    }
+
+    pub fn tables_planned(&self) -> u64 {
+        let mut distinct: Vec<(i32, usize)> = Vec::new();
+        for plan in &self.plans {
+            if let Some((before_hour, asks)) = &plan.before {
+                for (index, _) in asks.iter().enumerate() {
+                    let _ = index;
+                }
+                for input in plan.registration.inputs() {
+                    distinct.push((*before_hour, input.table.index()));
+                }
+            }
+            if plan.at.is_some() {
+                for input in plan.registration.inputs() {
+                    distinct.push((self.hour, input.table.index()));
+                }
+            }
+        }
+        distinct.sort_unstable();
+        distinct.dedup();
+        distinct.len() as u64
     }
 
     pub fn hours(&self) -> u64 {
@@ -814,8 +897,16 @@ impl<'r> Rows<'r> {
             (Way::Step { .. }, Some(mut kept)) => match kept.step_to(hour, read, false, work).map_err(assembled)? {
                 true => kept,
                 false => {
-                    let at = |hour: i32| At { revision, line, hour };
-                    Rows::rebuilt(reader, generation, deadline, (registration, instance), facts, (run, before.map(at), at(hour)), work)?
+                    let needs_before = match registration {
+                        Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
+                        Registration::Stream(dataset) => dataset.kind != Kind::Series,
+                    };
+                    if !needs_before || before.is_none() {
+                        Followed::build(registration, instance, facts, (revision, run), hour, read, work).map_err(assembled)?
+                    } else {
+                        let at = |hour: i32| At { revision, line, hour };
+                        Rows::rebuilt(reader, generation, deadline, (registration, instance), facts, (run, before.map(at), at(hour)), read, work)?
+                    }
                 }
             },
             (Way::Fresh, Some(mut kept)) => {
@@ -826,22 +917,24 @@ impl<'r> Rows<'r> {
         })
     }
 
-    fn rebuilt(reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, (registration, instance): (Registration, Instance), facts: &Facts, (run, before, hour): (RunId, Option<At>, At), work: &mut Work) -> Result<Followed, Refusal> {
+    fn rebuilt(reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, (registration, instance): (Registration, Instance), facts: &Facts, (run, before, hour): (RunId, Option<At>, At), read: &[Took<'_>], work: &mut Work) -> Result<Followed, Refusal> {
+        let Some(before) = before else {
+            let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", hour.hour));
+            return Followed::build(registration, instance, facts, (hour.revision, run), hour.hour, read, work).map_err(assembled);
+        };
         let tables = Driver::new(&[registration], facts).tables().to_vec();
         let mut batch = reader.batch(generation);
-        let asks: Vec<(i32, Vec<TableAsk<'r>>)> = before.into_iter().chain([hour]).map(|at| (at.hour, ask_tables(&mut batch, &at, &tables))).collect();
+        batch.follow(recording::Follow::Own);
+        let asks = ask_tables(&mut batch, &before, &tables);
         let mut answers = batch.run(deadline);
         work.batches += 1;
-        let mut followed: Option<Followed> = None;
-        for (at, asks) in asks {
-            let read = took(&mut answers, asks)?;
-            let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {at} could not be assembled from its rows: {error}"));
-            match followed.as_mut() {
-                None => followed = Some(Followed::build(registration, instance.clone(), facts, (hour.revision, run), at, &read, work).map_err(assembled)?),
-                Some(held) => held.fill_hour(at, &read, false, work).map_err(assembled)?,
-            }
-        }
-        followed.ok_or_else(|| refused(NOT_ASSEMBLED, format!("the hour {} was not read", hour.hour)))
+        work.tables_read += tables.len() as u64;
+        let before_read = took(&mut answers, asks)?;
+        let assembled_before = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", before.hour));
+        let assembled_hour = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", hour.hour));
+        let mut followed = Followed::build(registration, instance, facts, (hour.revision, run), before.hour, &before_read, work).map_err(assembled_before)?;
+        followed.fill_hour(hour.hour, read, false, work).map_err(assembled_hour)?;
+        Ok(followed)
     }
 
     pub fn logged(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, facts: &Facts) -> Result<Vec<Result<Vec<dataset::log::Entry>, String>>, Refusal> {
@@ -1278,13 +1371,29 @@ pub struct FormCache {
     slots: Vec<(Key, u64)>,
     varying: Vec<Key>,
     incremental: bool,
+    always_varying: bool,
+    last_incremental: bool,
+    last_rows_resolved: u64,
 }
 
 impl FormCache {
     pub fn bytes(&self) -> usize {
-        self.by_key.capacity() * (size_of::<Key>() + size_of::<(u64, usize)>() + 8)
-            + self.slots.capacity() * size_of::<(Key, u64)>()
-            + self.varying.capacity() * size_of::<Key>()
+        size_of::<Self>()
+            .saturating_add(self.by_key.capacity().saturating_mul(size_of::<Key>() + size_of::<(u64, usize)>() + 1))
+            .saturating_add(self.slots.capacity().saturating_mul(size_of::<(Key, u64)>()))
+            .saturating_add(self.varying.capacity().saturating_mul(size_of::<Key>()))
+    }
+
+    pub fn has_varying(&self) -> bool {
+        self.always_varying || !self.varying.is_empty()
+    }
+
+    pub fn last_incremental(&self) -> bool {
+        self.last_incremental
+    }
+
+    pub fn last_rows_resolved(&self) -> u64 {
+        self.last_rows_resolved
     }
 }
 
@@ -1352,7 +1461,45 @@ fn form_rows_keyed(
 }
 
 const FOCUS_STATIC_CACHE: &str = "politics.focus.static";
-const FOCUS_SCRIPTED_CACHE: &str = "politics.focus.scripted";
+const ACTIVE_IDEAS_STATIC_CACHE: &str = native_politics::ideas::ACTIVE_IDEAS_STATIC_CACHE;
+const LEADER_CAREER_STATIC_CACHE: &str = "land.leader-career.static";
+const PRODUCTION_LINES_STATIC_CACHE: &str = "production.lines.static";
+
+#[cfg(test)]
+static RESOLVE_ONE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn take_resolve_one_calls() -> usize {
+    RESOLVE_ONE_CALLS.swap(0, std::sync::atomic::Ordering::AcqRel)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RawCacheMode {
+    None,
+    Pure,
+    Focus,
+    ActiveIdeas,
+    LeaderCareer,
+    ProductionLines,
+}
+
+impl RawCacheMode {
+    fn of(name: &str, naming: Option<&'static Naming>) -> (Self, Option<&'static str>) {
+        if name == "politics.focus" {
+            (Self::Focus, Some(FOCUS_STATIC_CACHE))
+        } else if name == "politics.active-ideas" {
+            (Self::ActiveIdeas, Some(ACTIVE_IDEAS_STATIC_CACHE))
+        } else if name == "land.leader-career" {
+            (Self::LeaderCareer, Some(LEADER_CAREER_STATIC_CACHE))
+        } else if name == "production.lines" {
+            (Self::ProductionLines, Some(PRODUCTION_LINES_STATIC_CACHE))
+        } else if let Some(ds) = naming.filter(|n| n.hides.is_none()).and_then(|n| n.resolver.filter(|r| r.pure).map(|_| n.dataset)) {
+            (Self::Pure, Some(ds))
+        } else {
+            (Self::None, None)
+        }
+    }
+}
 
 enum RowUpdate {
     Alive { rank: u64, key: RowKey, cells: Vec<Shown>, varying: bool },
@@ -1373,7 +1520,7 @@ impl FormedRead {
     }
 
     pub fn uses_identities(&self) -> bool {
-        self.naming.is_some_and(|naming| naming.country.is_some() || naming.resolver.is_some_and(|resolver| !resolver.pure))
+        self.naming.is_some_and(|naming| naming.country.is_some() || naming.resolver.is_some_and(|resolver| resolver.varies))
     }
 
     pub fn standing(&self) -> Standing {
@@ -1420,18 +1567,14 @@ impl FormedRead {
         let keys: Vec<&str> = columns.iter().map(|column| &*column.key).collect();
         let filled = self.naming.map(|naming| (naming, NamedColumns::of(naming, self.registration.descriptor(), &keys, |key| self.registration.descriptor().column(key).is_some_and(|spec| !kept(self.decl, spec)))));
         let shared = lookup.as_ref().map(|lookup| lookup as &dyn Shared);
-        let is_focus = name == "politics.focus";
-        let raw_cache_ds = if is_focus {
-            Some(FOCUS_STATIC_CACHE)
-        } else {
-            self.naming.filter(|n| n.hides.is_none()).and_then(|n| n.resolver.filter(|r| r.pure).map(|_| n.dataset))
-        };
+        let (cache_mode, raw_cache_ds) = RawCacheMode::of(name, self.naming);
         let mut raw_cache = raw_cache_ds.map(|ds| facts.resolved.raw_reader(ds));
+        let last_rows_resolved = ordered.len() as u64;
         let mut rows_out: Vec<(Key, u64, RowKey, Vec<Shown>)> = Vec::with_capacity(ordered.len());
         let mut varying: Vec<Key> = Vec::new();
         for (form_key, rank, key, mut held, raw_name_key) in ordered {
             let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
-            if let Some(is_varying) = self.resolve_one(name, &key, &mut held, raw_name_key.as_deref(), &named, lookup.as_ref(), filled.as_ref(), shared, facts, is_focus, raw_cache_ds, &mut raw_cache)? {
+            if let Some(is_varying) = self.resolve_one(name, &key, &mut held, raw_name_key.as_deref(), &named, lookup.as_ref(), filled.as_ref(), shared, facts, cache_mode, raw_cache_ds, &mut raw_cache)? {
                 if is_varying {
                     varying.push(form_key);
                 }
@@ -1457,8 +1600,11 @@ impl FormedRead {
             }
         }
         let incremental = !has_finish
-            && (is_focus || self.naming.is_none_or(|n| n.resolver.is_none_or(|r| r.pure)));
-        let cache = FormCache { by_key, slots, varying, incremental };
+            && (matches!(cache_mode, RawCacheMode::Focus | RawCacheMode::ActiveIdeas | RawCacheMode::LeaderCareer | RawCacheMode::ProductionLines)
+                || self.naming.is_none_or(|n| n.resolver.is_none_or(|r| !r.varies)));
+        let always_varying = self.naming.is_some_and(|n| n.resolver.is_some_and(|r| r.varies))
+            && matches!(cache_mode, RawCacheMode::None);
+        let cache = FormCache { by_key, slots, varying, incremental, always_varying, last_incremental: false, last_rows_resolved };
         let standing = self.standing();
         Ok((Arc::new(State { table, missing, population }), cache, standing))
     }
@@ -1477,25 +1623,79 @@ impl FormedRead {
         let name = self.registration.name();
         if !prev_cache.incremental
             || self.attrs.is_log()
-            || !self.attrs_unchanged_since(prev_hour)
             || self.cells.width() != 2
+            || (self.uses_identities() && facts.identities.changes_in(prev_hour.min(self.hour), prev_hour.max(self.hour)))
         {
             return self.assemble_with_cache(reader, run, countries, facts);
         }
-        let Some(mut dirty) = self.cells.touched_keys_since(prev_hour) else {
+        let (next_missing, next_population, attrs_changed) = if self.attrs_unchanged_since(prev_hour) {
+            (prev_state.missing.clone(), prev_state.population.clone(), false)
+        } else {
+            let text = |id: u32| reader.text(run, StringId(id));
+            let attr_row = self.attrs.find_row(ATTR_KEY).ok_or_else(|| damaged(name, "no attributes row"))?;
+            let columns: Vec<Column> = bytes_of(&attr_row[usize::from(ATTR_COLUMNS)])
+                .ok_or_else(|| damaged(name, "no columns"))
+                .and_then(|bytes| cells::columns_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
+            let mut columns = crate::named::labelled(name, columns, attr_row.get(usize::from(ATTR_LABELS)).and_then(bytes_of).unwrap_or_default(), facts).map_err(|why| damaged(name, why))?;
+            self.registration.descriptor().word(&mut columns);
+            let columns = with_resolved_columns(columns, self.decl, self.registration, self.naming);
+            if columns != prev_state.table.columns() {
+                return self.assemble_with_cache(reader, run, countries, facts);
+            }
+            let missing = match &attr_row[usize::from(ATTR_MISSING)] {
+                Cell::Missing(id) => Some(Arc::from(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?)),
+                _ => None,
+            };
+            let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)])
+                .ok_or_else(|| damaged(name, "no population"))
+                .and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
+            let changed = missing != prev_state.missing || population != prev_state.population;
+            (missing, population, changed)
+        };
+        let skip_rank = (!self.totals).then_some(usize::from(PACKED_RANK));
+        let Some(mut dirty) = self.cells.touched_keys_excluding(prev_hour, skip_rank) else {
             return self.assemble_with_cache(reader, run, countries, facts);
         };
+        let rank_changed = !self.totals && self.cells.column_changed_since(prev_hour, usize::from(PACKED_RANK)).unwrap_or(true);
+        if rank_changed {
+            let Some(rank_keys) = self.cells.column_touched_keys_since(prev_hour, usize::from(PACKED_RANK)) else {
+                return self.assemble_with_cache(reader, run, countries, facts);
+            };
+            for form_key in rank_keys {
+                if self.cells.is_live(form_key) && self.cells.column_number(form_key, usize::from(PACKED_RANK)).is_none() {
+                    return Err(damaged(name, "a rank with no number"));
+                }
+            }
+        }
+        let rank_moved = rank_changed && !self.by_key;
         if !prev_cache.varying.is_empty() {
             dirty.extend_from_slice(&prev_cache.varying);
         }
         dirty.sort_unstable();
         dirty.dedup();
-        if dirty.is_empty() {
+        if dirty.is_empty() && !rank_moved {
             let standing = self.standing();
-            return Ok((Arc::clone(prev_state), prev_cache, standing));
+            prev_cache.last_incremental = true;
+            prev_cache.last_rows_resolved = 0;
+            if !attrs_changed {
+                return Ok((Arc::clone(prev_state), prev_cache, standing));
+            }
+            return Ok((
+                Arc::new(State { table: prev_state.table.clone(), missing: next_missing, population: next_population }),
+                prev_cache,
+                standing,
+            ));
         }
         let prev_len = prev_state.table.len();
-        if dirty.len().saturating_mul(2) >= prev_len.max(64) {
+        let mut by_row: HashMap<Key, Vec<u32>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
+        if self.totals {
+            for k in &dirty {
+                by_row.entry(row_of(*k)).or_default().push(column_of(*k));
+            }
+            if by_row.len() >= prev_len.max(64) {
+                return self.assemble_with_cache(reader, run, countries, facts);
+            }
+        } else if dirty.len().saturating_mul(2) >= prev_len.max(64) {
             return self.assemble_with_cache(reader, run, countries, facts);
         }
         let columns = prev_state.table.columns();
@@ -1509,18 +1709,15 @@ impl FormedRead {
         let keys: Vec<&str> = columns.iter().map(|column| &*column.key).collect();
         let filled = self.naming.map(|naming| (naming, NamedColumns::of(naming, self.registration.descriptor(), &keys, |key| self.registration.descriptor().column(key).is_some_and(|spec| !kept(self.decl, spec)))));
         let shared = lookup.as_ref().map(|lookup| lookup as &dyn Shared);
-        let is_focus = name == "politics.focus";
-        let raw_cache_ds = if is_focus {
-            Some(FOCUS_STATIC_CACHE)
-        } else {
-            self.naming.filter(|n| n.hides.is_none()).and_then(|n| n.resolver.filter(|r| r.pure).map(|_| n.dataset))
-        };
+        let (cache_mode, raw_cache_ds) = RawCacheMode::of(name, self.naming);
         let mut raw_cache = raw_cache_ds.map(|ds| facts.resolved.raw_reader(ds));
         let mut updates: HashMap<Key, RowUpdate, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
+        let mut rows_resolved: u64 = 0;
         if !self.totals {
             let descriptor = self.registration.descriptor();
             let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec))).map(|(at, _)| at).collect();
             for form_key in dirty {
+                rows_resolved += 1;
                 let mut unpacked: Option<(u64, RowKey, Vec<Shown>, Option<Vec<u8>>)> = None;
                 self.cells.visit_row(form_key, |held| -> Result<(), Refusal> {
                     let rank = held.get(usize::from(PACKED_RANK)).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
@@ -1531,7 +1728,7 @@ impl FormedRead {
                 })?;
                 let update = match unpacked {
                     Some((rank, key, mut held, raw_name_key)) => {
-                        match self.resolve_one(name, &key, &mut held, raw_name_key.as_deref(), &named, lookup.as_ref(), filled.as_ref(), shared, facts, is_focus, raw_cache_ds, &mut raw_cache)? {
+                        match self.resolve_one(name, &key, &mut held, raw_name_key.as_deref(), &named, lookup.as_ref(), filled.as_ref(), shared, facts, cache_mode, raw_cache_ds, &mut raw_cache)? {
                             Some(varying) => RowUpdate::Alive { rank, key, cells: held, varying },
                             None => RowUpdate::Dead,
                         }
@@ -1544,11 +1741,8 @@ impl FormedRead {
             let by_id: HashMap<u32, usize, crate::chain::FastHash> = columns.iter().enumerate().map(|(at, column)| (column_id(&column.key), at)).collect();
             let name_key_col = self.naming.and_then(Naming::key).map(column_id);
             let cell_part_country = self.naming.is_some_and(|n| matches!(n.country.map(|c| c.part), Some(crate::named::Part::Cell(_))));
-            let mut by_row: HashMap<Key, Vec<u32>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
-            for k in dirty {
-                by_row.entry(row_of(k)).or_default().push(column_of(k));
-            }
             for (rid, dirty_cols) in by_row {
+                rows_resolved += 1;
                 let can_patch_cells = !cell_part_country
                     && prev_cache.by_key.contains_key(&rid)
                     && !prev_cache.varying.contains(&rid)
@@ -1605,7 +1799,7 @@ impl FormedRead {
                     RowUpdate::Dead
                 } else {
                     let key = row_key.ok_or_else(|| damaged(name, "a row with no key"))?;
-                    match self.resolve_one(name, &key, &mut cells, raw_name_key.as_deref(), &named, lookup.as_ref(), filled.as_ref(), shared, facts, is_focus, raw_cache_ds, &mut raw_cache)? {
+                    match self.resolve_one(name, &key, &mut cells, raw_name_key.as_deref(), &named, lookup.as_ref(), filled.as_ref(), shared, facts, cache_mode, raw_cache_ds, &mut raw_cache)? {
                         Some(varying) => RowUpdate::Alive { rank, key, cells, varying },
                         None => RowUpdate::Dead,
                     }
@@ -1614,17 +1808,20 @@ impl FormedRead {
             }
         }
         drop(raw_cache);
-        let in_place = updates.iter().all(|(form_key, upd)| match (upd, prev_cache.by_key.get(form_key)) {
-            (RowUpdate::Alive { rank, key, .. }, Some(&(prev_rank, prev_idx))) => {
-                if self.by_key {
-                    prev_state.table.rows()[prev_idx].key == *key
-                } else {
-                    *rank == prev_rank && prev_state.table.rows()[prev_idx].key == *key
+        prev_cache.last_incremental = true;
+        prev_cache.last_rows_resolved = rows_resolved;
+        let in_place = !rank_moved
+            && updates.iter().all(|(form_key, upd)| match (upd, prev_cache.by_key.get(form_key)) {
+                (RowUpdate::Alive { rank, key, .. }, Some(&(prev_rank, prev_idx))) => {
+                    if self.by_key {
+                        prev_state.table.rows()[prev_idx].key == *key
+                    } else {
+                        *rank == prev_rank && prev_state.table.rows()[prev_idx].key == *key
+                    }
                 }
-            }
-            (RowUpdate::Dead, None) => true,
-            _ => false,
-        });
+                (RowUpdate::Dead, None) => true,
+                _ => false,
+            });
         if in_place {
             let mut table = prev_state.table.clone();
             for (form_key, upd) in updates {
@@ -1645,14 +1842,19 @@ impl FormedRead {
             }
             let standing = self.standing();
             return Ok((
-                Arc::new(State { table, missing: prev_state.missing.clone(), population: prev_state.population.clone() }),
+                Arc::new(State { table, missing: next_missing, population: next_population }),
                 prev_cache,
                 standing,
             ));
         }
         let mut combined: Vec<(Key, u64, widget_data::model::Row)> = Vec::with_capacity(prev_len + updates.len());
-        for (idx, &(form_key, rank)) in prev_cache.slots.iter().enumerate() {
+        for (idx, &(form_key, prev_rank)) in prev_cache.slots.iter().enumerate() {
             if !updates.contains_key(&form_key) {
+                let rank = if rank_moved {
+                    self.cells.column_number(form_key, usize::from(PACKED_RANK)).ok_or_else(|| damaged(name, "a rank with no number"))? as u64
+                } else {
+                    prev_rank
+                };
                 combined.push((form_key, rank, prev_state.table.rows()[idx].clone()));
             }
         }
@@ -1682,7 +1884,7 @@ impl FormedRead {
         }
         let standing = self.standing();
         Ok((
-            Arc::new(State { table, missing: prev_state.missing.clone(), population: prev_state.population.clone() }),
+            Arc::new(State { table, missing: next_missing, population: next_population }),
             prev_cache,
             standing,
         ))
@@ -1700,10 +1902,12 @@ impl FormedRead {
         filled: Option<&(&'static Naming, NamedColumns)>,
         shared: Option<&dyn Shared>,
         facts: &'f Facts,
-        is_focus: bool,
+        cache_mode: RawCacheMode,
         raw_cache_ds: Option<&'static str>,
         raw_cache: &mut Option<dataset::keyed::RawResolved<'f>>,
     ) -> Result<Option<bool>, Refusal> {
+        #[cfg(test)]
+        RESOLVE_ONE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let (Some(ds), Some(bytes), Some((naming, filled))) = (raw_cache_ds, raw_name_key, filled) {
             if let Some(lookup) = lookup.filter(|_| named.iter().any(Option::is_some)) {
                 if key.as_str().split('/').next().is_some_and(|part| crate::named::vacant(part, self.hour, &facts.identities)) {
@@ -1715,34 +1919,87 @@ impl FormedRead {
                 return Ok(None);
             }
             if let Some(hit) = raw_cache.as_ref().and_then(|cache| cache.get(bytes)) {
-                filled.fill_pure_cached(naming, key.as_str(), hit.map(|arc| &**arc), held, self.hour, facts, shared);
-                return Ok(Some(false));
+                if cache_mode == RawCacheMode::ActiveIdeas && hit.is_none() {
+                    if !facts.show_hidden {
+                        return Ok(None);
+                    }
+                } else {
+                    filled.fill_pure_cached(naming, key.as_str(), hit.map(|arc| &**arc), held, self.hour, facts, shared);
+                    return Ok(Some(false));
+                }
             }
             drop(raw_cache.take());
             let decoded = NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}")))?;
             let resolver = naming.resolver.expect("cached dataset has resolver");
-            if is_focus {
-                let out = (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour);
-                let is_scripted = facts.resolved.cells(FOCUS_SCRIPTED_CACHE, &decoded, || None).is_some();
-                let cells_arc = match out {
-                    Some(dataset::keyed::Named::Cells(found)) => Some(Arc::from(found)),
-                    _ => None,
-                };
-                if !is_scripted {
-                    facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+            match cache_mode {
+                RawCacheMode::Focus => {
+                    let (cells_arc, is_scripted) = match native_politics::focus::resolve_focus(facts, &decoded, self.hour) {
+                        Some((found, scripted)) => (Some(Arc::from(found)), scripted),
+                        None => (None, false),
+                    };
+                    if !is_scripted {
+                        facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+                    }
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
+                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    return Ok(Some(is_scripted));
                 }
-                filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
-                *raw_cache = Some(facts.resolved.raw_reader(ds));
-                return Ok(Some(is_scripted));
+                RawCacheMode::ActiveIdeas => {
+                    if naming.hidden(facts, Some(&decoded)) {
+                        if !facts.show_hidden {
+                            facts.resolved.insert_raw(ds, bytes, None);
+                            *raw_cache = Some(facts.resolved.raw_reader(ds));
+                        }
+                        return Ok(None);
+                    }
+                    let (cells_arc, is_scripted) = match native_politics::ideas::resolve_active_idea(facts, &decoded, self.hour) {
+                        Some((found, scripted)) => (Some(Arc::from(found)), scripted),
+                        None => (None, false),
+                    };
+                    if !is_scripted && cells_arc.is_some() {
+                        facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+                    }
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
+                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    return Ok(Some(is_scripted));
+                }
+                RawCacheMode::LeaderCareer => {
+                    let out = (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour);
+                    let cells_arc = match out {
+                        Some(dataset::keyed::Named::Cells(found)) => Some(Arc::from(found)),
+                        _ => None,
+                    };
+                    let pure = native_land::leader_career::is_pure_key(&decoded);
+                    if pure {
+                        facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+                    }
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
+                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    return Ok(Some(false));
+                }
+                RawCacheMode::ProductionLines => {
+                    let (cells_arc, is_scripted) = match native_production::lines::resolve_line(facts, &decoded, self.hour) {
+                        Some((found, scripted)) => (Some(Arc::from(found)), scripted),
+                        None => (None, false),
+                    };
+                    if !is_scripted && cells_arc.is_some() {
+                        facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+                    }
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
+                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    return Ok(Some(is_scripted));
+                }
+                RawCacheMode::Pure | RawCacheMode::None => {
+                    let made = facts.resolved.cells(ds, &decoded, || match (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour) {
+                        Some(dataset::keyed::Named::Cells(found)) => Some(found),
+                        _ => None,
+                    });
+                    facts.resolved.insert_raw(ds, bytes, made.clone());
+                    filled.fill_pure_cached(naming, key.as_str(), made.as_deref(), held, self.hour, facts, shared);
+                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    return Ok(Some(false));
+                }
             }
-            let made = facts.resolved.cells(ds, &decoded, || match (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour) {
-                Some(dataset::keyed::Named::Cells(found)) => Some(found),
-                _ => None,
-            });
-            facts.resolved.insert_raw(ds, bytes, made.clone());
-            filled.fill_pure_cached(naming, key.as_str(), made.as_deref(), held, self.hour, facts, shared);
-            *raw_cache = Some(facts.resolved.raw_reader(ds));
-            return Ok(Some(false));
         }
         let name_key = raw_name_key
             .map(|bytes| NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}"))))
@@ -1762,7 +2019,7 @@ impl FormedRead {
             }
             filled.fill(naming, key.as_str(), name_key.as_ref(), held, self.hour, facts, shared);
         }
-        let varying = self.naming.is_some_and(|n| n.resolver.is_some_and(|r| !r.pure));
+        let varying = self.naming.is_some_and(|n| n.resolver.is_some_and(|r| r.varies));
         Ok(Some(varying))
     }
 }
@@ -1826,6 +2083,34 @@ pub fn countries_same_identities(a: &State, b: &State) -> bool {
                 _ => false,
             })
     })
+}
+
+pub fn countries_identity_digest(state: &State) -> [u8; 32] {
+    use widget_data::model::{Codec as _, Writer};
+    let cols = state.table.columns();
+    let indices = COUNTRY_CELLS.map(|spec| cols.iter().position(|c| &*c.key == spec));
+    let mut hasher = blake3::Hasher::new();
+    let mut mask = 0u8;
+    for (bit, idx) in indices.iter().enumerate() {
+        if idx.is_some() {
+            mask |= 1u8 << bit;
+        }
+    }
+    hasher.update(&[mask]);
+    hasher.update(&(state.table.rows().len() as u64).to_le_bytes());
+    let mut w = Writer::default();
+    for row in state.table.rows() {
+        let key_bytes = row.key.as_str().as_bytes();
+        hasher.update(&(key_bytes.len() as u32).to_le_bytes());
+        hasher.update(key_bytes);
+        for idx in indices.into_iter().flatten() {
+            w.bytes.clear();
+            row.cells[idx].encode(&mut w);
+            hasher.update(&(w.bytes.len() as u32).to_le_bytes());
+            hasher.update(&w.bytes);
+        }
+    }
+    *hasher.finalize().as_bytes()
 }
 
 pub fn countries() -> Registration {

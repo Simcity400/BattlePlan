@@ -233,8 +233,8 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
     let looks: Vec<(String, Option<String>, widget_models::time_chart::Role)> = both.keys().map(|k| (k.as_str().to_owned(), both.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), both.role(k))).collect();
     assert_eq!(
         looks,
-        [("KRR~part0".to_owned(), Some("Korrland".to_owned()), widget_models::time_chart::Role::Primary), ("KRR~part1".to_owned(), Some("Korrland · Succeeded".to_owned()), widget_models::time_chart::Role::Comparison)],
-        "Both draws launches solid and successes as the country's comparison line"
+        [("KRR~part0".to_owned(), Some("Korrland · Launched".to_owned()), widget_models::time_chart::Role::Primary), ("KRR~part1".to_owned(), Some("Korrland · Succeeded".to_owned()), widget_models::time_chart::Role::Comparison)],
+        "Both draws launches solid and successes as the country's comparison line, each named for what it counts"
     );
     for (line, count) in [("KRR~part0", 3), ("KRR~part1", 1)] {
         match both.answer(&RowKey::from(line), 20) {

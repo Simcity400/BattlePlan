@@ -125,6 +125,14 @@ impl Reading {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadWork {
+    pub batches: u64,
+    pub state_tables_read: u64,
+    pub log_tables_read: u64,
+    pub columns_read: u64,
+}
+
 pub struct HourTables {
     reader: Reader,
     asker: Option<recording::Asker>,
@@ -141,6 +149,7 @@ pub struct HourTables {
     seek: u64,
     marks: Marks,
     visited: Visited,
+    read_work: ReadWork,
     #[cfg(test)]
     log_reads: u64,
 }
@@ -317,6 +326,7 @@ impl HourTables {
             seek: 0,
             marks: Marks::default(),
             visited: Visited::default(),
+            read_work: ReadWork::default(),
             #[cfg(test)]
             log_reads: 0,
         }
@@ -348,6 +358,10 @@ impl HourTables {
 
     pub fn visited(&self) -> Visited {
         self.visited
+    }
+
+    pub fn read_work(&self) -> ReadWork {
+        self.read_work
     }
 
     pub fn forget(&mut self) {
@@ -568,7 +582,7 @@ impl HourTables {
 
     #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, whole flag, view notes, optional table subset, moving columns and seek flag are one answer")]
     fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, whole_only: bool, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
-        let Self { reader, line, kinds, follow, declared, names: names_mutex, mirrors, shown, standing_in, seek, marks, visited, .. } = self;
+        let Self { reader, line, kinds, follow, declared, names: names_mutex, mirrors, shown, standing_in, seek, marks, visited, read_work, .. } = self;
         #[cfg(test)]
         let log_reads = &mut self.log_reads;
         let at = At { revision: reader.revision(), line: line.id, hour };
@@ -637,6 +651,11 @@ impl HourTables {
                     .collect()
             })
             .collect();
+        let state_tables_asked = declared.iter().enumerate().filter(|(i, table)| wanted[*i] && !table.log).count() as u64;
+        let columns_asked_count: u64 = columns_asked.iter().map(|cols| cols.len() as u64).sum();
+        read_work.batches += 1;
+        read_work.state_tables_read += state_tables_asked;
+        read_work.columns_read += columns_asked_count;
         let _first_read = (*seek == 0 && shown.is_none()).then(|| viewer_runtime::load_record::stage("side.first_read"));
         let mut answers = batch.run(deadline);
         drop(_first_read);
@@ -675,6 +694,8 @@ impl HourTables {
             let mut log_batch = reader.batch(generation);
             log_batch.follow(*follow);
             let slots: Vec<_> = pending_logs.iter().map(|&(index, end)| (index, log_batch.log(&at, recorded(declared[index].table), 0..end))).collect();
+            read_work.batches += 1;
+            read_work.log_tables_read += slots.len() as u64;
             #[cfg(test)]
             {
                 *log_reads += slots.len() as u64;
@@ -1137,6 +1158,8 @@ pub struct Composer {
     upstream: Vec<Vec<usize>>,
     ready: Vec<bool>,
     composed: u64,
+    layers_recomposed: u64,
+    layers_applied: u64,
     hour: Option<Hour>,
     pending: Option<Hour>,
     engaged: Option<super::engaged_form::EngagedForm>,
@@ -1147,7 +1170,7 @@ impl Composer {
         let names = layers.iter().map(|layer| layer.name()).collect();
         let views = Store::reading(tables.reading());
         let viewed: Vec<Option<String>> = layers.iter_mut().map(|layer| layer.views(&views).err().map(|error| error.to_string())).collect();
-        let mut composer = Self { tables, views, branch, declared: BTreeMap::new(), layers, names, view, reads: Vec::new(), upstream: Vec::new(), ready: Vec::new(), composed: 0, hour: None, pending: None, layers_union: BTreeMap::new(), engaged: None };
+        let mut composer = Self { tables, views, branch, declared: BTreeMap::new(), layers, names, view, reads: Vec::new(), upstream: Vec::new(), ready: Vec::new(), composed: 0, layers_recomposed: 0, layers_applied: 0, hour: None, pending: None, layers_union: BTreeMap::new(), engaged: None };
         composer.declare();
         for (at, why) in viewed.into_iter().enumerate() {
             if let Some(why) = why {
@@ -1207,6 +1230,14 @@ impl Composer {
         self.hour
     }
 
+    pub fn layers_recomposed(&self) -> u64 {
+        self.layers_recomposed
+    }
+
+    pub fn layers_applied(&self) -> u64 {
+        self.layers_applied
+    }
+
     pub fn exact(&self, hour: Hour) -> bool {
         self.hour == Some(hour) && self.pending.is_none()
     }
@@ -1238,7 +1269,7 @@ impl Composer {
             self.tables.forget();
         }
         let awake = awake_mask(&self.declared);
-        let Self { tables, views, branch, layers, names, reads, upstream, ready, composed, hour: shown, pending, engaged, .. } = self;
+        let Self { tables, views, branch, layers, names, reads, upstream, ready, composed, layers_recomposed, layers_applied, hour: shown, pending, engaged, .. } = self;
         let moved = tables.advance(hour, generation, deadline, &mut views.noting(&awake));
         let moved = match moved {
             Ok(moved) => moved,
@@ -1301,11 +1332,13 @@ impl Composer {
                     if rest[0].wants_ahead() {
                         rest[0].ahead(std::slice::from_ref(step));
                     }
+                    *layers_applied += 1;
                 }
                 ready[at] = true;
                 continue;
             }
             composed_now[at] = true;
+            *layers_recomposed += 1;
             match rest[0].compose_with(mirrors, &above) {
                 Ok(()) => ready[at] = true,
                 Err(error) => refuse(reads, ready, at, error),

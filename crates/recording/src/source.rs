@@ -64,12 +64,53 @@ pub trait Source: Send + Sync {
 
     fn log(&self, run: RunId, table: TableId, rows: Range<u64>) -> io::Result<LogRows>;
 
+    fn log_through(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        let read = self.log(run, table, rows)?;
+        let columns = read.columns;
+        let mut cells = read.cells;
+        for amendment in read.amendments.iter().take_while(|amendment| amendment.hour <= through) {
+            if let Ok(index) = read.rows.binary_search_by_key(&amendment.row, |row| row.row)
+                && let Some(cell) = cells.get_mut(index * columns + usize::from(amendment.column))
+            {
+                *cell = amendment.cell.clone();
+            }
+        }
+        if read.rows.iter().all(|row| row.born <= through) {
+            return Ok((read.rows, cells, columns));
+        }
+        let mut kept_rows = Vec::with_capacity(read.rows.len());
+        let mut kept_cells = Vec::with_capacity(cells.len());
+        for (index, row) in read.rows.iter().enumerate() {
+            if row.born > through {
+                continue;
+            }
+            kept_rows.push(*row);
+            kept_cells.extend(cells[index * columns..(index + 1) * columns].iter().cloned());
+        }
+        Ok((kept_rows, kept_cells, columns))
+    }
+
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>>;
 
     fn has_amendments(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<bool> {
         let _ = (run, table, hours);
         Ok(true)
     }
+
+    fn amended_rows(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Option<Vec<(u64, u16)>>> {
+        let _ = (run, table, hours);
+        Ok(None)
+    }
+
+    fn cache_bytes(&self) -> usize {
+        0
+    }
+
+    fn cache_cap_bytes(&self) -> usize {
+        0
+    }
+
+    fn release_inactive_caches(&self) {}
 
     fn appended(&self, run: RunId, table: TableId, hour: Hour) -> io::Result<LogRows> {
         let rows = self.births(run, table, hour..=hour)?;

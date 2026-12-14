@@ -57,11 +57,11 @@ fn who_of(labels: &Labels, cell: &Cell) -> Option<Who> {
 fn status_of(cell: &Cell) -> Status {
     let word = text_of(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
-        Some(STATUS_ASSEMBLING | STATUS_PREPARING) => (StatusMark::Dot, Tone::Accent),
-        Some(STATUS_PREPARED | STATUS_IN_PROGRESS) => (StatusMark::Dot, Tone::Positive),
+        Some(STATUS_ASSEMBLING | STATUS_PREPARING) => (StatusMark::Outline, Tone::Accent),
+        Some(STATUS_PREPARED | STATUS_IN_PROGRESS) => (StatusMark::Half, Tone::Positive),
         Some(STATUS_SUCCEEDED | STATUS_CRITICAL_SUCCESS) => (StatusMark::Fill, Tone::Positive),
         Some(STATUS_LIMITED_SUCCESS) => (StatusMark::Fill, Tone::Plain),
-        Some(STATUS_FAILED | STATUS_CANCELLED) => (StatusMark::Outline, Tone::Grey),
+        Some(STATUS_FAILED | STATUS_CANCELLED) => (StatusMark::Cross, Tone::Grey),
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
@@ -97,15 +97,18 @@ fn no_longer_seen(cells: &[Cell], when: i32) -> Vec<TipLine> {
     day.map(|day| TipLine::text(Arc::from("No longer seen"), TextValue::Known(day))).into_iter().collect()
 }
 
+const SINCE: &str = "Since";
+const SINCE_HINT: &str = "The day the raid reached its status: first seen, ended or no longer seen";
+
 pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
-    let parties = t.flags("parties", "Countries").id();
+    let date = t.date("date", SINCE).hint(SINCE_HINT).id();
+    let parties = t.flags("parties", "Raider And Target").led().keep().id();
     let raid = t.text("raid", "Raid").id();
+    let state = t.status("status", "Status").keep().id();
     let place = t.text("place", "Place").id();
     let preparation = t.text("preparation", "Preparation").id();
-    let state = t.status("status", "Status").id();
     t.title(RAID_LOG.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
@@ -124,9 +127,9 @@ pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
             .at(date, when)
             .flags(parties, party)
             .text(raid, text_of(&cells[RAID_TYPE]))
+            .status(state, status_of(&cells[STATUS]))
             .text(place, text_of(&cells[PLACE]))
             .text(preparation, preparation_text(cells))
-            .status(state, status_of(&cells[STATUS]))
             .tips(no_longer_seen(cells, when));
     }
     t.counted(page.total, "Raid", "Raids");

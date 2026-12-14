@@ -192,6 +192,12 @@ impl Occurrence {
 
 pub trait ScriptedSource: Send + Sync {
     fn expand(&self, scope: Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String>;
+
+    fn cache_bytes(&self) -> usize {
+        0
+    }
+
+    fn release_caches(&self) {}
 }
 
 const NOT_SCRIPTED: &str = "Scripted text is evaluated only from a written recording's tables, and none were given here";
@@ -227,6 +233,19 @@ impl Scripted {
         match &self.0 {
             Ok(source) => source.expand(scope, hour, key, text),
             Err(why) => Err(format!("localisation {key}: {why}")),
+        }
+    }
+
+    pub fn cache_bytes(&self) -> usize {
+        match &self.0 {
+            Ok(source) => source.cache_bytes(),
+            Err(_) => 0,
+        }
+    }
+
+    pub fn release_caches(&self) {
+        if let Ok(source) = &self.0 {
+            source.release_caches();
         }
     }
 }
@@ -414,8 +433,7 @@ impl Names {
             },
             Err(why) => {
                 let reason = Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
-                let shown = self.elided(key, args).or_else(|| Text::new(key).ok());
-                shown.map_or(TextValue::NotRecorded(reason.clone()), |text| TextValue::Partial { text, reason, bound: Bound::Partial })
+                self.elided(key, args).map_or(TextValue::NotRecorded(reason.clone()), |text| TextValue::Partial { text, reason, bound: Bound::Partial })
             }
         }
     }
@@ -568,6 +586,19 @@ mod tests {
             assert_eq!(names.text_scoped(&kept, &scripted), Some(TextValue::Known(Text::new(shown).unwrap())), "a name kept with its scope and hour is named in them when read back");
         }
         assert_eq!(names.text_scoped(&crate::keyed::NameKey::Code(0), &scripted), None, "a key of another shape is not a scoped name");
+
+        struct Whole;
+        impl NameSource for Whole {
+            fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+                Err(format!("localisation {key} holds the scripted expression \"[ROOT.GetFilm]\""))
+            }
+            fn scripted(&self, _: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+                Some("[ROOT.GetFilm]".to_owned())
+            }
+            fn digest(&self, _: &mut blake3::Hasher) {}
+        }
+        let whole = Names::with_source(Arc::new(Whole)).text_in("political.33.t", &scripted, Scope::Country(8), 40);
+        assert!(matches!(&whole, TextValue::NotRecorded(reason) if reason.as_str().contains("hour 40")), "a text that is all expression, which the recording cannot evaluate, is not recorded with why, never its key: {whole:?}");
     }
 
     struct Templates;

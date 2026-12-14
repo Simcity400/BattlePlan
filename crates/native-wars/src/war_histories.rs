@@ -310,7 +310,7 @@ fn empty(b: &mut TimelineBuilder, dark: bool, whole: bool) {
     let label = |text: &str| Text::new(text).expect("a fixed label");
     match (dark, whole) {
         (true, _) => b.empty_because(label(widget_data::body::STATE_NOT_RECORDED), "Wars are not recorded at this hour"),
-        (false, true) => b.empty_because(label(NO_WARS), "No war has broken out up to this hour"),
+        (false, true) => b.empty_because(label(NO_WARS), crate::war_choice::NO_WAR),
         (false, false) => b.empty(label(NO_WARS)),
     };
 }
@@ -333,15 +333,20 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
     let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour).map_err(views::not_recorded)?;
     let countries = Labels::of(beside);
     let book = Book::of(beside);
-    let wars = entries(&runs, &countries, hour);
     let chosen = chosen_keys(options, &countries);
+    let every = entries(&runs, &countries, hour);
+    let fought = every.is_empty() || options.country(views::common::COUNTRY.name).is_none();
+    let wars: Vec<WarEntry> = every.into_iter().filter(|war| fought || war.sides.iter().flatten().any(|member| chosen.contains(&member.key))).collect();
     let by_side = options.choice(COLOUR.name) == BY_SIDE;
     let mut b = TimelineBuilder::new(hour, first);
     b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(hours) = views::chart::trailing(options) {
         b.trailing(hours);
     }
-    if wars.is_empty() {
+    if wars.is_empty() && !fought {
+        let player = crate::war_choice::player_name(book.wars.values().find_map(|war| war.viewpoint), &countries);
+        b.empty_because(Text::new(widget_data::body::STATE_NOT_RECORDED).expect("a fixed label"), &crate::war_choice::outside_recorded(player.as_deref()));
+    } else if wars.is_empty() {
         empty(&mut b, dark, gaps.is_empty());
     }
     if by_side && !wars.is_empty() {

@@ -165,8 +165,8 @@ const BANKED: u8 = handover::OWN + 1;
 const SCALARS: u8 = handover::OWN + 2;
 const UNCOUNTED: u8 = handover::OWN + 3;
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, hour: i32) -> Option<Named> {
-    let [design, mio] = key?.list() else { return None };
+pub fn resolve_line(facts: &Facts, key: &NameKey, hour: i32) -> Option<(Vec<Cell>, bool)> {
+    let [design, mio] = key.list() else { return None };
     let equipment = designs::equipment_of_key(&facts.names, design)?;
     let design = designs::design_of_key(&facts.names, &facts.definitions, design)?;
     let org = org_of_key(&facts.names, &facts.definitions, (&facts.scripted, hour), mio)?;
@@ -174,6 +174,11 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, hour: i32) -> Option
     cells.extend(design.category_cells(&facts.names));
     cells.push(org.art.map_or(Cell::Empty, Cell::Art));
     cells.extend(org.name.map(Cell::Text));
+    Some((cells, org.scripted))
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, hour: i32) -> Option<Named> {
+    let (cells, _) = resolve_line(facts, key?, hour)?;
     Some(Named::Cells(cells))
 }
 

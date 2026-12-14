@@ -1,6 +1,6 @@
 use scene_marks::{ArtId, Fades, Patch, RampId, Rect};
 use scene_render::{Layer, Placement};
-use scene_style::{FamilyStyles, Mode, RampKind, Scale, Theme, Tokens};
+use scene_style::{FamilyStyles, RampKind, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_card::{ArtShape, Card, CardBuilder, CardModel, StateMark};
 use widget_core::body::Subject;
@@ -271,13 +271,6 @@ pub fn focus_view(hour: i32) -> Valid<CardModel> {
     national_focus(hour, &f).expect("the focus card builds")
 }
 
-pub fn size(kind: CardKind) -> (f32, f32) {
-    match kind {
-        CardKind::Narrow => (360.0, 300.0),
-        _ => (480.0, 300.0),
-    }
-}
-
 pub fn frame(kind: CardKind, playing: bool) -> FrameContent {
     let (title, summary, icon) = match kind {
         CardKind::Heroes => (format!("{} at a glance", NAMES[0]), "Followed country", widget_core::Icon::Grid),
@@ -302,6 +295,7 @@ pub fn frame(kind: CardKind, playing: bool) -> FrameContent {
         expand: None,
         expand_key: None,
         expand_note: None,
+        short: None,
         counted: None,
         campaign: None,
         pane: false,
@@ -338,15 +332,6 @@ impl CardLive {
         self.panel.pose(cx, clock);
         (self.panel.patch(), rebuilt)
     }
-}
-
-pub fn single(kind: CardKind, hour: i32, size: (f32, f32), mode: Mode, scale: f32, text: &TextSystem) -> Patch {
-    let s = Scale::new(scale).expect("scale");
-    let tokens = Tokens::resolve(Theme::built_in(mode), s);
-    let styles = FamilyStyles::at(s);
-    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
-    let mut live = CardLive::new(kind, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }
 
 pub struct CardPage {

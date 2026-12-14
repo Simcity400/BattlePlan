@@ -35,7 +35,7 @@ fn moved(kit: &Kit, panel: &mut widget_core::Panel<TimeChart>, at: Point) {
 }
 
 #[test]
-fn a_click_on_a_gap_keeps_the_hover_and_pins_nothing() {
+fn a_click_on_a_gap_hides_its_card_until_the_pointer_comes_back_and_pins_nothing() {
     let kit = Kit::new();
     let end = H1936 + 24 * 365 * 3;
     let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
@@ -50,7 +50,10 @@ fn a_click_on_a_gap_keeps_the_hover_and_pins_nothing() {
     assert_eq!(hovered.title, format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(H1936 + 5000, H1936 + 5000)), "the gap says Recording gap and its dates: {hovered:?}");
     assert_eq!(hovered.note, None);
     click(&kit, &mut panel, mid);
-    assert_eq!(panel.tooltip(), Some(hovered), "a click pins nothing");
+    assert_eq!(panel.tooltip(), None, "a click hides the card until the pointer reaches another target");
+    moved(&kit, &mut panel, Point::new(mid.x, l.plot.y1 + 400.0));
+    moved(&kit, &mut panel, mid);
+    assert_eq!(panel.tooltip(), Some(hovered), "and pins nothing: back on the gap, its card is as before");
 }
 
 fn branch(origin: i32, hour: i32) -> TimeChartModel {
@@ -130,14 +133,13 @@ fn a_pointer_target_that_is_no_longer_drawn_has_no_tooltip() {
         b.line(&format!("C{e:02}"), who(&format!("Country {e}"), e as u8)).readings([(H1936, known(10)), (H1936 + 100, known(i64::from(e) * 7))]);
     }
     let mut panel = shown_panel(&kit, b.build().unwrap().into_model(), (700.0, 200.0));
-    let (_, _, hits) = panel.layout().unwrap().legend.clone().expect("labels that do not fit bring the legend");
-    let (target, rect) = hits.iter().find(|(t, _)| matches!(t, ChartTarget::Legend(_))).cloned().unwrap();
+    let rect = panel.layout().unwrap().label_more.as_ref().expect("labels that do not fit are counted below the others").rect;
     moved(&kit, &mut panel, rect.centre());
-    assert_eq!(panel.state().over, Some(target));
+    assert_eq!(panel.state().over, Some(ChartTarget::LabelMore));
     assert!(panel.tooltip().is_some());
     panel.resize((700.0, 900.0));
     panel.rebuild(&kit.cx(), Fades::NONE);
-    assert!(panel.layout().unwrap().legend.is_none(), "every label fits, so the legend goes");
+    assert!(panel.layout().unwrap().label_more.is_none(), "every label fits, so the count goes");
     assert_eq!(panel.tooltip(), None, "a target that is not drawn has no tooltip");
 }
 
@@ -244,6 +246,7 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
         None | Some(ChartTarget::Hour(_)) => true,
         Some(t @ (ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)) => legend(t),
         Some(ChartTarget::Label(k)) => l.labels.iter().any(|e| &e.key == k),
+        Some(ChartTarget::LabelMore) => l.label_more.is_some(),
         Some(ChartTarget::Marker(k)) => l.markers.iter().any(|x| &x.key == k),
         Some(ChartTarget::MarkerGap(k)) => l.marker_gaps.iter().any(|x| &x.key == k),
         Some(ChartTarget::Gap(k)) => l.gaps.iter().any(|x| &x.key == k),

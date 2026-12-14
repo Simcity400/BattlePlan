@@ -87,5 +87,42 @@ class Reasons(unittest.TestCase):
         self.assertTrue(lines[0].startswith("crates/native-air/src/losses.rs:1: a reason names 'AirLossTotals'"), lines[0])
 
 
+VOCABULARY = """pub const READ_IN_PART: &str = "Read In Part";
+pub const SINCE: &str = "Since The Stretch Began";
+pub const BETWEEN: &str = "Between reads";
+pub const PART: &str = "Part Not Recorded";
+pub const REASON: &str = "Air losses were read only in part at this hour";
+pub const OLD: &str = "Scores were only partly read";
+pub const NOW: &str = "Air losses were only partly recorded at this hour";
+pub static D: Descriptor = Descriptor { name: "air.losses", missing: "The dataset holds no row while the stretch is open" };
+#[cfg(test)]
+mod tests {
+    const SAID: &str = "Read In Part 4 Times";
+}
+"""
+
+
+class Vocabulary(unittest.TestCase):
+    def test_the_recording_s_own_words_are_refused_in_user_text_and_its_documentation_and_tests_are_not(self):
+        found = [(line, word) for line, word, _ in uc.vocabulary_refusals(VOCABULARY)]
+        self.assertEqual(found, [(1, "read in part"), (2, "stretch"), (3, "between reads"), (5, "read only in part"), (6, "only partly read")], "the app's own words, partly recorded, pass")
+
+    def test_a_listed_sentence_passes_and_a_listed_sentence_that_is_gone_is_stale(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "crates" / "widget-data" / "src" / "missing.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text(VOCABULARY, encoding="utf-8")
+            (root / "tools").mkdir()
+            (root / uc.ALLOW).write_text("# a comment\ncrates/widget-data/src/missing.rs stretch\ncrates/widget-data/src/gone.rs dataset\n", encoding="utf-8")
+            lines = uc.vocabulary_scan(root)
+        self.assertEqual(len(lines), 5, lines)
+        self.assertTrue(lines[0].startswith("crates/widget-data/src/missing.rs:1: user text says 'read in part'"), lines[0])
+        self.assertTrue(lines[1].startswith("crates/widget-data/src/missing.rs:3: user text says 'between reads'"), lines[1])
+        self.assertTrue(lines[2].startswith("crates/widget-data/src/missing.rs:5: user text says 'read only in part'"), lines[2])
+        self.assertTrue(lines[3].startswith("crates/widget-data/src/missing.rs:6: user text says 'only partly read'"), lines[3])
+        self.assertEqual(lines[4], "tools/ui-copy.allow: stale entry crates/widget-data/src/gone.rs dataset matches no sentence")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, NamingLook, Operation, TokenOf};
 use dataset::fold::Facts;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot, snapshot_in_part};
 use dataset::{Arg, Identities, Identity, NameSource, Names, Registration, State};
 use replay_data::rows::{
     CasualtyLifetimeRow, CasualtyTotalRow, CountryAppearanceRow, CountryLinkRow, FactionMemberRow, LocalPlayerRow, PoliticalPartyRow, PoliticsRow, Recorded, TableId, TagHolderRow, TagNameRow,
@@ -175,6 +175,10 @@ fn campaign(variant: Variant) -> Campaign {
 const ALIAS: u32 = 900;
 
 fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
+    campaign_shaped(variant, war_alias, false)
+}
+
+fn campaign_shaped(variant: Variant, war_alias: bool, lives_in_part: bool) -> Campaign {
     let recording = recording(1, |synthetic, h| {
         let live_slots: Vec<u32> = (0..COUNT).filter(|&slot| !(slot == 5 && h >= 35)).collect();
         let mut holders: Vec<TagHolderRow> = live_slots.iter().map(|&slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
@@ -265,7 +269,7 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
             snapshot(synthetic, TableId::WarOwnedRelations, &owned);
         }
 
-        if !LIFETIMES_MISSING.contains(&h) {
+        if lives_in_part || !LIFETIMES_MISSING.contains(&h) {
             let mut lives = Vec::new();
             let n = i64::from(h);
             if h >= 10 {
@@ -295,7 +299,11 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
                 let (taken_a, taken_b) = theatre_taken(a, b, h);
                 lives.push(life(at(a), at(b), start, taken_a, taken_b));
             }
-            snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
+            if lives_in_part && LIFETIMES_MISSING.contains(&h) {
+                snapshot_in_part(synthetic, TableId::CasualtyLifetimes, &lives);
+            } else {
+                snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
+            }
         }
 
         if !TOTALS_MISSING.contains(&h) {
@@ -536,6 +544,14 @@ fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_ho
     let note = note_of(&jap, WAR_NOT_READ).unwrap();
     assert!(note.contains(&widget_data::date::format_day(68)), "the hours the war was not read are named: {note}");
     assert_eq!(note_of(&run(70, "Z11"), WAR_NOT_READ).as_deref(), Some(note.as_str()), "a relation still fought unread names where its unread hours began, not the hour shown");
+}
+
+#[test]
+fn an_hour_that_holds_the_casualty_list_only_in_part_keeps_what_it_read() {
+    let reg = Registration::Chain(&casualty_breakdown::DATASET);
+    let states = dataset_fixtures::states(&campaign_shaped(ORDINARY, false, true), reg, &defaults(reg));
+    let at = i32::try_from(LIFETIMES_MISSING.start).unwrap();
+    assert_eq!(states[&at].missing, None, "a list read in part is drawn from the rows it holds, never refused as not recorded");
 }
 
 #[test]

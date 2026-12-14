@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
 use dataset::rows::count;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot, snapshot_in_part};
 use dataset::{Facts, Identities, Identity, Registration, State};
 use native_intelligence::coverage::{self, COVERAGE};
 use native_intelligence::coverage_view;
@@ -180,9 +180,9 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     }
     let said = |row: &str| widget_models::heat::matrix_facts::row(&model, model.rows.position(&RowKey::from(row)).unwrap());
     assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), ("No Agency".to_owned(), 1), "a country with no agency has no operatives to count: its row says so, never that its operatives were not recorded");
-    assert_eq!(said("KRR#0").speech(), "Operatives 3 of 5", "a spy still counts its operatives");
-    assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Operatives"));
-    assert_eq!(model.spec.0.margin.as_ref().and_then(|m| m.icon), Some(widget_data::icons::Icon::Spy));
+    assert_eq!(said("KRR#0").speech(), "Active 3 of 5", "a spy still counts its active operatives");
+    assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Active"), "the margin counts every active operative, home and abroad, so it is never read as the cells' sum");
+    assert_eq!(model.spec.0.axes.as_ref().map(|a| (&*a.rows, &*a.columns)), Some(("Agency", "Target")), "the matrix says which way it reads");
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let held: Vec<&str> = model.columns.rows().iter().map(|r| r.key.as_str()).filter(|k| *k != "unknown").collect();
     assert_eq!(order, held, "one order on both axes, the unknown-target column last");
@@ -269,7 +269,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
     let readout = both.rows.column(widget_models::bars::col::READOUT).unwrap();
     assert_eq!(both.rows.cell(1, value).value(), Some(&Value::known(Fixed::from(1))));
     let said = |row: usize| both.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-    assert_eq!((said(0).as_deref(), said(1).as_deref()), (Some("2 · 0"), Some("1 · 1")), "the readout gives launches and successes together");
+    assert_eq!((said(0).as_deref(), said(1).as_deref()), (Some("0 / 2"), Some("1 / 1")), "the readout gives successes over launches, as the legend parts them");
     assert_eq!(both.spec.0.readout_header.as_deref(), Some(native_intelligence::raid_tally_race::READOUT_KEY), "and its key says which figure is which");
     let part = |row: usize, label: &str| {
         let at = both.rows.columns().iter().position(|c| c.key.starts_with(widget_models::bars::col::PART) && &*c.label == label).unwrap_or_else(|| panic!("a {label} part"));
@@ -430,6 +430,8 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let model = project_ciphers(&opts, &states[&0], &Population::default(), &beside, 0).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["decrypting", "0>1", "paused", "1>0", "broken", "0>2"]);
+    let caption = |row: &str| model.rows.cell(model.rows.position(&RowKey::from(row)).unwrap(), model.rows.column(mcol::CAPTION).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    assert_eq!((caption("decrypting").as_deref(), caption("paused")), (Some("1 Paused \u{b7} 1 Broken"), None), "the first heading counts the groups below it, so they read before any scrolling");
     let note_col = model.rows.column(mcol::NOTE).unwrap();
     assert_eq!(model.rows.cell(5, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("14 Bonus Days"));
     let day = widget_data::date::format_day;
@@ -499,6 +501,10 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
 }
 
 fn coverage_campaign() -> Campaign {
+    coverage_campaign_shaped(false)
+}
+
+fn coverage_campaign_shaped(ten_in_part: bool) -> Campaign {
     let recording = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &[
             TagNameRow { number: 0, tag: b"KRR".to_vec() },
@@ -515,7 +521,7 @@ fn coverage_campaign() -> Campaign {
             CountryLinkRow { id: 201, canonical_slot: 0 },
         ]);
         let mut rows = vec![
-            IntelNetworkSummaryRow { owner_country: 201, target_country: 101, ordinal: 0, covered_core_states: 2, covered_controlled_states: 4, covered_worth: 0, controlled_strength_sum: 250_000, core_strength_sum: 180_000, max_state_strength: 100_000 },
+            IntelNetworkSummaryRow { owner_country: 201, target_country: 101, ordinal: 0, covered_core_states: 2, covered_controlled_states: 4, covered_worth: 0, controlled_strength_sum: 20_725_000, core_strength_sum: 12_000_000, max_state_strength: 6_050_000 },
             IntelNetworkSummaryRow { owner_country: 101, target_country: 102, ordinal: 1, covered_core_states: 1, covered_controlled_states: if hour >= 6 { 3 } else { 1 }, covered_worth: 0, controlled_strength_sum: 90_000, core_strength_sum: 75_000, max_state_strength: 60_000 },
             IntelNetworkSummaryRow { owner_country: 102, target_country: 100, ordinal: 2, covered_core_states: -1, covered_controlled_states: 0, covered_worth: 0, controlled_strength_sum: 0, core_strength_sum: 0, max_state_strength: 0 },
             IntelNetworkSummaryRow { owner_country: 777, target_country: 100, ordinal: 3, covered_core_states: 1, covered_controlled_states: 1, covered_worth: 0, controlled_strength_sum: 50_000, core_strength_sum: 50_000, max_state_strength: 50_000 },
@@ -523,9 +529,18 @@ fn coverage_campaign() -> Campaign {
         rows.sort_by_key(|r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country));
         if hour != 10 {
             snapshot(synthetic, TableId::IntelNetworkSummaries, &rows);
+        } else if ten_in_part {
+            snapshot_in_part(synthetic, TableId::IntelNetworkSummaries, &rows);
         }
     });
     Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 15), (0, 18, 22)], span: Span::new(0, 22).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn an_hour_that_holds_the_networks_only_in_part_keeps_the_networks_it_read() {
+    let states = dataset_fixtures::states(&coverage_campaign_shaped(true), Registration::Chain(&coverage::DATASET), &COVERAGE.instance(COVERAGE.defaults()));
+    assert_eq!(states[&10].missing, None, "networks read in part keep their readings, never refused as not recorded");
+    assert_eq!(cell(&states[&10], "1>2", "covered-controlled"), &Cell::Value(Value::known(Fixed::from(3))), "a network it read keeps its reading");
 }
 
 #[test]
@@ -536,9 +551,11 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     assert_eq!(h0.population.unplaced, 1);
     assert_eq!(cell(h0, "0>1", "covered-controlled"), &Cell::Value(Value::known(Fixed::from(4))));
     assert_eq!(cell(h0, "0>1", "covered-core"), &Cell::Value(Value::known(Fixed::from(2))));
-    assert_eq!(cell(h0, "0>1", "strength-controlled"), &Cell::Value(Value::known(Fixed::from_i64(250_000, 3).unwrap())));
-    assert_eq!(cell(h0, "0>1", "strength-core"), &Cell::Value(Value::known(Fixed::from_i64(180_000, 3).unwrap())));
-    assert_eq!(cell(h0, "0>1", "strongest"), &Cell::Value(Value::known(Fixed::from_i64(100_000, 3).unwrap())));
+    assert_eq!(cell(h0, "0>1", "strength-controlled"), &Cell::Value(Value::known(Fixed::from_i64(5_181_250, 5).unwrap())), "the game's strength sum of 207.25 over 4 covered states, a strength of 0 to 100 a state, is 51.8125%");
+    assert_eq!(cell(h0, "0>1", "strength-core"), &Cell::Value(Value::known(Fixed::from_i64(6_000_000, 5).unwrap())));
+    assert_eq!(cell(h0, "0>1", "strongest"), &Cell::Value(Value::known(Fixed::from_i64(6_050_000, 5).unwrap())), "the strongest state's 60.5 is 60.5%");
+    assert!(matches!(cell(h0, "2>0", "strength-controlled"), Cell::Value(Value::NotApplicable(_))), "no state covered, no mean strength");
+    assert!(matches!(cell(h0, "2>0", "strength-core"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("below zero")), "a mean over an unread count is not recorded");
     assert!(matches!(cell(h0, "2>0", "covered-core"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("below zero")));
     assert!(matches!(cell(h0, "0", "covered-controlled"), Cell::Value(Value::NotApplicable(_))));
 
@@ -573,13 +590,13 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
 
     let strength = view.options([("measure".to_owned(), OptionValue::Choice("strength".into())), ("basis".to_owned(), OptionValue::Choice("controlled".into()))]).unwrap();
     let m2 = project(&strength, h0, &Population::default(), &beside, 0).unwrap();
-    assert_eq!(entry_at(&m2, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(250_000, 3).unwrap())));
+    assert_eq!(entry_at(&m2, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(5_181_250, 5).unwrap())));
 
     let strongest = view.options([("measure".to_owned(), OptionValue::Choice("strongest".into())), ("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let m3 = project(&strongest, h0, &Population::default(), &beside, 0).unwrap();
     let keys: Vec<&str> = m3.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["KRR#0", "MNN#1"]);
-    assert_eq!(entry_at(&m3, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(100_000, 3).unwrap())));
+    assert_eq!(entry_at(&m3, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(6_050_000, 5).unwrap())));
 
     let unheld = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let m4 = project(&unheld, h0, &Population::default(), &beside, 0).unwrap();

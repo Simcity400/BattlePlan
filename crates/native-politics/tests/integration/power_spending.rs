@@ -68,7 +68,7 @@ fn names() -> Names {
         ("synth_dec_border", "Border Pact"),
         ("synth_trait_vanguard", "Vanguard Tactician"),
         ("KRR_synth_trait_vanguard", "Korr Vanguard Tactician"),
-        ("synth_ability_force", "Force Push"),
+        ("SYNTH_ABILITY_FORCE_PUSH", "Force Push"),
         ("synth_cat_works", "Public Works"),
         ("synth_council", "Civic Council"),
         ("synth_cat_economy", "Economy Spirits"),
@@ -154,6 +154,10 @@ impl DefinitionSource for Content {
             "synth_dec_border" | "synth_dec_rally" | "synth_dec_toll" | "synth_dec_sweep" => Some(token.to_owned()),
             _ => None,
         })
+    }
+
+    fn ability_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        Ok((token == "synth_ability_force").then(|| "SYNTH_ABILITY_FORCE_PUSH".to_owned()))
     }
 
     fn digest(&self, _: &mut definitions::Hasher) {}
@@ -929,7 +933,7 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     let h7 = &by_hour[&7];
     assert_eq!(h7.missing, None);
     let before_gap = cell(h7, "QRR#0", VALUE).value().and_then(Value::measured).expect("the spending counted before the gap");
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(6));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(6));
     assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().ends_with(&in_part)), "a hole names the hour it could not count: {:?}", cell(h7, "QRR#0", VALUE));
 
     let h8 = &by_hour[&8];
@@ -977,25 +981,19 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     let share_col = model.columns().iter().position(|c| &*c.key == "share").unwrap();
     let last_col = model.columns().iter().position(|c| &*c.key == "last").unwrap();
     assert_eq!(model.spec().sort, Some((spent_col as u16, Direction::Descending)));
-    assert_eq!(model.look(spent_col).unit.as_deref(), Some("PP"));
+    let total = model.spec().total.as_ref().expect("the foot gives the whole spent");
+    assert_eq!((model.look(spent_col).unit.as_deref(), total.unit.as_deref(), total.value.measured()), (None, Some("PP"), Some(Fixed::from(200i64))), "the head says Spent once and the foot gives the total in PP");
     assert!(model.spec().title.as_deref().is_some_and(|t| t.contains("200 PP spent") && t.contains("20 PP gained")));
 
     let adv_row = model.rows().position(&RowKey::from("advisors")).unwrap();
-    assert_eq!(model.rows().cell(adv_row, share_col).value().and_then(Value::measured), Some(Fixed::new(750, 1).unwrap()));
+    assert_eq!(model.rows().cell(adv_row, share_col).value().and_then(Value::measured), Some(Fixed::new(750_000, 6).unwrap()));
     assert_eq!(model.rows().cell(adv_row, last_col).value().and_then(Value::measured), Some(Fixed::from(2i64)));
 
     let dec_row = model.rows().position(&RowKey::from("decisions")).unwrap();
-    assert_eq!(model.rows().cell(dec_row, share_col).value().and_then(Value::measured), Some(Fixed::new(250, 1).unwrap()));
-    let art_col = model.columns().iter().position(|c| &*c.key == "art").unwrap();
+    assert_eq!(model.rows().cell(dec_row, share_col).value().and_then(Value::measured), Some(Fixed::new(250_000, 6).unwrap()));
+    assert!(model.columns().iter().all(|c| &*c.key != "art"), "no Artwork column: art is not a reading of its own");
     let item_col = model.columns().iter().position(|c| &*c.key == "item").unwrap();
-    assert!(art_col < item_col, "the artwork has its own column before Spent on, as in the old table");
-    match model.rows().cell(dec_row, art_col) {
-        TableCell::Icons(widget_models::table::Icons::Listed(icons, None)) => {
-            assert_eq!(icons.iter().map(|icon| (icon.art.clone(), icon.name.as_str().to_owned())).collect::<Vec<_>>(), [(dataset::art::text_icon("decision_icon_small", "Decisions"), "Decisions".to_owned())]);
-        }
-        other => panic!("the category's art is in the Artwork column: {other:?}"),
-    }
-    assert!(matches!(model.rows().cell(dec_row, item_col), TableCell::Who(who) if who.art.is_none()), "and no longer inside Spent on");
+    assert!(matches!(model.rows().cell(dec_row, item_col), TableCell::Who(who) if who.art == Some(dataset::art::text_icon("decision_icon_small", "Decisions"))), "the category's art sits beside its name in Spent On");
 
     let child_rows: Vec<usize> = (0..model.rows().len())
         .filter(|&i| matches!(model.rows().cell(i, 0), TableCell::Info(info) if info.parent.is_some()))
@@ -1007,13 +1005,13 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     );
     assert!(item.is_some(), "an item sits under its kind, which sits under its category");
     for child in child_rows {
-        assert!(matches!(model.rows().cell(child, share_col).value(), Some(Value::NotApplicable(_))));
+        assert!(model.rows().cell(child, share_col).value().and_then(Value::measured).is_some(), "a split has its share of the whole, as its category has");
     }
 
     let h3_model = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
     let h3_dec = h3_model.rows().position(&RowKey::from("decisions")).unwrap();
     assert!(
-        matches!(h3_model.rows().cell(h3_dec, share_col).value(), Some(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::new(333, 1).unwrap() && reason.as_str() == "A share of the spending counted, not of all spending"),
+        matches!(h3_model.rows().cell(h3_dec, share_col).value(), Some(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::new(333_333, 6).unwrap() && reason.as_str() == "A share of the spending counted, not of all spending"),
         "beside a whole that is a lower bound, a category's share is of the spending counted, as the breakdown beside it shows, and says only that: {:?}",
         h3_model.rows().cell(h3_dec, share_col).value()
     );
@@ -1045,7 +1043,7 @@ fn politics_power_spending_command_accumulates_command_items_and_lost_at_cap() {
     assert_eq!(cell(h2, "KRR#0/traits", VALUE), &Cell::Value(Value::known(Fixed::from_i64(1_500_000, 5).unwrap())));
     let krr_rows = rows_of_owner(h2, "KRR#0");
     let ability_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/abilities/")).expect("ability child row");
-    assert!(matches!(cell(h2, ability_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Force Push"));
+    assert!(matches!(cell(h2, ability_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Force Push"), "an ability reads by its definition's name key, never its token: {:?}", cell(h2, ability_child, NAME.key));
     let trait_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/traits/")).expect("trait child row");
     assert!(matches!(cell(h2, trait_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Korr Vanguard Tactician"));
 
@@ -1069,7 +1067,7 @@ fn command_power_spending_table_view_shows_cp_unit_and_lost_at_cap_summary() {
     assert_eq!(model.rows().len(), 4);
     let spent_col = model.columns().iter().position(|c| &*c.key == "spent").unwrap();
     let share_col = model.columns().iter().position(|c| &*c.key == "share").unwrap();
-    assert_eq!(model.look(spent_col).unit.as_deref(), Some("CP"));
+    assert_eq!((model.look(spent_col).unit.as_deref(), model.spec().total.as_ref().and_then(|t| t.unit.as_deref())), (None, Some("CP")), "the head says Spent once and the foot gives the total in CP");
     assert!(
         model
             .spec()
@@ -1078,9 +1076,9 @@ fn command_power_spending_table_view_shows_cp_unit_and_lost_at_cap_summary() {
             .is_some_and(|t| t.contains("40 CP spent") && t.contains("60 CP gained") && t.contains("12 CP lost at the cap"))
     );
     let abilities = model.rows().position(&RowKey::from("abilities")).unwrap();
-    assert_eq!(model.rows().cell(abilities, share_col).value().and_then(Value::measured), Some(Fixed::new(625, 1).unwrap()));
+    assert_eq!(model.rows().cell(abilities, share_col).value().and_then(Value::measured), Some(Fixed::new(625_000, 6).unwrap()));
     let traits = model.rows().position(&RowKey::from("traits")).unwrap();
-    assert_eq!(model.rows().cell(traits, share_col).value().and_then(Value::measured), Some(Fixed::new(375, 1).unwrap()));
+    assert_eq!(model.rows().cell(traits, share_col).value().and_then(Value::measured), Some(Fixed::new(375_000, 6).unwrap()));
 }
 
 #[test]

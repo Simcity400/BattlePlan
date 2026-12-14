@@ -41,8 +41,8 @@ impl Numbers {
         let prior = |i: usize| pool[old[i] as usize];
         let same = old.len() == next.len() && next.iter().enumerate().all(|(i, r)| prior(i).color2 == r.color2);
         if !same {
-            self.active.remove(&key);
-            if !advancing {
+            let interrupted = self.active.remove(&key).is_some();
+            if !advancing || interrupted {
                 return &[];
             }
             let mut change = NumberFade { elapsed: 0.0, ink: Color(next[0].color), incoming: Vec::new(), outgoing: Vec::new() };

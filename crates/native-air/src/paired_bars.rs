@@ -260,10 +260,13 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
     };
     if let Some(label) = rank_label {
         let foot = match options.count(TOP.name).filter(|_| options.countries(COUNTRIES.name).is_empty()) {
-            Some(n) => widget_models::bars::top_by(n, label),
+            Some(n) => {
+                builder.counted_of(n, n);
+                widget_models::bars::top_by(n, label)
+            }
             None => widget_models::bars::chosen_by(label),
         };
-        builder.foot(&foot);
+        builder.foot([foot, widget_data::frame::Phrase::said(spec.unit)]);
     }
     builder.unit(spec.unit);
     if let Some(why) = &unranked {

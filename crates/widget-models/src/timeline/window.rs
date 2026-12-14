@@ -1,4 +1,4 @@
-use super::model::{Scope, TimelineModel, start_of};
+use super::model::{Scope, Shape, TimelineModel, end_of, pick, start_of, R, SHAPES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
@@ -18,15 +18,35 @@ pub struct Zoom {
     pub end: Option<i32>,
 }
 
-pub fn first_shown(m: &TimelineModel) -> i32 {
-    let first = m.spec.0.first;
-    let bar = m.runs.rows().next().and_then(start_of).and_then(|h| i32::try_from(h).ok());
-    bar.and_then(widget_data::date::quarter_of).map_or(first, |q| q.max(first))
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Room {
+    pub width: f32,
+    pub pad: f32,
 }
 
-pub fn full(m: &TimelineModel) -> Span {
-    let start = first_shown(m);
-    Span { start, end: m.hour.saturating_add(1).max(start.saturating_add(1)) }
+fn reach(m: &TimelineModel, now: i32) -> Option<(i32, i32)> {
+    let first = m.runs.rows().next().and_then(start_of).and_then(|h| i32::try_from(h).ok())?;
+    if m.open_runs().next().is_some() {
+        return Some((first, now));
+    }
+    let after = |r: &widget_data::model::Row| {
+        let end = end_of(r).and_then(|e| i32::try_from(e).ok())?;
+        let event = r.cells.get(R::Shape.at()).and_then(|c| pick(SHAPES, c)) == Some(Shape::Event);
+        Some(if event { end } else { end.saturating_add(1) })
+    };
+    let last = m.runs.rows().filter_map(after).max().unwrap_or(now);
+    Some((first, last.min(now).max(first)))
+}
+
+pub fn full(m: &TimelineModel, room: Room) -> Span {
+    let now = m.hour.saturating_add(1);
+    let whole = Span { start: m.spec.0.first, end: now.max(m.spec.0.first.saturating_add(1)) };
+    let (Scope::Campaign, Some((lo, hi))) = (m.spec.0.scope, reach(m, now)) else { return whole };
+    let per_px = f64::from(hi.saturating_sub(lo).max(1)) / f64::from((room.width - room.pad - room.pad).max(1.0));
+    let pad = (f64::from(room.pad.max(0.0)) * per_px).ceil() as i32;
+    let start = lo.saturating_sub(pad);
+    let end = hi.saturating_add(pad).min(now).max(hi);
+    Span { start, end: end.max(start.saturating_add(1)) }
 }
 
 pub fn clamp(all: Span, span: i32, end: Option<i32>) -> Span {
@@ -36,8 +56,8 @@ pub fn clamp(all: Span, span: i32, end: Option<i32>) -> Span {
     Span { start, end: start + span }
 }
 
-pub fn shown(m: &TimelineModel, zoom: Option<&Zoom>) -> Span {
-    let all = full(m);
+pub fn shown(m: &TimelineModel, zoom: Option<&Zoom>, room: Room) -> Span {
+    let all = full(m, room);
     if let Some(z) = zoom {
         return clamp(all, z.span, z.end);
     }
@@ -51,9 +71,9 @@ pub fn shown(m: &TimelineModel, zoom: Option<&Zoom>) -> Span {
     window
 }
 
-pub fn settled(m: &TimelineModel, zoom: Option<&Zoom>) -> Option<Zoom> {
+pub fn settled(m: &TimelineModel, zoom: Option<&Zoom>, room: Room) -> Option<Zoom> {
     let z = zoom?;
-    let all = full(m);
+    let all = full(m, room);
     let span = z.span.clamp(1, all.hours().max(1));
     let end = z.end.map(|e| e.max(all.start.saturating_add(span))).filter(|&e| e < all.end);
     if span >= all.hours() && end.is_none() {

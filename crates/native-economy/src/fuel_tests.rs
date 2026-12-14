@@ -7,7 +7,7 @@ use dataset::{Facts, Names, Registration};
 use replay_data::rows::{CountryFuelConsumerRow, TableId};
 use timeline::Span;
 use views::series::part_key;
-use views::{Beside, Program, Side};
+use views::{Beside, OptionValue, Program, Side};
 use widget_models::bars::col as bars_col;
 use widget_data::model::{Cell, RowKey};
 use widget_data::{Fixed, TextValue, Value};
@@ -115,7 +115,7 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     assert_eq!(of("2", bars_col::READOUT_NOTE), known("Need 0"), "a branch that requested nothing shows its zero request, as the game's fuel tooltip prints it");
     assert!(model.spec.0.tracks && model.spec.0.axis == widget_models::bars::AxisChoice::Off, "use is drawn on its need track, not against a value axis");
     let opened = model.spec.0.drill.as_ref().and_then(|drill| drill.part(&format!("{slot}/0"))).expect("a branch's bar drills");
-    assert_eq!((&*opened.name, opened.view.clone()), ("Zeqq land arm", Some(widget_data::drill::Sibling::new("time", &[("country", "KRR")]))), "a branch's bar opens the country's branches over time");
+    assert_eq!((&*opened.name, opened.view.clone()), ("Over Time", Some(widget_data::drill::Sibling::new("time", &[("country", "KRR")]))), "a branch's bar opens the country's branches over time, named as all of them, since every branch is drawn there");
     assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
     assert_eq!(model.spec.0.axis_format, widget_data::Format::Integer, "whole fuel by default, as the old app showed");
     let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(2)))]).unwrap();
@@ -192,6 +192,11 @@ fn fuel_day_row(country: u32) -> replay_data::rows::FuelDayRow {
     }
 }
 
+fn leftover_day_row(country: u32) -> replay_data::rows::FuelDayRow {
+    use replay_data::rows::Recorded::Value as Read;
+    replay_data::rows::FuelDayRow { burned: Read(32_768), received_army: Read(100_001), received_air: Read(0), received_navy: Read(0), outgoing: Read(0), ..fuel_day_row(country) }
+}
+
 #[test]
 fn a_fuel_day_draws_what_it_gained_and_burned_and_leaves_out_what_was_nothing() {
     use crate::fuel_day::{self, FUEL_DAY};
@@ -226,12 +231,29 @@ fn a_fuel_day_draws_what_it_gained_and_burned_and_leaves_out_what_was_nothing() 
         ],
         "each source and each use the day held, in fuel a day; a source or use of nothing is left out"
     );
-    assert_eq!(model.spec.0.caption_right.as_deref(), Some("Net \u{2212}1"), "the caption carries the day's balance");
+    assert_eq!(model.spec.0.caption_right.as_deref(), Some("Net \u{2212}<1"), "the caption carries the day's balance, under one whole fuel in whole figures");
+    let decimals = DAY.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("decimals".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let exact = program(&decimals, h0, &h0.population, &beside, 0).unwrap();
+    assert_eq!(
+        exact.spec.0.caption_right.as_deref(),
+        Some("Net \u{2212}0.75"),
+        "the caption is what the pane draws: Base 1 + States 0.6 + Oil 0.4 + Lend-Lease 0.25 gained less 3 burned, the lend-lease received counted as the game's Daily Gain counts it"
+    );
 
     let none = program(&country(&DAY, Some("MNN")), h0, &h0.population, &beside, 0).unwrap();
     let missing = none.rows.cell(1, none.rows.column(bars_col::VALUE).unwrap()).value().cloned();
     assert!(matches!(&missing, Some(Value::NotRecorded(why)) if why.as_str() == fuel_day::NO_DAY), "a country with no day read says so in every figure: {missing:?}");
     assert_eq!(none.spec.0.caption_right, None, "and has no balance to show");
+
+    let h23 = at(&states, 23);
+    let sides23 = [Side::Read(Arc::new(at(&countries, 23).clone()))];
+    let beside23 = Beside::new(DAY.beside(), &sides23);
+    let (slot, _) = views::common::chosen_slot(&country(&DAY, Some("KRR")), &beside23).unwrap();
+    let rest = h23.table.column(fuel_day::REST).map(|at| h23.table.cell(h23.table.position(&fuel_day::country_key(u32::try_from(slot).unwrap())).unwrap(), at).value().and_then(Value::measured));
+    assert_eq!(rest, Some(fuel(-1, 100_000)), "the dataset keeps the exact remainder: the branches' receipts, on the game's 100,000 scale, pass the burn on its 32,768 scale by what the hourly conversion leaves");
+    let leftover = program(&country(&DAY, Some("KRR")), h23, &h23.population, &beside23, 23).expect("a conversion leftover never stops the day from drawing");
+    let keys: Vec<&str> = leftover.rows.rows().iter().map(|row| row.key.as_str()).collect();
+    assert!(keys.contains(&"Burned/received-army") && !keys.contains(&"Burned/burned-other"), "a remainder below nothing burned nothing else, so Other is left out: {keys:?}");
 }
 
 fn fuel_stock_campaign() -> Campaign {
@@ -246,7 +268,7 @@ fn fuel_stock_campaign() -> Campaign {
                 fuel_row(MNN, 0, 100_000 * 32_768 + 7),
                 fuel_row(UNLINKED, STOCK_HUGE, CAP_A),
             ]);
-            snapshot(synthetic, TableId::FuelDays, &[fuel_day_row(KRR)]);
+            snapshot(synthetic, TableId::FuelDays, &[if hour >= 23 { leftover_day_row(KRR) } else { fuel_day_row(KRR) }]);
         }
     });
     Campaign { facts: fuel_facts(), recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: Default::default() }

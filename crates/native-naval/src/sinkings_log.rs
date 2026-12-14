@@ -51,10 +51,10 @@ pub const SUB_UNIT_FALLBACK: &str = "Recorded definitions do not carry sub-unit 
 
 pub static SINKINGS_LOG: Descriptor = Descriptor {
     name: "naval.sinkings-log",
-    version: 3,
+    version: 4,
     title: "Ships sunk",
     shape: Shape::Log,
-    key: "One occurrence for every ship sinking first witnessed in SunkShips during the stretch, ordered by observation hour and entry order",
+    key: "One occurrence for every ship sinking first witnessed in SunkShips on the branch, ordered by observation hour and entry order",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the ship was sunk").label("Date"),
         ColumnSpec::new("ship", CellKind::Text, "The sunk ship's recorded name, localised when it names a localisation key; not recorded when blank or invalid text").label("Ship"),
@@ -70,7 +70,7 @@ pub static SINKINGS_LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose SunkShips table is not complete or fails to decode is marked dark and placed as a gap; missing CountryLinks or LexicalTokens withhold affected country slots or class names by name while keeping the sinking; unmapped sea zones and sub-unit canonicalisation fall back honestly as partial with their reasons; session gaps reset the witnessed set and emit darkness",
+    missing: "An hour whose SunkShips table is not complete or fails to decode is marked dark and placed as a gap; missing CountryLinks or LexicalTokens withhold affected country slots or class names by name while keeping the sinking; unmapped sea zones and sub-unit canonicalisation fall back honestly as partial with their reasons; the witnessed set carries across gaps and joined sessions, so a sinking the game still lists after a load is not listed again",
 };
 
 const SUNK_AT: usize = 0;
@@ -87,7 +87,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &SINKINGS_LOG,
     inputs: &INPUTS,
     kind: Kind::Log,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open,
 };
 
@@ -304,9 +304,7 @@ impl SinkingsFold {
         })
     }
 
-    fn reset(&mut self) {
-        self.seen.clear();
-        self.next_id = 0;
+    fn forget_world(&mut self) {
         self.lexicon.forget();
         self.lit = false;
     }
@@ -415,7 +413,7 @@ impl Stream for SinkingsFold {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            self.forget_world();
         }
         let sunk = at.input(SUNK_AT);
         let links = at.input(LINKS_AT);
@@ -484,7 +482,7 @@ impl Stream for SinkingsFold {
 
     fn gap(&mut self, hour: i32, why: &str) {
         self.out.begin(hour);
-        self.reset();
+        self.forget_world();
         self.out.dark(Dark::Gap(Arc::from(why)));
     }
 
@@ -679,6 +677,40 @@ mod tests {
         ));
         assert_eq!(at9.rows[0].occurrence.cells[COL_CAUSE], Cell::Text(TextValue::Known(Text::new("Aircraft from BNS Dreadwing").unwrap())));
         assert_eq!(combat_ref(&at9.rows[0].occurrence), Ok(NavalCombatRef(77)));
+    }
+
+    fn reloaded() -> Campaign {
+        let e1 = sample_entry(b"KNS Solvik", 1, 100, 200, 0, b"BNS Valkor");
+        let e2 = sample_entry(b"BNS Alden", 3, 200, 0, 1, b"zz_mine_hit");
+        let e3 = sample_entry(b"KNS Tarn", 6, 100, 200, 0, b"BNS Dreadwing");
+        let rec = dataset::testing::recording_runs(&[(0, 6), (7, 3)], move |s, run, ordinal| {
+            let h = if run == 0 { ordinal } else { 7 + ordinal };
+            let links = [CountryLinkRow { id: 100, canonical_slot: 1 }, CountryLinkRow { id: 200, canonical_slot: 2 }];
+            let tokens = [LexicalTokenRow { token: 7, literal: b"zz_corveta".to_vec() }];
+            snapshot(s, TableId::CountryLinks, &links);
+            snapshot(s, TableId::LexicalTokens, &tokens);
+            let entries = match h {
+                0 => vec![],
+                1 | 2 => vec![e1.clone()],
+                3..=5 => vec![e1.clone(), e2.clone()],
+                _ => vec![e1.clone(), e2.clone(), e3.clone()],
+            };
+            snapshot(s, TableId::SunkShips, &[SunkShipsRow { entries }]);
+        });
+        Campaign { facts: test_facts(), recording: rec, stretches: vec![(0, 0, 5), (1, 7, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+    }
+
+    #[test]
+    fn a_later_run_lists_each_sinking_once_though_the_game_still_holds_the_earlier_ones() {
+        let campaign = reloaded();
+        let reg = Registration::Stream(&DATASET);
+        let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
+        let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
+        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None });
+        let ships: Vec<&Cell> = at9.rows.iter().map(|row| &row.occurrence.cells[COL_SHIP]).collect();
+        let named = |name: &str| Cell::Text(TextValue::Known(Text::new(name).unwrap()));
+        assert_eq!(ships, [&named("KNS Tarn"), &named("BNS Alden"), &named("KNS Solvik")], "the reload's table repeats the first run's sinkings; only the one sunk since is new");
+        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 
     #[test]
