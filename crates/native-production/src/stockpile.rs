@@ -413,7 +413,7 @@ impl Stockpile {
         let row = archetypes.find(u128::from(variant)).filter(|_| archetypes.complete())?;
         let token = archetypes.number(self.fields.equipment, row).and_then(|t| u32::try_from(t).ok()).filter(|&t| t != 0)?;
         let spelled = spell_token(lexical, self.fields.literal, token).ok().flatten()?;
-        Some(self.names.text(&spelled)).filter(|text| text.text().is_some())
+        Some(self.names.text(&spelled)).filter(|text| matches!(text, TextValue::Known(_)))
     }
 
     fn origin_of(&self, at: &Hour<'_>, archetypes: &dataset::fold::In<'_>, variant: u64) -> Option<u32> {
@@ -642,7 +642,7 @@ impl Stockpile {
                     self.shown.set(
                         (country_slot, token, Some(variant)),
                         RowKey::new(format!("{type_key}/v#{variant}")),
-                        vec![if shown.name.text().is_some() { shown.name_cell() } else { Cell::Text(self.equipment_name(&lexical, &archetypes, variant).unwrap_or_else(|| name.clone())) }, shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
+                        vec![if matches!(shown.name, TextValue::Known(_)) { shown.name_cell() } else { Cell::Text(self.equipment_name(&lexical, &archetypes, variant).unwrap_or_else(|| name.clone())) }, shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
                     );
                 }
             }
