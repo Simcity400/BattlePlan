@@ -88,6 +88,7 @@ pub fn snapshot(shell: &Shell) -> Value {
                     "followedBytes": live.followed_bytes,
                     "formedCount": live.formed_count,
                     "formedBytes": live.formed_bytes,
+                    "scriptedBytes": live.scripted_bytes,
                     "standingsBytes": live.standings_bytes,
                     "walksKept": live.walks_kept,
                     "windowsStocks": live.windows_stocks,
