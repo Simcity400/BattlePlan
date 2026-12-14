@@ -2065,3 +2065,28 @@ fn a_wide_card_list_lays_its_sections_in_two_columns() {
     let narrow = draw(&kit, &m, 560.0, 500.0);
     assert!(placed(&narrow.layout, "upgrades").slot.top > placed(&narrow.layout, "rule:2").slot.top, "a tile keeps one column");
 }
+
+#[test]
+fn a_section_whose_items_all_share_one_date_says_it_once_on_its_heading_and_its_items_drop_it() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Rules", percent());
+    b.section("rules", text("Rules")).tally(text("3"));
+    for (key, name) in [("a", "Open Membership"), ("b", "Shared War"), ("c", "Leader Elections")] {
+        b.item(key, text(name)).date(HOUR - 48);
+    }
+    b.section("upgrades", text("Upgrades")).tally(text("2"));
+    b.item("u1", text("Project A")).date(HOUR - 24);
+    b.item("u2", text("Project B")).date(HOUR - 96);
+    b.section("laws", text("Laws")).tally(text("2"));
+    b.item("l1", text("Non-Fascist Countries Only")).figure("Since", text("Since 1 Jan 1936"));
+    b.item("l2", text("Liberate Others")).figure("Since", text("Since 1 Jan 1936"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 600.0);
+    let label = &m.rows.columns()[m.rows.column(col::DATE).unwrap()].label;
+    let said = format!("{label} {}", widget_core::date::format_day(HOUR - 48));
+    assert_eq!(placed(&d.layout, "rules").head.as_deref(), Some(said.as_str()), "the shared date heads its section once");
+    assert!(["a", "b", "c"].iter().all(|k| placed(&d.layout, k).undated), "and its items drop the date they all repeat");
+    assert!(!placed(&d.layout, "u1").undated && placed(&d.layout, "upgrades").head.is_none(), "a section whose dates tell its items apart keeps them");
+    assert_eq!(placed(&d.layout, "laws").head.as_deref(), Some("Since 1 Jan 1936"), "a figure every item of a section shows heads it once, in place of the bare column head");
+    assert!(placed(&d.layout, "l1").undated && placed(&d.layout, "l2").undated, "and its items drop it");
+}

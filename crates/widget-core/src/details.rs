@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn a_reading_docks_only_with_enough_the_row_does_not_show() {
-        let least = scene_style::FamilyStyles::at(scene_style::Scale::ONE).details.least_lines_count as usize;
+        let least = scene_style::FamilyStyles::at(scene_style::Scale::ONE).details.pane_least_lines_count as usize;
         let at = Rect::new(0.0, 0.0, 1.0, 1.0);
         let rows = |n: usize| (0..n).map(|i| figure(&format!("Row {i}"), &i.to_string())).collect::<Vec<_>>();
         assert!(!docks(&Tooltip::new("German Reich", None, rows(least - 1), at), least), "fewer lines than the least dock nothing, so the room goes to the content");

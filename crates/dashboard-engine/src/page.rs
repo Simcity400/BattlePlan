@@ -911,17 +911,18 @@ impl Page {
     pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let motion = self.motion(clock);
         let budget = self.budget;
-        self.update_with(motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
+        self.update_with(cx, motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let Ctx { tokens, styles, revision, withheld, country_history, collected, family, names, .. } = *cx;
         let look = cx.text.look;
         let Pool { text, art } = pool;
+        let check_cx = Ctx { art, ..*cx };
         let motion = self.motion(clock);
         let budget = self.budget;
         let playing = clock.playing;
-        self.update_with(motion, dt, admit, out, |mut tasks, due, _| {
+        self.update_with(&check_cx, motion, dt, admit, out, |mut tasks, due, _| {
             let room = if playing { budget } else { u64::MAX };
             let run_one = |task: Task<'_>| {
                 let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, country_history, collected, family, names };
@@ -1032,7 +1033,7 @@ impl Page {
 
     pub fn exact_update(&mut self, cx: &Ctx<'_>, dt: f32, interval: f32, reset: bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let playing = self.exactly.as_ref().is_some_and(|frame| frame.playing);
-        self.update_with(Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due, _| {
+        self.update_with(cx, Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due, _| {
             tasks
                 .into_iter()
                 .map(|task| {
@@ -1144,7 +1145,7 @@ impl Page {
         }
     }
 
-    fn update_with(&mut self, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)], u64) -> Vec<Done>) -> FrameStats {
+    fn update_with(&mut self, cx: &Ctx<'_>, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)], u64) -> Vec<Done>) -> FrameStats {
         let began = now();
         self.give_hovers();
         self.rehover();
@@ -1187,7 +1188,7 @@ impl Page {
             let last_admitted = self.admitted_at.iter().find(|(held, _)| *held == key).map_or(0, |(_, at)| *at);
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
             let admitted = admit(index);
-            let restore = admitted && widget.scene().is_unsent() && widget.scene().mark_count() > 0;
+            let restore = admitted && widget.scene().mark_count() > 0 && (widget.scene().is_unsent() || widget.style_stale(cx));
             tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, estimate, restore });
         }
         let done = build(tasks, &due, began);

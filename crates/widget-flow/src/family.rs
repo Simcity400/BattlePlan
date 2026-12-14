@@ -36,7 +36,7 @@ impl Family for Flow {
     }
 
     fn natural(_: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<widget_core::natural::Natural> {
-        layout.fixed.none.is_none().then_some(widget_core::natural::Natural::FILLS)
+        layout.fixed.none.is_none().then_some(widget_core::natural::Natural::chart(layout.max_aspect))
     }
 
     fn reduce(model: &FlowModel, layout: &FlowLayout, state: &FlowState, input: &Input<FlowTarget>, cx: &Ctx<'_>) -> (FlowState, Vec<Intent>) {

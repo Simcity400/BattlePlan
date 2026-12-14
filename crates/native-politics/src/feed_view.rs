@@ -162,6 +162,10 @@ pub struct FeedEntry {
 }
 
 impl FeedEntry {
+    pub fn source(&self) -> usize {
+        self.source
+    }
+
     pub fn of(source: usize, o: &Occurrence) -> Option<Self> {
         let kind = words(&o.cells[column::KIND])?;
         let kind = if kind == EVENT_WINDOW { EVENT_WINDOW } else { KINDS.iter().find(|(_, k)| *k == kind)?.1 };

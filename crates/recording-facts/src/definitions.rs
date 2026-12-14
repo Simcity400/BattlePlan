@@ -300,6 +300,7 @@ pub struct Decoded {
     naval_orders: Loaded<BTreeMap<String, u32>>,
     special_projects: Loaded<SpecialProjects>,
     faction_upgrades: Loaded<Arc<FactionUpgrades>>,
+    faction_goals: Loaded<Arc<Goals>>,
     abilities: Loaded<content_reader_abilities::abilities::AbilitySprites>,
     faction_templates: Loaded<Arc<FactionTemplates>>,
     doctrines: Loaded<Doctrines>,
@@ -340,6 +341,8 @@ impl Decoded {
             || self.naval_orders.get().is_some()
             || self.special_projects.get().is_some()
             || self.faction_upgrades.get().is_some()
+            || self.faction_goals.get().is_some()
+            || self.abilities.get().is_some()
             || self.faction_templates.get().is_some()
             || self.doctrines.get().is_some()
             || self.factory_buildings.get().is_some()
@@ -1068,10 +1071,11 @@ impl Decoded {
     }
 
     fn goals(&self, from: &dyn Holder) -> Result<Arc<Goals>, String> {
-        let layers = from.layers()?;
-        let result = scripted(from, || content_reader_politics::faction_goals::cached(&layers))?;
-        from.release_if_unheld();
-        result
+        loaded(from, &self.faction_goals, || {
+            let layers = from.layers()?;
+            scripted(from, || content_reader_politics::faction_goals::cached(&layers))?
+        })
+        .cloned()
     }
 
     fn regions(&self, from: &dyn Holder) -> Result<&StrategicRegions, String> {

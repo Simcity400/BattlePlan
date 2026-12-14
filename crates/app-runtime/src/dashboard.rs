@@ -247,8 +247,6 @@ pub struct Dashboard {
     note: Option<widget_core::page_read::PageNote>,
     bar_occupied: bool,
     updating_by_role: BTreeMap<Role, usize>,
-    styled_revision: Option<u64>,
-    style_repaint: bool,
 }
 
 #[derive(Default)]
@@ -476,6 +474,13 @@ impl Dashboard {
             page.set_measure(Some(Arc::clone(&measure)));
         }
         self.measure = Some((revision, measure));
+    }
+
+    fn rebind_measure(&mut self) {
+        let Some((_, measure)) = &self.measure else { return };
+        for page in self.page.iter_mut().chain(self.parts.iter_mut().map(|part| &mut part.page)) {
+            page.set_measure(Some(Arc::clone(measure)));
+        }
     }
 
     fn engage(&self, page: &mut Page) {
@@ -894,9 +899,6 @@ impl Dashboard {
             }) {
                 let mut parked = self.parked.remove(at);
                 let restyled = parked.content.revision != content.revision;
-                if restyled {
-                    self.style_repaint = true;
-                }
                 self.generation += 1;
                 for part in &mut parked.parts {
                     self.minted += 1;
@@ -906,6 +908,7 @@ impl Dashboard {
                 self.parts = parked.parts;
                 self.widgets = parked.widgets;
                 self.content = Some(parked.content);
+                self.rebind_measure();
                 for at in 0..self.widgets.len() {
                     let placement = self.widgets[at].placement;
                     let rect = rects.get(&placement).copied().unwrap_or(self.widgets[at].rect);
@@ -1222,12 +1225,6 @@ impl Dashboard {
         (self.turn.leaving.len(), self.turn.entering.len())
     }
 
-    fn take_style_repaint(&mut self, revision: u64) -> bool {
-        let changed = self.styled_revision.is_some_and(|held| held != revision);
-        self.styled_revision = Some(revision);
-        std::mem::take(&mut self.style_repaint) || changed
-    }
-
     pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, (turn, hold): (f32, f32), reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
         let began = platform::meter::precise_thread_ns();
         if !self.turn.is_empty() {
@@ -1238,8 +1235,7 @@ impl Dashboard {
                 self.turn.entering.retain(|(_, shown)| *shown < 1.0);
             }
         }
-        let restyled = self.take_style_repaint(cx.revision);
-        let left = || if restyled { u64::MAX } else { budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began)) };
+        let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
         self.hush();
         let mut failed = None;
@@ -1647,9 +1643,9 @@ impl Dashboard {
         self.hosted(at)?.plate(room)
     }
 
-    pub fn set_reserve(&mut self, placement: PlacementId, reserve: Option<(widget_core::natural::Reserve, widget_core::natural::Pane)>) {
+    pub fn set_plate(&mut self, placement: PlacementId, plate: Option<widget_core::natural::Plate>) {
         if let Some(hosted) = self.hosted_of_mut(placement) {
-            hosted.set_reserve(reserve);
+            hosted.set_plate(plate);
         }
     }
 
@@ -2040,17 +2036,11 @@ mod tests {
             revision: 3,
             compared: Vec::new(),
         };
-        let mut dashboard = super::Dashboard { page: Some(page(placement, 100)), content: Some(content(1, 100)), ..super::Dashboard::default() };
+        let dashboard = super::Dashboard { page: Some(page(placement, 100)), content: Some(content(1, 100)), ..super::Dashboard::default() };
         assert!(dashboard.same_base(&content(1, 400)), "the app reopened the recording at its newest revision, which holds more hours of the same history: the page and its pictures stay");
         assert!(dashboard.same_base(&super::Content { revision: 99, ..content(1, 100) }), "changing colour scheme or scale repaints the kept page instead of reloading its datasets");
         assert!(!dashboard.same_base(&content(1, 50)), "fewer hours are another history");
         assert!(!dashboard.same_base(&content(2, 400)), "so is another branch");
-        assert!(!dashboard.take_style_repaint(3), "initial style revision establishes baseline");
-        assert!(dashboard.take_style_repaint(4), "a style revision change grants an unconditional first-frame repaint");
-        assert!(!dashboard.take_style_repaint(4), "subsequent frames at the same revision return to the normal playback budget");
-        dashboard.style_repaint = true;
-        assert!(dashboard.take_style_repaint(4), "restoring a parked page from an older style revision repaints unconditionally on frame 1");
-        assert!(!dashboard.take_style_repaint(4));
 
         use app_state::layout::{OptionValue, PlacementId, Reads, TimeMode, ViewRef};
         use app_state::session::Role;
@@ -2135,5 +2125,100 @@ mod tests {
             let budget = super::update_budget(rate, spent);
             assert!(budget > 0, "at {rate} Hz with {spent} ns already spent, widgets still get update budget");
         }
+    }
+
+    #[test]
+    fn restored_parked_page_rebinds_measurement_to_current_scale() {
+        use dashboard_engine::{Clock, Content, Delivery, Found};
+        use scene_marks::Fades;
+        use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+        use std::sync::{Arc, Mutex};
+        use widget_core::Ctx;
+
+        struct CaptureScale {
+            inner: widget_core::testing::MonoMeasure,
+            sizes: Mutex<Vec<u32>>,
+        }
+        impl scene_marks::TextMeasure for CaptureScale {
+            fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
+                self.sizes.lock().unwrap().push(style.size.to_bits());
+                self.inner.shape(text, style, max_width)
+            }
+        }
+
+        let view = ::catalogue::view("army-size", "table").expect("army-size table");
+        let make_placement = || dashboard_engine::Placement { key: 0, view, options: view.options(Vec::new()).unwrap(), rect: scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0) };
+        let queue: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::default();
+        let held = Arc::clone(&queue);
+        let text = Arc::new(CaptureScale { inner: widget_core::testing::MonoMeasure { em: 0.55 }, sizes: Mutex::default() });
+        let mut dashboard = super::Dashboard::detached(Arc::new(move |job| held.lock().unwrap().push(job)), Arc::clone(&text) as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
+
+        let mut page_a = page(make_placement(), 1_000);
+        dashboard.engage(&mut page_a);
+        dashboard.page = Some(page_a);
+
+        let tokens0 = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles0 = FamilyStyles::at(Scale::ONE);
+        let cx0 = Ctx::new(&tokens0, &styles0, &*text, 0);
+        dashboard.measure(&cx0);
+
+        // Measure a detached projection at 1.0x on page A first to establish baseline sizes.
+        let mut table = widget_core::model::Table::new(vec![
+            widget_core::model::Column::new("name", "name"),
+            widget_core::model::Column::new("paint", "paint"),
+            widget_core::model::Column::new("art", "art"),
+            widget_core::model::Column::new("battalions", "Battalions"),
+            widget_core::model::Column::new("manpower", "Fielded manpower"),
+        ]);
+        let val = widget_core::Value::known(widget_core::Fixed::from(10));
+        let name = widget_core::TextValue::from_option(Some("AAA"), widget_core::Reason::new("no name").unwrap());
+        table.push(widget_core::model::RowKey::from("AAA"), vec![widget_core::model::Cell::Text(name), widget_core::model::Cell::Paint(widget_core::model::Paint::Series(0)), widget_core::model::Cell::Empty, widget_core::model::Cell::Value(val.clone()), widget_core::model::Cell::Value(val)]).unwrap();
+        let state = Arc::new(dataset::State::new(table));
+        let clock0 = Clock { position: 100.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+        let active_a = dashboard.page.as_mut().unwrap();
+        for request in active_a.requests(&clock0) {
+            active_a.deliver(Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: timeline::Quality::Exact, content: Content::Table(Arc::clone(&state)) } });
+        }
+        active_a.update(&cx0, &clock0, 0.0, Fades::NONE, |_, _| {});
+        text.sizes.lock().unwrap().clear();
+        for job in std::mem::take(&mut *queue.lock().unwrap()) {
+            job();
+        }
+        let max_at_1x = text.sizes.lock().unwrap().iter().copied().map(f32::from_bits).fold(0.0_f32, f32::max);
+        assert!(max_at_1x > 0.0, "baseline 1.0x detached projection measures text");
+
+        // Park A, switch to B, change scale to 1.5x at revision 1 so dashboard.measure caches revision 1.
+        let parked_a = dashboard.page.take().unwrap();
+        let mut page_b = page(make_placement(), 1_000);
+        dashboard.engage(&mut page_b);
+        dashboard.page = Some(page_b);
+
+        let scale1 = Scale::new(1.5).unwrap();
+        let tokens1 = Tokens::resolve(Theme::built_in(Mode::Dark), scale1);
+        let styles1 = FamilyStyles::at(scale1);
+        let cx1 = Ctx::new(&tokens1, &styles1, &*text, 1);
+        dashboard.measure(&cx1);
+
+        // Restore parked A and rebind its measurement closure; dashboard.measure(&cx1) is now a no-op.
+        dashboard.page = Some(parked_a);
+        dashboard.rebind_measure();
+        dashboard.measure(&cx1);
+
+        // Queue a new detached projection on restored A and verify it measures at the 1.5x scale.
+        let clock1 = Clock { position: 200.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+        let restored = dashboard.page.as_mut().unwrap();
+        restored.set_budget(0);
+        for request in restored.requests(&clock1) {
+            restored.deliver(Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: timeline::Quality::Exact, content: Content::Table(Arc::clone(&state)) } });
+        }
+        restored.update(&cx1, &clock1, 0.0, Fades::NONE, |_, _| {});
+        text.sizes.lock().unwrap().clear();
+        let jobs: Vec<_> = std::mem::take(&mut *queue.lock().unwrap());
+        assert_eq!(jobs.len(), 1, "restored page queues a detached projection");
+        for job in jobs {
+            job();
+        }
+        let max_at_15x = text.sizes.lock().unwrap().iter().copied().map(f32::from_bits).fold(0.0_f32, f32::max);
+        assert!(max_at_15x >= max_at_1x * 1.4, "restored parked page must measure at the 1.5x scale (got max {max_at_15x} vs 1.0x max {max_at_1x})");
     }
 }
