@@ -174,6 +174,7 @@ pub(crate) fn no_org_key() -> NameKey {
 pub(crate) struct OrgOfKey {
     pub name: Option<TextValue>,
     pub art: Option<Art>,
+    pub scripted: bool,
 }
 
 fn single(list: &[NameKey]) -> Option<Option<&str>> {
@@ -186,20 +187,20 @@ fn single(list: &[NameKey]) -> Option<Option<&str>> {
 
 pub(crate) fn org_of_key(names: &Names, definitions: &Definitions, held: (&Scripted, i32), key: &NameKey) -> Option<OrgOfKey> {
     if *key == NameKey::Code(NO_ORG) {
-        return Some(OrgOfKey { name: None, art: None });
+        return Some(OrgOfKey { name: None, art: None, scripted: false });
     }
     let candidates_of = |candidates: &[NameKey]| candidates.iter().map(|c| c.text().map(str::to_owned)).collect::<Option<Vec<String>>>();
     match key.list() {
-        [NameKey::Code(ORG_ART), short, NameKey::List(explicit), NameKey::List(candidates)] => Some(OrgOfKey { name: None, art: org_art(definitions, short.text()?, single(explicit)?, &candidates_of(candidates)?) }),
-        [NameKey::Code(ORG_UNREAD), why] => Some(OrgOfKey { name: Some(TextValue::NotRecorded(reason(why.text()?))), art: None }),
+        [NameKey::Code(ORG_ART), short, NameKey::List(explicit), NameKey::List(candidates)] => Some(OrgOfKey { name: None, art: org_art(definitions, short.text()?, single(explicit)?, &candidates_of(candidates)?), scripted: false }),
+        [NameKey::Code(ORG_UNREAD), why] => Some(OrgOfKey { name: Some(TextValue::NotRecorded(reason(why.text()?))), art: None, scripted: false }),
         [NameKey::Code(ORG_NAMED), name, NameKey::List(explicit), NameKey::List(candidates)] => {
-            let name = match name.list() {
-                [NameKey::Code(NAME_KEYED), key, NameKey::List(owner)] => localise_for(names, held, single(owner)?, key.text()?).0,
-                [NameKey::Code(NAME_UNREAD), why] => TextValue::NotRecorded(reason(why.text()?)),
+            let (name, scripted) = match name.list() {
+                [NameKey::Code(NAME_KEYED), key, NameKey::List(owner)] => localise_for(names, held, single(owner)?, key.text()?),
+                [NameKey::Code(NAME_UNREAD), why] => (TextValue::NotRecorded(reason(why.text()?)), false),
                 _ => return None,
             };
             let art = org_art(definitions, name.text().map_or("MIO", |t| t.as_str()), single(explicit)?, &candidates_of(candidates)?);
-            Some(OrgOfKey { name: Some(name), art })
+            Some(OrgOfKey { name: Some(name), art, scripted })
         }
         _ => None,
     }
@@ -597,5 +598,13 @@ impl Fold for Organisations {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.shown.memory_bytes()
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        !self.has_scripted && !self.has_cooldown
     }
 }

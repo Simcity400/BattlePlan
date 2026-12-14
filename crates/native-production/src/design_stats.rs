@@ -495,4 +495,16 @@ impl Fold for DesignStats {
     fn state(&self) -> Arc<State> {
         self.shown.state()
     }
+
+    fn retained_bytes(&self) -> usize {
+        self.shown
+            .memory_bytes()
+            .saturating_add(self.designs.memory_bytes())
+            .saturating_add(self.variant_owner.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + 1))
+            .saturating_add(self.unplaced.len().saturating_mul(std::mem::size_of::<u64>()))
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        true
+    }
 }

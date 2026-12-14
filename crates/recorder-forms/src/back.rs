@@ -299,35 +299,7 @@ fn has_rows(read: &Took<'_>) -> Option<bool> {
 }
 
 pub fn state_bytes(state: &State) -> usize {
-    let mut bytes = size_of::<State>()
-        + state.table.columns().len() * size_of::<Column>()
-        + state.table.rows().len() * size_of::<widget_data::model::Row>();
-    for row in state.table.rows() {
-        bytes += row.key.as_str().len();
-        bytes += row.cells.len() * size_of::<Shown>();
-        for cell in &row.cells {
-            match cell {
-                Shown::Text(text) => match text {
-                    TextValue::Known(t) => bytes += t.as_str().len(),
-                    TextValue::Partial { text: t, reason, .. } => bytes += t.as_str().len() + reason.as_str().len(),
-                    TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) => bytes += r.as_str().len(),
-                },
-                Shown::Value(val) => {
-                    if let Some(r) = val.reason() {
-                        bytes += r.as_str().len();
-                    }
-                }
-                Shown::Art(art) => {
-                    bytes += art.handle.len() + art.short.len();
-                }
-                Shown::Key(key) => {
-                    bytes += key.as_str().len();
-                }
-                Shown::Empty | Shown::Paint(_) | Shown::Int(_) => {}
-            }
-        }
-    }
-    bytes
+    state.memory_bytes()
 }
 
 impl Followed {
@@ -343,14 +315,62 @@ impl Followed {
         self.revision
     }
 
+    pub fn run(&self) -> RunId {
+        self.run
+    }
+
+    pub fn pure_snapshot(&self) -> bool {
+        matches!(self.registration, Registration::Chain(ds) if ds.seed == Seed::Hour)
+            && matches!(&self.fold, Folding::Chain(fold) if fold.fault().is_none() && fold.pure_snapshot())
+    }
+
+    pub fn watched_columns(&self) -> Option<(Vec<(TableId, u64)>, bool)> {
+        let Registration::Chain(ds) = self.registration else { return None };
+        if ds.seed != Seed::Hour {
+            return None;
+        }
+        let mut watched: Vec<(TableId, u64)> = Vec::new();
+        let mut uses_identities = false;
+        for input in ds.inputs {
+            if input.table == RecordedTable::TagHolders {
+                uses_identities = true;
+            }
+            let mut mask = 0u64;
+            for &name in input.columns {
+                let col = dataset::fold::column(input.table, name);
+                if col >= 64 {
+                    return None;
+                }
+                mask |= 1u64 << col;
+            }
+            let table = TableId::from(input.table);
+            if let Some((_, held)) = watched.iter_mut().find(|(t, _)| *t == table) {
+                *held |= mask;
+            } else {
+                watched.push((table, mask));
+            }
+        }
+        Some((watched, uses_identities))
+    }
+
     pub fn bytes(&self) -> usize {
         let tables: usize = self.driver.tables().iter().filter_map(|(table, ..)| self.store.table_state(table.index())).map(|state| state.bytes().total()).sum();
         let fold_bytes = match &self.fold {
-            Folding::Chain(fold) if fold.fault().is_none() => state_bytes(fold.shown()),
-            Folding::Stream(_) => self.settled.population.state.len() * (size_of::<u64>() + size_of::<Held>() + 32),
+            Folding::Chain(fold) if fold.fault().is_none() => fold.retained_bytes(),
+            Folding::Stream(_) => {
+                self.settled
+                    .population
+                    .state
+                    .len()
+                    .saturating_mul(size_of::<u64>() + size_of::<Held>() + 32)
+                    .saturating_add(self.settled.entries.capacity().saturating_mul(size_of::<dataset::log::Entry>()))
+            }
             _ => 0,
         };
-        tables + self.store.strings().bytes() + self.slots.iter().map(|slots| slots.capacity() * 4).sum::<usize>() + fold_bytes
+        tables
+            .saturating_add(self.store.strings().bytes())
+            .saturating_add(self.slots.iter().map(|slots| slots.capacity().saturating_mul(size_of::<u32>())).sum::<usize>())
+            .saturating_add(fold_bytes)
     }
 
     pub fn assembled(&self) -> Assembled {
@@ -1316,13 +1336,19 @@ pub struct FormCache {
     slots: Vec<(Key, u64)>,
     varying: Vec<Key>,
     incremental: bool,
+    always_varying: bool,
 }
 
 impl FormCache {
     pub fn bytes(&self) -> usize {
-        self.by_key.capacity() * (size_of::<Key>() + size_of::<(u64, usize)>() + 8)
-            + self.slots.capacity() * size_of::<(Key, u64)>()
-            + self.varying.capacity() * size_of::<Key>()
+        size_of::<Self>()
+            .saturating_add(self.by_key.capacity().saturating_mul(size_of::<Key>() + size_of::<(u64, usize)>() + 1))
+            .saturating_add(self.slots.capacity().saturating_mul(size_of::<(Key, u64)>()))
+            .saturating_add(self.varying.capacity().saturating_mul(size_of::<Key>()))
+    }
+
+    pub fn has_varying(&self) -> bool {
+        self.always_varying || !self.varying.is_empty()
     }
 }
 
@@ -1392,6 +1418,15 @@ fn form_rows_keyed(
 const FOCUS_STATIC_CACHE: &str = "politics.focus.static";
 const ACTIVE_IDEAS_STATIC_CACHE: &str = native_politics::ideas::ACTIVE_IDEAS_STATIC_CACHE;
 const LEADER_CAREER_STATIC_CACHE: &str = "land.leader-career.static";
+const PRODUCTION_LINES_STATIC_CACHE: &str = "production.lines.static";
+
+#[cfg(test)]
+static RESOLVE_ONE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn take_resolve_one_calls() -> usize {
+    RESOLVE_ONE_CALLS.swap(0, std::sync::atomic::Ordering::AcqRel)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RawCacheMode {
@@ -1400,6 +1435,7 @@ enum RawCacheMode {
     Focus,
     ActiveIdeas,
     LeaderCareer,
+    ProductionLines,
 }
 
 impl RawCacheMode {
@@ -1410,6 +1446,8 @@ impl RawCacheMode {
             (Self::ActiveIdeas, Some(ACTIVE_IDEAS_STATIC_CACHE))
         } else if name == "land.leader-career" {
             (Self::LeaderCareer, Some(LEADER_CAREER_STATIC_CACHE))
+        } else if name == "production.lines" {
+            (Self::ProductionLines, Some(PRODUCTION_LINES_STATIC_CACHE))
         } else if let Some(ds) = naming.filter(|n| n.hides.is_none()).and_then(|n| n.resolver.filter(|r| r.pure).map(|_| n.dataset)) {
             (Self::Pure, Some(ds))
         } else {
@@ -1516,9 +1554,11 @@ impl FormedRead {
             }
         }
         let incremental = !has_finish
-            && (matches!(cache_mode, RawCacheMode::Focus | RawCacheMode::ActiveIdeas | RawCacheMode::LeaderCareer)
+            && (matches!(cache_mode, RawCacheMode::Focus | RawCacheMode::ActiveIdeas | RawCacheMode::LeaderCareer | RawCacheMode::ProductionLines)
                 || self.naming.is_none_or(|n| n.resolver.is_none_or(|r| r.pure)));
-        let cache = FormCache { by_key, slots, varying, incremental };
+        let always_varying = self.naming.is_some_and(|n| n.resolver.is_some_and(|r| !r.pure))
+            && matches!(cache_mode, RawCacheMode::None);
+        let cache = FormCache { by_key, slots, varying, incremental, always_varying };
         let standing = self.standing();
         Ok((Arc::new(State { table, missing, population }), cache, standing))
     }
@@ -1570,7 +1610,18 @@ impl FormedRead {
         let Some(mut dirty) = self.cells.touched_keys_excluding(prev_hour, skip_rank) else {
             return self.assemble_with_cache(reader, run, countries, facts);
         };
-        let rank_moved = !self.totals && !self.by_key && self.cells.column_changed_since(prev_hour, usize::from(PACKED_RANK)).unwrap_or(true);
+        let rank_changed = !self.totals && self.cells.column_changed_since(prev_hour, usize::from(PACKED_RANK)).unwrap_or(true);
+        if rank_changed {
+            let Some(rank_keys) = self.cells.column_touched_keys_since(prev_hour, usize::from(PACKED_RANK)) else {
+                return self.assemble_with_cache(reader, run, countries, facts);
+            };
+            for form_key in rank_keys {
+                if self.cells.is_live(form_key) && self.cells.column_number(form_key, usize::from(PACKED_RANK)).is_none() {
+                    return Err(damaged(name, "a rank with no number"));
+                }
+            }
+        }
+        let rank_moved = rank_changed && !self.by_key;
         if !prev_cache.varying.is_empty() {
             dirty.extend_from_slice(&prev_cache.varying);
         }
@@ -1802,6 +1853,8 @@ impl FormedRead {
         raw_cache_ds: Option<&'static str>,
         raw_cache: &mut Option<dataset::keyed::RawResolved<'f>>,
     ) -> Result<Option<bool>, Refusal> {
+        #[cfg(test)]
+        RESOLVE_ONE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let (Some(ds), Some(bytes), Some((naming, filled))) = (raw_cache_ds, raw_name_key, filled) {
             if let Some(lookup) = lookup.filter(|_| named.iter().any(Option::is_some)) {
                 if key.as_str().split('/').next().is_some_and(|part| crate::named::vacant(part, self.hour, &facts.identities)) {
@@ -1869,7 +1922,19 @@ impl FormedRead {
                     }
                     filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
                     *raw_cache = Some(facts.resolved.raw_reader(ds));
-                    return Ok(Some(!pure));
+                    return Ok(Some(false));
+                }
+                RawCacheMode::ProductionLines => {
+                    let (cells_arc, is_scripted) = match native_production::lines::resolve_line(facts, &decoded, self.hour) {
+                        Some((found, scripted)) => (Some(Arc::from(found)), scripted),
+                        None => (None, false),
+                    };
+                    if !is_scripted && cells_arc.is_some() {
+                        facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+                    }
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
+                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    return Ok(Some(is_scripted));
                 }
                 RawCacheMode::Pure | RawCacheMode::None => {
                     let made = facts.resolved.cells(ds, &decoded, || match (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour) {
@@ -1965,6 +2030,34 @@ pub fn countries_same_identities(a: &State, b: &State) -> bool {
                 _ => false,
             })
     })
+}
+
+pub fn countries_identity_digest(state: &State) -> [u8; 32] {
+    use widget_data::model::{Codec as _, Writer};
+    let cols = state.table.columns();
+    let indices = COUNTRY_CELLS.map(|spec| cols.iter().position(|c| &*c.key == spec));
+    let mut hasher = blake3::Hasher::new();
+    let mut mask = 0u8;
+    for (bit, idx) in indices.iter().enumerate() {
+        if idx.is_some() {
+            mask |= 1u8 << bit;
+        }
+    }
+    hasher.update(&[mask]);
+    hasher.update(&(state.table.rows().len() as u64).to_le_bytes());
+    let mut w = Writer::default();
+    for row in state.table.rows() {
+        let key_bytes = row.key.as_str().as_bytes();
+        hasher.update(&(key_bytes.len() as u32).to_le_bytes());
+        hasher.update(key_bytes);
+        for idx in indices.into_iter().flatten() {
+            w.bytes.clear();
+            row.cells[idx].encode(&mut w);
+            hasher.update(&(w.bytes.len() as u32).to_le_bytes());
+            hasher.update(&w.bytes);
+        }
+    }
+    *hasher.finalize().as_bytes()
 }
 
 pub fn countries() -> Registration {

@@ -2540,7 +2540,8 @@ fn log_amended_checks_exact_hours_inside_an_amendment_block() {
     }
     writer.finish_run(run).expect("run finishes");
 
-    let reader = open_file(writer.into_sink()).expect("recording opens");
+    let bytes = writer.into_sink();
+    let reader = open_file(bytes.clone()).expect("recording opens");
     let line = reader.line(0, &Choices::default()).expect("session line");
     let table = TableId::from(log_table);
     assert!(reader.log_amended(&line, table, 2..=2), "hour 2 actually amended row 0");
@@ -2577,10 +2578,111 @@ fn log_amended_checks_exact_hours_inside_an_amendment_block() {
         assert_eq!(held.rows.len(), 2);
     }
 
-    // Finding 2: File log/amendment LRUs report bytes in Reader::memory().cache and release on inactive release.
-    let before_release = reader.memory().cache;
-    assert!(before_release > 0, "decoded log and amendment blocks are charged to reader memory");
+    // Finding 2 + N6: File log/amendment LRUs report bytes separately against their own cap and release on inactive release.
+    let mem_before = reader.memory();
+    assert!(mem_before.block_cache > 0, "decoded log and amendment blocks are charged to block_cache");
+    assert!(mem_before.block_cache <= mem_before.block_cache_cap, "block_cache stays within its own cap");
+    assert!(mem_before.cache + mem_before.directory <= mem_before.cache_cap, "epoch cache stays within epoch cap");
     reader.release_inactive_caches();
-    let after_release = reader.memory().cache;
-    assert!(after_release < before_release, "release_inactive_caches drops cached log and amendment blocks ({before_release} -> {after_release})");
+    let mem_after = reader.memory();
+    assert_eq!(mem_after.block_cache, 0, "release_inactive_caches drops cached log and amendment blocks ({} -> {})", mem_before.block_cache, mem_after.block_cache);
+
+    // N6: A zero epoch_cache reader reading logs still satisfies cache + directory <= cache_cap.
+    let zero_reader = Reader::open_with(Arc::new(bytes), Limits { epoch_cache: 0, materialised: 0 }, Threads::Inline).expect("zero-cap reader");
+    let zero_line = zero_reader.line(0, &Choices::default()).expect("line");
+    {
+        let mut batch = zero_reader.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&zero_reader, &zero_line, 20), table, 0..2);
+        let _ = batch.run(None).take(slot).expect("log read");
+    }
+    let zero_mem = zero_reader.memory();
+    assert!(zero_mem.block_cache > 0 && zero_mem.block_cache <= zero_mem.block_cache_cap);
+    assert!(zero_mem.cache + zero_mem.directory <= zero_mem.cache_cap, "zero epoch cap must not be exceeded by block caches: {zero_mem:?}");
+}
+
+#[test]
+fn release_during_in_flight_block_read_retains_zero_cached_bytes() {
+    use std::io;
+    use std::sync::{Condvar, Mutex};
+    use crate::ReadAt;
+    use recording_format::{ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+
+    struct PausedReadAt {
+        inner: Vec<u8>,
+        arm: Mutex<(bool, bool, bool)>,
+        cv: Condvar,
+    }
+    impl ReadAt for PausedReadAt {
+        fn len(&self) -> io::Result<u64> {
+            Ok(self.inner.len() as u64)
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            let mut state = self.arm.lock().unwrap();
+            if state.0 && !state.1 {
+                state.1 = true;
+                self.cv.notify_all();
+                while !state.2 {
+                    state = self.cv.wait(state).unwrap();
+                }
+            }
+            drop(state);
+            let start = usize::try_from(offset).map_err(|_| io::Error::other("offset"))?;
+            buf.copy_from_slice(&self.inner[start..start + buf.len()]);
+            Ok(())
+        }
+    }
+
+    let log_table = replay_data::rows::LOGS
+        .iter()
+        .copied()
+        .find(|table| !table.schema().is_empty() && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a log table with a numeric first column");
+    let cols: Vec<ColumnKind> = log_table.schema().iter().map(|&kind| ColumnKind::of(kind)).collect();
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let idx = {
+        let started = writer
+            .begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None })
+            .expect("a run begins");
+        started.declare(TableSpec::log(TableId::from(log_table), &cols))
+    };
+    let mut row = vec![recording_format::Cell::Unrecorded; cols.len()];
+    row[0] = recording_format::Cell::number(42);
+    writer.run(run).expect("run").log(idx).expect("log").born(1, &row);
+    writer.end_hour(run, 0).expect("hour ends");
+    writer.finish_run(run).expect("run finishes");
+
+    let paused = Arc::new(PausedReadAt {
+        inner: writer.into_sink(),
+        arm: Mutex::new((false, false, false)),
+        cv: Condvar::new(),
+    });
+    let reader = Reader::open_with(Arc::clone(&paused) as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED, Threads::Inline).expect("reader");
+    let line = reader.line(0, &Choices::default()).expect("line");
+    let table = TableId::from(log_table);
+
+    // Arm the pause so the log block read halts between cache miss and cache commit.
+    paused.arm.lock().unwrap().0 = true;
+
+    let reader_bg = reader.clone();
+    let worker = std::thread::spawn(move || {
+        let mut batch = reader_bg.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&reader_bg, &line, 0), table, 0..1);
+        batch.run(None).take(slot).expect("log read succeeds despite concurrent release")
+    });
+
+    {
+        let mut state = paused.arm.lock().unwrap();
+        while !state.1 {
+            state = paused.cv.wait(state).unwrap();
+        }
+        // Trigger map-switch cache release while worker is decoding the block!
+        reader.release_inactive_caches();
+        state.2 = true;
+        paused.cv.notify_all();
+    }
+
+    let held = worker.join().expect("worker joined");
+    assert_eq!(held.rows.len(), 1);
+    assert_eq!(reader.memory().block_cache, 0, "block decoded before release_inactive_caches must not be retained after release");
 }

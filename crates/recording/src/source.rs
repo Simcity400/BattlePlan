@@ -106,6 +106,10 @@ pub trait Source: Send + Sync {
         0
     }
 
+    fn cache_cap_bytes(&self) -> usize {
+        0
+    }
+
     fn release_inactive_caches(&self) {}
 
     fn appended(&self, run: RunId, table: TableId, hour: Hour) -> io::Result<LogRows> {

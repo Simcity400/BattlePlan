@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::ops::{Range, RangeInclusive};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use recording_format::cell::OPTIONAL_NONE;
@@ -101,6 +102,7 @@ pub(crate) struct File {
     facts: Facts,
     log_blocks: Mutex<BlockLru<recording_format::LogRows>>,
     amendments: Mutex<BlockLru<recording_format::Amendments>>,
+    release_gen: AtomicU64,
 }
 
 fn refused(error: recording_format::Refused) -> Refused {
@@ -381,6 +383,7 @@ impl File {
             facts,
             log_blocks: Mutex::new(BlockLru::default()),
             amendments: Mutex::new(BlockLru::default()),
+            release_gen: AtomicU64::new(0),
         })
     }
 
@@ -406,6 +409,7 @@ impl File {
             facts,
             log_blocks: Mutex::new(BlockLru::default()),
             amendments: Mutex::new(BlockLru::default()),
+            release_gen: AtomicU64::new(0),
         })
     }
 
@@ -428,13 +432,17 @@ impl File {
         let mut out = Vec::with_capacity(wanted.len());
         for block in wanted {
             let key = (run, table, block.extent.offset);
+            let gen_before = self.release_gen.load(Ordering::Acquire);
             let cached = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key);
             let rows = match cached {
                 Some(rows) => rows,
                 None => {
                     let rows = Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?);
                     let size = log_rows_bytes(&rows);
-                    self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&rows), size, LOG_BLOCK_CACHE_CAP, LOG_BLOCK_CACHE_BYTES);
+                    let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
+                    if self.release_gen.load(Ordering::Acquire) == gen_before {
+                        cache.insert(key, Arc::clone(&rows), size, LOG_BLOCK_CACHE_CAP, LOG_BLOCK_CACHE_BYTES);
+                    }
                     rows
                 }
             };
@@ -445,12 +453,16 @@ impl File {
 
     fn amendments_block(&self, run: RunId, table: TableId, entry: &AmendEntry, column_kinds: &[ColumnKind]) -> io::Result<Arc<recording_format::Amendments>> {
         let key = (run, table, entry.extent.offset);
+        let gen_before = self.release_gen.load(Ordering::Acquire);
         if let Some(decoded) = self.amendments.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
             return Ok(decoded);
         }
         let decoded = Arc::new(self.file.amendments(entry, column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?);
         let size = amendments_bytes(&decoded);
-        self.amendments.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&decoded), size, AMENDMENT_CACHE_CAP, AMENDMENT_CACHE_BYTES);
+        let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.release_gen.load(Ordering::Acquire) == gen_before {
+            cache.insert(key, Arc::clone(&decoded), size, AMENDMENT_CACHE_CAP, AMENDMENT_CACHE_BYTES);
+        }
         Ok(decoded)
     }
 }
@@ -1291,7 +1303,12 @@ impl Source for File {
             + self.amendments.lock().unwrap_or_else(PoisonError::into_inner).bytes
     }
 
+    fn cache_cap_bytes(&self) -> usize {
+        LOG_BLOCK_CACHE_BYTES + AMENDMENT_CACHE_BYTES
+    }
+
     fn release_inactive_caches(&self) {
+        self.release_gen.fetch_add(1, Ordering::AcqRel);
         self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.amendments.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }

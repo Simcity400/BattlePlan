@@ -596,6 +596,25 @@ impl Fold for EquipmentDesigns {
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
+
+    fn retained_bytes(&self) -> usize {
+        let keys_map = |map: &HashMap<u64, BTreeSet<u128>>| -> usize {
+            map.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<BTreeSet<u128>>() + 1)
+                + map.values().map(|s| s.len().saturating_mul(std::mem::size_of::<u128>())).sum::<usize>()
+        };
+        self.shown
+            .memory_bytes()
+            .saturating_add(self.designs.memory_bytes())
+            .saturating_add(self.variant_owner.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + 1))
+            .saturating_add(self.unplaced.len().saturating_mul(std::mem::size_of::<u64>()))
+            .saturating_add(self.scripted_variants.len().saturating_mul(std::mem::size_of::<u64>()))
+            .saturating_add(keys_map(&self.module_keys))
+            .saturating_add(keys_map(&self.upgrade_keys))
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        self.scripted_variants.is_empty()
+    }
 }
 
 #[cfg(test)]

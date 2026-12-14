@@ -548,6 +548,50 @@ impl CarriedView {
         }
     }
 
+    pub fn column_touched_keys_since(&self, hour: Hour, col: usize) -> Option<Vec<Key>> {
+        match &self.body {
+            CarriedViewBody::Planes { keys, columns, .. } | CarriedViewBody::Merged { keys, columns, .. } => {
+                let touched = columns.get(col)?.touched_since(hour)?;
+                let mut out = Vec::with_capacity(touched.len());
+                for &ord in touched {
+                    if let Some(key) = keys.key(ord as usize) {
+                        out.push(key);
+                    }
+                }
+                out.sort_unstable();
+                out.dedup();
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_live(&self, key: Key) -> bool {
+        match &self.body {
+            CarriedViewBody::Planes { keys, alive: Some(alive), .. } => {
+                keys.ordinal(key).is_some_and(|o| alive.state(o as usize) == crate::plane::VALUE)
+            }
+            CarriedViewBody::Planes { alive: None, .. } => false,
+            CarriedViewBody::Merged { prior, seeded, carry, keys, alive, gone, .. } => {
+                if alive.as_ref().is_some_and(|a| keys.ordinal(key).is_some_and(|o| a.state(o as usize) == crate::plane::VALUE)) {
+                    return true;
+                }
+                if *seeded {
+                    if gone.as_ref().is_some_and(|(gk, gp)| gk.ordinal(key).is_some_and(|o| gp.state(o as usize) == crate::plane::VALUE)) {
+                        return false;
+                    }
+                    return prior.contains_key(&key);
+                }
+                if matches!(carry, Carry::Union | Carry::Add) {
+                    return prior.contains_key(&key);
+                }
+                false
+            }
+            CarriedViewBody::Table { keys, .. } => keys.contains(&key),
+            CarriedViewBody::Log => false,
+        }
+    }
+
     pub fn column_number(&self, key: Key, col: usize) -> Option<i64> {
         let as_num = |cell: Cell<'_>| match cell {
             Cell::Value(Scalar::Int(v)) => Some(v),
@@ -562,14 +606,18 @@ impl CarriedView {
                 }
                 as_num(columns.get(col)?.cell(ord))
             }
-            CarriedViewBody::Merged { prior, seeded, carry, keys, alive, columns, gone, .. } => {
+            CarriedViewBody::Merged { prior, seeded, carry, added, keys, alive, columns, gone, .. } => {
                 let local_ord = alive
                     .as_ref()
                     .and_then(|a| keys.ordinal(key).map(|o| o as usize).filter(|&o| a.state(o) == crate::plane::VALUE));
                 if let Some(ord) = local_ord {
-                    if let Some(v) = columns.get(col).and_then(|c| as_num(c.cell(ord))) {
-                        return Some(v);
+                    let local = columns.get(col).map(|c| c.cell(ord).into_owned()).unwrap_or(Cell::Unrecorded);
+                    if !*seeded && matches!(carry, Carry::Add) && added.contains(&(col as u16))
+                        && let Some(before) = prior.get(&key).and_then(|row| row.get(col))
+                    {
+                        return as_num(crate::carry::add(before, &local));
                     }
+                    return as_num(local);
                 }
                 if *seeded {
                     if gone.as_ref().is_some_and(|(gk, gp)| gk.ordinal(key).is_some_and(|o| gp.state(o as usize) == crate::plane::VALUE)) {

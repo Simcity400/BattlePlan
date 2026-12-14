@@ -141,7 +141,7 @@ const NONE_KEY: u8 = 1;
 const UNREAD_KEY: u8 = 2;
 const NO_TAG: u8 = 0;
 
-fn focus_look(names: &Names, definitions: &Definitions, held: (&Scripted, i32), token: &str, continuous: bool, tag: Option<&str>) -> FocusLook {
+fn focus_look_with_key(names: &Names, definitions: &Definitions, held: (&Scripted, i32), token: &str, continuous: bool, tag: Option<&str>) -> (FocusLook, Option<String>) {
     let (scripted, hour) = held;
     match definitions.focus_details(token, continuous, tag) {
         Ok(Some(details)) => {
@@ -156,9 +156,9 @@ fn focus_look(names: &Names, definitions: &Definitions, held: (&Scripted, i32), 
                 Ok(None) => Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, short)),
                 Err(why) => Some(dataset::art::unknown(dataset::art::GOAL_UNKNOWN, short, &why)),
             };
-            FocusLook { name, scripted, duration: details.duration_fixed5, art }
+            (FocusLook { name, scripted, duration: details.duration_fixed5, art }, Some(details.name_key))
         }
-        Ok(None) => FocusLook { name: names.text(token), scripted: false, duration: Ok(None), art: Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, token)) },
+        Ok(None) => (FocusLook { name: names.text(token), scripted: false, duration: Ok(None), art: Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, token)) }, None),
         Err(why) if !continuous && why == NOT_OPENED => {
             let name = match definitions.focus(token) {
                 Ok(Some(focus)) => names.text(&focus.name_key),
@@ -166,10 +166,14 @@ fn focus_look(names: &Names, definitions: &Definitions, held: (&Scripted, i32), 
             };
             let short = name.text().map_or(token, |t| t.as_str());
             let art = Some(dataset::art::unknown(dataset::art::GOAL_UNKNOWN, short, &why));
-            FocusLook { name, scripted: false, duration: Ok(None), art }
+            (FocusLook { name, scripted: false, duration: Ok(None), art }, None)
         }
-        Err(why) => FocusLook { name: names.text(token), scripted: false, art: Some(dataset::art::unknown(dataset::art::GOAL_UNKNOWN, token, &why)), duration: Err(why) },
+        Err(why) => (FocusLook { name: names.text(token), scripted: false, art: Some(dataset::art::unknown(dataset::art::GOAL_UNKNOWN, token, &why)), duration: Err(why) }, None),
     }
+}
+
+fn focus_look(names: &Names, definitions: &Definitions, held: (&Scripted, i32), token: &str, continuous: bool, tag: Option<&str>) -> FocusLook {
+    focus_look_with_key(names, definitions, held, token, continuous, tag).0
 }
 
 fn focus_key(token: &str, continuous: bool, tag: Option<&str>) -> NameKey {
@@ -187,21 +191,26 @@ const FOCUS_SCRIPTED_CACHE: &str = "politics.focus.scripted";
 pub fn resolve_focus(facts: &Facts, key: &NameKey, asked: i32) -> Option<(Vec<Cell>, bool)> {
     match key.list() {
         [NameKey::Code(FOCUS_KEY), NameKey::Spelling(token), NameKey::Code(continuous), tag] => {
-            if let Some(cached) = facts.resolved.cells(FOCUS_SCRIPTED_CACHE, key, || None)
+            if let Some(Some(cached)) = facts.resolved.get_cells(FOCUS_SCRIPTED_CACHE, key)
                 && let [Cell::Text(TextValue::Known(name_key)), art] = &*cached
             {
                 let name = match tag.text() {
                     Some(tag) => facts.names.text_in(name_key.as_str(), &facts.scripted, Scope::Tag(tag), asked),
                     None => facts.names.text(name_key.as_str()),
                 };
-                return Some((vec![Cell::Text(name), art.clone()], true));
+                let short = name.text().map(|t| t.as_str()).unwrap_or(token);
+                let art = match art {
+                    Cell::Art(held) => Cell::Art(Art::new(Arc::clone(&held.handle), short)),
+                    other => other.clone(),
+                };
+                return Some((vec![Cell::Text(name), art], true));
             }
-            let look = focus_look(&facts.names, &facts.definitions, (&facts.scripted, asked), token, *continuous != 0, tag.text());
+            let (look, name_key) = focus_look_with_key(&facts.names, &facts.definitions, (&facts.scripted, asked), token, *continuous != 0, tag.text());
             let art = look.art.map_or(Cell::Empty, Cell::Art);
             if look.scripted
-                && let Ok(Some(details)) = facts.definitions.focus_details(token, *continuous != 0, tag.text())
+                && let Some(name_key) = name_key
             {
-                let name_key = widget_data::Text::new(details.name_key).map(TextValue::Known).unwrap_or_else(|_| TextValue::NotRecorded(reason(UNREAD)));
+                let name_key = widget_data::Text::new(name_key).map(TextValue::Known).unwrap_or_else(|_| TextValue::NotRecorded(reason(UNREAD)));
                 let _ = facts.resolved.cells(FOCUS_SCRIPTED_CACHE, key, || Some(vec![Cell::Text(name_key), art.clone()]));
             }
             Some((vec![Cell::Text(look.name), art], look.scripted))
@@ -825,5 +834,86 @@ impl Fold for Focuses {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use dataset::definitions::{DefinitionSource, FocusDetails, Hasher, TokenOf};
+
+    #[test]
+    fn scripted_focus_caches_definition_metadata_and_updates_art_short_label() {
+        struct CountingFocusDefs {
+            calls: AtomicUsize,
+        }
+        impl DefinitionSource for CountingFocusDefs {
+            fn idea(&self, _: &str) -> Result<Option<dataset::definitions::Idea>, String> { Ok(None) }
+            fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+            fn decision(&self, _: &str) -> Result<Option<dataset::definitions::Decision>, String> { Ok(None) }
+            fn focus(&self, _: &str) -> Result<Option<dataset::definitions::Focus>, String> { Ok(None) }
+            fn focus_details(&self, token: &str, _continuous: bool, _tag: Option<&str>) -> Result<Option<FocusDetails>, String> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                if token == "foc_dyn" {
+                    Ok(Some(FocusDetails {
+                        name_key: "FOC_DYN_KEY".to_owned(),
+                        icon: Ok(Some("GFX_goal_generic_allies_build_infantry".to_owned())),
+                        duration_fixed5: Ok(Some(70 * 100_000)),
+                    }))
+                } else {
+                    Ok(None)
+                }
+            }
+            fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+            fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> { Ok(None) }
+            fn leader_trait(&self, _: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> { Ok(None) }
+            fn operation(&self, _: &str) -> Result<Option<dataset::definitions::Operation>, String> { Ok(None) }
+            fn event(&self, _: &str) -> Result<Option<dataset::definitions::Event>, String> { Ok(None) }
+            fn digest(&self, hash: &mut Hasher) { hash.update(b"counting-focus"); }
+        }
+
+        struct ScriptedFocusNames;
+        impl dataset::NameSource for ScriptedFocusNames {
+            fn lookup(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+            fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+                (key == "FOC_DYN_KEY").then(|| "[GetFocus]".to_owned())
+            }
+            fn digest(&self, hash: &mut Hasher) { hash.update(b"scripted-focus-names"); }
+        }
+
+        struct HourScripted;
+        impl dataset::ScriptedSource for HourScripted {
+            fn expand(&self, _: Scope<'_>, hour: i32, _: &str, text: &str) -> Result<String, String> {
+                Ok(text.replace("[GetFocus]", if hour == 0 { "Focus Early" } else { "Focus Late" }))
+            }
+        }
+
+        let defs = Arc::new(CountingFocusDefs { calls: AtomicUsize::new(0) });
+        let mut facts = Facts::default();
+        facts.definitions = Arc::new(Definitions::with_source(Arc::clone(&defs) as Arc<dyn DefinitionSource>));
+        facts.names = Arc::new(Names::with_source(Arc::new(ScriptedFocusNames)));
+        facts.scripted = Arc::new(Scripted::with_source(Arc::new(HourScripted)));
+
+        let key = focus_key("foc_dyn", false, Some("KRR"));
+
+        let Some(Named::Cells(cells0)) = named(&facts, "KRR#0", Some(&key), 0) else { panic!("hour 0 cells") };
+        assert_eq!(cells0[0], Cell::Text(TextValue::Known(widget_data::Text::new("Focus Early").unwrap())));
+        match &cells0[1] {
+            Cell::Art(art) => assert_eq!(&*art.short, "Focus Early"),
+            other => panic!("expected art, got {other:?}"),
+        }
+
+        let Some(Named::Cells(cells1)) = named(&facts, "KRR#0", Some(&key), 1) else { panic!("hour 1 cells") };
+        assert_eq!(cells1[0], Cell::Text(TextValue::Known(widget_data::Text::new("Focus Late").unwrap())));
+        match &cells1[1] {
+            Cell::Art(art) => assert_eq!(&*art.short, "Focus Late", "cached scripted focus must derive art short label from current expansion"),
+            other => panic!("expected art, got {other:?}"),
+        }
+        assert_eq!(
+            defs.calls.load(Ordering::Relaxed),
+            1,
+            "scripted focus must not cache its own miss or repeat focus_details lookups across hours"
+        );
     }
 }

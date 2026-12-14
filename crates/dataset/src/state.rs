@@ -173,6 +173,13 @@ impl State {
     pub fn with_missing(table: Table, reason: impl Into<Arc<str>>) -> Self {
         Self { table, missing: Some(reason.into()), population: Population::default() }
     }
+
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(self.table.memory_bytes())
+            .saturating_add(self.missing.as_deref().map_or(0, str::len))
+            .saturating_add(self.population.memory_bytes())
+    }
 }
 
 const MISSING: u8 = 1;
@@ -645,6 +652,13 @@ impl Backing {
         match self {
             Backing::Full(s) => &s.population,
             Backing::Compact(c) => &c.population,
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        match self {
+            Backing::Full(s) => s.memory_bytes(),
+            Backing::Compact(c) => c.memory_bytes(),
         }
     }
 
@@ -1739,6 +1753,66 @@ impl<K: Ord + Copy + Debug> Shown<K> {
 
     pub fn ids_slice(&self) -> &[K] {
         &self.ids
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        let mut total = size_of::<Self>()
+            .saturating_add(self.backing.memory_bytes())
+            .saturating_add(self.materialized.get().map_or(0, State::memory_bytes))
+            .saturating_add(self.ids.capacity().saturating_mul(size_of::<K>()))
+            .saturating_add(self.row_keys.words.capacity().saturating_mul(size_of::<u64>()))
+            .saturating_add(self.handles.of.capacity().saturating_mul(size_of::<u64>()))
+            .saturating_add(self.cells.capacity().saturating_mul(size_of::<(K, u32, Cell)>()));
+        if let Some(cached) = self.cached.get() {
+            let shared_with_backing = matches!(&self.backing, Backing::Full(full) if Arc::ptr_eq(full, cached));
+            if !shared_with_backing {
+                total = total.saturating_add(cached.memory_bytes());
+            }
+        }
+        if let Some(told) = &self.handles.told {
+            total = total
+                .saturating_add(told.set.capacity().saturating_mul(size_of::<K>()))
+                .saturating_add(told.gone.capacity().saturating_mul(size_of::<u64>()));
+        }
+        for (_, image) in &self.rows {
+            total = total.saturating_add(size_of::<(K, Image)>());
+            if let Some((key, cells)) = image {
+                total = total
+                    .saturating_add(key.as_str().len())
+                    .saturating_add(cells.capacity().saturating_mul(size_of::<Cell>()));
+                for cell in cells {
+                    total = total.saturating_add(cell.heap_bytes());
+                }
+            }
+        }
+        if let Some(bulk) = &self.bulk_sorted {
+            total = total.saturating_add(bulk.capacity().saturating_mul(size_of::<(K, RowKey, Vec<Cell>)>()));
+            for (_, key, cells) in bulk {
+                total = total
+                    .saturating_add(key.as_str().len())
+                    .saturating_add(cells.capacity().saturating_mul(size_of::<Cell>()));
+                for cell in cells {
+                    total = total.saturating_add(cell.heap_bytes());
+                }
+            }
+        }
+        total = total
+            .saturating_add(self.day.cells.capacity().saturating_mul(size_of::<(K, u32, Was)>()))
+            .saturating_add(self.day.marks.capacity().saturating_mul(size_of::<u64>()))
+            .saturating_add(self.day.wide.len().saturating_mul(size_of::<(K, u32)>()))
+            .saturating_add(self.day.start.as_ref().map_or(0, State::memory_bytes));
+        for (_, image) in &self.day.rows {
+            total = total.saturating_add(size_of::<(K, Image)>());
+            if let Some((key, cells)) = image {
+                total = total
+                    .saturating_add(key.as_str().len())
+                    .saturating_add(cells.capacity().saturating_mul(size_of::<Cell>()));
+                for cell in cells {
+                    total = total.saturating_add(cell.heap_bytes());
+                }
+            }
+        }
+        total
     }
 
     pub fn populate(&mut self, population: Population) {

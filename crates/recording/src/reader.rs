@@ -49,6 +49,8 @@ pub struct ReaderMemory {
     pub directory: u64,
     pub cache: u64,
     pub cache_cap: u64,
+    pub block_cache: u64,
+    pub block_cache_cap: u64,
     pub materialised: u64,
     pub materialised_cap: u64,
     pub kept: u64,
@@ -317,11 +319,13 @@ impl Reader {
             let lanes = locked(&self.inner.lanes);
             (lanes.held(), lanes.own(), lanes.decoders(), lanes.kept())
         };
-        let cache = cache.held().saturating_sub(directory) + decoders + self.inner.source.cache_bytes() as u64;
+        let cache = cache.held().saturating_sub(directory) + decoders;
+        let block_cache = self.inner.source.cache_bytes() as u64;
+        let block_cache_cap = self.inner.source.cache_cap_bytes() as u64;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
         let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();
-        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, kept_epochs, followed_own, lexicons, facts, marks }
+        ReaderMemory { directory, cache, cache_cap, block_cache, block_cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, kept_epochs, followed_own, lexicons, facts, marks }
     }
 
     pub fn spread<T: Send, R: Send>(&self, items: Vec<T>, work: impl Fn(T) -> R + Sync + Send) -> Vec<R> {

@@ -650,6 +650,8 @@ fn reader_owners(shell: &Shell) -> Vec<Value> {
                 "directory": memory.directory,
                 "cache": memory.cache,
                 "cacheCap": memory.cache_cap,
+                "blockCache": memory.block_cache,
+                "blockCacheCap": memory.block_cache_cap,
                 "materialised": memory.materialised,
                 "materialisedCap": memory.materialised_cap,
                 "kept": memory.kept,

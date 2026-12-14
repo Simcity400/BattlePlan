@@ -331,4 +331,14 @@ impl Fold for FactionGoals {
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
+
+    fn retained_bytes(&self) -> usize {
+        self.shown
+            .memory_bytes()
+            .saturating_add(self.named.capacity().saturating_mul(std::mem::size_of::<u32>() + std::mem::size_of::<GoalCells>() + 1))
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        !self.has_scripted
+    }
 }
