@@ -373,6 +373,9 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
     };
     let arrow = |p: &widget_core::Panel<Bars>| p.layout().expect("layout").heads.iter().find_map(|h| h.arrow.map(|(_, d)| (h.head, d)));
     assert_eq!(shown(&p), ["B", "C", "A"]);
+    let tip = crate::tooltip(&m, p.layout().expect("layout"), &BarTarget::Row(RowKey::from("B"))).expect("a card");
+    let printed = &p.layout().expect("layout").visible.iter().find(|r| r.key.as_str() == "B").expect("row").spoken.printed;
+    assert!(tip.lines().is_empty() && tip.title_seen, "a butterfly row's card repeats neither its name, its two sides nor its ratio: {printed} against {:?}", tip.lines());
     assert_eq!(arrow(&p), Some((Some(Head::Left), Direction::Descending)), "the head the rows are ranked by carries the arrow");
     let heads = &p.layout().expect("layout").heads;
     let cue = |head: Head| heads.iter().find(|h| h.head == Some(head)).and_then(|h| h.cue).map(|(_, d)| d);

@@ -622,6 +622,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_run_keeps_a_folded_line_and_a_views_count_reads_as_a_list_count() {
+        use crate::value::Reason;
+        let at = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let text = |label: &str, value: &str| TipRow::new(label, TipValue::Text(value.into()));
+        let mut rows = vec![text("Name", "Tomoyuki Yamashita"), text("Rank", "General"), text("Traits", "")];
+        rows.extend((0..14).map(|n| TipRow { indent: true, ..text(&format!("Trait {n}"), "Gained") }));
+        let tip = Tooltip::new("t", None, rows, at);
+        let kept = tip.summary_listed(8, 3);
+        assert_eq!(kept.len(), 7, "a run of fourteen folds to three lines and one list line: {kept:?}");
+        let short = tip.summary_listed(5, 3);
+        let last = short.last().map(|row| row.value.printed().0).unwrap_or_default();
+        assert!(short.len() == 5 && last.contains('+') && !last.contains("More"), "a cut inside a run ends in its folded list, never a bare cut: {last}");
+        let aircraft = Tooltip::new("t", None, vec![text("Aircraft", "Ki-10 \u{b7} Cheap \u{b7} Ki-43 Hayabusa Kai B \u{b7} +5 More")], at);
+        assert_eq!(aircraft.lines()[0].value.printed().0, "Ki-10 \u{b7} Cheap \u{b7} Ki-43 Hayabusa Kai B +5", "a view's own count reads as a list's count");
+        let seen = super::Seen::of(["United States", "172,321"]).at(100);
+        let dated = TipRow::new("Since", TipValue::Text(crate::date::format_day(100)));
+        assert!(seen.dated(&dated) && seen.shows(&dated), "the widget's own date is shown");
+        let bound = TipRow::new("Losses", TipValue::Partial { figure: format!("{} 172,321", crate::format::AT_LEAST), reason: Reason::from("Some losses were not recorded in these hours, so the count is low") });
+        assert!(seen.shows(&bound), "a lower bound whose figure the row prints with its cue is shown; its state is said once");
+        let other = TipRow::new("Kills", TipValue::Figure("172,321".into()));
+        assert!(!seen.dated(&other), "a figure is not a date");
+    }
+
+    #[test]
     fn a_card_drops_what_its_row_already_shows_in_full_and_with_nothing_left_is_bare() {
         use crate::value::Reason;
         let at = Rect::new(0.0, 0.0, 1.0, 1.0);

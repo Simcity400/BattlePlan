@@ -512,7 +512,11 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             listed.push(pair);
             continue;
         }
-        listed.extend(cell.tip_rows(focus, &title, whole).into_iter().filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || tip.value.short().is_some()));
+        let tips = cell.tip_rows(focus, &title, whole).into_iter().filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || tip.value.short().is_some());
+        listed.extend(tips.map(|tip| {
+            let part = shown_whole && matches!(tip.value, TipValue::Partial { .. });
+            tip.seen(part)
+        }));
     }
     let seen = widget_core::tooltip::Seen::of(said).at(model.hour);
     rows.extend(listed.into_iter().map(|row| {
@@ -535,7 +539,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
 
 const PAIR: &str = " \u{2192} ";
 
-fn pair_row(cell: &facts::CellFacts<'_>) -> Option<TipRow> {
+pub(crate) fn pair_row(cell: &facts::CellFacts<'_>) -> Option<TipRow> {
     let facts::Shape::List(list) = &cell.shape else { return None };
     let ([a, b], [Some(from), Some(to)]) = (list.items.as_slice(), list.arts.as_slice()) else { return None };
     if !cell.label.contains(PAIR.trim()) {

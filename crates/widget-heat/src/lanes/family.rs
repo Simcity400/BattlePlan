@@ -267,7 +267,9 @@ fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>,
         rows.push(TipRow::new(format!("{more} {}", widget_core::legend_toggle::MORE), TipValue::Text(String::new())).tone(widget_core::tooltip::Tone::Muted));
     }
     let g = &layout.geo;
-    Tooltip::new(format_day(hour), Some(hour), rows, Rect::new(x, g.rows_top, x + 1.0, g.axis.y0))
+    let top = pointed.and_then(|key| layout.lane_rect(model, key)).map_or(g.rows_top, |lane| lane.y0.clamp(g.rows_top, g.axis.y0));
+    let dated = layout.hover_chip.is_some();
+    Tooltip { title_seen: dated, hour_seen: dated, ..Tooltip::new(format_day(hour), Some(hour), rows, Rect::new(x, top, x + 1.0, g.axis.y0)) }
 }
 
 pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) -> Option<Tooltip> {

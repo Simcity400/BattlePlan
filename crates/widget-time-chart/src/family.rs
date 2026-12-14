@@ -760,8 +760,14 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         rows.extend(fact_rows(model, key.as_str(), h, true));
     }
     rows.extend(fact_rows(model, "", h, false));
-    let tip = Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
-    Some(if ranged { tip.note(Some(RANGES.to_owned())) } else { tip })
+    let at = read.unwrap_or(h);
+    let tip = Tooltip::new(model.spec().measure.to_string(), Some(at), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
+    let tip = if ranged { tip.note(Some(RANGES.to_owned())) } else { tip };
+    let day = |hour: i32| widget_core::date::format_day(hour);
+    let coarse = (l.window.1 - l.window.0) / l.plot.width().max(1.0) >= 24.0;
+    let dated = coarse && l.hover.as_ref().filter(|x| x.chip.is_some()).is_some_and(|x| day(x.hour) == day(at));
+    let labelled = l.labels.iter().filter(|_| at == model.hour()).filter(|e| !e.value.truncated).map(|e| format!("{} {}", e.full_name, e.drawn));
+    Some(Tooltip { hour_seen: dated, ..tip }.beyond(&widget_core::tooltip::Seen::of(labelled)))
 }
 
 fn said_row(model: &TimeChartModel, l: &ChartLayout, k: &RowKey) -> Option<TipRow> {

@@ -965,12 +965,13 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     };
     let feed = crate::feed::of(model);
     let shut = BTreeMap::new();
-    let page = widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
-    let opened = |m: &TableModel, open: &BTreeMap<RowKey, bool>| -> Option<BTreeMap<RowKey, bool>> {
+    let paged = |body: Rect| widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
+    let page = paged(body);
+    let opened = |page: bool, m: &TableModel, open: &BTreeMap<RowKey, bool>| -> Option<BTreeMap<RowKey, bool>> {
         page.then(|| (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(true))).collect())
     };
-    let opened_now = opened(model, &state.open);
-    let opened_before = before.as_ref().and_then(|b| opened(b.model, &b.state.open));
+    let opened_now = opened(page, model, &state.open);
+    let opened_before = before.as_ref().and_then(|b| opened(paged(b.body), b.model, &b.state.open));
     let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { opened_now.as_ref().unwrap_or(&state.open) };
     let order = match (&before, old.as_mut()) {
         (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), expanded, b.model, if feed.is_some() { &shut } else { opened_before.as_ref().unwrap_or(&b.state.open) }, std::mem::take(&mut o.order)),

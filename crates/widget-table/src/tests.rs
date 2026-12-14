@@ -1908,6 +1908,10 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     let expanded = draw(&kit, &m, None, &state, page);
     assert_eq!(rows(&expanded), 2, "expanded, every group opens");
     assert_eq!(expanded.layout.placed(&RowKey::from("a")).unwrap().open, Some(true), "and its chevron says so");
+    let previous = widget_core::family::Previous { model: &m, next: None, state: &state, body: body(400.0, 200.0), layout: tile.layout };
+    let grown = TableFamily::relayout(&m, None, &state, page, &cx, previous);
+    let placed = grown.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row).count();
+    assert_eq!(placed, 2, "a tile that grows into a page opens every group too, its children laid in, not only a fresh layout");
     let toggle = TableTarget::Toggle(RowKey::from("a"));
     let hit = || Some(widget_core::Hit { target: toggle.clone(), rect: Rect::default(), local: Point::default() });
     let at = Point::default();
@@ -5039,6 +5043,21 @@ fn a_name_cut_for_room_drops_its_note_first() {
             assert!(!drawn.iter().any(|t| t.contains("REAL")), "at {w} px the name is cut but its note is drawn: {drawn:?}");
         }
     }
+}
+
+#[test]
+fn a_pair_of_countries_under_an_arrow_head_reads_as_one_line_with_both_flags() {
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut t = TableBuilder::new(1);
+    let ship = t.text("ship", "Ship").id();
+    let pair = t.flags("pair", "Sunk By \u{2192} Owner").id();
+    let crowd = t.flags("crowd", "Countries").id();
+    t.row("s").label(ship, "RSmg Serpente").flags(pair, vec![Who::named("United Kingdom").art(flag("ENG")), Who::named("Greater Italy").art(flag("ITA"))]).flags(crowd, vec![Who::named("United Kingdom").art(flag("ENG")), Who::named("Greater Italy").art(flag("ITA"))]);
+    let m = t.build().unwrap().into_model();
+    let row = crate::family::pair_row(&crate::facts::compose(&m, 0, pair.index(), None)).expect("a two-country cell under an arrow head is a pair");
+    assert_eq!(row.value.printed().0, "United Kingdom \u{2192} Greater Italy");
+    assert_eq!((row.art.map(|a| a.short.to_string()), row.pair_art.map(|a| a.short.to_string())), (Some("ENG".to_owned()), Some("ITA".to_owned())), "with each country's flag");
+    assert!(crate::family::pair_row(&crate::facts::compose(&m, 0, crowd.index(), None)).is_none(), "a list under a plain head stays a list");
 }
 
 #[test]
