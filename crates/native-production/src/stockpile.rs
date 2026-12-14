@@ -40,7 +40,7 @@ pub static STOCKPILE: Descriptor = Descriptor {
     version: 7,
     title: "Equipment stockpile",
     shape: Shape::Table,
-    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named by its design name, else its type's name; the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
+    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named by its design name, else its own equipment's name, else its type's name, and listed only while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
@@ -57,7 +57,7 @@ const PROD_LINES: usize = ARCHETYPES + 2;
 const LOGISTICS: usize = ARCHETYPES + 3;
 const COUNTRIES: usize = ARCHETYPES + 4;
 
-const ARCHETYPE_FIELDS: [&str; 3] = ["archetype_token", "origin_link", "creator_link"];
+const ARCHETYPE_FIELDS: [&str; 4] = ["archetype_token", "origin_link", "creator_link", "equipment_token"];
 const STOCK_FIELDS: [&str; 1] = ["amount"];
 const LINE_FIELDS: [&str; 4] = ["country", "variant", "cost_raw", "speed_raw"];
 const LOGISTICS_FIELDS: [&str; 4] = ["token", "balance_raw", "stock_raw", "available_raw"];
@@ -165,6 +165,7 @@ impl TypeAcc {
 struct Fields {
     archetype: usize,
     origin: usize,
+    equipment: usize,
     creator: usize,
     literal: usize,
     stock_amount: usize,
@@ -185,6 +186,7 @@ impl Fields {
         Self {
             archetype: c(TableId::VariantDefinitions, "archetype_token"),
             origin: c(TableId::VariantDefinitions, "origin_link"),
+            equipment: c(TableId::VariantDefinitions, "equipment_token"),
             creator: c(TableId::VariantDefinitions, "creator_link"),
             literal: c(TableId::LexicalTokens, "literal"),
             stock_amount: c(TableId::StockByVariant, "amount"),
@@ -407,6 +409,13 @@ impl Stockpile {
         Ok(stock.max(0))
     }
 
+    fn equipment_name(&self, lexical: &dataset::fold::In<'_>, archetypes: &dataset::fold::In<'_>, variant: u64) -> Option<TextValue> {
+        let row = archetypes.find(u128::from(variant)).filter(|_| archetypes.complete())?;
+        let token = archetypes.number(self.fields.equipment, row).and_then(|t| u32::try_from(t).ok()).filter(|&t| t != 0)?;
+        let spelled = spell_token(lexical, self.fields.literal, token).ok().flatten()?;
+        Some(self.names.text(&spelled)).filter(|text| text.text().is_some())
+    }
+
     fn origin_of(&self, at: &Hour<'_>, archetypes: &dataset::fold::In<'_>, variant: u64) -> Option<u32> {
         if !archetypes.complete() {
             return None;
@@ -620,7 +629,8 @@ impl Stockpile {
                 if token == 0 {
                     continue;
                 }
-                for (&variant, design) in acc.variants.iter().filter(|(_, design)| design.active()) {
+                let whole = acc.stock_missing.is_none() && acc.variants.values().all(|design| !design.stock_missing) && acc.variants.values().filter_map(|design| design.stock).sum::<i128>() == acc.stock_sum;
+                for (&variant, design) in acc.variants.iter().filter(|(_, design)| whole && design.active()) {
                     let figure = |sum: Option<i128>, missing: bool| match sum.filter(|_| !missing).and_then(|raw| Fixed::new(raw, 5).ok()) {
                         Some(value) => Cell::Value(Value::known(value)),
                         None => Cell::Empty,
@@ -632,7 +642,7 @@ impl Stockpile {
                     self.shown.set(
                         (country_slot, token, Some(variant)),
                         RowKey::new(format!("{type_key}/v#{variant}")),
-                        vec![if shown.name.text().is_some() { shown.name_cell() } else { Cell::Text(name.clone()) }, shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
+                        vec![if shown.name.text().is_some() { shown.name_cell() } else { Cell::Text(self.equipment_name(&lexical, &archetypes, variant).unwrap_or_else(|| name.clone())) }, shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
                     );
                 }
             }
