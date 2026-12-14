@@ -251,7 +251,7 @@ fn worker_panic_becomes_a_reported_failure_without_crashing_other_workers() {
     let started = AtomicUsize::new(0);
     let panicked_page = Arc::new(Mutex::new(None::<usize>));
 
-    // Case 1: 2 workers, worker 0 panics on its first group while worker 1 completes the remaining groups.
+    // Case 1: 2 workers; whichever claims page 0 panics, and the other completes the remaining groups.
     let done = work_with(
         &jobs,
         &pages,
@@ -261,8 +261,8 @@ fn worker_panic_becomes_a_reported_failure_without_crashing_other_workers() {
         &|_| {},
         &cancel,
         &|index| Ok(index),
-        &|worker_id, group, on_done| {
-            if *worker_id == 0 {
+        &|_, group, on_done| {
+            if group.page == 0 {
                 *panicked_page.lock().unwrap() = Some(group.page);
                 panic!("simulated worker crash");
             }
@@ -281,7 +281,8 @@ fn worker_panic_becomes_a_reported_failure_without_crashing_other_workers() {
         &|_| {},
     );
     assert_eq!(done.len(), 3, "all jobs are settled even after a worker panics");
-    let crashed = panicked_page.lock().unwrap().expect("worker 0 picked a group and panicked");
+    let crashed = panicked_page.lock().unwrap().expect("the worker that claimed page 0 panicked");
+    assert_eq!(crashed, 0);
     assert!(done[crashed].error.as_deref().is_some_and(|why| why.contains("simulated worker crash")), "panicked job carries panic error: {:?}", done[crashed].error);
     let ok_count = done.iter().filter(|d| d.error.is_none()).count();
     assert_eq!(ok_count, 2, "healthy worker still completed the other two jobs: {:?}", done.iter().map(|d| &d.error).collect::<Vec<_>>());
