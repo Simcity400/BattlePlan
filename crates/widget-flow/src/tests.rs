@@ -2077,19 +2077,23 @@ fn during_playback_the_node_order_holds_and_a_pause_sorts_it_again() {
         b.build().unwrap()
     };
     let order = |p: &Panel<Flow>| p.layout().unwrap().plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| e.end.id()).collect::<Vec<_>>();
-    let play = |steps: &[(Valid<FlowModel>, Option<Valid<FlowModel>>)]| {
+    let tick = |playing: bool| Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing, reduced: false, reset: false };
+    let play = |steps: &[(Valid<FlowModel>, Option<Valid<FlowModel>>, bool)]| {
         let mut p = panel((846.0, 360.0));
         let mut seen = Vec::new();
-        for (m, n) in steps {
+        for (m, n, playing) in steps {
             p.set_model(m.clone(), n.clone());
-            p.rebuild(&cx, Fades::NONE);
+            p.pose(&cx, &tick(*playing));
+            for _ in 0..3 {
+                p.rebuild(&cx, Fades::NONE);
+            }
             seen.push(order(&p));
         }
         seen
     };
     let (xy, yx) = (vec!["X", "Y"], vec!["Y", "X"]);
-    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 80, 95))), (reading(12, 80, 95), Some(reading(13, 80, 99))), (reading(13, 80, 99), None)]);
-    assert_eq!(seen, [xy.clone(), xy.clone(), xy.clone(), yx.clone()], "while playing the order holds whatever the readings do, so no ribbon reroutes, and a pause sorts it");
-    let seen = play(&[(reading(10, 100, 90), None), (reading(11, 90, 95), None)]);
-    assert_eq!(seen, [xy, yx], "with no reading ahead, as when paused, the order is the hour's own");
+    let seen = play(&[(reading(10, 100, 90), None, true), (reading(11, 90, 95), None, true), (reading(12, 80, 95), Some(reading(13, 80, 99)), true), (reading(13, 80, 99), None, true), (reading(13, 80, 99), None, false)]);
+    assert_eq!(seen, [xy.clone(), xy.clone(), xy.clone(), xy.clone(), yx.clone()], "while playing the order holds whatever the readings do and whether or not the next one is read yet, so no ribbon reroutes; a pause sorts it");
+    let seen = play(&[(reading(10, 100, 90), None, false), (reading(11, 90, 95), None, false)]);
+    assert_eq!(seen, [xy, yx], "paused, the order is the hour's own");
 }

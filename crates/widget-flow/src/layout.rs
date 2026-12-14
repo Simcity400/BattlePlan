@@ -80,6 +80,7 @@ pub struct FlowState {
     pub legend_open: bool,
     pub others: Option<(Side, u16)>,
     pub order: Option<Order>,
+    pub playing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,7 +149,6 @@ pub struct FlowLayout {
     pub striped_parts: Vec<RowKey>,
     pub plan: Plan,
     pub natural: Vec<End>,
-    pub ahead: Option<Vec<End>>,
     pub stops: Vec<Stop>,
     pub content_top: f32,
     pub viewport: f32,
@@ -1102,7 +1102,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
             let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top, state.others);
             (n, nc, nreads, nplan)
         });
-        let order = (ends_of(&natural), folded_next.as_ref().map(|f| ends_of(&f.3)));
+        let order = ends_of(&natural);
         let plan = match &state.order {
             Some(held) => in_order(natural, &held.ends, model, &cols),
             None => natural,
@@ -1135,7 +1135,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     };
     let guess = if parts || model.spec.0.tint == Tint::Sender || unsure(&model.nodes) || unsure(&model.edges) { (cx.styles.legend.row_height, 0.0) } else { (0.0, 0.0) };
     let first = pass(guess);
-    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect, striped_parts, (natural, ahead)) = if first.6 == guess { first } else { pass(first.6) };
+    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect, striped_parts, natural) = if first.6 == guess { first } else { pass(first.6) };
     let legend_rect = match at {
         LegendAt::Side => Rect::new(legend_rect.x0, legend_rect.y0, legend_rect.x1, (legend_rect.y0 + entries.len() as f32 * cx.styles.legend.row_height).min(body.y1)),
         _ => legend_rect,
@@ -1201,7 +1201,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, striped_parts, plan, natural, ahead, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
+    FlowLayout { body: plot, cols, striped_parts, plan, natural, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

@@ -1014,6 +1014,7 @@ impl<F: Family> Panel<F> {
         let before = self.held(cx);
         self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
         self.playing = clock.playing;
+        self.dirty |= F::running(&mut self.state, clock.playing);
         self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
         self.reduced = clock.reduced;
         let frame = &cx.styles.frame;
