@@ -564,9 +564,19 @@ fn night_raw(defines: &Defines, applied: Option<i64>, index: usize) -> Fact<i64>
 }
 
 fn province_clock(hour: &Hour<'_>, province: u32) -> Fact<(replay_data::day_night::Clock, bool)> {
-    let row = data::<tables::WeatherProvinces>(hour.frame)?
-        .iter()
-        .find(|row| row.id == province)
+    use replay_frame::frame::Tables as _;
+    const CLOCK_MASK: u64 = replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
+        "clock.local_hour",
+        "clock.night_factor",
+        "clock.source",
+    ]);
+    let rows = hour
+        .frame
+        .complete_rows::<tables::WeatherProvinces>(CLOCK_MASK)
+        .map_err(|error| error.to_string())?;
+    let row = rows
+        .get(u128::from(province))
+        .map_err(|error| error.to_string())?
         .ok_or("Air patrol sampled province clock is absent")?;
     match row.clock.state(province).map_err(str::to_owned)? {
         ClockState::Held(clock) => Ok((clock, false)),

@@ -428,8 +428,58 @@ impl Model {
         self.statuses = NAMING.iter().filter_map(|&table| self.tables.get(table).and_then(Table::status).map(|status| (table.index(), status))).collect();
         self.read_links();
         self.read_countries();
+        let mut next_ctrl = vec![0u32; self.controller_of.len()];
+        if let Some(provinces) = self.tables.get(TableId::Provinces) {
+            for slot in provinces.rows() {
+                if let Some(key) = provinces.key(slot) {
+                    let at = key as usize;
+                    if at < next_ctrl.len() {
+                        next_ctrl[at] = provinces.number(self.columns.controller, slot).value().unwrap_or(0);
+                    }
+                }
+            }
+        }
         for &id in &self.defined {
-            self.provinces.mark(id, self.frame);
+            let at = id as usize;
+            if at >= self.slot_of.len() {
+                continue;
+            }
+            let controller = next_ctrl[at];
+            let ruler = self.controller_of[at];
+            if ruler != controller {
+                self.controller_of[at] = controller;
+                if let Some(set) = self.by_controller.get_mut(&ruler) {
+                    set.remove(&id);
+                    if set.is_empty() {
+                        self.by_controller.remove(&ruler);
+                    }
+                }
+                self.by_controller.entry(controller).or_default().insert(id);
+            }
+            let slot = if controller > 0 { self.links.get(&controller).map_or(0, |&slot| slot + 1) } else { 0 };
+            let held = self.slot_of[at];
+            if held == slot {
+                continue;
+            }
+            self.slot_of[at] = slot;
+            if held != 0
+                && let Some(area) = self.areas.get_mut(&(held - 1))
+            {
+                area.members.remove(&id);
+                self.places.insert(held - 1);
+            }
+            if slot != 0 {
+                let fresh = !self.areas.contains_key(&(slot - 1));
+                self.areas
+                    .entry(slot - 1)
+                    .or_insert_with(|| Area { members: BTreeSet::new(), tag: None, text: Err(String::new()), placed: Vec::new(), placed_as: None })
+                    .members
+                    .insert(id);
+                if fresh {
+                    self.text_slots.insert(slot - 1);
+                }
+                self.places.insert(slot - 1);
+            }
         }
         self.every_operand = true;
     }
@@ -701,7 +751,9 @@ impl Model {
             self.operand_slots.clear();
             let slots: BTreeSet<u32> = self.natives.iter().map(|&(slot, _)| slot).chain(self.operands.keys().copied()).collect();
             slots.into_iter().for_each(|slot| self.settle_operands(slot));
-            self.texts_dirty = true;
+            if self.areas.values().any(|area| area.tag.is_none()) {
+                self.texts_dirty = true;
+            }
         }
         let mut dirty = std::mem::take(&mut self.operand_slots);
         let _ = dirty.settle(|slot| {

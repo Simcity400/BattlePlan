@@ -2879,8 +2879,9 @@ impl Viewer {
         Some((on.reader().revision(), on.line(branch).map(|line| line.id)))
     }
 
-    pub(crate) fn export_side(&self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
-        Some(self.live_map()?.export(ask))
+    pub(crate) fn export_side(&mut self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
+        let side = self.playhead_map.as_mut().filter(|side| side.failure().is_none())?;
+        Some(side.export(ask))
     }
 
     pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {

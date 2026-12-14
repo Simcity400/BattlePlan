@@ -620,8 +620,22 @@ impl SideThread {
         }
     }
 
-    pub fn export(&self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
-        lock(&self.shared.held).side.export(ask)
+    pub fn export(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
+        let mut held = lock(&self.shared.held);
+        let result = held.side.export(ask);
+        if matches!(result, viewer_layer_core::playhead_host::fixed_turn::Exported::Ready(_)) {
+            self.products.on_screen = held.side.on_screen();
+            self.products.composing = held.side.composing();
+            self.products.applied = held.side.applied();
+            if let Some(overlay) = held.side.overlay() {
+                self.products.overlay_generation = Some(overlay.generation());
+                self.products.overlay_hour = overlay.hour();
+            }
+            if let Some(mode) = held.side.mode_on_screen() {
+                self.products.mode = Some(mode.clone());
+            }
+        }
+        result
     }
 
     #[cfg(any(test, feature = "test-support"))]

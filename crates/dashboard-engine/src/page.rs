@@ -226,11 +226,17 @@ fn sides_bound<'a>(time: TimeBind, starts: &'a [bool], campaigns: &'a [bool]) ->
     }
 }
 
-fn side_scope(instance: &Instance) -> Option<Scope> {
+fn side_scope(instance: &Instance, options: &Options) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
-        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None, feed_country: None }) }),
+        Shape::Log => {
+            let filter = (instance.descriptor.name == "production.construction-log")
+                .then(|| views::log::country(instance.descriptor, "country", options, "country"))
+                .flatten()
+                .filter(|f| !f.values().is_empty());
+            Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter, shallow: true, feed_kinds: None, feed_country: None }) })
+        }
     }
 }
 
@@ -369,12 +375,13 @@ impl Page {
                 }
             };
             let (starts, campaigns) = (widget.placement().view.starts(), widget.placement().view.campaigns());
+            let side_options = &widget.placement().options;
             let bind = sides_bound(time, &starts, &campaigns);
             let sides: Vec<SourceId> = beside
                 .into_iter()
                 .enumerate()
                 .map(|(at, instance)| {
-                    let scope = side_scope(&instance);
+                    let scope = side_scope(&instance, side_options);
                     self.engine.source_bound(instance, scope, bind(at))
                 })
                 .collect();
@@ -445,12 +452,13 @@ impl Page {
         let next_source = self.engine.source_bound(instance, scope, time);
         let side_instances: Vec<Instance> = self.widgets[widget].sides().iter().map(|&s| self.engine.instance(s).clone()).collect();
         let (starts, campaigns) = (self.widgets[widget].placement().view.starts(), self.widgets[widget].placement().view.campaigns());
+        let side_options = self.widgets[widget].placement().options.clone();
         let bind = sides_bound(time, &starts, &campaigns);
         let next_sides: Vec<SourceId> = side_instances
             .into_iter()
             .enumerate()
             .map(|(at, inst)| {
-                let scope = side_scope(&inst);
+                let scope = side_scope(&inst, &side_options);
                 self.engine.source_bound(inst, scope, bind(at))
             })
             .collect();

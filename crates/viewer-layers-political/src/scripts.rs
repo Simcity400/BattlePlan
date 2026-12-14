@@ -515,7 +515,7 @@ impl Scripts {
 
     pub fn new(held: Held) -> Self {
         use replay_data::rows::{
-            BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow,
+            BuildingRow, CountryBuildingResourceRow, ProjectRow,
             ResearchTechnologyRow, StateBaseResourceRow, TechnologyDefinitionRow, mask,
         };
         let mut needs = Vec::new();
@@ -564,7 +564,6 @@ impl Scripts {
             (TableId::StateBuildings, mask::<BuildingRow>(&["level", "healthy_level"])),
             (TableId::StateBaseResources, mask::<StateBaseResourceRow>(&["amount"])),
             (TableId::CountryBuildingResources, mask::<CountryBuildingResourceRow>(&["building", "count", "resource", "amount"])),
-            (TableId::DivisionEquipment, mask::<DivisionEquipmentRow>(&["variant_handle", "amount_raw"])),
             (TableId::WingEquipment, u64::MAX),
             (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
             (TableId::Nukes, u64::MAX),

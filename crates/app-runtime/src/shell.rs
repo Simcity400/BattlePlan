@@ -2709,6 +2709,9 @@ impl Shell {
     }
 
     fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
+        if !input.events.is_empty() {
+            self.refresh_idle_since = None;
+        }
         self.passes.begin();
         let _in = InFrame::enter();
         let _unheld = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.unheld.enter());
@@ -2881,10 +2884,10 @@ impl Shell {
             if idle_for_refresh {
                 let now = std::time::Instant::now();
                 let since = *self.refresh_idle_since.get_or_insert(now);
-                if now.saturating_duration_since(since) >= std::time::Duration::from_millis(600) {
+                if now.saturating_duration_since(since) >= std::time::Duration::from_secs(4) {
                     self.start_next_refresh();
                 } else {
-                    self.due_for("updating recording", 0.15);
+                    self.due_for("updating recording", 0.5);
                 }
             } else {
                 self.refresh_idle_since = None;

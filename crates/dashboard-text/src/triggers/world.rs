@@ -58,6 +58,22 @@ type OperandLoader<'a, T> = (
     fn(&'a dyn PreparedContent, HourFrame<'a>) -> T,
 );
 
+pub(super) enum TemplateRef<'t> {
+    Borrowed(&'t content_reader_script::scripted_trigger_grammar::Template),
+    Owned(Arc<content_reader_script::scripted_trigger_grammar::Template>),
+}
+
+impl std::ops::Deref for TemplateRef<'_> {
+    type Target = content_reader_script::scripted_trigger_grammar::Template;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(template) => template,
+            Self::Owned(template) => template,
+        }
+    }
+}
+
 pub struct PreparedOperand<'a, T> {
     value: OnceLock<T>,
     load: Option<OperandLoader<'a, T>>,
@@ -110,6 +126,26 @@ pub(crate) trait PreparedContent: Send + Sync {
     fn continents(&self) -> Result<&[String], &str>;
     fn ideologies(&self) -> Result<&content_reader_key_names::ideologies::Ideologies, &str>;
     fn triggers(&self) -> Result<&TriggerNames, &str>;
+    fn count_trigger_names(
+        &self,
+    ) -> Result<Option<&content_reader_script::trigger_keys::CountTriggerNames>, &str> {
+        Ok(self.triggers()?.counts.as_ref())
+    }
+    fn lookup_scripted_trigger(
+        &self,
+        text: &[u8],
+    ) -> Result<Option<Arc<content_reader_script::scripted_trigger_grammar::Template>>, String> {
+        let triggers = self.triggers().map_err(str::to_owned)?;
+        Ok(match triggers.scripted.lookup(text) {
+            content_reader_script::scripted_trigger_grammar::Lookup::Template(template) => {
+                Some(Arc::new(template.clone()))
+            }
+            content_reader_script::scripted_trigger_grammar::Lookup::Missing => None,
+        })
+    }
+    fn check_triggers_available(&self) -> Result<(), &str> {
+        self.triggers().map(|_| ())
+    }
     fn character_traits(&self) -> Result<(&Traits, &LeaderTraits), &str>;
     fn resources(&self) -> Result<(&content_reader_key_names::buildings::Buildings, [i64; 2]), &str>;
     fn leader_roles(&self) -> Result<&LeaderRoles, &str>;
@@ -1720,6 +1756,44 @@ impl<'a> World<'a> {
     pub(crate) fn declares_tag(&self, tag: &str) -> Result<bool, Failure> {
         let tags = self.prepared_content.map_or(self.country_tags, |content| content.country_tags());
         tags.map(|tags| tags.files.contains_key(tag)).map_err(|why| Failure::from(why.to_owned()))
+    }
+
+    pub(super) fn count_trigger_names(
+        &self,
+    ) -> Result<Option<&content_reader_script::trigger_keys::CountTriggerNames>, Failure> {
+        if let Some(content) = self.prepared_content {
+            content.count_trigger_names().map_err(Failure::from)
+        } else {
+            Ok((*self.triggers).map_err(Failure::from)?.counts.as_ref())
+        }
+    }
+
+    pub(super) fn lookup_scripted_trigger(
+        &self,
+        text: &[u8],
+    ) -> Result<Option<TemplateRef<'a>>, Failure> {
+        if let Some(content) = self.prepared_content {
+            content
+                .lookup_scripted_trigger(text)
+                .map(|found| found.map(TemplateRef::Owned))
+                .map_err(Failure::from)
+        } else {
+            let triggers = (*self.triggers).map_err(Failure::from)?;
+            Ok(match triggers.scripted.lookup(text) {
+                content_reader_script::scripted_trigger_grammar::Lookup::Template(template) => {
+                    Some(TemplateRef::Borrowed(template))
+                }
+                content_reader_script::scripted_trigger_grammar::Lookup::Missing => None,
+            })
+        }
+    }
+
+    pub(super) fn check_triggers_available(&self) -> Result<(), Failure> {
+        if let Some(content) = self.prepared_content {
+            content.check_triggers_available().map_err(Failure::from)
+        } else {
+            (*self.triggers).map(|_| ()).map_err(Failure::from)
+        }
     }
 
     pub(crate) fn with_prepared_content(mut self, content: &'a dyn PreparedContent) -> Self {

@@ -623,7 +623,7 @@ impl Political {
         self.changed = stamp();
         self.void_hours();
         let columns = self.columns();
-        self.links.clear();
+        let old_links = std::mem::take(&mut self.links);
         if let Some(links) = mirrors.get(TableId::CountryLinks) {
             for slot in links.rows() {
                 if let (Some(key), Some(canonical)) = (links.key(slot), links.number(columns.link_slot, slot).value()) {
@@ -631,7 +631,18 @@ impl Political {
                 }
             }
         }
-        self.natives.clear();
+        let mut changed_raws: HashSet<u32> = HashSet::new();
+        for (&raw, &old_slot) in &old_links {
+            if self.links.get(&raw) != Some(&old_slot) {
+                changed_raws.insert(raw);
+            }
+        }
+        for (&raw, &new_slot) in &self.links {
+            if old_links.get(&raw) != Some(&new_slot) {
+                changed_raws.insert(raw);
+            }
+        }
+        let old_natives = std::mem::take(&mut self.natives);
         self.native_slot.clear();
         if let Some(countries) = mirrors.get(TableId::Countries) {
             for slot in countries.rows() {
@@ -641,14 +652,44 @@ impl Political {
                 }
             }
         }
+        let natives_changed = old_natives != self.natives;
         self.beyond.clear();
+        let mut next_rows: Vec<Option<Row>> = vec![None; self.count];
         if let Some(provinces) = mirrors.get(TableId::Provinces) {
             let max = self.content.max_defined;
-            self.beyond.extend(provinces.rows().filter_map(|slot| provinces.key(slot)).map(|key| key as u32).filter(|&id| id > max));
+            for slot in provinces.rows() {
+                let Some(key) = provinces.key(slot) else { continue };
+                let id = key as u32;
+                if id > max {
+                    self.beyond.insert(id);
+                }
+                if (id as usize) < next_rows.len() {
+                    next_rows[id as usize] = Some(Row {
+                        state: provinces.number(columns.province_state, slot).value(),
+                        owner: provinces.number(columns.province_owner, slot).value(),
+                        controller: provinces.number(columns.province_controller, slot).value(),
+                    });
+                }
+            }
         }
         self.resize();
-        for id in 0..self.count as u32 {
-            self.provinces.mark(id, self.frame);
+        let all_links_dirty = natives_changed;
+        for id in 0..self.count {
+            let pid = id as u32;
+            let row = next_rows[id];
+            let held = self.recorded[id];
+            let raw_dirty = !changed_raws.is_empty() && {
+                let raws = self.raws[id];
+                (raws[0] != 0 && changed_raws.contains(&raws[0]))
+                    || (raws[1] != 0 && changed_raws.contains(&raws[1]))
+                    || row.is_some_and(|r| {
+                        r.owner.is_some_and(|o| o != 0 && changed_raws.contains(&o))
+                            || r.controller.is_some_and(|c| c != 0 && changed_raws.contains(&c))
+                    })
+            };
+            if all_links_dirty || raw_dirty || held != row || self.errors.contains_key(&pid) {
+                self.paint_from(pid, row);
+            }
         }
         self.mark_referenced();
         self.relations_dirty = true;

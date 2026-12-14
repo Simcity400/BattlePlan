@@ -233,6 +233,21 @@ fn declared_at(shown: Shown) -> Vec<TableId> {
     tables
 }
 
+const WEATHER_PROVINCE_CLOCK: u64 =
+    replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
+        "clock.local_hour",
+        "clock.night_factor",
+        "clock.source",
+    ]);
+
+fn overlay_need(table: TableId, learned: &[TableId]) -> RowNeed {
+    if table == TableId::WeatherProvinces && !learned.contains(&table) {
+        RowNeed::columns(table, WEATHER_PROVINCE_CLOCK)
+    } else {
+        RowNeed::every(table)
+    }
+}
+
 fn declared_for(shown: Shown, by_key: bool, left_radar: bool) -> Vec<TableId> {
     let mut tables = tables_shown(shown);
     tables.extend(BASE_DEFERRED_EXTRAS.iter().copied());
@@ -984,7 +999,11 @@ impl Overlay {
         initial_declared.extend(initial_learned.iter().copied());
         initial_declared.sort_unstable_by_key(|table| table.index());
         initial_declared.dedup();
-        let initial_needs: Vec<RowNeed> = initial_declared.iter().copied().map(RowNeed::every).collect();
+        let initial_needs: Vec<RowNeed> = initial_declared
+            .iter()
+            .copied()
+            .map(|table| overlay_need(table, &initial_learned))
+            .collect();
         let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
         let maker = Maker {
             content: Arc::clone(&self.content),
@@ -1388,8 +1407,13 @@ impl Maker {
         tables.dedup();
         (self.shown, self.by_key, self.left_radar) = (shown, by_key, left_radar);
         if self.declared != tables {
+            let needs: Vec<RowNeed> = tables
+                .iter()
+                .copied()
+                .map(|table| overlay_need(table, &self.learned))
+                .collect();
             let held = lock(&self.shared.held);
-            self.rows.declare_only(&tables);
+            self.rows.declare_only_needs(&needs);
             self.declared = tables;
             drop(held);
             self.shared.signal.notify_all();

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use dashboard_text::scripted_text::scoped::{self, Evaluation, Scope};
 use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent, TextQuery};
@@ -702,6 +702,40 @@ impl FramePool {
     }
 }
 
+type FlightSlot = Arc<(Mutex<Option<Result<String, String>>>, Condvar)>;
+type FlightMap = HashMap<(recording::Revision, ResultKey), FlightSlot>;
+
+struct FlightGuard<'a> {
+    map: &'a Mutex<FlightMap>,
+    key: Option<(recording::Revision, ResultKey)>,
+    slot: FlightSlot,
+    done: bool,
+}
+
+impl FlightGuard<'_> {
+    fn finish(mut self, answer: &Result<String, String>) {
+        if let Some(key) = self.key.take() {
+            self.map.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+        }
+        *self.slot.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer.clone());
+        self.slot.1.notify_all();
+        self.done = true;
+    }
+}
+
+impl Drop for FlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            if let Some(key) = self.key.take() {
+                self.map.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+            }
+            *self.slot.0.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(Err("scripted text evaluation aborted".into()));
+            self.slot.1.notify_all();
+        }
+    }
+}
+
 pub(crate) struct OnLine {
     reader: Reader,
     line: Line,
@@ -709,6 +743,7 @@ pub(crate) struct OnLine {
     content: OnceLock<Result<ScriptedContent, String>>,
     frames: Mutex<FramePool>,
     results: Mutex<ResultCache>,
+    in_flight: Mutex<FlightMap>,
     release_gen: AtomicU64,
 }
 
@@ -722,6 +757,7 @@ impl OnLine {
             content: OnceLock::new(),
             frames: Mutex::new(FramePool::default()),
             results: Mutex::new(ResultCache::new(revision)),
+            in_flight: Mutex::new(HashMap::new()),
             release_gen: AtomicU64::new(0),
         }
     }
@@ -744,8 +780,47 @@ impl ScriptedSource for OnLine {
         if let Some(cached) = self.results.lock().unwrap_or_else(PoisonError::into_inner).get(revision, &result_key) {
             return cached;
         }
-        let scripting = self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why))?;
-        let content = content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why))?;
+        // Singleflight dedup: if another thread is already evaluating the exact same
+        // (revision, hour, scope, key, text), wait for its result instead of acquiring
+        // a second HeldFrame and reading the same tables twice.
+        let flight_key = (revision, result_key.clone());
+        let guard = {
+            let mut flights = self.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = flights.get(&flight_key).cloned() {
+                drop(flights);
+                let mut state = existing.0.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    if let Some(ans) = state.as_ref() {
+                        return ans.clone();
+                    }
+                    state = existing.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+            let slot: FlightSlot = Arc::new((Mutex::new(None), Condvar::new()));
+            flights.insert(flight_key.clone(), Arc::clone(&slot));
+            FlightGuard {
+                map: &self.in_flight,
+                key: Some(flight_key),
+                slot,
+                done: false,
+            }
+        };
+        let scripting = match self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why)) {
+            Ok(s) => s,
+            Err(e) => {
+                let res = Err(e);
+                guard.finish(&res);
+                return res;
+            }
+        };
+        let content = match content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why)) {
+            Ok(c) => c,
+            Err(e) => {
+                let res = Err(e);
+                guard.finish(&res);
+                return res;
+            }
+        };
         let occurrence;
         let eval_scope = match scope {
             dataset::Scope::Country(slot) => Scope::Country(slot),
@@ -786,6 +861,8 @@ impl ScriptedSource for OnLine {
         if self.release_gen.load(Ordering::Acquire) == gen_before {
             results.insert(revision, result_key, answer.clone());
         }
+        drop(results);
+        guard.finish(&answer);
         answer
     }
 

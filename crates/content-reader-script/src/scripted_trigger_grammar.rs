@@ -78,6 +78,29 @@ impl ScriptedTriggers {
         )
     }
 
+    pub fn parse_bodies_for_known(
+        known: &std::collections::BTreeSet<Vec<u8>>,
+        bytes: &[u8],
+        names: &KeyNames,
+    ) -> native::Read {
+        let mut shaper = crate::trigger_grammar::Shaper::new(Some(names));
+        native::read(
+            bytes,
+            native::Mode::KeepMark,
+            native::Top::File(Node::Top),
+            Some(names),
+            &mut |node, field| match node {
+                Node::Top
+                    if known.contains(&c_string(&field.key.text).to_ascii_lowercase()) =>
+                {
+                    Shape::Body(Node::Trigger)
+                }
+                Node::Top => Shape::One,
+                node => shaper.shape(node, field),
+            },
+        )
+    }
+
     pub fn apply_bodies(&mut self, path: &str, read: native::Read, tooltip_bindings: bool) {
         self.note(path, &read);
         for item in read.items {
