@@ -504,7 +504,17 @@ impl UpdateBackend for ServiceBackend {
             app_update::Status::Available | app_update::Status::Downloaded => {
                 let version = state.available_version.or(state.downloaded_version).unwrap_or_else(|| state.current_version.to_owned());
                 let offer = if state.downgrade { Offer::Downgrade } else { Offer::Update };
-                Ok(Found::Available { version, offer })
+                let notes = state.releases.into_iter().map(|release| app_state::update::ReleaseNote {
+                    version: release.version,
+                    date: release.date,
+                    changes: release.changes,
+                    highlights: release.highlights.map(|highlights| highlights.into_iter().map(|highlight| app_state::update::ReleaseHighlight {
+                        label: highlight.label,
+                        detail: highlight.detail,
+                    }).collect()),
+                    pulls: release.pulls.into_iter().map(|pull| (pull.number, pull.title)).collect(),
+                }).collect();
+                Ok(Found::AvailableWithNotes { version, offer, notes })
             }
             _ => Ok(Found::UpToDate { version: state.current_version.to_owned() }),
         }
