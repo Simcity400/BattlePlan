@@ -7,7 +7,7 @@ use dataset::{Facts, Names, Registration};
 use replay_data::rows::{CountryFuelConsumerRow, TableId};
 use timeline::Span;
 use views::series::part_key;
-use views::{Beside, Program, Side};
+use views::{Beside, OptionValue, Program, Side};
 use widget_models::bars::col as bars_col;
 use widget_data::model::{Cell, RowKey};
 use widget_data::{Fixed, TextValue, Value};
@@ -231,7 +231,14 @@ fn a_fuel_day_draws_what_it_gained_and_burned_and_leaves_out_what_was_nothing() 
         ],
         "each source and each use the day held, in fuel a day; a source or use of nothing is left out"
     );
-    assert_eq!(model.spec.0.caption_right.as_deref(), Some("Net \u{2212}1"), "the caption carries the day's balance");
+    assert_eq!(model.spec.0.caption_right.as_deref(), Some("Net \u{2212}<1"), "the caption carries the day's balance, under one whole fuel in whole figures");
+    let decimals = DAY.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("decimals".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let exact = program(&decimals, h0, &h0.population, &beside, 0).unwrap();
+    assert_eq!(
+        exact.spec.0.caption_right.as_deref(),
+        Some("Net \u{2212}0.75"),
+        "the caption is what the pane draws: Base 1 + States 0.6 + Oil 0.4 + Lend-Lease 0.25 gained less 3 burned, the lend-lease received counted as the game's Daily Gain counts it"
+    );
 
     let none = program(&country(&DAY, Some("MNN")), h0, &h0.population, &beside, 0).unwrap();
     let missing = none.rows.cell(1, none.rows.column(bars_col::VALUE).unwrap()).value().cloned();
