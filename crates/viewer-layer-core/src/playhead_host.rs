@@ -539,6 +539,110 @@ const COMPOSING: &str = "playhead host compose";
 
 const COMPOSE_CLASS: viewer_runtime::worker_priority::Class = viewer_runtime::worker_priority::Class::Kept;
 
+struct ComposeBatch {
+    queue: Mutex<Vec<Group>>,
+    done: Mutex<Vec<Group>>,
+    mirrors: Arc<Mirrors>,
+    compose: Arc<[bool]>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ComposeBatch {
+    fn drain(&self) {
+        loop {
+            let next = lock(&self.queue).pop();
+            let Some(mut group) = next else { break };
+            group.compose(&self.mirrors, &self.compose, &self.cancel);
+            lock(&self.done).push(group);
+        }
+    }
+}
+
+struct ComposeJob {
+    batch: Arc<ComposeBatch>,
+    remaining: Mutex<usize>,
+    finished: std::sync::Condvar,
+}
+
+struct ComposePool {
+    pending: Mutex<VecDeque<Arc<ComposeJob>>>,
+    wake: std::sync::Condvar,
+    workers: usize,
+}
+
+impl ComposePool {
+    fn global() -> &'static Self {
+        static POOL: std::sync::OnceLock<ComposePool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| {
+            let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).saturating_sub(1);
+            ComposePool { pending: Mutex::new(VecDeque::new()), wake: std::sync::Condvar::new(), workers }
+        })
+    }
+
+    fn ensure_started(&'static self) -> usize {
+        static STARTED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *STARTED.get_or_init(|| {
+            let mut count = 0usize;
+            for _ in 0..self.workers {
+                if std::thread::Builder::new()
+                    .name(COMPOSING.into())
+                    .spawn(move || {
+                        viewer_runtime::worker_priority::enter(COMPOSE_CLASS);
+                        loop {
+                            let job = {
+                                let mut pending = lock(&self.pending);
+                                while pending.is_empty() {
+                                    pending = self.wake.wait(pending).unwrap_or_else(std::sync::PoisonError::into_inner);
+                                }
+                                pending.pop_front()
+                            };
+                            if let Some(job) = job {
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.batch.drain()));
+                                let mut left = lock(&job.remaining);
+                                *left -= 1;
+                                if *left == 0 {
+                                    job.finished.notify_one();
+                                }
+                            }
+                        }
+                    })
+                    .is_ok()
+                {
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+            count
+        })
+    }
+
+    fn run(&'static self, threads: usize, batch: Arc<ComposeBatch>) {
+        let helpers = if threads <= 1 { 0 } else { (threads - 1).min(self.ensure_started()) };
+        if helpers == 0 {
+            batch.drain();
+            return;
+        }
+        let job = Arc::new(ComposeJob {
+            batch: Arc::clone(&batch),
+            remaining: Mutex::new(helpers),
+            finished: std::sync::Condvar::new(),
+        });
+        {
+            let mut pending = lock(&self.pending);
+            for _ in 0..helpers {
+                pending.push_back(Arc::clone(&job));
+            }
+            self.wake.notify_all();
+        }
+        batch.drain();
+        let mut left = lock(&job.remaining);
+        while *left > 0 {
+            left = job.finished.wait(left).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
 fn compose_away(away: &mut Away) {
     let _stage = viewer_runtime::load_record::stage("side.compose_away");
     let count = away.layers.len();
@@ -561,31 +665,19 @@ fn compose_away(away: &mut Away) {
     let (mut waiting, idle): (Vec<Group>, Vec<Group>) = all.into_iter().partition(|group| group.cost > 0);
     waiting.sort_by_key(|group| group.cost);
     let threads = waiting.len().min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
-    let (queue, done) = (Mutex::new(waiting), Mutex::new(Vec::with_capacity(count)));
-    let (mirrors, compose, cancel) = (&*away.mirrors, &away.compose[..], &*away.cancel);
-    let work = || {
-        loop {
-            let next = lock(&queue).pop();
-            let Some(mut group) = next else { break };
-            group.compose(mirrors, compose, cancel);
-            lock(&done).push(group);
-        }
-    };
-    std::thread::scope(|scope| {
-        for _ in 1..threads {
-            if std::thread::Builder::new().name(COMPOSING.into()).spawn_scoped(scope, || {
-                viewer_runtime::worker_priority::enter(COMPOSE_CLASS);
-                work();
-            }).is_err() {
-                break;
-            }
-        }
-        work();
+    let batch = Arc::new(ComposeBatch {
+        queue: Mutex::new(waiting),
+        done: Mutex::new(Vec::with_capacity(count)),
+        mirrors: Arc::clone(&away.mirrors),
+        compose: Arc::from(away.compose.as_slice()),
+        cancel: Arc::clone(&away.cancel),
     });
+    ComposePool::global().run(threads, Arc::clone(&batch));
+    let done = std::mem::take(&mut *lock(&batch.done));
     let mut layers: Vec<Option<Box<dyn Layer>>> = (0..count).map(|_| None).collect();
     let mut results: Vec<Option<(io::Result<()>, u64, bool)>> = (0..count).map(|_| None).collect();
     let idle = idle.into_iter().map(|group| Group { results: group.at.iter().map(|_| (Ok(()), 0, false)).collect(), ..group });
-    for group in done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).into_iter().chain(idle) {
+    for group in done.into_iter().chain(idle) {
         for ((at, layer), result) in group.at.into_iter().zip(group.layers).zip(group.results) {
             layers[at] = Some(layer);
             results[at] = Some(result);
@@ -2668,7 +2760,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
         let _lap = replay_frame::cpu::scope("frame.refresh.uploads", Some("other"));
         let budget = (!gpu.whole && !viewer_runtime::publication_check::on())
-            .then_some(Duration::from_micros(500));
+            .then_some(Duration::from_millis(8));
         self.upload_with(budget, |layer| layer.upload(gpu))
     }
 

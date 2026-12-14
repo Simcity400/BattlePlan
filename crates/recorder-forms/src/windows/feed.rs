@@ -52,6 +52,22 @@ impl Read<'_> {
         if pieces.is_empty() {
             return Ok(Vec::new());
         }
+        let mut scan_fields: Vec<u16> = Vec::with_capacity(5);
+        if filter.is_some() {
+            scan_fields.push(INDEX);
+        }
+        if let Some(f) = self.form.fields.get(column::KIND).copied().flatten() {
+            scan_fields.push(FIRST_CELL + f);
+        }
+        if let Some(k) = self.form.key_at {
+            scan_fields.push(FIRST_CELL + k);
+        }
+        if let Some(f) = self.form.fields.get(column::ACTOR).copied().flatten() {
+            scan_fields.push(FIRST_CELL + f);
+        }
+        if let Some(f) = self.form.fields.get(column::TARGET).copied().flatten() {
+            scan_fields.push(FIRST_CELL + f);
+        }
         let at = at_of(self.reader, self.line, self.hour);
         let table = TableId::Form(self.form.index);
         let mut batch = self.reader.batch(self.generation);
@@ -62,7 +78,7 @@ impl Read<'_> {
             while start < piece.rows.end {
                 let end = (start + SCANNED).min(piece.rows.end);
                 let base = (piece.position + start - piece.rows.start) as usize;
-                let slot = batch.line_log(&at, table, stretch, start..end);
+                let slot = batch.line_log_fields(&at, table, stretch, start..end, &scan_fields);
                 planned.push((base, end - start, slot));
                 start = end;
             }

@@ -465,6 +465,104 @@ impl File {
         }
         Ok(decoded)
     }
+
+    fn log_through_selected(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: Option<&[u16]>) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        let (_, held) = self.table(run, table)?;
+        let kinds = &self.info(run, table)?.kinds;
+        let columns = kinds.len();
+        if rows.start >= rows.end {
+            return Ok((Vec::new(), Vec::new(), columns));
+        }
+        let wanted_field: Option<Vec<bool>> = fields.map(|selected| {
+            let mut mask = vec![false; columns];
+            for &field in selected {
+                if let Some(slot) = mask.get_mut(usize::from(field)) {
+                    *slot = true;
+                }
+            }
+            mask
+        });
+        let wanted: Vec<&LogBlockEntry> = held
+            .log_blocks
+            .iter()
+            .filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start && block.first <= through)
+            .collect();
+        let cap: usize = wanted
+            .iter()
+            .map(|block| {
+                let start = block.first_row.max(rows.start);
+                let end = (block.first_row + u64::from(block.rows)).min(rows.end);
+                usize::try_from(end.saturating_sub(start)).unwrap_or(0)
+            })
+            .sum();
+        let mut out_rows = Vec::with_capacity(cap);
+        let mut out_cells = Vec::with_capacity(cap.saturating_mul(columns));
+        for decoded in self.blocks(run, table, &wanted)? {
+            for at in 0..decoded.rows() {
+                let row = decoded.first_row + at as u64;
+                if !rows.contains(&row) || decoded.born[at] > through {
+                    continue;
+                }
+                out_rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
+                for (field, &kind) in kinds.iter().enumerate() {
+                    if wanted_field.as_ref().is_some_and(|mask| !mask[field]) {
+                        out_cells.push(Cell::Absent);
+                        continue;
+                    }
+                    let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
+                    out_cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
+                }
+            }
+        }
+        if out_rows.is_empty() || held.amendments.is_empty() {
+            return Ok((out_rows, out_cells, columns));
+        }
+        let first_row = out_rows[0].row;
+        let last_row = out_rows[out_rows.len() - 1].row;
+        let contiguous = out_rows.len() as u64 == (last_row - first_row + 1);
+        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
+        let mut seen_low: Vec<u64> = vec![0u64; out_rows.len()];
+        let mut seen_high: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
+        for entry in held
+            .amendments
+            .iter()
+            .rev()
+            .filter(|entry| entry.first <= through && entry.low <= last_row && entry.high >= first_row)
+        {
+            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
+            let end = decoded.through(through);
+            for at in (0..end).rev() {
+                let field = decoded.fields[at];
+                if wanted_field.as_ref().is_some_and(|mask| !mask.get(usize::from(field)).copied().unwrap_or(false)) {
+                    continue;
+                }
+                let row = decoded.rows[at];
+                if row < first_row || row > last_row {
+                    continue;
+                }
+                let index = if contiguous {
+                    (row - first_row) as usize
+                } else {
+                    match out_rows.binary_search_by_key(&row, |held| held.row) {
+                        Ok(index) => index,
+                        Err(_) => continue,
+                    }
+                };
+                let Some(&kind) = kinds.get(usize::from(field)) else { continue };
+                if field < 64 {
+                    let bit = 1u64 << field;
+                    if seen_low[index] & bit != 0 {
+                        continue;
+                    }
+                    seen_low[index] |= bit;
+                } else if !seen_high.insert((index, field)) {
+                    continue;
+                }
+                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))?;
+            }
+        }
+        Ok((out_rows, out_cells, columns))
+    }
 }
 
 enum Bound {
@@ -1145,85 +1243,11 @@ impl Source for File {
     }
 
     fn log_through(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
-        let (_, held) = self.table(run, table)?;
-        let kinds = &self.info(run, table)?.kinds;
-        let columns = kinds.len();
-        if rows.start >= rows.end {
-            return Ok((Vec::new(), Vec::new(), columns));
-        }
-        let wanted: Vec<&LogBlockEntry> = held
-            .log_blocks
-            .iter()
-            .filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start && block.first <= through)
-            .collect();
-        let cap: usize = wanted
-            .iter()
-            .map(|block| {
-                let start = block.first_row.max(rows.start);
-                let end = (block.first_row + u64::from(block.rows)).min(rows.end);
-                usize::try_from(end.saturating_sub(start)).unwrap_or(0)
-            })
-            .sum();
-        let mut out_rows = Vec::with_capacity(cap);
-        let mut out_cells = Vec::with_capacity(cap.saturating_mul(columns));
-        for decoded in self.blocks(run, table, &wanted)? {
-            for at in 0..decoded.rows() {
-                let row = decoded.first_row + at as u64;
-                if !rows.contains(&row) || decoded.born[at] > through {
-                    continue;
-                }
-                out_rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
-                for (field, &kind) in kinds.iter().enumerate() {
-                    let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
-                    out_cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
-                }
-            }
-        }
-        if out_rows.is_empty() || held.amendments.is_empty() {
-            return Ok((out_rows, out_cells, columns));
-        }
-        let first_row = out_rows[0].row;
-        let last_row = out_rows[out_rows.len() - 1].row;
-        let contiguous = out_rows.len() as u64 == (last_row - first_row + 1);
-        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
-        let mut seen_low: Vec<u64> = vec![0u64; out_rows.len()];
-        let mut seen_high: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
-        for entry in held
-            .amendments
-            .iter()
-            .rev()
-            .filter(|entry| entry.first <= through && entry.low <= last_row && entry.high >= first_row)
-        {
-            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
-            let end = decoded.through(through);
-            for at in (0..end).rev() {
-                let row = decoded.rows[at];
-                if row < first_row || row > last_row {
-                    continue;
-                }
-                let index = if contiguous {
-                    (row - first_row) as usize
-                } else {
-                    match out_rows.binary_search_by_key(&row, |held| held.row) {
-                        Ok(index) => index,
-                        Err(_) => continue,
-                    }
-                };
-                let field = decoded.fields[at];
-                let Some(&kind) = kinds.get(usize::from(field)) else { continue };
-                if field < 64 {
-                    let bit = 1u64 << field;
-                    if seen_low[index] & bit != 0 {
-                        continue;
-                    }
-                    seen_low[index] |= bit;
-                } else if !seen_high.insert((index, field)) {
-                    continue;
-                }
-                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))?;
-            }
-        }
-        Ok((out_rows, out_cells, columns))
+        self.log_through_selected(run, table, rows, through, None)
+    }
+
+    fn log_through_fields(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: &[u16]) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        self.log_through_selected(run, table, rows, through, Some(fields))
     }
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>> {

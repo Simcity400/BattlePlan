@@ -349,7 +349,17 @@ impl<'a> Scripted<'a> {
 }
 
 fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, scripting: &Scripting) -> Result<&'c ScriptedContent, &'c String> {
-    content.get_or_init(|| ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone())).as_ref()
+    content
+        .get_or_init(|| {
+            let _loading = scripting.content.layers.loading();
+            let res = ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone());
+            drop(_loading);
+            if !scripting.content.layers.is_loading() {
+                scripting.content.layers.release_caches();
+            }
+            res
+        })
+        .as_ref()
 }
 
 fn load_tables(reader: &Reader, line: &Line, hour: i32, needed: &[Recorded], held: &mut HeldFrame) -> io::Result<()> {
@@ -572,51 +582,55 @@ impl ResultCache {
 
 #[derive(Default)]
 struct FramePool {
-    frames: Vec<HeldFrame>,
+    frames: Vec<(recording::Revision, i32, Arc<Mutex<HeldFrame>>)>,
 }
 
 impl FramePool {
-    fn checkout(&mut self, revision: recording::Revision, hour: i32) -> HeldFrame {
-        if let Some(pos) = self.frames.iter().position(|held| held.revision == revision && held.hour == hour) {
-            return self.frames.remove(pos);
+    fn acquire(&mut self, revision: recording::Revision, hour: i32) -> Arc<Mutex<HeldFrame>> {
+        if let Some(pos) = self.frames.iter().position(|&(rev, h, _)| rev == revision && h == hour) {
+            let entry = self.frames.remove(pos);
+            let slot = Arc::clone(&entry.2);
+            self.frames.push(entry);
+            return slot;
         }
+        // Reuse an uncontended nearby slot if one exists; never steal a slot in use by another thread.
         let nearest = self
             .frames
             .iter()
             .enumerate()
-            .filter(|(_, held)| held.revision == revision)
-            .min_by_key(|(_, held)| held.hour.abs_diff(hour))
-            .filter(|(_, held)| held.hour.abs_diff(hour) <= HELD_FRAME_SPAN as u32)
+            .filter(|(_, (rev, h, slot))| *rev == revision && h.abs_diff(hour) <= HELD_FRAME_SPAN as u32 && Arc::strong_count(slot) == 1)
+            .min_by_key(|(_, (_, h, _))| h.abs_diff(hour))
             .map(|(pos, _)| pos);
         if let Some(pos) = nearest {
-            return self.frames.remove(pos);
+            let mut entry = self.frames.remove(pos);
+            entry.1 = hour;
+            let slot = Arc::clone(&entry.2);
+            self.frames.push(entry);
+            return slot;
         }
-        HeldFrame::unread(revision, hour)
+        let slot = Arc::new(Mutex::new(HeldFrame::unread(revision, hour)));
+        while self.frames.len() >= HELD_FRAMES_CAP {
+            if let Some(victim) = self.frames.iter().position(|(_, _, s)| Arc::strong_count(s) == 1) {
+                self.frames.remove(victim);
+            } else {
+                break;
+            }
+        }
+        self.frames.push((revision, hour, Arc::clone(&slot)));
+        slot
     }
 
-    fn checkin(&mut self, held: HeldFrame) {
-        if let Some(pos) = self.frames.iter().position(|existing| existing.revision == held.revision && existing.hour == held.hour) {
-            if held.loaded.len() > self.frames[pos].loaded.len() || held.cache.len() > self.frames[pos].cache.len() {
-                self.frames.remove(pos);
-                self.frames.push(held);
-            } else {
-                let existing = self.frames.remove(pos);
-                self.frames.push(existing);
-            }
-        } else {
-            while self.frames.len() >= HELD_FRAMES_CAP {
-                self.frames.remove(0);
-            }
-            self.frames.push(held);
+    fn post_eval(&mut self, slot: &Arc<Mutex<HeldFrame>>) {
+        if let Some(keep_slot) = self.frames.iter().position(|(_, _, s)| Arc::ptr_eq(s, slot)) {
+            self.enforce_cap(keep_slot);
         }
-        let keep_slot = self.frames.len() - 1;
-        self.enforce_cap(keep_slot);
     }
 
     fn bytes(&self) -> usize {
         let mut seen_ptrs = HashSet::new();
         self.frames
             .iter()
+            .filter_map(|(_, _, slot)| slot.try_lock().ok())
             .map(|held| held.own_bytes().saturating_add(held.tables_bytes(&mut seen_ptrs)))
             .sum()
     }
@@ -626,9 +640,12 @@ impl FramePool {
     }
 
     fn enforce_cap_with(&mut self, mut keep_slot: usize, cap_bytes: usize) {
-        if let Some(held) = self.frames.get(keep_slot)
-            && held.total_bytes() > cap_bytes
-        {
+        let keep_over = self
+            .frames
+            .get(keep_slot)
+            .and_then(|(_, _, slot)| slot.try_lock().ok().map(|held| held.total_bytes() > cap_bytes))
+            .unwrap_or(false);
+        if keep_over {
             self.frames.remove(keep_slot);
             return;
         }
@@ -709,8 +726,9 @@ impl ScriptedSource for OnLine {
         let answer = if needed.is_empty() {
             probed
         } else {
-            let mut held = self.frames.lock().unwrap_or_else(PoisonError::into_inner).checkout(revision, hour);
+            let slot = self.frames.lock().unwrap_or_else(PoisonError::into_inner).acquire(revision, hour);
             let out = recording::run_inline(|| {
+                let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
                 held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
                 expand_on(&self.reader, &self.line, &scripting, content, &mut held, (eval_scope, owned), key, text, &needed)
             });
@@ -718,7 +736,7 @@ impl ScriptedSource for OnLine {
             if self.release_gen.load(Ordering::Acquire) != gen_before {
                 guard.clear();
             } else {
-                guard.checkin(held);
+                guard.post_eval(&slot);
             }
             out
         };
@@ -805,20 +823,24 @@ mod tests {
     fn frame_pool_separates_live_and_historical_hours() {
         let rev = recording::Revision { number: 1, length: 100, root: [0; 16] };
         let mut pool = FramePool::default();
-        let live = pool.checkout(rev, 60_812_000);
-        assert_eq!(live.hour, 60_812_000);
-        pool.checkin(live);
-        let hist = pool.checkout(rev, 60_811_000);
-        assert_eq!(hist.hour, 60_811_000);
-        pool.checkin(hist);
+        let live = pool.acquire(rev, 60_812_000);
+        assert_eq!(live.lock().unwrap().hour, 60_812_000);
+        pool.post_eval(&live);
+        drop(live);
+        let hist = pool.acquire(rev, 60_811_000);
+        assert_eq!(hist.lock().unwrap().hour, 60_811_000);
+        pool.post_eval(&hist);
+        drop(hist);
         assert_eq!(pool.frames.len(), 2, "far historical hour gets its own held frame");
-        let near_hist = pool.checkout(rev, 60_811_024);
-        assert_eq!(near_hist.hour, 60_811_000, "nearby historical hour reuses the historical frame instead of allocating");
-        pool.checkin(near_hist);
+        let near_hist = pool.acquire(rev, 60_811_024);
+        assert_eq!(near_hist.lock().unwrap().hour, 60_811_000, "nearby historical hour reuses the historical frame instead of allocating");
+        pool.post_eval(&near_hist);
+        drop(near_hist);
         assert_eq!(pool.frames.len(), 2);
-        let back_live = pool.checkout(rev, 60_812_000);
-        assert_eq!(back_live.hour, 60_812_000, "live hour frame stays intact");
-        pool.checkin(back_live);
+        let back_live = pool.acquire(rev, 60_812_000);
+        assert_eq!(back_live.lock().unwrap().hour, 60_812_000, "live hour frame stays intact");
+        pool.post_eval(&back_live);
+        drop(back_live);
     }
 
     #[test]
@@ -960,7 +982,8 @@ mod tests {
         shared_copy.frame.tables[Recorded::Countries.index()] = large.frame.tables[Recorded::Countries.index()].clone();
         shared_copy.loaded.push((Recorded::Countries, table_full_mask(Recorded::Countries)));
         let large_bytes = large.total_bytes();
-        let mut pool = FramePool { frames: vec![large, shared_copy] };
+        let wrap = |f: HeldFrame| (f.revision, f.hour, Arc::new(Mutex::new(f)));
+        let mut pool = FramePool { frames: vec![wrap(large), wrap(shared_copy)] };
         let combined = pool.bytes();
         assert!(
             combined < large_bytes * 2,
@@ -973,16 +996,16 @@ mod tests {
         let f3 = make_frame(30, 60);
         let single_bytes = f1.total_bytes();
         let cap = single_bytes + single_bytes / 2;
-        pool = FramePool { frames: vec![f1, f2, f3] };
+        pool = FramePool { frames: vec![wrap(f1), wrap(f2), wrap(f3)] };
         pool.enforce_cap_with(2, cap);
         assert_eq!(pool.frames.len(), 1, "aggregate cap evicts older frames to stay within cap");
-        assert_eq!(pool.frames[0].hour, 30, "kept slot is retained");
+        assert_eq!(pool.frames[0].1, 30, "kept slot is retained");
         assert!(pool.bytes() <= cap);
 
         // Single oversized frame is not retained.
         let huge = make_frame(40, 200);
         let small_cap = huge.total_bytes() / 2;
-        pool = FramePool { frames: vec![huge] };
+        pool = FramePool { frames: vec![wrap(huge)] };
         pool.enforce_cap_with(0, small_cap);
         assert!(pool.frames.is_empty(), "single oversized frame must not be retained");
 

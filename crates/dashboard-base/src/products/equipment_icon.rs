@@ -317,6 +317,63 @@ pub fn inputs_stamped(layers: &content_reader_layers::ResolvedLayers) -> io::Res
 
 impl IconContent {
     pub fn native(
+        layers: Arc<content_reader_layers::ResolvedLayers>,
+        units: Arc<Database>,
+        scripted: &Result<dashboard_text::scripted_text::ScriptedContent, String>,
+        registry: &content_reader_gui::gui::native::resources::Registry,
+    ) -> io::Result<Self> {
+        let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
+        let provinces = content_reader_map::map::load_definitions(&layers)?;
+        let defines = crate::catalogue::defines_for_layers(&layers)?;
+        let mut warnings = Vec::new();
+        let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
+        let (enablers, pools, geography) = std::thread::scope(|scope| {
+            use content_reader_layers::parallel::{join, spawn};
+            let t_pools = spawn(scope, || equipment_graphics::Content::load(&layers, &names));
+            let t_geo = spawn(scope, || {
+                equipment_graphics::context::Content::load(
+                    &layers,
+                    &default_map,
+                    &provinces,
+                    &defines,
+                )
+            });
+            let enablers = content_reader_military::technology::read_enablers(&layers, |limit| {
+                scripted
+                    .as_ref()
+                    .map_err(Clone::clone)?
+                    .unrecorded_trigger_world()?
+                    .evaluate(limit, crate::triggers::Scopes::empty())
+                    .decided()
+            });
+            (enablers, join(t_pools), join(t_geo))
+        });
+        let enablers = enablers?;
+        let pools = pools?;
+        let geography = geography?;
+        let dlc = layers.dlc_names()?;
+        let sprites = registry
+            .visible_sprites()
+            .keys()
+            .filter_map(|name| std::str::from_utf8(name).ok().map(str::to_owned))
+            .collect();
+        Ok(Self {
+            catalogue: None,
+            base_definitions: None,
+            units,
+            enablers,
+            pools,
+            geography,
+            dlc,
+            sprites,
+            refused_sprites: BTreeMap::new(),
+            files: Box::new(move |path| art_file_present(layers.presentation(), path)),
+            stamped: false,
+            load_warnings: warnings,
+        })
+    }
+
+    pub fn native_for_definitions(
         content: Arc<content_reader_layers::content::ResolvedContent>,
         language: String,
         units: Arc<Database>,
@@ -339,18 +396,19 @@ impl IconContent {
                     &defines,
                 )
             });
-            let world = std::cell::OnceCell::new();
+            let scripted_cell = std::cell::OnceCell::new();
             let enablers = content_reader_military::technology::read_enablers(&layers, |limit| {
-                world
+                let scripted = scripted_cell
                     .get_or_init(|| {
                         dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
                             Arc::clone(&content),
                             language.clone(),
                         )
-                        .and_then(|scripted| scripted.unrecorded_trigger_world())
                     })
                     .as_ref()
-                    .map_err(Clone::clone)?
+                    .map_err(Clone::clone)?;
+                scripted
+                    .unrecorded_trigger_world()?
                     .evaluate(limit, crate::triggers::Scopes::empty())
                     .decided()
             });
@@ -1297,7 +1355,7 @@ impl RecordedIcons {
                     recording_facts::definitions::registries()?;
                     let layers = &self.stack.content.layers;
                     let _loading = layers.loading();
-                    let built = IconContent::native(
+                    let built = IconContent::native_for_definitions(
                         Arc::clone(&self.stack.content),
                         self.stack.language.clone(),
                         units,

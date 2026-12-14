@@ -492,9 +492,13 @@ fn cut(stretches: &[Stretch], walk: &[usize], run: RunId, hour: Hour) -> Hour {
     walk.iter().filter(|&&index| stretches[index].run == run).map(|&index| stretches[index].last).max().unwrap_or(hour).min(hour)
 }
 
-fn page(ctx: &Ctx<'_>, run: RunId, table: TableId, rows: Range<u64>, through: Hour) -> Result<(Vec<crate::LogRow>, Vec<Cell<'static>>, usize), Refusal> {
+fn page(ctx: &Ctx<'_>, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: Option<&[u16]>) -> Result<(Vec<crate::LogRow>, Vec<Cell<'static>>, usize), Refusal> {
     ctx.admit()?;
-    ctx.inner.source.log_through(run, table, rows, through).map_err(|error| Refusal::from(unreadable(&error)))
+    match fields {
+        Some(fields) => ctx.inner.source.log_through_fields(run, table, rows, through, fields),
+        None => ctx.inner.source.log_through(run, table, rows, through),
+    }
+    .map_err(|error| Refusal::from(unreadable(&error)))
 }
 
 fn number(cell: Option<&Cell<'static>>) -> Option<u64> {
@@ -505,7 +509,7 @@ fn number(cell: Option<&Cell<'static>>) -> Option<u64> {
     }
 }
 
-pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, rows: Range<u64>) -> Result<LogAt, Refusal> {
+pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, rows: Range<u64>, fields: Option<&[u16]>) -> Result<LogAt, Refusal> {
     let placed = ctx.place(at)?;
     let (_, info) = ctx.table(placed.stretch.run, table)?;
     if !info.log {
@@ -519,7 +523,7 @@ pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, r
     let run = stretches[stretch].run;
     let (_, held) = ctx.table(run, table)?;
     let through = cut(stretches, &walk.stretches, run, at.hour);
-    let (rows, mut cells, columns) = page(ctx, run, table, rows, through)?;
+    let (rows, mut cells, columns) = page(ctx, run, table, rows, through, fields)?;
     if rows.is_empty() {
         return Ok(LogAt { at: *at, run, standing: held.standing_at(through), columns, rows, cells });
     }
@@ -530,6 +534,15 @@ pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, r
             later.push(other);
         }
     }
+    let amended_fields: Option<Vec<u16>> = fields.map(|selected| {
+        let mut out = Vec::with_capacity(selected.len() + 2);
+        out.push(AMENDED_RUN);
+        out.push(AMENDED_ROW);
+        for &field in selected {
+            out.push(AMENDED_CELLS + field);
+        }
+        out
+    });
     for other in later {
         let Some(amended) = companion(ctx.run(other)?, &info.title, AMENDED) else { continue };
         let through = cut(stretches, &walk.stretches, other, at.hour);
@@ -542,7 +555,7 @@ pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, r
         if born.is_empty() {
             continue;
         }
-        let (made, made_cells, width) = page(ctx, other, amended.table, born, through)?;
+        let (made, made_cells, width) = page(ctx, other, amended.table, born, through, amended_fields.as_deref())?;
         for at in 0..made.len() {
             let row = &made_cells[at * width..(at + 1) * width];
             if number(row.get(usize::from(AMENDED_RUN))) != Some(u64::from(run.0)) {
@@ -550,8 +563,22 @@ pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, r
             }
             let Some(origin) = number(row.get(usize::from(AMENDED_ROW))) else { continue };
             let Ok(index) = rows.binary_search_by_key(&origin, |row| row.row) else { continue };
-            for (column, cell) in row[usize::from(AMENDED_CELLS)..].iter().enumerate().take(columns) {
-                cells[index * columns + column] = cell.clone();
+            match fields {
+                Some(selected) => {
+                    for &field in selected {
+                        let col = usize::from(field);
+                        if col < columns
+                            && let Some(cell) = row.get(usize::from(AMENDED_CELLS) + col)
+                        {
+                            cells[index * columns + col] = cell.clone();
+                        }
+                    }
+                }
+                None => {
+                    for (column, cell) in row[usize::from(AMENDED_CELLS)..].iter().enumerate().take(columns) {
+                        cells[index * columns + column] = cell.clone();
+                    }
+                }
             }
         }
     }

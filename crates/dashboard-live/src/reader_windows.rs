@@ -545,7 +545,7 @@ impl FromReader<'_> {
                         Err(why) => return refused(why),
                     }
                 }
-                changes.sort_by_key(|(hour, change)| {
+                changes.sort_unstable_by_key(|(hour, change)| {
                     (*hour, match change {
                         Change::Holder(..) => 0,
                         Change::Alive(..) => 1,
@@ -556,6 +556,7 @@ impl FromReader<'_> {
                 let mut state = State { cells, told, rows: std::mem::take(&mut held_cursor.rows), holding: std::mem::take(&mut held_cursor.holding) };
                 let mut moved: Vec<(u64, Held)> = Vec::new();
                 let mut slots: BTreeSet<u32> = BTreeSet::new();
+                let mut rows: Vec<u128> = Vec::new();
                 let mut next = 0;
                 let mut emitted_first = start_from == from;
                 while next < changes.len() {
@@ -566,7 +567,7 @@ impl FromReader<'_> {
                     }
                     moved.clear();
                     slots.clear();
-                    let mut rows: Vec<u128> = Vec::new();
+                    rows.clear();
                     while next < changes.len() && changes[next].0 == hour {
                         match &changes[next].1 {
                             Change::Holder(key, alive) => state.holding.keyed(*key, *alive, &mut slots),
@@ -585,15 +586,15 @@ impl FromReader<'_> {
                     rows.dedup();
                     match cells.series.key {
                         Key::Slot => {
-                            for row in rows {
+                            for &row in &rows {
                                 state.lines(row, Some(row), &mut moved);
                             }
                         }
                         Key::Object => {
-                            for row in rows {
+                            for &row in &rows {
                                 slots.extend(state.holding.slots_of_id(row as u32));
                             }
-                            for slot in std::mem::take(&mut slots) {
+                            for &slot in &slots {
                                 state.slot(slot, &mut moved);
                             }
                         }
@@ -716,19 +717,20 @@ impl FromReader<'_> {
                     Err(why) => return refused(why),
                 }
             }
-            changes.sort_by_key(|(hour, change)| {
+            changes.sort_unstable_by_key(|(hour, change)| {
                 (*hour, match change {
                     Change::Holder(..) => 0,
                     Change::Alive(..) => 1,
                     Change::Value(..) => 2,
                 })
             });
+            let mut rows: Vec<u128> = Vec::new();
             let mut next = 0;
             while next < changes.len() {
                 let hour = changes[next].0;
                 moved.clear();
                 slots.clear();
-                let mut rows: Vec<u128> = Vec::new();
+                rows.clear();
                 while next < changes.len() && changes[next].0 == hour {
                     match &changes[next].1 {
                         Change::Holder(key, alive) => state.holding.keyed(*key, *alive, &mut slots),
@@ -747,15 +749,15 @@ impl FromReader<'_> {
                 rows.dedup();
                 match cells.series.key {
                     Key::Slot => {
-                        for row in rows {
+                        for &row in &rows {
                             state.lines(row, Some(row), &mut moved);
                         }
                     }
                     Key::Object => {
-                        for row in rows {
+                        for &row in &rows {
                             slots.extend(state.holding.slots_of_id(row as u32));
                         }
-                        for slot in std::mem::take(&mut slots) {
+                        for &slot in &slots {
                             state.slot(slot, &mut moved);
                         }
                     }

@@ -90,6 +90,10 @@ pub trait Source: Send + Sync {
         Ok((kept_rows, kept_cells, columns))
     }
 
+    fn log_through_fields(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour, _fields: &[u16]) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        self.log_through(run, table, rows, through)
+    }
+
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>>;
 
     fn has_amendments(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<bool> {

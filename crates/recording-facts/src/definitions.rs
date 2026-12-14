@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
@@ -323,7 +323,7 @@ pub struct Decoded {
     occupation_laws: Loaded<content_reader_politics::occupation_laws::Laws>,
     power_balances: Loaded<PowerBalances>,
     air_orders: Loaded<BTreeMap<String, u32>>,
-    guis: RwLock<Option<Result<Arc<Guis>, String>>>,
+    guis: RwLock<HashMap<String, Result<Arc<Guis>, String>>>,
     medals: Loaded<Medals>,
     ace_events: Loaded<AceEvents>,
     war_names: Loaded<WarNames>,
@@ -364,7 +364,7 @@ impl Decoded {
             || self.occupation_laws.get().is_some()
             || self.power_balances.get().is_some()
             || self.air_orders.get().is_some()
-            || self.guis.read().unwrap_or_else(PoisonError::into_inner).is_some()
+            || !self.guis.read().unwrap_or_else(PoisonError::into_inner).is_empty()
             || self.medals.get().is_some()
             || self.ace_events.get().is_some()
             || self.war_names.get().is_some()
@@ -1106,29 +1106,30 @@ impl Decoded {
     }
 
     fn has_sheddable(&self) -> bool {
-        self.guis.read().unwrap_or_else(PoisonError::into_inner).is_some()
+        !self.guis.read().unwrap_or_else(PoisonError::into_inner).is_empty()
             || self.division_names.read().unwrap_or_else(PoisonError::into_inner).is_some()
     }
 
     fn shed_heavy(&self) {
-        self.guis.write().unwrap_or_else(PoisonError::into_inner).take();
+        self.guis.write().unwrap_or_else(PoisonError::into_inner).clear();
         self.division_names.write().unwrap_or_else(PoisonError::into_inner).take();
     }
 
-    fn guis(&self, from: &dyn Holder) -> Result<Arc<Guis>, String> {
-        if let Some(found) = self.guis.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+    fn gui_window(&self, from: &dyn Holder, window: &str) -> Result<Arc<Guis>, String> {
+        if let Some(found) = self.guis.read().unwrap_or_else(PoisonError::into_inner).get(window) {
             return found.clone();
         }
         let _loading = from.loading_guard();
         let built = (|| {
             let layers = from.layers()?;
-            scripted(from, || content_reader_gui::gui::native::read_shared_layers(&layers, None))?
+            scripted(from, || content_reader_gui::gui::native::read_window_layers(&layers, window))?
+                .map(Arc::new)
                 .map_err(|error| format!("The recording's interface definitions are unreadable: {error}"))
         })();
         drop(_loading);
         from.release_if_unheld();
         let mut slot = self.guis.write().unwrap_or_else(PoisonError::into_inner);
-        slot.get_or_insert(built).clone()
+        slot.entry(window.to_owned()).or_insert(built).clone()
     }
 
     fn medals(&self, from: &dyn Holder) -> Result<&Medals, String> {
@@ -1474,13 +1475,13 @@ impl Decoded {
 
     pub fn gui_button_tooltip(&self, from: &dyn Holder, window: &str, button: &str) -> Result<Option<String>, String> {
         let mut warnings = Vec::new();
-        let guis = self.guis(from)?;
+        let guis = self.gui_window(from, window)?;
         content_reader_gui::gui::native::window_button_tooltip(&guis, window, button, &mut warnings).map(Some).map_err(|error| error.to_string())
     }
 
     pub fn gui_icon_sprite(&self, from: &dyn Holder, window: &str, icon: &str) -> Result<Option<String>, String> {
         let mut warnings = Vec::new();
-        let guis = self.guis(from)?;
+        let guis = self.gui_window(from, window)?;
         content_reader_gui::gui::native::window_icon_sprite(&guis, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string())
     }
 

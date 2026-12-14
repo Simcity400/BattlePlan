@@ -308,36 +308,42 @@ fn counted(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm
 fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, births: &[(Stretch, Range<u64>)], hour: i32, ask: &Ask, filter: &dataset::log::Filter, known: Option<u64>, include_children: bool) -> Result<(u64, Vec<(u64, RunId, u64, Occurrence)>), Refusal> {
     let index = TableId::Form(form.index);
     let wanted = ask.offset..ask.offset + u64::from(ask.limit);
-    let mut ranked: Vec<(u64, RunId, u64, Occurrence)> = Vec::new();
+    let needs_hidden = form.named.as_ref().is_some_and(|(naming, ..)| naming.hides.is_some()) && !form.facts.show_hidden;
+    let mut scan_fields = vec![INDEX];
+    if needs_hidden && let Some(key_at) = form.key_at {
+        let kf = FIRST_CELL + key_at;
+        if kf != INDEX {
+            scan_fields.push(kf);
+        }
+    }
+    let chunks = piece_chunks(&pieces(births, 0, u64::MAX), true);
+    let mut matched: Vec<(u64, usize, RunId, u64)> = Vec::new();
     let mut rank = 0u64;
-    'scan: for (stretch, rows) in births.iter().rev() {
-        let at = line.stretches.iter().position(|held| held == stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
-        let mut end = rows.end;
-        while end > rows.start {
-            if known.is_some_and(|_| rank >= wanted.end) {
-                break 'scan;
-            }
-            let start = end.saturating_sub(SCANNED).max(rows.start);
-            let held = {
-                let mut batch = reader.batch(generation);
-                let slot = batch.line_log(&at_of(reader, line, hour), index, at, start..end);
-                batch.run(None).take(slot)?
-            };
-            if held.rows.len() as u64 != end - start {
-                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", stretch.run.0, held.rows.len(), end - start)));
-            }
+    'scan: for wave in chunks.chunks(WAVE_CHUNKS) {
+        if known.is_some_and(|_| rank >= wanted.end) {
+            break;
+        }
+        let read_chunks = read_log_wave_fields(reader, line, generation, form, hour, wave, Some(&scan_fields))?;
+        for ((stretch, _), (run, held)) in wave.iter().zip(read_chunks) {
+            let stretch_idx = line
+                .stretches
+                .iter()
+                .position(|s| s == stretch)
+                .ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
             for at in (0..held.rows.len()).rev() {
                 let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                let index = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?).map_err(|why| damaged(form.name, format!("{why:?}")))?;
-                if !filter.matches_pairs(&index) {
+                let idx = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?).map_err(|why| damaged(form.name, format!("{why:?}")))?;
+                if !filter.matches_pairs(&idx) {
                     continue;
                 }
-                if wanted.contains(&rank) && !form.hidden(cells)? {
-                    ranked.push((rank, stretch.run, row.row, form.occurrence(row, cells, hour, include_children)?));
+                if wanted.contains(&rank) && (!needs_hidden || !form.hidden(cells)?) {
+                    matched.push((rank, stretch_idx, run, row.row));
                 }
                 rank += 1;
+                if known.is_some_and(|_| rank >= wanted.end) {
+                    break 'scan;
+                }
             }
-            end = start;
         }
     }
     let total = match known {
@@ -345,6 +351,22 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
         Some(total) => total,
         None => rank,
     };
+    let mut ranked: Vec<(u64, RunId, u64, Occurrence)> = Vec::with_capacity(matched.len());
+    if !matched.is_empty() {
+        let full_rows: Vec<LogAt> = {
+            let mut batch = reader.batch(generation);
+            let slots: Vec<_> = matched
+                .iter()
+                .map(|&(_, stretch_idx, _, row_id)| batch.line_log(&at_of(reader, line, hour), index, stretch_idx, row_id..row_id + 1))
+                .collect();
+            let mut answers = batch.run(None);
+            slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
+        };
+        for (&(r, _, run, row_id), held) in matched.iter().zip(&full_rows) {
+            let (row, cells) = held.row(0).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+            ranked.push((r, run, row_id, form.occurrence(row, cells, hour, include_children)?));
+        }
+    }
     let mut found: Vec<(u64, RunId, u64, Occurrence)> = ranked.into_iter().map(|(rank, run, row, occurrence)| (total - 1 - rank, run, row, occurrence)).collect();
     found.reverse();
     Ok((total, found))
@@ -415,6 +437,18 @@ fn read_log_wave(
     hour: i32,
     chunks: &[(Stretch, Range<u64>)],
 ) -> Result<Vec<(RunId, LogAt)>, Refusal> {
+    read_log_wave_fields(reader, line, generation, form, hour, chunks, None)
+}
+
+fn read_log_wave_fields(
+    reader: &Reader,
+    line: &Line,
+    generation: &Generation,
+    form: &LogForm,
+    hour: i32,
+    chunks: &[(Stretch, Range<u64>)],
+    fields: Option<&[u16]>,
+) -> Result<Vec<(RunId, LogAt)>, Refusal> {
     let index = TableId::Form(form.index);
     let at = at_of(reader, line, hour);
     let mut batch = reader.batch(generation);
@@ -425,7 +459,11 @@ fn read_log_wave(
             .iter()
             .position(|held| held == stretch)
             .ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
-        planned.push((stretch.run, range.end - range.start, batch.line_log(&at, index, stretch_idx, range.clone())));
+        let slot = match fields {
+            Some(fields) => batch.line_log_fields(&at, index, stretch_idx, range.clone(), fields),
+            None => batch.line_log(&at, index, stretch_idx, range.clone()),
+        };
+        planned.push((stretch.run, range.end - range.start, slot));
     }
     let mut answers = batch.run(None);
     let mut out = Vec::with_capacity(planned.len());
@@ -447,13 +485,15 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     let owners: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, _))| ((*run, *row), at)).collect();
     let mut key_cache: HashMap<Box<[u8]>, Option<Arc<str>>> = HashMap::new();
 
+    let key_only: Option<[u16; 1]> = form.key_at.map(|k| [FIRST_CELL + k]);
+    let key_slice: Option<&[u16]> = key_only.as_ref().map(|a| &a[..]);
     if !fresh_found
         && let Some((tally, added)) = from.and_then(|tally| births_extend(&tally.births, births).map(|added| (tally, added)))
     {
         let mut counts = tally.counts.clone();
         let chunks = piece_chunks(&added, false);
         for wave in chunks.chunks(WAVE_CHUNKS) {
-            for (run, held) in read_log_wave(reader, line, generation, form, hour, wave)? {
+            for (run, held) in read_log_wave_fields(reader, line, generation, form, hour, wave, key_slice)? {
                 for at in 0..held.rows.len() {
                     let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                     let number = match form.counted_as_cached(cells, numbering.by, &mut key_cache)? {
@@ -582,7 +622,7 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             if valid {
                 let chunks = piece_chunks(&diff, false);
                 'diff: for wave in chunks.chunks(WAVE_CHUNKS) {
-                    let read_chunks = read_log_wave(reader, line, generation, form, read_hour, wave)?;
+                    let read_chunks = read_log_wave_fields(reader, line, generation, form, read_hour, wave, key_slice)?;
                     let counted_parts: Vec<Result<HashMap<Arc<str>, u32>, Refusal>> = if read_chunks.len() > 2 {
                         reader.spread(read_chunks, |(_, held)| {
                             let mut local_cache: HashMap<Box<[u8]>, Option<Arc<str>>> = HashMap::new();
@@ -637,7 +677,7 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                     let mut running = counts.clone();
                     let chunks = piece_chunks(&suffix, true);
                     'suffix: for wave in chunks.chunks(WAVE_CHUNKS) {
-                        for (run, held) in read_log_wave(reader, line, generation, form, hour, wave)? {
+                        for (run, held) in read_log_wave_fields(reader, line, generation, form, hour, wave, key_slice)? {
                             for at in (0..held.rows.len()).rev() {
                                 let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                                 let number = match form.counted_as_cached(cells, numbering.by, &mut key_cache)? {
@@ -677,7 +717,7 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     let walked = pieces(births, 0, total_rows);
     let chunks = piece_chunks(&walked, false);
     for wave in chunks.chunks(WAVE_CHUNKS) {
-        let read_chunks = read_log_wave(reader, line, generation, form, hour, wave)?;
+        let read_chunks = read_log_wave_fields(reader, line, generation, form, hour, wave, key_slice)?;
         type ChunkCounted = (HashMap<Arc<str>, u32>, Vec<(usize, Option<(Arc<str>, u32)>)>);
         let count_chunk = |(run, held): (RunId, LogAt)| -> Result<ChunkCounted, Refusal> {
             let mut local_cache: HashMap<Box<[u8]>, Option<Arc<str>>> = HashMap::new();
@@ -1622,7 +1662,7 @@ fn seeded_cut(line: &Line, run: RunId, hour: i32) -> Option<(RunId, i32)> {
 
 #[derive(Default)]
 pub struct Timeline {
-    shown: BTreeMap<u64, Held>,
+    shown: HashMap<u64, Held>,
     out: Vec<(i32, Vec<(u64, Held)>)>,
 }
 
@@ -1632,15 +1672,35 @@ impl Timeline {
     }
 
     pub fn into_parts(self) -> (Vec<(i32, Vec<(u64, Held)>)>, BTreeMap<u64, Held>) {
-        (self.out, self.shown)
+        (self.out, self.shown.into_iter().collect())
     }
 
-    pub fn put(&mut self, hour: i32, changes: Vec<(u64, Held)>) {
-        let changes: BTreeMap<u64, Held> = changes.into_iter().collect();
+    pub fn put(&mut self, hour: i32, mut changes: Vec<(u64, Held)>) {
+        if changes.is_empty() {
+            return;
+        }
+        // Preserve last entry per duplicate key (matching BTreeMap::from_iter) in sorted key order.
+        if changes.len() > 1 {
+            let mut indexed: Vec<(u64, usize, Held)> = changes
+                .into_iter()
+                .enumerate()
+                .map(|(i, (k, v))| (k, i, v))
+                .collect();
+            indexed.sort_unstable_by_key(|&(k, i, _)| (k, i));
+            changes = Vec::with_capacity(indexed.len());
+            for (k, _, v) in indexed {
+                if let Some(last) = changes.last_mut()
+                    && last.0 == k
+                {
+                    last.1 = v;
+                } else {
+                    changes.push((k, v));
+                }
+            }
+        }
         let mut moved = Vec::new();
         for (key, held) in changes {
-            let was = self.shown.get(&key).unwrap_or(&Held::Absent);
-            if *was == held {
+            if self.shown.get(&key).unwrap_or(&Held::Absent) == &held {
                 continue;
             }
             if held == Held::Absent {
@@ -1659,12 +1719,18 @@ impl Timeline {
         let gone: Vec<(u64, Held)> = self.shown.keys().filter(|key| !now.contains_key(key)).map(|&key| (key, Held::Absent)).collect();
         self.put(hour, gone.into_iter().chain(now).collect());
     }
+
+    fn snapshot(&self) -> Vec<(u64, Held)> {
+        let mut out: Vec<(u64, Held)> = self.shown.iter().map(|(&k, v)| (k, v.clone())).collect();
+        out.sort_unstable_by_key(|&(k, _)| k);
+        out
+    }
 }
 
 pub struct SeriesCursor {
     hour: i32,
     lines: Lines,
-    shown: BTreeMap<u64, Held>,
+    shown: HashMap<u64, Held>,
     gone: Option<TableId>,
     seeded: bool,
 }
@@ -1724,7 +1790,7 @@ pub fn series_timeline_with(
         let start_from = held_cursor.hour;
         let mut timeline = Timeline { shown: std::mem::take(&mut held_cursor.shown), out: Vec::new() };
         if start_from == first {
-            timeline.out.push((first, timeline.shown.iter().map(|(&k, v)| (k, v.clone())).collect()));
+            timeline.out.push((first, timeline.snapshot()));
         }
         if through > start_from {
             let (from, to) = (at_of(reader, line, start_from), at_of(reader, line, through));
@@ -1753,7 +1819,7 @@ pub fn series_timeline_with(
             while next < changes.len() {
                 let hour = changes[next].0;
                 if !emitted_first && hour > first {
-                    timeline.out.push((first, timeline.shown.iter().map(|(&k, v)| (k, v.clone())).collect()));
+                    timeline.out.push((first, timeline.snapshot()));
                     emitted_first = true;
                 }
                 touched.clear();
@@ -1794,17 +1860,17 @@ pub fn series_timeline_with(
                             timeline.shown.insert(key, held);
                         }
                     }
-                    timeline.out.push((first, timeline.shown.iter().map(|(&k, v)| (k, v.clone())).collect()));
+                    timeline.out.push((first, timeline.snapshot()));
                     emitted_first = true;
                 } else {
                     timeline.put(hour, moved);
                 }
             }
             if !emitted_first {
-                timeline.out.push((first, timeline.shown.iter().map(|(&k, v)| (k, v.clone())).collect()));
+                timeline.out.push((first, timeline.snapshot()));
             }
         } else if start_from != first {
-            timeline.out.push((first, timeline.shown.iter().map(|(&k, v)| (k, v.clone())).collect()));
+            timeline.out.push((first, timeline.snapshot()));
         }
         held_cursor.hour = through;
         held_cursor.shown = timeline.shown;
