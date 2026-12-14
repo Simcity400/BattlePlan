@@ -834,7 +834,7 @@ fn a_tree_column_keeps_room_for_each_level_of_the_rows_it_is_fitted_with() {
     t.row("a/b").label(name, "Mountaineers").value(n, known(2)).parent("a");
     t.row("a/b/c").label(name, "Mountaineers").value(n, known(1)).parent("a/b");
     let m = t.build().unwrap().into_model();
-    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), placed, (&crate::choices::Choices::default(), &crate::fit::Held::new()), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
+    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), (placed, placed), (&crate::choices::Choices::default(), &crate::fit::Held::new()), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
     let lane = cx.styles.table.tree_indent;
     assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "each level among the rows fitted holds a lane, and levels outside them hold none");
 }
@@ -2801,6 +2801,64 @@ fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
             assert!(named.is_empty() || name.starts_with(named.trim_end_matches('\u{2026}')), "at {w} px row {key} names its unit by its opening words or leaves it to its picture, never a word from its middle: {named:?}");
         }
     }
+}
+
+#[test]
+fn a_log_s_disclosure_lane_takes_no_date_column_width_and_its_child_indent_only_an_open_row_s() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let log = |branches: bool| {
+        let mut t = TableBuilder::log(60_823_986, None);
+        let date = t.date("d", "Date").keep().id();
+        let name = t.who("n", "Decision").keep().id();
+        let state = t.status("s", "Status").keep().id();
+        let word = |w: &str| Status { word: TextValue::Known(Text::new(w).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
+        for k in 0..3 {
+            let at = 60_823_000 - k * 400;
+            let r = t.row(&format!("d{k}")).hour(at).at(date, at).who(name, Who::named(&format!("Trade ball bearings {k}"))).status(state, word("Taken"));
+            if branches {
+                r.branch();
+                t.row(&format!("d{k}/0")).parent(&format!("d{k}")).hour(at).at(date, at + 30).who(name, Who::named("Duration changed")).status(state, word("Changed"));
+            }
+        }
+        (t.build().unwrap().into_model(), date.index(), name.index())
+    };
+    let widths = |m: &TableModel, shown: &[usize]| {
+        let placed: Vec<usize> = (0..m.len()).collect();
+        let fit = crate::fit::fit(m, (1.0, (0.0, 0.0)), None, (&placed, shown), (&crate::choices::Choices::default(), &crate::fit::Held::new()), &cx);
+        move |column: usize| fit.cols.iter().find(|c| c.column == column).map(|c| c.width).unwrap()
+    };
+    let (plain, _, _) = log(false);
+    let (m, date, name) = log(true);
+    let parents: Vec<usize> = (0..m.len()).filter(|&r| m.rows.info(r).parent.is_none()).collect();
+    let every: Vec<usize> = (0..m.len()).collect();
+    let (closed, open) = (widths(&m, &parents), widths(&m, &every));
+    let flat = widths(&plain, &(0..plain.len()).collect::<Vec<_>>());
+    assert_eq!((closed(date), open(date)), (flat(date), flat(date)), "a log's disclosure and its children's indent take no width from its date column");
+    let lane = kit.styles.table.tree_indent;
+    assert!((open(name) - closed(name) - lane).abs() < 0.5, "the name column holds the disclosure, and one more lane only while a row is open: {} closed, {} open", closed(name), open(name));
+}
+
+#[test]
+fn at_compact_width_a_row_s_buttons_take_no_room_at_rest_and_cover_no_name_on_hover() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let date = t.date("d", "Date").keep().id();
+    let battle = t.text("b", "Battle").keep().id();
+    let result = t.status("r", "Result").keep().id();
+    for (k, (key, name, word)) in [("a", "17th Battle of Cataluña", "Won"), ("b", "16th Battle of Aragón", "Lost")].into_iter().enumerate() {
+        t.row(key).date(date, known(60_759_360 - k as i64 * 24)).label(battle, name).status(result, Status { word: TextValue::Known(Text::new(word).unwrap()), mark: StatusMark::Won, tone: Tone::Positive }).detail("battle", "Land Battle", key).branch();
+        t.row(&format!("{key}/0")).parent(key).date(date, known(60_759_400)).label(battle, "Reinforced").status(result, Status { word: TextValue::Known(Text::new("Changed").unwrap()), mark: StatusMark::Dot, tone: Tone::Plain });
+    }
+    let m = t.build().unwrap().into_model();
+    let mut hovered = TableState::default();
+    hovered.list.hover = Some(TableTarget::Row(RowKey::from("a")));
+    let compact = draw(&kit, &m, None, &hovered, body(300.0, 200.0));
+    assert!(compact.layout.fit.buttons_over, "below the compact width the buttons keep no room at rest: {} {:?}", kit.styles.frame.compact_width, compact.layout.fit.cols.iter().map(|c| (c.column, c.width)).collect::<Vec<_>>());
+    let eye = placed_row(&compact, "a").view.expect("the hovered row shows its eye");
+    let name_end = marks_of(placed_row(&compact, "a"), battle.index()).into_iter().filter_map(|m| if let Mark::Text { origin, text, .. } = m { Some(origin.x + text.width) } else { None }).fold(0.0, f32::max);
+    assert!(name_end <= eye.x0 + 0.5, "on hover the name ends before the eye, which covers no word of it: {name_end} against {eye:?}");
+    assert!(!draw(&kit, &m, None, &hovered, body(600.0, 200.0)).layout.fit.buttons_over, "from the compact width up the buttons keep their room");
 }
 
 fn placed_row<'a>(d: &'a Drawn, key: &str) -> &'a Placed {

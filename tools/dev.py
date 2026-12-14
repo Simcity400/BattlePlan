@@ -6,6 +6,7 @@ Tasks:
   app           build and run the desktop app with live styles, rebuilding and relaunching it where it was on a source change
   bench         time a warm headless shot and a one-line visual edit against ADR 1416
   memory-bench  measure desktop Private WS, Commit and GPU-dedicated memory against ADR 1431
+  perf-gate     run the timed desktop release performance gate against ADR 1443 ratcheting baselines
   recordings  copy recordings into scratch once, hashed (--add FILE [--name N] [--expect SHA256]); --verify rehashes
   run         any local tool once under the same preflight and record (-- command ...); --game takes the game lock
   runs        the ledger of every run as a Markdown table
@@ -494,6 +495,31 @@ def memory_bench_task(args):
         return memory_bench.run_bench(exe, rec_path, args.page, args.size, Path(folder), game=args.game, user=args.user)
 
 
+def perf_gate_task(args):
+    cmd = [sys.executable, str(ROOT / "tools" / "check-desktop-perf.py")]
+    if args.against:
+        cmd += ["--against", args.against]
+    if args.exe:
+        cmd += ["--exe", args.exe]
+    if args.recording:
+        cmd += ["--recording", args.recording]
+    if args.scratch:
+        cmd += ["--scratch", args.scratch]
+    if args.game:
+        cmd += ["--game", args.game]
+    if args.user:
+        cmd += ["--user", args.user]
+    if args.tighten:
+        cmd.append("--tighten")
+    if args.init:
+        cmd.append("--init")
+    if args.tree_only:
+        cmd.append("--tree-only")
+    if args.json:
+        cmd += ["--json", args.json]
+    return subprocess.call(cmd, cwd=ROOT)
+
+
 def startup_bench_task(args):
     work = scratch.root(args.scratch)
     budget = startup_bench.load_budget(ROOT / "docs/adr/1430-desktop-cold-start.md")
@@ -562,6 +588,17 @@ def parse(argv):
     one.add_argument("--user", help="Paradox user directory")
     one.add_argument("--out", help="directory for captures and summary.json (default temporary folder in scratch)")
     one.add_argument("--scratch", help="scratch folder (default BATTLEPLAN_DEV_SCRATCH)")
+    one = tasks.add_parser("perf-gate", help="run the timed desktop release performance gate against ADR 1443 ratcheting baselines")
+    one.add_argument("--against", metavar="REF", help="verify committed baseline did not loosen compared to REF")
+    one.add_argument("--exe", help="path to release battleplan.exe (default BATTLEPLAN_RELEASE_EXE or target/release/battleplan.exe)")
+    one.add_argument("--recording", help="scratch recording name or .battleplan path (default BATTLEPLAN_PERF_RECORDING)")
+    one.add_argument("--scratch", help="scratch folder (default BATTLEPLAN_DEV_SCRATCH)")
+    one.add_argument("--game", help="optional read-only game install directory")
+    one.add_argument("--user", help="optional read-only Paradox user directory")
+    one.add_argument("--tighten", action="store_true", help="ratchet down any improved baselines")
+    one.add_argument("--init", action="store_true", help="initialize perf/desktop-baseline.toml from a measured run")
+    one.add_argument("--tree-only", action="store_true", help="validate baseline and ratchet only; skip timed run")
+    one.add_argument("--json", help="optional JSON report output path")
     one = tasks.add_parser("startup-bench", help="measure release cold-start and normal-relaunch phases against ADR 1430")
     one.add_argument("--bin", required=True, help="path to a pre-built release battleplan executable")
     one.add_argument("--recording", help="optional scratch recording name from `dev.py recordings --add` (e.g. Spain)")
@@ -625,6 +662,7 @@ TASKS = {
     "bench": bench_task,
     "frame-cost": frame_cost.run,
     "memory-bench": memory_bench_task,
+    "perf-gate": perf_gate_task,
     "recordings": recordings_task,
     "run": run_task,
     "runs": runs_task,
