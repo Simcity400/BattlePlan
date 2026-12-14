@@ -769,7 +769,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let at = read.unwrap_or(h);
     let tip = Tooltip::new(model.spec().measure.to_string(), Some(at), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
     let tip = if ranged { tip.note(Some(RANGES.to_owned())) } else { tip };
-    let labelled = l.labels.iter().filter(|_| at == model.hour()).filter(|e| !e.value.truncated).map(|e| format!("{} {}", e.full_name, e.drawn));
+    let labelled = l.labels.iter().filter(|_| h == model.hour()).filter(|e| !e.value.truncated).map(|e| format!("{} {}", e.full_name, e.drawn));
     Some(Tooltip { title_seen: true, ..tip }.beyond(&widget_core::tooltip::Seen::of(labelled)))
 }
 

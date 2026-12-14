@@ -4304,3 +4304,20 @@ fn a_compact_chart_names_two_years_beside_its_resting_date_chip() {
         assert!(years.len() >= 2, "at {w} px the axis names two years beside its chip: {years:?}");
     }
 }
+
+#[test]
+fn the_card_at_the_shown_hour_says_nothing_an_end_label_prints_though_its_reading_is_older() {
+    let kit = Kit::new();
+    let day = H1936 + 400 * 24;
+    let shown = day + 19;
+    let mut b = TimeChartBuilder::lines(H1936, shown, "Popularity", Format::Integer);
+    b.line("dem", who("Democratic", 0)).readings([(H1936, known(80)), (day, known(84))]);
+    b.line("fas", who("Fascist", 1)).readings([(H1936, known(12)), (day, known(9))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 320.0);
+    let printed: Vec<String> = d.layout.labels.iter().filter(|e| !e.value.truncated && e.name.as_ref().is_some_and(|n| !n.truncated)).map(|e| e.full_name.clone()).collect();
+    assert_eq!(printed.len(), 2, "both end labels print their name and value whole: {:?}", d.layout.labels.iter().map(|e| &e.full_name).collect::<Vec<_>>());
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(shown)).expect("a card at the shown hour");
+    let said: Vec<String> = tip.lines().into_iter().map(|r| r.label).collect();
+    assert!(said.iter().all(|label| !printed.contains(label)), "the card at the hour the chart shows repeats no figure its end labels print, though both were read {} hours before: {said:?}", shown - day);
+}
