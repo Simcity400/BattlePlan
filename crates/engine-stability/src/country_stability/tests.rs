@@ -323,7 +323,7 @@ fn world() -> World {
     w.array(D1 + engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS, RELATIONS, 1);
     w.u64(RELATIONS, R1 as u64);
     w.vtable(R1, cwar_relation::VTABLE_RVA.0);
-    w.u32(R1 + crelation::TYPE_ID, cwar_relation::TYPE);
+    w.u32(R1 + crelation::TYPE_ID, engine_sites::FixedToken::WarRelation.id());
     w.u32(R1 + 0xc, 0);
     w.u32(R1 + crelation::FIRST_COUNTRY, 1);
     w.u32(R1 + crelation::SECOND_COUNTRY, 2);
@@ -819,7 +819,7 @@ fn witnessed_conditional_statics_attribute_only_when_their_native_predicate_hold
     w.array(D1 + engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS, RELATIONS, 1);
     w.u64(RELATIONS, ATTACHE_REL as u64);
     w.vtable(ATTACHE_REL, cattache_relation::VTABLE_RVA.0);
-    w.u32(ATTACHE_REL + crelation::TYPE_ID, cattache_relation::TYPE);
+    w.u32(ATTACHE_REL + crelation::TYPE_ID, engine_sites::FixedToken::AttacheRelation.id());
     w.u32(ATTACHE_REL + 0xc, 0);
     w.u32(ATTACHE_REL + crelation::FIRST_COUNTRY, 2);
     w.u32(ATTACHE_REL + crelation::SECOND_COUNTRY, 1);
@@ -936,7 +936,7 @@ fn failed_witness_reads_preserve_stability_and_leave_only_that_static_unpaired()
                 cwar_relation::VTABLE_RVA.0
             },
         );
-        attache_fault.u32(ATTACHE_REL + crelation::TYPE_ID, cattache_relation::TYPE);
+        attache_fault.u32(ATTACHE_REL + crelation::TYPE_ID, engine_sites::FixedToken::AttacheRelation.id());
         attache_fault.u32(ATTACHE_REL + 0xc, 0);
         attache_fault.u32(
             ATTACHE_REL + crelation::FIRST_COUNTRY,
@@ -957,7 +957,7 @@ fn failed_witness_reads_preserve_stability_and_leave_only_that_static_unpaired()
     endpoint_fault.array(D1 + engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS, RELATIONS, 1);
     endpoint_fault.u64(RELATIONS, ATTACHE_REL as u64);
     endpoint_fault.vtable(ATTACHE_REL, cattache_relation::VTABLE_RVA.0);
-    endpoint_fault.u32(ATTACHE_REL + crelation::TYPE_ID, cattache_relation::TYPE);
+    endpoint_fault.u32(ATTACHE_REL + crelation::TYPE_ID, engine_sites::FixedToken::AttacheRelation.id());
     let walked = walk(&endpoint_fault, 16);
     assert_eq!(walked.result.unwrap().lines, Outcome::Rows { len: 4 });
     assert_eq!(walked.input.stability_raw, 50_000);
@@ -975,7 +975,7 @@ fn failed_witness_reads_preserve_stability_and_leave_only_that_static_unpaired()
     withheld_site.array(D1 + engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS, RELATIONS, 1);
     withheld_site.u64(RELATIONS, ATTACHE_REL as u64);
     withheld_site.vtable(ATTACHE_REL, cattache_relation::VTABLE_RVA.0);
-    withheld_site.u32(ATTACHE_REL + crelation::TYPE_ID, cattache_relation::TYPE);
+    withheld_site.u32(ATTACHE_REL + crelation::TYPE_ID, engine_sites::FixedToken::AttacheRelation.id());
     withheld_site.u32(ATTACHE_REL + crelation::FIRST_COUNTRY, 1);
     withheld_site.u32(ATTACHE_REL + crelation::SECOND_COUNTRY, 2);
     let _ = engine_sites::take_taint();
@@ -1023,7 +1023,7 @@ fn verified_attache_sender_prevails_over_malformed_attache_relations_in_any_orde
                 w.u64(RELATIONS + 8, order[1] as u64);
 
                 w.vtable(GOOD_REL, cattache_relation::VTABLE_RVA.0);
-                w.u32(GOOD_REL + crelation::TYPE_ID, cattache_relation::TYPE);
+                w.u32(GOOD_REL + crelation::TYPE_ID, engine_sites::FixedToken::AttacheRelation.id());
                 w.u32(GOOD_REL + crelation::FIRST_COUNTRY, sender);
                 w.u32(GOOD_REL + crelation::SECOND_COUNTRY, 3 - sender);
 
@@ -1036,7 +1036,7 @@ fn verified_attache_sender_prevails_over_malformed_attache_relations_in_any_orde
                         }
                     },
                 );
-                w.u32(BAD_REL + crelation::TYPE_ID, cattache_relation::TYPE);
+                w.u32(BAD_REL + crelation::TYPE_ID, engine_sites::FixedToken::AttacheRelation.id());
                 match fault {
                     Fault::WrongVtable => {
                         w.u32(BAD_REL + crelation::FIRST_COUNTRY, 2);

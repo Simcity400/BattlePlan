@@ -5,7 +5,7 @@ use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Re
 use widget_models::card::{CardBuilder, CardModel, ItemLook};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, RowKey, Valid};
-use widget_data::{Format, TextValue, Value};
+use widget_data::{Bound, Format, Text, TextValue, Value};
 
 use crate::faction_goals_table::FACTION_OPTION;
 use crate::faction_pooled_strength::pick_faction;
@@ -16,6 +16,10 @@ pub const CHOOSE: &str = "Choose a country to see its faction's rules";
 const NO_NAME: &str = "The recording holds no name for this entry";
 const NO_SINCE: &str = "When this rule or upgrade began was not recorded";
 pub const LEAD: &str = "__faction";
+const UNNAMED_RULE: &str = "Unnamed Rule";
+const UNNAMED_UPGRADE: &str = "Unnamed Upgrade";
+const UNNAMED_PROJECT: &str = "Unnamed Project";
+const BETWEEN: &str = " \u{00b7} ";
 const READS: &[Read] = &[Read { dataset: &FACTION_RULES, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
@@ -24,6 +28,76 @@ fn text_cell(cell: &Cell, fallback: &str) -> TextValue {
         Cell::Text(text) => text.clone(),
         _ => TextValue::NotRecorded(reason(fallback)),
     }
+}
+
+fn named_or(cell: &Cell, unnamed: &str) -> TextValue {
+    match text_cell(cell, NO_NAME) {
+        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => TextValue::Partial { text: Text::new(unnamed).expect("a fixed name"), reason: why, bound: Bound::Partial },
+        other => other,
+    }
+}
+
+fn since_hour(cell: &Cell) -> Option<i32> {
+    match cell {
+        Cell::Value(value) => value.exact().and_then(|f| i32::try_from(f.trunc()).ok()),
+        _ => None,
+    }
+}
+
+struct Upgrade {
+    key: String,
+    title: TextValue,
+    sub: Option<TextValue>,
+    since: TextValue,
+}
+
+fn known_text(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Text(TextValue::Known(t)) => Some(t.as_str()),
+        _ => None,
+    }
+}
+
+fn upgrades_of(rows: &[(&str, &[Cell])], name_col: usize, sub_col: usize, since_col: usize) -> Vec<Upgrade> {
+    let mut entries: Vec<(Option<(String, String)>, Vec<usize>)> = Vec::new();
+    for (at, (key, cells)) in rows.iter().enumerate() {
+        let group = key.split_once("/member#").and_then(|(_, fields)| fields.rsplit('#').next());
+        let same = match (group, known_text(&cells[name_col]), known_text(&cells[sub_col])) {
+            (Some(group), Some(name), Some(sub)) if sub.contains(BETWEEN) => Some((name.to_owned(), group.to_owned())),
+            _ => None,
+        };
+        match entries.iter_mut().find(|(seen, _)| same.is_some() && *seen == same) {
+            Some((_, members)) => members.push(at),
+            None => entries.push((same, vec![at])),
+        }
+    }
+    entries
+        .into_iter()
+        .map(|(same, members)| {
+            let (key, cells) = rows[members[0]];
+            let unnamed = if key.contains("/programme#") { UNNAMED_PROJECT } else { UNNAMED_UPGRADE };
+            let title = named_or(&cells[name_col], unnamed);
+            let Some((name, _)) = same else {
+                let sub = match &cells[sub_col] {
+                    Cell::Text(sub) => Some(sub.clone()),
+                    _ => None,
+                };
+                return Upgrade { key: key.to_owned(), title, sub, since: since_text(&cells[since_col]) };
+            };
+            let split: Vec<(&str, &str)> = members.iter().filter_map(|&at| known_text(&rows[at].1[sub_col])?.rsplit_once(BETWEEN)).collect();
+            let group = split.first().map(|(_, group)| *group).filter(|group| split.iter().all(|(_, g)| g == group));
+            let mut words = split.iter().map(|(member, _)| *member).collect::<Vec<_>>().join(", ");
+            if let Some(group) = group.filter(|group| *group != name) {
+                words = format!("{words}{BETWEEN}{group}");
+            }
+            let earliest = members.iter().filter_map(|&at| since_hour(&rows[at].1[since_col])).min();
+            let since = match (members.len(), earliest) {
+                (1, _) | (_, None) => since_text(&cells[since_col]),
+                (_, Some(hour)) => widget_models::card::named(&format!("Since {}", format_day(hour))),
+            };
+            Upgrade { key: key.to_owned(), title, sub: Some(widget_models::card::named(&words)), since }
+        })
+        .collect()
 }
 
 fn since_text(cell: &Cell) -> TextValue {
@@ -85,7 +159,6 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     }
 
     let mut b = CardBuilder::new(hour, "Since", Format::Integer);
-    b.strong_titles();
     let members: Vec<(String, TextValue, Option<widget_data::Art>)> = match beside.of(&FACTIONS) {
         Some(Side::Read(m)) if m.missing.is_none() => {
             let t = &m.table;
@@ -113,19 +186,20 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     } else {
         b.section("__rules", widget_models::card::named("Rules")).tally(widget_models::card::named(&rules.len().to_string()));
         for (key, cells) in rules {
-            b.item(key, text_cell(&cells[name_col], NO_NAME)).figure("Since", since_text(&cells[since_col]));
+            b.item(key, named_or(&cells[name_col], UNNAMED_RULE)).figure("Since", since_text(&cells[since_col]));
         }
     }
 
+    let upgrades = upgrades_of(&upgrades, name_col, sub_col, since_col);
     if upgrades_unread.is_some() {
         b.section("__upgrades", widget_models::card::named("Upgrades"));
     } else {
         b.section("__upgrades", widget_models::card::named("Upgrades")).tally(widget_models::card::named(&upgrades.len().to_string()));
     }
-    for (key, cells) in upgrades {
-        let mut item = b.item(key, text_cell(&cells[name_col], NO_NAME)).figure("Since", since_text(&cells[since_col]));
-        if let Cell::Text(sub) = &cells[sub_col] {
-            item = item.sub(sub.clone());
+    for upgrade in upgrades {
+        let mut item = b.item(&upgrade.key, upgrade.title).figure("Since", upgrade.since);
+        if let Some(sub) = upgrade.sub {
+            item = item.sub(sub);
         }
         let _ = item;
     }
@@ -375,6 +449,26 @@ mod tests {
         let fk = crate::factions::key(CINDER);
         assert_eq!(since(40, &format!("{fk}/rule#1")), Cell::Value(Value::known(widget_data::Fixed::from(10))), "a rule enacted before a load that missed no hours keeps its start hour after it");
         assert!(matches!(since(40, &format!("{fk}/rule#0")), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "one held when the branch began still has no start date");
+    }
+
+    #[test]
+    fn member_contributions_of_one_upgrade_read_as_one_row_naming_each_member_and_an_unnamed_project_is_named() {
+        let text = |s: &str| Cell::Text(TextValue::Known(widget_data::Text::new(s).unwrap()));
+        let hour = |h: i64| Cell::Value(Value::known(widget_data::Fixed::from(h)));
+        let rows: Vec<(String, Vec<Cell>)> = vec![
+            ("f/programme#0".to_owned(), vec![Cell::Text(TextValue::NotRecorded(dataset::rows::reason("The project has no name"))), text("Shared programme"), hour(30)]),
+            ("f/member#1#1#9".to_owned(), vec![text("Manpower Contribution"), text("Aldenmark \u{b7} Manpower Contribution"), hour(20)]),
+            ("f/member#2#2#9".to_owned(), vec![text("Manpower Contribution"), text("Bexmark \u{b7} Manpower Contribution"), hour(5)]),
+            ("f/member#3#3#8".to_owned(), vec![text("Plate"), text("Corvia \u{b7} Armor Corps"), hour(7)]),
+        ];
+        let borrowed: Vec<(&str, &[Cell])> = rows.iter().map(|(k, c)| (k.as_str(), c.as_slice())).collect();
+        let shown = upgrades_of(&borrowed, 0, 1, 2);
+        let read = |t: &TextValue| t.text().map(|t| t.as_str().to_owned());
+        assert_eq!(shown.iter().map(|u| u.key.as_str()).collect::<Vec<_>>(), ["f/programme#0", "f/member#1#1#9", "f/member#3#3#8"], "two members' Manpower Contribution read as one row");
+        assert!(matches!(&shown[0].title, TextValue::Partial { text, .. } if text.as_str() == UNNAMED_PROJECT), "an unnamed project takes a named fallback, never a dash");
+        assert_eq!(shown[1].sub.as_ref().and_then(read).as_deref(), Some("Aldenmark, Bexmark"), "naming each member once, without repeating the upgrade's own name");
+        assert_eq!(read(&shown[1].since).as_deref(), Some(format!("Since {}", format_day(5)).as_str()), "since the first member took it");
+        assert_eq!(shown[2].sub.as_ref().and_then(read).as_deref(), Some("Corvia \u{b7} Armor Corps"), "a group named apart from its upgrade keeps its name");
     }
 
     #[test]

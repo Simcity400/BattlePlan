@@ -52,7 +52,7 @@ pub static DATASET: Dataset = Dataset {
     open: |instance, facts| Box::new(MonthTotals::new(Scope::of(instance), facts.definitions.game_start().ok())),
 };
 
-const STRETCH_LATE: &str = "This stretch of the recording began after the month began, so the month's total is not known";
+const STRETCH_LATE: &str = "This history began after the month began, so the month's total is not known";
 const LAST_HOUR: &str = "The month's last hour was not read, so the month's total is not known";
 const TOO_LARGE: &str = "The month's spending is too large to hold";
 const WHOLE: u32 = u32::MAX;

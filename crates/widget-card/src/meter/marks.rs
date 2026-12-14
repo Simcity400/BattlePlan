@@ -1,6 +1,6 @@
 use scene_marks::{ClipId, Key, Node, Point, Rect, Role};
 use widget_core::ctx::Ctx;
-use widget_core::out::{Exit, Leave, Out, Slide, UNSCALED};
+use widget_core::out::{Out, Slide};
 use widget_core::paint::{band, focus_ring};
 use widget_core::states::{Nothing, nothing};
 
@@ -36,9 +36,7 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     let divide = model.spec.0.height != Height::Compact;
     out.members(model.rows.rows().iter().map(|r| Ids::of(&r.key).slot));
     for p in &l.visible {
-        let enter = l.arrived.contains(&p.ids.slot).then(|| (Point::new(0.0, p.top - p.height), UNSCALED));
-        let leave = Some(Leave { x: None, y: Some(Exit { member: p.ids.slot, to: l.extent, along: None }), fit: None });
-        let slot = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.top), offset: Point::new(0.0, offset), enter, leave, opacity: 1.0 });
+        let slot = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.top), offset: Point::new(0.0, offset), enter: None, leave: None, opacity: 1.0 });
         out.b.set_slot(slot);
         out.group(p.ids.group, p.stamp, |out| {
             let row = p.target(l.lane);

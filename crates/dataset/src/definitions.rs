@@ -1,6 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use engine_reference_values::fixed_tokens::FixedToken;
 use replay_data::rows::{TableId, VariantStatsRow};
 
 use crate::fold::{In, Input};
@@ -748,6 +749,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn ability_name_key(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn faction_upgrade_group_name_key(&self, _token: &str) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -1181,6 +1186,10 @@ impl Definitions {
         self.source()?.faction_upgrade_name_key(token)
     }
 
+    pub fn ability_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.ability_name_key(token)
+    }
+
     pub fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {
         self.source()?.faction_upgrade_group_name_key(token)
     }
@@ -1293,6 +1302,16 @@ impl Lexicon {
             None | Some([]) => Ok(None),
             Some(text) => std::str::from_utf8(text).map(Some).map_err(|_| "This name could not be read from the recording".to_owned()),
         }
+    }
+
+    pub fn fixed(&self, tokens: &In<'_>, token: FixedToken) -> Result<u32, String> {
+        let spelling = self.spelling(tokens, token.id())?.ok_or(token.unproven())?;
+        token.verify(spelling.as_bytes())?;
+        Ok(token.id())
+    }
+
+    pub fn fixed_all(&self, tokens: &In<'_>, rows: &[FixedToken]) -> Result<(), String> {
+        rows.iter().try_for_each(|&row| self.fixed(tokens, row).map(drop))
     }
 
     pub fn token_of(&mut self, tokens: &In<'_>, name: &[u8]) -> Result<Option<u32>, String> {

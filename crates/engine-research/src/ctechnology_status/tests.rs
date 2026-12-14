@@ -133,7 +133,7 @@ fn fixture() -> Vec<u8> {
     }
     for (pointer, technology, handle, index) in [
         (SLOT_A, TECHNOLOGY_A, 3_u32, 0_u32),
-        (SLOT_B, 0, cresearch_slot::IDLE_HANDLE, 1),
+        (SLOT_B, 0, engine_sites::FixedToken::IdleResearch.id(), 1),
     ] {
         put(
             &mut bytes,
@@ -249,7 +249,7 @@ fn full_census_preserves_native_widths_holes_and_independent_inventory() {
         ),
         (0, 1, 0)
     );
-    assert_eq!(slots[1].technology_handle, cresearch_slot::IDLE_HANDLE);
+    assert_eq!(slots[1].technology_handle, engine_sites::FixedToken::IdleResearch.id());
     assert_eq!((slots[0].database_index, slots[1].database_index), (3, 0));
     assert_eq!(slots[0].research_speed_raw, 5_123_456_789);
     assert_eq!(slots[0].banked_days_raw, -5_234_567_890);

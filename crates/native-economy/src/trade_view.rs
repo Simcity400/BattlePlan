@@ -88,6 +88,7 @@ const fn matrix_look(value: &'static str, parts: &'static str, unit: &'static st
         drill: Some(matrix::Drill { title: "Trade Flows", noun: "Trade", unit, prefix: parts }),
         status: None,
         round,
+        axes: ("Exporter", "Importer"),
     }
 }
 

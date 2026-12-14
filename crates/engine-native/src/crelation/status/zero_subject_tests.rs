@@ -66,7 +66,7 @@ fn null_and_wrong_type_do_not_read_unreached_parties() {
 #[test]
 fn subject_parties_preserve_zero_alias_and_extreme_raw_references() {
     for parties in [[0, u32::MAX], [7, 0], [7, 71]] {
-        let bytes = fixture(csubject_relation::TYPE_VALUE, parties);
+        let bytes = fixture(engine_sites::FixedToken::SubjectRelation.id(), parties);
         let memory = SliceMemory {
             base: 0,
             bytes: &bytes,
@@ -74,7 +74,7 @@ fn subject_parties_preserve_zero_alias_and_extreme_raw_references() {
         assert_eq!(
             zero_subject_at(&memory, 0, STATUS, &mut ForwardZeroObservation::default()),
             Ok(ZeroSubjectInputs {
-                relation_type: Some(csubject_relation::TYPE_VALUE),
+                relation_type: Some(engine_sites::FixedToken::SubjectRelation.id()),
                 parties: Some(if parties[0] == 0 {
                     [Some(0), None]
                 } else {
@@ -87,7 +87,7 @@ fn subject_parties_preserve_zero_alias_and_extreme_raw_references() {
 
 #[test]
 fn reached_faults_are_independent_of_zero_war_and_never_become_null() {
-    let bytes = fixture(csubject_relation::TYPE_VALUE, [7, 71]);
+    let bytes = fixture(engine_sites::FixedToken::SubjectRelation.id(), [7, 71]);
     for (address, reason) in [
         (
             STATUS + SUBJECT_RELATION,
@@ -143,7 +143,7 @@ fn first_zero_skips_second_and_failed_first_can_preserve_a_known_second_zero() {
         ([0, 71], crelation::SECOND_COUNTRY, [Some(0), None], 0),
         ([7, 0], crelation::FIRST_COUNTRY, [None, Some(0)], 1),
     ] {
-        let bytes = fixture(csubject_relation::TYPE_VALUE, parties);
+        let bytes = fixture(engine_sites::FixedToken::SubjectRelation.id(), parties);
         let memory = Counting {
             memory: Fault {
                 bytes: &bytes,
@@ -153,7 +153,7 @@ fn first_zero_skips_second_and_failed_first_can_preserve_a_known_second_zero() {
             second: std::cell::Cell::new(0),
         };
         let value = ZeroSubjectInputs {
-            relation_type: Some(csubject_relation::TYPE_VALUE),
+            relation_type: Some(engine_sites::FixedToken::SubjectRelation.id()),
             parties: Some(expected),
         };
         assert_eq!(

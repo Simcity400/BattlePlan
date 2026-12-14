@@ -398,10 +398,15 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     for entry in factions {
         let fac_key = format!("fac:{}", entry.id);
         let fac_subject = crate::factions::key(entry.id);
-        let fac_paint = Paint::Series((entry.id % 20) as u8);
+        let fac_paint = widget_data::series::faction_paint(entry.id);
         let fac_name = entry.name;
         let active_count = entry.active;
-        let status = if entry.ongoing { widget_data::format::counted(active_count, "Member", "Members") } else { "Dissolved".to_owned() };
+        let former = entry.members.iter().filter(|member| !member.ongoing).count();
+        let status = match (entry.ongoing, former) {
+            (false, _) => "Dissolved".to_owned(),
+            (true, 0) => widget_data::format::counted(active_count, "Member", "Members"),
+            (true, _) => format!("{active_count} Current \u{b7} {former} Former"),
+        };
         let sub = match apart.get(&entry.id).and_then(TextValue::text) {
             Some(apart) => format!("{} \u{00b7} {status}", apart.as_str()),
             None => status,
@@ -744,7 +749,8 @@ mod tests {
         assert_eq!(leader_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Leader"));
         let tone = |lane: &str, id: &str| model.runs.row(&run_key(&format!("{cobalt_key}:{lane}"), id)).and_then(|r| widget_models::timeline::pick(widget_models::timeline::TONES, &r.cells[R::Tone.at()]));
         assert_eq!((tone("c:V00", "0@1"), tone("c:V05", "55@0")), (Some(Tone::Full), Some(Tone::Light)), "the leader is drawn solid and a member lighter, even while both hold");
-        assert_eq!(model.lanes.cell(cobalt_pos, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Members"), "a faction's second line counts its members");
+        assert_eq!(leader_run.cells[R::Paint.at()].paint(), Some(widget_data::series::faction_paint(COBALT)), "a faction draws in its one colour, the one the race and air superiority give it");
+        assert_eq!(model.lanes.cell(cobalt_pos, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Current \u{b7} 1 Former"), "a faction's second line counts its current members apart from the former ones it lists");
         assert!(model.lanes.cell(cobalt_pos, L::Swatch.at()).paint().is_none(), "a faction's row is its name, with no swatch");
         let member = model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).unwrap();
         assert_eq!(model.lanes.cell(member, L::Blank.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some(NOT_MEMBER), "a member lane's hours outside its membership answer Not a member");

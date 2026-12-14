@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
     name: "intelligence.operations-log",
-    version: 6,
+    version: 7,
     title: "Espionage operations",
     shape: Shape::Log,
     key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions, amended as its preparation, execution, completion or disappearance is recorded, across a load too by the game's operation id, which the save keeps",
@@ -153,8 +153,8 @@ fn completion_description(error: Option<i64>, bytes: Option<&[u8]>) -> Result<St
 fn format_outcome(desc: Result<String, String>, bonus: Result<Option<bool>, String>, detected: Result<Option<bool>, String>) -> TextValue {
     let mut parts: Vec<String> = Vec::new();
     let mut first_why: Option<String> = None;
-    match desc {
-        Ok(text) => parts.push(text),
+    match desc.and_then(|text| content_reader_localisation::localisation::plain_text(&text).map_err(|why| format!("This operation's description holds {why}"))) {
+        Ok(text) => parts.push(text.split_whitespace().collect::<Vec<_>>().join(" ")),
         Err(why) => {
             first_why.get_or_insert(why);
         }

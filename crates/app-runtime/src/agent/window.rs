@@ -180,7 +180,7 @@ pub fn answer(agents: &mut Agents, mut live: Live<'_>, call: Call) {
     }
     live.lease = agents.active().is_some();
     live.shell.agent = agents.active().map(str::to_owned);
-    let mut operator = Operator::with(live, std::mem::take(&mut agents.memory));
+    let mut operator = Operator::with(&mut live, std::mem::take(&mut agents.memory));
     let progress = |value| call.progress(value);
     let mut ctx = super::Ctx { progress: &progress, cancel: &call.cancel, local: Some(&mut operator), started: None };
     let reply = super::execute(&request, &mut ctx);

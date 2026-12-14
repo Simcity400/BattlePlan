@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use widget_core::date::{format_day, format_hour_span};
+use widget_core::date::{format_date_range, format_day, format_hour_span};
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, Row, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue};
@@ -21,9 +21,8 @@ pub const STARTED: &str = "Started";
 pub const ENDED: &str = "Ended";
 pub const ON: &str = "On";
 pub const STATUS: &str = "Status";
-pub const FROM: &str = "From";
-pub const TO: &str = "To";
 pub const SINCE: &str = "Since";
+pub const DURATION: &str = "Duration";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -272,15 +271,16 @@ pub fn fact_row(label: &str, t: &TextValue) -> TipRow {
     TipRow::new(label, if f.look == Look::Figure && f.reason.is_none() { TipValue::Text(f.drawn) } else { TipValue::of(&f) })
 }
 
-pub fn blank_rows(status: &TextValue, (first, end): (i32, i32), hour: i32) -> Vec<TipRow> {
-    let mut rows = vec![fact_row(STATUS, status)];
-    if end > hour {
-        rows.push(TipRow::of(SINCE, &said(&dated(first, None), SINCE)));
-    } else {
-        rows.push(TipRow::of(FROM, &said(&dated(first, None), FROM)));
-        rows.push(TipRow::of(TO, &said(&dated(end.saturating_sub(1), None), TO)));
+pub fn span_said(start: i32, last: Option<i32>) -> String {
+    match last {
+        Some(last) => format_date_range(start, last),
+        None => format!("{SINCE} {}", format_day(start)),
     }
-    rows
+}
+
+pub fn blank_said(status: &TextValue, (first, end): (i32, i32), hour: i32) -> String {
+    let span = span_said(first, (end <= hour).then(|| end.saturating_sub(1)));
+    format!("{} \u{b7} {span}", said(status, STATUS).drawn)
 }
 
 impl RunFacts<'_> {
@@ -312,6 +312,13 @@ impl RunFacts<'_> {
 
     pub fn shown(&self) -> Shown {
         [self.start_shown(), self.end_shown()].into_iter().find(|s| *s != Shown::Exact).unwrap_or(Shown::Exact)
+    }
+
+    pub fn span(&self) -> String {
+        span_said(self.start, match self.shape {
+            Shape::Event => Some(self.start),
+            Shape::Bar => self.end,
+        })
     }
 
     pub fn label_said(&self) -> Option<Formatted> {
@@ -359,14 +366,19 @@ impl RunFacts<'_> {
         let ended = said(&self.ended(), ENDED);
         let exact = |f: &Formatted| f.look == Look::Figure && f.reason.is_none();
         match self.shape {
+            Shape::Event if exact(&began) => {}
             Shape::Event => rows.push(TipRow::of(ON, &said(&self.began(), ON))),
             Shape::Bar if exact(&began) && exact(&ended) => {
                 let end = self.end.map_or(hour, |e| e).saturating_add(1);
-                rows.push(TipRow::new(format!("{} \u{2013} {}", began.drawn, ended.drawn), TipValue::Text(widget_core::date::lasted(end.saturating_sub(self.start)))));
+                rows.push(TipRow::new(DURATION, TipValue::Text(widget_core::date::lasted(end.saturating_sub(self.start)))));
             }
             Shape::Bar => {
-                rows.push(TipRow::of(STARTED, &began));
-                rows.push(TipRow::new(ENDED, if self.ongoing() { TipValue::Text(ended.drawn) } else { TipValue::of(&ended) }));
+                if !exact(&began) {
+                    rows.push(TipRow::of(STARTED, &began));
+                }
+                if !self.ongoing() && !exact(&ended) {
+                    rows.push(TipRow::new(ENDED, TipValue::of(&ended)));
+                }
             }
         }
         rows.extend(self.facts.iter().map(|(label, t)| fact_row(label, t)));

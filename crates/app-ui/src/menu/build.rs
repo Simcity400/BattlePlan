@@ -567,6 +567,15 @@ impl<'u> Menu<'u> {
         true
     }
 
+    pub fn reveal_top(&mut self, key: Id) -> bool {
+        let Some(scroll) = self.scrolls.last().copied() else { return true };
+        let (Some(placed), Some(view)) = (self.prev.get(key), self.prev.scroll(scroll)) else { return false };
+        let top = view.offset + placed.rect.y0 - view.view.y0;
+        set_offset(&self.ctx(), scroll, top.clamp(0.0, (view.content - view.view.height()).max(0.0)));
+        self.ctx().request_repaint();
+        true
+    }
+
     pub fn prev_scroll(&self, id: Id) -> Option<(f32, f32, f32)> {
         self.prev.scroll(id).map(|scrolled| (scrolled.offset, scrolled.content, scrolled.view.height()))
     }

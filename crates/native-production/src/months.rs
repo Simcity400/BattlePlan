@@ -52,7 +52,7 @@ pub const SCOPE: ParamSpec = ParamSpec {
 };
 
 pub const ABSENT: &str = "Nothing of this kind was spent this month";
-const STRETCH_START: &str = "The month began before this stretch of the recording while the recording was already counting spending, so the spending earlier in the month is not known";
+const STRETCH_START: &str = "The month began before this history while the recording was already counting spending, so the spending earlier in the month is not known";
 const RESTARTED: &str = "The recording restarted counting spending during the month, so this month's spending is not known";
 const BASE_MISSING: &str = "Spending at the end of the month before was not recorded, so this month's spending is not known";
 const UNRESOLVED: &str = "Some designs\u{2019} equipment kinds are not recorded, so this month's spending is not known exactly";

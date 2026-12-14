@@ -1,4 +1,4 @@
-use super::{Report, complete, invalid, required_country_tag};
+use super::{FixedToken, Report, complete, fixed_id, invalid, required_country_tag};
 use content_reader_save::{Save, naval_management as saved};
 use replay_data::rows::CountryRow;
 use replay_data::rows::tables;
@@ -215,9 +215,7 @@ fn tasks(
         match expected.composition.as_ref() {
             None => missing(report, format!("{label}.ai_taskforce_composition")),
             Some(composition) => {
-                let selected = if row.composition_token
-                    == engine_native_naval::naval_management::NO_AI_COMPOSITION_TOKEN
-                {
+                let selected = if row.composition_token == fixed_id(tokens, FixedToken::Unselected)? {
                     None
                 } else {
                     Some(tokens.get(&row.composition_token).copied().ok_or_else(|| {
@@ -475,6 +473,10 @@ mod tests {
     use replay_data::rows::*;
     use replay_frame::frame::Metrics;
     use replay_frame::frame::TableView;
+
+    fn unselected() -> BTreeMap<u32, &'static [u8]> {
+        BTreeMap::from([(FixedToken::Unselected.id(), b"undefined".as_slice())])
+    }
     fn frame() -> DecodedFrame {
         DecodedFrame {
             branch: 1,
@@ -599,7 +601,7 @@ mod tests {
                     task_force: task,
                     repair_mode: 3,
                     repair_split: 1,
-                    composition_token: engine_native_naval::naval_management::NO_AI_COMPOSITION_TOKEN,
+                    composition_token: FixedToken::Unselected.id(),
                     ..Default::default()
                 },
             ]));
@@ -721,7 +723,7 @@ mod tests {
             let run = |frame: &DecodedFrame, save: &Save| {
                 let mut report = Report::default();
                 report.record_country_emissions(save);
-                compare(frame, save, &links, &BTreeMap::new(), &mut report).unwrap();
+                compare(frame, save, &links, &unselected(), &mut report).unwrap();
                 report
             };
             let mut report = run(&frame, &save);
@@ -823,7 +825,7 @@ mod tests {
             );
             if aliases != 0 {
                 let mut unadmitted = Report::default();
-                assert!(compare(&frame, &save, &links, &BTreeMap::new(), &mut unadmitted).is_err());
+                assert!(compare(&frame, &save, &links, &unselected(), &mut unadmitted).is_err());
                 for field in [
                     "naval repair country RES",
                     "automated_homebase",
@@ -862,7 +864,7 @@ mod tests {
                         },
                     ]));
                 let mut strict = Report::default();
-                assert!(compare(&bad_queue, &save, &links, &BTreeMap::new(), &mut strict).is_err());
+                assert!(compare(&bad_queue, &save, &links, &unselected(), &mut strict).is_err());
                 assert!(
                     strict
                         .differences
@@ -930,7 +932,7 @@ mod tests {
             refit_variant: 11,
             refit_after_repair: 12,
             merge_after_repair: destination,
-            composition_token: engine_native_naval::naval_management::NO_AI_COMPOSITION_TOKEN,
+            composition_token: FixedToken::Unselected.id(),
         };
         *frame.tables[TableId::NavalRepairTaskForces.index()] =
             TableView::Complete(TableRows::NavalRepairTaskForces(vec![
@@ -943,7 +945,7 @@ mod tests {
             ]));
         let run = |frame: &DecodedFrame, saved: &saved::Pack| {
             let mut report = Report::default();
-            tasks(frame, saved, &BTreeMap::new(), &mut report).unwrap();
+            tasks(frame, saved, &unselected(), &mut report).unwrap();
             report
         };
         for fleet in [1, 2] {
@@ -1011,7 +1013,7 @@ mod tests {
         *frame.tables[TableId::TaskForces.index()] = TableView::Unavailable {
             reason: "synthetic task census fault".into(),
         };
-        assert!(tasks(&frame, &saved, &BTreeMap::new(), &mut Report::default()).is_err());
+        assert!(tasks(&frame, &saved, &unselected(), &mut Report::default()).is_err());
     }
 
     #[test]
@@ -1078,7 +1080,7 @@ mod tests {
                     refit_variant: 11,
                     refit_after_repair: 12,
                     merge_after_repair: 0,
-                    composition_token: engine_native_naval::naval_management::NO_AI_COMPOSITION_TOKEN,
+                    composition_token: FixedToken::Unselected.id(),
                 },
             ]));
         let rows = [2, 5]
@@ -1132,7 +1134,7 @@ mod tests {
             ));
         let run = |frame: &DecodedFrame, saved: &saved::Pack| {
             let mut report = Report::default();
-            tasks(frame, saved, &BTreeMap::new(), &mut report).unwrap();
+            tasks(frame, saved, &unselected(), &mut report).unwrap();
             composition(frame, saved, &mut report).unwrap();
             queues(frame, saved, &mut report).unwrap();
             ships(frame, saved, &mut report).unwrap();

@@ -305,6 +305,9 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     let all_opts = aces_view::DEFAULT.options([]).unwrap();
     let model = project(&all_opts, h4, &h4.population, &Beside::NONE, 4).unwrap();
     assert_eq!(model.len(), 3);
+    assert_eq!(model.spec().noun.as_ref().map(|(one, many)| (&**one, &**many)), Some(("Ace", "Aces")), "the foot counts aces, not the countries beside them");
+    let wing_col = model.column("wing").unwrap();
+    assert!((0..model.len()).all(|row| matches!(model.rows().cell(row, wing_col), widget_models::table::TableCell::Who(who) if who.note.is_none())), "the air wing is named alone; its aircraft are listed once, in the hover");
     assert!(!model.spec().warnings.is_empty());
     let since_idx = model.column("since").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(since_idx).unwrap(), widget_data::Direction::Descending)));
@@ -322,9 +325,13 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
         assert_eq!(model.column(key).is_some(), shown, "the default columns are the ace, country, air wing and ace since; {key} is {}", if shown { "one" } else { "in the hover" });
     }
     let tips: Vec<&str> = filtered.rows().info(0).tips.iter().map(|line| &*line.label).collect();
-    for label in ["Aircraft", "Became an Ace", "Status"] {
+    for label in ["Aircraft", "Status"] {
         assert!(tips.contains(&label), "the hover gives {label}: {tips:?}");
     }
+    assert!(!tips.contains(&"Became an Ace"), "the date is the Ace Since column's, never repeated under another name: {tips:?}");
+    let listed = |planes: &str| aces_view::aircraft_list(&TextValue::Known(widget_data::Text::new(planes).unwrap())).text().map(|t| t.as_str().to_owned());
+    assert_eq!(listed("Bf 109 \u{b7} Bf 109 \u{b7} Bf 109 \u{b7} Ju 87"), Some("Bf 109 \u{d7}3 \u{b7} Ju 87".to_owned()), "repeated aircraft are listed once with their count");
+    assert_eq!(listed("A \u{b7} B \u{b7} C \u{b7} D \u{b7} E"), Some("A \u{b7} B \u{b7} C \u{b7} +2 More".to_owned()), "and the list stops at three");
     let mennish = aces_view::DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
     let killed = project(&mennish, h4, &h4.population, &Beside::NONE, 4).unwrap();
     let lines: Vec<(String, Option<String>)> = killed.rows().info(0).tips.iter().map(|line| (line.label.to_string(), match &line.figure { widget_models::table::TipFigure::Text(text) => text.text().map(|t| t.as_str().to_owned()), widget_models::table::TipFigure::Value(..) => None })).collect();

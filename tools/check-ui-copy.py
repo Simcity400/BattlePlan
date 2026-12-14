@@ -26,6 +26,12 @@ word such as a table or type name, or a snake_case word such as a column key. A 
 documentation (a `ColumnSpec::new`, `Descriptor` or `ParamSpec`, and a `key`, `missing`, `meaning`
 or `title` field), an attribute, and the text of a panic, assertion, log line or `write!` are not
 reasons and are not read.
+
+The same sentences and labels, and those of the widget crates in WIDGET_SCANNED, may not carry the
+recording's own vocabulary (VOCABULARY: a stretch, read (only) in part, partly read, between reads, a dataset,
+an observation): missing data reads Not Recorded with its span. tools/ui-copy.allow lists the
+sentences that still do, one `<file> <word>` per line, so a new one is refused and a listed one
+that no longer appears fails as stale.
 """
 import argparse
 import importlib.util
@@ -67,6 +73,9 @@ DOC_TYPES = frozenset({"ColumnSpec", "Descriptor", "ParamSpec"})
 DOC_FIELDS = frozenset({"key", "missing", "meaning", "title"})
 PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 IDENTIFIER = re.compile(r"\b(?:[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[a-z][a-z0-9]*_[a-z0-9_]+|[A-Z][A-Z0-9]*_[A-Z0-9_]+)\b")
+VOCABULARY = re.compile(r"\b(?:stretch(?:es)?|read (?:only )?in part|(?:only )?partly read|between reads?|datasets?|observations?)\b", re.IGNORECASE)
+WIDGET_SCANNED = ("crates/widget-data/src", "crates/widget-core/src")
+ALLOW = "tools/ui-copy.allow"
 
 
 def scanned(root):
@@ -170,22 +179,53 @@ def unread(tokens):
     return out
 
 
-def reason_refusals(text):
-    """(line, identifier, sentence) for each sentence outside documentation, panics and tests that
-    names an identifier."""
+def sentences(text):
+    """(line, sentence) for each sentence or label (a string literal that starts with a capital or a
+    placeholder and holds a space) outside documentation, panics and tests."""
     tokens = LABELS.lex(text)
     skip = LABELS.test_spans(text)
     spans = unread(tokens)
-    out = []
     for i, (kind, value, offset) in enumerate(tokens):
         if kind != "string" or " " not in value.strip() or not (value[:1].isupper() or value[:1] == "{"):
             continue
         if any(x <= offset < y for x, y in skip) or any(x <= i <= y for x, y in spans):
             continue
-        found = IDENTIFIER.search(PLACEHOLDER.sub("", value))
-        if found:
-            out.append((text.count("\n", 0, offset) + 1, found.group(), value))
-    return out
+        yield text.count("\n", 0, offset) + 1, value
+
+
+def reason_refusals(text):
+    """(line, identifier, sentence) for each sentence outside documentation, panics and tests that
+    names an identifier."""
+    return [(line, found.group(), value) for line, value in sentences(text) if (found := IDENTIFIER.search(PLACEHOLDER.sub("", value)))]
+
+
+def vocabulary_refusals(text):
+    """(line, word, sentence) for each sentence or label that carries the recording's vocabulary."""
+    return [(line, found.group().lower(), value) for line, value in sentences(text) if (found := VOCABULARY.search(PLACEHOLDER.sub("", value)))]
+
+
+def allowed_vocabulary(root):
+    path = root / ALLOW
+    if not path.exists():
+        return set()
+    entries = (line.split("#", 1)[0].split() for line in path.read_text(encoding="utf-8").splitlines())
+    return {(entry[0], entry[1].lower()) for entry in entries if len(entry) >= 2}
+
+
+def vocabulary_scan(root):
+    files = list(reason_files(root))
+    for entry in WIDGET_SCANNED:
+        files += [file.relative_to(root) for file in sorted((root / entry).glob("**/*.rs")) if LABELS.checked(file.relative_to(root))]
+    allow = allowed_vocabulary(root)
+    seen, lines = set(), []
+    for relative in files:
+        for line, word, _ in vocabulary_refusals((root / relative).read_text(encoding="utf-8")):
+            key = (relative.as_posix(), word)
+            seen.add(key)
+            if key not in allow:
+                lines.append(f"{relative.as_posix()}:{line}: user text says {word!r}, the recording's own word; say what is not recorded and when (ADR 1397)")
+    lines += [f"{ALLOW}: stale entry {file} {word} matches no sentence" for file, word in sorted(allow - seen)]
+    return lines
 
 
 def reason_files(root):
@@ -219,7 +259,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
-    lines = scan(args.root) + reason_scan(args.root)
+    lines = scan(args.root) + reason_scan(args.root) + vocabulary_scan(args.root)
     for line in lines:
         print(line)
     if lines:

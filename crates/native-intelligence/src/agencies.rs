@@ -100,7 +100,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const NO_IDENTITY: u8 = 1;
 const NO_UPGRADE: &str = "No agency upgrade is in progress at this hour";
-const NO_AGENCY_YET: &str = "No intelligence agency yet";
+pub(crate) const NO_AGENCY_YET: &str = "No intelligence agency yet";
 pub const UPGRADE_NOT_RECORDED: &str = "This recording was made before the recorder kept agency upgrades";
 const UPGRADE_KEY_MISSING: &str = "The upgrade in progress has no recorded name";
 const UPGRADE_LEVEL_MISSING: &str = "The level of the upgrade in progress was not read because the agency's acquired upgrades were not";
@@ -182,10 +182,12 @@ fn defense_level_cell(raw: Option<i64>) -> Cell {
     }
 }
 
+const LEVEL_DECIMALS: u8 = 2;
+
 pub(crate) fn displayed_level(cell: &Cell) -> Option<Cell> {
     let Cell::Text(TextValue::Known(text)) = cell else { return None };
     let value = Fixed::parse(text.as_str()).ok()?;
-    let shown = widget_data::format::format_shown(value, &Format::Amount).ok()?;
+    let shown = widget_data::format::format_padded(value, LEVEL_DECIMALS).ok()?;
     if shown == text.as_str() {
         return None;
     }

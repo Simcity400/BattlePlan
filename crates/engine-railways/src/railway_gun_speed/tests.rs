@@ -250,8 +250,8 @@ fn railway_speed_rebuilds_current_graph_first_matches_and_zero_average_presence(
     fixture.values(
         VARIANT + MIO_BONUS + 8,
         &[
-            (MAXIMUM_SPEED_TOKEN, 30_000),
-            (MAXIMUM_SPEED_TOKEN, 800_000),
+            (engine_sites::FixedToken::MaximumSpeed.id(), 30_000),
+            (engine_sites::FixedToken::MaximumSpeed.id(), 800_000),
         ],
     );
     fixture.upgrade(2, 3_000, Some(8_000), 7_000);
@@ -276,7 +276,7 @@ fn postern_railway_speed_uses_the_new_stat_key_and_shifted_variant_bonuses() {
     fixture.put(VARIANT + 0x3f8, (DEFINITION as u64).to_le_bytes());
     fixture.put(DEFINITION + TYPE_STATS + 63 * 8, 100_000_i64.to_le_bytes());
     fixture.vtable(VARIANT + 0x498, MIO_VTABLE_RVA);
-    fixture.values(VARIANT + 0x4a0, &[(MAXIMUM_SPEED_TOKEN, 30_000)]);
+    fixture.values(VARIANT + 0x4a0, &[(engine_sites::FixedToken::MaximumSpeed.id(), 30_000)]);
     let bonus = fixture.bonus(900_000);
     fixture.values(bonus + 0x40, &[(62, 900_000), (63, 20_000)]);
     fixture.direct(&[bonus]);

@@ -1,22 +1,25 @@
 use dataset::State;
+use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW};
 use views::table::{Shown, TableLook, tipped};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_data::Direction;
 use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::{Direction, Text, TextValue, Value};
 use widget_models::table::TableModel;
 
-use crate::agencies::AGENCIES;
+use crate::agencies::{AGENCIES, NO_AGENCY_YET};
+use crate::agency_upgrades_view::NOT_CREATED;
 
 pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
 pub const RANK: OptionSpec = OptionSpec {
     name: "rank",
     label: "Top Countries By",
-    kind: OptionKind::Choice { choices: &[("defense", "Counter-Intelligence"), ("active", "Active Operatives"), ("maximum", "Maximum Operatives")], default: "defense" },
+    kind: OptionKind::Choice { choices: &[("defense", COUNTER_INTELLIGENCE), ("active", "Active Operatives"), ("maximum", "Maximum Operatives")], default: "defense" },
 };
+const CI: &str = "CI";
+const COUNTER_INTELLIGENCE: &str = "Counter-Intelligence";
 pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include Agencies Not Created", kind: OptionKind::Toggle { default: false } };
 const OPTIONS: &[OptionSpec] = &[TOP, RANK, UNCREATED, FOLLOW, COUNTRIES];
-const TIPS: &[&str] = &["status"];
 const OPERATIVES: Shown = Shown::OutOf { value: "active", of: "maximum", label: Some("Operatives"), tips: &[] };
 const READS: &[Read] = &[Read { dataset: &AGENCIES, params: &[] }, views::series::LABELS];
 
@@ -24,17 +27,17 @@ const TABLE_LOOK: TableLook = TableLook {
     who: "Country",
     countries: true,
     shown: &[
-        Shown::Text("agency"),
-        Shown::Figure("upgrades"),
         Shown::Sorted { shown: &Shown::Text("defense"), by: "defense-level" },
         OPERATIVES,
+        Shown::Text("agency"),
+        Shown::Figure("upgrades"),
     ],
     sort: Some(("defense", Direction::Descending)),
     ranked: false,
     absent: "The recording holds no agency reading for this country at this hour.",
     missing: "The dataset holds no intelligence agency readings",
     empty: "No Intelligence Agencies",
-    hints: &[],
+    hints: &[("defense", COUNTER_INTELLIGENCE)],
     noun: None,
     words: &[],
     why: None,
@@ -43,10 +46,10 @@ const TABLE_LOOK: TableLook = TableLook {
 const BY_ACTIVE: TableLook = TableLook { sort: Some(("active", Direction::Descending)), ..TABLE_LOOK  };
 const BY_MAXIMUM: TableLook = TableLook {
     shown: &[
-        Shown::Text("agency"),
-        Shown::Figure("upgrades"),
         Shown::Sorted { shown: &Shown::Text("defense"), by: "defense-level" },
         Shown::Sorted { shown: &OPERATIVES, by: "maximum" },
+        Shown::Text("agency"),
+        Shown::Figure("upgrades"),
     ],
     sort: Some(("active", Direction::Descending)),
     ..TABLE_LOOK
@@ -54,17 +57,27 @@ const BY_MAXIMUM: TableLook = TableLook {
 
 fn shown_agencies(state: &State, options: &Options) -> Result<State, String> {
     let t = &state.table;
-    let status = t.column("status").ok_or_else(|| TABLE_LOOK.missing.to_owned())?;
-    let defense = t.column("defense").ok_or_else(|| TABLE_LOOK.missing.to_owned())?;
+    let column = |key: &str| t.column(key).ok_or_else(|| TABLE_LOOK.missing.to_owned());
+    let [status, defense, agency] = [column("status")?, column("defense")?, column("agency")?];
+    let figures = [column("upgrades")?, column("active")?, column("maximum")?, column("defense-level")?];
     let all = options.toggle(UNCREATED.name);
     let followed: Vec<&RowKey> = options.country(FOLLOW.name).map(|tag| dataset::rows::holders(t, tag).collect()).unwrap_or_default();
-    let mut kept = Table::new(t.columns().to_vec());
+    let mut columns = t.columns().to_vec();
+    columns[defense].label = std::sync::Arc::from(CI);
+    let mut kept = Table::new(columns);
     for (at, row) in t.rows().iter().enumerate() {
-        if !all && !matches!(t.cell(at, status), Cell::Empty) && !followed.contains(&&row.key) {
+        let created = matches!(t.cell(at, status), Cell::Empty);
+        if !all && !created && !followed.contains(&&row.key) {
             continue;
         }
         let mut cells = row.cells.clone();
-        if let Some(level) = crate::agencies::displayed_level(t.cell(at, defense)) {
+        if !created {
+            cells[agency] = Cell::Text(TextValue::Known(Text::new(NOT_CREATED).expect("fixed word")));
+            cells[defense] = Cell::Text(TextValue::NotApplicable(reason(NO_AGENCY_YET)));
+            for figure in figures {
+                cells[figure] = Cell::Value(Value::NotApplicable(reason(NO_AGENCY_YET)));
+            }
+        } else if let Some(level) = crate::agencies::displayed_level(t.cell(at, defense)) {
             cells[defense] = level;
         }
         kept.push(row.key.clone(), cells).map_err(|e| format!("{e:?}"))?;
@@ -79,7 +92,7 @@ fn agencies_table(options: &Options, state: &State, population: &Population, bes
         _ => &TABLE_LOOK,
     };
     let shown = shown_agencies(state, options).map_err(views::not_recorded)?;
-    tipped(look, TIPS, options, &shown, population, beside, hour)
+    tipped(look, &[], options, &shown, population, beside, hour)
 }
 
 

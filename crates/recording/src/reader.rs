@@ -49,6 +49,8 @@ pub struct ReaderMemory {
     pub directory: u64,
     pub cache: u64,
     pub cache_cap: u64,
+    pub block_cache: u64,
+    pub block_cache_cap: u64,
     pub materialised: u64,
     pub materialised_cap: u64,
     pub kept: u64,
@@ -255,6 +257,24 @@ impl Reader {
         false
     }
 
+    pub fn log_amended_rows(&self, line: &Line, table: TableId, hours: std::ops::RangeInclusive<Hour>) -> Option<Vec<(RunId, u64, u16)>> {
+        let (first, last) = (*hours.start(), *hours.end());
+        let mut out = Vec::new();
+        if first > last {
+            return Some(out);
+        }
+        for stretch in line.stretches.iter() {
+            if stretch.last < first || stretch.first > last {
+                continue;
+            }
+            let lo = stretch.first.max(first);
+            let hi = stretch.last.min(last);
+            let rows = self.inner.source.amended_rows(stretch.run, table, lo..=hi).ok()??;
+            out.extend(rows.into_iter().map(|(row, field)| (stretch.run, row, field)));
+        }
+        Some(out)
+    }
+
     pub fn file(&self) -> Option<&RecordingFile> {
         self.inner.source.file()
     }
@@ -282,6 +302,7 @@ impl Reader {
             priors.bytes = 0;
         }
         self.inner.cache.trim_to(1 << 20);
+        self.inner.source.release_inactive_caches();
         self.facts().release_deferred();
         crate::release_scratch();
         replay_columnar::unit::reader::release_spare();
@@ -295,10 +316,12 @@ impl Reader {
             (lanes.held(), lanes.own(), lanes.decoders(), lanes.kept())
         };
         let cache = cache.held().saturating_sub(directory) + decoders;
+        let block_cache = self.inner.source.cache_bytes() as u64;
+        let block_cache_cap = self.inner.source.cache_cap_bytes() as u64;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
         let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();
-        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, kept_epochs, followed_own, lexicons, facts, marks }
+        ReaderMemory { directory, cache, cache_cap, block_cache, block_cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, kept_epochs, followed_own, lexicons, facts, marks }
     }
 
     pub fn spread<T: Send, R: Send>(&self, items: Vec<T>, work: impl Fn(T) -> R + Sync + Send) -> Vec<R> {

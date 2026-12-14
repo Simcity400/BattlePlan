@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(shown(&line), "61.7", "five recorded decimals are cut to the one the game shows");
         assert!(line.strong && !panzer.strong, "higher soft attack wins");
         assert_eq!((panzer.note.as_ref().map(|n| n.as_str()), panzer.note_tone), (Some("\u{2212}6.6"), Tone::Negative));
-        assert_eq!(figure(&model, "stat:hardness", "202").note.as_ref().map(|n| n.as_str()), Some("+74.5%"), "a percent stat's difference is shown in percent");
+        assert_eq!(figure(&model, "stat:hardness", "202").note.as_ref().map(|n| n.as_str()), Some("+74.5 pp"), "a percent stat's difference is shown in points");
         let manpower = figure(&model, "stat:manpower", "202");
         assert_eq!(manpower.note_tone, Tone::Secondary, "a stat the game gives no direction has a neutral difference");
         assert!(!figure(&model, "stat:manpower", "101").strong && !manpower.strong, "and no best");
@@ -269,8 +269,7 @@ mod tests {
         assert_eq!(dynamic, [Some(BandPart::First), Some(BandPart::Last)], "a dynamic template's combat stats fold into one column band");
         assert!(matches!(figure(&model, "stat:speed", "303").value, Value::NotRecorded(_)));
         assert!(figure(&model, "stat:manpower", "303").band.is_none(), "its recorded manpower is still compared");
-        let band = model.rows().position(&RowKey::new("band:fuel-usage")).expect("a stat no template records folds into a band row");
-        assert!(model.rows().info(band).band.is_some());
-        assert!(model.rows().position(&RowKey::new("stat:fuel-usage")).is_none(), "never a row of zeros");
+        assert!(model.rows().position(&RowKey::new("stat:fuel-usage")).is_none(), "a stat no template records is never a row of zeros");
+        assert_eq!(model.spec().end_note.as_deref(), Some("4 Templates \u{b7} 1 Not At This Date \u{b7} Fuel Usage Not Recorded"), "it is said once, in the foot");
     }
 }

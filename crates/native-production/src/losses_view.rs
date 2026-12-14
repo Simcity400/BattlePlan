@@ -92,6 +92,14 @@ fn branch_of(key: &str) -> &'static str {
     }
 }
 
+fn spent_on(factory: &str) -> Option<&'static str> {
+    match factory {
+        DOCKYARDS => Some("Dockyard IC Lost"),
+        MILITARY => Some("Military Factory IC Lost"),
+        _ => None,
+    }
+}
+
 fn factory_of(branch: &str) -> &'static str {
     match branch {
         NAVAL => DOCKYARDS,
@@ -181,7 +189,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
             (l.cause.clone(), l.cause_name.clone(), order)
         } else {
             let f = factory_of(l.branch);
-            (f.to_owned(), f.to_owned(), factory_order(f))
+            (f.to_owned(), spent_on(f).unwrap_or(BRANCH_NOT_RECORDED).to_owned(), factory_order(f))
         };
         let top = tree.entry((top_order, top_key)).or_insert_with(|| (top_name, BTreeMap::new()));
         let cat_key = if by_cause { (0, String::new()) } else { (l.category.0, l.category.1.clone()) };
@@ -246,7 +254,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
         let title = match name.as_str() {
             "In Combat" => "Losses In Combat".to_owned(),
             "By Attrition" => "Losses By Attrition".to_owned(),
-            n if by_cause => n.to_owned(),
+            n if by_cause || spent_on(&key).is_some() => n.to_owned(),
             n => format!("{n} Losses"),
         };
         parts.push(Part::new(key, Who::plain(&name), sum(&values)).title(title).children(children));

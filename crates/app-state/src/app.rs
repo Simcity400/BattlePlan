@@ -144,6 +144,12 @@ pub enum AppEvent {
     RetryArt,
 }
 
+impl AppEvent {
+    pub fn from_json(value: serde_json::Value) -> serde_json::Result<Self> {
+        serde_json::from_value(value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEffect {
     Campaign(Role, CampaignEffect),
@@ -738,6 +744,10 @@ impl App {
 
     pub fn room(&self) -> [u32; 2] {
         self.room
+    }
+
+    pub fn page_room(&self) -> crate::layout::Room {
+        crate::layout::Room::new(self.width as f32, self.grid)
     }
 
     pub fn interface_scale(&self) -> u16 {

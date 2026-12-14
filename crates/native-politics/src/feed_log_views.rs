@@ -9,7 +9,7 @@ use widget_data::date::{format_date_time, format_day};
 use widget_data::format::format_shown;
 use widget_data::model::{Cell, Valid};
 use widget_data::{Art, Fixed, Format, Text, TextValue, Value};
-use widget_models::table::{Figure, Icon, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_models::table::{Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
 use crate::feed_view::{COUNTRY_EVENT, EventShown, NEWS_EVENT, picture_of, shown_text};
@@ -20,6 +20,9 @@ pub const EVENT_DETAIL: &str = crate::feed_view::DETAIL;
 pub const VIEW: &str = "View";
 pub const SINCE_FIRED: &str = "Since Fired";
 pub const EXPIRES: &str = "Expires";
+pub const CHOSEN_AFTER: &str = "Chosen";
+pub const EXPIRED_AFTER: &str = "Expired";
+const THE_DAY_IT_FIRED: &str = "The day it fired";
 const UNDER_A_DAY: &str = "Under a day";
 const NOT_A_READING: &str = "The log holds no reading here";
 const HOURS_PER_DAY: i64 = 24;
@@ -97,11 +100,13 @@ fn hour_of(cell: &Cell, born: i32) -> i32 {
 fn status(cell: &Cell) -> Status {
     let word = text(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
-        Some(feed_logs::ACTIVE) => (StatusMark::Dot, Tone::Positive),
-        Some(feed_logs::AVAILABLE_WORD) => (StatusMark::Dot, Tone::Plain),
+        Some(feed_logs::ACTIVE) => (StatusMark::Half, Tone::Positive),
+        Some(feed_logs::AVAILABLE_WORD) => (StatusMark::Outline, Tone::Plain),
         Some(feed_logs::TAKEN | feed_logs::DONE | feed_logs::CHOSEN) => (StatusMark::Fill, Tone::Plain),
-        Some(feed_logs::FAILED_WORD) => (StatusMark::Outline, Tone::Negative),
-        Some(feed_logs::ABORTED_WORD | feed_logs::CANCELLED_WORD | feed_logs::TIMED_OUT_WORD | feed_logs::REMOVED_WORD | feed_logs::REENABLE_COOLDOWN_WORD) => (StatusMark::Outline, Tone::Grey),
+        Some(feed_logs::FAILED_WORD) => (StatusMark::Cross, Tone::Negative),
+        Some(feed_logs::ABORTED_WORD | feed_logs::CANCELLED_WORD | feed_logs::TIMED_OUT_WORD) => (StatusMark::Cross, Tone::Grey),
+        Some(feed_logs::REMOVED_WORD) => (StatusMark::Dash, Tone::Grey),
+        Some(feed_logs::REENABLE_COOLDOWN_WORD) => (StatusMark::Outline, Tone::Grey),
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
@@ -151,18 +156,6 @@ fn since(from: i32, hour: i32) -> String {
 
 fn known(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NOT_A_READING)), TextValue::Known)
-}
-
-fn icon_of(name: &TextValue, art: &Art) -> Option<Icon> {
-    let name = name.text().cloned().or_else(|| Text::new(art.short.as_ref()).ok())?;
-    Some(Icon { art: art.clone(), name, count: None })
-}
-
-fn token_tip(cell: &Cell) -> Option<TipLine> {
-    match cell {
-        Cell::Text(token @ TextValue::Known(_)) => Some(TipLine::text("Content Identity", token.clone())),
-        _ => None,
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -312,7 +305,6 @@ fn decision_tips(o: &dataset::log::Occurrence, hour: i32) -> Vec<TipLine> {
     if let Some(failed) = o.children.iter().find(|child| word_of(&child.cells[decision::STATUS]) == Some(feed_logs::FAILED_WORD)) {
         tips.push(TipLine::text("Failure Observed", known(&format_date_time(failed.hour))));
     }
-    tips.extend(token_tip(&o.cells[decision::TOKEN]));
     tips
 }
 
@@ -321,12 +313,11 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").keep().id();
-    let kind = t.icons("kind", "Kind").unsortable().id();
     let name = t.who("decision", "Decision").keep().id();
+    let state = t.status("status", "Status").keep().id();
     let category = t.text("category", "Category").id();
     let countries = t.flags("countries", "Countries").id();
     let place = t.text("place", "Place").id();
-    let state = t.status("status", "Status").id();
     let left = t.figure_as("left", "Days Left", Format::Integer, Kind::Track).id();
     let spent = t.text("cost", "Cost").id();
     t.title(DECISIONS.title);
@@ -340,15 +331,14 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
         parties.extend(who(&labels, &cells[decision::ACTOR]));
         parties.extend(who(&labels, &cells[decision::TARGET]));
         let title = text(&cells[decision::NAME]);
-        let icons: Vec<Icon> = art_of(&cells[decision::ART]).filter(|_| artwork).and_then(|art| icon_of(&title, &art)).into_iter().collect();
+        let pictured = art_of(&cells[decision::ART]).filter(|_| artwork);
         let left_value = days_left(cells, hour);
         let bar = left_value.measured().and_then(|_| timer_share(cells, hour));
         let r = t
             .row(&key)
             .hour(when)
             .at(date, when)
-            .icons(kind, icons)
-            .who(name, Who::new(title))
+            .who(name, who_item(title, pictured))
             .text(category, text(&cells[decision::CATEGORY]))
             .flags(countries, parties)
             .text(place, text(&cells[decision::PLACE]))
@@ -364,7 +354,6 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
                 .parent(&key)
                 .hour(child.hour)
                 .at(date, child.hour)
-                .icons(kind, Vec::new())
                 .who(name, Who::new(text(&child.cells[decision::NAME])))
                 .text(category, text(&child.cells[decision::CATEGORY]))
                 .flags(countries, Vec::new())
@@ -418,7 +407,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let name = t.who("event", "Event").keep().id();
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
-    let option = t.text("choice", "Choice").id();
+    let option = t.text("choice", "Choice").keep().id();
     let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::NO_CHOICE)).id();
     let description = t.text("description", "Description").inapplicable(feed_logs::NOT_WRITTEN_WORD).id();
     let view = t.action("view", VIEW).id();
@@ -436,12 +425,12 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         let picked = choice_words(&state, text(&cells[choice::OPTION]));
         let timing = |at: i32, what: &str| {
             let days = day_of(at) - day_of(when);
-            let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
-            TipLine::text("Timing", known(&format!("{} \u{2192} {what} {} \u{b7} {after}", format_day(when), format_day(at))))
+            let after = if days > 0 { format!("{} after it fired", days_text(days)) } else { THE_DAY_IT_FIRED.to_owned() };
+            TipLine::text(what, known(&after))
         };
-        let mut tips = match &state {
-            ChoiceState::Chosen { at } => vec![timing(*at, "chosen")],
-            ChoiceState::Expired { at } => vec![timing(*at, "expired")],
+        let tips = match &state {
+            ChoiceState::Chosen { at } => vec![timing(*at, CHOSEN_AFTER)],
+            ChoiceState::Expired { at } => vec![timing(*at, EXPIRED_AFTER)],
             ChoiceState::Awaiting { due } => {
                 let mut tips = vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))];
                 tips.extend(due.map(|due| TipLine::text(EXPIRES, known(&expiry(due, hour)))));
@@ -450,7 +439,6 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             ChoiceState::Offers(TextValue::NotApplicable(_)) => Vec::new(),
             ChoiceState::Offers(_) => vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))],
         };
-        tips.extend(token_tip(&cells[choice::TOKEN]));
         let r = t
             .row(&key)
             .hour(when)
@@ -462,11 +450,11 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .text(description, text(&cells[choice::DESCRIPTION]))
             .tips(tips);
         let r = match event_shown(cells, &state, &labels) {
-            Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, &shown.subject()),
+            Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, "Event", &shown.subject()),
             None => r,
         };
         let r = match (&state, &cells[choice::RESOLVED]) {
-            (ChoiceState::Chosen { at } | ChoiceState::Expired { at }, _) => r.at(resolved, *at),
+            (ChoiceState::Chosen { at } | ChoiceState::Expired { at }, _) => r.date(resolved, Value::known(widget_data::Fixed::integer(i128::from(*at)))),
             (_, Cell::Value(absent)) => r.date(resolved, absent.clone()),
             _ => r,
         };

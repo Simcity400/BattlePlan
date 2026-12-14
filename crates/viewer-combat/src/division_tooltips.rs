@@ -421,10 +421,11 @@ impl Wars {
             .collect();
         let mut pairs = BTreeSet::new();
         let mut unlinked = false;
+        let war = engine_executable::fixed_tokens::FixedToken::WarRelation.id();
         for relation in relations
             .rows()
             .iter()
-            .filter(|row| row.type_id == engine_native::cwar_relation::TYPE && row.retired == 0)
+            .filter(|row| row.type_id == war && row.retired == 0)
         {
             match (
                 slots.get(&relation.first_country),

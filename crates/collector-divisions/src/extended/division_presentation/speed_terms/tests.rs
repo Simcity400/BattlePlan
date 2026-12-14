@@ -1358,7 +1358,7 @@ fn hostility_world() -> World {
             let relation = 0x58000 + index * 0x100;
             world.u64(tuple + crelation_status::WAR_RELATION, relation as u64);
             world.u64(relation, cwar_relation::VTABLE_RVA.0 as u64);
-            world.u32(relation + crelation::TYPE_ID, cwar_relation::TYPE);
+            world.u32(relation + crelation::TYPE_ID, engine_sites::FixedToken::WarRelation.id());
         }
     }
     world

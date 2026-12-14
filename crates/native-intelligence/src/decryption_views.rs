@@ -6,7 +6,7 @@ use views::common::{COUNTRIES, FOLLOW};
 use views::matrix::{MatrixLook, ORDER, Ranking, Status, matrix};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_data::format::{Shared, format_shared, shared_form};
+use widget_data::format::{Shared, format_shared, set_forms, shared_form};
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::heat::{Category, MatrixModel, Ramp, Scale};
@@ -35,7 +35,7 @@ const TOP: OptionSpec = OptionSpec { kind: OptionKind::Count { min: 1, max: 1_50
 const MATRIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 fn progress_scale() -> Scale {
-    Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100))
+    Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100)).unit(PROGRESS)
 }
 
 const BROKEN_KEY: &str = "broken";
@@ -68,6 +68,7 @@ pub const MATRIX_LOOK: MatrixLook = MatrixLook {
     drill: None,
     status: Some(Status { categories, of: status_of, value: PROGRESS }),
     round: None,
+    axes: ("Decryptor", "Target"),
 };
 
 const PROGRESS: &str = "Progress";
@@ -156,6 +157,17 @@ enum Bucket {
     Broken,
 }
 
+impl Bucket {
+    fn word(self) -> &'static str {
+        match self {
+            Bucket::Decrypting => "Decrypting",
+            Bucket::Paused => "Paused",
+            Bucket::BreakUnknown => "Not Known If Broken",
+            Bucket::Broken => BROKEN,
+        }
+    }
+}
+
 struct Row {
     key: String,
     bucket: Bucket,
@@ -196,8 +208,10 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     let chosen = options.countries(COUNTRIES.name);
     let filter_slots: BTreeSet<u32> = chosen.iter().flat_map(|tag| labels.slots(tag)).filter_map(|slot| u32::try_from(slot).ok()).collect();
 
-    let whole = shared_form(&amounts_format(), false);
-    let compact = shared_form(&amounts_format(), true);
+    let figures: Vec<widget_data::Fixed> = (0..state.table.len()).flat_map(|at| [amount_col, threshold_col].map(|c| state.table.cell(at, c).value().and_then(Value::measured))).flatten().collect();
+    let forms = set_forms(&figures, &amounts_format());
+    let whole = forms.first().copied().unwrap_or_else(|| shared_form(&amounts_format(), false));
+    let compact = forms.iter().find(|form| form.compacted()).copied().unwrap_or(whole);
     let mut rows: Vec<Row> = Vec::new();
     for (at, row) in state.table.rows().iter().enumerate() {
         if matches!(state.table.cell(at, to_col), Cell::Empty) {
@@ -244,7 +258,7 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     if let Some(why) = why {
         b.empty_because(NO_CIPHER_WORK, &why);
     }
-    b.max_label("Broken").note_label("Progress").chip_label(BROKEN);
+    b.max_label("Broken At").note_label("Progress").chip_label(BROKEN);
 
     let sections = [
         (Bucket::Decrypting, "decrypting", "Decrypting"),
@@ -253,11 +267,14 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         (Bucket::Broken, "broken", "Cipher broken"),
     ];
     let max = Value::known(Fixed::integer(100));
+    let counted = |kind: Bucket| rows.iter().filter(|r| r.bucket == kind).count();
+    let mut led = false;
     for (kind, key, title) in sections {
         let mut group: Vec<&Row> = rows.iter().filter(|r| r.bucket == kind).collect();
         if group.is_empty() {
             continue;
         }
+        let first = !std::mem::replace(&mut led, true);
         group.sort_by(|a, b| {
             let broke = |r: &Row| r.broke.as_ref().and_then(|(hour, _)| *hour);
             broke(b)
@@ -269,8 +286,11 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
                 .then_with(|| a.key.cmp(&b.key))
         });
         let count_text = format!("{}", group.len());
-        b.section(key, TextValue::Known(Text::new(title).expect("fixed section title")))
-            .count(TextValue::Known(Text::new(count_text.as_str()).expect("non-empty count")));
+        let others: Vec<String> = sections.iter().filter(|(other, ..)| *other != kind && first).filter_map(|&(other, _, _)| Some((counted(other), other)).filter(|(n, _)| *n > 0)).map(|(n, other)| format!("{n} {}", other.word())).collect();
+        let heading = b.section(key, TextValue::Known(Text::new(title).expect("fixed section title"))).count(TextValue::Known(Text::new(count_text.as_str()).expect("non-empty count")));
+        if !others.is_empty() {
+            heading.caption(TextValue::Known(Text::new(others.join(" \u{b7} ")).expect("counts are text")));
+        }
         if kind == Bucket::Broken {
             let mut owners: Vec<u32> = Vec::new();
             for row in &group {

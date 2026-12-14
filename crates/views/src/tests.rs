@@ -135,11 +135,12 @@ fn the_factories_race_ranks_its_dataset_by_the_chosen_options_and_a_bar_breaks_d
     assert_eq!((part("Used/civilian", "available"), part("Used/civilian", "consumer-goods"), part("Used/civilian", "to-others"), part("Used/military", "consumer-goods")), (Some(Fixed::integer(32)), Some(Fixed::integer(3)), Some(Fixed::integer(2)), Some(Fixed::ZERO)), "a use row holds where the built factories go, civilian uses on the civilian row only");
     let below = broken.spec.0.drill.as_ref().expect("the breakdown drills on");
     assert_eq!(below.trail.last().map(|into| &*into.title), Some("AAA"), "the breakdown names its country for the way back");
+    assert!(broken.spec.0.caption_right.as_deref().is_some_and(|said| said.starts_with("Built ")), "and carries the measure the race ranked, so its figure can be found in the parts: {:?}", broken.spec.0.caption_right);
     assert_eq!(below.part("Used/civilian").and_then(|into| into.view.clone()), Some(widget_data::drill::Sibling::new("sources", &[("country", "AAA"), ("group", "civilian"), ("side", "Used")])), "a breakdown bar opens its parts over time for that country, type and side");
     assert!(!part_labels(&broken).iter().any(|label| label == "to-overlord"), "a part no row holds is left out: {:?}", part_labels(&broken));
     let model = project(&options);
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["BBB", "CCC"]);
+    assert_eq!((keys, model.spec.0.top), (vec!["BBB", "CCC", "AAA"], Some(2)), "the race ranks every country and keeps its Top, which a widget with room draws more of");
     let value = model.rows.column(widget_models::bars::col::VALUE).unwrap();
     assert_eq!(model.rows.cell(0, value).value().and_then(Value::measured), Some(Fixed::integer(121)));
 }
@@ -608,7 +609,7 @@ fn a_lower_country_id_appearing_during_play_has_the_same_colour_and_order_after_
     assert_eq!(legend(&stepped), [("10".to_owned(), Paint::Series(10)), ("20".to_owned(), Paint::Series(0))], "lines are in key order and each colour is its key's");
     assert_eq!(legend(&projected), legend(&stepped), "projecting the same slice gives each country the colour and place stepping gave it");
     assert_eq!(*stepped, *projected, "the stepped model is the projected one");
-    assert_eq!(projected.spec().interpolation, widget_models::time_chart::Interpolation::Linear, "a lines chart draws plain lines even when its look holds its readings as steps");
+    assert_eq!(projected.spec().interpolation, widget_models::time_chart::Interpolation::Step, "a lines chart whose look holds its readings as steps draws them as steps");
 }
 
 #[test]
@@ -2465,9 +2466,9 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let mix_model = widget_models::bars::project(&mix_bind(&mix_opts), &army_state.table, 5).unwrap();
     assert_eq!(cell_of(&mix_model, "KAA#3", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(40)), "the mix follows the chosen measure, line battalions by default");
     assert_eq!(mix_model.rows.rows()[0].key.as_str(), "KAA#3", "rows run by their total");
-    let counted = widget_models::bars::project(&mix_bind(&mix_view.options([("showAs".to_owned(), OptionValue::Choice(Arc::from("count"))), ("barLabels".to_owned(), OptionValue::Toggle(false))]).unwrap()), &army_state.table, 5).unwrap();
-    assert!(!mix_model.spec.0.counts && mix_model.spec.0.segment_labels, "a new mix shows shares with labels on its bars");
-    assert!(counted.spec.0.counts && !counted.spec.0.segment_labels, "Show As Count and Labels On Bars reach the bars");
+    let shared = widget_models::bars::project(&mix_bind(&mix_view.options([("showAs".to_owned(), OptionValue::Choice(Arc::from("share"))), ("barLabels".to_owned(), OptionValue::Toggle(false))]).unwrap()), &army_state.table, 5).unwrap();
+    assert!(mix_model.spec.0.counts && mix_model.spec.0.segment_labels, "a new mix draws stacks as long as their totals, as every mix does, with each part's share on it");
+    assert!(!shared.spec.0.counts && !shared.spec.0.segment_labels, "Show As Share and Labels On Bars reach the bars");
     let manpower = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower")))]).unwrap()), &army_state.table, 5).unwrap();
     let said = manpower.spec.0.empty.as_ref().map(|e| (e.label(), e.why()));
     assert_eq!((manpower.rows.len(), said), (0, Some((crate::army_size::NO_BREAKDOWN, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())))), "a measure without parts says so in a short label instead of drawing grey bars, and why beneath it");

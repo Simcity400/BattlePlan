@@ -1264,6 +1264,6 @@ mod recorded_source_tests {
         assert_eq!(actual.owner_area, Recorded::Value(None));
         assert_eq!(moves.province(2).unwrap_err(), "province 2 is not recorded");
         let gap = world.core_gap().unwrap().to_string();
-        assert!(gap.contains("provinces: read only in part (7 rows missing)"), "{gap}");
+        assert!(gap.contains("provinces: only partly recorded (7 rows not recorded)"), "{gap}");
     }
 }

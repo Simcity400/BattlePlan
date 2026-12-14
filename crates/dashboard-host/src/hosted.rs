@@ -354,6 +354,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
     let exported = presentation.exported;
     FrameContent {
         title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
+        short: presentation.short.clone().filter(|_| presentation.title.is_none()),
         icon: presentation.icon.clone(),
         summary: None,
         country: presentation.country.clone(),
@@ -1056,12 +1057,16 @@ where
         }
     }
 
-    fn companion_room(&self, gap: f32) -> Option<widget_core::natural::Reserve> {
-        self.panel.companion_room(gap)
+    fn plate(&self, room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
+        self.panel.plate(room)
     }
 
-    fn set_reserve(&mut self, reserve: Option<widget_core::natural::Reserve>) {
-        self.panel.set_reserve(reserve);
+    fn set_plate(&mut self, plate: Option<widget_core::natural::Plate>) {
+        self.panel.set_plate(plate);
+    }
+
+    fn rows_in(&self) -> Option<u32> {
+        self.panel.rows_in()
     }
 
     fn band(&self) -> Option<Rect> {
@@ -1339,6 +1344,7 @@ where
         }
         self.panel.set_body(body);
         self.panel.set_frame(frame);
+        self.panel.set_hour(Some(decision.hour));
         self.panel.set_playback(decision.playback);
         self.decision = Some(decision);
         built
@@ -1349,9 +1355,13 @@ where
     }
 
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
-        let rebuilt = self.panel.rebuild(cx, if self.cut { Fades::NONE } else { fades });
+        let rebuilt = self.panel.rebuild(&self.input_context(cx), if self.cut { Fades::NONE } else { fades });
         self.work.rebuilt += u64::from(rebuilt);
         rebuilt
+    }
+
+    fn style_stale(&self, cx: &Ctx<'_>) -> bool {
+        self.panel.style_stale(cx)
     }
 
     fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {

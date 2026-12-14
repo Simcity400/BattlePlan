@@ -9,7 +9,7 @@ use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{Hour, rows::CountryRow, rows::ProductionLineRow, rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
 
-use super::{Report, TokenNames, complete, country_tag, daily_read, invalid, required_country_tag};
+use super::{Report, TokenNames, complete, country_tag, daily_read, invalid, required_country_tag, FixedToken, is_fixed, fixed_id};
 
 type ManpowerEntries = BTreeMap<(u64, u8), Vec<(u32, u32, i32)>>;
 
@@ -1394,7 +1394,7 @@ fn compare_token(
     writer: TokenWriter,
     report: &mut Report,
 ) -> io::Result<()> {
-    if id == engine_native_memory::cpdx_lexer::FIXED15_TOKEN && matches!(writer, TokenWriter::Token) {
+    if matches!(writer, TokenWriter::Token) && is_fixed(tokens, id, FixedToken::Fixed15Formatter).map_err(invalid)? {
         return Err(invalid(format!(
             "{label} uses reserved token 0x167; the token writer formats fixed15 rather than its lexical name"
         )));

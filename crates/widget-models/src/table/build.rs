@@ -450,8 +450,8 @@ impl RowMut<'_> {
         self.info(|i| i.reveal = Some(hour))
     }
 
-    pub fn detail(self, detail: &str, subject: &str) -> Self {
-        self.info(|i| i.detail = Some(Detail { detail: detail.into(), subject: subject.into() }))
+    pub fn detail(self, detail: &str, name: &str, subject: &str) -> Self {
+        self.info(|i| i.detail = Some(Detail { detail: detail.into(), name: name.into(), subject: subject.into() }))
     }
 
     pub fn country(self, tag: &str) -> Self {

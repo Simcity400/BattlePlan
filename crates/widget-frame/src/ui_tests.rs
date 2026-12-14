@@ -33,12 +33,13 @@ fn content() -> FrameContent {
         title: "Army size".into(),
         icon: Some(Art::new("icon:army", "A")),
         summary: Some("Ranked by divisions".into()),
-        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None, shown: None }),
+        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None, shown: None, pinned: false }),
         views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], ids: Vec::new(), current: 0 }),
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
         expand_key: None,
         expand_note: None,
+        short: None,
         measure: None,
         busy: false,
         window: None,
@@ -55,13 +56,25 @@ fn subject() -> Subject {
     Subject { subject: "naval losses".into(), things: "battles".into(), loading_label: None, pinned: true }
 }
 
+fn glyphs(t: &scene_marks::ShapedText) -> String {
+    t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()
+}
+
+fn folds_in_order(l: &frame::FrameLayout, w: i32) {
+    let folded = |c: FrameControl| l.folded.contains(&c);
+    assert!(!folded(FrameControl::Time) || w < 230 || (folded(FrameControl::ViewMenu) || l.controls.iter().all(|p| p.control != FrameControl::ViewMenu)) && l.icon.is_none(), "at {w} px the view and the widget icon go before the time: {:?}", l.folded);
+    assert!(!folded(FrameControl::Country) || folded(FrameControl::Time), "at {w} px the time folds before the country: {:?}", l.folded);
+    assert!(!folded(FrameControl::Measure) || folded(FrameControl::Country), "at {w} px the measure folds last: {:?}", l.folded);
+}
+
 #[test]
-fn the_header_collapses_in_its_four_stages_as_it_narrows() {
+fn the_header_folds_its_chips_in_one_order_before_its_title_gives_way() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let c = content();
+    let c = FrameContent { measure: Some("Divisions".into()), expand: Some(widget_core::Expand::Expand), ..content() };
     let mut stages = Vec::new();
+    let mut folded = 0;
     for w in (120..=900).rev().step_by(20) {
         let l = frame::layout(&c, w as f32, 300.0, true, &cx);
         stages.push(l.stage);
@@ -70,30 +83,70 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
         for p in &l.controls {
             assert!(p.hit.width() >= k.styles.frame.hit_target - 1e-3, "{:?} hit {:?}", p.control, p.hit);
         }
-        if l.stage == 0 {
-            assert!(l.summary.is_some());
-        } else {
-            assert!(l.summary.is_none());
-        }
+        assert_eq!(l.summary.is_some(), l.stage == 0, "at {w} px only the widest stage keeps the summary");
+        assert!(l.folded.len() >= folded, "at {w} px nothing comes back as the header narrows: {:?}", l.folded);
+        folded = l.folded.len();
+        folds_in_order(&l, w);
+        let (_, title) = l.title.as_ref().expect("a title");
+        assert!(!title.truncated || l.folded.contains(&FrameControl::Measure), "at {w} px the title is cut only once every chip has folded: {:?}", l.folded);
     }
     let mut sorted = stages.clone();
     sorted.sort_unstable();
     assert_eq!(stages, sorted, "stages only grow as the width falls");
     assert_eq!(stages.first(), Some(&0));
-    assert_eq!(stages.last(), Some(&crate::COUNTRY_FOLDED), "at the narrowest the country folds too, before the title is cut");
-    let tight = frame::layout(&c, 260.0, 300.0, true, &cx);
-    let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
-    assert_eq!(controls, vec![FrameControl::Country, FrameControl::Time, FrameControl::Menu], "the last full stage keeps the country and time icons and moves the view into the gear");
-    assert_eq!(tight.folded, vec![FrameControl::ViewMenu], "the gear offers what the header folded away");
-    assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "the last stage tightens left padding to 8");
-    assert_eq!(tight.controls.last().unwrap().rect.x1, 260.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
+    let wide = frame::layout(&c, 900.0, 300.0, true, &cx);
+    assert!(wide.folded.is_empty() && wide.measure.is_some(), "with room every chip shows: {:?}", wide.folded);
     let tiny = frame::layout(&c, 200.0, 300.0, true, &cx);
-    assert_eq!(tiny.controls.iter().map(|p| p.control).collect::<Vec<_>>(), vec![FrameControl::Country, FrameControl::Menu], "below 230 px the time folds into the gear too");
-    assert_eq!(tiny.folded, vec![FrameControl::ViewMenu, FrameControl::Time], "the gear offers the folded time");
-    assert!(tiny.icon.is_some(), "the widget icon stays while the title fits whole beside it");
-    let long = FrameContent { title: "Military Factory Spending".into(), ..content() };
-    let squeezed = frame::layout(&long, 200.0, 300.0, true, &cx);
-    assert!(squeezed.icon.is_none(), "the icon gives way only so that the title is not cut");
+    assert!(tiny.folded.contains(&FrameControl::Time) && tiny.folded.contains(&FrameControl::Expand), "below 230 px the time and Expand fold into the gear: {:?}", tiny.folded);
+    let tight = frame::layout(&c, 300.0, 300.0, true, &cx);
+    assert!(tight.controls.iter().any(|p| p.control == FrameControl::Expand), "from 230 px Expand stays");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 300.0 - k.styles.frame.tight_pad_right, "a compact header tightens its right padding");
+}
+
+#[test]
+fn a_long_title_keeps_its_words_and_falls_back_to_its_short_title_before_it_is_cut() {
+    crate::install();
+    let k = kit();
+    let f = &k.styles.frame;
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let top = CountryChip { label: "Top 10".into(), art: Some(widget_core::Icon::Globe.art()), count: Some(10), shown: None, pinned: false };
+    let whole = "Political Power Spending Breakdown";
+    let short = "PP Spending Breakdown";
+    for country in [content().country, Some(top.clone())] {
+        let c = FrameContent { title: whole.into(), short: Some(short.into()), country: country.clone(), measure: Some("Political Power".into()), expand: Some(widget_core::Expand::Expand), ..content() };
+        let bare = FrameContent { country: None, views: None, time: None, measure: None, icon: None, short: None, ..c.clone() };
+        let mut was_short = false;
+        for w in (f.fold_time_width as i32..=1000).rev().step_by(10) {
+            let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+            folds_in_order(&l, w);
+            assert!(l.controls.iter().any(|p| p.control == FrameControl::Expand), "at {w} px Expand stays");
+            let (_, title) = l.title.as_ref().expect("a title");
+            let text = glyphs(title);
+            let alone = frame::layout(&bare, w as f32, 300.0, true, &cx);
+            let fits_alone = !alone.title.as_ref().expect("a title").1.truncated;
+            if text == whole {
+                assert!(!title.truncated, "at {w} px the whole title shows whole");
+            } else if text == short {
+                assert!(!fits_alone, "at {w} px the short title shows only where the whole one cannot fit even with every chip folded");
+                assert!(title.truncated, "at {w} px the short title names the whole one on hover and to speech");
+                was_short = true;
+            } else {
+                let kept = text.strip_suffix('\u{2026}').unwrap_or_else(|| panic!("at {w} px a cut title ends in an ellipsis: {text:?}"));
+                assert!(kept.is_empty() || short.strip_prefix(kept).is_some_and(|rest| rest.starts_with(' ')), "at {w} px only the short title is cut, after a whole word: {kept:?}");
+                assert!(l.folded.contains(&FrameControl::Measure), "at {w} px a title is cut only once every chip has folded");
+            }
+            assert!(!was_short || text != whole, "at {w} px the whole title does not come back as the header narrows");
+            if let Some(chip) = l.controls.iter().find(|p| p.control == FrameControl::Country)
+                && country.as_ref() == Some(&top)
+            {
+                assert_eq!(chip.label.as_deref(), Some("10"), "at {w} px the Top chip is its globe and count");
+            }
+            if let Some(time) = l.controls.iter().find(|p| p.control == FrameControl::Time) {
+                assert!(matches!(&time.look, frame::Look::Chip { text: None, mark: Some(_), .. }), "at {w} px the live chip is its clock and dot alone");
+            }
+        }
+        assert!(was_short, "a title too long for the narrowest header shows its short title there");
+    }
 }
 
 #[test]
@@ -156,10 +209,7 @@ fn the_expand_button_sits_just_left_of_the_gear_clear_of_every_chip_down_to_230_
                 assert!(l.folded.contains(&FrameControl::Expand), "the gear offers it with the folded controls: {w} px {:?}", l.folded);
                 continue;
             }
-            if l.folded.contains(&FrameControl::Expand) {
-                assert!(at.is_none() && (c.time.is_none() || l.folded.contains(&FrameControl::Time)), "at {w} px Expand folds with the time, and only so the title is not cut: {:?}", l.folded);
-                continue;
-            }
+            assert!(!l.folded.contains(&FrameControl::Expand), "at {w} px Expand stays in the header: {:?}", l.folded);
             let at = at.unwrap_or_else(|| panic!("at {w} px the header keeps its Expand button"));
             let (button, gear) = (&l.controls[at], &l.controls[at + 1]);
             assert_eq!(gear.control, FrameControl::Menu, "at {w} px Expand is the last control before the gear");
@@ -185,7 +235,7 @@ fn the_expand_button_sits_just_left_of_the_gear_clear_of_every_chip_down_to_230_
 }
 
 #[test]
-fn the_header_keeps_its_title_whole_and_folds_the_measure_into_the_gear_before_the_view_compacts() {
+fn the_header_keeps_its_title_whole_and_names_its_measure_until_every_other_chip_has_folded() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
@@ -201,28 +251,20 @@ fn the_header_keeps_its_title_whole_and_folds_the_measure_into_the_gear_before_t
         }
         assert_ne!(measure, Some(false), "at {w} px the measure is never a second icon beside the gear: it is named or it is in the gear");
         if title.truncated {
-            assert!(measure.is_none() && view.is_none(), "at {w} px the title is cut only once the measure and view are in the gear");
-            assert!(l.icon.is_none() && l.controls.iter().all(|p| p.control == FrameControl::Menu), "at {w} px the title is cut only once the time, the icon and the country have gone too: {:?}", l.controls.iter().map(|p| p.control).collect::<Vec<_>>());
-            assert!(l.folded.contains(&FrameControl::Time) && l.folded.contains(&FrameControl::Country), "at {w} px the gear offers the folded time and country: {:?}", l.folded);
+            assert!(l.icon.is_none() && measure.is_none(), "at {w} px the title is cut only once the icon and every chip have gone");
         }
-        if !l.folded.contains(&FrameControl::Country) {
-            assert!(l.controls.iter().any(|p| p.control == FrameControl::Country), "at {w} px a country that has not folded stays in the header");
-        }
-        if view != Some(true) {
-            assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view compacts");
-        }
-        if view.is_none() {
-            assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view does");
+        if measure.is_none() {
+            assert!(view.is_none() && !l.controls.iter().any(|p| matches!(p.control, FrameControl::Country | FrameControl::Time)), "at {w} px the measure folds last: {:?}", l.folded);
         }
         assert_eq!(l.folded.contains(&FrameControl::Measure), measure.is_none(), "at {w} px the gear offers the measure exactly when the header folded it");
         assert_eq!(l.folded.contains(&FrameControl::ViewMenu), view.is_none(), "at {w} px and the view likewise");
         seen.push((measure, view));
     }
-    for want in [(Some(true), Some(true)), (None, Some(true)), (None, Some(false)), (None, None)] {
+    for want in [(Some(true), Some(true)), (Some(true), Some(false)), (Some(true), None), (None, None)] {
         assert!(seen.contains(&want), "the header passes through {want:?} as it narrows: {seen:?}");
     }
     let compact = frame::layout(&FrameContent { title: "Army Size".into(), measure: Some("Fielded Manpower".into()), ..content() }, 340.0, 300.0, true, &cx);
-    assert!(compact.measure.is_none() && compact.folded.contains(&FrameControl::Measure), "at 340 px the measure has no room for its name, so the gear offers it");
+    assert!(compact.measure.is_some() && !compact.folded.contains(&FrameControl::Measure), "at 340 px the measure keeps its name while other chips fold: {:?}", compact.folded);
     assert!(!compact.title.as_ref().is_some_and(|(_, t)| t.truncated), "and its title whole");
 }
 
@@ -260,7 +302,7 @@ fn the_view_switch_is_one_chip_naming_the_current_view_for_any_number_of_views_a
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { icon: widget_core::Icon::ChartLine, label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), ids: Vec::new(), current: 1 }), ..content() };
+    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { icon: widget_core::Icon::ChartLine, label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), ids: Vec::new(), current: 1 }), country: None, ..content() };
     let views = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().filter(|p| matches!(p.control, FrameControl::ViewMenu)).collect::<Vec<_>>();
     for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"], &["Race", "Lines", "Mix", "Table"]] {
         for width in [900.0, 420.0, 380.0] {
@@ -286,7 +328,7 @@ fn below_the_compact_width_every_header_chip_is_an_icon() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let held = FrameContent { time: Some(TimeChip::Held { hour: 24 * 365 * 4 }), ..content() };
-    let absent = FrameContent { country: Some(CountryChip { label: "Arvenia · Not at this date".into(), art: None, count: None, shown: None }), time: Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false }), ..content() };
+    let absent = FrameContent { country: Some(CountryChip { label: "Arvenia · Not at this date".into(), art: None, count: None, shown: None, pinned: false }), time: Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false }), ..content() };
     for c in [content(), held, absent] {
         let wide = frame::layout(&c, 900.0, 300.0, true, &cx);
         assert!(wide.controls.iter().any(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. })), "wide, the chips are named");
@@ -315,7 +357,7 @@ fn a_compact_country_chip_whose_flag_is_missing_keeps_the_country_name() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0).with_art(&Withheld);
-    let chip = |art: Art| FrameContent { measure: Some("Land".into()), country: Some(CountryChip { label: "Arvenia · Pinned".into(), art: Some(art), count: None, shown: None }), ..content() };
+    let chip = |art: Art| FrameContent { measure: Some("Land".into()), country: Some(CountryChip { label: "Arvenia · Pinned".into(), art: Some(art), count: None, shown: None, pinned: true }), ..content() };
     let country = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().find(|p| p.control == FrameControl::Country).expect("a country chip").look;
     let flagged = chip(Art::new("flag:ARV", "ARV"));
     let compacted = (k.styles.frame.compact_width as i32..=900).rev().step_by(10).map(|w| w as f32).find(|w| frame::layout(&flagged, *w, 300.0, true, &cx).stage >= 2).expect("a width where the header compacts");
@@ -1123,7 +1165,7 @@ fn glided_stack_labels_never_overlap_while_they_trade_places() {
     let build = |at_a: f32, at_b: f32| {
         let mut out: Out<()> = Out::new();
         out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
-        let item = |key, at| StackItem { key, x: 5.0, anchor: Tween::from(at), height: 10.0, leader: None };
+        let item = |key, at| StackItem { key, x: 5.0, anchor: Tween::from(at), height: 10.0, leader: None, tie: None };
         out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item(a, at_a), item(b, at_b)] });
         out.b.rect(Key::of("bar"), Rect::new(0.0, 0.0, 50.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         out.finish()
@@ -1148,6 +1190,47 @@ fn glided_stack_labels_never_overlap_while_they_trade_places() {
 }
 
 #[test]
+fn rows_whose_shown_figures_tie_keep_their_order_and_cue_nothing_until_the_figures_part() {
+    crate::install();
+    use widget_core::out::Ranked;
+    use scene_marks::{Color, Key, RectStyle};
+    let k = kit();
+    let row = |name: &'static str| Key::of(("row", name));
+    let rows = |hour: i32, places: &[(&'static str, u32, &str)]| {
+        let mut out: Out<()> = Out::new();
+        out.clock(hour);
+        for &(name, place, shown) in places {
+            let key = row(name);
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: None, leave: None, up: key.child("up"), down: key.child("down"), tie: Some(widget_core::pose::tie_of(shown)) });
+            for slot in [slots.up, slots.down] {
+                out.b.set_slot(slot);
+                out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+            }
+            out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let mut show = |hour: i32, places: &[(&'static str, u32, &str)], clock: &Clock, frames: usize| {
+        let (b, p) = rows(hour, places);
+        scene.reconcile(b, Fades::NONE);
+        for _ in 0..frames.max(1) {
+            pose.apply(&p, clock, &k.tokens, &mut scene);
+        }
+        (scene.transform(row("a")).unwrap().translate.y, scene.transform(row("b")).unwrap().translate.y, pose.cue(row("a")), pose.cue(row("b")))
+    };
+    show(10, &[("a", 0, "50%"), ("b", 1, "50%")], &Clock::still(0.0), 1);
+    let (a, b, cue_a, cue_b) = show(11, &[("b", 0, "50%"), ("a", 1, "50%")], &tick, 120);
+    assert_eq!((a, b), (0.0, 20.0), "two rows that still show the same figure keep the order they had, whichever leads underneath");
+    assert_eq!((cue_a, cue_b), (None, None), "and swapping places among themselves cues no rise or fall");
+    let (a, b, ..) = show(12, &[("b", 0, "51%"), ("a", 1, "50%")], &tick, 120);
+    assert_eq!((a, b), (20.0, 0.0), "once the figures part, the rows take their places");
+}
+
+#[test]
 fn ranked_rows_all_glide_to_their_places_crossing_enter_and_leave_just_below_the_list_and_a_jump_settles_without_a_cue() {
     crate::install();
     use widget_core::out::Ranked;
@@ -1167,7 +1250,7 @@ fn ranked_rows_all_glide_to_their_places_crossing_enter_and_leave_just_below_the
         let slide = below.then(|| places.len() as f32 * 20.0);
         for &(name, place) in places {
             let key = row(name);
-            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, up: key.child("up"), down: key.child("down") });
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, up: key.child("up"), down: key.child("down"), tie: None });
             for slot in [slots.up, slots.down] {
                 out.b.set_slot(slot);
                 out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
@@ -1271,7 +1354,7 @@ fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
         out.clock(10);
         for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
             let key = row(name);
-            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down") });
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down"), tie: None });
             out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
             out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         }
@@ -1404,7 +1487,7 @@ fn an_axis_fitted_to_the_largest_bar_grows_with_that_bar_so_the_others_never_shr
 }
 
 #[test]
-fn playback_crossfades_only_changed_digits_and_stops_on_a_cut() {
+fn playback_crossfades_only_changed_digits_and_cuts_a_change_that_lands_mid_fade() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
@@ -1427,6 +1510,7 @@ fn playback_crossfades_only_changed_digits_and_stops_on_a_cut() {
             .map(|(r, _)| (char::from_u32(r.color2).unwrap(), scene_marks::Color(r.color).a()))
             .collect::<Vec<_>>()
     };
+    let settle = Clock { dt: 1.0, ..tick };
     assert_eq!(step(1, "12", tick), [('1', 255), ('2', 255)]);
     let changed = step(2, "13", tick);
     assert!(matches!(changed[..], [('1', 255), ('3', 1..=254), ('2', 1..=254)]), "{changed:?}");
@@ -1436,15 +1520,17 @@ fn playback_crossfades_only_changed_digits_and_stops_on_a_cut() {
     assert_eq!(step(5, "15", Clock { reduced: true, ..tick }), [('1', 255), ('5', 255)]);
     step(6, "16", tick);
     assert_eq!(step(7, "17", Clock { reset: true, ..tick }), [('1', 255), ('7', 255)]);
-    step(8, "99", tick);
+    step(8, "99", settle);
     assert_eq!(step(9, "100", tick).len(), 5);
+    step(9, "100", settle);
     assert!(matches!(step(10, "101", tick)[..], [('1', 255), ('0', 255), ('1', 1..=254), ('0', 1..=254)]));
-    assert_eq!(step(10, "101", Clock { dt: 1.0, ..tick }), [('1', 255), ('0', 255), ('1', 255)]);
+    assert_eq!(step(10, "101", settle), [('1', 255), ('0', 255), ('1', 255)]);
     step(11, "102", tick);
-    let missing = step(12, scene_marks::Unrecorded::Value.token(), tick);
+    assert_eq!(step(12, "103", tick), [('1', 255), ('0', 255), ('3', 255)], "a change that lands mid-fade cuts to the new figure");
+    let missing = step(13, scene_marks::Unrecorded::Value.token(), tick);
     assert!(!missing.is_empty() && !missing.iter().any(|(ch, _)| ch.is_ascii_digit()));
-    assert_eq!(step(13, "4", tick), [('4', 255)]);
-    assert_eq!(step(14, "5", tick).len(), 2);
+    assert_eq!(step(14, "4", tick), [('4', 255)]);
+    assert_eq!(step(15, "5", tick).len(), 2);
     let mut disabled = k.tokens;
     disabled.appearance.smooth_numbers = false;
     let (_, picture) = Out::<()>::new().finish();
@@ -1591,7 +1677,7 @@ fn the_date_stamp_slot_keeps_one_width_and_its_parts_hold_still_as_the_date_chan
 }
 
 #[test]
-fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_when_paused_after_two() {
+fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_paused_or_two_playing_and_dims_only_when_paused() {
     crate::install();
     use widget_core::pose::seconds;
     use widget_core::states::{HeldLook, held_look};
@@ -1603,6 +1689,8 @@ fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_whe
     assert_eq!(held_look(spin, false, f), HeldLook { spinner: true, dimmed: false }, "after about half a second the chip spins");
     assert_eq!(held_look(dim, false, f), HeldLook { spinner: true, dimmed: true }, "paused, it dims after about two seconds");
     assert_eq!(held_look(dim * 10.0, true, f), HeldLook { spinner: true, dimmed: false }, "it never dims during playback");
+    assert_eq!(held_look(dim * 0.9, true, f), HeldLook { spinner: false, dimmed: false }, "while playing, a picture waiting for its next hour is not a stall, so the chip stays still");
+    assert_eq!(held_look(dim, true, f), HeldLook { spinner: true, dimmed: false }, "a picture held as long as a paused one takes to dim has stalled, and spins");
 
     let body = scene_marks::Key::of("body");
     let time = |panel: &Panel<Dot>| panel.semantics().into_iter().map(|node| node.name).find(|name| name.starts_with("Army size: time, ")).unwrap_or_default();
@@ -1654,7 +1742,10 @@ fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_whe
     panel.pose(&cx, &playing);
     panel.pose(&cx, &playing);
     panel.rebuild(&cx, Fades::NONE);
-    assert_eq!(time(&panel), "Army size: time, Live, reading", "once one picture has been held for half a second the chip spins");
+    assert_eq!(time(&panel), "Army size: time, Live", "while playing, one picture held past half a second is still not a stall");
+    panel.pose(&cx, &Clock { dt: dim, ..playing });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live, reading", "once one picture has been held for two seconds of playback the chip spins");
 }
 
 type Declare = fn(&mut Out<u8>);
@@ -1677,7 +1768,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
             out.project(Projection { key: Key::of("series"), x: None, y: Some((AxisKey(Key::of("y")), (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
         }),
         ("stack", |out| {
-            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: false, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0, leader: None }] });
+            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: false, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0, leader: None, tie: None }] });
         }),
         ("layered", |out| {
             out.layered([(Key::of("m"), 2.0)]);
@@ -1686,7 +1777,10 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
         ("ranked", |out| {
-            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down") });
+            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down"), tie: None });
+        }),
+        ("ordered", |out| {
+            out.ordered(widget_core::out::Ranked { row: Key::of("o"), with: (None, None), place: 3, enter: None, leave: None, up: Key::of("o-up"), down: Key::of("o-down"), tie: None });
         }),
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
         ("eased", |out| {
@@ -2502,7 +2596,7 @@ impl Family for Gliding {
         use widget_core::project::{Domain, Stack, StackItem};
         let axis = AxisKey(scene_marks::Key::of("y"));
         out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
-        let item = StackItem { key: scene_marks::Key::of("label"), x: 0.0, anchor: Tween::new(20.0, 80.0), height: 10.0, leader: None };
+        let item = StackItem { key: scene_marks::Key::of("label"), x: 0.0, anchor: Tween::new(20.0, 80.0), height: 10.0, leader: None, tie: None };
         out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item] });
     }
 
@@ -3168,7 +3262,7 @@ fn static_single_mode_time_chip_has_no_chevron_no_plate_and_is_not_clickable() {
     c.time = Some(TimeChip::Live { playing: false }.as_static());
     let l = frame::layout(&c, 600.0, 300.0, true, &cx);
     let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
-    assert!(matches!(&chip.look, frame::Look::Chip { text: Some(_), chevron: false, mark: Some(_), .. }), "{:?}", chip.look);
+    assert!(matches!(&chip.look, frame::Look::Chip { text: None, chevron: false, mark: Some(_), .. }), "a static live chip is its clock and dot at every width: {:?}", chip.look);
     let mut p: Panel<Opener> = Panel::new(c.clone(), subject(), (600.0, 300.0));
     p.set_body(Body::Picture);
     p.set_model(unit(), None);

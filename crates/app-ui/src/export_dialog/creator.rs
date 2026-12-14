@@ -893,10 +893,8 @@ pub(super) fn timeline(m: &mut Menu<'_>, f: &Form<'_>, width: f32, ready: bool, 
     let span = (to - from).max(1) as f32;
     let preview = job.preview_hour();
     let year = |hour: i32| widget_core::date::date_parts(hour).map_or_else(String::new, |parts| parts.year);
-    let key = Id::new("export timeline held");
     m.boxed(Style { size: Size { width: length(width), height: auto() }, align_items: AlignItems::CENTER, ..build::row(c.menu_item_gap + c.menu_item_gap) }, |m| {
-        let held: Option<f64> = m.ctx().data(|data| data.get_temp(key));
-        let mut at = held.unwrap_or(f64::from(preview));
+        let mut at = f64::from(preview);
         let playing_key = Id::new("export timeline playing");
         let playing: Option<f64> = m.ctx().data(|data| data.get_temp(playing_key));
         let toggle = m.icon_toggle(Id::new("export timeline play"), if playing.is_some() { Icon::Pause } else { Icon::Play }, if playing.is_some() { PAUSE } else { PLAY }, playing.is_some(), Availability::Open);
@@ -956,13 +954,16 @@ pub(super) fn timeline(m: &mut Menu<'_>, f: &Form<'_>, width: f32, ready: bool, 
             let fill = if chosen { m.kit.ink(c.primary_band) } else { m.kit.ink(c.overlay_ground) };
             painter.add(egui::Shape::convex_polygon(points, fill, egui::Stroke::new(c.control_stroke, m.kit.ink(c.primary_band))));
         }
-        if response.dragged() {
-            m.ctx().data_mut(|data| data.insert_temp(key, at));
-        } else if response.changed() || response.drag_stopped() {
-            m.ctx().data_mut(|data| data.remove::<f64>(key));
+        if response.changed() || response.drag_stopped() {
             let hour = at.round() as i32;
-            let snapped = job.framed.camera.framings.iter().map(|framing| framing.hour).find(|held| (x(*held) - x(hour)).abs() <= diamond * c.export_snap_ratio).unwrap_or(hour);
-            acts.push(export(ExportEvent::Seek(snapped)));
+            let snapped = if job.framed.camera.mode == CameraMode::Scripted {
+                job.framed.camera.framings.iter().map(|framing| framing.hour).find(|held| (x(*held) - x(hour)).abs() <= diamond * c.export_snap_ratio).unwrap_or(hour)
+            } else {
+                hour
+            };
+            if snapped != preview {
+                acts.push(export(ExportEvent::Seek(snapped)));
+            }
         }
         m.text(&year(to), TypeRole::Label, c.overlay_quiet_ink);
     });

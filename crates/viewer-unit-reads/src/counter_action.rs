@@ -455,7 +455,7 @@ fn standing_attacks(
 pub fn strategic_layout_of(
     whole: Result<(), String>,
     token: impl Fn(u32) -> Option<u32>,
-    spells: impl Fn(u32, &[u8]) -> Option<bool>,
+    spells: impl Fn(u32, replay_derive::fixed_layout::Spelling<'_>) -> Option<bool>,
 ) -> bool {
     replay_derive::fixed_layout::validate_definitions(replay_derive::fixed_layout::STRATEGIC_ACTION, whole, token, spells).is_ok()
 }

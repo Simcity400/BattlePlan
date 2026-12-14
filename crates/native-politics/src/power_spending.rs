@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::keyed::{Keyed, NameKey, Named};
@@ -65,7 +66,7 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 9,
+    version: 10,
     title: "Power spending",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch",
@@ -119,7 +120,6 @@ const APPEARANCE: usize = 13;
 const PARTIES: usize = 14;
 
 const COST_MODIFIER_INDEX: u128 = 0x26;
-const IMPROVE_RELATIONS_TOKEN: u32 = 0x2CD7;
 const OTHER_CATEGORY: &str = "notIdentified";
 const COVERAGE_NOT_RECORDED: &str = "Whether all political power spending was recorded is not known";
 const COVERAGE_INCOMPLETE: &str = "Spending was not recorded whole";
@@ -819,6 +819,7 @@ const SAID_GOT_OR: u8 = 4;
 const SAID_COUNTRY: u8 = 5;
 const SAID_APPENDED: u8 = 6;
 const SAID_SCOPED: u8 = 7;
+const SAID_UNNAMED: u8 = 8;
 const CATEGORY_KEY: u8 = 16;
 const NO_PAINT: u8 = 17;
 const NO_TARGET: u8 = 18;
@@ -836,6 +837,10 @@ fn got_or(names: &Names, key: &str, fallback: &str) -> TextValue {
     names.get(key).ok().flatten().map_or_else(|| known_text(fallback), |text| known_text(&text))
 }
 
+fn unnamed_text(fallback: &str, why: &str) -> TextValue {
+    Text::new(fallback).map_or_else(|_| TextValue::NotRecorded(reason(why)), |text| TextValue::Partial { text, reason: reason(why), bound: widget_data::Bound::Partial })
+}
+
 fn country_text(cell: &Cell) -> TextValue {
     match cell {
         Cell::Text(text) => text.clone(),
@@ -850,6 +855,10 @@ impl Said {
 
     fn missing(why: &str) -> Said {
         Said { text: TextValue::NotRecorded(reason(why)), key: NameKey::List(vec![NameKey::Code(SAID_MISSING), recorded(why)]) }
+    }
+
+    fn unnamed(fallback: &str, why: &str) -> Said {
+        Said { text: unnamed_text(fallback, why), key: NameKey::List(vec![NameKey::Code(SAID_UNNAMED), recorded(fallback), recorded(why)]) }
     }
 
     fn looked(names: &Names, key: &str) -> Said {
@@ -907,6 +916,14 @@ const BUILT_IN: &[&str] = &[
     "Cap Correction",
 ];
 
+fn unnamed_character(cause: Option<PowerCause>) -> &'static str {
+    match cause {
+        Some(PowerCause::Advisor | PowerCause::AdvisorRemoval) => "Unnamed Advisor",
+        Some(PowerCause::ScientistRecruitment | PowerCause::ScientistFaction) => "Unnamed Scientist",
+        _ => "Unnamed Commander",
+    }
+}
+
 fn retitled(text: &str) -> &str {
     BUILT_IN.iter().copied().find(|label| label.eq_ignore_ascii_case(text)).unwrap_or(text)
 }
@@ -927,6 +944,7 @@ fn said_text(facts: &Facts, key: &NameKey) -> Option<TextValue> {
     Some(match key.list() {
         [NameKey::Code(SAID_KNOWN), NameKey::Recorded(text)] => known_text(retitled(text)),
         [NameKey::Code(SAID_MISSING), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
+        [NameKey::Code(SAID_UNNAMED), NameKey::Recorded(fallback), NameKey::Recorded(why)] => unnamed_text(fallback, why),
         [NameKey::Code(SAID_LOOKED), NameKey::Spelling(key)] => facts.names.text(key),
         [NameKey::Code(SAID_LOOKED_WITH), NameKey::Spelling(key), NameKey::Recorded(arg)] => facts.names.text_with(key, &[("ARG", Arg::Text(arg))]),
         [NameKey::Code(SAID_GOT_OR), NameKey::Spelling(key), NameKey::Recorded(fallback)] => got_or(&facts.names, key, retitled(fallback)),
@@ -1391,12 +1409,12 @@ impl PowerSpending {
         }
     }
 
-    fn character_name(&self, characters: &In<'_>, tokens: &In<'_>, char_id: u32) -> Said {
+    fn character_name(&self, characters: &In<'_>, tokens: &In<'_>, char_id: u32, unnamed: &str) -> Said {
         if !characters.complete() {
             return Said::missing(&characters.refusal());
         }
         let Some(slot) = characters.find(u128::from(char_id)) else {
-            return Said::missing("This character was not recorded");
+            return Said::unnamed(unnamed, "This character was not recorded");
         };
         match utf8_nonempty(characters.text(self.fields.character[0], slot)) {
             Ok(Some(saved)) => return Said::looked(&self.names, saved),
@@ -1410,7 +1428,7 @@ impl PowerSpending {
                 Err(why) => return Said::missing(&why),
             }
         }
-        Said::missing("This character's name was not recorded")
+        Said::unnamed(unnamed, "This character's name was not recorded")
     }
 
     fn organisation_name(&self, orgs: &In<'_>, tokens: &In<'_>, reference: u64) -> Said {
@@ -1742,7 +1760,7 @@ impl PowerSpending {
             )
         ) {
             match resolved_character {
-                Some(char_id) => self.character_name(&characters, &tokens, char_id),
+                Some(char_id) => self.character_name(&characters, &tokens, char_id, unnamed_character(cause)),
                 None => match &token_res {
                     Ok(Some(tok)) => Said::looked(&self.names, tok),
                     Ok(None) => Said::missing("What this was spent on was not recorded"),
@@ -1760,12 +1778,23 @@ impl PowerSpending {
                 } else {
                     Said::missing("This diplomatic action's name could not be read from the recording")
                 }
-            } else if charged && item_token == Some(IMPROVE_RELATIONS_TOKEN) {
-                Said::looked(&self.names, "DIPLOMACY_IMPROVERELATION")
+            } else if charged && item_token == Some(FixedToken::ImproveRelationsRelation.id()) {
+                let improve = FixedToken::ImproveRelationsRelation;
+                match self.lexical(&at.input(LEXICAL), improve.id()) {
+                    Ok(Some(spelling)) if improve.spells(spelling.as_bytes()) => {
+                        Said::looked(&self.names, "DIPLOMACY_IMPROVERELATION")
+                    }
+                    Ok(_) => Said::missing(improve.mismatch()),
+                    Err(why) => Said::missing(&why),
+                }
             } else {
                 Said::missing("This diplomatic action is not one the recording names")
             };
             base.appended(target)
+        } else if cause == Some(PowerCause::AbilityActivation)
+            && let Some(Ok(Some(key))) = token.map(|tok| self.definitions.ability_name_key(tok))
+        {
+            Said::looked(&self.names, &key)
         } else if let Some(name) = token.and_then(|tok| self.defined_name(at, holder, cause, tok, self.aim(&links, holders, cause, target_country))) {
             if matches!(cause, Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout)) {
                 name.appended(target)
@@ -2594,5 +2623,18 @@ impl Fold for PowerSpending {
         self.ruling_parties.shrink_to_fit();
         self.cov_slots.shrink_to_fit();
         self.covered_now.shrink_to_fit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_character_the_recording_does_not_name_takes_a_named_fallback_that_reads_back_the_same() {
+        let said = Said::unnamed(unnamed_character(Some(PowerCause::Advisor)), "This character's name was not recorded");
+        assert!(matches!(&said.text, TextValue::Partial { text, reason, .. } if text.as_str() == "Unnamed Advisor" && reason.as_str() == "This character's name was not recorded"), "an advisor with no recorded name reads Unnamed Advisor, never a dash: {:?}", said.text);
+        assert_eq!(said_text(&Facts::default(), &said.key), Some(said.text.clone()), "and a stored row names it the same way");
+        assert_eq!(unnamed_character(Some(PowerCause::LeaderPromotion)), "Unnamed Commander");
     }
 }

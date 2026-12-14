@@ -245,11 +245,20 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     let stat = model.columns().iter().position(|c| &*c.key == "soft-attack").unwrap();
     assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept division designer stats"), "a recording without the designer's inputs says it was made before they were recorded");
     assert!(model.look(model.columns().iter().position(|c| &*c.key == "defense").unwrap()).optional, "every other stat is in the columns menu");
+    let look = |key: &str| model.look(model.columns().iter().position(|c| &*c.key == key).unwrap());
+    assert!(look("soft-attack").optional, "designer stats the recording does not hold wait in the columns menu, never shown as columns not recorded");
+    assert!(["width", "manpower", "training-time"].iter().all(|key| !look(key).optional), "the stats it does hold take the room instead");
+    assert_eq!(look("priority").tone, widget_models::table::Tone::Secondary, "a priority most templates leave at its default reads quietly");
     let detail = model.rows().info(0).detail.as_ref().expect("a template row opens the division designer");
     let shown = crate::template_view::TemplateShown::of(&detail.subject).expect("the row names its template");
     assert_eq!((&*detail.detail, shown.template, shown.hour, shown.stats.len()), (crate::template_view::DETAIL, 501, 1, designer.len()));
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["501", "500", "obsolete", "505"], "current templates in roster order, then the obsolete ones under their own row");
+    let fielded = model.column("fielded").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(fielded).unwrap(), widget_data::Direction::Descending)), "the templates in use lead, the roster order breaking ties");
+    let priority = model.column("priority").unwrap();
+    assert!(matches!(model.rows().cell(1, priority), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Zmedium"), "a priority reads as the game names it, not a glyph");
+    assert!(matches!(model.rows().cell(0, priority), widget_models::table::TableCell::Text(TextValue::NotRecorded(_), _)), "a priority the game holds no name for is not recorded");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("obsolete"));
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 template")), "{:?}", model.spec().warnings);
     let labels = |row: usize| model.rows().info(row).tips.iter().map(|t| t.label.to_string()).collect::<Vec<_>>();
@@ -437,7 +446,7 @@ fn equipment_campaign() -> Campaign {
                 TableId::DivisionEquipmentByType,
                 &[
                     by_type(0, OWNER, None, 50_000_000, None, 0, 0, 0),
-                    replay_data::rows::DivisionEquipmentTypeRow { stock: Recorded::Value(500_000_000), ..by_type(0, OWNER, Some(7), 1_234_500_000, Some(1_500_000_000), 1_200_000_000, 300_000_000, 4) },
+                    replay_data::rows::DivisionEquipmentTypeRow { stock: Recorded::Value(500_000_000), ..by_type(0, OWNER, Some(7), 1_234_500_000, Some(1_500_000_000), 1_200_000_000, 299_950_000, 4) },
                     by_type(0, OWNER, Some(8), 1_000_000, Some(0), 0, 0, 0),
                     by_type(0, HOST, Some(7), 7_700_000, Some(7_700_000), 7_700_000, 0, 0),
                     by_type(1, OWNER, Some(7), 100_000_000, Some(200_000_000), 100_000_000, 100_000_000, 1),
@@ -484,7 +493,7 @@ fn division_equipment_lists_each_type_the_divisions_hold_or_need_with_its_design
     assert_eq!(cell(h1, "s0/unclassified", "art"), &Cell::Empty);
     assert_eq!(value(cell(h1, "s0/t7", "held")), &whole(12_345), "whole items, the fraction cut off");
     assert_eq!(value(cell(h1, "s0/t7", "needed")), &whole(15_000));
-    assert_eq!(value(cell(h1, "s0/t7", "missing")), &whole(3_000));
+    assert_eq!(value(cell(h1, "s0/t7", "missing")), &whole(3_000), "a shortfall of 2,999.5 items takes 3,000 to fill: rounded up, so it reconciles with the whole items held");
     assert_eq!(value(cell(h1, "s0/t7", "fill")), &fixed(8_000_000), "filled over needed, in points");
     assert_eq!(value(cell(h1, "s0/t7", "short")), &whole(4));
     assert_eq!((value(cell(h1, "s0/t7", "stock")), value(cell(h1, "s0/t7", "stock-hour"))), (&whole(5_000), &whole(1)), "the type's stockpile in whole items and the hour it was read");
@@ -549,13 +558,14 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     let model = program(equipment)(&chosen(equipment, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["type", "held", "needed", "missing", "fill", "short"]);
+    assert_eq!(&*model.columns()[model.column("missing").unwrap()].label, "Short");
     assert_eq!(model.len(), 6, "only the chosen country's rows");
     let missing = model.column("missing").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(missing).unwrap(), widget_data::Direction::Descending)), "the largest shortfall first");
     let row = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7").unwrap();
     let who_col = model.column("type").unwrap();
     assert!(matches!(model.rows().cell(row, who_col), widget_models::table::TableCell::Who(who) if who.art.as_ref().is_some_and(|art| &*art.handle == "equipment/1/sprite/GFX_KRR_zq_rifle_kit_medium")));
-    assert!(matches!(model.rows().cell(row, missing), widget_models::table::TableCell::Figure(f) if f.value == whole(-3_000) && f.alert), "a shortfall shows as a negative count, marked");
+    assert!(matches!(model.rows().cell(row, missing), widget_models::table::TableCell::Figure(f) if f.value == whole(3_000) && f.alert), "a shortfall reads as the count short, marked");
     let design = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7/v1001").unwrap();
     assert_eq!(model.rows().info(design).parent.as_ref().map(RowKey::as_str), Some("s0/t7"));
     let labels = |model: &widget_models::table::TableModel, key: &str| {
@@ -736,11 +746,25 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     assert_eq!(division.len(), 1, "a division's row carries no order details, only its equipment needs");
     assert!(matches!(&division[0], (label, widget_models::table::TipFigure::Text(TextValue::Known(t))) if label == "Zeqq rifle kit" && t.as_str() == "100 / 200"), "held out of needed, by type: {division:?}");
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
-    assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
+    assert_eq!(rows[0], "o9002", "orders in queue order");
+    assert_eq!(rows.iter().filter(|key| key.starts_with("o9001/")).count(), 2, "each order with its divisions beneath");
+    let training_of = |key: &str| match model.rows().cell(model.rows().position(&RowKey::from(key)).unwrap(), model.column("training").unwrap()) {
+        widget_models::table::TableCell::Figure(f) => f.value.measured(),
+        other => panic!("training is a figure: {other:?}"),
+    };
+    let under: Vec<_> = rows.iter().filter(|key| key.starts_with("o9001/")).map(|key| training_of(key)).collect();
+    assert!(under.windows(2).all(|pair| pair[0] <= pair[1]), "an order's divisions lead with the least trained: {under:?}");
     assert!(model.rows().info(0).open, "the first order is open");
+    assert_eq!(model.spec().end_note.as_deref(), Some("3 Divisions"), "the foot counts the divisions, not the orders that group them");
+    assert_eq!(model.spec().bars, widget_models::table::BarsMode::All, "equipment draws its bar as training does");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("o9001"));
     let training = model.column("training").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_data::Direction::Descending)));
+    assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_data::Direction::Ascending)), "the divisions furthest from ready lead");
+    let note = |row: usize| match model.rows().cell(row, model.column("division").unwrap()) {
+        widget_models::table::TableCell::Who(who) => who.note.as_ref().map(|n| n.as_str().to_owned()),
+        other => panic!("a division is named: {other:?}"),
+    };
+    assert!(note(2).is_some_and(|n| n.contains(" Divisions \u{b7} ") || n.contains(" Division \u{b7} ")), "an order's row says how many divisions it trains and how far their training has come: {:?}", note(2));
     let equipment = model.column("equipment").unwrap();
     assert!(matches!(model.rows().cell(3, equipment), widget_models::table::TableCell::Figure(f) if f.value == fixed(5_000_000)));
     let manpower = model.column("manpower").unwrap();

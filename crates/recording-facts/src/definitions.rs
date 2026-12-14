@@ -139,8 +139,19 @@ fn scripted<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> Result<T, String>
     scoped(from, || registries().map(|()| work()))
 }
 
+fn auxiliary<T>(names: &str, table: impl FnOnce(&'static executable_tables::auxiliary::AuxiliaryTables) -> &'static engine_executable::availability::Verified<T>) -> Result<&'static T, String> {
+    if !executable_tables::is_initialized() {
+        return Err(format!("The recording's {names} are unavailable: it carries no executable tables"));
+    }
+    executable_tables::auxiliary_part(table).map_err(|withheld| format!("The recording's {names} are unavailable: {withheld}"))
+}
+
+fn category_names() -> Result<&'static [(&'static str, u64)], String> {
+    auxiliary("unit category names", |tables| &tables.category_names).map(Vec::as_slice)
+}
+
 fn role_of(mask: u64) -> Result<Role, String> {
-    let table = executable_tables::auxiliary_part(|tables| &tables.category_names).map_err(|withheld| format!("The recording's unit category names are unavailable: {withheld}"))?;
+    let table = category_names()?;
     let mut unknown = mask;
     let mut names = Vec::new();
     for &(name, bit) in table {
@@ -300,6 +311,8 @@ pub struct Decoded {
     naval_orders: Loaded<BTreeMap<String, u32>>,
     special_projects: Loaded<SpecialProjects>,
     faction_upgrades: Loaded<Arc<FactionUpgrades>>,
+    faction_goals: Loaded<Arc<Goals>>,
+    abilities: Loaded<content_reader_abilities::abilities::AbilitySprites>,
     faction_templates: Loaded<Arc<FactionTemplates>>,
     doctrines: Loaded<Doctrines>,
     factory_buildings: Loaded<Vec<dataset::definitions::FactoryBuilding>>,
@@ -339,6 +352,8 @@ impl Decoded {
             || self.naval_orders.get().is_some()
             || self.special_projects.get().is_some()
             || self.faction_upgrades.get().is_some()
+            || self.faction_goals.get().is_some()
+            || self.abilities.get().is_some()
             || self.faction_templates.get().is_some()
             || self.doctrines.get().is_some()
             || self.factory_buildings.get().is_some()
@@ -623,6 +638,13 @@ impl Decoded {
         loaded(from, &self.faction_upgrades, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_politics::faction_upgrades::cached(&layers))?.map_err(|error| format!("The recording's faction upgrade definitions are unreadable: {error}"))
+        })
+    }
+
+    pub fn abilities(&self, from: &dyn Holder) -> Result<&content_reader_abilities::abilities::AbilitySprites, String> {
+        loaded(from, &self.abilities, || {
+            let layers = from.layers()?;
+            scripted(from, || content_reader_abilities::abilities::read(&layers))?.map_err(|error| format!("The recording's abilities are unreadable: {error}"))
         })
     }
 
@@ -1060,10 +1082,11 @@ impl Decoded {
     }
 
     fn goals(&self, from: &dyn Holder) -> Result<Arc<Goals>, String> {
-        let layers = from.layers()?;
-        let result = scripted(from, || content_reader_politics::faction_goals::cached(&layers))?;
-        from.release_if_unheld();
-        result
+        loaded(from, &self.faction_goals, || {
+            let layers = from.layers()?;
+            scripted(from, || content_reader_politics::faction_goals::cached(&layers))?
+        })
+        .cloned()
     }
 
     fn regions(&self, from: &dyn Holder) -> Result<&StrategicRegions, String> {
@@ -1337,7 +1360,7 @@ impl Decoded {
 
     pub fn equipment_stat(&self, from: &dyn Holder, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
         scoped(from, || {
-            let table = executable_tables::auxiliary_part(|tables| &tables.stat_metadata).map_err(|withheld| format!("The recording's equipment stat names are unavailable: {withheld}"))?;
+            let table = auxiliary("equipment stat names", |tables| &tables.stat_metadata)?;
             Ok(table.get(index as usize).map(|&(keyword, label_key, higher_is_better)| dataset::definitions::EquipmentStat { keyword: keyword.to_owned(), label_key: label_key.to_owned(), higher_is_better }))
         })
     }
@@ -1357,7 +1380,7 @@ impl Decoded {
 
     pub fn unit_category_mask(&self, from: &dyn Holder, name: &str) -> Result<Option<u64>, String> {
         scoped(from, || {
-            let table = executable_tables::auxiliary_part(|tables| &tables.category_names).map_err(|withheld| format!("The recording's unit category names are unavailable: {withheld}"))?;
+            let table = category_names()?;
             Ok(table.iter().find(|(key, _)| name.eq_ignore_ascii_case(key)).map(|&(_, mask)| mask))
         })
     }
@@ -1689,6 +1712,10 @@ impl Decoded {
     pub fn faction_upgrade_name_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
         let name = self.faction_upgrades(from)?.screen_name(token.as_bytes())?;
         text_of(name, "The faction upgrade's name key").map(Some)
+    }
+
+    pub fn ability_name_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
+        Ok(self.abilities(from)?.name_key(token.as_bytes()).filter(|key| !key.is_empty()).map(str::to_owned))
     }
 }
 
@@ -2049,6 +2076,10 @@ mod source {
 
         fn faction_upgrade_name_key(&self, token: &str) -> Result<Option<String>, String> {
             self.decoded().faction_upgrade_name_key(&*self.content, token)
+        }
+
+        fn ability_name_key(&self, token: &str) -> Result<Option<String>, String> {
+            self.decoded().ability_name_key(&*self.content, token)
         }
 
         fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {

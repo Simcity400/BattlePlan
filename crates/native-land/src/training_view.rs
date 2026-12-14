@@ -4,7 +4,7 @@ use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::format::format_shown;
 use widget_data::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
-use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_models::table::{BarsMode, Figure, Kind, TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
 use crate::equipment_view::fraction;
@@ -37,7 +37,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
         rows.push(order);
         let key = t.rows()[order].key.as_str();
         let mut lines: Vec<usize> = chosen_rows.iter().copied().filter(|&row| parent_of(row).as_deref() == Some(key)).collect();
-        lines.sort_by_key(|&row| place(row));
+        lines.sort_by_key(|&row| (chosen::value(t, row, c[5]).measured().is_none(), chosen::value(t, row, c[5]).measured(), place(row)));
         rows.extend(lines);
     }
     let mut b = TableBuilder::new(hour);
@@ -46,14 +46,19 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
     let equipment = b.figure("equipment", "Equipment", Format::Progress).absent(chosen::absent()).bars().id();
     let manpower = b.figure_as("manpower", "Manpower", Format::Integer, Kind::OutOf).absent(chosen::absent()).id();
     let priority = b.text("priority", "Priority").hidden().id();
-    b.sort(training, Direction::Descending);
+    b.sort(training, Direction::Ascending);
+    b.bars(BarsMode::All);
     b.density(widget_models::table::Density::Comfortable);
+    let divisions = rows.iter().filter(|&&row| parent_of(row).is_some()).count();
+    if divisions > 0 {
+        b.counted(divisions as u64, "Division", "Divisions");
+    }
     let withheld = chosen::withheld(population, "training order");
     if let Some(why) = &withheld {
         b.warn(why);
     }
     if rows.is_empty() {
-        let why = views::series::Labels::of(beside).tag_name(tag).filter(|_| withheld.is_none()).map(|name| format!("{name} trains no division at this hour"));
+        let why = views::series::Labels::of(beside).tag_name(tag).filter(|_| withheld.is_none());
         b.empty("No Divisions In Training", why.as_deref());
     }
     let mut first = true;
@@ -70,7 +75,9 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
         if parent.is_none()
             && let Some(n) = chosen::number(t, row, c[4])
         {
-            name = name.note(&widget_data::format::counted(n, "division", "divisions"));
+            let key = t.rows()[row].key.as_str();
+            let trained = chosen_rows.iter().filter(|&&line| parent_of(line).as_deref() == Some(key)).map(|&line| chosen::value(t, line, c[5]));
+            name = name.note(&order_note(n, trained));
         }
         let train_bar = progress_bar(chosen::value(t, row, c[5]));
         let equip_bar = progress_bar(chosen::value(t, row, c[6]));
@@ -96,6 +103,21 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
         r.country(tag);
     }
     b.build().map_err(views::not_built)
+}
+
+fn order_note(divisions: i128, trained: impl Iterator<Item = Value>) -> String {
+    let count = widget_data::format::counted(divisions, "Division", "Divisions");
+    let measured: Vec<Fixed> = trained.filter_map(|v| v.measured()).collect();
+    let shown = |v: Fixed| format_shown(v, &Format::Progress).ok();
+    let range = match (measured.iter().min().copied().and_then(shown), measured.iter().max().copied().and_then(shown)) {
+        (Some(low), Some(high)) if low == high => Some(low),
+        (Some(low), Some(high)) => Some(format!("{low}\u{2013}{high}")),
+        _ => None,
+    };
+    match range {
+        Some(range) => format!("{count} \u{b7} {range}"),
+        None => count,
+    }
 }
 
 fn order_tips(t: &Table, row: usize, c: &[usize], priority: &TextValue) -> Vec<TipLine> {

@@ -193,7 +193,7 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     assert_eq!(cell(t5, "QRR#0/building:zq_airstrip/state:42", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Southvale").unwrap())));
 
     assert!(taken[&6].missing.as_deref().is_some_and(|why| why.contains("Bombing damage is")));
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(6));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(6));
     assert!(matches!(
         cell(&taken[&7], "QRR#0", parts::VALUE),
         Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().starts_with(&in_part)
@@ -343,7 +343,7 @@ fn bombing_views_project_suffered_and_inflicted_damage_in_every_view_with_a_dril
         .filter(|&i| suffered.rows.cell(i, suffered.rows.column(widget_models::breakdown::col::PARENT).unwrap()).key().is_none())
         .filter_map(|i| suffered.rows.cell(i, suffered.rows.column(widget_models::breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned()))
         .collect();
-    assert!(!titles.is_empty() && titles.iter().all(|t| t.ends_with(" Bombing Damage")), "each building drills to <Building> Bombing Damage: {titles:?}");
+    assert!(titles.is_empty(), "a building drills to its own name, leaving the header room for the measure: {titles:?}");
 
     let inflicted_opts = bombing_view::PARTS
         .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN")))), ("direction".to_owned(), OptionValue::Choice(Arc::from("dealt")))])

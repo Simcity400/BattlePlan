@@ -91,7 +91,7 @@ const OWN_UNNAMED: &str = "The game names a war only in the recording country's 
 const NOT_READ_NAME: &str = "Not Recorded";
 const STATUS_OWNER: &str = "~status";
 const STATUS_NAME: &str = "Casualties Status";
-pub const READ_IN_PART: &str = "The game's war casualty list was read only in part";
+pub const LIST_IN_PART: &str = "The game's war casualty list was only partly recorded";
 pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
 pub const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
 pub const TOO_LARGE: &str = "These casualties pass the largest figure the breakdown holds";
@@ -781,7 +781,7 @@ impl CasualtyBreakdownFold {
         let owner_paint = owner_cells[1].paint();
         let owner_art = owner_cells[2].art().cloned();
         let owner_last = (!owner_rec.live).then_some(owner_rec.last_hour);
-        let totals_issue = self.totals_refusal.as_deref().or_else(|| self.partial_ids.contains_key(&owner_id).then_some(READ_IN_PART));
+        let totals_issue = self.totals_refusal.as_deref().or_else(|| self.partial_ids.contains_key(&owner_id).then_some(LIST_IN_PART));
 
         type PairAcc = (Result<i128, String>, Option<i32>, bool);
         let mut wars: BTreeMap<WarBucket, BTreeMap<Identity, PairAcc>> = BTreeMap::new();

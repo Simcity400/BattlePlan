@@ -144,6 +144,7 @@ impl<'a> Battles<'a> {
 pub fn commanders(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let battles = Battles::of(beside);
+    let labels = views::series::Labels::of(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [parent, name, art, rank, country, flag, traits] = [PARENT.key, "name", "art", "rank", "country", "flag", "traits"].map(at);
     let (parent, name, art, rank, country, flag, traits) = (parent.map_err(views::not_recorded)?, name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, rank.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, traits.map_err(views::not_recorded)?);
@@ -192,9 +193,10 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             commander = commander.art(portrait.clone());
         }
         if let Some(rank) = text(t, row, rank).text() {
-            commander = commander.note(rank.as_str());
+            commander = commander.sub(TextValue::Known(rank.clone()));
         }
-        let mut flagged = Who::new(tag);
+        let named = owner.as_deref().and_then(|owner| labels.tag_name(owner)).and_then(|name| Text::new(name).ok());
+        let mut flagged = Who::new(named.map_or(tag, TextValue::Known));
         if let Cell::Art(a) = t.cell(row, flag) {
             flagged = flagged.art(a.clone());
         }
@@ -221,7 +223,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             .value(fought_col, f)
             .value(unresolved_col, open)
             .tips(tips)
-            .detail(DETAIL, key);
+            .detail(DETAIL, "Dossier", key);
         if let Some(owner) = owner {
             r.country(&owner);
         }
@@ -241,8 +243,40 @@ pub static LAND: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }, Read { dataset: &LEADER_CAREER, params: &[] }],
+    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }, Read { dataset: &LEADER_CAREER, params: &[] }, views::series::LABELS],
     options: &[LEADERS_OPTION, COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(generals)),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use widget_data::model::Column;
+
+    #[test]
+    fn a_commanders_card_carries_every_dated_trait_for_the_shared_list_folding() {
+        let keys = [PARENT.key, "name", "art", "rank", "country", "flag", "traits", "skill", "attack", "defense", "third", "fourth", TRAIT_DATE.key, TRAIT_GAIN.key];
+        let mut t = Table::new(keys.map(|key| Column::new(key, key)).to_vec());
+        let named = |text: &str| Cell::Text(TextValue::Known(Text::new(text).unwrap()));
+        let whole = |n: i64| Cell::Value(Value::known(widget_data::Fixed::from(n)));
+        let mut commander = vec![Cell::Empty; keys.len()];
+        (commander[1], commander[4]) = (named("Erwin Varo"), named("ARV#1"));
+        t.push(RowKey::new("ARV#1"), commander).unwrap();
+        let traits = ["Brilliant Strategist", "Trickster", "Winter Expert", "Engineer", "Panzer Leader"];
+        for (n, name) in traits.into_iter().enumerate() {
+            let n = i64::try_from(n).unwrap();
+            let mut row = vec![Cell::Empty; keys.len()];
+            (row[0], row[1], row[2], row[12], row[13]) = (named("ARV#1"), named(name), Cell::Art(Art::new(format!("trait:{n}"), name)), whole(24 * n), whole(1));
+            t.push(RowKey::new(format!("ARV#1/t{n}")), row).unwrap();
+        }
+        let model = commanders(&LAND.options([]).unwrap(), &State::new(t), &Population::default(), &Beside::NONE, 0).unwrap();
+        let at = model.rows().position(&RowKey::new("ARV#1")).expect("the commander's row");
+        let lines = &model.rows().info(at).tips;
+        assert_eq!(lines.iter().map(|line| &*line.label).collect::<Vec<_>>(), traits, "every dated trait reaches the card, with no count row of its own");
+        let rows = lines.iter().map(widget_models::table::facts::tip_line).collect();
+        let shown = widget_data::Tooltip::new("Commander", None, rows, Default::default()).summary(3);
+        let printed: Vec<String> = shown.iter().map(|row| format!("{} {}", row.label, row.value.printed().0)).collect();
+        assert!(printed.iter().any(|row| row.contains("Engineer") && row.contains("Panzer Leader")) && !printed.iter().any(|row| row.contains("More")), "the shared folding names the traits past its cap: {printed:?}");
+    }
+}

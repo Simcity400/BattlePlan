@@ -161,6 +161,10 @@ pub struct FeedEntry {
 }
 
 impl FeedEntry {
+    pub fn source(&self) -> usize {
+        self.source
+    }
+
     pub fn of(source: usize, o: &Occurrence) -> Option<Self> {
         let kind = words(&o.cells[column::KIND])?;
         let kind = if kind == EVENT_WINDOW { EVENT_WINDOW } else { KINDS.iter().find(|(_, k)| *k == kind)?.1 };
@@ -658,7 +662,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 options_note: options_note.map(str::to_owned),
                 seen: m.seen.iter().map(|&s| name(&labels, s, m.hour).0).collect(),
             };
-            let _ = r.detail(DETAIL, &shown.subject());
+            let _ = r.detail(DETAIL, "Event", &shown.subject());
         }
     }
     let older = page.rows.iter().map(|row| row.position).min().unwrap_or(0);

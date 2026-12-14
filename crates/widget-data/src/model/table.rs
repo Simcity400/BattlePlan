@@ -245,6 +245,33 @@ impl<C> Table<C> {
             index.extend(self.rows.iter().enumerate().map(|(i, r)| (r.key.clone(), i)));
         }
     }
+}
+
+impl Table<Cell> {
+    pub fn memory_bytes(&self) -> usize {
+        let mut total = size_of::<Self>()
+            + self.columns.len().saturating_mul(size_of::<Column>())
+            + self.columns.iter().map(|c| c.key.len().saturating_add(c.label.len())).sum::<usize>()
+            + self.rows.capacity().saturating_mul(size_of::<Row<Cell>>());
+        if let Some(index) = self.index.get() {
+            total = total.saturating_add(
+                index.capacity().saturating_mul(size_of::<RowKey>() + size_of::<usize>() + 1),
+            );
+        }
+        for row in &self.rows {
+            total = total
+                .saturating_add(row.key.as_str().len())
+                .saturating_add(row.cells.len().saturating_mul(size_of::<Cell>()))
+                .saturating_add(size_of::<[usize; 2]>());
+            for cell in row.cells.iter() {
+                total = total.saturating_add(cell.heap_bytes());
+            }
+        }
+        total
+    }
+}
+
+impl<C> Table<C> {
 
     pub fn check(&self, d: &TableDelta<C>) -> Result<(), DeltaError> {
         let base = d.reset.as_ref().unwrap_or(self);

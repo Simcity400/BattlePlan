@@ -10,7 +10,7 @@ use crate::clock_log::{CHANGE, CLOCK_CHANGES, DATE, PLAYER, SLOT, SPEED_UNRECORD
 
 pub const EMPTY: &str = "No Pause & Speed Changes In The Last Seven Days";
 pub const NO_PAUSES: &str = "No Pauses In The Last Seven Days";
-pub const EMPTY_DETAIL: &str = "This table lists the seven game days up to the hour shown. The Campaign Clock counts every pause and speed change since the stretch began.";
+pub const SPEED_UNKEPT: &str = "Speed changes were not recorded then";
 const NOT_STORED: &str = "Not recorded";
 
 const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::series::HOLDERS];
@@ -76,8 +76,8 @@ pub fn clock_table(_: &Options, state: &State, population: &Population, beside: 
     t.noun("Change", "Changes");
     if table.is_empty() {
         match population.refused.as_ref().map(|why| why.as_str()) {
-            None => t.empty(EMPTY, Some(EMPTY_DETAIL)),
-            Some(why) if why.starts_with(SPEED_UNRECORDED) => t.empty(NO_PAUSES, Some(why)),
+            None => t.empty(EMPTY, None),
+            Some(why) if why.starts_with(SPEED_UNRECORDED) => t.empty(NO_PAUSES, Some(SPEED_UNKEPT)),
             Some(why) => {
                 let seen = Value::partial(widget_data::Fixed::ZERO, reason(why), widget_data::Bound::AtLeast);
                 let said = widget_data::body::nothing(EMPTY, [&seen]);

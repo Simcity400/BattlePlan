@@ -134,7 +134,7 @@ impl Filter {
 }
 
 pub const ABSENT: &str = "Air losses were not recorded for this country at this hour";
-pub const MISSED_AT_LOAD: &str = "Air losses in hours not recorded or read only in part are not counted";
+pub const MISSED_AT_LOAD: &str = "Air losses in hours not recorded or only partly recorded are not counted";
 pub const UNATTRIBUTED: &str = "Some events since the totals' start have no recorded country; this country's share of them is not known";
 pub const OVERFLOW_WHY: &str = "This air loss total was not recorded or is too large to show";
 const UNPLACED_WHY: &str = "Some air losses could not be placed on a country at this hour";

@@ -132,6 +132,11 @@ impl Share {
         self.text.get_or_init(|| format_share_value(&self.value, &FormatOptions::default()).unwrap_or_else(unprintable))
     }
 
+    pub fn prints_whole(&self) -> bool {
+        let text = self.text();
+        !text.look.is_missing() && !text.at_least && self.value.measured().is_some_and(|r| crate::format::prints_whole_share(r.numerator(), r.denominator()))
+    }
+
     pub fn fraction(&self) -> Option<f64> {
         if self.text().look.is_missing() {
             return None;

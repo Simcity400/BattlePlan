@@ -2588,3 +2588,183 @@ fn a_session_that_read_again_the_hour_its_parent_read_last_leaves_that_hour_to_t
         assert_eq!(appended(&reader, &line, JOIN).1, Standing::Unavailable(Arc::from(REFUSED)), "{why}: the session's own copy, refusal and all");
     }
 }
+
+#[test]
+fn log_amended_checks_exact_hours_inside_an_amendment_block() {
+    use recording_format::{ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+    let log_table = replay_data::rows::LOGS
+        .iter()
+        .copied()
+        .find(|table| !table.schema().is_empty() && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a log table with a numeric first column");
+    let cols: Vec<ColumnKind> = log_table.schema().iter().map(|&kind| ColumnKind::of(kind)).collect();
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let idx = {
+        let started = writer
+            .begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None })
+            .expect("a run begins");
+        started.declare(TableSpec::log(TableId::from(log_table), &cols))
+    };
+    let mut row = vec![recording_format::Cell::Unrecorded; cols.len()];
+    row[0] = recording_format::Cell::number(10);
+    for hour in 0..=25 {
+        let held = writer.run(run).expect("run is open");
+        if hour == 0 {
+            held.log(idx).expect("log").born(1, &row);
+            held.log(idx).expect("log").born(2, &row);
+        }
+        if hour == 2 {
+            held.log(idx).expect("log").amend(0, 0, recording_format::Cell::number(11));
+        }
+        if hour == 15 {
+            held.log(idx).expect("log").amend(0, 0, recording_format::Cell::number(33));
+        }
+        if hour == 20 {
+            held.log(idx).expect("log").amend(1, 0, recording_format::Cell::number(22));
+        }
+        writer.end_hour(run, hour).expect("hour ends");
+    }
+    writer.finish_run(run).expect("run finishes");
+
+    let bytes = writer.into_sink();
+    let reader = open_file(bytes.clone()).expect("recording opens");
+    let line = reader.line(0, &Choices::default()).expect("session line");
+    let table = TableId::from(log_table);
+    assert!(reader.log_amended(&line, table, 2..=2), "hour 2 actually amended row 0");
+    assert!(reader.log_amended(&line, table, 20..=20), "hour 20 actually amended row 1");
+    assert!(!reader.log_amended(&line, table, 5..=10), "hours 5..=10 had no amendments despite sitting inside block 2..=20");
+    assert!(!reader.log_amended(&line, table, 21..=25), "hours after the last amendment have none");
+    assert_eq!(reader.log_amended_rows(&line, table, 5..=10), Some(vec![]));
+    assert_eq!(reader.log_amended_rows(&line, table, 2..=2), Some(vec![(run, 0, 0)]));
+    assert_eq!(reader.log_amended_rows(&line, table, 20..=20), Some(vec![(run, 1, 0)]));
+
+    let read_val = |hour: i32, row_idx: usize| -> i64 {
+        let mut batch = reader.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&reader, &line, hour), table, 0..2);
+        let held = batch.run(None).take(slot).expect("log read");
+        let (_, cells) = held.row(row_idx).expect("row exists");
+        match cells[0] {
+            Cell::Value(Scalar::Int(v)) => v,
+            Cell::Value(Scalar::Uint(v)) => v as i64,
+            ref other => panic!("expected number, got {other:?}"),
+        }
+    };
+    assert_eq!((read_val(1, 0), read_val(1, 1)), (10, 10));
+    assert_eq!((read_val(2, 0), read_val(2, 1)), (11, 10));
+    assert_eq!((read_val(14, 0), read_val(14, 1)), (11, 10));
+    assert_eq!((read_val(15, 0), read_val(15, 1)), (33, 10));
+    assert_eq!((read_val(19, 0), read_val(19, 1)), (33, 10));
+    assert_eq!((read_val(20, 0), read_val(20, 1)), (33, 22));
+
+    {
+        let mut batch = reader.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&reader, &line, 20), table, 0..u64::MAX);
+        let held = batch.run(None).take(slot).expect("oversized range reads actual rows");
+        assert_eq!(held.rows.len(), 2);
+    }
+
+    let mem_before = reader.memory();
+    assert!(mem_before.block_cache > 0, "decoded log and amendment blocks are charged to block_cache");
+    assert!(mem_before.block_cache <= mem_before.block_cache_cap, "block_cache stays within its own cap");
+    assert!(mem_before.cache + mem_before.directory <= mem_before.cache_cap, "epoch cache stays within epoch cap");
+    reader.release_inactive_caches();
+    let mem_after = reader.memory();
+    assert_eq!(mem_after.block_cache, 0, "release_inactive_caches drops cached log and amendment blocks ({} -> {})", mem_before.block_cache, mem_after.block_cache);
+
+    let zero_reader = Reader::open_with(Arc::new(bytes), Limits { epoch_cache: 0, materialised: 0 }, Threads::Inline).expect("zero-cap reader");
+    let zero_line = zero_reader.line(0, &Choices::default()).expect("line");
+    {
+        let mut batch = zero_reader.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&zero_reader, &zero_line, 20), table, 0..2);
+        let _ = batch.run(None).take(slot).expect("log read");
+    }
+    let zero_mem = zero_reader.memory();
+    assert!(zero_mem.block_cache > 0 && zero_mem.block_cache <= zero_mem.block_cache_cap);
+    assert!(zero_mem.cache + zero_mem.directory <= zero_mem.cache_cap, "zero epoch cap must not be exceeded by block caches: {zero_mem:?}");
+}
+
+#[test]
+fn release_during_in_flight_block_read_retains_zero_cached_bytes() {
+    use std::io;
+    use std::sync::{Condvar, Mutex};
+    use crate::ReadAt;
+    use recording_format::{ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+
+    struct PausedReadAt {
+        inner: Vec<u8>,
+        arm: Mutex<(bool, bool, bool)>,
+        cv: Condvar,
+    }
+    impl ReadAt for PausedReadAt {
+        fn len(&self) -> io::Result<u64> {
+            Ok(self.inner.len() as u64)
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            let mut state = self.arm.lock().unwrap();
+            if state.0 && !state.1 {
+                state.1 = true;
+                self.cv.notify_all();
+                while !state.2 {
+                    state = self.cv.wait(state).unwrap();
+                }
+            }
+            drop(state);
+            let start = usize::try_from(offset).map_err(|_| io::Error::other("offset"))?;
+            buf.copy_from_slice(&self.inner[start..start + buf.len()]);
+            Ok(())
+        }
+    }
+
+    let log_table = replay_data::rows::LOGS
+        .iter()
+        .copied()
+        .find(|table| !table.schema().is_empty() && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a log table with a numeric first column");
+    let cols: Vec<ColumnKind> = log_table.schema().iter().map(|&kind| ColumnKind::of(kind)).collect();
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let idx = {
+        let started = writer
+            .begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None })
+            .expect("a run begins");
+        started.declare(TableSpec::log(TableId::from(log_table), &cols))
+    };
+    let mut row = vec![recording_format::Cell::Unrecorded; cols.len()];
+    row[0] = recording_format::Cell::number(42);
+    writer.run(run).expect("run").log(idx).expect("log").born(1, &row);
+    writer.end_hour(run, 0).expect("hour ends");
+    writer.finish_run(run).expect("run finishes");
+
+    let paused = Arc::new(PausedReadAt {
+        inner: writer.into_sink(),
+        arm: Mutex::new((false, false, false)),
+        cv: Condvar::new(),
+    });
+    let reader = Reader::open_with(Arc::clone(&paused) as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED, Threads::Inline).expect("reader");
+    let line = reader.line(0, &Choices::default()).expect("line");
+    let table = TableId::from(log_table);
+
+    paused.arm.lock().unwrap().0 = true;
+
+    let reader_bg = reader.clone();
+    let worker = std::thread::spawn(move || {
+        let mut batch = reader_bg.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&reader_bg, &line, 0), table, 0..1);
+        batch.run(None).take(slot).expect("log read succeeds despite concurrent release")
+    });
+
+    {
+        let mut state = paused.arm.lock().unwrap();
+        while !state.1 {
+            state = paused.cv.wait(state).unwrap();
+        }
+        reader.release_inactive_caches();
+        state.2 = true;
+        paused.cv.notify_all();
+    }
+
+    let held = worker.join().expect("worker joined");
+    assert_eq!(held.rows.len(), 1);
+    assert_eq!(reader.memory().block_cache, 0, "block decoded before release_inactive_caches must not be retained after release");
+}
