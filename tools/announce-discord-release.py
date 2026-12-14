@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 
 REPO = "https://github.com/Simcity400/BattlePlan"
-COLORS = {"nightly": 0x5865F2, "stable": 0x2ECC71}
+COLORS = {"nightly": 0x2ECC71, "stable": 0x42474F}
 
 
 def plain(value, limit):
