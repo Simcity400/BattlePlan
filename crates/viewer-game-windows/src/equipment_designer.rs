@@ -242,7 +242,7 @@ pub enum RecordedMio {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SubunitFigures {
     pub max_strength: Option<i64>,
-    pub supply_consumption: i64,
+    pub supply_consumption: Option<i64>,
     pub composed: BTreeMap<usize, i64>,
 }
 
@@ -452,6 +452,18 @@ fn recorded_stat(
     }
 }
 
+fn lane_stat(
+    stats: &RecordedStats,
+    composed: Option<&BTreeMap<usize, i64>>,
+    lane: usize,
+    format_value: impl FnOnce(i64) -> String,
+) -> (Option<String>, Option<String>) {
+    match VariantStatsRow::LANE_STATS.get(lane).and_then(|&index| composed?.get(&(index as usize)).copied()) {
+        Some(raw) => (Some(format_value(raw)), None),
+        None => recorded_stat(stats, lane, format_value),
+    }
+}
+
 fn residual_stat(
     stats: &RecordedStats,
     composed: Option<&BTreeMap<usize, i64>>,
@@ -491,7 +503,7 @@ pub fn build_stat_columns(
     design_state_reason: Option<&str>,
 ) -> StatColumns {
     let max_strength = figures.as_ref().and_then(|figures| figures.max_strength);
-    let supply_consumption = figures.as_ref().map(|figures| figures.supply_consumption);
+    let supply_consumption = figures.as_ref().and_then(|figures| figures.supply_consumption);
     let composed = figures.as_ref().map(|figures| &figures.composed);
     let fixed1 = |raw: i64| format_fixed5(raw, 1);
     let fixed2 = |raw: i64| format_fixed5(raw, 2);
@@ -556,13 +568,13 @@ pub fn build_stat_columns(
         }
         DesignerKind::Tank => {
             let (speed, speed_detail) =
-                recorded_stat(stats, VariantStatsRow::MAXIMUM_SPEED, kmh);
+                lane_stat(stats, composed, VariantStatsRow::MAXIMUM_SPEED, kmh);
             let (reliability, reliability_detail) =
-                recorded_stat(stats, VariantStatsRow::RELIABILITY, pct1);
+                lane_stat(stats, composed, VariantStatsRow::RELIABILITY, pct1);
             let (air_attack, air_attack_detail) =
-                recorded_stat(stats, VariantStatsRow::AIR_ATTACK, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::AIR_ATTACK, fixed1);
             let (fuel, fuel_detail) =
-                recorded_stat(stats, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
+                lane_stat(stats, composed, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
             StatColumns {
                 base: vec![
                     StatLine {
@@ -607,22 +619,22 @@ pub fn build_stat_columns(
         }
         DesignerKind::Plane => {
             let (speed, speed_detail) =
-                recorded_stat(stats, VariantStatsRow::MAXIMUM_SPEED, kmh);
-            let (range, range_detail) = recorded_stat(stats, VariantStatsRow::AIR_RANGE, km);
+                lane_stat(stats, composed, VariantStatsRow::MAXIMUM_SPEED, kmh);
+            let (range, range_detail) = lane_stat(stats, composed, VariantStatsRow::AIR_RANGE, km);
             let (weight, weight_detail) =
-                recorded_stat(stats, VariantStatsRow::WEIGHT, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::WEIGHT, fixed1);
             let (thrust, thrust_detail) =
-                recorded_stat(stats, VariantStatsRow::THRUST, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::THRUST, fixed1);
             let (air_def, air_def_detail) =
-                recorded_stat(stats, VariantStatsRow::AIR_DEFENCE, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::AIR_DEFENCE, fixed1);
             let (air_atk, air_atk_detail) =
-                recorded_stat(stats, VariantStatsRow::AIR_ATTACK, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::AIR_ATTACK, fixed1);
             let (agility, agility_detail) =
-                recorded_stat(stats, VariantStatsRow::AIR_AGILITY, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::AIR_AGILITY, fixed1);
             let (reliability, reliability_detail) =
-                recorded_stat(stats, VariantStatsRow::RELIABILITY, pct1);
+                lane_stat(stats, composed, VariantStatsRow::RELIABILITY, pct1);
             let (fuel, fuel_detail) =
-                recorded_stat(stats, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
+                lane_stat(stats, composed, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
             StatColumns {
                 base: vec![
                     StatLine {
@@ -1136,6 +1148,7 @@ fn made(
                 modules,
                 lexical,
                 equipment_db: &equipment_db,
+                lanes: stats_row.map(|row| row.values),
             },
             layers,
         ),
@@ -1513,11 +1526,12 @@ struct SubunitInputs<'a> {
     modules: &'a [VariantModuleRow],
     lexical: &'a [LexicalTokenRow],
     equipment_db: &'a Database,
+    lanes: Option<[Option<i64>; 10]>,
 }
 
 fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &ResolvedLayers) -> Option<SubunitFigures> {
     let chosen = designer_subunit(&inputs)?;
-    let SubunitInputs { design_state, lexical, equipment_db, .. } = inputs;
+    let SubunitInputs { design_state, lexical, equipment_db, lanes, .. } = inputs;
     let support = category_mask("support").unwrap_or(0);
     let subunit = chosen.map_or(designer_rules::Subunit { stats: &[], support: false, fuel_factor: designer_rules::SCALE }, |row| designer_rules::Subunit {
         stats: &row.design.stats,
@@ -1534,25 +1548,34 @@ fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &Resol
             .or_else(|| state.stat_cache.iter().find(|entry| entry.index as usize == index))
             .map_or(0, |entry| entry.value)
     };
-    let composed: BTreeMap<usize, i64> = state.map_or_else(BTreeMap::new, |state| (0..stat_metadata().len()).map(|index| (index, designer_rules::designer_stat(subunit, index, equipment(state, index)))).collect());
-    if kind == DesignerKind::Plane {
-        let need_factor = defines::for_layers(layers).ok()?.fixed5("NAir", "SUPPLY_NEED_FACTOR").ok()?;
-        let wing_size = match chosen {
-            None => 0,
-            Some(row) => {
-                let name = spell(lexical, row.token)?;
-                use content_reader_key_names::unit_leader::AirWings as _;
-                let units = content_reader_key_names::unit_leader::sub_units(layers).ok()?;
-                let carrier = units.air_carrier_capable(name.as_bytes(), equipment_db).ok()?;
-                units.air_wing_sizes(name.as_bytes(), equipment_db).ok()?[usize::from(carrier)]
-            }
+    let mut composed: BTreeMap<usize, i64> = state.map_or_else(BTreeMap::new, |state| (0..stat_metadata().len()).map(|index| (index, designer_rules::designer_stat(subunit, index, equipment(state, index)))).collect());
+    for (lane, &index) in VariantStatsRow::LANE_STATS.iter().enumerate() {
+        match lanes.and_then(|lanes| lanes[lane]) {
+            Some(value) => composed.insert(index as usize, designer_rules::designer_stat(subunit, index as usize, value)),
+            None => composed.remove(&(index as usize)),
         };
-        return Some(SubunitFigures { max_strength: None, supply_consumption: designer_rules::plane_supply_use(wing_size, need_factor), composed });
+    }
+    if kind == DesignerKind::Plane {
+        let supply = || {
+            let need_factor = defines::for_layers(layers).ok()?.fixed5("NAir", "SUPPLY_NEED_FACTOR").ok()?;
+            let wing_size = match chosen {
+                None => 0,
+                Some(row) => {
+                    let name = spell(lexical, row.token)?;
+                    use content_reader_key_names::unit_leader::AirWings as _;
+                    let units = content_reader_key_names::unit_leader::sub_units(layers).ok()?;
+                    let carrier = units.air_carrier_capable(name.as_bytes(), equipment_db).ok()?;
+                    units.air_wing_sizes(name.as_bytes(), equipment_db).ok()?[usize::from(carrier)]
+                }
+            };
+            Some(designer_rules::plane_supply_use(wing_size, need_factor))
+        };
+        return Some(SubunitFigures { max_strength: None, supply_consumption: supply(), composed });
     }
     let state = state?;
     Some(SubunitFigures {
         max_strength: Some(designer_rules::designer_stat(subunit, designer_rules::MAX_STRENGTH, equipment(state, designer_rules::MAX_STRENGTH))),
-        supply_consumption: designer_rules::designer_stat(subunit, designer_rules::SUPPLY_CONSUMPTION, equipment(state, designer_rules::SUPPLY_CONSUMPTION)),
+        supply_consumption: Some(designer_rules::designer_stat(subunit, designer_rules::SUPPLY_CONSUMPTION, equipment(state, designer_rules::SUPPLY_CONSUMPTION))),
         composed,
     })
 }

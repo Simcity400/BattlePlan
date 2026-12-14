@@ -728,12 +728,12 @@ fn a_tank_shows_hp_and_supply_use_of_its_countrys_first_unlocked_matching_subuni
         subunit(5, 13, 0, true, 70, &[(0x3d, 800_000)]),
     ];
     let composed_figures = |designs: &[SubunitDesignRow], state: &VariantDesignState| {
-        subunit_figures(DesignerKind::Tank, SubunitInputs { definition: &definition, design_state: Some(state), designs, modules: &[], lexical: &[], equipment_db: &db }, &layers)
+        subunit_figures(DesignerKind::Tank, SubunitInputs { definition: &definition, design_state: Some(state), designs, modules: &[], lexical: &[], equipment_db: &db, lanes: None }, &layers)
     };
     let figures = |designs: &[SubunitDesignRow], state: &VariantDesignState| composed_figures(designs, state).map(|figures| SubunitFigures { composed: BTreeMap::new(), ..figures });
     assert_eq!(
         figures(&designs, &state),
-        Some(SubunitFigures { max_strength: Some(350_000), supply_consumption: 22_000, ..Default::default() }),
+        Some(SubunitFigures { max_strength: Some(350_000), supply_consumption: Some(22_000), ..Default::default() }),
         "the creator's own list, in list order, skipping a locked copy: 2 + (1 + 2) x 0.5 and 0.22"
     );
     let columns = build_stat_columns(DesignerKind::Tank, &RecordedStats::MissingRow { residuals: no_residuals() }, figures(&designs, &state), None, None);
@@ -745,13 +745,20 @@ fn a_tank_shows_hp_and_supply_use_of_its_countrys_first_unlocked_matching_subuni
     let shown = build_stat_columns(DesignerKind::Tank, &RecordedStats::MissingRow { residuals: no_residuals() }, composed_figures(&designs, &armed), None, None);
     let soft_line = shown.combat.iter().find(|line| line.label_key == "STAT_ARMY_SOFT_ATTACK").unwrap();
     assert_eq!(soft_line.value.as_deref(), Some("12.5"), "a design with no named bonus shows each stat line as the game's designer composes it");
-    let flame = build_stat_columns(DesignerKind::Tank, &RecordedStats::MissingRow { residuals: no_residuals() }, Some(SubunitFigures { max_strength: Some(25_000), supply_consumption: 2_500, ..Default::default() }), None, None);
+    let mut fast = designs.clone();
+    fast[3].design.stats[0x3e] = 10_000;
+    let mut lanes = [None; 10];
+    lanes[VariantStatsRow::MAXIMUM_SPEED] = Some(600_000);
+    let doctrine = subunit_figures(DesignerKind::Tank, SubunitInputs { definition: &definition, design_state: Some(&state), designs: &fast, modules: &[], lexical: &[], equipment_db: &db, lanes: Some(lanes) }, &layers);
+    let columns = build_stat_columns(DesignerKind::Tank, &RecordedStats::Available { values: lanes, residuals: no_residuals() }, doctrine, None, None);
+    assert_eq!(columns.base[0].value.as_deref(), Some("6.6 km/h"), "a recorded lane stat takes the sub-unit's modifier too, as a doctrine's +10% speed shows in the game's designer");
+    let flame = build_stat_columns(DesignerKind::Tank, &RecordedStats::MissingRow { residuals: no_residuals() }, Some(SubunitFigures { max_strength: Some(25_000), supply_consumption: Some(2_500), ..Default::default() }), None, None);
     assert_eq!((flame.base[2].value.as_deref(), flame.base[3].value.as_deref()), (Some("0.2"), Some("0.02")), "the game's formatter cuts to the shown decimals: 0.025 shows 0.02, as a flame tank's Supply Use does in game");
 
     designs.retain(|row| row.scope != 4 || row.token == 11);
     assert_eq!(
         figures(&designs, &state),
-        Some(SubunitFigures { max_strength: Some(50_000), supply_consumption: 0, ..Default::default() }),
+        Some(SubunitFigures { max_strength: Some(50_000), supply_consumption: Some(0), ..Default::default() }),
         "no unlocked sub-unit takes the design: the design's own figures"
     );
     designs[1].listing = Recorded::NotRecorded;
@@ -787,11 +794,11 @@ fn a_plane_shows_supply_use_as_its_subunits_wing_size_times_the_air_supply_need_
     let designs = [subunit(4, 21, 0, true, 70, &[]), subunit(4, 22, 1, true, 71, &[])];
     let supply = |archetype_token: u32| {
         let definition = VariantDefinitionRow { id: 9, creator_link: 4, archetype_token, classifier_flags: 0b10, ..Default::default() };
-        subunit_figures(DesignerKind::Plane, SubunitInputs { definition: &definition, design_state: None, designs: &designs, modules: &[], lexical: &lexical, equipment_db: &db }, &layers)
+        subunit_figures(DesignerKind::Plane, SubunitInputs { definition: &definition, design_state: None, designs: &designs, modules: &[], lexical: &lexical, equipment_db: &db, lanes: None }, &layers)
     };
-    assert_eq!(supply(70), Some(SubunitFigures { max_strength: None, supply_consumption: 36_000, ..Default::default() }), "a land wing of 100 at 0.36 per 100 planes");
-    assert_eq!(supply(71).map(|figures| figures.supply_consumption), Some(3_600), "a carrier-capable airframe uses its carrier wing size");
-    assert_eq!(supply(72).map(|figures| figures.supply_consumption), Some(0), "no sub-unit takes the design");
+    assert_eq!(supply(70), Some(SubunitFigures { max_strength: None, supply_consumption: Some(36_000), ..Default::default() }), "a land wing of 100 at 0.36 per 100 planes");
+    assert_eq!(supply(71).and_then(|figures| figures.supply_consumption), Some(3_600), "a carrier-capable airframe uses its carrier wing size");
+    assert_eq!(supply(72).and_then(|figures| figures.supply_consumption), Some(0), "no sub-unit takes the design");
     let columns = build_stat_columns(DesignerKind::Plane, &RecordedStats::MissingRow { residuals: no_residuals() }, supply(70), None, None);
     let line = columns.base.iter().chain(&columns.combat).chain(&columns.misc).find(|line| line.label_key == "STAT_ARMY_SUPPLY_CONSUMPTION").unwrap();
     assert_eq!((line.value.as_deref(), line.detail.as_deref()), (Some("0.36"), None));

@@ -218,7 +218,7 @@ pub fn is_agent_command(first: &std::ffi::OsStr) -> bool {
     matches!(first, "export-video" | "help" | crate::agent::host::COMMAND) || app_agent::registry::COMMANDS.iter().any(|command| command.words()[0] == first)
 }
 
-fn read_weather() {
+pub fn read_weather() {
     recording_facts::definitions::read_weather_with(|layers| content_reader_weather::weather::temperature::read(layers).map_err(|error| error.to_string()));
 }
 
