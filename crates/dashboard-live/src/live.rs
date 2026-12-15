@@ -152,8 +152,8 @@ pub struct Live {
     series: SeriesOf,
     windows: Mutex<Vec<((Instance, u32), Stock)>>,
     spans: Mutex<Vec<((Revision, Instance, i32), (Arc<views::Window>, recorder_forms::windows::HistoryCursor))>>,
-    logs: Mutex<Vec<((Revision, Instance, Scope), recorder_forms::windows::LogCursor)>>,
-    raw_logs: Mutex<Vec<((Revision, Instance, Scope), crate::reader_windows::RawLogCursor)>>,
+    logs: Mutex<Vec<((Revision, Instance, Option<views::LogAsk>), recorder_forms::windows::LogCursor)>>,
+    raw_logs: Mutex<Vec<((Revision, Instance, Option<views::LogAsk>), crate::reader_windows::RawLogCursor)>>,
 }
 
 impl Live {
@@ -356,16 +356,16 @@ impl Live {
                         charted
                     }
                     Windowed::Log(decl, registration) => guarded_window(&ask.instance, ask.at.hour, || {
-                        let mut scope = ask.scope.clone();
-                        if let Some(log) = scope.log.as_mut().filter(|log| log.feed_kinds.is_some()) {
+                        let mut log_key = ask.scope.log.clone();
+                        if let Some(log) = log_key.as_mut().filter(|log| log.feed_kinds.is_some()) {
                             log.offset = 0;
                             log.feed_country = None;
                         }
-                        let cacheable = scope.log.as_ref().is_some_and(|log| log.offset == 0);
+                        let cacheable = log_key.as_ref().is_some_and(|log| log.offset == 0);
                         let prev = if cacheable {
                             let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
                             logs.retain(|((rev, ..), _)| *rev == ask.at.revision);
-                            logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == scope).map(|at| logs.remove(at).1)
+                            logs.iter().position(|((_, inst, lk), _)| *inst == ask.instance && *lk == log_key).map(|at| logs.remove(at).1)
                         } else {
                             None
                         };
@@ -374,8 +374,8 @@ impl Live {
                             Ok((charted, cursor)) => {
                                 if cacheable {
                                     let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == scope));
-                                    logs.push(((ask.at.revision, ask.instance.clone(), scope), cursor));
+                                    logs.retain(|((rev, inst, lk), _)| *rev == ask.at.revision && !(*inst == ask.instance && *lk == log_key));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), log_key), cursor));
                                     if logs.len() > LOGS_KEPT {
                                         logs.remove(0);
                                     }
@@ -385,18 +385,19 @@ impl Live {
                             Err(err) => {
                                 if let Some(prev) = prev {
                                     let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.push(((ask.at.revision, ask.instance.clone(), scope), prev));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), log_key), prev));
                                 }
                                 Err(err)
                             }
                         }
                     }),
                     Windowed::Raw(registration) => guarded_window(&ask.instance, ask.at.hour, || {
-                        let cacheable = ask.scope.log.as_ref().is_some_and(|log| log.offset == 0);
+                        let log_key = ask.scope.log.clone();
+                        let cacheable = log_key.as_ref().is_some_and(|log| log.offset == 0);
                         let prev = if cacheable {
                             let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
                             logs.retain(|((rev, ..), _)| *rev == ask.at.revision);
-                            logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == ask.scope).map(|at| logs.remove(at).1)
+                            logs.iter().position(|((_, inst, lk), _)| *inst == ask.instance && *lk == log_key).map(|at| logs.remove(at).1)
                         } else {
                             None
                         };
@@ -405,8 +406,8 @@ impl Live {
                             Ok((charted, cursor)) => {
                                 if cacheable {
                                     let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == ask.scope));
-                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), cursor));
+                                    logs.retain(|((rev, inst, lk), _)| *rev == ask.at.revision && !(*inst == ask.instance && *lk == log_key));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), log_key), cursor));
                                     if logs.len() > LOGS_KEPT {
                                         logs.remove(0);
                                     }
@@ -416,7 +417,7 @@ impl Live {
                             Err(err) => {
                                 if let Some(prev) = prev {
                                     let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), prev));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), log_key), prev));
                                 }
                                 Err(err)
                             }

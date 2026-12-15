@@ -568,7 +568,7 @@ impl EquipmentDesigns {
             let cat_none_cells = dataset::categories::cells(names_ref, &Ok(None));
             let cat_cells_ref = &cat_cells_cache;
             let cat_none_ref = &cat_none_cells;
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4).min(ordered.len());
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(ordered.len());
             let chunk = ordered.len().div_ceil(threads);
             let (rows, scripted_chunks): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
                 let handles: Vec<_> = ordered
@@ -581,8 +581,10 @@ impl EquipmentDesigns {
                         let no_mio_text = &no_mio_text;
                         let customised_err_val = &customised_err_val;
                         scope.spawn(move || {
+                            use std::fmt::Write as _;
                             let mut out_rows = Vec::with_capacity(ord_slice.len());
                             let mut out_scripted = Vec::new();
+                            let mut key_buf = String::with_capacity(32);
                             for (&(country_slot, variant, slot_row), design) in ord_slice.iter().zip(des_slice) {
                                 let Some(country) = holders.country(country_slot) else { continue };
                                 let key = u128::from(variant);
@@ -591,7 +593,9 @@ impl EquipmentDesigns {
                                 let extra_slot = extra_ref.find(key);
                                 let obsolete = extra_slot.and_then(|s| extra_ref.number(obsolete_col, s)).is_some_and(|v| v != 0);
                                 let state = if obsolete { obsolete_text.clone() } else { current_text.clone() };
-                                let row_key = RowKey::new(format!("{}/{variant}", country.key.as_str()));
+                                key_buf.clear();
+                                let _ = write!(&mut key_buf, "{}/{variant}", country.key.as_str());
+                                let row_key = RowKey::new(key_buf.as_str());
                                 let mut cells = Vec::with_capacity(14);
                                 cells.push(design.name_cell());
                                 cells.push(design.art_cell());

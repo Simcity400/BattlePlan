@@ -133,8 +133,24 @@ struct Job {
     independent: bool,
 }
 
+struct WaitJob {
+    reader: Arc<ViewReader>,
+    seen_pub: u64,
+    choice: perspective::Choice,
+    content: Held,
+    raids: bool,
+    music: bool,
+    whole: bool,
+    revision: u64,
+    shown: (bool, bool),
+    viewer: Option<Option<u32>>,
+    campaign: bool,
+    independent: bool,
+}
+
 enum Work {
     Evaluate(Box<Job>),
+    WaitAndEvaluate(Box<WaitJob>),
     Free(Box<dyn Send>),
 }
 
@@ -179,6 +195,32 @@ impl Open {
             for work in receive {
                 let mut job = match work {
                     Work::Evaluate(job) => job,
+                    Work::WaitAndEvaluate(wait) => {
+                        let next_pub = wait.reader.wait_newer(wait.seen_pub, Duration::from_millis(250));
+                        let Some((frame, _, seek, schema)) = (next_pub != wait.seen_pub)
+                            .then(|| wait.reader.newest_seek_with_schema())
+                            .flatten()
+                        else {
+                            let stale = Request { revision: 0, seek: 0, schema: 0, shown: wait.shown };
+                            if send.send(Done { product: None, missed: Missed::new(), ns: 0, request: stale, independent: wait.independent }).is_err() {
+                                return;
+                            }
+                            progress();
+                            continue;
+                        };
+                        Box::new(Job {
+                            frame,
+                            choice: wait.choice,
+                            content: wait.content,
+                            raids: wait.raids,
+                            music: wait.music,
+                            whole: wait.whole,
+                            request: Request { revision: wait.revision, seek, schema, shown: wait.shown },
+                            viewer: wait.viewer,
+                            campaign: wait.campaign,
+                            independent: wait.independent,
+                        })
+                    }
                     Work::Free(held) => {
                         drop(held);
                         continue;
@@ -581,10 +623,6 @@ impl Scripts {
         };
         let mut needs = Vec::new();
         joined(&mut needs, [
-            (TableId::Countries, u64::MAX),
-            (TableId::CountryLinks, u64::MAX),
-            (TableId::Provinces, u64::MAX),
-            (TableId::States, u64::MAX),
             (TableId::LocalPlayer, u64::MAX),
             (TableId::RaidPathDistances, u64::MAX),
             (TableId::RaidCountries, u64::MAX),
@@ -593,58 +631,15 @@ impl Scripts {
             (TableId::Raids, u64::MAX),
             (TableId::RaidPlayerAllowedTypes, u64::MAX),
             (TableId::RaidTargets, u64::MAX),
-            (TableId::RaidAirSites, u64::MAX),
             (TableId::ScriptVariables, u64::MAX),
             (TableId::ScriptVariableNames, u64::MAX),
-            (TableId::ScriptFlags, u64::MAX),
-            (TableId::Politics, u64::MAX),
-            (TableId::PoliticalParties, u64::MAX),
-            (TableId::CountryAppearance, u64::MAX),
-            (TableId::CountryCommandPower, u64::MAX),
-            (TableId::CountryCounterInputs, u64::MAX),
-            (TableId::CountryStabilityInputs, u64::MAX),
-            (TableId::FactionMembers, u64::MAX),
-            (TableId::GlobalSavedEventTargets, u64::MAX),
-            (TableId::CountryWars, u64::MAX),
-            (TableId::CountryCivilWars, u64::MAX),
-            (TableId::WarRelations, u64::MAX),
-            (TableId::Subjects, u64::MAX),
             (TableId::LexicalTokens, mask::<LexicalTokenRow>(&["literal"])),
-            (TableId::UnitLeaders, u64::MAX),
-            (TableId::UnitLeaderTraits, u64::MAX),
-            (TableId::Characters, u64::MAX),
-            (TableId::CharacterRoleTraits, u64::MAX),
-            (TableId::CharacterOperatives, u64::MAX),
-            (TableId::CountryRetiredCharacters, u64::MAX),
-            (TableId::CompletedFocuses, u64::MAX),
-            (TableId::ModifierDefinitions, u64::MAX),
-            (TableId::AdvisorTokens, u64::MAX),
-            (TableId::ReservedCountryNaming, u64::MAX),
-            (TableId::ActiveIdeas, u64::MAX),
-            (TableId::ResourceDefinitions, u64::MAX),
-            (TableId::StateDynamicModifiers, u64::MAX),
-            (TableId::ProvinceBuildings, u64::MAX),
-            (TableId::StateResourceInputs, u64::MAX),
-            (TableId::StateResources, u64::MAX),
-            (TableId::SliceReads, u64::MAX),
             (TableId::StateBuildings, mask::<BuildingRow>(&["level", "healthy_level"])),
             (TableId::StateBaseResources, mask::<StateBaseResourceRow>(&["amount"])),
             (TableId::CountryBuildingResources, mask::<CountryBuildingResourceRow>(&["building", "count", "resource", "amount"])),
-            (TableId::WingEquipment, u64::MAX),
             (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
-            (TableId::Nukes, u64::MAX),
-            (TableId::RaidCooldowns, u64::MAX),
-            (TableId::Divisions, u64::MAX),
-            (TableId::DivisionTemplateIcons, u64::MAX),
-            (TableId::DivisionMovement, u64::MAX),
-            (TableId::AirBases, u64::MAX),
-            (TableId::AirWings, u64::MAX),
-            (TableId::VariantDefinitions, u64::MAX),
             (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
             (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
-            (TableId::NavalBases, u64::MAX),
-            (TableId::RaidEquipment, u64::MAX),
-            (TableId::RaidSpeedInputs, u64::MAX),
         ]);
         Self::with(held, needs)
     }
@@ -1014,6 +1009,33 @@ impl Layer for Scripts {
         if let Some(open) = &mut self.open {
             (open.handed, open.handed_whole) = (false, false);
         }
+        if self.shown != (false, false) && self.views.as_ref().is_some_and(Views::is_posting) {
+            let can_start = self.open.as_ref().is_some_and(|open| !open.busy);
+            if can_start {
+                let campaign = self.campaign();
+                let music = self.music_due(true);
+                let independent = self.policy.may_lag();
+                let open = self.open.as_mut().expect("checked above");
+                let wait = WaitJob {
+                    reader: Arc::clone(&open.reader),
+                    seen_pub: open.reader.published(),
+                    choice: self.choice.clone(),
+                    content: self.content.clone(),
+                    raids: self.shown.0,
+                    music,
+                    whole: true,
+                    revision: self.epoch,
+                    shown: self.shown,
+                    viewer: self.viewer,
+                    campaign,
+                    independent,
+                };
+                if open.jobs.send(Work::WaitAndEvaluate(Box::new(wait))).is_ok() {
+                    (open.busy, open.handed, open.handed_whole) = (true, true, true);
+                    open.evaluating = self.applied;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1059,7 +1081,9 @@ impl Layer for Scripts {
         self.ensure_open();
         self.resolve_viewer(upstream);
         self.receive();
-        self.offer(settling.waits() || self.product.is_none());
+        if self.applied.is_none_or(|hour| !self.made_at(hour)) {
+            self.offer(settling.waits() || self.product.is_none());
+        }
         self.ask_rows();
         Ok(true)
     }

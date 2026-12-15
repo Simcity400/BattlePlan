@@ -2475,7 +2475,6 @@ fn cache_insert(
     pending.push((boxed, value));
 }
 
-#[expect(clippy::too_many_arguments, reason = "shared row resolution helper for full and incremental form assembly")]
 fn resolve_one_row(
     ctx: &ResolveCtx<'_>,
     key: &RowKey,

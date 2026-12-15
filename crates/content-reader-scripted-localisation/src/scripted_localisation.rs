@@ -781,23 +781,34 @@ impl OnDemand {
                 cursor -= 1;
                 continue;
             }
-            // Find the highest unindexed file <= idx whose raw bytes contain `name`.
+            // Find the highest unindexed file <= idx whose raw bytes contain `name`,
+            // scanning top-down in parallel batches so early hits avoid reading lower files.
             let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
-            let scan_indices: Vec<usize> = (0..=idx).collect();
-            let hits: Vec<bool> = content_reader_layers::parallel::map(&scan_indices, |&i| {
-                if let Some(f) = self.load_cached_index(i) {
-                    return f.contains(name);
+            const SCAN_BATCH: usize = 8;
+            let mut floor = 0usize;
+            let mut scan_hi = idx + 1;
+            while scan_hi > 0 {
+                let scan_lo = scan_hi.saturating_sub(SCAN_BATCH);
+                let batch_indices: Vec<usize> = (scan_lo..scan_hi).collect();
+                let hits: Vec<bool> = content_reader_layers::parallel::map(&batch_indices, |&i| {
+                    if let Some(f) = self.load_cached_index(i) {
+                        return f.contains(name);
+                    }
+                    let Some(path) = self.paths.get(i) else {
+                        return false;
+                    };
+                    let Ok(bytes) = path.read(&self.layers) else {
+                        return false;
+                    };
+                    contains_bytes(&bytes, name)
+                });
+                if let Some(pos) = hits.iter().rposition(|&h| h) {
+                    floor = scan_lo + pos;
+                    break;
                 }
-                let Some(path) = self.paths.get(i) else {
-                    return false;
-                };
-                let Ok(bytes) = path.read(&self.layers) else {
-                    return false;
-                };
-                contains_bytes(&bytes, name)
-            });
+                scan_hi = scan_lo;
+            }
             let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
-            let floor = hits.iter().rposition(|&h| h).unwrap_or(0);
             let to_index: Vec<usize> = {
                 let guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
                 (floor..=idx)

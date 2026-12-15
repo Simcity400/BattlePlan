@@ -1531,7 +1531,11 @@ pub fn hour_tables_profiled(
                     }
                 })?;
             let order = spans.measure("overlay.tables.counters.native_base_icons.order", |_| {
-                counter_order::RecordedOrder::read(frame)
+                if need.shown.units || need.shown.bases {
+                    counter_order::RecordedOrder::read(frame)
+                } else {
+                    Ok(None)
+                }
             })?;
             let base_icons = if !need.shown.bases {
                 BaseIcons::default()

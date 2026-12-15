@@ -977,20 +977,53 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
         let index = TableId::Form(form.index);
         let exact_amended = reader.log_amended_rows(line, index, (hour + 1)..=prev.hour);
         let comp_am = form.amended.is_some_and(|amended| reader.log_amended(line, TableId::Form(amended), (hour + 1)..=prev.hour));
-        if !comp_am && exact_amended.is_some_and(|list| list.is_empty()) {
+        let query_amended = if !comp_am && exact_amended.as_ref().is_some_and(Vec::is_empty)
+            && let Some(amended) = form.amended
+        {
+            let amended_table = TableId::Form(amended);
+            let mut any_held = false;
+            let mut any_missing = false;
+            for stretch in line.stretches.iter() {
+                if stretch.last <= hour || stretch.first > prev.hour {
+                    continue;
+                }
+                if reader.run_holds(stretch.run, amended_table) {
+                    any_held = true;
+                } else {
+                    any_missing = true;
+                }
+            }
+            if any_held && any_missing {
+                None
+            } else if any_held {
+                Some(Some(amended_table))
+            } else {
+                Some(None)
+            }
+        } else if !comp_am && exact_amended.as_ref().is_some_and(Vec::is_empty) {
+            Some(None)
+        } else {
+            None
+        };
+        if let Some(amended_table) = query_amended {
             let at = at_of(reader, line, hour);
             let first_hour = line.stretches.first().map_or(hour, |stretch| stretch.first);
             let mut batch = reader.batch(generation);
             let born_slot = batch.carried(&at, form.index);
             let standing_slot = batch.standings(line, index, first_hour..=hour);
+            let amended_slot = amended_table.map(|table| batch.born(line, table, (hour + 1)..=prev.hour));
             let mut answers = batch.run(None);
             let born = answers.take(born_slot)?;
             let standings = answers.take(standing_slot)?;
+            let inherited_amended = match amended_slot {
+                Some(slot) => answers.take(slot)?.stretches.iter().any(|(_, rows)| rows.start < rows.end),
+                None => false,
+            };
             let births = match born.body {
                 recording::Carried::Log { rows } => rows,
                 recording::Carried::Table { .. } => Vec::new(),
             };
-            if births_extend(&births, &prev.births).is_some() {
+            if !inherited_amended && births_extend(&births, &prev.births).is_some() {
                 let total: u64 = births.iter().map(|(_, rows)| rows.end.saturating_sub(rows.start)).sum();
                 let gaps = dark_runs(form.name, &standings, &reader.loads(line))?;
                 let bounded = !gaps.is_empty();
@@ -1344,9 +1377,17 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
                     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps: shown_gaps, light, cost: Cost::default() };
                     return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally, feed: None, feed_high: None, feed_country: None });
+                } else if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && form.name == "production.construction-log" {
+                    eprintln!("[PROF log-fallthrough] births_extend=None prev={} h={}", prev.hour, hour);
                 }
+            } else if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && form.name == "production.construction-log" {
+                eprintln!("[PROF log-fallthrough] inherited_amended=true prev={} h={}", prev.hour, hour);
             }
+        } else if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && form.name == "production.construction-log" {
+            eprintln!("[PROF log-fallthrough] amended_in_range=true idx_am={} comp_am={} prev={} h={}", idx_am, comp_am, prev.hour, hour);
         }
+    } else if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && form.name == "production.construction-log" {
+        eprintln!("[PROF log-noprev] h={} has_prev={} prev_h={:?} ask_limit={}", hour, prev.is_some(), prev.map(|p| p.hour), ask.limit);
     }
     page_fresh(reader, line, generation, form, hour, ask, include_children, prev.and_then(|p| p.tally.as_ref()))
 }

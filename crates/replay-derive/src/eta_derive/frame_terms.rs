@@ -120,7 +120,15 @@ impl<'a> FrameTerms<'a> {
             countries: complete::<tables::Countries>(frame),
             counters: complete::<tables::CountryCounterInputs>(frame),
             groups: complete::<tables::OrdersGroupCounterInputs>(frame),
-            weather_provinces: complete::<tables::WeatherProvinces>(frame),
+            weather_provinces: frame
+                .complete_fields::<tables::WeatherProvinces>(
+                    replay_data::rows::mask::<WeatherProvinceRow>(&[
+                        "snow",
+                        "permanent_snow",
+                        "modifiers",
+                    ]),
+                )
+                .map_err(|error| error.to_string()),
             weather_regions: complete::<tables::WeatherRegions>(frame),
             definitions: complete::<tables::ModifierDefinitions>(frame),
             wars: RefCell::default(),

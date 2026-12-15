@@ -5664,17 +5664,21 @@ impl<'a> Hour<'a> {
             }
             let label_report = Arc::new(labels.report.clone());
             let label_anchor = |province| hour.labels.anchors.get(&province).copied();
-            let native_intel = intel_icons::prepare(
-                &hour.icons.intel,
-                &intel_icons::IntelInputs {
-                    anchor: &label_anchor,
-                    camera,
-                    viewport,
-                    ui_scale,
-                    operatives: view.operatives,
-                },
-                &tables.intel.get(&hour),
-            );
+            let native_intel = if view.operatives {
+                intel_icons::prepare(
+                    &hour.icons.intel,
+                    &intel_icons::IntelInputs {
+                        anchor: &label_anchor,
+                        camera,
+                        viewport,
+                        ui_scale,
+                        operatives: view.operatives,
+                    },
+                    &tables.intel.get(&hour),
+                )
+            } else {
+                intel_icons::PreparedIntel::default()
+            };
             let intel_report = native_intel.report.clone();
             let resource_icons = if rows.left.resource_icons {
                 (Default::default(), MadeBy::Left)

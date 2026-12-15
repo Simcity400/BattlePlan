@@ -3295,10 +3295,12 @@ impl<P: PlaybackProducts> MapSide<P> {
             };
             if let Some((hour, branch, epoch, sought_now)) = post {
                 let store = &mut self.views;
+                store.set_posting(true);
                 std::thread::scope(|scope| {
                     let post_handle = job_priority::spawn_in(scope, move || {
                         let _views = replay_frame::cpu::scope("side.views", Some("other"));
                         store.post(&mirrors, hour, branch, epoch, sought_now);
+                        store.set_posting(false);
                     });
                     compose_away(&mut away);
                     let _ = post_handle.join();

@@ -823,6 +823,7 @@ struct Shared {
     learned: Mutex<BTreeMap<(&'static str, usize), (Option<Hour>, u64)>>,
     asked: Mutex<Vec<Asked>>,
     demand: AtomicU64,
+    posting: std::sync::atomic::AtomicBool,
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     on_publish: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     whole_progress: Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>,
@@ -996,6 +997,7 @@ impl Store {
             learned: Mutex::default(),
             asked: Mutex::default(),
             demand: AtomicU64::new(0),
+            posting: std::sync::atomic::AtomicBool::new(false),
             wake: Mutex::default(),
             on_publish: Arc::default(),
             whole_progress: Arc::default(),
@@ -1180,6 +1182,10 @@ impl Store {
             deferred.remove(table);
         }
         (essential, deferred)
+    }
+
+    pub fn set_posting(&self, active: bool) {
+        self.shared.posting.store(active, Ordering::Release);
     }
 
     pub fn post(&mut self, mirrors: &Arc<Mirrors>, hour: Hour, branch: BranchId, epoch: u64, whole: bool) {
@@ -1422,6 +1428,10 @@ impl Views {
     pub fn shown_through(&self) -> Option<Hour> {
         let hour = self.shared.display.load(Ordering::Acquire);
         (hour != NOT_SHOWN).then_some(hour as Hour)
+    }
+
+    pub fn is_posting(&self) -> bool {
+        self.shared.posting.load(Ordering::Acquire)
     }
 
     pub fn seek(&self) -> u64 {

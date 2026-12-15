@@ -1174,17 +1174,22 @@ pub fn read_enablers(
         let mut still_retry = Vec::new();
         let tt = prof.then(std::time::Instant::now);
         if let Ok(trig) = layers.trigger_key_names() {
-            let trig_retried: Vec<(usize, Result<Vec<Template>, content_reader_layers::content::Bytes>)> =
+            let trig_retried: Vec<(usize, Result<Vec<Template>, (content_reader_layers::content::Bytes, String)>)> =
                 content_reader_layers::parallel::map(&retry_bytes, |(idx, bytes)| {
                     match parse_with_registry(bytes, &registry, &trig) {
                         Ok((definitions, _)) => (*idx, Ok(definitions)),
-                        Err(_) => (*idx, Err(bytes.clone())),
+                        Err((_, err, _)) => (*idx, Err((bytes.clone(), err.to_string()))),
                     }
                 });
             for (idx, res) in trig_retried {
                 match res {
                     Ok(definitions) => parsed[idx] = Ok(definitions),
-                    Err(bytes) => still_retry.push((idx, bytes)),
+                    Err((bytes, err)) => {
+                        if prof {
+                            eprintln!("[PROF enablers-still] path={} err={}", paths[idx], err);
+                        }
+                        still_retry.push((idx, bytes));
+                    }
                 }
             }
         } else {
