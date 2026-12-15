@@ -104,6 +104,7 @@ fn decode_panic_retains_its_lease_and_first_cause_across_later_drain() {
         campaign_id: engine_native_memory::capture_text::Owned::default(),
         speed: 0,
         tick_busy: 0,
+        start: None,
     });
     let mut job = bare_job(interrupted, 74, 900, 17);
     job.force_full = true;

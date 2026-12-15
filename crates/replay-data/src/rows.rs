@@ -2280,6 +2280,7 @@ mod tests {
             TableId::Campaign,
             CampaignRow {
                 id: vec![0xff, 0, b'a'],
+                start: Some(i32::MIN).into(),
             },
         );
         round_trip(TableId::Countries, country());

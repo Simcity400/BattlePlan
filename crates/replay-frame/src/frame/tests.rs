@@ -1348,6 +1348,7 @@ fn source(branch: BranchId, hour: Hour) -> DecodedFrame {
                 }])),
                 TableView::Complete(TableRows::Campaign(vec![CampaignRow {
                     id: b"campaign".to_vec(),
+                    start: Default::default(),
                 }])),
                 TableView::Complete(TableRows::Countries(vec![CountryRow {
                     border_land_doctrine_level: crate::rows::Recorded::Value(None),
@@ -1519,7 +1520,7 @@ fn unavailable(view: &TableView, expected: &str) {
 fn padded_snapshot_counts_are_rejected_before_allocating_or_reading_rows() {
     let claimed = 16_384_u32;
     assert_eq!(TableId::Divisions.minimum_row_bytes(), 51);
-    assert_eq!(TableId::Campaign.minimum_row_bytes(), 5);
+    assert_eq!(TableId::Campaign.minimum_row_bytes(), 6);
     for table in TableId::ALL {
         let padding = claimed as usize * table.minimum_row_bytes() - 1;
         let mut bytes = claimed.to_le_bytes().to_vec();
@@ -1547,7 +1548,7 @@ fn changed_row_counts_include_a_selected_value_and_singletons_never_reserve_many
     bytes.resize(bytes.len() + padding, 0);
     assert_eq!(Decoder::new(&bytes).count(2).unwrap(), claimed as usize);
     assert_eq!(TableId::Divisions.minimum_delta_bytes(), 4);
-    assert_eq!(TableId::Campaign.minimum_delta_bytes(), 6);
+    assert_eq!(TableId::Campaign.minimum_delta_bytes(), 3);
     let mut input = Decoder::new(&bytes);
     let error = decode_row_count(
         TableId::Divisions,

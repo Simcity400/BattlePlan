@@ -14,6 +14,7 @@ pub const STATE_TRANSFER_DONE_RVA: Rva = Rva(0x033d_d6d4);
 const CLOCK_CONSTRUCTION_RVA: Rva = Rva(0x001d_7890);
 pub const CURRENT_HOUR: usize = 0x468;
 pub const PLAY_TIME: usize = 0x490;
+pub const START_DATE: usize = 0x4a8;
 pub const EQUIPMENT_VARIANTS: usize = 0x708;
 #[cfg(any(test, feature = "test-support"))]
 pub const EQUIPMENT_VARIANTS_CAPACITY: usize = 0x710;
@@ -281,6 +282,7 @@ pub const HOURLY_UPDATE_SENTINEL: [u8; 16] = [
 pub struct Clock<T = Owned> {
     pub game_state: u64,
     pub hour: i32,
+    pub start: Option<i32>,
     pub play_time: u64,
     pub play_session_started_at: i64,
     pub seed: i32,
@@ -294,6 +296,7 @@ impl<T> Clock<T> {
         Clock {
             game_state: self.game_state,
             hour: self.hour,
+            start: self.start,
             play_time: self.play_time,
             play_session_started_at: self.play_session_started_at,
             seed: self.seed,
@@ -334,6 +337,7 @@ pub fn read_clock_prepared<'a>(
     let state = singleton(memory, base).ok_or("clock game state unreadable")?;
     let at = |offset| state.checked_add(offset).ok_or("clock address overflow");
     let hour = read(memory, at(CURRENT_HOUR)?).ok_or("clock hour unreadable")?;
+    let start = campaign_start(memory, at(START_DATE)?, hour);
     let play_time = read(memory, at(PLAY_TIME)?).ok_or("clock play time unreadable")?;
     let play_session_started_at = engine_sites::at(base, PLAY_SESSION_STARTED_AT_RVA)
         .and_then(|address| read(memory, address))
@@ -343,6 +347,7 @@ pub fn read_clock_prepared<'a>(
     Ok(Clock {
         game_state: state as u64,
         hour,
+        start,
         play_time,
         play_session_started_at,
         seed,
@@ -350,6 +355,10 @@ pub fn read_clock_prepared<'a>(
         speed: read(memory, at(SPEED)?).ok_or("clock speed unreadable")?,
         tick_busy: read(memory, at(TICK_BUSY)?).ok_or("clock tick busy unreadable")?,
     })
+}
+
+fn campaign_start(memory: &impl Memory, address: usize, hour: i32) -> Option<i32> {
+    read::<i32>(memory, address).filter(|start| (0..=hour).contains(start))
 }
 
 pub fn clock_sites(base: usize) -> Result<(), &'static str> {
@@ -375,9 +384,11 @@ pub fn read_clock(memory: &impl Memory, base: usize) -> Option<Clock> {
     let game_state = read::<u64>(memory, engine_sites::at(base, SINGLETON_RVA)?)?;
     let ptr = usize::try_from(game_state).ok().filter(|ptr| *ptr != 0)?;
     let at = |offset| ptr.checked_add(offset);
+    let hour = read(memory, at(CURRENT_HOUR)?)?;
     Some(Clock {
         game_state,
-        hour: read(memory, at(CURRENT_HOUR)?)?,
+        hour,
+        start: campaign_start(memory, at(START_DATE)?, hour),
         play_time: read(memory, at(PLAY_TIME)?)?,
         play_session_started_at: read(memory, engine_sites::at(base, PLAY_SESSION_STARTED_AT_RVA)?)?,
         seed: read(memory, at(CAMPAIGN_SEED)?)?,
@@ -501,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_play_time_is_read_with_its_full_native_width() {
+    fn the_clock_reads_play_time_at_full_width_and_the_campaigns_own_start_date() {
         struct RootMemory<'a>(&'a [u8]);
         impl Memory for RootMemory<'_> {
             fn copy(&self, address: usize, output: &mut [u8]) -> bool {
@@ -524,6 +535,7 @@ mod tests {
         bytes[PLAY_TIME..PLAY_TIME + 8]
             .copy_from_slice(&9_223_372_036_854_775_809_u64.to_le_bytes());
         bytes[CURRENT_HOUR..CURRENT_HOUR + 4].copy_from_slice(&1936_i32.to_le_bytes());
+        bytes[START_DATE..START_DATE + 4].copy_from_slice(&1900_i32.to_le_bytes());
         bytes[CAMPAIGN_ID..CAMPAIGN_ID + 3].copy_from_slice(b"abc");
         bytes[CAMPAIGN_ID + 16..CAMPAIGN_ID + 24].copy_from_slice(&3_u64.to_le_bytes());
         bytes[CAMPAIGN_ID + 24..CAMPAIGN_ID + 32].copy_from_slice(&15_u64.to_le_bytes());
@@ -531,7 +543,13 @@ mod tests {
         assert_eq!(clock.play_time, 9_223_372_036_854_775_809);
         assert_eq!(clock.play_session_started_at, 1_778_888_888);
         assert_eq!(clock.hour, 1936);
+        assert_eq!(clock.start, Some(1900), "the campaign's start date is the game's own, not the define's");
         assert_eq!(clock.campaign_id.as_bytes(), b"abc");
+        let mut prepared = Owned::default();
+        prepared.prepare(3).unwrap();
+        assert_eq!(read_clock_prepared(&RootMemory(&bytes), 0, &mut prepared).unwrap().start, Some(1900));
+        bytes[START_DATE..START_DATE + 4].copy_from_slice(&1937_i32.to_le_bytes());
+        assert_eq!(read_clock(&RootMemory(&bytes), 0).unwrap().start, None, "a start after the current hour is not a start date");
     }
 
     struct ClockMemory {

@@ -233,6 +233,18 @@ fn casualty_totals_show_each_countrys_current_and_departed_identities_hour_by_ho
 }
 
 #[test]
+fn an_hour_whose_casualties_were_not_read_leaves_a_country_at_war_with_no_one_at_exactly_none() {
+    let last = i32::try_from(HOURS).unwrap() - 1;
+    let unbroken = Campaign { stretches: vec![(0, 0, last)], ..campaign(ORDINARY) };
+    let registration = Registration::Chain(&casualty_totals::DATASET);
+    let hours = dataset_fixtures::states(&unbroken, registration, &defaults(registration));
+    assert!(hours[&101].missing.is_some(), "the fixture refuses the hours whose casualties are missing");
+    for column in ["taken", "dealt", "unknown"] {
+        assert_eq!(cell(&hours[&110], &key(7), column), Some(&known(0)), "hours whose tables were refused are not a gap: a war relation outlives them and is read after them, so none is still none: {column}");
+    }
+}
+
+#[test]
 fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&casualty_totals::DATASET);
     assert_eq!(stored(registration, Variant { ids: 9000, ..ORDINARY }), stored(registration, ORDINARY), "totals are named through their slots and deterministic ordinals, so other ids on the same slots store the same bytes");

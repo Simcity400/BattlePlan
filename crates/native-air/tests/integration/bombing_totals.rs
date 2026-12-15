@@ -383,7 +383,7 @@ fn bombing_totals_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_w
 }
 
 #[test]
-fn bombing_totals_handed_the_parents_reading_of_the_load_hour_count_it_and_may_miss_only_the_pause() {
+fn bombing_totals_handed_the_parents_reading_of_the_load_hour_count_it_and_miss_nothing() {
     let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
@@ -413,8 +413,7 @@ fn bombing_totals_handed_the_parents_reading_of_the_load_hour_count_it_and_may_m
         next.hour(&cursor.at(hour, hour == 4));
         next.take(&mut Vec::new());
     }
-    let paused = format!("Anything done while the game was paused at the load on {} was not recorded", format_day(4));
     let state = next.shown();
     let taken = state.table.cell(state.table.position(&RowKey::from("KRR#0")).expect("the country's row"), state.table.column(TAKEN_COL.key).unwrap());
-    assert_eq!(taken, &Cell::Value(Value::partial(Fixed::new(100_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "handed the parent's reading of the hour of the load, the run counts it as an unbroken run would, and the bound names only the pause");
+    assert_eq!(taken, &Cell::Value(Value::known(Fixed::new(100_000_000, 7).unwrap())), "handed the parent's reading of the hour of the load, the run counts it as an unbroken run would; the game runs no hour while paused at the load, so bombing damage misses nothing there");
 }

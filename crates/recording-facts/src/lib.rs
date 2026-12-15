@@ -1,3 +1,4 @@
+pub mod campaign;
 pub mod commands;
 mod content;
 pub mod definitions;

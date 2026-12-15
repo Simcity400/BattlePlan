@@ -137,6 +137,10 @@ impl Uncounted {
         lost || stale
     }
 
+    pub fn paused_at_a_taken_up_load(&self, hour: i32) -> bool {
+        self.seam.get(&0).is_some_and(|&(last, first, handed)| first == hour && Seam { last, first, handed }.load_hour_taken_up())
+    }
+
     pub fn missed(&mut self, hour: i32) -> bool {
         let cause = match self.seam.get(&0).map(|&(last, first, handed)| Seam { last, first, handed }) {
             Some(seam) if seam.first == hour && seam.load_hour_taken_up() => Cause::Paused,
@@ -327,8 +331,10 @@ mod tests {
         let mut taken = Uncounted::new();
         assert!(!taken.restarted(Seam { last: load, first: load, handed: load }, false));
         assert_eq!(taken.reason(), None, "handed the parent's reading of the hour of the load, the run misses nothing");
+        assert!(taken.paused_at_a_taken_up_load(load) && !taken.paused_at_a_taken_up_load(load + 1), "only the hour of a taken-up load is the pause, in which the game runs no hour");
         let mut fallback = Uncounted::new();
         assert!(fallback.restarted(Seam { last: load, first: load, handed: load - 1 }, false));
+        assert!(!fallback.paused_at_a_taken_up_load(load), "a load not handed its own hour is not only a pause");
         assert_eq!(fallback.reason().as_deref(), Some("Anything in the hour of the load on 3 Jan 1940, or done while the game was paused there, was not recorded"), "handed the hour before, the run misses the hour of the load");
         let mut late = Uncounted::new();
         assert!(late.restarted(Seam { last: load - 3, first: load, handed: load - 1 }, false));

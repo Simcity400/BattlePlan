@@ -1,5 +1,5 @@
 0 Clock 0 hour:I32,play_time:U64,play_session_started_at:I64,seed:I32,speed:I32,debug_current_ref_id:OptionalU32,unit:OptionalI32,order_index:OptionalI32,front_index:OptionalI32,theatre_index:OptionalI32,theater_group_index:OptionalI32,military_deployment_line_index:OptionalI32,military_deployment_conveyor_index:OptionalI32,equipment_variant_index:OptionalI32,country_leader_index:OptionalI32,navy_id:OptionalI32,land_combat_id:OptionalI32,multiplayer_random_count:OptionalI32
-1 Campaign 0 id:Bytes
+1 Campaign 0 id:Bytes,start:OptionalI32
 2 Countries 32 canonical_slot:U32,tag:Bytes,political_power_raw:OptionalI64,command_power_raw:I64,stability_raw:I64,war_support_raw:I64,convoys_raw:OptionalI64,peace_conference_participant:U8,manpower_residual:I32,border_land_doctrine_level:OptionalI32
 3 CountryLinks 32 canonical_slot:U32
 4 Provinces 32 state:U32,owner:U32,controller:U32,victory_points:I32,fort_positive:U8,move_gate:U8,port_sea:I32,attack:Opaque,selected_areas:Opaque,fort_bunker:OptionalI64,controller_area:OptionalU32,owner_area:OptionalU32,area_node:Opaque

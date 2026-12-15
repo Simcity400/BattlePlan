@@ -111,7 +111,7 @@ impl Writer for AirLossTotals {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn tables(&self) -> &'static [Output] {
@@ -140,7 +140,7 @@ impl Writer for AirLossTotals {
             let dealt = cell(&view, AIR[4], slot, TABLE)? != 0;
             let amount = cell(&view, AIR[5], slot, TABLE)?;
             let known = optional(&view, AIR[6], slot, TABLE)?.and_then(|raw| holders.of(raw)).is_some();
-            let (holder_slot, id) = holders.of(country).unwrap_or((AirLossTotalRow::NONE, AirLossTotalRow::NONE));
+            let (holder_slot, id) = holders.of(country).unwrap_or((AirLossTotalRow::NONE, if country == 0 { AirLossTotalRow::NONE } else { country }));
             let column = usize::from(!dealt) * 2 + usize::from(!known);
             added.add(AirLossTotalRow::key_of(holder_slot, id, region, cause), column, amount, late(hour.hour, game_hour));
         }
@@ -169,7 +169,7 @@ impl Writer for BombingTotals {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn tables(&self) -> &'static [Output] {
@@ -200,7 +200,10 @@ impl Writer for BombingTotals {
                 continue;
             }
             for (column, raw) in [(0, attacker), (1, Some(victim))] {
-                let (holder_slot, id) = raw.and_then(|raw| holders.of(raw)).unwrap_or((BombingTotalRow::NONE, BombingTotalRow::NONE));
+                let (holder_slot, id) = match raw {
+                    Some(raw) if raw != 0 => holders.of(raw).unwrap_or((BombingTotalRow::NONE, raw)),
+                    _ => (BombingTotalRow::NONE, BombingTotalRow::NONE),
+                };
                 added.add(BombingTotalRow::key_of(holder_slot, id, cause as u8), column, amount, late(hour.hour, game_hour));
             }
         }

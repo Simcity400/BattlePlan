@@ -154,6 +154,7 @@ fn replay_of(frames: &[DecodedFrame]) -> Recording {
         *frame.tables[TableId::Campaign.index()] =
             TableView::Complete(TableRows::Campaign(vec![CampaignRow {
                 id: b"campaign".to_vec(),
+                start: Default::default(),
             }]));
         records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
     }

@@ -1976,5 +1976,5 @@ fn the_capture_paths_write_their_pinned_bytes() {
     every_table_walks_each_form_of_its_rows();
     masked_slice_updates_write_what_each_staging_writes();
     let (bytes, hasher) = WRITTEN.take().expect("the digest was started");
-    assert_eq!((bytes, hasher.finalize()), (3_485_540, 1_380_687_352));
+    assert_eq!((bytes, hasher.finalize()), (3_485_855, 3_296_145_351));
 }

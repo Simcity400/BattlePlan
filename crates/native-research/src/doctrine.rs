@@ -34,7 +34,7 @@ pub const TOKEN_NOT_RECORDED: &str = "This doctrine's name was not recorded";
 
 pub static DOCTRINE: Descriptor = Descriptor {
     name: "research.doctrine",
-    version: 2,
+    version: 3,
     title: "Doctrine mastery",
     shape: Shape::Table,
     key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks",
@@ -312,7 +312,7 @@ impl Doctrine {
     fn track_name(&self, grand_spelling: Option<&str>, track_ordinal: u32) -> TextValue {
         let fallback = format!("Track {}", track_ordinal + 1);
         let Some(grand) = grand_spelling else {
-            return partial_text(&fallback, "No grand doctrine is chosen on this folder");
+            return known_text(&fallback);
         };
         match self.definitions.doctrine_track_name_key(grand, track_ordinal as usize) {
             Ok(Some(key)) => self.names.text(&key),

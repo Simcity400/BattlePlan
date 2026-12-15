@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::campaign::Start;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
@@ -72,10 +73,11 @@ pub static DATASET: StreamDataset = StreamDataset {
         crate::losses_month_totals::LOGGING_INPUTS[0],
         crate::losses_month_totals::LOGGING_INPUTS[1],
         crate::losses_month_totals::LOGGING_INPUTS[2],
+        dataset::campaign::INPUT,
     ],
     kind: Kind::Series,
     seed: Seed::BranchStart,
-    open: |_, _| Box::new(LossesMonths::new()),
+    open: |_, facts| Box::new(LossesMonths::new(Start::new(&facts.definitions))),
 };
 
 pub fn month_bucket(hour: i32) -> i32 {
@@ -140,17 +142,13 @@ pub struct LossesMonths {
     is_group_col: usize,
     mp_cols: [usize; 4],
     logging: crate::losses_month_totals::Logging,
-}
-
-impl Default for LossesMonths {
-    fn default() -> Self {
-        Self::new()
-    }
+    start: Start,
 }
 
 impl LossesMonths {
-    pub fn new() -> Self {
+    pub fn new(start: Start) -> Self {
         Self {
+            start,
             out: SeriesOut::new(ABSENT),
             holding: Holding::default(),
             links: HashMap::new(),
@@ -197,7 +195,7 @@ impl LossesMonths {
     }
 
     fn read_late(&self) -> bool {
-        self.month.is_some_and(|(month, from)| month_bucket(from.saturating_sub(HOURS_PER_DAY)) == month)
+        self.month.is_some_and(|(month, from)| month_bucket(from.saturating_sub(HOURS_PER_DAY)) == month && !self.start.began_by(i64::from(from)))
     }
 
     fn memory_record(&self) -> Vec<u8> {
@@ -299,6 +297,7 @@ impl LossesMonths {
 impl Stream for LossesMonths {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
+        self.start.read(&at.input(9));
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
         for input in [

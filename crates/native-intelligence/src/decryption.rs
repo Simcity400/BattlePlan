@@ -73,7 +73,7 @@ const FIXED5_SCALE: u8 = 5;
 
 pub static DECRYPTION: Descriptor = Descriptor {
     name: "intelligence.decryption",
-    version: 2,
+    version: 3,
     title: "Decryption ciphers",
     shape: Shape::Table,
     key: "A participating country's canonical slot (from) for its coverage row, or from>to for a directed cipher with active decryption, progress, or an active decryption bonus between distinct held slots",
@@ -240,12 +240,12 @@ impl Attempt {
         self.idle_known = false;
     }
 
-    fn step(&mut self, hour: i32, now: CipherState) {
+    fn step(&mut self, hour: i32, now: CipherState, opening: bool) {
         match self.previous {
             None => {
                 self.idle_known = false;
-                self.started = (now.works() || now.bonus_active).then_some(Seen { hour, upper_bound: true });
-                self.broke = (now.broken == Some(true) && self.started.is_some()).then_some(Seen { hour, upper_bound: true });
+                self.started = (now.works() || now.bonus_active).then_some(Seen { hour, upper_bound: !opening });
+                self.broke = (now.broken == Some(true) && self.started.is_some()).then_some(Seen { hour, upper_bound: !opening });
             }
             Some(before) => {
                 let ended = (before.bonus_active && !now.bonus_active) || (before.amount > 0 && now.amount <= 0 && !now.decrypting && !now.bonus_active);
@@ -296,6 +296,7 @@ pub struct DecryptionFold {
     seen_holding: u64,
     attempts: BTreeMap<(u32, u32), Attempt>,
     read_before: bool,
+    opening: bool,
     told: Option<BTreeMap<(u32, u32), Vec<u8>>>,
     told_read: handover::Scalars,
 }
@@ -320,6 +321,7 @@ impl DecryptionFold {
             seen_holding: u64::MAX,
             attempts: BTreeMap::new(),
             read_before: false,
+            opening: true,
             told: None,
             told_read: handover::Scalars::default(),
         }
@@ -480,6 +482,7 @@ impl DecryptionFold {
                 attempt.unread();
             }
             self.read_before = false;
+            self.opening = false;
             return false;
         }
         let pairs: BTreeSet<(u32, u32)> = self.ciphers.keys().chain(self.attempts.keys()).copied().collect();
@@ -496,13 +499,14 @@ impl DecryptionFold {
             let read_before = self.read_before;
             let attempt = self.attempts.entry(pair).or_insert_with(|| Attempt { previous: read_before.then_some(CipherState { broken: fully_decrypted(0, 0, required), ..CipherState::IDLE }), ..Attempt::default() });
             let before = (attempt.started, attempt.broke);
-            attempt.step(hour, now);
+            attempt.step(hour, now, self.opening);
             changed |= before != (attempt.started, attempt.broke);
             if raw.is_none() && attempt.forgettable() {
                 self.attempts.remove(&pair);
             }
         }
         self.read_before = true;
+        self.opening = false;
         changed
     }
 
@@ -640,6 +644,7 @@ impl Fold for DecryptionFold {
         self.strengths_refusal = None;
         self.attempts.clear();
         self.read_before = false;
+        self.opening = false;
         self.keys.clear();
         self.seen_holding = u64::MAX;
         self.shown.clear();
@@ -685,6 +690,7 @@ impl Fold for DecryptionFold {
         };
         self.keys = self.shown.ids().collect();
         self.refused = self.shown.missing().map(str::to_owned);
+        self.opening = false;
         self.told = None;
         self.told_read.import();
         Ok(())

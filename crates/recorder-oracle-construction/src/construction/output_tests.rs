@@ -149,6 +149,7 @@ fn replay_keeping(frames: Vec<DecodedFrame>, kept: &[TableId]) -> Recording {
         *frame.tables[TableId::Campaign.index()] =
             TableView::Complete(TableRows::Campaign(vec![replay_data::rows::CampaignRow {
                 id: b"campaign".to_vec(),
+                start: Default::default(),
             }]));
         if !kept.contains(&TableId::LexicalTokens) {
             *frame.tables[TableId::LexicalTokens.index()] =

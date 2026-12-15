@@ -81,7 +81,7 @@ fn losses_add_at_their_read_under_the_holder_resolved_then_and_only_where_the_le
         vec![
             (AirLossTotalRow::key_of(1, 10, 5, 1), [Some(0), Some(100), Some(260), Some(0)], 0),
             (AirLossTotalRow::key_of(2, 20, 6, 3), [Some(0), Some(0), Some(0), Some(55)], 6),
-            (AirLossTotalRow::key_of(NONE, NONE, 5, 2), [Some(0), Some(0), Some(70), Some(0)], 0),
+            (AirLossTotalRow::key_of(NONE, 55, 5, 2), [Some(0), Some(0), Some(70), Some(0)], 0),
         ]
     );
 }

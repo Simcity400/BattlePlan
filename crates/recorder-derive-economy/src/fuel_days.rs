@@ -7,7 +7,7 @@ use engine_fuel::ccountry_fuel_status::HISTORY_RING_ENTRIES;
 use replay_columnar::leaf::{Reader, Writer as Bytes};
 use replay_data::{
     cadence,
-    rows::{CountryFuelRow, CountryLinkRow, CountryRow, FuelAwardDay, FuelDayRow, Recorded, StateRow, TableId},
+    rows::{CampaignRow, CountryFuelRow, CountryLinkRow, CountryRow, FuelAwardDay, FuelDayRow, Recorded, StateRow, TableId},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -32,12 +32,14 @@ const FUEL: [usize; 7] = columns::<CountryFuelRow, 7>([
 const SLOT: [usize; 1] = columns::<CountryRow, 1>(["canonical_slot"]);
 const LINK: [usize; 1] = columns::<CountryLinkRow, 1>(["canonical_slot"]);
 const OWNER: [usize; 1] = columns::<StateRow, 1>(["owner"]);
+const START: [usize; 1] = columns::<CampaignRow, 1>(["start"]);
 
 const READS: &[Read] = &[
     Read { table: TableId::CountryFuel, columns: Columns::These(&FUEL), watch: Watch::EveryRead, required: true },
     Read { table: TableId::Countries, columns: Columns::These(&SLOT), watch: Watch::Changed, required: false },
     Read { table: TableId::CountryLinks, columns: Columns::These(&LINK), watch: Watch::Changed, required: false },
     Read { table: TableId::States, columns: Columns::These(&OWNER), watch: Watch::Changed, required: false },
+    Read { table: TableId::Campaign, columns: Columns::These(&START), watch: Watch::Changed, required: false },
 ];
 
 const OWNERSHIP: [TableId; 3] = [TableId::Countries, TableId::CountryLinks, TableId::States];
@@ -129,6 +131,7 @@ struct Kept {
 #[derive(Default)]
 pub struct FuelDays {
     observed: Option<i32>,
+    began: bool,
     shared: Log<Shared>,
     owning: HashMap<u32, Log<bool>>,
     presence: HashMap<u32, Log<Presence>>,
@@ -233,6 +236,9 @@ impl FuelDays {
         *self = Self { kept, ..Self::default() };
         self.read_tables(hour);
         self.observed = Some(hour.hour);
+        let campaign = hour.table(TableId::Campaign);
+        let start = campaign.rows().next().and_then(|slot| campaign.number(START[0], slot));
+        self.began = start.is_some_and(|start| i64::from(hour.hour) <= start);
         self.log_all(hour.hour, Self::known(hour));
     }
 
@@ -279,8 +285,10 @@ impl FuelDays {
     }
 
     fn sample(&self, raw: u32, hour: i32) -> Sample {
-        if self.observed.is_none_or(|first| hour < first) {
-            return Sample::Unknown;
+        match self.observed {
+            Some(first) if hour < first && self.began => return self.sample(raw, first),
+            Some(first) if hour >= first => {}
+            _ => return Sample::Unknown,
         }
         let Some(shared) = at(&self.shared, hour).filter(|shared| shared.known) else {
             return Sample::Unknown;
@@ -384,7 +392,7 @@ impl Writer for FuelDays {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn tables(&self) -> &'static [Output] {
@@ -431,6 +439,7 @@ impl Writer for FuelDays {
             }
         }
         hour(blob, self.observed)?;
+        blob.u8(u8::from(self.began))?;
         blob.varint(self.shared.len() as u64)?;
         for &(from, shared) in &self.shared {
             blob.varint(u64::from(from as u32))?;
@@ -494,6 +503,7 @@ impl Writer for FuelDays {
         *self = Self { reread: true, ..Self::default() };
         let mut reader = Reader::new(blob);
         self.observed = hour(&mut reader)?;
+        self.began = reader.u8()? != 0;
         for _ in 0..count(&mut reader, blob)? {
             let from = reader.varint_u32()? as i32;
             let flags = reader.u8()?;

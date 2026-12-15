@@ -106,6 +106,7 @@ pub fn allocation_frame(branch: u64, hour: i32, load_signal: i64) -> replay_fram
                 }]),
                 TableId::Campaign => TableRows::Campaign(vec![CampaignRow {
                     id: ALLOCATION_CAMPAIGN.to_vec(),
+                    start: Default::default(),
                 }]),
                 TableId::GameScoreMultipliers => TableRows::GameScoreMultipliers(vec![
                     replay_data::rows::GameScoreMultiplierRow {

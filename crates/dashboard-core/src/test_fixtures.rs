@@ -77,6 +77,7 @@ pub fn source(branch: u64, hour: i32, power: Option<i64>) -> DecodedFrame {
     tables[TableId::Campaign.index()] =
         TableView::Complete(TableRows::Campaign(vec![CampaignRow {
             id: CAMPAIGN.into(),
+            start: Default::default(),
         }]));
     tables[TableId::Countries.index()] =
         TableView::Complete(TableRows::Countries(vec![CountryRow {
