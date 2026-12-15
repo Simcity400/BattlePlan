@@ -1820,6 +1820,7 @@ fn a_native_effect_lays_over_the_ground_as_its_bitmap_through_a_panel_and_on_the
             text: Vec::new(),
             placeholders: Vec::new(),
             withheld: Vec::new(),
+            tooltip: Err("no tooltip art in this test".to_owned()),
         });
         let mut panel = Panel::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm, composition).unwrap();
         let ground = [200, 60, 30, 255];

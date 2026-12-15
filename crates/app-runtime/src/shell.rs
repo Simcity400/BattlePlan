@@ -5351,14 +5351,19 @@ impl Shell {
             frames.insert(pane.id, (pane.widget, pane.clip, game, map));
         }
         let mut game_passes: Vec<(app_state::details::DetailId, crate::details::game::Pass<'_>, PixelClip)> = Vec::new();
+        let mut game_tips: Vec<(app_state::details::DetailId, crate::details::game::TipPass<'_>, PixelClip)> = Vec::new();
         let mut game_frames: BTreeMap<app_state::details::DetailId, (scene_render::WidgetId, PixelClip, Option<(scene_render::WidgetId, PixelClip)>)> = BTreeMap::new();
         for pane in if shown { self.games.panes(self.app.details(), size) } else { Vec::new() } {
             if let Some((pass, body)) = pane.body {
                 game_passes.push((pane.id, pass, body));
             }
+            if let Some((pass, body)) = pane.top {
+                game_tips.push((pane.id, pass, body));
+            }
             game_frames.insert(pane.id, (pane.widget, pane.clip, pane.front));
         }
         let mut game_pass_of: BTreeMap<app_state::details::DetailId, (&mut crate::details::game::Pass<'_>, PixelClip)> = game_passes.iter_mut().map(|(id, pass, body)| (*id, (pass, *body))).collect();
+        let mut game_tip_of: BTreeMap<app_state::details::DetailId, (&mut crate::details::game::TipPass<'_>, PixelClip)> = game_tips.iter_mut().map(|(id, pass, body)| (*id, (pass, *body))).collect();
         let mut pass_of: BTreeMap<app_state::details::DetailId, &mut Pass<'_>> = passes.iter_mut().map(|(id, pass)| (*id, pass)).collect();
         let mut lent_of = lent_pass.as_mut();
         let mut panes = Vec::new();
@@ -5373,7 +5378,8 @@ impl Shell {
                 panes.push(Pane::Battle { widget, clip, map, game });
             } else if let Some((widget, clip, front)) = game_frames.remove(&id) {
                 let body = game_pass_of.remove(&id).map(|(pass, body)| (pass as &mut dyn PreparedPass, body));
-                panes.push(Pane::Layered { widget, clip, body, front });
+                let top = game_tip_of.remove(&id).map(|(pass, body)| (pass as &mut dyn PreparedPass, body));
+                panes.push(Pane::Layered { widget, clip, body, front, top });
             }
         }
         for (widget, clip, ..) in std::mem::take(&mut frames).into_values() {
