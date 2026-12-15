@@ -712,7 +712,7 @@ impl Database {
         let direct = layers.retained_recorded_product("equipment database direct", 1, &[], |layers| {
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
             hasher.update_str("equipment_db_direct/v1");
-            hasher.update_fixed(&layers.context_digest());
+            hasher.update_fixed(&layers.recorded_cache_digest());
             let key = hasher.finish();
             let db = layers.cached_serde("equipment", "db_direct", 1, key, |layers| {
                 let db = Self::load_with_names_opt(layers, None)?;

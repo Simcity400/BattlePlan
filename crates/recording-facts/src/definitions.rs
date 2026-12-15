@@ -1521,7 +1521,7 @@ impl Decoded {
         if let Ok(layers) = from.layers() {
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
             hasher.update_str("gui_icon_sprite/v1");
-            hasher.update_fixed(&layers.context_digest());
+            hasher.update_fixed(&layers.recorded_cache_digest());
             hasher.update_str(window);
             hasher.update_str(icon);
             let key = hasher.finish();

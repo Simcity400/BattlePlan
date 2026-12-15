@@ -4809,6 +4809,18 @@ impl ResolvedLayers {
         Some(*hasher.finalize().as_bytes())
     }
 
+    pub fn recorded_cache_digest(&self) -> [u8; 32] {
+        if let Some(fp) = self.carried_fingerprint() {
+            return fp;
+        }
+        if !self.shows_visual_mods()
+            && let Some(fp) = self.without_overlays().and_then(|recorded| recorded.carried_fingerprint())
+        {
+            return fp;
+        }
+        self.context
+    }
+
     pub fn presentation(&self) -> &ResolvedLayers {
         self.presentation.as_deref().unwrap_or(self)
     }

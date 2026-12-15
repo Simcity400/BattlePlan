@@ -1481,7 +1481,7 @@ impl Shell {
         }
         let _ = dashboard_base::stamps::span("fonts: tabular primary", scene_text::tabular_primary_font);
         let wake_pool = Arc::clone(&wake);
-        let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 4);
+        let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 6);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
         let (projector, mut pool) = dashboard_base::stamps::span("startup: pools", || {
             let projector = dashboard_engine::projector(crate::dashboard::projection_threads(), Arc::clone(&wake)).map_err(|error| error.to_string())?;

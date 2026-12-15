@@ -6,7 +6,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_parser::{fields::invalid, parser::{self, Item}};
 use content_reader_script::{modifiers, native::{self, Field, Shape}};
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Registry {
     pub units: BTreeSet<Vec<u8>>,
     pub categories: BTreeSet<Vec<u8>>,
@@ -168,39 +168,41 @@ impl Registry {
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        let (equipment, terrains) = std::thread::scope(|scope| {
-            let t_eq = content_reader_layers::parallel::spawn(scope, || {
-                content_reader_key_names::equipment::Database::shared_complete(layers)
+        layers.cached_recorded_content("military", "unit_registry", 1, |layers| {
+            let (equipment, terrains) = std::thread::scope(|scope| {
+                let t_eq = content_reader_layers::parallel::spawn(scope, || {
+                    content_reader_key_names::equipment::Database::shared_complete(layers)
+                });
+                let t_tr = content_reader_key_names::terrain::read_definitions(layers);
+                (content_reader_layers::parallel::join(t_eq), t_tr)
             });
-            let t_tr = content_reader_key_names::terrain::read_definitions(layers);
-            (content_reader_layers::parallel::join(t_eq), t_tr)
-        });
-        let equipment = equipment?;
-        let mut registry = Self {
-            equipment: equipment_pool_roster(&equipment),
-            terrains: terrains?
-                .categories
-                .into_iter()
-                .map(|entry| entry.name.to_ascii_lowercase())
-                .collect(),
-            ..Self::default()
-        };
-        let mut all_paths = Vec::new();
-        for folder in [
-            "common/unit_tags",
-            "common/units/critical_parts",
-            "common/units",
-        ] {
-            all_paths.extend(layers.directory_files(folder, ".txt")?);
-        }
-        let raw_paths: Vec<&[u8]> = all_paths.iter().map(|path| path.as_bytes()).collect();
-        let parsed: Vec<io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)>> =
-            layers.scan_paths(&raw_paths, |bytes| registry.parse_one(bytes))?;
-        for (path, item) in all_paths.iter().zip(parsed) {
-            let (units, categories) = item.map_err(|e| invalid(format!("{path}: {e}")))?;
-            registry.units.extend(units);
-            registry.categories.extend(categories);
-        }
-        Ok(registry)
+            let equipment = equipment?;
+            let mut registry = Self {
+                equipment: equipment_pool_roster(&equipment),
+                terrains: terrains?
+                    .categories
+                    .into_iter()
+                    .map(|entry| entry.name.to_ascii_lowercase())
+                    .collect(),
+                ..Self::default()
+            };
+            let mut all_paths = Vec::new();
+            for folder in [
+                "common/unit_tags",
+                "common/units/critical_parts",
+                "common/units",
+            ] {
+                all_paths.extend(layers.directory_files(folder, ".txt")?);
+            }
+            let raw_paths: Vec<&[u8]> = all_paths.iter().map(|path| path.as_bytes()).collect();
+            let parsed: Vec<io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)>> =
+                layers.scan_paths(&raw_paths, |bytes| registry.parse_one(bytes))?;
+            for (path, item) in all_paths.iter().zip(parsed) {
+                let (units, categories) = item.map_err(|e| invalid(format!("{path}: {e}")))?;
+                registry.units.extend(units);
+                registry.categories.extend(categories);
+            }
+            Ok(registry)
+        })
     }
 }

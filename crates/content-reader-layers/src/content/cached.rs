@@ -24,6 +24,22 @@ impl ResolvedLayers {
         self.cached_serde(namespace, name, version, hasher.finish(), build)
     }
 
+    pub fn cached_recorded_content<T: Serialize + DeserializeOwned>(
+        &self,
+        namespace: &str,
+        name: &str,
+        version: u32,
+        build: impl FnOnce(&Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut hasher = KeyHasher::new();
+        hasher.update_str(namespace);
+        hasher.update_str(name);
+        hasher.update_u32(version);
+        hasher.update_fixed(&self.recorded_cache_digest());
+        hasher.update_u8(u8::from(super::is_strict()));
+        self.cached_serde(namespace, name, version, hasher.finish(), build)
+    }
+
     pub fn cached_serde<T: Serialize + DeserializeOwned>(
         &self,
         namespace: &str,
@@ -53,7 +69,7 @@ impl ResolvedLayers {
         encode: impl FnOnce(&T) -> Option<Vec<u8>>,
         decode: impl FnOnce(&[u8]) -> Option<T>,
     ) -> io::Result<T> {
-        let Some(path) = self.cache_entry_path(namespace, name) else {
+        let Some(path) = self.cache_entry_path_for(namespace, name, key) else {
             return build(self);
         };
         if let Some(value) =
@@ -67,6 +83,18 @@ impl ResolvedLayers {
             disk_cache::write_witnessed(path, version, key, &witnesses, &payload);
         }
         Ok(value)
+    }
+
+    pub fn cache_entry_path_for(&self, namespace: &str, name: &str, key: Digest) -> Option<PathBuf> {
+        (self.context != [0; 32])
+            .then(|| self.cache_dir())
+            .flatten()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| {
+                let tag = u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8]));
+                let scoped = format!("{name}-{tag:016x}");
+                disk_cache::entry_path(&dir, namespace, &scoped)
+            })
     }
 
     pub fn cache_entry_path(&self, namespace: &str, name: &str) -> Option<PathBuf> {

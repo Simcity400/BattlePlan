@@ -533,6 +533,7 @@ impl LazyInner {
         let slot = self.parsed.get(file_idx).ok_or_else(|| "sprite file index out of bounds".to_owned())?;
         slot.get_or_init(|| {
             let file_path = &self.order[file_idx];
+            let prof_pf = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
             hasher.update_str("lazy_gfx_file/v2");
             hasher.update_fixed(&self.layers.context_digest());
@@ -542,6 +543,12 @@ impl LazyInner {
             if let Some(hit) = self.layers.cached_entry("gfx", &cache_name, 2, key, |bytes, at| {
                 decode_parsed_gfx_file(&bytes[at..])
             }) {
+                if let Some(t) = prof_pf {
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if ms >= 2.0 {
+                        eprintln!("[PROF gfx-parse] hit {:.1}ms {}", ms, String::from_utf8_lossy(file_path));
+                    }
+                }
                 return Ok(hit);
             }
             let (built_res, witnesses) = self.layers.witnessed(|layers| -> Result<Arc<ParsedGfxFile>, String> {
@@ -624,6 +631,12 @@ impl LazyInner {
                 && let Some(payload) = encode_parsed_gfx_file(&built)
             {
                 content_reader_layers::disk_cache::write_witnessed(cache_path, 2, key, &witnesses, &payload);
+            }
+            if let Some(t) = prof_pf {
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if ms >= 2.0 {
+                    eprintln!("[PROF gfx-parse] miss {:.1}ms {}", ms, String::from_utf8_lossy(file_path));
+                }
             }
             Ok(built)
         })
@@ -1499,7 +1512,7 @@ pub fn read(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     let cached = layers.product("sprite set", 1, &[], |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("compact_sprite_set/v1");
-        hasher.update_fixed(&layers.context_digest());
+        hasher.update_fixed(&layers.recorded_cache_digest());
         let key = hasher.finish();
         layers.cached_bytes(
             "gfx",
@@ -1528,14 +1541,16 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
         }
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("lazy_sprite_index/v2");
-        hasher.update_fixed(&layers.context_digest());
+        hasher.update_fixed(&layers.recorded_cache_digest());
         hasher.update_u64(order.len() as u64);
         let key = hasher.finish();
         let order_len = order.len();
-        if let Some((clean_files, text, entries, file_indices)) =
-            layers.cached_entry("gfx", "lazy_sprites", 2, key, |bytes, at| {
-                decode_lazy_index(&bytes[at..], order_len)
-            })
+        let cache_path = layers.cache_entry_path_for("gfx", "lazy_sprites", key);
+        if let Some(ref path) = cache_path
+            && let Some((clean_files, text, entries, file_indices)) =
+                layers.cached_entry_at(path, 2, key, |bytes, at| {
+                    decode_lazy_index(&bytes[at..], order_len)
+                })
         {
             let chunks = entries.len().div_ceil(DECODE_CHUNK);
             let decoded = (0..chunks).map(|_| OnceLock::new()).collect();
@@ -1558,7 +1573,6 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 refused: Vec::new(),
             });
         }
-        let cache_path = layers.cache_entry_path("gfx", "lazy_sprites");
         let (per_file, witnesses) = if cache_path.is_some() {
             let (scanned_res, witnesses) = layers.witnessed(|layers| {
                 layers.scan_paths(&order, scan_gfx_file)

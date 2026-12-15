@@ -763,7 +763,7 @@ fn fast_scan_state_names(bytes: &[u8]) -> Option<Vec<(u32, Result<String, String
 pub fn read_names(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Result<String, String>>> {
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("state_names/v1");
-    hasher.update_fixed(&layers.context_digest());
+    hasher.update_fixed(&layers.recorded_cache_digest());
     let key = hasher.finish();
     layers.cached_serde("states", "names", 1, key, |layers| {
         #[derive(Clone, Copy)]

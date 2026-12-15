@@ -382,7 +382,7 @@ fn load_enablers(
     let _loading = layers.loading();
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("tech_enablers/v1");
-    hasher.update_fixed(&layers.context_digest());
+    hasher.update_fixed(&layers.recorded_cache_digest());
     hasher.update_str(language);
     let enablers_key = hasher.finish();
     let res = layers
@@ -539,21 +539,20 @@ impl IconContent {
         let layers = Arc::new(content.layers.clone());
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
         let mut warnings = Vec::new();
-        let (pools_res, enablers_res, ()) = std::thread::scope(|scope| {
+        let (pools_res, ()) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_sprites = spawn(scope, || {
                 let _ = base_definitions.sprite_declared("GFX_equipment_unknown");
             });
-            let t_enablers = spawn(scope, || load_enablers(&content, &language));
             let pools = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)
                 .and_then(|names| equipment_graphics::Content::load(&layers, &names));
-            (pools, join(t_enablers), join(t_sprites))
+            (pools, join(t_sprites))
         });
         let pools = pools_res?;
         if let Some(t0) = prof_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             if ms >= 15.0 {
-                eprintln!("[PROF equip-icon] {:.1}ms (pools+sprites+enablers parallel)", ms);
+                eprintln!("[PROF equip-icon] {:.1}ms (pools+sprites parallel)", ms);
             }
         }
         let dlc = layers.dlc_names()?;
@@ -562,10 +561,8 @@ impl IconContent {
             layers: Arc::clone(&layers),
             default_map: Box::new(default_map),
         };
-        let enablers_cell = std::sync::OnceLock::new();
-        let _ = enablers_cell.set(enablers_res);
         let enablers = LazyEnablers::Deferred {
-            cell: enablers_cell,
+            cell: std::sync::OnceLock::new(),
             content,
             language,
             tables: engine_executable::executable_tables::current(),
@@ -1661,6 +1658,7 @@ const MAX_CHOSEN_PICTURES: usize = 16_384;
 struct RecordedIcons {
     stack: Arc<recording_facts::RecordedStack>,
     base: Arc<dataset::definitions::Definitions>,
+    warm_started: std::sync::atomic::AtomicBool,
     units: std::sync::OnceLock<Result<Arc<Database>, String>>,
     full: std::sync::OnceLock<Result<IconContent, String>>,
 }
@@ -1738,6 +1736,23 @@ impl RecordedIcons {
 
     fn choose(&self, query: &VariantIconQuery) -> Result<Option<dataset::definitions::Picture>, String> {
         use dataset::definitions::Picture;
+        if !self.warm_started.load(std::sync::atomic::Ordering::Acquire)
+            && self.warm_started.compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ).is_ok()
+        {
+            std::thread::scope(|scope| {
+                use content_reader_layers::parallel::{join, spawn};
+                let t_sprites = spawn(scope, || {
+                    let _ = self.base.sprite_declared("");
+                });
+                let _ = self.units();
+                join(t_sprites);
+            });
+        }
         let units = self.units()?;
         let key = units
             .named(&query.equipment)
@@ -1820,6 +1835,7 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
             Some(Arc::new(RecordedIcons {
                 stack,
                 base: Arc::clone(&base),
+                warm_started: std::sync::atomic::AtomicBool::new(false),
                 units: std::sync::OnceLock::new(),
                 full: std::sync::OnceLock::new(),
             }))

@@ -59,7 +59,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         let key_bytes = terrain_key.to_le_bytes();
         let cache_name = format!("unit_leaders_detached-{terrain_key:016x}");
         let cached = layers.product("unit leaders detached", 1, &key_bytes, |layers| {
-            layers.cached_content("key-names", &cache_name, 1, |layers| {
+            layers.cached_recorded_content("key-names", &cache_name, 1, |layers| {
                 let loaded = Self::load_detached(layers, terrain)?;
                 Ok((loaded.traits, loaded.skills))
             })
@@ -321,12 +321,14 @@ impl Leaders<String> {
 
 fn files(layers: &ResolvedLayers) -> io::Result<Vec<(String, content_reader_layers::content::Bytes)>> {
     let paths = script_files::paths(layers, DIRECTORY, Some(".txt"))?;
-    let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes)>> =
-        content_reader_layers::parallel::map(&paths, |path| {
-            let bytes = path.read(layers)?;
-            Ok((path.to_string(), bytes))
-        });
-    loaded.into_iter().collect()
+    let raw_paths: Vec<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
+    let contents: Vec<content_reader_layers::content::Bytes> =
+        layers.scan_paths(&raw_paths, |bytes| content_reader_layers::content::Bytes::from(bytes.to_vec()))?;
+    Ok(paths
+        .into_iter()
+        .zip(contents)
+        .map(|(path, bytes)| (path.to_string(), bytes))
+        .collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

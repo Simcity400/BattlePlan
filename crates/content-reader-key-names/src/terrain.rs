@@ -519,7 +519,7 @@ pub fn definition_paths(
 pub fn read_definitions(layers: &ResolvedLayers) -> io::Result<TerrainDefinitions> {
     layers
         .product("terrain definitions", 1, &[], |layers| {
-            layers.cached_content("key-names", "terrain_definitions", 1, read_terrain_definitions)
+            layers.cached_recorded_content("key-names", "terrain_definitions", 1, read_terrain_definitions)
         })
         .map(|definitions| definitions.as_ref().clone())
 }

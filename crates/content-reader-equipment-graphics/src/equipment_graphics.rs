@@ -404,7 +404,7 @@ impl Content {
         }
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("equipment_graphics/pools/v1");
-        hasher.update_fixed(&layers.context_digest());
+        hasher.update_fixed(&layers.recorded_cache_digest());
         hasher.update_u8(u8::from(layers.shows_visual_mods()));
         for roster in [&names.countries, &names.continents] {
             hasher.update_u64(roster.len() as u64);

@@ -1923,17 +1923,20 @@ fn collect_gui_window_names(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWindowIndex>> {
-    layers.retained_recorded_product("gui window index", 3, &[], |layers| {
-        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("gui_window_index/v4");
-        if let Some(fp) = layers.carried_fingerprint() {
-            hasher.update_u8(1);
-            hasher.update_fixed(&fp);
-        } else {
-            hasher.update_u8(0);
-            hasher.update_fixed(&layers.context_digest());
-        }
-        let key = hasher.finish();
+    use std::sync::{Arc, Mutex, OnceLock};
+    static RECENT: OnceLock<Mutex<Option<(content_reader_layers::disk_cache::Digest, Arc<GuiWindowIndex>)>>> = OnceLock::new();
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("gui_window_index/v4");
+    hasher.update_fixed(&layers.recorded_cache_digest());
+    let key = hasher.finish();
+    if !layers.tracing_reads()
+        && let Some(slot) = RECENT.get()
+        && let Some((cached_key, cached_val)) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *cached_key == key
+    {
+        return Ok(Arc::clone(cached_val));
+    }
+    let index = layers.retained_recorded_product("gui window index", 3, &[], |layers| {
         layers.cached_serde("gui", "window_index", 4, key, |layers| {
             let listed = layers.listed_layer_paths(b"interface/")?;
             let paths: Vec<Vec<u8>> = content_reader_defines::defines::load_order_paths(
@@ -1955,7 +1958,12 @@ fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWin
             }
             Ok(GuiWindowIndex { paths, by_name })
         })
-    })
+    })?;
+    if !layers.tracing_reads() {
+        let slot = RECENT.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::clone(&index)));
+    }
+    Ok(index)
 }
 
 pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<Guis> {

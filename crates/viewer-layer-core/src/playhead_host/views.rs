@@ -354,6 +354,7 @@ impl Columns {
                 }
                 self.spares.push((prev, Vec::new()));
             }
+            let has_cand = candidate.is_some();
             if let Some(held) = candidate
                 && let Ok(TableView::Complete(replay_data::rows::TableRows::LexicalTokens(mut rows))) = held.try_unwrap()
             {
@@ -361,6 +362,9 @@ impl Columns {
                 if matches!(view::sync_lexical_tokens(from.0, &mut rows, &mut made), Ok(true)) {
                     return (TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows)), made, Make::InPlace);
                 }
+            }
+            if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+                eprintln!("[PROF lex-miss] has_cand={} spares={} shared_spares={}", has_cand, self.spares.len(), self.spares.iter().filter(|(s, _)| s.is_shared()).count());
             }
             return self.whole(table, columns, Whole::Reset, from, order);
         }

@@ -792,7 +792,7 @@ fn resolve(buildings: &mut Buildings) {
 
 pub fn read_factory_flags(layers: &ResolvedLayers) -> io::Result<Option<Vec<(String, FactoryFlags)>>> {
     let cached = layers.product("building factory flags", 2, &[], |layers| {
-        layers.cached_content("key-names", "building_factory_flags", 2, |layers| {
+        layers.cached_recorded_content("key-names", "building_factory_flags", 2, |layers| {
             if !layers.paths()?.any(is_building_file) {
                 return Err(invalid("no common/buildings file declares any building"));
             }
@@ -943,7 +943,7 @@ pub(crate) fn read_trigger_info(
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Buildings> {
     let direct = layers.product("building types direct", 1, &[], |layers| {
-        layers.cached_content("key-names", "buildings_direct", 1, |layers| {
+        layers.cached_recorded_content("key-names", "buildings_direct", 1, |layers| {
             if !layers.paths()?.any(is_building_file) {
                 return Err(invalid("no common/buildings file declares any building"));
             }

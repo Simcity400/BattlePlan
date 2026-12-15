@@ -1463,39 +1463,60 @@ impl Designs {
                         }
                     }
                 }
-                let (made_names, (made_cats, made_icons)) = rayon::join(
+                let prof_dm = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+                let dm_t0 = prof_dm.then(std::time::Instant::now);
+                let dm_n_names = need_names.len();
+                let dm_n_cats = need_cats.len();
+                let dm_n_icons = need_icons.len();
+                let dm_n_miss = all_missed.len();
+                let ((made_names, dm_names_ms), ((made_cats, dm_cats_ms), (made_icons, dm_icons_ms))) = rayon::join(
                     || {
-                        need_names
+                        let t = prof_dm.then(std::time::Instant::now);
+                        let res = need_names
                             .into_par_iter()
                             .map(|q| {
                                 let v = q.text(&this.names);
                                 (q, v)
                             })
-                            .collect::<Vec<_>>()
+                            .collect::<Vec<_>>();
+                        (res, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
                     },
                     || {
                         rayon::join(
                             || {
-                                need_cats
+                                let t = prof_dm.then(std::time::Instant::now);
+                                let res = need_cats
                                     .into_par_iter()
                                     .map(|equip| {
                                         let v = category_of(&this.definitions, &equip, false);
                                         (equip, v)
                                     })
-                                    .collect::<Vec<_>>()
+                                    .collect::<Vec<_>>();
+                                (res, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
                             },
                             || {
-                                need_icons
+                                let t = prof_dm.then(std::time::Instant::now);
+                                let res = need_icons
                                     .into_par_iter()
                                     .map(|q| {
                                         let v = this.definitions.variant_icon(&q);
                                         (q, v)
                                     })
-                                    .collect::<Vec<_>>()
+                                    .collect::<Vec<_>>();
+                                (res, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
                             },
                         )
                     },
                 );
+                if let Some(t0) = dm_t0 {
+                    let tot = t0.elapsed().as_secs_f64() * 1000.0;
+                    if tot >= 10.0 {
+                        eprintln!(
+                            "[PROF designs-miss] {:.1}ms (names={:.1}[n={}] cats={:.1}[n={}] icons={:.1}[n={}]) miss={}",
+                            tot, dm_names_ms, dm_n_names, dm_cats_ms, dm_n_cats, dm_icons_ms, dm_n_icons, dm_n_miss
+                        );
+                    }
+                }
                 name_map.reserve(made_names.len());
                 extra_names.reserve(made_names.len());
                 for (k, v) in made_names {

@@ -41,6 +41,7 @@ pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows
     use replay_data::rows::LexicalTokenRow;
     const MAX_DIRECT_TOKENS: usize = 262_144;
     let mut max_key = 0usize;
+    let mut total = 0usize;
     let mut in_order = true;
     let mut prev_key: Option<u128> = None;
     for slot in mirror.rows() {
@@ -58,11 +59,13 @@ pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows
         if k > max_key {
             max_key = k;
         }
+        total += 1;
     }
     let col0 = mirror.resolve(0);
     let mut untold = 0u64;
-    let mut idx = 0usize;
-    let mut apply_one = |token: u32, slot: u32, previous: &mut Vec<LexicalTokenRow>| -> bool {
+    let old = std::mem::replace(previous, Vec::with_capacity(total));
+    let mut old_iter = old.into_iter().peekable();
+    let mut push_merged = |token: u32, slot: u32, out: &mut Vec<LexicalTokenRow>| {
         let bytes: &[u8] = match col0.bits(slot) {
             Cell::Value(id) => match mirror.string(id as u32) {
                 Some(text) => text,
@@ -73,26 +76,24 @@ pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows
             },
             _ => &[],
         };
-        if idx < previous.len() {
-            if previous[idx].token != token {
-                return false;
-            }
-            if previous[idx].literal.as_slice() != bytes {
-                previous[idx].literal.clear();
-                previous[idx].literal.extend_from_slice(bytes);
-            }
-        } else {
-            previous.push(LexicalTokenRow { token, literal: bytes.to_vec() });
+        while old_iter.peek().is_some_and(|row| row.token < token) {
+            old_iter.next();
         }
-        idx += 1;
-        true
+        if old_iter.peek().is_some_and(|row| row.token == token) {
+            let mut row = old_iter.next().expect("peeked");
+            if row.literal.as_slice() != bytes {
+                row.literal.clear();
+                row.literal.extend_from_slice(bytes);
+            }
+            out.push(row);
+        } else {
+            out.push(LexicalTokenRow { token, literal: bytes.to_vec() });
+        }
     };
     if in_order {
         for slot in mirror.rows() {
             let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
-            if !apply_one(key as u32, slot, previous) {
-                return Ok(false);
-            }
+            push_merged(key as u32, slot, previous);
         }
     } else {
         let mut direct = vec![u32::MAX; max_key + 1];
@@ -104,13 +105,10 @@ pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows
             if slot == u32::MAX {
                 continue;
             }
-            if !apply_one(token as u32, slot, previous) {
-                return Ok(false);
-            }
+            push_merged(token as u32, slot, previous);
         }
     }
-    previous.truncate(idx);
-    made.rows = idx;
+    made.rows = previous.len();
     made.untold += untold;
     Ok(true)
 }
