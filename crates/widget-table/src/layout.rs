@@ -446,7 +446,7 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
 }
 
 fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
-    state.choices.visible(model).into_iter().filter_map(|column| {
+    state.choices.visible(model).into_iter().filter(|_| !state.choices.opened).filter_map(|column| {
         let row = model.constant(column)?;
         let facts = crate::facts::compose(model, row, column, None);
         let item = *facts.items().first()?;

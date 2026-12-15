@@ -287,14 +287,25 @@ fn flags_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 }
 
 fn flag_names_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+    let led = model.look(column).led;
+    (0..model.rows.len())
+        .filter_map(|i| match model.rows.cell(i, column) {
+            TableCell::Flags(FlagList::Listed(items, _)) => Some(named_flags_width(items.iter().map(|w| w.name.text().map_or("", |t| t.as_str())), led, cx)),
+            _ => None,
+        })
+        .fold(0.0, f32::max)
+}
+
+pub(crate) fn named_flags_width<'a>(names: impl ExactSizeIterator<Item = &'a str>, led: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let alone = |i: usize| match model.rows.cell(i, column) {
-        TableCell::Flags(FlagList::Listed(items, _)) if items.len() == 1 => items[0].name.text(),
-        _ => None,
-    };
+    let n = names.len();
+    if n == 0 {
+        return 0.0;
+    }
     let name = cx.ty(st.name_font);
-    let widest = (0..model.rows.len()).filter_map(alone).map(|t| cx.text.width(t.as_str(), &name)).fold(0.0, f32::max);
-    if widest > 0.0 { st.flag_w + st.flag_gap + widest } else { 0.0 }
+    let each: f32 = names.map(|t| st.flag_w + st.flag_gap + cx.text.width(t, &name)).sum();
+    let arrow = if led && n > 1 { cx.text.width(crate::cells::ARROW, &cx.ty(st.note_font)) + st.flags_gap } else { 0.0 };
+    each + (n - 1) as f32 * st.cell_pad_x + arrow
 }
 
 fn column_values(model: &TableModel, column: usize) -> impl Iterator<Item = widget_core::Fixed> + '_ {
@@ -755,7 +766,7 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
             if c == crate::model::INFO + 1 {
                 return true;
             }
-            if model.constant(c).is_some() {
+            if model.constant(c).is_some() && !choices.opened {
                 idle.push(c);
                 return false;
             }

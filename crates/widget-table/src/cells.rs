@@ -742,6 +742,27 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         let name = i.text().drawn.clone();
         cc.left_text(x, &name, st.name_font, ink, (right - x).max(0.0));
         drawn.push(i.text().exact.clone());
+    } else if cc.col.names && l.items.len() > 1 && crate::fit::named_flags_width(l.items.iter().map(|i| i.text().drawn.as_str()), cc.model.look(cc.column).led, cc.cx) <= right - left {
+        let led = cc.model.look(cc.column).led;
+        for (k, (i, a)) in l.items.iter().zip(&l.arts).enumerate() {
+            if k > 0 {
+                x += st.cell_pad_x;
+            }
+            if led && k == 1 {
+                let arrow = cc.shape(ARROW, st.note_font, None);
+                let ink = cc.ink(st.tertiary_ink);
+                x += cc.text_at(x, arrow, ink) + st.flags_gap;
+            }
+            let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
+            x += cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(k as u32), &facts.art) + st.flag_gap;
+            cc.shown(i.field, i.shown());
+            let ink = cc.primary();
+            let name = i.text().drawn.clone();
+            let w = cc.cx.text.width(&name, &cc.cx.ty(st.name_font));
+            cc.left_text(x, &name, st.name_font, ink, w.ceil());
+            x += w;
+            drawn.push(i.text().exact.clone());
+        }
     } else if l.items.len() == 1 && l.arts[0].is_none() {
         let i = &l.items[0];
         if let Some(t) = cc.fits(&i.text().drawn, TypeRole::Label, (right - left - st.action_pad_x - st.action_pad_x).max(0.0)) {

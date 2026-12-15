@@ -2172,6 +2172,11 @@ fn a_column_holding_one_value_on_every_row_is_not_drawn_and_its_fact_is_said_onc
     assert!(said.contains("\u{b7} Host United Kingdom"), "the foot says the value once: {said}");
     assert!(said.contains("\u{b7} Air Crews 0"), "a column of zeros is said once too, never dropped silently: {said}");
     assert!(said.contains("\u{b7} State Completed") && !drawn.contains(&state.index()), "a column the view keeps folds too when every row holds one value: {said}");
+    let expanded = TableState { choices: std::sync::Arc::new(crate::choices::Choices { opened: true, ..crate::choices::Choices::default() }), ..TableState::default() };
+    let wide: Vec<usize> = draw(&kit, &m, None, &expanded, body(1200.0, 400.0)).layout.fit.cols.iter().map(|c| c.column).collect();
+    assert!(wide.contains(&host.index()) && wide.contains(&crews.index()), "expanded, with the room to hold them, a run of one value shows as the columns it is: {wide:?}");
+    let said = crate::layout::foot(&m, &expanded).scope.map(|s| s.text()).unwrap_or_default();
+    assert!(!said.contains("Host United Kingdom"), "and the foot no longer repeats it: {said}");
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Government").id();
     let host = t.text("host", "Host").id();
@@ -2667,6 +2672,17 @@ fn names_beside_a_flag_follow_the_columns_choice_and_the_spoken_name_never_chang
     assert!(back.order.is_empty(), "moving a column back to the view's order stores no order");
     assert!(!crate::menu_of(&m, &TableState { choices: std::sync::Arc::new(back), ..TableState::default() }).order_changed);
     assert_eq!(first.placed("n", 0).order.iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["country", "n", "side"], "a column dragged to the top stays below the columns that are always shown");
+    let mut t = TableBuilder::new(1);
+    let deal = t.text("deal", "Deal").id();
+    let sides = t.flags("sides", "Sides").id();
+    t.row("d0").label(deal, "Peace").flags(sides, vec![Who::named("Germany").art(Art::new("flag:GER", "GER")), Who::named("Poland").art(Art::new("flag:POL", "POL"))]);
+    let pair = t.build().unwrap().into_model();
+    let named = |state: &TableState| {
+        let d = draw(&kit, &pair, None, state, body(1200.0, 300.0));
+        marks_of(d.layout.placed(&RowKey::from("d0")).unwrap(), sides.index()).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect::<Vec<_>>()
+    };
+    let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    assert!(named(&opened).iter().any(|s| s.contains("Germany")), "expanded with room, flags of several countries are named beside them: {:?} (a tile draws {:?})", named(&opened), named(&TableState::default()));
 }
 
 #[test]

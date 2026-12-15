@@ -880,6 +880,7 @@ mod tests {
         static WRAP: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
         static TYPE: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, 0.0)) };
         static BODY: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0)) };
+        static SPACE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     }
 
     struct Sized;
@@ -895,6 +896,7 @@ mod tests {
             LAID.with(|laid| laid.set(laid.get() + 1));
             BODY.with(|laid| laid.set(body));
             TYPE.with(|ty| ty.set((cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size)));
+            SPACE.with(|space| space.set(cx.styles.frame.plot_least));
             cx.tokens.scale.factor()
         }
 
@@ -1004,6 +1006,29 @@ mod tests {
         WRAP.with(|wrap| wrap.set(None));
         assert_eq!(held, 1.0, "rows that overflow at their own size but fit once grown and rewrapped settle at their own size instead of flipping without end");
         assert_eq!(*flipping.layout().expect("laid"), held, "and stay there");
+    }
+
+    #[test]
+    fn expanded_short_content_grows_its_rows_and_marks_past_the_cap_its_text_stops_at() {
+        use crate::natural::Plate;
+        bare_frame();
+        let (tokens, styles) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE));
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_013);
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(2);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.set_plate(Some(Plate::Whole));
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let (most, ty) = (styles.frame.grow_most_ratio, styles.frame.grow_type_ratio);
+        assert!(most > ty, "the case needs the space cap past the type cap");
+        let body = cx.ty(scene_style::TypeRole::Body).size;
+        let drawn = TYPE.with(std::cell::Cell::get).0;
+        assert!((drawn - body * ty).abs() < 0.5, "text grows to its own cap and no further: {drawn} of {body} at {ty}");
+        let space = SPACE.with(std::cell::Cell::get);
+        assert!(space > styles.frame.plot_least * ty + 0.5, "while the rows, gaps and marks grow on toward the plate: {space} of {}", styles.frame.plot_least);
     }
 
     struct Charted;

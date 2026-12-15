@@ -19,6 +19,7 @@ pub struct Rules {
     pub open_parts: usize,
     pub other: scene_style::Srgb8,
     pub every: bool,
+    pub whole: bool,
 }
 
 impl Rules {
@@ -32,6 +33,7 @@ impl Rules {
             open_parts: st.open_parts_count as usize,
             other: tokens.colour(st.other_mark).srgb,
             every: false,
+            whole: false,
         }
     }
 
@@ -599,7 +601,8 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
                 let end = chain_end(m, tree, i);
                 let kids: &[usize] = if sole(m, tree, end).is_some() { &[] } else { &tree.kids[end] };
                 let steps = if kids.is_empty() { 0 } else { steps_of(snapshot.colour) };
-                p.own = own_parts(m, tree, &Shown { row: Some(end), ..snapshot }, base, &split(t, kids, named_past_other(t, kids, steps)), steps);
+                let keep = if rules.whole { kids.len() } else { named_past_other(t, kids, steps) };
+                p.own = own_parts(m, tree, &Shown { row: Some(end), ..snapshot }, base, &split(t, kids, keep), steps);
                 p.listed = room.small && level_parts <= rules.small && !p.own.is_empty();
             }
         }
