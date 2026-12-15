@@ -2118,13 +2118,13 @@ mod tests {
         };
         let grids = [keyed(2, 2, &["inf", "inf", "mot", ""]), keyed(1, 2, &["eng", ""]), keyed(2, 1, &["art", ""])];
         let names = ["plains", "forest", "night"].map(str::to_owned);
-        let adjusted = adjusted(&grids, &names, of).expect("every sub-unit is defined");
-        assert_eq!(adjusted.iter().map(|adjusted| adjusted.name.as_str()).collect::<Vec<_>>(), ["plains", "forest", "night"], "terrains in the database's order, then the fixed adjusters");
-        let forest = &adjusted[1];
+        let rows = adjusted(&grids, &names, of).expect("every sub-unit is defined");
+        assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["plains", "forest", "night"], "terrains in the database's order, then the fixed adjusters");
+        let forest = &rows[1];
         assert_eq!(forest.base, Some([-10_000, -13_333, 0]), "the battalions' adjusters are averaged, the division truncating toward zero");
         assert_eq!(forest.total, [0, -13_333, 5_000], "then every support and regimental company's own is added whole");
         assert_eq!(forest.companies, [("eng".to_owned(), [10_000, 0, 5_000]), ("art".to_owned(), [0; 3])]);
-        assert_eq!(adjusted[0].total, [0; 3], "a terrain nothing adjusts is not drawn");
+        assert_eq!(rows[0].total, [0; 3], "a terrain nothing adjusts is not drawn");
         let headless = adjusted(&[keyed(1, 1, &[""]), keyed(1, 1, &["eng"]), keyed(1, 1, &[""])], &names, of).unwrap();
         assert_eq!((headless[1].base, headless[1].total), (None, [10_000, 0, 5_000]), "without battalions there is no average, only the companies");
         let unknown = adjusted(&[keyed(1, 1, &["zz"]), keyed(1, 1, &[""]), keyed(1, 1, &[""])], &names, of);
