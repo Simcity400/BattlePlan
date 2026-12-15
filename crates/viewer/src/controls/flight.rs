@@ -235,7 +235,8 @@ impl Flight {
         }
         let target = self.chase_offset(size);
         self.chase = Some(match self.chase {
-            Some(offset) if dt > 0.0 && frame.look == [0.0; 2] && !center_view => {
+            _ if center_view || frame.look != [0.0; 2] => target,
+            Some(offset) if dt > 0.0 => {
                 [0, 1, 2].map(|axis| approach(offset[axis], target[axis], CHASE_EASE, dt))
             }
             Some(offset) => offset,

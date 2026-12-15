@@ -6711,14 +6711,14 @@ impl Viewer {
             drop(_combat_cost);
             let _picker_cost = replay_frame::cpu::scope("frame.interface.picker", Some("other"));
             let picker_misses = document.icons.combat.gui.window_art_misses();
-            let picker_drawn = match self.draw_picker(
+            let picker_drawn = match interface.then(|| self.draw_picker(
                 document,
                 extent,
                 true,
                 animation_time,
                 true,
                 picker_input,
-            ) {
+            )).flatten() {
                 Some(Ok(drawn)) => Some(drawn),
                 Some(Err(error)) => {
                     self.picker_error = Some(error);
@@ -6726,13 +6726,13 @@ impl Viewer {
                 }
                 None => None,
             }.filter(|_| picker_misses == document.icons.combat.gui.window_art_misses());
-            if self.picker.pointing() {
+            if interface && self.picker.pointing() {
                 ctx.request_repaint();
             }
             let confirmation_misses = document.icons.combat.gui.window_art_misses();
-            let confirmation_drawn = self.draw_confirmation(document, extent, animation_time, confirmation_input)
+            let confirmation_drawn = interface.then(|| self.draw_confirmation(document, extent, animation_time, confirmation_input)).flatten()
                 .filter(|_| confirmation_misses == document.icons.combat.gui.window_art_misses());
-            if self.confirmation_pointing() {
+            if interface && self.confirmation_pointing() {
                 ctx.request_repaint();
             }
             if let Some(drawn) = &confirmation_drawn {
@@ -6812,11 +6812,14 @@ impl Viewer {
                     clicks.extend(box_releases.iter().map(|&(from, to, order)| (order, Act::Box(from, to))));
                 }
             }
-            for (target, secondary) in std::mem::take(&mut self.map_keys.queued) {
-                clicks.push((0, match target {
-                    viewer_combat::focus::Target::Picker(control) => Act::Picker(control, secondary),
-                    viewer_combat::focus::Target::Window(key) => Act::Keyed(key),
-                }));
+            let queued = std::mem::take(&mut self.map_keys.queued);
+            if interface {
+                for (target, secondary) in queued {
+                    clicks.push((0, match target {
+                        viewer_combat::focus::Target::Picker(control) => Act::Picker(control, secondary),
+                        viewer_combat::focus::Target::Window(key) => Act::Keyed(key),
+                    }));
+                }
             }
             clicks.sort_by_key(|(order, _)| *order);
             self.answer_held(document, frame, ctx);
@@ -7016,8 +7019,9 @@ impl Viewer {
             }
             laps.lap("picker");
             drop(_picker_cost);
-            let over_confirmation = point.is_some_and(|point| self.air_orders.over(point));
-            let tooltip_point = point.filter(|_| !started && !self.start_pick.choosing() && !over_combat && !over_picker && !over_confirmation);
+            let ui_point = point.filter(|_| interface);
+            let over_confirmation = ui_point.is_some_and(|point| self.air_orders.over(point));
+            let tooltip_point = ui_point.filter(|_| !started && !self.start_pick.choosing() && !over_combat && !over_picker && !over_confirmation);
             let map_hit = self.map_tooltip(document, tooltip_point, extent, ctx);
             self.combat_rows.end_frame();
             self.head_rows.end_frame(
@@ -7036,7 +7040,9 @@ impl Viewer {
                 let window_targets = drawn.as_ref().map(viewer_combat::Drawn::targets).unwrap_or_default();
                 self.map_stops(document, extent, placed, &window_targets, rect.min, ui_scale / scale);
             }
-            self.map_access(ctx, slot.id, |id, bounds| lay.access(id, bounds, slot.id));
+            if interface {
+                self.map_access(ctx, slot.id, |id, bounds| lay.access(id, bounds, slot.id));
+            }
             self.hover = hover_report::describe(
                 point.and_then(|point| picker_drawn.as_ref()?.control_at(point)),
                 self.counter_view.hovered,
@@ -7067,7 +7073,7 @@ impl Viewer {
             if let Some((text, anchor)) = self.combat.tooltip(
                 drawn.as_ref(),
                 document.icons.combat.tooltip_defines.as_ref().ok(),
-                point,
+                ui_point,
                 map_hit.as_ref().map(|(text, rect, province)| {
                     (
                         text.title.as_str(),
@@ -7077,7 +7083,7 @@ impl Viewer {
                     )
                 }),
                 tooltip_time,
-            ) && self.graphics.tooltips
+            ) && self.graphics.tooltips && interface
             {
                 self.tooltip = Some(
                     map_hit
@@ -7155,9 +7161,11 @@ impl Viewer {
             if tooltip_misses != document.icons.counters.gui.window_art_misses() {
                 additions.quads.clear();
             }
-            additions.quads.extend(viewer_combat::picker::stacked_quads(picker_drawn, drawn));
-            if let Some(confirmation) = confirmation_drawn {
-                additions.quads.extend(confirmation.drawn.batch.quads);
+            if interface {
+                additions.quads.extend(viewer_combat::picker::stacked_quads(picker_drawn, drawn));
+                if let Some(confirmation) = confirmation_drawn {
+                    additions.quads.extend(confirmation.drawn.batch.quads);
+                }
             }
             laps.lap("combat_hover");
             (overlay_ms, additions, combat_out, Some(combat_art))

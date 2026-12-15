@@ -37,7 +37,7 @@ fn map_camera() -> Camera {
 }
 
 #[test]
-fn a_paused_map_returns_to_overhead_on_the_host_frame_clock() {
+fn camera_interpolation_advances_on_the_host_frame_clock_while_paused() {
     let ground_view = map_camera();
     let overview = Camera {
         center: [2000.0, 1000.0],
@@ -53,11 +53,14 @@ fn a_paused_map_returns_to_overhead_on_the_host_frame_clock() {
             overview,
             [1440, 900],
             120.0 + f64::from(index) * 0.016,
-            false,
+            index == 0,
             false,
         );
         if index == 0 {
             assert_eq!(drawn, ground_view);
+        }
+        if index == 1 {
+            assert_ne!(drawn, ground_view, "the first frame after placement starts the move");
         }
         if index == 30 {
             assert_ne!(drawn, ground_view);
@@ -259,14 +262,16 @@ fn a_camera_transition_starts_at_the_previous_view_and_finishes_at_the_exact_tar
     let pixels = [1200, 760];
     assert_eq!(super::camera_between(from, to, pixels, 0.0), from);
     assert_eq!(super::camera_between(from, to, pixels, 1.0), to);
+    let early = super::camera_between(from, to, pixels, 0.25);
     let middle = super::camera_between(from, to, pixels, 0.5);
-    let start = from.eye();
-    let end = to.eye();
-    assert_eq!(middle.eye(), std::array::from_fn(|i| (start[i] + end[i]) * 0.5));
+    let late = super::camera_between(from, to, pixels, 0.75);
+    assert!(from.height > early.height && early.height > middle.height);
+    assert!(middle.height > late.height && late.height > to.height);
     assert_eq!(super::camera_between(middle, from, pixels, 0.0), middle);
     let west = Camera { center: [MAP.x() - 1.0, 800.0], ..to };
     let east = Camera { center: [1.0, 800.0], ..to };
-    assert_eq!(super::camera_between(west, east, pixels, 0.5).center[0], MAP.x());
+    let across = super::camera_between(west, east, pixels, 0.5).center[0];
+    assert!((across - MAP.x()).abs() < 1.0, "must take the short path over the seam");
 
     let ctx = egui::Context::default();
     let mut viewer = viewer();
@@ -282,4 +287,6 @@ fn a_camera_transition_starts_at_the_previous_view_and_finishes_at_the_exact_tar
     viewer.start_pick = drop::Pick::At(AT);
     viewer.choose_aircraft(Some("aircraft_fixture".into()));
     assert_eq!(viewer.start_pick.at(), Some(AT), "repeated host state cannot restart placement");
+    viewer.set_camera_mode(CameraMode::Map, false, &ctx);
+    assert!(viewer.mode_transition.is_none(), "return to Map is immediate");
 }

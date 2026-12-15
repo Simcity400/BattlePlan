@@ -325,7 +325,7 @@ fn the_instance_points_the_nose_along_the_heading_as_the_game_poses_planes() {
 }
 
 #[test]
-fn looking_around_turns_the_chase_camera_and_it_springs_back() {
+fn an_established_chase_camera_orbits_each_frame_and_recenters_on_press() {
     let mut flight = level(200.0);
     flight.step(&idle(), &base(), &flat, &PLANE);
     let relative = |flight: &Flight| {
@@ -335,17 +335,22 @@ fn looking_around_turns_the_chase_camera_and_it_springs_back() {
     let ahead = relative(&flight);
     let look = Frame {
         look: [17.0, 0.0],
-        ..keys(&[egui::Key::C])
+        captured: true,
+        ..idle()
     };
-    fly(&mut flight, &look, &flat, 1.0);
-    let turned = flight.sight(base(), &flat, &PLANE).camera.eye();
-    assert!(turned[0] < flight.position[0] - SIZE, "{turned:?}");
-    fly(&mut flight, &idle(), &flat, 1.5);
-    let [a, b] = [relative(&flight), ahead];
-    assert!(
-        (a[0] - b[0]).abs() < 0.05 && (a[1] - b[1]).abs() < 0.05,
-        "{a:?} {b:?}"
-    );
+    let mut previous = ahead;
+    for _ in 0..4 {
+        flight.step(&look, &base(), &flat, &PLANE);
+        let orbit = relative(&flight);
+        assert!(orbit[0] < previous[0] - 0.01, "{orbit:?} did not move past {previous:?}");
+        previous = orbit;
+    }
+    flight.step(&idle(), &base(), &flat, &PLANE);
+    assert!((relative(&flight)[0] - previous[0]).abs() < 0.01);
+    let recenter = Frame { pressed: vec![egui::Key::C], ..idle() };
+    flight.step(&recenter, &base(), &flat, &PLANE);
+    let [x, z] = relative(&flight);
+    assert!((x - ahead[0]).abs() < 0.01 && (z - ahead[1]).abs() < 0.01, "{x} {z}");
 }
 
 fn until_crash(flight: &mut Flight, frame: &Frame, floor: Floor<'_>, seconds: f32) -> usize {
