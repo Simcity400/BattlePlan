@@ -69,6 +69,34 @@ impl Folding {
         }
     }
 
+    pub(crate) fn reach(&self) -> Option<u32> {
+        match self {
+            Folding::Chain(fold) => fold.reach(),
+            Folding::Stream(stream) => stream.reach(),
+        }
+    }
+
+    pub(crate) fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.export_kept(out),
+            Folding::Stream(stream) => stream.export_kept(out),
+        }
+    }
+
+    pub(crate) fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        match self {
+            Folding::Chain(fold) => fold.import_kept(records),
+            Folding::Stream(stream) => stream.import_kept(records),
+        }
+    }
+
+    pub(crate) fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.changed(out),
+            Folding::Stream(stream) => stream.changed(out),
+        }
+    }
+
     pub(crate) fn joined(&mut self, seam: dataset::fold::Seam) {
         match self {
             Folding::Chain(fold) => fold.joined(seam),
