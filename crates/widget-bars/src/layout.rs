@@ -688,7 +688,6 @@ pub struct BarsLayout {
     pub legend_at: LegendAt,
     pub legend_note: Option<Rect>,
     pub legend_stops: Vec<(BarTarget, Rect)>,
-    pub info: Option<(Rect, ShapedText)>,
     pub heads: Vec<HeadPlace>,
     pub head_rect: Option<Rect>,
     pub order: Vec<usize>,
@@ -909,7 +908,6 @@ struct Prior<'a> {
     caption: Option<Rect>,
     caption_text: Option<CaptionText>,
     legend: Option<(Rect, Vec<LegendEntry>)>,
-    info: Option<(Rect, ShapedText)>,
     heads: Vec<HeadPlace>,
     chrome: Stamp,
     row_height: f32,
@@ -1098,7 +1096,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout: pl }) => {
-            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, caption_text, legend, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, window, extent, drawn, name_widths, .. } = pl;
+            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, caption_text, legend, heads, chrome, row_height, bar_height, cols, rows_top, viewport, window, extent, drawn, name_widths, .. } = pl;
             tops.clear();
             fresh.clear();
             old.reverse();
@@ -1112,7 +1110,6 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 caption,
                 caption_text,
                 legend,
-                info,
                 heads,
                 chrome,
                 row_height,
@@ -1214,7 +1211,6 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     } else {
         legend_height(band, band_w, h, note, cx)
     };
-    let info_h = if spec.info.is_some() { st.info_height } else { 0.0 };
     let name_style = cx.ty(st.name_font);
     let wrapped = st.row_height + name_style.line_height;
     let wraps = |geo: &Geo, i: usize| {
@@ -1224,7 +1220,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     };
     let height_of = |geo: &Geo, i: usize, row_h: f32| if is_section(t, &cols, i) { st.section_height } else if wraps(geo, i) { wrapped - st.row_height + row_h } else { row_h };
     let rows_h: f32 = drawn.iter().map(|&i| height_of(&geo, i, st.row_height)).sum();
-    let room_beside = |axis_h: f32| h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_h - info_h;
+    let room_beside = |axis_h: f32| h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_h;
     let unit_h = if form == Form::Race && spec.unit.is_some() { cx.ty(TypeRole::Label).line_height.ceil() } else { 0.0 };
     let axis_full = st.axis_height + unit_h;
     let want_axis = match spec.axis {
@@ -1238,7 +1234,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let caption_top = body.y0 + st.pad_top;
     let legend_top = caption_top + caption_h;
     let rows_top = legend_top + if on_top { legend_h } else { 0.0 };
-    let rows_bottom = (body.y1 - st.pad_bottom - axis_h - if on_top { 0.0 } else { legend_h } - info_h).max(rows_top + 1.0);
+    let rows_bottom = (body.y1 - st.pad_bottom - axis_h - if on_top { 0.0 } else { legend_h }).max(rows_top + 1.0);
     let viewport = rows_bottom - rows_top;
 
     let row_h = st.row_height;
@@ -1275,7 +1271,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         tops.push((y, rh));
         y += rh;
     }
-    let tall = rows_top - body.y0 + rows_h + st.pad_bottom + axis_h + if on_top { 0.0 } else { legend_h } + info_h;
+    let tall = rows_top - body.y0 + rows_h + st.pad_bottom + axis_h + if on_top { 0.0 } else { legend_h };
     let (extent, trim) = widget_core::list::stack(&mut tops, y, viewport, cx.styles.frame.row_tighten);
     let row_h = widget_core::list::whole(row_h) - trim;
     let (scroll, window) = {
@@ -1421,22 +1417,12 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     };
     let readout_note = spec.readout_header.as_deref().filter(|_| matches!(spec.form, Form::Race | Form::Shares) && geo.show_readout && legend_at != LegendAt::Side);
     let legend_stops = legend.as_ref().map(|(r, e)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, readout_note, legend_at, cx), BarTarget::Legend)).unwrap_or_default();
-    let below = if on_top { 0.0 } else { legend_h };
     let head_rect = headed.then(|| Rect::new(geo.left, caption_top, geo.right, legend_top));
     let heads = head_rect.map(|rect| heads(model, &cols, state, rect, &geo, cx)).unwrap_or_default();
-    let info_rect = spec.info.as_ref().map(|_| Rect::new(geo.left, rows_end + axis_h + below, geo.right, rows_end + axis_h + below + info_h));
-    let info_kept = prior.as_mut().and_then(|p| p.info.take()).filter(|(r, _)| Some(*r) == info_rect);
-    let same_info = info_kept.is_some() || info_rect.is_none();
-    let info = match (info_kept, &spec.info, info_rect) {
-        (Some(kept), ..) => Some(kept),
-        (None, Some(line), Some(rect)) => Some((rect, cx.shape(line, st.info_font, Some(rect.width())))),
-        _ => None,
-    };
     let chrome = prior
         .as_ref()
         .filter(|p| {
-            same_info
-                && p.caption == caption
+            p.caption == caption
                 && p.caption_text == caption_text
                 && p.legend == legend
                 && p.heads == heads
@@ -1524,7 +1510,6 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         legend_at,
         legend_note,
         legend_stops,
-        info,
         heads,
         head_rect,
         order,

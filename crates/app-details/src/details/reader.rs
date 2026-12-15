@@ -11,7 +11,7 @@ use views::{Beside, Side};
 use widget_data::format::{FormatOptions, format_text, format_value};
 use widget_data::model::Cell;
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
-use widget_data::{Reason, TextValue};
+use widget_data::TextValue;
 
 use super::reading::Handle;
 use super::{Spec, war_windows};
@@ -48,15 +48,16 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
 }
 
 pub fn busy(title: &str, hour: i32) -> Tooltip {
-    Tooltip::new(title, Some(hour), vec![TipRow::new("", TipValue::Pending(why("reading")))], NOWHERE)
+    Tooltip::new(title, Some(hour), vec![TipRow::new("", TipValue::Pending)], NOWHERE)
 }
 
-pub(super) fn why(text: &str) -> Reason {
-    dataset::rows::reason(text)
+pub(super) fn unread(label: &str, why: &str) -> TipRow {
+    crate::missing::met(label, why, None);
+    TipRow::new(label, TipValue::NotRecorded)
 }
 
-pub(super) fn refused(label: &str, name: &str) -> TipRow {
-    TipRow::new(label, TipValue::NotApplicable(why(name)))
+pub(super) fn refused(label: &str, _name: &str) -> TipRow {
+    TipRow::new(label, TipValue::NotApplicable)
 }
 
 pub(super) fn heading(label: &str) -> TipRow {
@@ -165,10 +166,10 @@ const OPTIONS_SHOWN: FormatOptions<'static> = FormatOptions { figure: None, comp
 
 pub(super) fn shown(cell: &Cell, format: &widget_data::Format, unit: Option<&str>) -> TipValue {
     match cell {
-        Cell::Value(value) => format_value(value, format, &OPTIONS_SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_ROW)), |formatted| TipValue::of(&formatted).unit(unit)),
+        Cell::Value(value) => format_value(value, format, &OPTIONS_SHOWN).map_or_else(|_| TipValue::NotRecorded, |formatted| TipValue::of(&formatted).unit(unit)),
         Cell::Text(text) => TipValue::of(&format_text(text, &OPTIONS_SHOWN)),
         Cell::Int(n) => TipValue::Figure(n.to_string()),
-        _ => TipValue::NotRecorded(why(NO_ROW)),
+        _ => TipValue::NotRecorded,
     }
 }
 
@@ -192,8 +193,7 @@ pub(super) fn text_of_tip(value: &TipValue) -> String {
     match value {
         TipValue::Figure(text) | TipValue::Text(text) => text.clone(),
         TipValue::List(_) | TipValue::Pair(_) => value.printed().0,
-        TipValue::Partial { figure, .. } => figure.clone(),
-        TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => crate::missing::BLANK_VALUE.to_owned(),
+        TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending => crate::missing::BLANK_VALUE.to_owned(),
     }
 }
 
@@ -327,7 +327,7 @@ mod tests {
 
     fn missing_is_blank(facts: &Tooltip) {
         for row in &facts.rows {
-            if matches!(row.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_)) {
+            if matches!(row.value, TipValue::NotRecorded | TipValue::NotApplicable) {
                 let said = crate::details::layout::value_text(&row.value).0;
                 assert!(said.is_empty(), "{}: a missing value is blank, never a word, a dash or a sentence: {said}", row.label);
             }
@@ -376,7 +376,7 @@ mod tests {
             let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own, not the dashboard's", job.endpoint);
-            assert!(facts.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))), "{}: the first picture is read, never left waiting", job.endpoint);
+            assert!(facts.rows.iter().all(|row| !matches!(row.value, TipValue::Pending)), "{}: the first picture is read, never left waiting", job.endpoint);
             missing_is_blank(&facts);
             assert!(links.is_empty(), "{}: a row window offers no window inside it", job.endpoint);
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
@@ -467,11 +467,11 @@ mod tests {
         let country = |name: &str, tag: &str| vec![text(name), Cell::Empty, Cell::Empty, text(tag)];
         let countries = state(&dataset::countries::COUNTRIES, vec![("ZZA#1", country("Zedland", "ZZA")), ("ZZB#2", country("Bexmark", "ZZB"))]);
         let row_of = |facts: &Tooltip, label: &str| values(facts).into_iter().find(|(shown, _)| shown == label).map(|(_, value)| value);
-        let named_refusal = |facts: &Tooltip, label: &str, name: &str| facts.rows.iter().any(|row| row.label == label && matches!(&row.value, TipValue::NotApplicable(said) if said.as_str() == name));
+        let named_refusal = |facts: &Tooltip, label: &str, _name: &str| facts.rows.iter().any(|row| row.label == label && row.value == TipValue::NotApplicable);
 
         let names = state(&FACTION_NAMES, vec![("faction#7", vec![text("Iron Pact"), text("faction#7"), Cell::Empty]), ("faction#7/at/0", vec![text("Old Pact"), text("faction#7"), known(3)]), ("faction#7/at/1", vec![text("Iron Pact"), text("faction#7"), known(9)])]);
         let goal = |faction: &str, name: &str, state_text: &str, term: &str| vec![text(faction), text(name), known(40), text(state_text), Cell::Empty, text(term), Cell::Empty];
-        let goals = state(&FACTION_GOALS, vec![("faction#7/held#0", goal("faction#7", "Hold the Line", "In Progress", "Short term")), ("faction#7/completed#0", goal("faction#7", "Founding", "Completed", "Long term")), ("faction#8/held#0", goal("faction#8", "Elsewhere", "In Progress", "Short term")), ("faction#7/manifest", vec![text("faction#7"), text("Unity Charter"), Cell::Empty, Cell::Empty, Cell::Empty, text("Long term"), Cell::Empty]), ("faction#8/manifest", vec![text("faction#8"), Cell::Text(TextValue::NotApplicable(why(native_wars::faction_goals::NO_MANIFEST))), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty])]);
+        let goals = state(&FACTION_GOALS, vec![("faction#7/held#0", goal("faction#7", "Hold the Line", "In Progress", "Short term")), ("faction#7/completed#0", goal("faction#7", "Founding", "Completed", "Long term")), ("faction#8/held#0", goal("faction#8", "Elsewhere", "In Progress", "Short term")), ("faction#7/manifest", vec![text("faction#7"), text("Unity Charter"), Cell::Empty, Cell::Empty, Cell::Empty, text("Long term"), Cell::Empty]), ("faction#8/manifest", vec![text("faction#8"), Cell::Text(TextValue::NotApplicable(dataset::rows::reason(native_wars::faction_goals::NO_MANIFEST))), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty])]);
         let pools = state(&FACTION_POOLS, vec![("faction#7/resource#0", vec![text("faction#7"), text("resources"), text("Steel"), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, known(12)])]);
         let fake = Fake {
             tables: vec![(FACTION_NAMES.name, names), (FACTION_GOALS.name, goals), (FACTION_POOLS.name, pools), (dataset::countries::COUNTRIES.name, Arc::clone(&countries))],

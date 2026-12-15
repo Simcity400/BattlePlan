@@ -75,7 +75,6 @@ pub struct BarsSpec {
     pub unsplit: Option<Arc<str>>,
     pub empty: Option<widget_data::body::Empty>,
     pub warnings: Arc<[Arc<str>]>,
-    pub info: Option<Arc<str>>,
     pub hatched: Arc<[Arc<str>]>,
     pub counts: bool,
     pub segment_labels: bool,
@@ -526,7 +525,6 @@ impl BarsBuilder {
                 unsplit: None,
                 empty: None,
                 warnings: Arc::from([]),
-                info: None,
                 hatched: Arc::from([]),
                 counts: false,
                 segment_labels: true,
@@ -777,11 +775,6 @@ impl BarsBuilder {
 
     pub fn unit(&mut self, unit: &str) -> &mut Self {
         self.spec.unit = Some(unit.into());
-        self
-    }
-
-    pub fn info(&mut self, line: &str) -> &mut Self {
-        self.spec.info = Some(line.into());
         self
     }
 
@@ -1090,7 +1083,6 @@ impl Codec for BarsSpec {
         w.opt(&self.unsplit, |w, s| w.str(s));
         w.opt(&self.empty, |w, e| e.encode(w));
         w.list(&self.warnings, |w, s| w.str(s));
-        w.opt(&self.info, |w, s| w.str(s));
         w.list(&self.hatched, |w, s| w.str(s));
         w.bool(self.counts);
         w.bool(self.segment_labels);
@@ -1152,7 +1144,6 @@ impl Codec for BarsSpec {
         let unsplit = r.opt(Reader::str)?;
         let empty = r.opt(widget_data::body::Empty::decode)?;
         let warnings = r.list(Reader::str)?.into();
-        let info = r.opt(Reader::str)?;
         let hatched = r.list(Reader::str)?.into();
         let counts = r.bool()?;
         let segment_labels = r.bool()?;
@@ -1192,7 +1183,6 @@ impl Codec for BarsSpec {
             unsplit,
             empty,
             warnings,
-            info,
             hatched,
             counts,
             segment_labels,

@@ -117,7 +117,7 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
     let hit = d.scene.hit(at).and_then(|k| d.picture.target(k));
     assert_eq!(hit, Some(Target::Body(BarTarget::Row(RowKey::from("GER")))));
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("TIB"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded("Country unread".into())));
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded));
     assert_eq!(d.picture.wants.art, vec![(Arc::<str>::from("flag:GER"), [20, 13])], "missing art asks for itself at its whole-pixel size and draws the named placeholder");
 }
 
@@ -1059,7 +1059,7 @@ fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_hatches_the_u
 }
 
 #[test]
-fn tooltips_keep_the_typed_partial_state_without_extra_digits() {
+fn tooltips_show_a_partial_share_as_its_figure_without_extra_digits() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Divisions", Format::Decimal1);
     b.row("r", who("Region", 1), Value::partial(Fixed::new(29237, 2).unwrap(), reason("1 state unread"), Bound::Partial));
@@ -1074,7 +1074,7 @@ fn tooltips_keep_the_typed_partial_state_without_extra_digits() {
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
     let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("count and share row");
-    assert!(!matches!(alpha.value, TipValue::Figure(_)), "a share of a partial whole is not exact: {:?}", alpha.value);
+    assert!(matches!(alpha.value, TipValue::Figure(_)), "a share of a partial whole reads as its figure: {:?}", alpha.value);
 }
 
 #[test]
@@ -1838,7 +1838,7 @@ fn a_share_tooltip_prints_the_share_in_the_widgets_digits() {
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).unwrap();
     assert_eq!((tip.rows[0].label.as_str(), &tip.rows[0].value), ("Control", &TipValue::Text("Contested".to_owned())), "a row's status leads its tooltip under the view's label: {:?}", tip.rows);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("s"))).unwrap();
-    assert!(tip.rows[0].label == "Control" && matches!(tip.rows[0].value, TipValue::NotRecorded(_)), "{:?}", tip.rows);
+    assert!(tip.rows[0].label == "Control" && matches!(tip.rows[0].value, TipValue::NotRecorded), "{:?}", tip.rows);
 }
 
 #[test]
@@ -1849,7 +1849,7 @@ fn a_tooltip_names_an_absent_required_value() {
     m.rows.set(0, v, widget_core::model::Cell::Empty);
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("GER"))).expect("tooltip");
-    assert!(tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded)), "{:?}", tip.rows);
 }
 
 #[test]
@@ -2043,7 +2043,7 @@ fn a_one_sided_pair_row_focuses_and_explains_the_side_it_has() {
     let l = p.layout().unwrap();
     let tip = crate::tooltip(&m, l, &BarTarget::Opponent(RowKey::from("s"), Some(RowKey::from("P")))).expect("tooltip");
     assert_eq!(tip.title, "Rival");
-    assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Pending(x) if x.contains("name still loading"))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Pending)), "{:?}", tip.rows);
 
     let mut b = BarsBuilder::opponents(1, "Casualties", Format::Integer);
     b.pair_row("r", None, Some(("O", who("Other", 3), known(5)))).detail("detail:war");
@@ -2125,7 +2125,7 @@ fn a_total_with_a_target_and_unread_parts_shows_each_part_as_missing() {
     let s = l.placed(&RowKey::from("s")).unwrap();
     assert!(s.spoken.spoken.contains("Beta"), "{}", s.spoken.spoken);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("s"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Beta" && matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Beta" && matches!(r.value, TipValue::NotRecorded)), "{:?}", tip.rows);
 }
 
 #[test]
@@ -2223,11 +2223,11 @@ fn share_tooltips_give_each_count_and_each_share_its_own_state() {
     assert_eq!(alpha.value, TipValue::Figure("40".into()), "a known count beside an unread whole stays exact");
     let m = shares_of(known(100), partial(40), known(60));
     let tip = tip_of(&m, "r", BarTarget::Row(RowKey::from("r")));
-    assert!(tip.rows.iter().any(|r| r.label == "Alpha" && matches!(&r.value, TipValue::Partial { figure, reason, .. } if figure == "40" && reason == "2 days unread")), "a partial count keeps its qualification, and the share the row prints leaves the card: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Alpha" && r.value == TipValue::Figure("40".into())), "a partial count is its figure, and the share the row prints leaves the card: {:?}", tip.rows);
     let m = shares_of(Value::partial(Fixed::ZERO, reason("3 days unread"), Bound::Partial), Value::Zero, Value::Zero);
     let tip = tip_of(&m, "r", BarTarget::Row(RowKey::from("r")));
     let said: String = tip.rows.iter().map(|r| format!("{:?}", r.value)).collect();
-    assert!(said.matches("3 days unread").count() >= 2, "a partial zero whole keeps its reason in every share: {:?}", tip.rows);
+    assert!(!said.contains("3 days unread"), "a partial zero whole never puts its reason on the card: {:?}", tip.rows);
     let kit = Kit::new();
     let p = &layout_of(&kit, &m, None, 600.0, 200.0).visible[0];
     assert!(!p.spoken.spoken.contains("3 days unread"), "the reason is never spoken: {}", p.spoken.spoken);
@@ -3126,7 +3126,7 @@ fn a_part_entering_from_the_next_reading_is_pickable_once_visible() {
     let lit: Vec<_> = tip.rows.iter().filter(|r| r.strong).collect();
     assert_eq!(lit.len(), 1, "one lit row names the entering part: {:?}", tip.rows);
     assert_eq!(lit[0].label, "Gamma");
-    assert!(matches!(lit[0].value, TipValue::NotRecorded(_)), "C has no reading at the shown hour: {:?}", lit[0].value);
+    assert!(matches!(lit[0].value, TipValue::NotRecorded), "C has no reading at the shown hour: {:?}", lit[0].value);
     let (x0, x1) = (axis.px(0.85).min(axis.px(1.0)), axis.px(0.85).max(axis.px(1.0)));
     assert!((tip.anchor.x0 - x0).abs() < 0.01 && (tip.anchor.x1 - x1).abs() < 0.01, "the tooltip points at C as drawn halfway: {:?}", tip.anchor);
     let drawn = owned_bars(p.layout().unwrap(), 0.5).into_iter().find(|(t, _)| *t == c).map(|(_, r)| r).expect("C's bar");
@@ -3308,52 +3308,11 @@ fn a_bar_carries_further_hover_facts_from_its_row_and_lays_them_out_after_its_fi
     assert!(tip.rows.iter().any(|r| r.label == "As of" && r.value == TipValue::Figure(widget_core::date::format_day(45_000))), "an hour given as a date figure reads as the day: {:?}", tip.rows);
     assert!(at("Strength") > tip.rows.iter().position(|r| matches!(r.value, TipValue::Figure(ref f) if f == "2")), "the facts follow the bar's own figures: {:?}", tip.rows);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("ITA>FRA"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded(_))), "an unread fact is a dash: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded)), "an unread fact is a dash: {:?}", tip.rows);
     assert!(!tip.rows.iter().any(|r| r.label == "Operatives" && matches!(r.value, TipValue::Text(_))), "a fact the row does not give is left out: {:?}", tip.rows);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("SOV>POL"))).unwrap();
     assert!(!tip.rows.iter().any(|r| r.label == "Strength"), "{:?}", tip.rows);
     assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap(), m, "the facts round-trip through bytes");
-}
-
-#[test]
-fn a_bars_view_gives_one_information_line_laid_out_under_its_bars_spoken_and_exported() {
-    let kit = Kit::new();
-    let cx = kit.cx();
-    const LINE: &str = "Counted when the game lists a sinking.";
-    let build = |info: bool| {
-        let mut b = BarsBuilder::race(1, "Ships lost", Format::Integer);
-        b.row("GER", who("Germany", 1), known(12));
-        b.row("ENG", who("England", 2), known(7));
-        if info {
-            b.info(LINE);
-        }
-        b.build().unwrap().into_model()
-    };
-    let (m, plain) = (build(true), build(false));
-    assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap(), m, "the line round-trips through bytes");
-    let body = canvas(&kit, 600.0, 240.0);
-    let d = draw(&kit, &m, None, &BarsState::default(), body);
-    let p = draw(&kit, &plain, None, &BarsState::default(), body);
-    assert!(p.layout.info.is_none() && !Bars::drawn(&plain, &p.layout).iter().any(|x| x.fact == "information"), "a view without a line has none");
-    let (rect, text) = d.layout.info.clone().expect("the family lays the line out");
-    assert_eq!(glyph_string(&text), LINE);
-    let axis = d.layout.ticks.as_ref().expect("a race this size draws its axis");
-    assert!(axis.top >= d.layout.row_rect(d.layout.shown - 1).y1 - 0.5, "the axis sits under the last bar");
-    let bottom = axis.top + axis.height;
-    assert!(rect.y0 >= bottom - 0.5 && rect.y1 <= body.y1 && rect.x0 >= body.x0 && rect.x1 <= body.x1, "the line sits under the bars and their axis, inside the body: {rect:?} under {bottom}");
-    assert!(d.layout.viewport < p.layout.viewport, "the bars give the line its room");
-    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Label && n.name == LINE), "the line is spoken with the widget");
-    assert!(Bars::drawn(&m, &d.layout).iter().any(|x| x.fact == "information" && x.shown == Shown::Exact), "the line is exported with the widget's reading");
-    assert!(d.scene.semantics().iter().all(|n| n.role != Role::Alert), "the line is plain, never a notice");
-
-    let mut panel = panel(&kit, (600.0, 260.0));
-    panel.set_model(Valid::new(m.clone()).unwrap(), None);
-    panel.rebuild(&cx, Fades::NONE);
-    let _ = panel.patch();
-    panel.set_model(Valid::new(m).unwrap(), None);
-    panel.rebuild(&cx, Fades::NONE);
-    let r = panel.scene().last_reconcile();
-    assert_eq!((r.groups_kept, r.records_built), (r.groups, 0), "an unchanged frame with a line builds nothing: {r:?}");
 }
 
 #[test]

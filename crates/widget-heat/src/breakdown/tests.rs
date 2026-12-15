@@ -615,7 +615,7 @@ fn a_part_whose_split_is_not_recorded_says_so_on_its_card_rather_than_repeating_
         let p = panel(&kit, make(detail), size);
         let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("build")).unwrap();
         let said: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
-        assert!(said.contains(&("Breakdown".to_owned(), widget_core::TipValue::NotRecorded(reason(why)))), "{size:?}, detail {detail}: the card says the part's breakdown is not recorded, with why: {said:?}");
+        assert!(said.contains(&("Breakdown".to_owned(), widget_core::TipValue::NotRecorded)), "{size:?}, detail {detail}: the card says the part's breakdown is not recorded, with why: {said:?}");
         assert!(!tip.lines().iter().any(|r| r.value == widget_core::TipValue::Figure("122,412".into())), "{size:?}, detail {detail}: and repeats no figure its row shows: {:?}", tip.lines());
         let build = p.layout().unwrap().level.parts.iter().find(|s| s.row.is_some_and(|i| p.model().unwrap().rows.rows()[i].key.as_str() == "build")).cloned().expect("Construction");
         assert!(!build.open && build.own.is_empty(), "{size:?}, detail {detail}: a part whose one part is its whole opens on nothing that would repeat its amount and share: {:?}", build.own.iter().map(|o| &o.name).collect::<Vec<_>>());

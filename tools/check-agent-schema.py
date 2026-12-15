@@ -2,7 +2,7 @@
 
 usage: python tools/check-agent-schema.py [--against REF]
 
-crates/app-agent/schema-v1.json is the committed `battleplan-cli schema` document; a test in
+crates/app-agent/schema-v2.json is the committed `battleplan-cli schema` document; a test in
 app-agent fails when the registry and the file differ. This check fails when, against REF's copy
 of the same schema version, anything was taken away or changed rather than added:
 - a command (other than an unstable `dev` one) is gone, or its effect or confirm rule changed;
@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_REL = "crates/app-agent/schema-v1.json"
+SCHEMA_REL = "crates/app-agent/schema-v2.json"
 
 
 def kinds(schema):

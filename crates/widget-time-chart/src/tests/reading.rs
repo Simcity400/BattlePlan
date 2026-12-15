@@ -216,7 +216,7 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
         scene.reconcile(build, Fades::NONE);
         let r = read(&m, &l);
         let series = scene.semantics().into_iter().find(|n| n.role == Role::Series && n.name == "German Reich").and_then(|n| n.value).map(|v| v.spoken).unwrap_or_default();
-        let picture = |t: ChartTarget| TimeChart::tooltip(&m, &l, &t, None).map(|tip| tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded(x) if x.contains("picture not available")))).unwrap_or(false);
+        let picture = |t: ChartTarget| TimeChart::tooltip(&m, &l, &t, None).map(|tip| tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded))).unwrap_or(false);
         (has(&r, "GER", "flag", Shown::Missing), series.contains("GER picture not available"), picture(ChartTarget::Label(RowKey::from("GER"))), has(&r, "m1", "icon", Shown::Missing), picture(ChartTarget::Marker(RowKey::from("m1"))))
     };
     assert_eq!(named(&kit.cx()), (true, false, false, true, false), "art with no picture is reported in the reading and never said in the series node or a tooltip");
@@ -312,7 +312,7 @@ fn an_hour_hover_gives_each_drawn_points_facts_and_the_hover_only_lines_at_that_
     assert_eq!(fact(0).as_deref(), Some("Arvenia"));
     assert_eq!(rows[1], ("States held".to_owned(), TipValue::Figure("5".into()), true), "a point's fact follows it, indented: {rows:?}");
     assert_eq!(rows[2].0, "Belmark");
-    assert!(rows[3].0 == "States held" && matches!(rows[3].1, TipValue::NotRecorded(_)) && rows[3].2, "an unread fact is a dash: {rows:?}");
+    assert!(rows[3].0 == "States held" && matches!(rows[3].1, TipValue::NotRecorded) && rows[3].2, "an unread fact is a dash: {rows:?}");
     assert_eq!(rows[4].0, "Corvo");
     assert_eq!(rows.len(), 6, "a fact that does not apply at the hour is no line: {rows:?}");
     assert_eq!(rows.last(), Some(&("Uncapped sum".to_owned(), TipValue::Figure("31".into()), false)), "a hover-only line closes the hover: {rows:?}");

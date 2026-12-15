@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use app_agent::envelope::{self, Reasons, State as CellState};
 use app_agent::{Failure, Reply, Request, Warning};
 use app_state::app::{AppEvent, Location, MapPage, Section};
 use serde_json::{Map, Value, json};
@@ -795,25 +794,9 @@ impl Operator<'_> {
 
     fn tooltip(&self) -> Value {
         let shell = self.frames.view();
-        let mut reasons = Reasons::default();
-        let tips = shell.dashboard.tooltips();
-        let Some((_, tip)) = tips.first() else { return Value::Null };
-        let rows: Vec<Value> = tip
-            .rows
-            .iter()
-            .map(|row| {
-                let value = match &row.value {
-                    widget_core::tooltip::TipValue::Figure(text) | widget_core::tooltip::TipValue::Text(text) => json!(text),
-                    widget_core::tooltip::TipValue::List(_) | widget_core::tooltip::TipValue::Pair(_) => json!(row.value.printed().0),
-                    widget_core::tooltip::TipValue::Partial { figure, reason, bound } => envelope::cell(data::bound(*bound), Some(json!(figure)), reasons.index(reason.as_str())),
-                    widget_core::tooltip::TipValue::NotRecorded(reason) => envelope::cell(CellState::NotRecorded, None, reasons.index(reason.as_str())),
-                    widget_core::tooltip::TipValue::NotApplicable(reason) => envelope::cell(CellState::NotApplicable, None, reasons.index(reason.as_str())),
-                    widget_core::tooltip::TipValue::Pending(reason) => envelope::cell(CellState::Pending, None, reasons.index(reason.as_str())),
-                };
-                json!({ "label": row.label, "value": value })
-            })
-            .collect();
-        json!({ "title": tip.title, "at": tip.hour.map(data::time), "rows": rows, "reasons": reasons.into_json() })
+        let Some((tip, lines)) = shell.hover_lines() else { return Value::Null };
+        let rows: Vec<Value> = lines.into_iter().map(|(label, value)| json!({ "label": label, "value": value })).collect();
+        json!({ "title": tip.title, "at": tip.hour.map(data::time), "rows": rows })
     }
 
     pub(super) fn opened_role(&mut self, path: &PathBuf, deadline: Instant) -> Result<app_state::session::Role, Failure> {

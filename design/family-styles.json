@@ -939,8 +939,6 @@
   "grid": "grid",
   "netBaseline": "axis",
   "pairedDivider": "axis",
-  "infoHeight": 20,
-  "infoFont": "type-micro",
   "valuePlacement": "auto",
   "showRankCues": true,
   "showRowRules": true,

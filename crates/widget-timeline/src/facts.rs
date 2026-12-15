@@ -132,8 +132,8 @@ impl LaneFacts<'_> {
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
         for (label, t) in [(NAME, Some(self.name)), (NAME, self.pair)] {
-            if let Some(f) = t.map(|t| said(t, label)).filter(|f| f.look != Look::Figure || f.reason.is_some()) {
-                rows.push(TipRow::of(label, &f));
+            if let Some(t) = t.filter(|t| in_part(t) || said(t, label).look != Look::Figure) {
+                rows.push(TipRow::of(label, &said(t, label)));
             }
         }
         for (label, t, art) in [(DETAIL, self.sub, self.sub_icon), (OUTCOME, self.outcome, None)] {
@@ -259,9 +259,13 @@ pub fn blanks(runs: impl Iterator<Item = (i32, i32)>, spec: &TimelineSpec, hour:
     out
 }
 
+fn in_part(t: &TextValue) -> bool {
+    matches!(t, TextValue::Partial { .. })
+}
+
 pub fn fact_row(label: &str, t: &TextValue) -> TipRow {
     let f = said(t, label);
-    TipRow::new(label, if f.look == Look::Figure && f.reason.is_none() { TipValue::Text(f.drawn) } else { TipValue::of(&f) })
+    TipRow::new(label, if f.look == Look::Figure && !in_part(t) { TipValue::Text(f.drawn) } else { TipValue::of(&f) })
 }
 
 pub fn span_said(start: i32, last: Option<i32>) -> String {
@@ -352,24 +356,25 @@ impl RunFacts<'_> {
             let name = said(lane.name, LANE);
             rows.push(TipRow::new(LANE, if name.look == Look::Figure { TipValue::Text(lane.title()) } else { TipValue::of(&name) }));
         }
-        if let Some(l) = self.label_said().filter(|l| l.look != Look::Figure || l.reason.is_some()) {
-            rows.push(TipRow::of(LABEL, &l));
+        if let Some(l) = self.label.filter(|l| in_part(l) || said(l, LABEL).look != Look::Figure) {
+            rows.push(TipRow::of(LABEL, &said(l, LABEL)));
         }
-        let began = said(&self.began(), STARTED);
-        let ended = said(&self.ended(), ENDED);
-        let exact = |f: &Formatted| f.look == Look::Figure && f.reason.is_none();
+        let (began_value, ended_value) = (self.began(), self.ended());
+        let began = said(&began_value, STARTED);
+        let ended = said(&ended_value, ENDED);
+        let exact = |t: &TextValue, f: &Formatted| f.look == Look::Figure && !in_part(t);
         match self.shape {
-            Shape::Event if exact(&began) => {}
+            Shape::Event if exact(&began_value, &began) => {}
             Shape::Event => rows.push(TipRow::of(ON, &said(&self.began(), ON))),
-            Shape::Bar if exact(&began) && exact(&ended) => {
+            Shape::Bar if exact(&began_value, &began) && exact(&ended_value, &ended) => {
                 let end = self.end.map_or(hour, |e| e).saturating_add(1);
                 rows.push(TipRow::new(DURATION, TipValue::Text(widget_core::date::lasted(end.saturating_sub(self.start)))));
             }
             Shape::Bar => {
-                if !exact(&began) {
+                if !exact(&began_value, &began) {
                     rows.push(TipRow::of(STARTED, &began));
                 }
-                if !self.ongoing() && !exact(&ended) {
+                if !self.ongoing() && !exact(&ended_value, &ended) {
                     rows.push(TipRow::new(ENDED, TipValue::of(&ended)));
                 }
             }

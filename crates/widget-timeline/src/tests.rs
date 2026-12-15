@@ -996,7 +996,7 @@ fn a_runs_facts_follow_its_dates_in_the_hover_and_the_speech_with_one_column_per
     let b_tip = tip("b");
     assert_eq!(b_tip.title, "Arvenia");
     assert!(!b_tip.rows.iter().any(|r| r.label == crate::facts::LANE), "a run that already names the lane needs no second copy of its name");
-    assert!(b_tip.rows.iter().any(|r| r.label == "Annexed by" && matches!(r.value, TipValue::NotRecorded(_))), "a fact the recording does not hold is shown as missing, never guessed: {:?}", b_tip.rows);
+    assert!(b_tip.rows.iter().any(|r| r.label == "Annexed by" && matches!(r.value, TipValue::NotRecorded)), "a fact the recording does not hold is shown as missing, never guessed: {:?}", b_tip.rows);
     assert!(!b_tip.rows.iter().any(|r| r.label == "Tag"), "a run without the fact shows no row for it: {:?}", b_tip.rows);
     assert!(!tip("c").rows.iter().any(|r| r.label == "Tag" || r.label == "Annexed by"));
     let p = d.layout.placed(&RowKey::from("side")).unwrap();
@@ -1772,7 +1772,7 @@ proptest! {
         let nodes = d.scene.semantics();
         for p in &d.layout.placed {
             let lane = crate::facts::lane(&m.lanes, p.index);
-            if let Some(r) = crate::facts::said(lane.name, "Name").reason {
+            if let TextValue::Partial { reason: r, .. } | TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) = lane.name {
                 prop_assert!(!p.spoken.2.contains(r.as_str()), "a reason is never spoken: {}", p.spoken.2);
             }
             if lane.kind != crate::Kind::Heading {

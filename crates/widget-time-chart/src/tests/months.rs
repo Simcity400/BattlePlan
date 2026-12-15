@@ -290,8 +290,8 @@ fn tip_rows(tip: &widget_core::tooltip::Tooltip) -> Vec<(String, String)> {
         .iter()
         .map(|r| {
             let v = match &r.value {
-                TipValue::Figure(f) | TipValue::Partial { figure: f, .. } => f.clone(),
-                TipValue::NotRecorded(_) => widget_core::missing::BLANK_VALUE.to_owned(),
+                TipValue::Figure(f) => f.clone(),
+                TipValue::NotRecorded => widget_core::missing::BLANK_VALUE.to_owned(),
                 other => format!("{other:?}"),
             };
             (r.label.clone(), v)
@@ -471,7 +471,7 @@ fn a_year_missing_months_is_at_least_its_sum_and_months_before_a_country_existed
     assert!(months.cols.iter().filter(|c| c.month < july).all(|c| c.outside && !c.read), "January to June 1936 are outside the country's existence");
     assert!(months.cols.iter().filter(|c| c.month >= july).all(|c| !c.outside && c.read));
     let before = crate::tooltip(&monthly, &l, &ChartTarget::Hour(at(1936, 3, 1, 1))).expect("a month before the country existed has a hover");
-    assert!(before.rows.iter().all(|r| r.value == TipValue::NotApplicable(widget_core::value::Reason::from(crate::family::OUTSIDE))), "and says so, not that it was unread: {:?}", before.rows);
+    assert!(before.rows.iter().all(|r| r.value == TipValue::NotApplicable), "and says so, not that it was unread: {:?}", before.rows);
     let gapped = build(false, true);
     let l = draw(&kit, &gapped, None, &ChartState::default(), 900.0, 300.0).layout;
     assert!(l.months.as_ref().unwrap().cols.iter().filter(|c| c.month == july + 2).all(|c| !c.outside && !c.read), "a month the country was not read in is unread, not outside it");

@@ -52,7 +52,6 @@ pub struct Bind {
     pub only: Option<Vec<RowKey>>,
     pub detail: Option<Arc<str>>,
     pub facts: Vec<Arc<str>>,
-    pub info: Option<Arc<str>>,
     pub readout: Option<Arc<str>>,
     pub readout_note: Option<Arc<str>>,
     pub readout_header: Option<Arc<str>>,
@@ -95,7 +94,6 @@ impl Bind {
             only: None,
             detail: None,
             facts: Vec::new(),
-            info: None,
             readout: None,
             readout_note: None,
             readout_header: None,
@@ -719,9 +717,6 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 builder.fact_of(&row.key, &spec.label, cell.clone(), &spec.format);
             }
         }
-    }
-    if let Some(line) = &bind.info {
-        builder.info(line);
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
     model.spec.0.top = bind.top.filter(|&t| t > 0 && bind.only.is_none());

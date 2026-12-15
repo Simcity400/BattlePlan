@@ -40,7 +40,7 @@ fn opening(subject: &str, source: Area) -> Opening {
 fn facts(members: usize) -> Arc<Tooltip> {
     let mut rows = vec![TipRow::new("Total", TipValue::Figure("1,234".into()))];
     rows.extend((0..members).map(|at| TipRow { indent: true, ..TipRow::new(format!("Country {at}"), TipValue::Figure(format!("{}", 100 - at))) }));
-    rows.push(TipRow { indent: true, ..TipRow::new("Unknown partner", TipValue::NotRecorded("The recording names no partner here.".into())) });
+    rows.push(TipRow { indent: true, ..TipRow::new("Unknown partner", TipValue::NotRecorded) });
     Arc::new(Tooltip::new("40 other partners", Some(48), rows, Rect::new(0.0, 0.0, 10.0, 10.0)))
 }
 

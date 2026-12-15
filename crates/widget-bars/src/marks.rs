@@ -76,9 +76,6 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>,
         node = node.name(named.join(", "));
     }
     out.node(node);
-    if let (Some((rect, _)), Some(line)) = (&l.info, &spec.info) {
-        out.node(Node::new(Key::of(("bars", "info")), Role::Label, *rect).name(line.to_string()));
-    }
     let offset = l.rows_top - l.scroll;
     let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom);
     let (y0, y1) = widget_core::list::beside_held(l.visible.iter().find(|p| p.held).map(|p| (offset + p.top, p.height)), (l.rows_top, rows_bottom));
@@ -177,10 +174,6 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
         if laid.cut {
             out.area(BarTarget::Caption, c);
         }
-    }
-
-    if let Some((rect, text)) = &l.info {
-        out.b.text(Key::of(("bars", "info")), Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, muted);
     }
 
     if let Some(ticks) = &l.ticks {

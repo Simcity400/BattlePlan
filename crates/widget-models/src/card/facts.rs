@@ -269,7 +269,7 @@ impl DateFact<'_> {
         match self {
             DateFact::Hour(h) => {
                 let day = format_day(*h);
-                Formatted { look: Look::Figure, drawn: day.clone(), unabbreviated: day.clone(), exact: day.clone(), spoken: day, reason: None }
+                Formatted { look: Look::Figure, drawn: day.clone(), unabbreviated: day.clone(), exact: day.clone(), spoken: day }
             }
             DateFact::Missing(t) => text_of(t, "Date"),
         }
@@ -475,7 +475,7 @@ impl ItemFacts<'_> {
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
         let name = text_of(self.title, "Name");
-        if name.look.is_missing() || name.reason.is_some() {
+        if name.look.is_missing() {
             rows.push(TipRow::of("Name", &name));
         }
         if let Some(d) = self.date {

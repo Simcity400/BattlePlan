@@ -90,7 +90,7 @@ fn a_headless_wait_advances_the_clock_once_including_a_fractional_frame() {
 fn every_command_answers_its_help_and_the_schema_lists_it() {
     let root = dir("schema");
     let schema = ok(&root, &["schema"]);
-    assert_eq!(schema["schemaVersion"], 1);
+    assert_eq!(schema["schemaVersion"], app_agent::SCHEMA_VERSION);
     let names: Vec<&str> = schema["commands"].as_array().unwrap().iter().map(|command| command["name"].as_str().unwrap()).collect();
     for wanted in ["data read", "render", "export", "session start", "app click", "record status", "dev record"] {
         assert!(names.contains(&wanted), "{wanted} is in the schema");

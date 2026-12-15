@@ -1291,6 +1291,7 @@ impl<F: Family> Panel<F> {
             return None;
         }
         let inside = self.frame.expand == Some(crate::Expand::Restore);
+        let _within = crate::missing::within(if self.frame.title.is_empty() { &self.subject.subject } else { &self.frame.title });
         if let Some(KeyStop::Body(at)) = self.keyed
             && let Some((target, rect)) = F::stops(model, layout).into_iter().nth(usize::from(at))
         {

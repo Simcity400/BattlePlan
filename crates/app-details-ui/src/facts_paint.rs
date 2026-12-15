@@ -30,7 +30,7 @@ impl Row {
         let room = (right - left).max(0.0);
         let label = if row.strong { TypeRole::BodyStrong } else { TypeRole::Body };
         let value = match row.value {
-            TipValue::Figure(_) | TipValue::Partial { .. } => TypeRole::DataStrong,
+            TipValue::Figure(_) => TypeRole::DataStrong,
             _ => TypeRole::Body,
         };
         let (words, _) = value_text(&row.value);
@@ -119,7 +119,6 @@ pub fn lay(paint: &Paint<'_>, cx: &Ctx<'_>) -> Laid {
             continue;
         }
         let (value, missing) = value_text(&row.value);
-        app_base::missing::met_value(&row.label, &row.value, row.hour.or(facts.hour));
         let line = Rect::new(half(f.body_pad_x), y, w - half(f.body_pad_x), bottom);
         if measured.link {
             if paint.hovered == Some(part) {

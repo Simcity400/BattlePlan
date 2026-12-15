@@ -341,8 +341,8 @@ impl Family for HeatMatrix {
 
 fn pending_name(model: &MatrixModel, i: usize, rows: &mut Vec<TipRow>) {
     let name = model.rows.column(col::NAME).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.text());
-    if let Some(TextValue::Pending(reason)) = name {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+    if let Some(TextValue::Pending(_)) = name {
+        rows.insert(0, TipRow::new("Name", TipValue::Pending));
     }
 }
 
@@ -355,8 +355,8 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         let ci = model.columns.position(&RowKey(c.clone()))?;
         let head = facts::column_head(model, ci);
         let mut rows = Vec::new();
-        if let Some(TextValue::Pending(reason)) = model.columns.column(col::NAME).and_then(|col| model.columns.get(ci, col)).and_then(|c| c.text()) {
-            rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+        if let Some(TextValue::Pending(_)) = model.columns.column(col::NAME).and_then(|col| model.columns.get(ci, col)).and_then(|c| c.text()) {
+            rows.insert(0, TipRow::new("Name", TipValue::Pending));
         }
         return Some(Tooltip::new(head.name.drawn, Some(model.hour), rows, layout.column_rect(model, c)?).art(head.art.cloned()).shown_at(model.hour));
     }

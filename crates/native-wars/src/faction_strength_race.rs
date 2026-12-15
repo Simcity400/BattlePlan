@@ -177,19 +177,7 @@ mod tests {
         assert!(matches!(m85.rows.cell(grey_row, val_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(&tag(5))));
 
         assert!(at_hour(101).unwrap_err().to_string().ends_with("at this hour"), "blind hour refuses with the table's reason");
-        assert_eq!(m10.spec.0.info, None, "no note under a factory count");
         let total = m10.spec.0.total.as_ref().expect("the foot gives the factions' total");
         assert_eq!((total.value.measured(), total.unit.as_deref()), (Some(Fixed::from(built(0) + built(1) + built(2) + built(4) + built(5))), Some("Available Factories")), "the total in the measure's own words, not the dropdown's");
-
-        let territory = |measure: &str| {
-            let given = [("measure", "territory"), ("territoryMeasure", measure)].map(|(name, value)| (name.to_owned(), views::OptionValue::Choice(Arc::from(value))));
-            let sides = [faction_names_side(10)];
-            let beside = Beside::new(RACE.beside(), &sides);
-            let state = series_state(&FACTION_STRENGTH, &BTreeMap::from([(EMBER, Held::Value(4))]));
-            let labeled = label_state(&state, &beside);
-            project(&RACE.options(given).unwrap(), &labeled, &dataset::rows::population(&labeled), &beside, 10).unwrap().spec.0.info.clone()
-        };
-        assert_eq!(territory("area"), None, "map area carries no note under the bars");
-        assert_eq!(territory("states"), None);
     }
 }

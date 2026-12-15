@@ -22,7 +22,6 @@ impl Drop for Folder {
 fn shown_text(value: &TipValue) -> String {
     match value {
         TipValue::Text(text) | TipValue::Figure(text) => text.clone(),
-        TipValue::Partial { figure, .. } => figure.clone(),
         _ => widget_core::missing::BLANK_VALUE.to_owned(),
     }
 }
@@ -128,8 +127,8 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     );
     let refused = &facts.rows[earliest + 1];
     assert!(
-        refused.label == projects::OUTPUT && matches!(&refused.value, TipValue::NotRecorded(why) if why.as_str() == native_research::detail::project::UNREAD_AT_CHOICE),
-        "an iteration whose project was not read at its hour is refused by name: {refused:?}"
+        refused.label == projects::OUTPUT && refused.value == TipValue::NotRecorded,
+        "an iteration whose project was not read at its hour is a dash: {refused:?}"
     );
     assert_eq!(one(&facts, "zz_var"), "2.5", "a project variable is its raw value over 100000");
     assert_eq!(one(&facts, projects::SEED), "77");
@@ -157,7 +156,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(one(&facts, "Country modifier · Research Push"), format!("{}×", projects::research_number(operand(kind::COUNTRY))), "a modifier source is named from the recorded modifier definitions and localisation");
     assert_eq!(one(&facts, "Scientist trait · zz_trait_keen · Lead: Ada Quill"), format!("{}×", projects::research_number(operand(kind::TRAIT))), "a scientist's source names the trait by its raw id and the lead scientist");
     assert_eq!(one(&facts, "Technology research bonus"), format!("{} {}", projects::research_number(operand(kind::TECHNOLOGY)), projects::RESEARCH_BONUS));
-    assert!(facts.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))), "the first picture is read, never left waiting");
+    assert!(facts.rows.iter().all(|row| !matches!(row.value, TipValue::Pending)), "the first picture is read, never left waiting");
     let open_parent = reader.interest_held();
 
     let link = Link { endpoint: projects::TECHNOLOGY, subject: projects::technology_subject(7, "zz_optic_relay", None), title: "Optic Relay".into(), hour };
@@ -173,7 +172,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!((child_handle.counts().batches, child_handle.row_batches()), (0, 1), "the technology's hour rows are one batch");
     assert_eq!(technology.title, "Optic Relay", "the technology is named from the recording's localisation");
     assert!(technology.rows.iter().any(|row| row.label == projects::EFFECTS && row.strong));
-    assert!(technology.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))));
+    assert!(technology.rows.iter().all(|row| !matches!(row.value, TipValue::Pending)));
     assert!(readers.loaded(child, jobs[0].ticket, Some(Arc::clone(&child_handle)), Vec::new()));
     drop(child_handle);
 
@@ -203,7 +202,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let (entity_handle, stats, _) = reader::run(&jobs[0], || Ok(Arc::clone(&shared)));
     assert_eq!(stats.title, "Sub-unit");
     assert_eq!(one(&stats, "Sub-unit"), "zz_walkers", "a sub-unit with no localisation shows its raw id");
-    assert!(stats.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))));
+    assert!(stats.rows.iter().all(|row| !matches!(row.value, TipValue::Pending)));
     assert!(readers.loaded(jobs[0].id, jobs[0].ticket, entity_handle, Vec::new()));
     let _ = details.step(DetailsEvent::Close(parent));
     assert!(details.windows().is_empty(), "closing the parent closes its child and the child's child with it");

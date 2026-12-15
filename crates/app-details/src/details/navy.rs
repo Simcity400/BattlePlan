@@ -4,7 +4,7 @@ use widget_data::model::Table;
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
 use widget_data::{Format, NumberFormat, TextValue, Value};
 
-use super::drill::{SHOWN, country_name, int_at, label_text, labels_of, slot_of, text_at, value_at, why};
+use super::drill::{SHOWN, country_name, int_at, label_text, labels_of, slot_of, text_at, value_at};
 use super::reader::Source;
 
 pub const TITLE: &str = "Navy";
@@ -59,7 +59,7 @@ fn read_hour(value: &Value) -> TipValue {
 }
 
 fn shown(value: &Value, format: Format, unit: Option<&str>) -> TipValue {
-    format_value(value, &format, &SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_ROW)), |formatted| TipValue::of(&formatted).unit(unit))
+    format_value(value, &format, &SHOWN).map_or_else(|_| TipValue::NotRecorded, |formatted| TipValue::of(&formatted).unit(unit))
 }
 
 pub fn count(value: &Value) -> TipValue {
@@ -75,15 +75,23 @@ pub fn switch(value: &Value) -> TipValue {
         Value::Zero => TipValue::Text(OFF.to_owned()),
         Value::Known(known) if known.get().is_zero() => TipValue::Text(OFF.to_owned()),
         Value::Known(_) => TipValue::Text(ON.to_owned()),
-        _ => TipValue::NotRecorded(why(NO_ROW)),
+        other => unread(other.reason()),
     }
 }
 
 pub fn text(value: Option<&TextValue>) -> TipValue {
     match value {
         Some(TextValue::Known(text) | TextValue::Partial { text, .. }) => TipValue::Text(text.as_str().to_owned()),
-        _ => TipValue::NotRecorded(why(NO_ROW)),
+        Some(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why)) => unread(Some(why)),
+        None => TipValue::NotRecorded,
     }
+}
+
+fn unread(why: Option<&widget_data::Reason>) -> TipValue {
+    if let Some(why) = why {
+        widget_data::missing::met_reason(why, None);
+    }
+    TipValue::NotRecorded
 }
 
 fn written(value: Option<&TextValue>) -> bool {
@@ -98,15 +106,18 @@ fn hull(table: &Table, row: usize) -> TipValue {
     match (figure(m::HULL), figure(m::MAXIMUM)) {
         (Some(hull), Some(maximum)) => TipValue::Figure(format!("{hull} / {maximum} HP")),
         (Some(hull), None) => TipValue::Figure(format!("{hull} HP")),
-        (None, _) => TipValue::NotRecorded(why(NO_ROW)),
+        (None, _) => TipValue::NotRecorded,
     }
 }
 
 fn collection(table: &Table, country: usize, key: &str, label: &str, rows: &mut Vec<TipRow>) -> bool {
     match value_at(table, country, key) {
         Value::Known(_) | Value::Zero => true,
-        _ => {
-            rows.push(TipRow::new(label, TipValue::NotRecorded(why(NO_ROW))));
+        other => {
+            if let Some(why) = other.reason() {
+                crate::missing::met(label, why.as_str(), None);
+            }
+            rows.push(TipRow::new(label, TipValue::NotRecorded));
             false
         }
     }
@@ -197,7 +208,8 @@ pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, St
                 rows.push(indented(format!("{position}. {}", name(table, ship)), hull(table, ship)));
             }
             if !queued.is_empty() {
-                rows.push(indented(ETA_LABEL, TipValue::NotRecorded(why(REPAIR_RATE))));
+                crate::missing::met(ETA_LABEL, REPAIR_RATE, Some(hour));
+                rows.push(indented(ETA_LABEL, TipValue::NotRecorded));
             }
         }
     }
@@ -341,7 +353,7 @@ mod tests {
             let zed = read(&window, "ZZA#7", hour).unwrap();
             assert_eq!(zed.title, "Zedland navy");
             assert_eq!(values(&zed), expected(7, hour), "Zedland at hour {hour}");
-            assert!(matches!(&zed.rows.last().unwrap().value, TipValue::NotRecorded(name) if name.as_str() == REPAIR_RATE), "the repair estimate needs the repair rate, which is not recorded");
+            assert!(matches!(&zed.rows.last().unwrap().value, TipValue::NotRecorded), "the repair estimate needs the repair rate, which is not recorded");
             let bex = read(&window, "ZZB", hour).unwrap();
             assert_eq!(bex.title, "Bexmark navy");
             assert_eq!(values(&bex), expected(8, hour), "Bexmark at hour {hour}: no repair budget, fleet setting, task force name or repair settings recorded");

@@ -1,6 +1,6 @@
 use serde_json::{Map, Value, json};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -284,7 +284,7 @@ mod tests {
     fn an_envelope_round_trips_and_leaves_empty_warnings_out() {
         let ok = Reply::ok(json!({ "n": 1 }));
         let text = ok.envelope("schema");
-        assert_eq!(text, json!({ "schemaVersion": 1, "ok": true, "command": "schema", "result": { "n": 1 } }));
+        assert_eq!(text, json!({ "schemaVersion": 2, "ok": true, "command": "schema", "result": { "n": 1 } }));
         let failed = Reply::failed(Failure::usage("dataset.unknown", "No dataset is named x.").hint("Nearest: y.")).warn(Warning::new("w", "said"));
         let back = Reply::from_envelope(&failed.envelope("data read")).expect("reads back");
         assert_eq!(back, failed);

@@ -47,14 +47,13 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
         (missing.look, missing.drawn.as_str()),
         (Look::NotRecorded, "")
     );
-    assert_eq!(missing.reason, Some(reason("Unrecorded")), "the reason is kept, typed, for the recording details");
     let not_applicable = state(
         &Value::NotApplicable(reason("Not at war")),
         &Format::Integer,
     );
     assert_eq!(
-        (not_applicable.look, not_applicable.drawn.as_str(), not_applicable.reason.as_ref().map(Reason::as_str)),
-        (Look::NotApplicable, "", Some("Not at war")),
+        (not_applicable.look, not_applicable.drawn.as_str()),
+        (Look::NotApplicable, ""),
         "a reading that does not apply is blank in every family, never a word or a dash"
     );
     let worded = crate::fact::Fact::new("", std::borrow::Cow::Owned(Value::NotApplicable(reason("Shares research, adds no figure"))), &Format::Integer).worded(Some("Sharing"));
@@ -67,12 +66,10 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
         &Format::Integer,
     );
     assert_eq!((part.look, part.drawn.as_str()), (Look::Figure, "120"), "a partial figure is a plain number");
-    assert_eq!(part.reason, Some(reason("Gaps excluded")));
     let pending = state(&Value::Pending(reason("Name is loading")), &Format::Integer);
     assert_eq!(pending.look, Look::Pending);
     assert_eq!(pending.drawn, "\u{2026}");
     assert_eq!(pending.spoken, "Loading");
-    assert_eq!(pending.reason, Some(reason("Name is loading")));
 
     assert_eq!(spoken(&Value::Zero, &Format::Integer), "0");
     assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "", "a missing figure is blank, never a dash or the words Not Recorded");
@@ -100,7 +97,7 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
     assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Figure("15+".into()), "a lower bound is its figure and a plus, in the body and the hover alike, with no reason");
     assert_eq!(crate::tooltip::TipValue::of(&at_least).unit(Some("PP")), crate::tooltip::TipValue::Figure("15+ PP".into()));
     assert_eq!(crate::tooltip::TipValue::of(&part), crate::tooltip::TipValue::Figure("120".into()), "a figure read in part is shown as its plain figure");
-    assert_eq!(crate::tooltip::TipValue::of(&missing), crate::tooltip::TipValue::NotRecorded("Unrecorded".into()));
+    assert_eq!(crate::tooltip::TipValue::of(&missing), crate::tooltip::TipValue::NotRecorded);
 }
 
 #[test]
@@ -930,7 +927,7 @@ fn a_date_figure_prints_an_hour_as_the_app_draws_dates_and_every_older_format_ke
     assert_eq!(compact.drawn, day, "a date is never shortened to a count");
     assert_eq!(state(&Value::NotRecorded(reason("never read")), &Format::Date).drawn, "", "an hour not recorded is blank");
     let late = state(&Value::partial(Fixed::integer(i128::from(hour)), reason("read late"), Bound::Partial), &Format::Date);
-    assert_eq!((late.drawn.as_str(), late.reason.as_ref().map(Reason::as_str)), (day.as_str(), Some("read late")));
+    assert_eq!(late.drawn, day, "a date read late is the plain date");
     assert_eq!(format_shown(Fixed::integer(i128::from(i64::MAX)), &Format::Date), Err(FormatError::Overflow), "an hour past the calendar is refused, never wrapped");
     assert_eq!(widest_sample(&Format::Date), crate::date::WIDEST_DAY);
 
