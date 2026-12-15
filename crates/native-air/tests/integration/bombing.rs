@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset_fixtures::{states};
@@ -318,6 +318,60 @@ fn two_building_ids_spelled_alike_are_one_building_row() {
     assert_eq!(airstrips, 1, "the two ids are one building row");
     let grown = measured(t5, "QRR#0/building:zq_airstrip").checked_sub(measured(&taken[&4], "KRR#0/building:zq_airstrip")).unwrap();
     assert_eq!(grown, Fixed::new(5_000_000, 7).unwrap(), "both ids' damage sums on the one row");
+}
+
+#[test]
+fn a_building_spelled_in_one_countrys_bombing_keys_every_countrys_row_for_it_whatever_else_the_hour_shows_again() {
+    let recorded = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"PQQ".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID), holder("MNN", 1, 1, MNN_ID), holder("PQQ", 2, 2, PQQ_ID)]);
+        snapshot(
+            synthetic,
+            TableId::CountryLinks,
+            &[CountryLinkRow { id: KRR_ID, canonical_slot: 0 }, CountryLinkRow { id: MNN_ID, canonical_slot: 1 }, CountryLinkRow { id: PQQ_ID, canonical_slot: 2 }],
+        );
+        let mut tokens = vec![LexicalTokenRow { token: 9, literal: b"zq_airstrip".to_vec() }];
+        match hour {
+            0 => {}
+            1 => tokens.push(LexicalTokenRow { token: 11, literal: b"zq_bunker".to_vec() }),
+            _ => tokens.push(LexicalTokenRow { token: 11, literal: b"zq_vault".to_vec() }),
+        }
+        snapshot(synthetic, TableId::LexicalTokens, &tokens);
+        snapshot(synthetic, TableId::States, &[StateRow { id: 42, custom_name: b"Northvale".to_vec(), ..Default::default() }]);
+        let rows = match hour {
+            0 => vec![event(1, 0, Some(MNN_ID), KRR_ID, 42, 11, BuildingBombingDamageCause::AirMission, 5_000_000)],
+            1 => vec![event(2, 1, Some(MNN_ID), PQQ_ID, 42, 11, BuildingBombingDamageCause::AirMission, 2_000_000)],
+            _ => Vec::new(),
+        };
+        snapshot(synthetic, TableId::BuildingBombingDamage, &rows);
+    });
+    let mut campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Chain(&bombing::DATASET);
+    let instance = BOMBING.instance(BOMBING.defaults());
+    let keys = |state: &State| state.table.rows().iter().map(|row| row.key.as_str().to_owned()).collect::<BTreeSet<String>>();
+
+    let plain = states(&campaign, reg, &instance);
+    let first = keys(&plain[&0]);
+    assert!(first.contains("KRR#0/building:11"), "a building the lexical tokens do not spell yet is keyed by its id: {first:?}");
+    let learned = keys(&plain[&1]);
+    assert!(
+        learned.contains("KRR#0/building:zq_bunker") && learned.contains("KRR#0/building:zq_bunker/state:42") && !learned.contains("KRR#0/building:11"),
+        "spelled in the hour PQQ's bombing first names it, the building is keyed by its spelling for KRR, bombed before, too: {learned:?}"
+    );
+    assert!(learned.contains("PQQ#2/building:zq_bunker"), "{learned:?}");
+    let respelled = keys(&plain[&2]);
+    assert!(
+        respelled.contains("KRR#0/building:zq_vault") && respelled.contains("PQQ#2/building:zq_vault") && !respelled.iter().any(|key| key.contains("zq_bunker")),
+        "spelled anew with no bombing in the hour, the building is keyed by its new spelling for every country: {respelled:?}"
+    );
+
+    let mut identities = (*campaign.facts.identities).clone();
+    identities.push("MNN", 1, Identity { name: TextValue::Known(Text::new("Mennish Union").unwrap()), paint: Paint::Series(1), art: None });
+    campaign.facts.identities = Arc::new(identities);
+    let renamed = states(&campaign, reg, &instance);
+    for hour in 0..=2 {
+        assert_eq!(keys(&renamed[&hour]), keys(&plain[&hour]), "at hour {hour}, a part's key does not depend on whether a country's rename had the fold show every row again");
+    }
 }
 
 #[test]
