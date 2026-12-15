@@ -113,6 +113,7 @@ pub struct ChartSpec {
     pub hidden: Vec<Arc<str>>,
     pub moved: Option<Arc<str>>,
     pub point: Option<widget_data::drill::Sibling>,
+    pub summary: Option<Arc<str>>,
 }
 
 pub mod col {
@@ -807,6 +808,10 @@ fn gap_span_in(t: &Log, r: &Row) -> Option<GapSpan> {
 impl Model for TimeChartModel {
     type Delta = TimeChartDelta;
 
+    fn summary(&self) -> Option<&str> {
+        self.spec.0.summary.as_deref()
+    }
+
     fn diff(&self, next: &Self) -> TimeChartDelta {
         TimeChartDelta {
             spec: self.spec.diff(&next.spec),
@@ -1371,6 +1376,7 @@ impl TimeChartBuilder {
                 hidden: Vec::new(),
                 moved: None,
                 point: None,
+                summary: None,
             },
             origin,
             hour,
@@ -1948,6 +1954,7 @@ impl Codec for ChartSpec {
         w.list(&self.hidden, |w, id| w.str(id));
         w.opt(&self.moved, |w, s| w.str(s));
         w.opt(&self.point, |w, point| point.encode(w));
+        w.opt(&self.summary, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1986,7 +1993,8 @@ impl Codec for ChartSpec {
         let hidden = r.list(Reader::str)?;
         let moved = r.opt(Reader::str)?;
         let point = r.opt(widget_data::drill::Sibling::decode)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, emphasis, first, partly, empty, bands, thresholds, facts, months, ruled, soft, placed, hidden, moved, point })
+        let summary = r.opt(Reader::str)?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, emphasis, first, partly, empty, bands, thresholds, facts, months, ruled, soft, placed, hidden, moved, point, summary })
     }
 }
 

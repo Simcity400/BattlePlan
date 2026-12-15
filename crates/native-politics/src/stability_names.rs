@@ -127,7 +127,7 @@ pub fn part_id(key: &Key<'_>) -> String {
     }
 }
 
-fn character_name(names: &Names, definitions: &Definitions, script: &str) -> TextValue {
+pub(crate) fn character_name(names: &Names, definitions: &Definitions, script: &str) -> TextValue {
     match definitions.character_info(script) {
         Ok(Some(info)) => match info.name_key {
             Ok(Some(key)) => localised(names, &key),
