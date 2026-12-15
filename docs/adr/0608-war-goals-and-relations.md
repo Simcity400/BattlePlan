@@ -152,6 +152,6 @@ The game's daily diplomacy pass removes a war goal only when its expiry is set (
 
 ## Log a removed goal only where both hours were read
 
-`diplomacy.war-goal-removals` logs a goal (by its handle) that a country held at one hour and no longer holds at the next. It keeps the names diplomacy.war-goals gave the goal the last hour it was held. A goal that disappears across an hour whose goals were not read in full, or across a recording gap, is not logged, since the hour it went is not known. The War Goals card then gives its Removed count as a lower bound. The game records no reason for a removal, so the card gives none. The log is answered from the recorded rows, so it needs no recorder form.
+`diplomacy.war-goal-removals` logs a goal (by its handle) that a country held at one hour and no longer holds at the next. It keeps the names diplomacy.war-goals gave the goal the last hour it was held. A goal that disappears across an hour whose goals were not read in full, or across a recording gap, is not logged, since the hour it went is not known. The War Goals card then gives its Removed count as a lower bound. The game records no reason for a removal, so the card gives none. The recorder writes the log as a form, and hands over the goals last held so a resumed session still sees the next removal.
 
 [War goals](../../crates/native-diplomacy/src/war_goals.rs) · [War goals card](../../crates/native-diplomacy/src/war_goals_view.rs)
