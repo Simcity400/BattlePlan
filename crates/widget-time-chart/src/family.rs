@@ -39,11 +39,13 @@ impl Family for TimeChart {
     }
 
     fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) -> ChartLayout {
-        layout::layout(model, next, state, body, cx)
+        let tidy = tidied(model, state);
+        layout::layout(model, next, tidy.as_ref().unwrap_or(state), body, cx)
     }
 
     fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TimeChart>) -> ChartLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+        let tidy = tidied(model, state);
+        layout::relayout(model, next, tidy.as_ref().unwrap_or(state), body, cx, previous)
     }
 
     fn natural(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> Option<widget_core::natural::Natural> {
@@ -290,31 +292,45 @@ fn rebased(zoom: Zoom, first: i32, last: i32) -> Zoom {
 }
 
 pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> ChartState {
-    let (first, last) = (model.first(), model.hour());
-    let inside = |h: &i32| (first..=last).contains(h);
-    let line = |k: &RowKey| model.has_line(k);
-    let mut s = state.clone();
+    let mut s = tidied(model, state).unwrap_or_else(|| state.clone());
     if l.readout.is_some() {
         s.drag = None;
         s.cursor = None;
         s.hover = None;
+        s.pointer_x = None;
+        s.pointer_y = None;
     }
-    s.hover = s.hover.filter(inside);
-    s.pointer_y = s.pointer_y.filter(|_| s.hover.is_some());
-    s.pointer_x = s.pointer_x.filter(|_| s.hover.is_some());
-    s.cursor = s.cursor.filter(inside);
-    s.drag = s.drag.take().and_then(|d| match rebased(Zoom::Window(d.window.0, d.window.1), first, last) {
-        Zoom::Window(a, z) => Some(Drag { window: (a, z), pressed: d.pressed.filter(inside), ..d }),
-        Zoom::Whole => None,
-    });
-    s.zoom = s.zoom.map(|z| rebased(z, first, last));
-    s.line = s.line.take().filter(line);
-    s.focus = s.focus.take().filter(line);
     s.over = s.over.take().filter(|t| drawn(l, t));
-    let years = game_base::calendar::month_year(game_base::calendar::month_index(first)).0..=game_base::calendar::month_year(game_base::calendar::month_index(last)).0;
-    s.drill = s.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years.contains(year)).or(s.root);
     s.labels.clone_from(&l.label_order);
     s
+}
+
+fn tidied(model: &TimeChartModel, state: &ChartState) -> Option<ChartState> {
+    let (first, last) = (model.first(), model.hour());
+    let inside = |h: &i32| (first..=last).contains(h);
+    let gone = |k: &Option<RowKey>| k.as_ref().is_some_and(|k| !model.has_line(k));
+    let hover = state.hover.filter(inside);
+    let pointer = (state.pointer_x.filter(|_| hover.is_some()), state.pointer_y.filter(|_| hover.is_some()));
+    let cursor = state.cursor.filter(inside);
+    let drag = state.drag.as_ref().and_then(|d| match rebased(Zoom::Window(d.window.0, d.window.1), first, last) {
+        Zoom::Window(a, z) => Some(Drag { window: (a, z), pressed: d.pressed.filter(inside), ..d.clone() }),
+        Zoom::Whole => None,
+    });
+    let zoom = state.zoom.map(|z| rebased(z, first, last));
+    let drill = state.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years_of(model).contains(year)).or(state.root);
+    let same = hover == state.hover && pointer == (state.pointer_x, state.pointer_y) && cursor == state.cursor && drag == state.drag && zoom == state.zoom && !gone(&state.line) && !gone(&state.focus) && drill == state.drill;
+    (!same).then(|| ChartState {
+        hover,
+        pointer_x: pointer.0,
+        pointer_y: pointer.1,
+        cursor,
+        drag,
+        zoom,
+        line: state.line.clone().filter(|_| !gone(&state.line)),
+        focus: state.focus.clone().filter(|_| !gone(&state.focus)),
+        drill,
+        ..state.clone()
+    })
 }
 
 fn years_of(model: &TimeChartModel) -> std::ops::RangeInclusive<i32> {
