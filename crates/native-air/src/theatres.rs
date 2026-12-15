@@ -69,18 +69,18 @@ pub const THEATRES_OPTION: OptionSpec = OptionSpec { name: "theatres", label: "A
 const UNNAMED: &str = "The air theatre's name is not recorded";
 const NO_THEATRE_REGIONS: &str = "This view reads no regions of the air theatres (air.theatre-regions).";
 
-pub fn regions_of_chosen(options: &Options, beside: &Beside<'_>) -> Result<Option<BTreeSet<u32>>, String> {
+pub fn regions_of_chosen(options: &Options, beside: &Beside<'_>) -> Result<Option<BTreeSet<u32>>, widget_data::missing::Missing> {
     let chosen: BTreeSet<u64> = options.rows(THEATRES_OPTION.name).iter().filter_map(|key| key.parse::<u64>().ok()).collect();
     if chosen.is_empty() {
         return Ok(None);
     }
     let state = match beside.of(&THEATRE_REGIONS) {
-        None => return Err(NO_THEATRE_REGIONS.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_THEATRE_REGIONS.into()),
+        Some(Side::Without(why)) => return Err(why.clone()),
         Some(Side::Read(state)) => state,
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.clone());
     }
     Ok(Some(
         state
@@ -131,7 +131,7 @@ impl Fold for Theatres {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(table.refused("Air theatres are"))));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(table.refused("Air theatres are"))));
             }
             return;
         }
@@ -157,7 +157,7 @@ impl Fold for Theatres {
         self.shown.clear();
         self.stale = true;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -222,12 +222,13 @@ impl TheatreRegions {
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.held.clear();
         self.stale = true;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn pairs(&self, at: &Hour<'_>) -> Result<BTreeSet<(u64, u32)>, String> {

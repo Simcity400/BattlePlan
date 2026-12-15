@@ -438,7 +438,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
     );
     assert!(marked(&(stepping.project)(&compared, &slice_full, &marked_beside, 10).unwrap()).is_empty(), "two countries compared carry no markers");
 
-    let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without(Arc::from("Ideas are not known at this hour")), Side::Without(Arc::from("Focus is not known at this hour")), Side::Without(Arc::from("Factions are not known at this hour"))];
+    let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without("Ideas are not known at this hour".into()), Side::Without("Focus is not known at this hour".into()), Side::Without("Factions are not known at this hour".into())];
     let blind = (stepping.project)(&chosen, &slice_full, &Beside::with_windows(&MARKER_TABLES, &unread, &MARKER_WINDOWS, &windows), 10).unwrap();
     assert_eq!(
         marked(&blind),

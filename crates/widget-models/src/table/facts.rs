@@ -9,7 +9,7 @@ use widget_data::tooltip::{TipRow, TipValue, Tone};
 use widget_data::value::Reason;
 use widget_data::{Art, Fact, Format, Formatted, Look, Ratio, Share, Shown, TextValue, Value};
 
-use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, TipTone, Tone as CellTone, Who};
+use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Restates, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, TipTone, Tone as CellTone, Who};
 
 pub const RANK: &str = "Rank";
 pub const NONE: &str = "None";
@@ -33,6 +33,7 @@ pub enum Field {
     Of,
     Prefix,
     Note,
+    Sub,
     Item(u32),
     Won,
     Lost,
@@ -50,6 +51,7 @@ impl Field {
             Field::Of => format!("{column} of"),
             Field::Prefix => format!("{column} prefix"),
             Field::Note => format!("{column} note"),
+            Field::Sub => format!("{column} sub"),
             Field::Item(k) => format!("{column} item {k}"),
             Field::Won => format!("{column} won"),
             Field::Lost => format!("{column} lost"),
@@ -462,12 +464,33 @@ fn tip_tone(t: TipTone) -> Tone {
     }
 }
 
+pub const FACT_COLUMN: &str = "column";
+
+pub fn column_fact(column: &str) -> widget_data::tooltip::Of {
+    item_fact(column, Field::Value)
+}
+
+pub fn item_fact(column: &str, field: Field) -> widget_data::tooltip::Of {
+    widget_data::tooltip::Of::field(FACT_COLUMN).part(field.name(column))
+}
+
 pub fn tip_line(line: &TipLine) -> TipRow {
     let printed = match &line.figure {
         TipFigure::Value(v, f) => widget_data::fact::printed(v, f),
         TipFigure::Text(t) => text_of(t),
     };
     let mut row = TipRow::of(line.label.to_string(), &printed).tone(tip_tone(line.tone));
+    if let TipFigure::Value(v, Format::Date) = &line.figure
+        && let Some(hour) = v.measured().and_then(|h| i32::try_from(h.trunc()).ok())
+    {
+        row = row.dated(hour);
+    }
+    match &line.restates {
+        Some(Restates::Column(column)) => row = row.about(column_fact(column)),
+        Some(Restates::Note(column)) => row = row.about(item_fact(column, Field::Note)),
+        Some(Restates::Sub) => row = row.about(widget_data::tooltip::Of::sub()),
+        None => {}
+    }
     row.indent = line.indent;
     row.divider = line.divider;
     row.strong = line.strong;
@@ -549,9 +572,10 @@ impl CellFacts<'_> {
     pub fn tip_rows(&self, focus: bool, title: &str, whole: bool) -> Vec<TipRow> {
         let tone = |r: TipRow| if focus { r.strong() } else { r };
         let said = |i: &Item<'_>| !whole || i.partial() || i.text().look.is_missing();
-        let row = |i: &Item<'_>| said(i).then(|| i.row());
-        let note = |i: &Item<'_>| said(i).then(|| TipRow { indent: i.label.is_empty(), ..i.row() });
+        let row = |i: &Item<'_>| said(i).then(|| i.row().about(item_fact(self.key, i.field)));
+        let note = |i: &Item<'_>| said(i).then(|| TipRow { indent: i.label.is_empty(), ..i.row().about(item_fact(self.key, i.field)) });
         let mut rows = Vec::new();
+        let mut tips = Vec::new();
         match &self.shape {
             Shape::Blank | Shape::Mark(_) | Shape::Action(_) => {}
             Shape::Figure(f) => {
@@ -569,19 +593,19 @@ impl CellFacts<'_> {
                     None => rows.extend(row(&f.value).map(tone)),
                 }
                 rows.extend(f.note.as_ref().and_then(note));
-                rows.extend(self.tips.iter().map(tip_line));
+                tips.extend(self.tips.iter().map(tip_line));
             }
             Shape::Text { value, note: n, .. } => {
                 let t = value.text();
                 if said(value) && (!exact(t) || t.drawn != title) {
-                    rows.push(tone(value.row()));
+                    rows.push(tone(value.row().about(item_fact(self.key, value.field))));
                 }
                 rows.extend(n.as_ref().and_then(note));
             }
             Shape::List(l) => {
                 for i in l.items.iter().filter(|i| said(i)) {
                     let first = rows.is_empty();
-                    let mut row = i.tip(if first { self.label } else { "" });
+                    let mut row = i.tip(if first { self.label } else { "" }).about(item_fact(self.key, i.field));
                     row.indent = !first;
                     rows.push(row);
                 }
@@ -593,7 +617,8 @@ impl CellFacts<'_> {
             Shape::WinRate { won, lost, rate } => rows.extend([row(won), row(lost), row(rate).map(tone)].into_iter().flatten()),
             Shape::Pair { a, b, .. } => rows.extend([row(a), row(b)].into_iter().flatten()),
         }
-        rows
+        let fact = column_fact(self.key);
+        rows.into_iter().map(|row| if row.of.is_some() { row } else { row.about(fact.clone()) }).chain(tips).collect()
     }
 }
 

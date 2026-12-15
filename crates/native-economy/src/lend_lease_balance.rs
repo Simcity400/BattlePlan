@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -108,14 +107,15 @@ impl LendLeaseBalance {
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 }
 
@@ -126,7 +126,7 @@ impl Fold for LendLeaseBalance {
         let (links, histories) = (at.input(LINKS_AT), at.input(HISTORIES_AT));
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!links.complete()).then(|| links.refused("Which country each lend-lease history names is")))
             .or_else(|| (!histories.complete()).then(|| histories.refused("Lend-lease histories are")));
         if let Some(why) = why {

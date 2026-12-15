@@ -220,10 +220,11 @@ impl AirMissions {
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -271,7 +272,7 @@ impl Fold for AirMissions {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!counts.complete()).then(|| counts.refused("Air missions are")));
         if let Some(why) = why {
             if !self.refused || counts.moved || holders_in.moved {
@@ -322,7 +323,7 @@ impl Fold for AirMissions {
         *self = AirMissions::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

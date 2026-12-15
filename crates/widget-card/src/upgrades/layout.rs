@@ -111,7 +111,7 @@ pub struct LeadText {
     pub room: f32,
     pub name: ShapedText,
     pub sub: Option<ShapedText>,
-    pub said: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
 }
 
 impl LeadText {
@@ -122,19 +122,19 @@ impl LeadText {
         let right = super::marks::right_side(model, size, latest, lead, cx, None);
         let room = (right.left - st.kpi_gap - text_x).max(0.0);
         let mut said = right.said;
-        let mut fit = |text: &TextValue, font: TypeRole| {
+        let mut fit = |text: &TextValue, font: TypeRole, of: widget_core::tooltip::Of| {
             let words = super::marks::text_of(text).drawn;
             let t = cx.fit_label(&words, font, room);
             if !t.truncated && !t.glyphs.is_empty() {
-                said.push(words);
+                said.shows(of, words);
             }
             t
         };
-        let name = fit(&tree.lead.name, st.lead_font);
-        let sub = (size != Size::Compact).then(|| fit(&tree.lead.sub, st.sub_font));
+        let name = fit(&tree.lead.name, st.lead_font, widget_core::tooltip::Of::name());
+        let sub = (size != Size::Compact).then(|| fit(&tree.lead.sub, st.sub_font, widget_core::tooltip::Of::sub()));
         if let Ok(branches) = &tree.branches {
             let (held, of) = super::marks::all_totals(branches);
-            said.push(format!("{} {} / {}", super::UPGRADES, super::marks::count(&held).drawn, super::marks::count(&of).drawn));
+            said.shows(widget_core::tooltip::Of::field(super::marks::FACT_UPGRADES), format!("{} / {}", super::marks::count(&held).drawn, super::marks::count(&of).drawn));
         }
         LeadText { room, name, sub, said }
     }

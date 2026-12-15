@@ -120,7 +120,7 @@ struct RegionTemperatures {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     show_hidden: bool,
-    weather: Option<Result<Weather, String>>,
+    weather: Option<Result<Weather, widget_data::missing::Missing>>,
     memo: Memo,
     branch: u64,
     region_names: HashMap<u32, TextValue>,
@@ -145,7 +145,7 @@ impl RegionTemperatures {
         }
     }
 
-    fn weather(&mut self, held: &In<'_>) -> Result<&Weather, String> {
+    fn weather(&mut self, held: &In<'_>) -> Result<&Weather, widget_data::missing::Missing> {
         let (column, definitions) = (self.content_column, &self.definitions);
         self.weather
             .get_or_insert_with(|| {
@@ -168,11 +168,11 @@ impl RegionTemperatures {
             .map_err(Clone::clone)
     }
 
-    fn refuse(&mut self, why: &str) {
-        let why: Arc<str> = Arc::from(why);
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: widget_data::missing::Missing = why.into();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::clone(&why)));
-        self.series.dark(Dark::Blind(why));
+        self.series.dark(Dark::Blind(Arc::from(&why)));
+        self.shown.refuse(Some(why));
         self.branch = self.branch.wrapping_add(1);
     }
 
@@ -196,7 +196,7 @@ impl Fold for RegionTemperatures {
             self.weather = None;
         }
         if !provinces.complete() {
-            self.refuse(&provinces.refusal());
+            self.refuse(provinces.refusal());
             return;
         }
         if at.fresh || self.weather.is_none() {
@@ -206,7 +206,7 @@ impl Fold for RegionTemperatures {
         let len = provinces.rows().len();
         let (branch, hour, columns) = (self.branch, at.hour, self.columns);
         if let Err(why) = self.weather(&held).map(|_| ()) {
-            self.refuse(&why);
+            self.refuse(why);
             return;
         }
         let means: Result<Vec<(u32, Option<i64>)>, String> = (|| {
@@ -223,7 +223,7 @@ impl Fold for RegionTemperatures {
         let means = match means {
             Ok(means) => means,
             Err(why) => {
-                self.refuse(&why);
+                self.refuse(why);
                 return;
             }
         };
@@ -257,7 +257,7 @@ impl Fold for RegionTemperatures {
 
     fn gap(&mut self, why: &str) {
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(why.into()));
         self.branch = self.branch.wrapping_add(1);
     }
 

@@ -514,14 +514,14 @@ impl Fold for Factories {
                 touched.extend(holding.slots_of_id(id));
             }
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| table.refused("Factories are")));
+        let why = holding.refused().cloned().or_else(|| (!table.complete()).then(|| table.refused("Factories are")));
         if let Some(why) = why {
-            let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal()) };
+            let dark: Arc<str> = if table.complete() { Arc::from(&*why) } else { Arc::from(&*table.refusal()) };
             self.series.dark(crate::stream::Dark::Blind(dark));
             if !self.refused || table.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(why));
                 self.refused = true;
                 self.unplaced = None;
             }
@@ -568,7 +568,7 @@ impl Fold for Factories {
         *self = Factories::new(std::mem::take(&mut self.columns));
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(why.into()));
         self.shown = shown;
         self.refused = true;
     }

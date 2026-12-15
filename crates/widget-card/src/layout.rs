@@ -256,7 +256,7 @@ pub struct Placed {
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
-    pub said: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
     pub date: Option<i32>,
     pub ids: Ids,
     pub stamp: Stamp,
@@ -447,8 +447,8 @@ fn shared_dates(t: &Table, cols: &Cols, figure_heads: &[Option<Arc<str>>]) -> (V
                 let days: Vec<Option<String>> = items.iter().map(|&j| t.cell(j, date).int().and_then(|h| i32::try_from(h).ok()).map(format_day)).collect();
                 shared(&days).map(|day| format!("{} {day}", t.columns()[date].label))
             });
-            let figure = figure_heads.get(start).cloned().flatten().zip(cols.figure).and_then(|(_, figure)| {
-                let said: Vec<Option<String>> = items.iter().map(|&j| t.cell(j, figure).text().map(|f| text_of(f, "Figure").drawn)).collect();
+            let figure = figure_heads.get(start).cloned().flatten().zip(cols.figure).and_then(|(_, _)| {
+                let said: Vec<Option<String>> = items.iter().map(|&j| crate::facts::figure_shown(t, cols, j, false).map(|f| f.drawn)).collect();
                 shared(&said)
             });
             if let Some(day) = &day {
@@ -525,8 +525,8 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
             sample,
             |&i| cell(t, i, cols.figure).text().map_or(0, |tv| words(tv).map_or(1, str::len)),
             |&i| {
-                cell(t, i, cols.figure).text().map_or(0.0, |tv| {
-                    let f = crate::facts::under_head(text_of(tv, "Figure"), heads.get(i).cloned().flatten().as_deref());
+                cell(t, i, cols.figure).text().map_or(0.0, |_| {
+                    let Some(f) = crate::facts::figure_shown(t, &cols, i, heads.get(i).cloned().flatten().is_some()) else { return 0.0 };
                     if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) }
                 })
             },

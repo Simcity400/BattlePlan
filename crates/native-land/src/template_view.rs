@@ -80,7 +80,7 @@ const NO: &str = "No";
 
 fn tips(t: &Table, row: usize, details: &[usize]) -> Vec<TipLine> {
     let mut tips = Vec::with_capacity(details.len());
-    for (at, (&column, (_, label))) in details.iter().zip(DETAILS).enumerate() {
+    for (at, (&column, (key, label))) in details.iter().zip(DETAILS).enumerate() {
         let line = match at {
             0 | 1 => match chosen::text(t, row, column) {
                 TextValue::NotApplicable(_) => continue,
@@ -100,6 +100,7 @@ fn tips(t: &Table, row: usize, details: &[usize]) -> Vec<TipLine> {
                 },
             },
         };
+        let line = line.of_column(key);
         tips.push(if at == 0 || at == 2 { line.divider() } else { line });
     }
     tips

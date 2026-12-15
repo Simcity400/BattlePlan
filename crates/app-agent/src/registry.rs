@@ -386,6 +386,14 @@ pub fn defs() -> Value {
             obj(&[("notRecorded", int())]),
             obj(&[("notApplicable", int())]),
             obj(&[("pending", int())]),
+            { "type": "array", "items": { "anyOf": [
+                { "type": "string" },
+                obj(&[("partial", s()), ("reason", int())]),
+                obj(&[("atLeast", s()), ("reason", int())]),
+                obj(&[("notRecorded", int())]),
+                obj(&[("notApplicable", int())]),
+                obj(&[("pending", int())]),
+            ]}},
         ]},
         "Node": obj(&[("ref", s()), ("role", s()), ("name", s()), ("value?", s()), ("box", arr(num())), ("depth", int()), ("actions?", strings()), ("state?", strings())]),
         "Ui": obj(&[("generation", int()), ("size", arr(num())), ("nodes", arr(reference("Node"))), ("truncated", boolean()), ("next?", s())]),
@@ -735,7 +743,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 obj(&[("format", s()), ("csv", s())]),
             ]}),
             errors: errors!(DATA_ERRORS, [("session.replyTooLarge", Class::Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS, SESSION_ERRORS),
-            notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
+            notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
             example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10",
         },
         Command {

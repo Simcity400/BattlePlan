@@ -1459,7 +1459,7 @@ fn a_line_is_named_painted_and_flagged_by_the_labels_and_falls_back_with_the_rea
     let refused = Arc::new(State::refused(&holders_state(&[]).table, "Countries are not recorded at this hour"));
     let model = crate::series::chart(&score_look(), &lines_with(crate::Side::Read(refused), all.clone()), &played.slice(10), 10).unwrap();
     assert!(matches!(model.name(&three), Some(TextValue::NotRecorded(why)) if why.as_str().contains("Countries are")), "a refused labels hour names every line missing with its reason");
-    let model = crate::series::chart(&score_look(), &lines_with(crate::Side::Without(Arc::from("The labels failed to read")), all), &played.slice(10), 10).unwrap();
+    let model = crate::series::chart(&score_look(), &lines_with(crate::Side::Without(widget_data::missing::Missing::whole("The labels failed to read")), all), &played.slice(10), 10).unwrap();
     assert!(matches!(model.name(&three), Some(TextValue::NotRecorded(why)) if why.as_str() == "The labels failed to read"));
 }
 
@@ -2880,10 +2880,10 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
     .unwrap();
     assert_eq!(model.markers.len(), 2);
 
-    let refused = [crate::WindowSide::Without(Arc::from("Markers were withheld"))];
+    let refused = [crate::WindowSide::Without(widget_data::missing::Missing::whole("Markers were withheld"))];
     let beside_refused = crate::Beside::with_windows(&[], &[], &wreads, &refused);
     assert!(matches!(crate::series::log_window(&beside_refused, &LOG_DESC, 30), crate::series::LogWindow::Without(_)));
-    let gap_set = crate::series::without_marker_gap(0, 30, &Arc::from("Markers were withheld"));
+    let gap_set = crate::series::without_marker_gap(0, 30, "Markers were withheld");
     let refused_model = crate::series::chart_marked(&look, &lines2, &played.slice(30), 30, &gap_set).unwrap();
     assert!(refused_model.marker_gap_spans().is_empty(), "withheld markers are not a gap in the recording, so the lane draws none");
 }

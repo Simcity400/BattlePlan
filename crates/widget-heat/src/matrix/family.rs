@@ -410,5 +410,5 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         Some(pair) => tip.paired(pair),
         None => tip,
     };
-    Some(tip.pictures(rf.head.art, pair).shown_at(model.hour).beyond(&widget_core::tooltip::Seen::of(drawn)))
+    Some(tip.pictures(rf.head.art, pair).shown_at(model.hour).beyond(&drawn.into_iter().fold(widget_core::tooltip::Seen::new(), |seen, said| seen.with(widget_core::tooltip::Of::field(widget_models::heat::matrix_facts::FACT_CELL), said))))
 }

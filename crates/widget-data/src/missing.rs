@@ -1,7 +1,112 @@
 use std::cell::RefCell;
+use std::fmt;
+use std::sync::Arc;
 
-use crate::body::Cause;
+use crate::body::{Cause, Why};
 use crate::value::Reason;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Missing {
+    why: Why,
+    part: bool,
+}
+
+impl Missing {
+    pub fn whole(why: impl Into<Why>) -> Missing {
+        Missing { why: why.into(), part: false }
+    }
+
+    pub fn part(why: impl Into<Why>) -> Missing {
+        Missing { why: why.into(), part: true }
+    }
+
+    pub fn why(&self) -> &Why {
+        &self.why
+    }
+
+    pub fn in_part(&self) -> bool {
+        self.part
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.why
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>().saturating_add(self.why.len())
+    }
+
+    pub fn encode(&self, w: &mut crate::model::Writer) {
+        self.why.encode(w);
+        w.bool(self.part);
+    }
+
+    pub fn decode(r: &mut crate::model::Reader<'_>) -> Result<Missing, crate::model::CodecError> {
+        Ok(Missing { why: Why::decode(r)?, part: r.bool()? })
+    }
+}
+
+impl std::ops::Deref for Missing {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.why
+    }
+}
+
+impl fmt::Display for Missing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl From<Why> for Missing {
+    fn from(why: Why) -> Missing {
+        Missing::whole(why)
+    }
+}
+
+impl From<&Missing> for Missing {
+    fn from(missing: &Missing) -> Missing {
+        missing.clone()
+    }
+}
+
+impl From<&str> for Missing {
+    fn from(why: &str) -> Missing {
+        Missing::whole(why)
+    }
+}
+
+impl From<String> for Missing {
+    fn from(why: String) -> Missing {
+        Missing::whole(why)
+    }
+}
+
+impl From<&String> for Missing {
+    fn from(why: &String) -> Missing {
+        Missing::whole(why)
+    }
+}
+
+impl From<Arc<str>> for Missing {
+    fn from(why: Arc<str>) -> Missing {
+        Missing::whole(why)
+    }
+}
+
+impl From<&Arc<str>> for Missing {
+    fn from(why: &Arc<str>) -> Missing {
+        Missing::whole(why)
+    }
+}
+
+impl From<&Reason> for Missing {
+    fn from(why: &Reason) -> Missing {
+        Missing::whole(why.as_str())
+    }
+}
 
 pub const BLANK_VALUE: &str = "";
 pub const BUSY: &str = "\u{2026}";
@@ -70,4 +175,22 @@ pub fn met(reason: &str, cause: Option<&Cause>, hour: Option<i32>) {
 
 pub fn met_reason(reason: &Reason, hour: Option<i32>) {
     met(reason.as_str(), reason.cause(), hour);
+}
+
+impl From<Missing> for Arc<str> {
+    fn from(missing: Missing) -> Arc<str> {
+        Arc::from(missing.as_str())
+    }
+}
+
+impl From<&Missing> for Arc<str> {
+    fn from(missing: &Missing) -> Arc<str> {
+        Arc::from(missing.as_str())
+    }
+}
+
+impl From<Missing> for String {
+    fn from(missing: Missing) -> String {
+        missing.as_str().to_owned()
+    }
 }

@@ -132,7 +132,7 @@ fn precedence_follows_the_current_interface() {
     assert_eq!(
         decide(facts),
         Body::NotApplicable {
-            reason: ABSENT_MESSAGE.into()
+            reason: "This country does not exist at this date.".into()
         }
     );
 
@@ -348,8 +348,8 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         assert_eq!(body.reason(), None);
     }
     let missing = Blocked::not_recorded("Factories were not recorded at this hour");
-    assert_eq!(missing.recorded_reason(), Some("Factories were not recorded at this hour"), "the recording lacks something only when a view says so, with its reason");
-    assert_eq!(missing.body(), Body::NotRecorded { reason: Some("Factories were not recorded at this hour".to_owned()), span: None });
+    assert_eq!(missing.recorded_reason().map(|why| why.as_str()), Some("Factories were not recorded at this hour"), "the recording lacks something only when a view says so, with its reason");
+    assert_eq!(missing.body(), Body::NotRecorded { reason: Some("Factories were not recorded at this hour".into()), span: None });
 
     for set in [Pick::new("rankBy", "land", "Rank By Land"), Pick::toggle("refits", true, "Count Refits"), Pick::every("country", "Clear Filter")] {
         let empty = Empty::new("One Ship Type At A Time").offering(Some(set));

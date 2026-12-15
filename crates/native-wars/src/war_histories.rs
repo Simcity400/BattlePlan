@@ -97,7 +97,7 @@ impl Book {
     fn of(beside: &Beside<'_>) -> Self {
         match beside.of(&WAR_LABELS) {
             Some(Side::Read(state)) => Self::read(state),
-            Some(Side::Without(why)) => Self { wars: HashMap::new(), falls: HashMap::new(), missing: Some(Arc::clone(why)) },
+            Some(Side::Without(why)) => Self { wars: HashMap::new(), falls: HashMap::new(), missing: Some(Arc::from(why)) },
             None => Self { wars: HashMap::new(), falls: HashMap::new(), missing: Some(Arc::from(NO_LABELS)) },
         }
     }
@@ -109,7 +109,7 @@ impl Book {
         let text = |row: &[Cell], column: Option<usize>| column.and_then(|c| row.get(c)).and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned());
         let int = |row: &[Cell], column: Option<usize>| column.and_then(|c| row.get(c)).and_then(whole);
         let value = |row: &[Cell], column: Option<usize>| column.and_then(|c| row.get(c)).and_then(Cell::text).cloned();
-        let mut book = Self { wars: HashMap::new(), falls: HashMap::new(), missing: state.missing.clone() };
+        let mut book = Self { wars: HashMap::new(), falls: HashMap::new(), missing: state.missing.as_ref().map(Arc::from) };
         for row in table.rows() {
             let cells = row.cells.as_slice();
             let Some(id) = text(cells, war) else { continue };
@@ -371,13 +371,13 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
         let falls = book.falls.get(&war.id).map_or(&[][..], Vec::as_slice);
         let fallen: Vec<(u32, i32)> = falls.iter().map(|fall| (fall.slot, fall.hour)).collect();
         let ending = war_overview::ending(war.ongoing, war.unseen, [(leads[0], !war.sides[order[0]].is_empty()), (leads[1], !war.sides[order[1]].is_empty())], &fallen);
-        let ended = match ending {
-            Ending::Ongoing => "Ongoing".to_owned(),
-            Ending::LastRecorded => format!("Last Recorded {}", format_day(war.last)),
-            Ending::Capitulated { .. } | Ending::Ended => format_day(war.last.saturating_add(1)),
+        let (ended, ended_on) = match ending {
+            Ending::Ongoing => ("Ongoing".to_owned(), None),
+            Ending::LastRecorded => (format!("Last Recorded {}", format_day(war.last)), Some(war.last)),
+            Ending::Capitulated { .. } | Ending::Ended => (format_day(war.last.saturating_add(1)), Some(war.last.saturating_add(1))),
         };
         let war_key = format!("war:{}", war.id);
-        b.group(&war_key, label.clone()).sub(sentence(format!("{} \u{2013} {ended}", format_day(war.first)))).opens(open);
+        b.group(&war_key, label.clone()).sub(sentence(format!("{} \u{2013} {ended}", format_day(war.first)))).sub_days(war.first, ended_on).opens(open);
         let war_end = (!war.ongoing).then_some(war.last.max(war.first));
         let run = if war_end == Some(war.first) { b.event(&war_key, "war", war.first) } else { b.run(&war_key, "war", war.first, war_end) };
         run.label(label).since(since(war.held_before)).until(until(war.unseen));
@@ -395,7 +395,7 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
                 let lane_key = format!("{war_key}:{}:{}", side, member.key);
                 let mut lane = b.lane(&lane_key, member.name.clone()).within(&war_key);
                 if member.first > war.first {
-                    lane = lane.sub(sentence(format!("Joined {}", format_day(member.first))));
+                    lane = lane.sub(sentence(format!("Joined {}", format_day(member.first)))).sub_days(member.first, None);
                 }
                 if let Some(paint) = member.paint {
                     lane = lane.swatch(paint);

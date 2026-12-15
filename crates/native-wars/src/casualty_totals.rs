@@ -125,12 +125,12 @@ pub fn one_record<T>(records: &[(u128, Vec<u8>)], part: u8, what: &str, take: im
     handover::read(what, bytes, take)
 }
 
-pub fn put_why(why: &Option<String>, w: &mut Writer) {
-    w.opt(why, |w, why| w.str(why));
+pub fn put_why(why: &Option<widget_data::missing::Missing>, w: &mut Writer) {
+    dataset::put_missing(w, why.as_ref());
 }
 
-pub fn why_of(r: &mut Reader<'_>) -> Result<Option<String>, CodecError> {
-    r.opt(|r| Ok(r.str()?.to_string()))
+pub fn why_of(r: &mut Reader<'_>) -> Result<Option<widget_data::missing::Missing>, CodecError> {
+    dataset::take_missing(r)
 }
 
 fn put_tag(tag: &Arc<str>, w: &mut Writer) {
@@ -586,7 +586,7 @@ pub struct CasualtyTotals {
     totals: Totals,
     unknown: Kept<Identity, Unknown>,
     emitted: HashMap<Identity, u64>,
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     gapped: bool,
     seen: u64,
     told: Scalars,
@@ -621,16 +621,17 @@ impl CasualtyTotals {
         })
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.lives.dark();
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.clear();
         self.emitted.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.clone());
     }
 
     fn carry_unknown(&mut self) {
@@ -724,7 +725,7 @@ impl Fold for CasualtyTotals {
         let reload = input.whole || input.moved || recovering;
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!lifetimes.complete()).then(|| lifetimes.refused("Casualties are")))
             .or_else(|| (!input.complete()).then(|| input.refused("Casualties are")));
         if let Some(why) = why {

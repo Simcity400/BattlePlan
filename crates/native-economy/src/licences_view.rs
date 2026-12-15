@@ -110,10 +110,10 @@ fn rates(state: &State, measure: &str) -> Result<(Flows, &'static str), String> 
     Ok((grouped(state, value, format, label, unlinked)?, unit))
 }
 
-fn totals(beside: &Beside<'_>, measure: &str, since: Option<i32>, until: Option<i32>) -> Result<Flows, String> {
+fn totals(beside: &Beside<'_>, measure: &str, since: Option<i32>, until: Option<i32>) -> Result<Flows, widget_data::missing::Missing> {
     let period = crate::totals::Period::of(beside, &LICENCE_TOTALS, since, until)?;
     let (column, label, unlinked) = if measure == PAYMENTS { (COL_PAID_IC, "Licence Payments", false) } else { (COL_PRODUCTION, "Licensed Production", true) };
-    grouped(period.end, |_, key| period.value(key, column), amount_format(), label, unlinked)
+    Ok(grouped(period.end, |_, key| period.value(key, column), amount_format(), label, unlinked)?)
 }
 
 fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, views::Blocked> {

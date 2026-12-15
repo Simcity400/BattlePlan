@@ -725,12 +725,13 @@ impl Training {
         Population { refused: (unplaced > 0).then(|| reason(UNPLACED)), unplaced, breakdown: None }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.rows.clear();
         self.unplaced.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -746,7 +747,7 @@ impl Fold for Training {
         let (holders, links, orders, lines) = (at.input(0), at.input(LINKS), at.input(ORDERS), at.input(LINES));
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
         self.follow(at, &mut dirty);
-        let why = holding.refused().map(str::to_owned).or_else(|| {
+        let why = holding.refused().cloned().or_else(|| {
             [(links, TableId::CountryLinks), (orders, TableId::DeploymentConveyors), (lines, TableId::DeploymentLines)]
                 .into_iter()
                 .find(|(table, _)| !table.complete())

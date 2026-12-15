@@ -1358,14 +1358,15 @@ impl PowerSpending {
         self.keyed.settle();
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.dirty.clear();
         self.dirty_whole.clear();
         self.dirty_parts.clear();
         self.removed = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.population = None;
         self.refused = true;
         self.keyed.clear();
@@ -1373,7 +1374,7 @@ impl PowerSpending {
 
     fn lexical(&self, tokens: &In<'_>, token_id: u32) -> Result<Option<String>, String> {
         if !tokens.complete() {
-            return Err(tokens.refusal());
+            return Err(tokens.refusal().to_string());
         }
         let Some(slot) = tokens.find(u128::from(token_id)) else { return Ok(None) };
         match utf8_nonempty(tokens.text(self.fields.lexical, slot)) {
@@ -1609,7 +1610,7 @@ impl PowerSpending {
                     kind: None,
                     item_key: None,
                     item_name: Said::missing(&items.refusal()),
-                    note: Some(items.refusal()),
+                    note: Some(items.refusal().to_string()),
                 },
                 false,
             );
@@ -2209,7 +2210,7 @@ impl Fold for PowerSpending {
                 let table_hole = spend_table_gap.is_some();
                 if let Some(ref gap) = spend_table_gap {
                     covered = false;
-                    why = Some(gap.clone());
+                    why = Some(gap.clone().to_string());
                     backlog = false;
                 }
                 if covered {

@@ -23,6 +23,7 @@ pub const ON: &str = "On";
 pub const STATUS: &str = "Status";
 pub const SINCE: &str = "Since";
 pub const DURATION: &str = "Duration";
+pub const FACT_DETAIL: &str = "detail";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -57,6 +58,8 @@ pub struct LaneFacts<'a> {
     pub name: &'a TextValue,
     pub sub: Option<&'a TextValue>,
     pub sub_icon: Option<&'a Art>,
+    pub sub_days: [Option<i32>; 2],
+    pub sub_name: Option<&'a TextValue>,
     pub pair: Option<&'a TextValue>,
     pub outcome: Option<&'a TextValue>,
     pub flag: Option<&'a Art>,
@@ -88,6 +91,8 @@ pub fn lane(t: &Table, i: usize) -> LaneFacts<'_> {
         name,
         sub: text_at(row, L::Sub),
         sub_icon: art_at(row, L::SubIcon),
+        sub_days: [L::SubFrom, L::SubTo].map(|l| row.cells.get(l.at()).and_then(Cell::int).and_then(|h| i32::try_from(h).ok())),
+        sub_name: text_at(row, L::SubName),
         pair: text_at(row, L::Pair),
         outcome: text_at(row, L::Outcome),
         flag: art_at(row, L::Flag),
@@ -129,6 +134,10 @@ impl LaneFacts<'_> {
         out.join(", ")
     }
 
+    pub fn names_day(&self, hour: i32) -> bool {
+        self.sub_days.iter().flatten().any(|&day| widget_core::date::same_day(day, hour))
+    }
+
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
         for (label, t) in [(NAME, Some(self.name)), (NAME, self.pair)] {
@@ -136,10 +145,11 @@ impl LaneFacts<'_> {
                 rows.push(TipRow::of(label, &said(t, label)));
             }
         }
-        for (label, t, art) in [(DETAIL, self.sub, self.sub_icon), (OUTCOME, self.outcome, None)] {
-            if let Some(t) = t {
-                rows.push(fact_row(label, t).art(art.cloned()));
-            }
+        if let Some(t) = self.sub {
+            rows.push(fact_row(DETAIL, t).art(self.sub_icon.cloned()).about(widget_core::tooltip::Of::field(FACT_DETAIL)));
+        }
+        if let Some(t) = self.outcome {
+            rows.push(fact_row(OUTCOME, t));
         }
         rows
     }
@@ -354,7 +364,7 @@ impl RunFacts<'_> {
         let mut rows = Vec::new();
         if !named {
             let name = said(lane.name, LANE);
-            rows.push(TipRow::new(LANE, if name.look == Look::Figure { TipValue::Text(lane.title()) } else { TipValue::of(&name) }));
+            rows.push(TipRow::new(LANE, if name.look == Look::Figure { TipValue::Text(lane.title()) } else { TipValue::of(&name) }).about(widget_core::tooltip::Of::name()));
         }
         if let Some(l) = self.label.filter(|l| in_part(l) || said(l, LABEL).look != Look::Figure) {
             rows.push(TipRow::of(LABEL, &said(l, LABEL)));

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, label, reason};
@@ -163,14 +162,15 @@ impl FuelDay {
         Self { shown: Shown::new(FUEL_DAY.columns.iter().map(|spec| Column::new(spec.key, spec.label)).collect()), day: DAY_FIELDS.map(|f| fold::column(TableId::FuelDays, f)), refused: None }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn cells(&self, days: &In<'_>, id: u32) -> Vec<Cell> {
@@ -211,7 +211,7 @@ impl Fold for FuelDay {
         let held = at.holders();
         let holding = held.holding();
         let (fuel, days) = (at.input(FUEL_IN), at.input(DAYS_IN));
-        let why = holding.refused().map(str::to_owned).or_else(|| (!fuel.complete()).then(|| fuel.refusal()));
+        let why = holding.refused().cloned().or_else(|| (!fuel.complete()).then(|| fuel.refusal()));
         if let Some(why) = why {
             self.refuse(why);
             return;

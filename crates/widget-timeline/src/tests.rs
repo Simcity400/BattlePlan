@@ -1261,18 +1261,49 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
 }
 
 #[test]
-fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
+fn a_runs_card_leaves_out_the_lane_its_row_names_and_a_title_the_lanes_detail_names() {
     let kit = Kit::new();
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
-    b.lane("gold", text("Widen the Coastal Salt Trade")).sub(text("Active since 22 May 1940"));
-    b.run("gold", "r", FIRST + 100 * DAY, None).paint(Paint::Series(1));
+    let _ = b.lane("law", text("Economy Law")).sub(text("Total Mobilization")).sub_names(text("Total Mobilization"));
+    b.run("law", "old", FIRST, Some(FIRST + 100 * DAY)).label(text("Civilian Economy"));
+    b.run("law", "now", FIRST + 101 * DAY, None).label(text("Total Mobilization"));
     let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 840.0, 300.0);
+    assert_eq!(shown_as(&d.layout, "law", "sub"), Some(Shown::Exact), "the lane draws its detail under its name");
+    let old = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("law"), run_key("law", "old"))).unwrap();
+    assert!(old.rows.iter().any(|r| r.label == crate::facts::LANE), "a run's card names its lane: {:?}", old.rows);
+    assert!(!old.lines().iter().any(|r| r.label == crate::facts::LANE), "but does not say it again when its row names the lane whole: {:?}", old.lines());
+    assert!(!old.title_seen, "a run the lane's detail does not name keeps its title");
+    let now = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("law"), run_key("law", "now"))).unwrap();
+    assert!(now.title_seen, "the run the lane's detail names is not titled again");
+}
+
+#[test]
+fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
+    let kit = Kit::new();
+    let since = FIRST + 100 * DAY;
+    let active = format!("Active since {}", widget_core::date::format_day(since));
+    let gold = |days: bool| {
+        let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+        let lane = b.lane("gold", text("Widen the Coastal Salt Trade")).sub(text(&active));
+        if days {
+            let _ = lane.sub_days(since + 5, None);
+        }
+        b.run("gold", "r", since, None).paint(Paint::Series(1));
+        b.build().unwrap().into_model()
+    };
+    let m = gold(true);
     let d = draw(&kit, &m, 840.0, 300.0);
     assert_eq!(shown_as(&d.layout, "gold", "sub"), Some(Shown::Exact), "the lane draws its detail under its name");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("gold"))).unwrap();
     let said: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
-    assert!(!said.iter().any(|v| v == "Active since 22 May 1940"), "the card never repeats the detail its row shows whole: {said:?}");
+    assert!(!said.contains(&active), "the card never repeats the detail its row shows whole: {said:?}");
+    assert!(!tip.rows.iter().any(|r| r.label == crate::family::ONGOING_SINCE), "nor the start day the detail names, an hour of the same day: {:?}", tip.rows);
     assert!(tip.title_seen, "and knows its row shows the name whole");
+    let undated = gold(false);
+    let d = draw(&kit, &undated, 840.0, 300.0);
+    let tip = crate::tooltip(&undated, &d.layout, &TimelineTarget::Lane(RowKey::from("gold"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == crate::family::ONGOING_SINCE), "a detail that names no day leaves the start to the card, whatever its words say: {:?}", tip.rows);
     let run = d.layout.hit_rects().into_iter().find_map(|(t, _)| matches!(t, TimelineTarget::Run(..)).then_some(t)).expect("the run is a target");
     let card = crate::tooltip(&m, &d.layout, &run).unwrap();
     assert!(card.lines().iter().all(|r| r.value.printed().0 != "Active since 22 May 1940"), "and a run's card in the lane does not repeat it either: {:?}", card.lines());
@@ -1280,7 +1311,7 @@ fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
     let (start, end) = (FIRST + 120 * DAY, FIRST + 146 * DAY);
     let dates = format!("{} \u{2013} {}", widget_core::date::format_day(start), widget_core::date::format_day(end - 1));
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
-    b.lane("cw", text("Congo-Stanleyville")).pair(text("Belgian Congo"), None).sub(text(&dates)).outcome(text("Ended without annexation of either side"));
+    b.lane("cw", text("Congo-Stanleyville")).pair(text("Belgian Congo"), None).sub(text(&dates)).sub_days(start, Some(end - 1)).outcome(text("Ended without annexation of either side"));
     b.run("cw", "r", start, Some(end)).paint(Paint::Series(1));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 720.0, 200.0);

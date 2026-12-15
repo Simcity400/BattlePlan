@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use widget_data::missing::Missing;
 use dataset::stat_panels::{HIGHER, NAME, ORDER, PANEL, PERCENT, STAT_PANELS};
 use widget_data::format::{NumberFormat, Percent, format_points, format_shown};
 use widget_data::model::{Cell, Valid};
@@ -57,20 +58,20 @@ pub struct Sheet<'a> {
     pub value: &'a dyn Fn(usize, &Stat) -> Value,
 }
 
-pub fn panels<'s>(beside: &Beside<'s>) -> Result<&'s dataset::State, String> {
+pub fn panels<'s>(beside: &Beside<'s>) -> Result<&'s dataset::State, Missing> {
     match beside.of(&STAT_PANELS) {
         Some(Side::Read(state)) => Ok(state.as_ref()),
-        Some(Side::Without(why)) => Err(why.to_string()),
-        None => Err(format!("This view reads no stat names from {}", STAT_PANELS.name)),
+        Some(Side::Without(why)) => Err(why.clone()),
+        None => Err(format!("This view reads no stat names from {}", STAT_PANELS.name).into()),
     }
 }
 
-pub fn stats(state: &dataset::State, prefix: &str) -> Result<Vec<Stat>, String> {
+pub fn stats(state: &dataset::State, prefix: &str) -> Result<Vec<Stat>, Missing> {
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.clone());
     }
     let t = &state.table;
-    let column = |key: &str| t.column(key).ok_or_else(|| format!("{} holds no {key} column", STAT_PANELS.name));
+    let column = |key: &str| t.column(key).ok_or_else(|| Missing::from(format!("{} holds no {key} column", STAT_PANELS.name)));
     let (name, panel, order, higher, percent) = (column(NAME.key)?, column(PANEL.key)?, column(ORDER.key)?, column(HIGHER.key)?, column(PERCENT.key)?);
     let text = |row: usize, at: usize| match t.cell(row, at) {
         Cell::Text(text) => text.clone(),

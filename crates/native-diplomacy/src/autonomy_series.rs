@@ -161,7 +161,7 @@ impl Stream for AutonomySeries {
             let why = scores.refusal();
             if self.scores_refused.as_deref() != Some(why.as_str()) {
                 self.scores.clear();
-                self.scores_refused = Some(why);
+                self.scores_refused = Some(why.to_string());
                 changed = true;
             }
         }

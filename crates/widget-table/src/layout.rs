@@ -252,6 +252,7 @@ pub struct CellOut {
     pub spoken: Option<Spoken>,
     pub art: Vec<(Field, Arc<str>)>,
     pub partial: bool,
+    pub sub_whole: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,7 +288,7 @@ pub struct Placed {
     pub selected: Option<Rect>,
     pub view: Option<Rect>,
     pub collect: Option<(Rect, bool)>,
-    pub said: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1651,7 +1652,7 @@ fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Opt
     (view_rect, collect_rect)
 }
 
-fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &str, p: &mut Placed) {
+fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &[Arc<str>], p: &mut Placed) {
     let cx = g.cx;
     let st = &cx.styles.table;
     let figures: Vec<&Col> = g.fit.cols.iter().filter(|c| g.model.look(c.column).kind != Kind::Who).collect();
@@ -1660,7 +1661,7 @@ fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &str, p: &mut Place
     let band = Rect::new(x0 + first.x + st.cell_pad_x - g.scroll_x, inset, x0 + last.x + last.width - st.cell_pad_x - g.scroll_x, height - inset);
     p.scrolled.push((ROW, Mark::Hatch { rect: band }));
     let room = (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0);
-    let listed: Vec<&str> = names.split(" \u{b7} ").filter(|n| !n.is_empty()).collect();
+    let listed: Vec<&str> = names.iter().map(|name| &**name).filter(|n| !n.is_empty()).collect();
     let said = |k: usize| {
         let more = (k < listed.len()).then(|| format!("{} More", widget_core::frame::count_words(listed.len() - k)));
         std::iter::once(widget_core::missing::BLANK_VALUE).chain(listed[..k].iter().copied()).chain(more.as_deref()).collect::<Vec<_>>().join(" \u{b7} ")
@@ -1770,7 +1771,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         selected: None,
         view: None,
         collect: None,
-        said: Vec::new(),
+        said: widget_core::tooltip::Seen::new(),
     };
     if crate::feed::of(g.model).is_some() && kind != PlacedKind::Group {
         feed_line(g, pane, line, &mut p);
@@ -2257,6 +2258,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         marks: Vec::new(),
         areas: Vec::new(),
         partial: false,
+        sub_whole: false,
         drawn_value: None,
     };
     if tree_cell {
@@ -2282,7 +2284,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     }
     let kind = model.look(c.column).kind;
     if info.band.is_some() && kind != Kind::Who {
-        return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true };
+        return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true, sub_whole: false };
     }
     if (kind == Kind::Who && info.total && !c.names) || (matches!(kind, Kind::Who | Kind::Text) && model.heading(row)) {
         cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
@@ -2293,11 +2295,11 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         cc.x1 = (cc.x1 - room).max(cc.x0);
     }
     let placed = cells::place(&mut cc);
-    let CellCx { mut marks, mut areas, partial, .. } = cc;
+    let CellCx { mut marks, mut areas, partial, sub_whole, .. } = cc;
     if (!tree_cell || r.open.is_none()) && g.families.repeats(model, row, c.column) {
         marks.retain(Mark::is_shown);
     }
     areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
     let spoken = placed.spoken.map(|s| Spoken { rect: cell_rect, ..s });
-    CellOut { column: c.column, pinned: c.pinned, marks, areas, spoken, art: placed.art, partial }
+    CellOut { column: c.column, pinned: c.pinned, marks, areas, spoken, art: placed.art, partial, sub_whole }
 }

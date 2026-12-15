@@ -159,7 +159,7 @@ impl ChangesFold {
 
     fn withhold(&mut self, why: &str) {
         self.restart();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 }
 

@@ -236,7 +236,7 @@ pub fn place_query(province: Option<u32>, tables: &PlaceTables<'_>) -> Option<Pl
         state,
         state_custom: state_custom.map(<[u8]>::to_vec),
         state_owner: state_owner.map(<[u8]>::to_vec),
-        provinces_refusal,
+        provinces_refusal: provinces_refusal.map(String::from),
     })
 }
 

@@ -20,6 +20,7 @@ use crate::market::FIXED5;
 const READS: &[Read] = &[Read { dataset: &LEDGER, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Market Contracts";
+pub const EMPTY_UNFILTERED: &str = "No Market Contracts";
 const NOT_A_FIGURE: &str = "Not recorded at this hour";
 
 pub const OPEN_REQUESTS: OptionSpec = OptionSpec { name: "requests", label: "Include Open Requests", kind: OptionKind::Toggle { default: true } };
@@ -269,7 +270,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.counted(page.total, "Contract", "Contracts");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY);
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }

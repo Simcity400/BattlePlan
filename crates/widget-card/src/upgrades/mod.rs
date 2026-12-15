@@ -7,7 +7,7 @@ mod tests;
 use scene_marks::Rect;
 use widget_core::fact::Shown;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{Seen, TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Value};
 use widget_models::upgrades::{Branch, Held, Upgrade, UpgradesDelta, UpgradesModel};
 
@@ -198,28 +198,28 @@ pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarge
     let lead = &tree.lead;
     match target {
         UpgradesTarget::Lead => {
-            let mut rows: Vec<TipRow> = lead.status.iter().map(|s| TipRow::new("Agency", TipValue::of(&marks::text_of(s)))).collect();
+            let mut rows: Vec<TipRow> = lead.status.iter().map(|s| TipRow::new("Agency", TipValue::of(&marks::text_of(s))).about(widget_core::tooltip::Of::field(marks::FACT_STATUS))).collect();
             for f in &lead.figures {
                 let printed = marks::printed(&f.value, &f.format);
                 let value = match f.of.as_ref().map(|of| marks::printed(of, &f.format)) {
                     Some(of) if !printed.look.is_missing() && !of.look.is_missing() => TipValue::Figure(format!("{} / {}", printed.drawn, of.drawn)),
                     _ => TipValue::of(&printed),
                 };
-                rows.push(TipRow::new(f.label.to_string(), value));
+                rows.push(TipRow::new(f.label.to_string(), value).about(widget_core::tooltip::Of::field(marks::FACT_FIGURE).part(f.label.to_string())));
             }
             if let Ok(branches) = &tree.branches {
                 let (held, of) = marks::all_totals(branches);
                 let held = marks::count(&held);
-                rows.push(TipRow::new(UPGRADES, if held.look.is_missing() { TipValue::of(&held) } else { TipValue::Figure(format!("{} / {}", held.drawn, marks::count(&of).drawn)) }));
+                rows.push(TipRow::new(UPGRADES, if held.look.is_missing() { TipValue::of(&held) } else { TipValue::Figure(format!("{} / {}", held.drawn, marks::count(&of).drawn)) }).about(widget_core::tooltip::Of::field(marks::FACT_UPGRADES)));
             }
             let tip = Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))).shown_at(model.hour);
-            Some(tip.beyond(&Seen::of(&l.lead_text.said)))
+            Some(tip.beyond(&l.lead_text.said))
         }
         UpgradesTarget::Latest => {
             let at = l.latest?;
             let branch = tree.branches.as_ref().ok()?.get(at.branch)?;
             let upgrade = branch.upgrades.get(at.upgrade)?;
-            Some(upgrade_tip(model, branch, upgrade, l.placed(l.lead)).beyond(&Seen::of(&l.lead_text.said)))
+            Some(upgrade_tip(model, branch, upgrade, l.placed(l.lead)).beyond(&l.lead_text.said))
         }
         UpgradesTarget::Branch(key) => {
             let branches = tree.branches.as_ref().ok()?;

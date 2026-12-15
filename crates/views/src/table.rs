@@ -392,7 +392,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
                 Column::Figure(at, id) | Column::Key(at, id) => r.value(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
                 Column::OutOf { value, of, tips, id } => {
                     let read = |at: usize| t.cell(i, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
-                    let tips = tips.iter().map(|&at| TipLine::value(t.columns()[at].label.clone(), read(at), t.columns()[at].format.clone())).collect();
+                    let tips = tips.iter().map(|&at| TipLine::value(t.columns()[at].label.clone(), read(at), t.columns()[at].format.clone()).of_column(t.columns()[at].key.clone())).collect();
                     let value = read(*value);
                     let of = (!matches!(value, Value::NotApplicable(_))).then(|| read(*of));
                     r.figure(*id, Figure { of, tips, ..Figure::of(value) })

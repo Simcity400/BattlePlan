@@ -441,7 +441,7 @@ pub struct CasualtyBreakdownFold {
     owners_ready: bool,
     owner_lives: HashMap<Identity, BTreeSet<u128>>,
     owner_emitted: HashMap<Identity, (BTreeSet<RowId>, HashSet<RowKey>)>,
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     seen: u64,
     told: Scalars,
     keyed: Keyed,
@@ -509,9 +509,10 @@ impl CasualtyBreakdownFold {
         self.owner_emitted.clear();
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.dark = true;
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.clear();
@@ -520,8 +521,8 @@ impl CasualtyBreakdownFold {
         self.owner_lives.clear();
         self.owner_emitted.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.clone());
     }
 
     fn update_totals(&mut self, at: &Hour<'_>, reload: bool) -> (bool, BTreeSet<Identity>) {
@@ -530,7 +531,7 @@ impl CasualtyBreakdownFold {
         if !totals.complete() {
             let why = totals.refusal();
             let changed = self.totals_refusal.as_deref() != Some(why.as_str());
-            self.totals_refusal = Some(why);
+            self.totals_refusal = Some(why.to_string());
             return (changed, dirty_ids);
         }
         let refusal_changed = self.totals_refusal.take().is_some();
@@ -1078,6 +1079,7 @@ impl Fold for CasualtyBreakdownFold {
             return;
         }
         let reload = lifetimes.whole || lifetimes.moved || recovering;
+        let truncated_now = truncated_now.map(String::from);
         let truncated_changed = self.truncated != truncated_now;
         self.truncated = truncated_now;
         let mut relabelled = false;

@@ -502,7 +502,7 @@ impl NavalBattleLinksFold {
 
 fn resolve_slot(link_slot_col: usize, links: &In<'_>, raw: u32) -> Result<u32, String> {
     if !links.complete() {
-        return Err(links.refusal());
+        return Err(links.refusal().to_string());
     }
     let Some(slot) = links.find(u128::from(raw)) else {
         return Err("This owner's country is not known".to_owned());
@@ -517,7 +517,7 @@ fn resolve_slot(link_slot_col: usize, links: &In<'_>, raw: u32) -> Result<u32, S
 fn apply_lead_tag(holding: &Holding, state: &mut TrackedNavalLink) {
     let Some(slot) = state.lead_slot else { return };
     if let Some(why) = holding.refused() {
-        state.lead_missing = Some(why.to_owned());
+        state.lead_missing = Some(why.to_owned().to_string());
         return;
     }
     match holding.holder(slot) {
@@ -713,7 +713,7 @@ impl Stream for NavalBattleLinksFold {
             if state.lead_tag.is_none() {
                 if state.lead_slot.is_none() {
                     if !participants_in.complete() {
-                        state.lead_missing = Some(participants_in.refusal());
+                        state.lead_missing = Some(participants_in.refusal().to_string());
                     } else if let Some(&raw_owner) = attacker_by_combat.get(&combat) {
                         match resolve_slot(self.fields.link_slot, &links_in, raw_owner) {
                             Ok(slot) => {
@@ -853,7 +853,7 @@ impl Stream for NavalBattleLinksFold {
                     .and_then(|list| list.first())
                     .map(|&(_, raw)| resolve_slot(self.fields.link_slot, &links_in, raw))
             } else {
-                Some(Err(res_countries_in.refusal()))
+                Some(Err(res_countries_in.refusal().to_string()))
             };
 
             let sources_for_res: Vec<(u64, i32, i32)> = self

@@ -487,8 +487,8 @@ pub struct Placed {
     pub head_stamp: Stamp,
     pub stamp: Stamp,
     pub selected: Option<Rect>,
-    pub said: Vec<String>,
-    pub printed: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
+    pub printed: widget_core::tooltip::Seen,
 }
 
 impl PartialEq for Placed {
@@ -2109,7 +2109,7 @@ struct Row<'a, 'b> {
     labels: Vec<Rect>,
     areas: Vec<(BarTarget, Rect)>,
     entering: Vec<(Arc<str>, Arc<str>)>,
-    said: Vec<String>,
+    said: widget_core::tooltip::Seen,
 }
 
 impl Row<'_, '_> {
@@ -2212,7 +2212,7 @@ fn place(
     let t = &model.rows;
     let key = t.rows()[i].key.clone();
     let mid = f32::midpoint(height, 0.0);
-    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), said: Vec::new() };
+    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let band = Rect::new(body.x0, 0.0, body.x1, height);
 
     if is_section(t, cols, i) {
@@ -2221,7 +2221,7 @@ fn place(
         r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, said: Vec::new(), printed: Vec::new() };
+        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, said: widget_core::tooltip::Seen::new(), printed: widget_core::tooltip::Seen::new() };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -2555,7 +2555,7 @@ fn place(
                     if let Some(share) = &p.share {
                         let st_ = share.text();
                         if let Some(shaped) = label {
-                            r.said.push(format!("{} {}", p.count.label, st_.drawn));
+                            r.said.shows(crate::facts::fact(crate::facts::SHARE).part(p.key.clone()), st_.drawn.clone());
                             let label_ink = readable_on(pc, light_ink, dark_ink);
                             let w = shaped.width;
                             let shifted = widget_core::ctx::shifted(shaped, -f32::midpoint(w, 0.0));
@@ -2620,9 +2620,13 @@ fn place(
                     let lead = if f.look.is_missing() { cx.ink(st.missing_ink) } else if f.look == Look::Zero { muted } else { value_ink };
                     r.text(None, Tween::from(x0.round()), text, lead, (x0, x0 + w));
                     r.shows(field, f.look);
+                    if !f.look.is_missing() {
+                        r.said.shows(crate::facts::fact(if right_side { crate::facts::RIGHT } else { crate::facts::LEFT }), f.drawn);
+                    }
                 }
                 if let (true, Some((ratio, decimals))) = (g.show_readout, ratio) {
-                    let text = cx.shape(&ratio.text(*decimals), RATIO_FONT, None);
+                    let said = ratio.text(*decimals);
+                    let text = cx.shape(&said, RATIO_FONT, None);
                     let ink = match ratio {
                         Ratio::Unknown(_) => cx.ink(st.missing_ink),
                         Ratio::Undivided => muted,
@@ -2632,6 +2636,9 @@ fn place(
                     let w = text.width;
                     r.text(None, Tween::from((x1 - w).round()), text, ink, (x1 - w, x1));
                     r.shows_as(Field::Ratio, if matches!(ratio, Ratio::Unknown(_)) { Shown::Missing } else { Shown::Exact });
+                    if !matches!(ratio, Ratio::Unknown(_)) {
+                        r.said.shows(crate::facts::fact(crate::facts::RATIO), said);
+                    }
                 }
                 r.areas.push((BarTarget::Side(key.clone(), Side::Left), Rect::new(body.x0, 0.0, g.centre, height)));
                 r.areas.push((BarTarget::Side(key.clone(), Side::Right), Rect::new(g.centre, 0.0, body.x1, height)));
@@ -2686,11 +2693,13 @@ fn place(
                     let later = next.and_then(|n| n.0).and_then(Fact::amount).map_or(now, |x| x.max(0.0) as f32);
                     let by = r.bar_y(bar_h);
                     r.marks.push(Mark::Bar { axis: 0, rect: Tween::new(Rect::new(0.0, by, now, by + bar_h), Rect::new(0.0, by, later, by + bar_h)), colour: bar_colour, corners: Corners::ROUND_LEFT, radius, sign: Sign::Any });
-                    let text = cx.shape(&shown_value(v.value(), v.format(), false).drawn, value_style, None);
+                    let drawn = shown_value(v.value(), v.format(), false).drawn;
+                    let text = cx.shape(&drawn, value_style, None);
                     let x1 = g.centre - st.split_value_inset;
                     let w = text.width;
                     r.text(None, Tween::from((x1 - w).round()), text, if lf.look == Look::Zero { muted } else { ink }, (x1 - w, x1));
                     r.shows(Field::Ours, lf.look);
+                    r.said.shows(crate::facts::fact(crate::facts::OURS), drawn);
                 }
                 r.areas.push((BarTarget::Row(key.clone()), Rect::new(body.x0, 0.0, g.centre, height)));
             }
@@ -2706,11 +2715,13 @@ fn place(
                     let later = next.and_then(|n| n.1).and_then(Fact::amount).map_or(now, |x| x.max(0.0) as f32);
                     let by = r.bar_y(bar_h);
                     r.marks.push(Mark::Bar { axis: 1, rect: Tween::new(Rect::new(0.0, by, now, by + bar_h), Rect::new(0.0, by, later, by + bar_h)), colour: opaint, corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
-                    let text = cx.shape(&shown_value(v.value(), v.format(), false).drawn, value_style, None);
+                    let drawn = shown_value(v.value(), v.format(), false).drawn;
+                    let text = cx.shape(&drawn, value_style, None);
                     let x0 = g.centre + st.split_value_inset;
                     let w = text.width;
                     r.text(None, Tween::from(x0.round()), text, if of.look == Look::Zero { muted } else { ink }, (x0, x0 + w));
                     r.shows(Field::Theirs, of.look);
+                    r.said.shows(crate::facts::fact(crate::facts::THEIRS), drawn);
                 }
                 let flag = cell(t, i, cols.opp_art).art().is_some_and(Art::is_flag);
                 let line = cx.ty(st.name_font).line_height;
@@ -2777,7 +2788,7 @@ fn place(
             r.shows(Field::Value, f.look);
             if g.show_pair {
                 let col_w = f32::midpoint(g.pair_w - st.net_gap, 0.0);
-                for (fact, x1, field) in [(inflow, g.pair_x + col_w, Field::Inflow), (outflow, g.pair_x + g.pair_w, Field::Outflow)] {
+                for (fact, x1, field, said) in [(inflow, g.pair_x + col_w, Field::Inflow, crate::facts::INFLOW), (outflow, g.pair_x + g.pair_w, Field::Outflow, crate::facts::OUTFLOW)] {
                     let Some(pf) = fact else { continue };
                     let shown = g.figure(pf.value(), pf.format());
                     let vt = cx.shape(&shown.drawn, TypeRole::Data, None);
@@ -2785,13 +2796,16 @@ fn place(
                     let ink = if shown.look.is_missing() { cx.ink(st.missing_ink) } else { muted };
                     r.text(None, Tween::from(x0.round()), vt, ink, (x0, x1));
                     r.shows(field, shown.look);
+                    if !shown.look.is_missing() {
+                        r.said.shows(crate::facts::fact(said), shown.drawn);
+                    }
                 }
             }
             r.areas.push((BarTarget::Row(key.clone()), band));
         }
     }
-    let printed = printed(&facts, g.show_readout);
-    spoken.printed = printed.join(", ");
+    spoken.printed = printed(&facts, g.show_readout).join(", ");
+    let printed = printed_facts(&facts, g.show_readout);
     spoken.spoken = facts.speech();
     if !drawable(&r.marks[head..], &r.labels, &r.areas) {
         r.marks.truncate(head);
@@ -2923,6 +2937,31 @@ fn printed(f: &Facts<'_>, readout_shown: bool) -> Vec<String> {
         }
         Shape::Net { value, .. } => vec![value.text().drawn.clone()],
     }
+}
+
+pub fn printed_facts(f: &Facts<'_>, readout_shown: bool) -> widget_core::tooltip::Seen {
+    use crate::facts::fact as of;
+    let mut seen = widget_core::tooltip::Seen::new();
+    match &f.shape {
+        Shape::Race { value, .. } => match f.readout.printed().filter(|_| readout_shown) {
+            Some(r) => seen.shows(of(crate::facts::READOUT), r),
+            None => seen.shows(of(crate::facts::VALUE), value.text().drawn.clone()),
+        },
+        Shape::Shares { whole, parts } => {
+            if whole.text().look.is_missing() || f.withheld.is_some() || f.unsplit.is_some() {
+                seen.shows(of(crate::facts::WHOLE), whole.text().drawn.clone());
+            } else {
+                for p in parts.iter().filter(|p| p.count.amount().is_some_and(|m| m > 0.0)) {
+                    if let Some(s) = &p.share {
+                        seen.shows(of(crate::facts::SHARE).part(p.key.clone()), s.text().drawn.clone());
+                    }
+                }
+            }
+        }
+        Shape::Sides { .. } | Shape::Split { .. } => {}
+        Shape::Net { value, .. } => seen.shows(of(crate::facts::VALUE), value.text().drawn.clone()),
+    }
+    seen
 }
 
 

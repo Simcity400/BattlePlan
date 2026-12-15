@@ -183,7 +183,7 @@ pub(super) fn text_of(cell: &Cell) -> Option<String> {
 pub(super) fn labels_of(state: Result<Arc<State>, String>) -> Labels {
     let side = match state {
         Ok(state) => Side::Read(state),
-        Err(why_not) => Side::Without(Arc::from(why_not)),
+        Err(why_not) => Side::Without(why_not.into()),
     };
     let read = views::Read { dataset: &dataset::countries::COUNTRIES, params: &[] };
     Labels::of(&Beside::new(std::slice::from_ref(&read), std::slice::from_ref(&side)))

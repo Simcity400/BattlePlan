@@ -526,7 +526,7 @@ impl RaidLog {
                     state: resolved_state,
                     state_custom: state_custom.map(<[u8]>::to_vec),
                     state_owner: state_owner.map(<[u8]>::to_vec),
-                    provinces_refusal,
+                    provinces_refusal: provinces_refusal.map(String::from),
                 };
                 place_key = NameKey::List(vec![NameKey::Code(PROVINCE_PLACE), query.key()]);
                 place_known = true;

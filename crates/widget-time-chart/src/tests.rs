@@ -304,6 +304,10 @@ fn an_end_label_name_takes_plot_width_before_it_is_cut() {
     assert!(d.layout.labels.iter().all(|e| e.art.is_none()), "an icon that is not a flag never stands for its line at the end: its colour does, as on the line itself");
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(play)).expect("a card at the playhead");
     assert!(!tip.rows.is_empty() && tip.rows.iter().all(|r| r.art.is_none() && r.swatch.is_some()), "and the card keys each branch by the same swatch, not its icon: {:?}", tip.rows);
+    let printed = |tip: &widget_core::tooltip::Tooltip| tip.lines().iter().map(|r| (r.label.clone(), r.value.printed().0)).collect::<Vec<_>>();
+    assert!(printed(&tip).iter().all(|(_, figure)| figure != "0"), "the merged label prints the figure of each series it names, so the playhead card repeats neither: {:?}", printed(&tip));
+    let on_label = crate::tooltip(&m, &d.layout, &ChartTarget::Label(merged.key.clone())).expect("a card on the merged label");
+    assert!(printed(&on_label).iter().all(|(_, figure)| figure != "0"), "and the merged label's own card repeats no tied figure: {:?}", printed(&on_label));
 }
 
 #[test]

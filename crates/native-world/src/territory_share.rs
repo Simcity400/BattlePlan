@@ -146,10 +146,11 @@ impl TerritoryShare {
         self.shown.set(Id::Country(slot), row.key(), row.cells());
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -165,7 +166,7 @@ impl Fold for TerritoryShare {
             }
             return;
         }
-        let names = Names { blind: holding.refused().map(str::to_owned), unknown: holding.unresolved().map(|why| format!("{TAGS_UNKNOWN}: {why}")) };
+        let names = Names { blind: holding.refused().cloned().map(String::from), unknown: holding.unresolved().map(|why| format!("{TAGS_UNKNOWN}: {why}")) };
         let all = self.refused || table.whole || table.moved || held.renamed() || holding.version() != self.seen || names != self.names;
         self.seen = holding.version();
         self.names = names;

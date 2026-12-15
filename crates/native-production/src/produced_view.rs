@@ -241,11 +241,11 @@ pub fn read<'p>(w: &'static Widget, options: &Options, produced: &'p Produced, b
     Ok(Read2 { moved, held, nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
 }
 
-fn models<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
+fn models<'s>(beside: &Beside<'s>) -> Result<&'s State, widget_data::missing::Missing> {
     match beside.of(&PRODUCED_MODELS) {
         Some(Side::Read(state)) => Ok(state.as_ref()),
-        Some(Side::Without(why)) => Err(why.to_string()),
-        None => Err(PRODUCED_MODELS.name.to_owned()),
+        Some(Side::Without(why)) => Err(why.clone()),
+        None => Err(PRODUCED_MODELS.name.into()),
     }
 }
 

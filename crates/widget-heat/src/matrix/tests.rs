@@ -254,7 +254,7 @@ fn margin_preserves_cap_bound() {
     let (exact, exact_shown, _) = read(&full);
     assert_eq!(exact_shown, Some(Shown::Exact));
     let rows = crate::matrix::facts::row(&full, 0).tip_rows();
-    assert_eq!(rows, [widget_core::tooltip::TipRow::new("Spies", TipValue::Figure("3 / 8".into()))]);
+    assert_eq!(rows, [widget_core::tooltip::TipRow::new("Spies", TipValue::Figure("3 / 8".into())).about(widget_core::tooltip::Of::field(widget_models::heat::matrix_facts::FACT_CELL))]);
     let bound = with_cap(at_least(8));
     let (bounded, shown, spoken) = read(&bound);
     assert_eq!(spoken.1, "3 / 8+", "a lower-bound cap prints its plus");

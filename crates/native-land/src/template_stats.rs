@@ -225,7 +225,7 @@ impl<'a> Inputs<'a> {
         if self.designs.unrecorded() {
             return Some(widget_data::missing::made_before(DESIGNER_STATS));
         }
-        [
+        ([
             (&self.designs, TableId::SubunitDesigns),
             (&self.variants, TableId::VariantDefinitions),
             (&self.lanes, TableId::VariantStats),
@@ -238,7 +238,7 @@ impl<'a> Inputs<'a> {
         ]
         .into_iter()
         .find(|(input, _)| !input.complete())
-        .map(|(input, _)| input.refused("Designer stats are"))
+        .map(|(input, _)| input.refused("Designer stats are"))).map(String::from)
     }
 }
 

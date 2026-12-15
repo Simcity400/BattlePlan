@@ -297,7 +297,7 @@ impl Fold for Parties {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!table.complete()).then(|| table.refusal()));
         if let Some(why) = why {
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
@@ -306,8 +306,8 @@ impl Fold for Parties {
             if self.refused.as_deref() != Some(why.as_str()) {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why.as_str())));
-                self.refused = Some(why);
+                self.refused = Some(why.to_string());
+                self.shown.refuse(Some(why));
             }
             return;
         }
@@ -375,7 +375,7 @@ impl Fold for Parties {
         self.stale = true;
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = Some(why.to_owned());
     }
 

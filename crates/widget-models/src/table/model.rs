@@ -297,6 +297,7 @@ pub const FEEDS: &[Feed] = &[Feed::Day, Feed::Cards];
 pub struct Empty {
     pub message: Arc<str>,
     pub unavailable: bool,
+    pub unfiltered: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -319,7 +320,7 @@ pub struct TableSpec {
     pub emphasis: bool,
     pub warnings: Arc<[Arc<str>]>,
     pub empty: Option<Empty>,
-    pub refused: Option<Arc<str>>,
+    pub refused: Option<widget_data::missing::Missing>,
     pub end_note: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
     pub paged: Option<Paged>,
@@ -398,15 +399,64 @@ pub struct TipLine {
     pub indent: bool,
     pub divider: bool,
     pub strong: bool,
+    pub restates: Option<Restates>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Restates {
+    Column(Arc<str>),
+    Note(Arc<str>),
+    Sub,
+}
+
+const RESTATES_COLUMN: u8 = 0;
+const RESTATES_NOTE: u8 = RESTATES_COLUMN + 1;
+const RESTATES_SUB: u8 = RESTATES_NOTE + 1;
+
+impl Restates {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Restates::Column(column) => {
+                w.u8(RESTATES_COLUMN);
+                w.str(column);
+            }
+            Restates::Note(column) => {
+                w.u8(RESTATES_NOTE);
+                w.str(column);
+            }
+            Restates::Sub => w.u8(RESTATES_SUB),
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        match r.u8()? {
+            RESTATES_COLUMN => Ok(Restates::Column(r.str()?)),
+            RESTATES_NOTE => Ok(Restates::Note(r.str()?)),
+            RESTATES_SUB => Ok(Restates::Sub),
+            tag => Err(CodecError::BadTag(tag)),
+        }
+    }
 }
 
 impl TipLine {
+    pub fn of_column(self, column: impl Into<Arc<str>>) -> Self {
+        Self { restates: Some(Restates::Column(column.into())), ..self }
+    }
+
+    pub fn of_note(self, column: impl Into<Arc<str>>) -> Self {
+        Self { restates: Some(Restates::Note(column.into())), ..self }
+    }
+
+    pub fn of_sub(self) -> Self {
+        Self { restates: Some(Restates::Sub), ..self }
+    }
+
     pub fn value(label: impl Into<Arc<str>>, value: Value, format: Format) -> Self {
-        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false }
+        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
     }
 
     pub fn text(label: impl Into<Arc<str>>, text: TextValue) -> Self {
-        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false }
+        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
     }
 
     pub fn tone(self, tone: TipTone) -> Self {
@@ -451,7 +501,7 @@ pub struct RowInfo {
     pub tip_title: Option<Arc<str>>,
     pub tip_note: Option<Arc<str>>,
     pub tips: Arc<[TipLine]>,
-    pub band: Option<Arc<str>>,
+    pub band: Option<Arc<[Arc<str>]>>,
     pub collect: Option<Collect>,
 }
 
@@ -1143,7 +1193,7 @@ impl TableModel {
         use widget_data::body::{EmptyReason, Refusal};
         let spec = self.spec();
         if let Some(reason) = &spec.refused {
-            let refusal = Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() };
+            let refusal = Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.clone(), detail: reason.to_string() };
             return Some(widget_data::Body::Refused { refusal });
         }
         let rows = !self.is_empty() && super::order::shown_rows(&self.rows, self.hour).is_none_or(|v| v.contains(&true));
@@ -1434,10 +1484,11 @@ impl Codec for Empty {
     fn encode(&self, w: &mut Writer) {
         w.str(&self.message);
         w.bool(self.unavailable);
+        w.opt(&self.unfiltered, |w, message| w.str(message));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Empty { message: r.str()?, unavailable: r.bool()? })
+        Ok(Empty { message: r.str()?, unavailable: r.bool()?, unfiltered: r.opt(Reader::str)? })
     }
 }
 
@@ -1467,7 +1518,7 @@ impl Codec for TableSpec {
         w.bool(self.emphasis);
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.empty, |w, e| e.encode(w));
-        opt_str(w, &self.refused);
+        w.opt(&self.refused, |w, why| why.encode(w));
         opt_str(w, &self.end_note);
         opt_str(w, &self.title);
         w.opt(&self.paged, |w, p| {
@@ -1517,7 +1568,7 @@ impl Codec for TableSpec {
             emphasis: r.bool()?,
             warnings: r.list(Reader::str)?.into(),
             empty: r.opt(Empty::decode)?,
-            refused: read_opt_str(r)?,
+            refused: r.opt(widget_data::missing::Missing::decode)?,
             end_note: read_opt_str(r)?,
             title: read_opt_str(r)?,
             paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
@@ -1560,10 +1611,11 @@ impl Codec for TipLine {
         w.bool(self.indent);
         w.bool(self.divider);
         w.bool(self.strong);
+        w.opt(&self.restates, |w, restates| restates.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()? })
+        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()?, restates: r.opt(Restates::decode)? })
     }
 }
 
@@ -1587,7 +1639,7 @@ impl Codec for RowInfo {
         opt_str(w, &self.tip_title);
         opt_str(w, &self.tip_note);
         list(w, &self.tips);
-        opt_str(w, &self.band);
+        w.opt(&self.band, |w, names| w.list(names, |w, name| w.str(name)));
         w.opt(&self.collect, |w, c| {
             w.str(&c.into);
             w.str(&c.option);
@@ -1615,7 +1667,7 @@ impl Codec for RowInfo {
             tip_title: read_opt_str(r)?,
             tip_note: read_opt_str(r)?,
             tips: arc_list(r)?,
-            band: read_opt_str(r)?,
+            band: r.opt(|r| r.list(Reader::str).map(Arc::from))?,
             collect: r.opt(|r| Ok(Collect { into: r.str()?, option: r.str()? }))?,
         })
     }

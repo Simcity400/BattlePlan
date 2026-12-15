@@ -15,7 +15,7 @@ fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let spec = model.spec();
     let reason = spec.refused.as_ref()?;
     widget_core::missing::met(reason, None, Some(model.hour));
-    let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } };
+    let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.clone(), detail: reason.to_string() } };
     Some((body, StateText { title: Some(widget_core::missing::BLANK_VALUE.to_owned()), ..StateText::default() }))
 }
 

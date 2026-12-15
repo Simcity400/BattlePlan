@@ -169,7 +169,7 @@ impl Encode for Rest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attrs {
     columns: Vec<Column>,
-    missing: Option<Arc<str>>,
+    missing: Option<widget_data::missing::Missing>,
     population: Population,
 }
 

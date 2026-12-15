@@ -304,15 +304,15 @@ impl Stream for Declared {
         };
         let rows = at.input(self.at);
         if let Some(why) = self.holding.refused().filter(|_| self.series.holders_first) {
-            self.out.dark(Dark::Blind(Arc::from(why)));
+            self.out.dark(Dark::Blind(Arc::from(&**why)));
             return;
         }
         if !rows.complete() {
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
+            self.out.dark(Dark::Blind(Arc::from(&*rows.refusal())));
             return;
         }
         if let Some(why) = self.holding.refused() {
-            self.out.dark(Dark::Blind(Arc::from(why)));
+            self.out.dark(Dark::Blind(Arc::from(&**why)));
             return;
         }
         match self.series.key {

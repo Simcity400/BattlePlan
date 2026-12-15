@@ -457,7 +457,7 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     let states = dataset_fixtures::states(&camp, reg, &inst);
 
     assert_eq!(top_commander_of("K00", &states[&20]), Ok(Followed::Row(handle(1).to_string())), "Varo Quill outranks Tarn Vale and admiral Ossa Brine");
-    assert_eq!(top_commander_of("K01", &states[&20]), Ok(Followed::Absent(native_land::leader_choices::NO_COMMANDER.to_owned())), "no serving commander is a known absence, not an unread fact");
+    assert_eq!(top_commander_of("K01", &states[&20]), Ok(Followed::Absent(widget_data::body::Why::phrase(native_land::leader_choices::NO_COMMANDER))), "no serving commander is a known absence, not an unread fact");
     assert_eq!(top_commander_of("K01", &states[&55]), Ok(Followed::Row(handle(4).to_string())), "Mirel Kest serves K01 after hour 50");
 
     let two = handle(2).to_string();
@@ -559,7 +559,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
 
     let Program::Stamped(views::Stamped::Card(dossier_prog)) = DOSSIER.program else { panic!("dossier is a card") };
     let run_dossier = |h: i32, given: Vec<(String, OptionValue)>| {
-        let unread = || Side::Without(Arc::from("not read in this test"));
+        let unread = || Side::Without("not read in this test".into());
         let sides = [Side::Read(Arc::new(choice_states[&h].clone())), unread(), unread(), unread(), Side::Read(Arc::new(country_states[&h].clone()))];
         let beside = Beside::new(DOSSIER.beside(), &sides);
         let opts = DOSSIER.options(given).unwrap();
@@ -620,7 +620,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     let k00 = dataset::rows::holder(countries, "K00").ok().flatten().and_then(|row| countries.cell(row, countries.column(dataset::NAME.key)?).text().and_then(TextValue::text).map(|n| n.as_str().to_owned())).expect("K00 is named");
     assert!(standing.starts_with(&format!("{k00} \u{b7} ")) && standing.contains("\u{2605} "), "the heading names the country, rank and skill: {standing}");
     let unnamed = {
-        let sides = [Side::Read(Arc::new(choice_states[&35].clone())), Side::Read(Arc::new(names_states[&35].clone())), Side::Read(Arc::new(career_states[&35].clone())), Side::Without(Arc::from("not read in this test"))];
+        let sides = [Side::Read(Arc::new(choice_states[&35].clone())), Side::Read(Arc::new(names_states[&35].clone())), Side::Read(Arc::new(career_states[&35].clone())), Side::Without("not read in this test".into())];
         let opts = TIMELINE.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
         (tl_prog.project)(&opts, &Slice { window: Arc::clone(&window), through: 35 }, &Beside::new(TIMELINE.beside(), &sides), 35).unwrap()
     };

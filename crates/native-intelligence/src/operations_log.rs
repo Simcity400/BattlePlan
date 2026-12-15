@@ -522,7 +522,7 @@ impl OperationsLog {
             return (Cell::Text(TextValue::NotRecorded(reason(NO_PARTY))), None);
         };
         if holding.refused().is_some() {
-            return (Cell::Text(TextValue::NotRecorded(reason(holding.refused().unwrap_or(NO_PARTY)))), None);
+            return (Cell::Text(TextValue::NotRecorded(reason(holding.refused().map_or(NO_PARTY, |why| why.as_str())))), None);
         }
         let slot = self
             .links_complete

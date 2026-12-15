@@ -894,7 +894,7 @@ fn invariant_1_shown_says_what_it_is(run: &mut Run, widget: usize, s: &Shown, at
         Body::NotRecorded { reason, .. } => {
             let state = told.and_then(|t| t.exact(hour)).ok_or_else(|| format!("not recorded at {hour} from {told:?}"))?;
             let expected = if state.missing().is_some() { Some(format!("hour {hour} is not recorded")) } else { run.refusal(widget, state, hour) };
-            if !recorded(hour) || expected.is_none() || *reason != expected {
+            if !recorded(hour) || expected.is_none() || reason.as_ref().map(|why| why.as_str()) != expected.as_deref() {
                 return Err(format!("not recorded at {hour} says {reason:?} where {expected:?}"));
             }
             if s.chip != Some(TimeChip::Live { playing }) || !undrawn {

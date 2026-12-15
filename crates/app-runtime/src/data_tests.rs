@@ -293,6 +293,45 @@ fn army_table(rows: &[(&str, widget_core::model::Cell)]) -> std::sync::Arc<datas
 }
 
 #[test]
+fn a_table_read_in_part_says_so_in_json_and_csv_with_no_value() {
+    use widget_core::model::Cell;
+    let mut state = (*army_table(&[("AAA", Cell::Value(widget_core::Value::known(widget_core::Fixed::from(5))))])).clone();
+    state.missing = Some(widget_core::missing::Missing::part("Divisions were read in part at this hour"));
+    let instance = super::instance("land.army", &[]).unwrap();
+    let mut store = Store(vec![("land.army", std::sync::Arc::new(state))], vec![]);
+    let json = read(&mut store, "land.army", &at(5));
+    let missing = &json["readings"][0]["notes"]["missing"];
+    assert!(missing["partial"].is_null(), "a part read has no value: {missing}");
+    assert_eq!(json["reasons"][missing["reason"].as_u64().unwrap() as usize], "Divisions were read in part at this hour");
+    let mut csv = Vec::new();
+    super::csv(&json, &mut csv).unwrap();
+    let text = String::from_utf8(csv).unwrap();
+    assert!(text.contains(",*,*,missing,,partial: Divisions were read in part at this hour"), "the reason stays out of the value column: {text}");
+    assert_streams(&mut store, &instance, &at(5), super::PageAsk::default(), &json);
+}
+
+#[test]
+fn a_list_cell_reads_the_same_in_csv_sorted_or_not() {
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    let instance = super::instance("air.aces", &[]).unwrap();
+    let aces = instance.descriptor;
+    let mut table = Table::new(aces.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let mut cells = vec![Cell::Empty; aces.columns.len()];
+    let planes = vec![widget_core::TextValue::Known(widget_core::Text::new("Bf 109 E").unwrap()), widget_core::TextValue::NotRecorded(widget_core::Reason::new("The second design was not read").unwrap())];
+    cells[aces.columns.iter().position(|c| c.key == "aircraft").unwrap()] = Cell::List(planes.into());
+    table.push(RowKey::new("ace#1"), cells).unwrap();
+    let mut store = Store(vec![("air.aces", std::sync::Arc::new(dataset::State::new(table)))], vec![]);
+    for ask in [at(5), super::Ask { sort: Some("aircraft".to_owned()), ..at(5) }] {
+        let json = read(&mut store, instance.name(), &ask);
+        let mut csv = Vec::new();
+        super::csv(&json, &mut csv).unwrap();
+        let text = String::from_utf8(csv).unwrap();
+        assert!(text.contains(",aircraft,Bf 109 E; notRecorded,notRecorded: The second design was not read"), "a list is its items joined, in the state of the first item not recorded: {text}");
+        assert_streams(&mut store, &instance, &ask, super::PageAsk::default(), &json);
+    }
+}
+
+#[test]
 fn an_hour_that_holds_nothing_is_a_not_recorded_reading_and_the_range_goes_on() {
     use widget_core::model::Cell;
     let state = army_table(&[("AAA", Cell::Value(widget_core::Value::known(widget_core::Fixed::from(5))))]);

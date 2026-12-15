@@ -22,6 +22,7 @@ const COST_PER_LEVEL: &str = "Cost Per Level";
 const ROUTE_COST: &str = "Route Cost";
 
 pub const EMPTY: &str = "No Matching Construction Projects";
+pub const EMPTY_UNFILTERED: &str = "No Construction Projects";
 const NOT_A_FIGURE: &str = "The log holds no figure here";
 
 fn filter(options: &Options) -> Option<Filter> {
@@ -160,7 +161,7 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     t.counted(page.total, "Construction Project", "Construction Projects");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY);
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }

@@ -734,10 +734,11 @@ impl NavalLosses {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -765,9 +766,9 @@ impl Fold for NavalLosses {
         let counting = self.tracker.any_counting();
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!table.complete()).then(|| table.refused("Naval losses are")))
-            .or_else(|| (!counting).then(|| NOT_COUNTING.to_owned()));
+            .or_else(|| ((!counting).then(|| NOT_COUNTING.to_owned())).map(widget_data::missing::Missing::from));
         if let Some(why) = why {
             let dark: Arc<str> = if table.complete() || holding.refused().is_some() { Arc::from(why.as_str()) } else { Arc::from(table.refusal()) };
             self.series.dark(Dark::Blind(dark));

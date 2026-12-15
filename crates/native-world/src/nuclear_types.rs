@@ -312,7 +312,7 @@ impl Fold for NuclearTypes {
             shape = true;
             all = true;
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!nukes.complete()).then(|| nukes.refused("Nuclear stockpiles are")));
+        let why = holding.refused().cloned().or_else(|| (!nukes.complete()).then(|| nukes.refused("Nuclear stockpiles are")));
         if let Some(why) = why {
             if !self.refused || self.shown.missing() != Some(why.as_str()) {
                 self.shown.clear();
@@ -322,7 +322,7 @@ impl Fold for NuclearTypes {
                 self.index.clear();
                 self.incomplete.clear();
                 self.unplaced = None;
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
             }
             return;
@@ -334,8 +334,8 @@ impl Fold for NuclearTypes {
             shape = true;
         }
         let mix_refused = (!tokens.complete()).then(|| tokens.refusal());
-        if mix_refused != self.mix_refused {
-            self.mix_refused = mix_refused;
+        if mix_refused.as_ref().map(|m| m.as_str()) != self.mix_refused.as_deref() {
+            self.mix_refused = mix_refused.map(String::from);
             all = true;
             shape = true;
         }
@@ -372,7 +372,7 @@ impl Fold for NuclearTypes {
         shown.clear();
         shown.reset(columns(&NUCLEAR_TYPES));
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

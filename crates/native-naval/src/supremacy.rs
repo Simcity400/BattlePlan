@@ -745,7 +745,7 @@ impl Fold for NavalSupremacy {
             if !self.refused || control.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
             }
             self.needs_sync = false;
@@ -822,7 +822,7 @@ impl Fold for NavalSupremacy {
         *self = Self::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

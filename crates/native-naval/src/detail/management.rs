@@ -285,7 +285,7 @@ fn found(input: &In<'_>, key: u128) -> Option<u32> {
 }
 
 fn absent(input: &In<'_>, why: &str) -> String {
-    if input.complete() { why.to_owned() } else { input.refusal() }
+    if input.complete() { why.to_owned() } else { input.refusal().to_string() }
 }
 
 struct Row {
@@ -361,12 +361,13 @@ impl Management {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.designs.forget();
         self.places.forget();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 
@@ -627,9 +628,9 @@ impl Management {
                 Err(why) => Value::NotRecorded(reason(&why)),
             };
             let complete = |input: &In<'_>| if input.complete() { Ok(()) } else { Err(input.refusal()) };
-            out.value(FLEETS, collection(complete(&fleets), fleet_count.get(&slot)));
-            out.value(TASK_FORCES, collection(complete(&tasks), task_count.get(&slot)));
-            out.value(PORTS, collection(complete(&bases).and(complete(&repairs)), port_count.get(&slot)));
+            out.value(FLEETS, collection(complete(&fleets).map_err(String::from), fleet_count.get(&slot)));
+            out.value(TASK_FORCES, collection(complete(&tasks).map_err(String::from), task_count.get(&slot)));
+            out.value(PORTS, collection(complete(&bases).and(complete(&repairs)).map_err(String::from), port_count.get(&slot)));
             rows.insert(Id::Country(slot), (country_key(slot), out.cells));
         }
 
@@ -649,7 +650,7 @@ impl Fold for Management {
         let held = at.holders();
         let holding = held.holding();
         let links = at.input(DESIGNS + 3);
-        let why = holding.refused().map(str::to_owned).or_else(|| (!links.complete()).then(|| links.refusal()));
+        let why = holding.refused().cloned().or_else(|| (!links.complete()).then(|| links.refusal()));
         if let Some(why) = why {
             if !self.refused || at.input(0).moved || links.moved {
                 self.refuse(&why);

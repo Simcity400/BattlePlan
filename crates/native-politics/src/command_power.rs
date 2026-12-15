@@ -185,9 +185,9 @@ impl Stream for CommandPower {
 
         let next_countries = (!countries.complete()).then(|| countries.refusal());
         let next_stability = (!stability.complete()).then(|| stability.refusal());
-        let refusal_changed = next_countries != self.countries_refusal || next_stability != self.stability_refusal;
-        self.countries_refusal = next_countries;
-        self.stability_refusal = next_stability;
+        let refusal_changed = next_countries.as_ref().map(|m| m.as_str()) != self.countries_refusal.as_deref() || next_stability.as_ref().map(|m| m.as_str()) != self.stability_refusal.as_deref();
+        self.countries_refusal = next_countries.map(String::from);
+        self.stability_refusal = next_stability.map(String::from);
 
         if let Some(why) = self.holding.refused() {
             self.out.dark(Dark::Blind(Arc::from(why)));

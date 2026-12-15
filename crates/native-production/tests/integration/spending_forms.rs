@@ -142,7 +142,7 @@ fn military_factory_spending_puts_conversions_inside_each_equipment_type_and_cou
     cells[at("ic")] = widget_data::model::Cell::Value(ic(60_000));
     table.push(RowKey::from("KRR#0/t8/v1002/l5/v900"), cells).unwrap();
     let conversions = State { table, missing: None, population: dataset::rows::Population::default() };
-    let sides = [Side::Without(Arc::from("not read")), Side::Without(Arc::from("not read")), Side::Read(Arc::new(conversions))];
+    let sides = [Side::Without("not read".into()), Side::Without("not read".into()), Side::Read(Arc::new(conversions))];
     assert_eq!(FACTORY_PARTS.beside()[2].dataset.name, LINES.name);
     let options = FACTORY_PARTS.options(krr.iter().map(|(k, v)| ((*k).to_owned(), v.clone()))).unwrap();
     let Program::Stamped(views::Stamped::Breakdown(program)) = FACTORY_PARTS.program else { panic!("a breakdown") };

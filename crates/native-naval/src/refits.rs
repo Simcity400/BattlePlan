@@ -164,13 +164,14 @@ impl Refits {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.on_refit.clear();
         self.forces.clear();
         self.designs.forget();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 
@@ -281,7 +282,7 @@ impl Fold for Refits {
         let inputs = [(at.input(PROGRESS_IN), TableId::NavalRefitProgress), (at.input(LINES), TableId::ProductionLines), (at.input(LINKS), TableId::CountryLinks)];
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| inputs.iter().find(|(input, _)| !input.complete()).map(|(input, _)| input.refused("Refits are")));
         if let Some(why) = why {
             if !self.refused || holders_in.moved || inputs.iter().any(|(input, _)| input.moved) {

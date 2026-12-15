@@ -295,17 +295,29 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         _ if model.spec.0.form == crate::model::Form::Race => (flag(c.art), flag(c.opp_art)),
         _ => (flag(c.art), None),
     };
-    let seen = placed.map_or_else(|| widget_core::tooltip::Seen::of(None::<&str>), |p| seen(p, &title, cell(t, i, c.rank).int(), facts.readout.printed())).at(model.hour);
+    let seen = placed.map_or_else(widget_core::tooltip::Seen::new, |p| seen(p, &title, cell(t, i, c.rank).int(), facts.readout.printed())).at(model.hour);
     Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(main, pair).beyond(&seen))
 }
 
 fn seen(p: &layout::Placed, title: &str, rank: Option<i64>, readout: Option<String>) -> widget_core::tooltip::Seen {
+    use crate::facts::{READOUT, RANK, fact};
     let shows = |field: layout::Field| p.marks.iter().any(|m| matches!(m, Mark::Shown { field: f, shown: widget_core::Shown::Exact } if *f == field));
     let whole = !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text.truncated));
-    let rank = rank.filter(|_| shows(layout::Field::Rank)).map(|n| [n.to_string(), format!("={n}")]);
-    let name = (whole && shows(layout::Field::Name)).then(|| title.to_owned());
     let shares = p.marks.iter().any(|m| matches!(m, Mark::Shown { field: layout::Field::Share(_), .. }));
-    let printed = p.printed.iter().filter(|said| whole && !shares && !said.is_empty()).cloned().chain(p.said.iter().cloned());
-    let readout = readout.filter(|_| whole && shows(layout::Field::Readout));
-    widget_core::tooltip::Seen::of(printed.chain(name).chain(rank.into_iter().flatten()).chain(readout))
+    let mut seen = widget_core::tooltip::Seen::new();
+    if whole && !shares {
+        seen.extend(&p.printed);
+    }
+    seen.extend(&p.said);
+    if whole && shows(layout::Field::Name) {
+        seen.shows(widget_core::tooltip::Of::name(), title);
+    }
+    if let Some(n) = rank.filter(|_| shows(layout::Field::Rank)) {
+        seen.shows(fact(RANK), n.to_string());
+        seen.shows(fact(RANK), format!("={n}"));
+    }
+    if let Some(readout) = readout.filter(|_| whole && shows(layout::Field::Readout)) {
+        seen.shows(fact(READOUT), readout);
+    }
+    seen
 }

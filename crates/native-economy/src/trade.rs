@@ -278,7 +278,8 @@ impl Trade {
         cols
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
@@ -289,8 +290,8 @@ impl Trade {
         }
         self.keys.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn deal(&self, flows_in: &In<'_>, slot: u32) -> Deal {
@@ -414,7 +415,7 @@ impl Fold for Trade {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!flows_in.complete()).then(|| flows_in.refused("Trade flows are")));
         if let Some(why) = why {
             self.refuse(why);

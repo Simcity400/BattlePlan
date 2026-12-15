@@ -20,6 +20,7 @@ pub mod col {
     pub const METER: &str = "meter";
     pub const FIGURE: &str = "figure";
     pub const FIGURE_LABEL: &str = "figure.label";
+    pub const FIGURE_LED: &str = "figure.led";
     pub const STATE: &str = "state";
     pub const STATE_MARK: &str = "state.mark";
     pub const GUTTER: &str = "gutter";
@@ -326,7 +327,7 @@ enum Kind {
 
 fn kind_of(key: &str) -> Option<Kind> {
     Some(match key {
-        col::KIND | col::STATE_MARK | col::LOOK => Kind::Int,
+        col::KIND | col::STATE_MARK | col::LOOK | col::FIGURE_LED => Kind::Int,
         col::FLAG | col::ART | col::SUB_ART => Kind::Art,
         col::METER => Kind::Key,
         col::DATE => Kind::Date,
@@ -361,6 +362,7 @@ fn holds(kind: RowKind, key: &str) -> bool {
                 | col::METER
                 | col::FIGURE
                 | col::FIGURE_LABEL
+                | col::FIGURE_LED
                 | col::STATE
                 | col::STATE_MARK
                 | col::DETAIL
@@ -393,6 +395,7 @@ pub const BASE: &[&str] = &[
     col::METER,
     col::FIGURE,
     col::FIGURE_LABEL,
+    col::FIGURE_LED,
     col::STATE,
     col::STATE_MARK,
     col::GUTTER,
@@ -416,6 +419,7 @@ fn label_of(key: &str) -> &'static str {
         col::METER => "Meter",
         col::FIGURE => "Figure",
         col::FIGURE_LABEL => "Figure label",
+        col::FIGURE_LED => "Figure led by its label",
         col::STATE => "State",
         col::STATE_MARK => "State mark",
         col::GUTTER => "Label",
@@ -733,7 +737,7 @@ struct Item {
     date: Option<Cell>,
     place: Option<TextValue>,
     meter: bool,
-    figure: Option<(TextValue, TextValue)>,
+    figure: Option<(TextValue, TextValue, bool)>,
     state: Option<(StateMark, TextValue)>,
     detail: Option<Text>,
     look: ItemLook,
@@ -785,7 +789,12 @@ impl ItemMut<'_> {
     }
 
     pub fn figure(self, label: &str, text: TextValue) -> Self {
-        self.item.figure = Some((named(label), text));
+        self.item.figure = Some((named(label), text, false));
+        self
+    }
+
+    pub fn figure_led(self, label: &str, text: TextValue) -> Self {
+        self.item.figure = Some((named(label), text, true));
         self
     }
 
@@ -1079,9 +1088,12 @@ impl CardBuilder {
                     if meter {
                         cells[at(col::METER)] = Cell::Key(key.clone());
                     }
-                    if let Some((label, f)) = figure {
+                    if let Some((label, f, led)) = figure {
                         cells[at(col::FIGURE_LABEL)] = Cell::Text(label);
                         cells[at(col::FIGURE)] = Cell::Text(f);
+                        if led {
+                            cells[at(col::FIGURE_LED)] = Cell::Int(1);
+                        }
                     }
                     if let Some((mark, words)) = state {
                         cells[at(col::STATE_MARK)] = Cell::Int(mark.code());

@@ -690,7 +690,7 @@ impl Spending {
             || self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
     }
 
-    fn refuse_read(&mut self, why: &str) {
+    fn refuse_read(&mut self, why: widget_data::missing::Missing) {
         self.missed.insert(STALE, ());
         self.refuse(why);
     }
@@ -699,7 +699,8 @@ impl Spending {
         self.missed.contains_key(&STALE) || self.missed.contains_key(&UNREAD)
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.keyed.clear();
         self.unplaced.clear();
@@ -708,7 +709,7 @@ impl Spending {
         self.id_to_slot.clear();
         self.lines_unknown = None;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.designs.forget();
         self.design_parts.clear();
         self.kinds.forget();
@@ -1047,13 +1048,13 @@ impl Fold for Spending {
         let changed = self.designs.changes(at, held);
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
-            return self.refuse_read(&why);
+            return self.refuse_read(why);
         }
         for input in [TOTALS, COUNTRIES, COVERAGE] {
             let read = at.input(input);
             if !read.complete() {
                 let why = read.refusal();
-                return self.refuse_read(&why);
+                return self.refuse_read(why);
             }
         }
         let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));

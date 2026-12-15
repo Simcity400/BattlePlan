@@ -142,10 +142,11 @@ impl AdvisorModifiers {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.listed.clear();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -157,7 +158,7 @@ impl Fold for AdvisorModifiers {
         let why = self
             .book
             .refusal()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!roles.complete()).then(|| roles.refused("Advisor roles are")));
         if let Some(why) = why {
             if !self.refused || restated || roles.moved {

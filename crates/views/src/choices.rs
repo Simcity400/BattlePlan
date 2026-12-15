@@ -53,14 +53,14 @@ fn spec(option: &OptionSpec) -> Result<&'static Choices, String> {
     option.kind.choices().ok_or_else(|| format!("The option {} is not a choice of the recording's rows", option.name))
 }
 
-fn rows<'s>(option: &OptionSpec, choices: &Choices, beside: &Beside<'s>) -> Result<&'s State, String> {
+fn rows<'s>(option: &OptionSpec, choices: &Choices, beside: &Beside<'s>) -> Result<&'s State, widget_data::missing::Missing> {
     match beside.of(choices.dataset) {
         Some(Side::Read(state)) => match &state.missing {
-            Some(why) => Err(why.to_string()),
+            Some(why) => Err(why.clone()),
             None => Ok(state.as_ref()),
         },
-        Some(Side::Without(why)) => Err(why.to_string()),
-        None => Err(format!("This view takes its {} choices from {}, and it was not read", option.label.to_lowercase(), choices.dataset.name)),
+        Some(Side::Without(why)) => Err(why.clone()),
+        None => Err(format!("This view takes its {} choices from {}, and it was not read", option.label.to_lowercase(), choices.dataset.name).into()),
     }
 }
 
@@ -352,7 +352,7 @@ mod tests {
         let (country, skill) = (t.column("country").unwrap(), t.column("skill").unwrap());
         let tag = |row: usize| t.cell(row, country).text().and_then(TextValue::text).map(|text| text.as_str().to_owned()).unwrap_or_default();
         let best = (0..t.len()).filter(|&row| scope.holds(&tag(row))).max_by_key(|&row| t.cell(row, skill).value().and_then(widget_data::Value::measured));
-        Ok(best.map_or_else(|| Followed::Absent("no leader in the scope".to_owned()), |row| Followed::Row(t.rows()[row].key.as_str().to_owned())))
+        Ok(best.map_or_else(|| Followed::Absent(widget_data::body::Why::phrase("no leader in the scope")), |row| Followed::Row(t.rows()[row].key.as_str().to_owned())))
     }
 
     static TOP_LEADER: Choices = Choices {

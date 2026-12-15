@@ -5,7 +5,7 @@ use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
-use widget_data::date::{format_date_time, format_day};
+use widget_data::date::{format_date_time, same_day};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Text, TextValue, Value};
 use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
@@ -47,7 +47,7 @@ fn dated(hour: i64) -> TextValue {
 
 fn tips(cells: &[Cell], born: i32, when: i32) -> Vec<TipLine> {
     let mut lines = Vec::new();
-    if format_day(born) != format_day(when) {
+    if !same_day(born, when) {
         lines.push(TipLine::text(OBSERVED, dated(i64::from(born))));
     }
     if let Cell::Int(after) = cells[division_log::AFTER] {

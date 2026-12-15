@@ -551,7 +551,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let mut lane = b.lane(&lane_key, known(&format!("Slot {}", slot_index + 1)));
         lane = match &now {
             Some((name, _, art)) => {
-                let sub = lane.sub(researching(name, live_progress.get(&slot_index).map(String::as_str)));
+                let sub = lane.sub(researching(name, live_progress.get(&slot_index).map(String::as_str))).sub_names(name.clone());
                 match art {
                     Some(art) => sub.sub_icon(art.clone()),
                     None => sub,

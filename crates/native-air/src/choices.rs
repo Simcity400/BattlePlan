@@ -243,7 +243,7 @@ impl Fold for LossChoices {
             if !self.stale || !self.shown.is_missing() || table.moved {
                 self.forget();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(table.refused(self.axis.subject()))));
+                self.shown.refuse(Some(table.refused(self.axis.subject())));
             }
             return;
         }
@@ -268,7 +268,7 @@ impl Fold for LossChoices {
     fn gap(&mut self, why: &str) {
         self.forget();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

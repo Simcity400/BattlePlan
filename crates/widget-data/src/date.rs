@@ -114,6 +114,14 @@ pub fn format_day(hour: i32) -> String {
     }
 }
 
+pub fn same_day(a: i32, b: i32) -> bool {
+    match (clock(a), clock(b)) {
+        (Some(a), Some(b)) => (a.year, a.month, a.day) == (b.year, b.month, b.day),
+        (None, None) => a == b,
+        _ => false,
+    }
+}
+
 pub fn format_game_day(hour: i32) -> String {
     game_date(hour).map_or_else(|| unknown_hour(hour), format_date)
 }

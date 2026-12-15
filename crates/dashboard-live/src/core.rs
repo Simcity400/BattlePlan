@@ -166,8 +166,8 @@ impl Content {
         }
     }
 
-    pub fn missing(&self) -> Option<String> {
-        self.table().and_then(|state| state.missing.as_ref().map(ToString::to_string))
+    pub fn missing(&self) -> Option<widget_data::missing::Missing> {
+        self.table().and_then(|state| state.missing.clone())
     }
 }
 
@@ -190,7 +190,7 @@ pub enum Found {
 }
 
 fn gapped(gap: &Gap) -> Body {
-    Body::NotRecorded { reason: Some(gap.reason.to_string()), span: Some(widget_data::body::Span { first: gap.first, last: gap.last }) }
+    Body::NotRecorded { reason: Some(gap.reason.to_string().into()), span: Some(widget_data::body::Span { first: gap.first, last: gap.last }) }
 }
 
 #[derive(Clone, Debug, Default)]

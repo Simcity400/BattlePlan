@@ -37,11 +37,11 @@ enum Capacity {
 fn capacities(beside: &Beside<'_>) -> Result<HashMap<String, (Value, Value, bool)>, Arc<str>> {
     let state = match beside.of(&AGENCIES) {
         Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(Arc::from(why.as_ref())),
+        Some(Side::Without(why)) => return Err(Arc::from(why)),
         None => return Err(Arc::from(NO_AGENCIES)),
     };
     if let Some(why) = &state.missing {
-        return Err(Arc::from(why.as_ref()));
+        return Err(Arc::from(why.as_str()));
     }
     let t = &state.table;
     let (Some(active), Some(maximum), Some(status)) = (t.column("active"), t.column("maximum"), t.column("status")) else { return Err(Arc::from(NO_AGENCIES)) };

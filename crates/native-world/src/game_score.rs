@@ -94,8 +94,7 @@ fn factor(beside: &Beside<'_>, key: &str) -> Option<String> {
     if exact == Fixed::integer(1) {
         return None;
     }
-    let text = exact.to_string();
-    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
+    let text = widget_data::format::format_exact(exact, &Format::Amount).ok()?;
     Some(format!("\u{d7}{text}"))
 }
 

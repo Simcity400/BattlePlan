@@ -16,7 +16,7 @@ use crate::faction_pools::reject_scripted;
 use crate::factions::{FACTION, columns, key, link, text};
 
 pub const SECTION: ColumnSpec = ColumnSpec::new("section", CellKind::Text, "Which section of the card the row belongs to: rule or upgrade");
-pub const SUBTITLE: ColumnSpec = ColumnSpec::new("subtitle", CellKind::Text, "Where the upgrade comes from: Shared doctrine, Shared programme, Faction minimum, or member upgrade group");
+pub const SUBTITLE: ColumnSpec = ColumnSpec::new("subtitle", CellKind::List, "Where the upgrade comes from, in parts: Shared doctrine, Shared programme, Faction minimum and its upgrade group, or the member and its upgrade group");
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour when the rule or upgrade began, or why when it began is not recorded").label("Since");
 
 pub const RULE_SECTION: &str = "rule";
@@ -352,17 +352,34 @@ fn member_label(key: &NameKey, name_of: impl FnOnce(&str) -> TextValue) -> Optio
     })
 }
 
+const SHARED_PROGRAMME: &str = "Shared programme";
+const SHARED_DOCTRINE: &str = "Shared doctrine";
+const FACTION_MINIMUM: &str = "Faction minimum";
+const BLANK_PART: &str = "This part of the subtitle is blank in the recording";
+
+fn parts<const N: usize>(labels: [LabelPart; N]) -> Cell {
+    Cell::List(
+        labels
+            .into_iter()
+            .map(|label| match label {
+                LabelPart::Known(said) => Text::new(said).map_or_else(|_| TextValue::NotRecorded(reason(BLANK_PART)), TextValue::Known),
+                LabelPart::Degraded(said, why) => match Text::new(said) {
+                    Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
+                    Err(_) => TextValue::NotRecorded(why),
+                },
+                LabelPart::Pending(why) => TextValue::Pending(why),
+            })
+            .collect(),
+    )
+}
+
 fn subtitle_cell(names: &Names, definitions: &Definitions, name_of: impl FnOnce(&str) -> TextValue, key: &NameKey) -> Option<Cell> {
     Some(match key.list() {
         [NameKey::Code(SUB_NONE)] => Cell::Empty,
-        [NameKey::Code(SUB_PROGRAMME)] => text("Shared programme"),
-        [NameKey::Code(SUB_DOCTRINE)] => text("Shared doctrine"),
-        [NameKey::Code(SUB_MINIMUM), group] => FactionRules::subtitle("Faction minimum", None, group_label(names, definitions, group.spelled()?)),
-        [NameKey::Code(SUB_MEMBER), member, group] => match member_label(member, name_of)? {
-            LabelPart::Known(label) => FactionRules::subtitle(&label, None, group_label(names, definitions, group.spelled()?)),
-            LabelPart::Degraded(label, why) => FactionRules::subtitle(&label, Some(&why), group_label(names, definitions, group.spelled()?)),
-            LabelPart::Pending(why) => Cell::Text(TextValue::Pending(why)),
-        },
+        [NameKey::Code(SUB_PROGRAMME)] => parts([LabelPart::Known(SHARED_PROGRAMME.to_owned())]),
+        [NameKey::Code(SUB_DOCTRINE)] => parts([LabelPart::Known(SHARED_DOCTRINE.to_owned())]),
+        [NameKey::Code(SUB_MINIMUM), group] => parts([LabelPart::Known(FACTION_MINIMUM.to_owned()), group_label(names, definitions, group.spelled()?)]),
+        [NameKey::Code(SUB_MEMBER), member, group] => parts([member_label(member, name_of)?, group_label(names, definitions, group.spelled()?)]),
         _ => return None,
     })
 }
@@ -479,21 +496,6 @@ impl FactionRules {
         Spelled::of(&found, group).key()
     }
 
-    fn subtitle(left: &str, left_why: Option<&Reason>, group: LabelPart) -> Cell {
-        let (right, right_why) = match group {
-            LabelPart::Known(s) => (s, None),
-            LabelPart::Degraded(s, why) => (s, Some(why)),
-            LabelPart::Pending(why) => return Cell::Text(TextValue::Pending(why)),
-        };
-        let joined = format!("{left} \u{00b7} {right}");
-        match (Text::new(joined), left_why.cloned().or(right_why)) {
-            (Ok(text), None) => Cell::Text(TextValue::Known(text)),
-            (Ok(text), Some(why)) => Cell::Text(TextValue::Partial { text, reason: why, bound: Bound::Partial }),
-            (Err(_), Some(why)) => Cell::Text(TextValue::NotRecorded(why)),
-            (Err(_), None) => Cell::Empty,
-        }
-    }
-
     fn programme_name(&mut self, reference: u64, pp: &In<'_>, projects: &In<'_>, links: &In<'_>, tokens: &In<'_>, held: &Holders) -> Option<(Option<u32>, TextValue, NameKey)> {
         let unread = |why: &str| (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(PROGRAMME), NameKey::Recorded(Arc::from(why))]));
         if !pp.complete() {
@@ -553,9 +555,10 @@ impl FactionRules {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -684,7 +687,7 @@ impl Fold for FactionRules {
                 let fk = key(faction);
                 rows.insert(
                     (2, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared programme"), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_PROGRAMME, [])])),
+                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), parts([LabelPart::Known(SHARED_PROGRAMME.to_owned())]), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_PROGRAMME, [])])),
                 );
             }
         }
@@ -782,7 +785,7 @@ impl Fold for FactionRules {
                 let (name, name_key) = self.spelled_name(&tokens_in, token, DOCTRINE);
                 rows.insert(
                     (5, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared doctrine"), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_DOCTRINE, [])])),
+                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), parts([LabelPart::Known(SHARED_DOCTRINE.to_owned())]), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_DOCTRINE, [])])),
                 );
             }
         }

@@ -461,12 +461,12 @@ impl Stream for LandBattleLinksFold {
             if state.lead_tag.is_none() {
                 if state.lead_slot.is_none() {
                     if !sides.complete() {
-                        state.lead_missing = Some(sides.refusal());
+                        state.lead_missing = Some(sides.refusal().to_string());
                     } else if let Some(sr) = sides.find(u128::from(combat)) {
                         let primary = sides.u32s(self.fields.sides_attacker_primary, sr).and_then(Result::ok).unwrap_or_default();
                         if let Some(&raw_owner) = primary.first() {
                             if !links.complete() {
-                                state.lead_missing = Some(links.refusal());
+                                state.lead_missing = Some(links.refusal().to_string());
                             } else if let Some(lr) = links.find(u128::from(raw_owner))
                                 && let Some(slot) = links
                                     .number(self.fields.link_slot, lr)
@@ -487,7 +487,7 @@ impl Stream for LandBattleLinksFold {
                 }
                 if let Some(slot) = state.lead_slot {
                     if let Some(why) = self.holding.refused() {
-                        state.lead_missing = Some(why.to_owned());
+                        state.lead_missing = Some(why.to_owned().to_string());
                     } else {
                         match self.holding.holder(slot) {
                             Some(Holder::One { tag, .. }) if !tag.is_empty() => {

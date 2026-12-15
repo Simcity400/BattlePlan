@@ -492,7 +492,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let key = target.row()?;
     let anchor = line_anchor(&order::LineId::Row(key.clone()));
     if crate::feed::of(model).is_some() {
-        return crate::feed::tooltip(model, target, anchor, l.placed(key).map_or(&[][..], |p| &p.said));
+        return crate::feed::tooltip(model, target, anchor, &l.placed(key).map_or_else(widget_core::tooltip::Seen::new, |p| p.said.clone()));
     }
     let row = model.rows.position(key)?;
     let info = model.rows.info(row);
@@ -517,8 +517,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         })
     });
     let mut listed = Vec::new();
-    let mut said: Vec<String> = Vec::new();
-    let mut named_cells: Vec<String> = Vec::new();
+    let mut seen = widget_core::tooltip::Seen::new().at(model.hour);
     let sorted = l.sort.map(|(c, _)| usize::from(c)).filter(|&c| c > 0 && c < model.columns().len());
     for column in sorted.into_iter().chain((1..model.columns().len()).filter(|&c| Some(c) != sorted)) {
         let look = model.look(column);
@@ -536,9 +535,18 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let whole = out(column).is_some_and(|o| !o.partial);
         let shown_whole = whole && !focus;
         let cell = facts::compose(model, row, column, None);
-        let drawn: Vec<String> = if whole { cell.items().into_iter().map(|item| item.text().drawn.clone()).collect() } else { Vec::new() };
-        named_cells.extend(drawn.iter().map(|text| format!("{} {text}", model.columns()[column].label)));
-        said.extend(drawn.iter().cloned());
+        if whole {
+            for item in cell.items() {
+                seen.shows(crate::facts::item_fact(cell.key, item.field), item.text().drawn.clone());
+            }
+        }
+        if column == crate::model::INFO + 1
+            && out(column).is_some_and(|o| o.sub_whole)
+            && let crate::model::TableCell::Who(w) = model.rows().cell(row, column)
+            && let Some(sub) = &w.sub
+        {
+            seen.shows(widget_core::tooltip::Of::sub(), name_of(sub).drawn);
+        }
         if !shown_whole && let Some(pair) = pair_row(&cell, look.led) {
             listed.push(pair);
             continue;
@@ -557,14 +565,12 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             .filter(|tip| !shown_whole || !tip.value.is_missing());
         listed.extend(tips.map(|tip| tip.seen(false)));
     }
-    let seen = widget_core::tooltip::Seen::of(said).at(model.hour);
     rows.extend(listed.into_iter().map(|row| {
         let dated = seen.dated(&row);
         row.seen(dated)
     }));
-    let pairs = widget_core::tooltip::Seen::of(&named_cells);
     rows.extend(info.tips.iter().map(facts::tip_line).map(|row| {
-        let shown = pairs.shows(&row) || seen.dated(&row);
+        let shown = seen.shows_row(&row) || seen.dated(&row);
         row.seen(shown)
     }));
     let art = match model.rows().cell(row, crate::model::INFO + 1) {
@@ -576,7 +582,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         Some((_, (flag, other))) => (Some(widget_core::tooltip::Pair::new(title.clone(), other)), Some(flag)),
         None => (None, None),
     };
-    let cut = matches!(out(crate::model::INFO + 1), Some(o) if o.partial);
+    let cut = matches!(out(crate::model::INFO + 1), Some(o) if o.partial && !o.sub_whole);
     let sub = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) if cut => w.sub.as_ref().map(|s| name_of(s).drawn).filter(|s| !s.is_empty() && *s != name.drawn),
         _ => None,
@@ -587,7 +593,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         Some(pair) => Tooltip { pair_art, ..tip.paired(pair) },
         None => tip,
     };
-    let title_seen = (named || seen.says(&tip.title)) && tip.sub.is_none();
+    let title_seen = named && tip.sub.is_none();
     Some(Tooltip { title_seen, hour_seen: info.hour.is_none(), ..tip }.told())
 }
 

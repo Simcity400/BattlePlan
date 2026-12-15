@@ -285,13 +285,14 @@ impl AirStatistics {
         self.shown.set(id, RowKey::new(format!("{slot}>{region}")), cells);
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused && self.shown.missing() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -304,7 +305,7 @@ impl Fold for AirStatistics {
         let why = if !stats.complete() {
             Some(stats.refused("Air statistics are"))
         } else if !links.complete() {
-            Some(String::from("Air statistics cannot be placed on countries at this hour"))
+            Some(widget_data::missing::Missing::from("Air statistics cannot be placed on countries at this hour"))
         } else {
             None
         };
@@ -384,7 +385,7 @@ impl Fold for AirStatistics {
         *self = Self::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

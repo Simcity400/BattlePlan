@@ -312,10 +312,10 @@ fn by_key(input: &In<'_>) -> Vec<(u32, u128)> {
 impl HourFacts {
     pub fn read(tables: &Tables<'_>, columns: &Columns) -> Result<Self, String> {
         if !tables.links.complete() {
-            return Err(tables.links.refusal());
+            return Err(tables.links.refusal().to_string());
         }
         if !tables.countries.complete() {
-            return Err(tables.countries.refusal());
+            return Err(tables.countries.refusal().to_string());
         }
         let links: HashMap<u32, u32> = tables
             .links
@@ -621,7 +621,7 @@ impl HourFacts {
 }
 
 fn complete(input: &In<'_>) -> Result<(), String> {
-    if input.complete() { Ok(()) } else { Err(input.refusal()) }
+    if input.complete() { Ok(()) } else { Err(input.refusal().to_string()) }
 }
 
 fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, countries: &[(u32, u32, &[u8])]) -> Result<Prepared, String> {
@@ -714,7 +714,7 @@ fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, co
 
 fn spelling<'a>(lexical: &In<'a>, literal: usize, token: u32) -> Result<Option<&'a [u8]>, String> {
     if !lexical.complete() {
-        return Err(lexical.refusal());
+        return Err(lexical.refusal().to_string());
     }
     Ok(lexical.find(u128::from(token)).and_then(|row| lexical.text(literal, row)))
 }

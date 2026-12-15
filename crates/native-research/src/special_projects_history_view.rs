@@ -292,6 +292,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         proj_runs.sort_by_key(|r| (r.start, r.def_id, r.key));
         let lane_key = format!("project:{local}");
         let paint = Paint::Series((ordinal % 10) as u8);
+        let named_day = live.get(&local).filter(|info| info.state == STATE_COMPLETED).and_then(|info| info.completed_at);
         let (lane_name, lane_art, lane_sub, live_pct) = match live.get(&local) {
             Some(info) => (
                 info.name.clone(),
@@ -310,8 +311,12 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             lane = lane.icon(art);
         }
         if let Some(sub) = lane_sub {
-            let _ = lane.sub(sub);
+            lane = lane.sub(sub);
+            if let Some(day) = named_day {
+                lane = lane.sub_days(day, None);
+            }
         }
+        let _ = lane;
 
         if proj_runs.is_empty()
             && let Some(info) = live.get(&local).filter(|info| info.state == STATE_COMPLETED)
