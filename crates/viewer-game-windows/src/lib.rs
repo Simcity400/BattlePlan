@@ -45,11 +45,13 @@ pub mod event_window;
 pub mod facts;
 pub mod industrial_organisation;
 mod panel;
+pub mod refusal;
 mod tooltip;
 
 pub use facts::{Art, Asked, Facts, View, Window};
 pub use panel::{Panel, PanelBytes, TipPanel};
 pub use tooltip::{Tip, TooltipArt};
+pub use viewer_native_gui::tooltip_state::{HoverState, TooltipDefines};
 
 pub const SETTLE_TICK: Tick = Tick {
     time: 10.0,
@@ -651,6 +653,13 @@ pub struct CachedWindow {
     base_bytes: u64,
     dirty_textures: bool,
     tooltip: Result<Arc<TooltipArt>, String>,
+    tooltip_defines: Result<TooltipDefines, String>,
+}
+
+fn tooltip_defines(layers: &ResolvedLayers) -> Result<TooltipDefines, String> {
+    content_reader_defines::defines::for_layers(layers)
+        .and_then(|defines| TooltipDefines::read(&defines))
+        .map_err(|error| format!("The tooltip defines are unreadable ({error}): a tooltip shows at once and keeps no screen margin."))
 }
 
 fn resolve_map_size(recorded_layers: &ResolvedLayers, warnings: &mut Vec<String>) -> [u32; 2] {
@@ -731,6 +740,10 @@ impl CachedWindow {
         pass.warm(&gpu.device, gui.effects());
         let base_bytes = textures.resident_bytes();
         let tooltip = TooltipArt::read(&gui, guis.as_ref(), Arc::clone(&localisation)).map(Arc::new);
+        let tooltip_defines = tooltip_defines(layers);
+        if let Err(why) = &tooltip_defines {
+            warnings.push(why.clone());
+        }
         Ok(Self {
             guis,
             gui,
@@ -750,6 +763,7 @@ impl CachedWindow {
             base_bytes,
             dirty_textures: false,
             tooltip,
+            tooltip_defines,
         })
     }
 
@@ -2265,6 +2279,7 @@ pub struct Composition {
     pub placeholders: Vec<GameWindowPlaceholder>,
     pub withheld: Vec<(String, String)>,
     pub tooltip: Result<Arc<TooltipArt>, String>,
+    pub tooltip_defines: Result<TooltipDefines, String>,
 }
 
 impl Composition {
@@ -3123,6 +3138,7 @@ impl Service {
             placeholders,
             withheld,
             tooltip: cached.tooltip.clone(),
+            tooltip_defines: cached.tooltip_defines.clone(),
         };
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);

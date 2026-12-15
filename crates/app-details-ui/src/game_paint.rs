@@ -31,18 +31,16 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let label_style = tokens.type_scale.get(chrome.tooltip_font);
     let body = Rect::new(0.0, 0.0, w, h);
     let shown = held.shown.as_ref().filter(|_| held.failed.is_none());
-    let note = held.note().map(str::to_owned);
-    if shown.is_none() {
+    if let Some(note) = held.unnamed() {
         b.rect(key(Hit::Body).child("placeholder"), body, &placeholder);
-        if let Some(note) = &note {
-            let shaped = text.shape(note, &tokens.type_scale.get(TypeRole::Body), Some((w - twice(pad)).max(0.0)));
-            b.text(key(Hit::Body).child("note"), Point::new(half(w - shaped.width), widget_core::ctx::baseline(0.0, h, &shaped)), &shaped, ink(chrome.quiet_ink));
-        }
+        let shaped = text.shape(note, &tokens.type_scale.get(TypeRole::Body), Some((w - twice(pad)).max(0.0)));
+        b.text(key(Hit::Body).child("note"), Point::new(half(w - shaped.width), widget_core::ctx::baseline(0.0, h, &shaped)), &shaped, ink(chrome.quiet_ink));
     }
     hits.push((body, Hit::Body));
     let value = match shown {
+        Some(_) if held.named() => held.refusal().or(held.note()).map(str::to_owned),
         Some(_) => held.shown_hour().map(hour_text),
-        None => note,
+        None => held.unnamed().or(held.note()).map(str::to_owned),
     };
     nodes.push(access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: said.clone().into_owned(), value, bounds: body });
 
@@ -91,7 +89,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     }
     f.set_clip(scene_marks::ClipId::WIDGET);
 
-    if shown.is_none() || held.own_close() {
+    if held.own_close() {
         let side = chrome.icon_button_size;
         let close = Rect::new(w - pad - side, pad, w - pad, pad + side);
         f.rect(key(Hit::Close).child("placeholder"), close, &placeholder);

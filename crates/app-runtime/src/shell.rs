@@ -2926,6 +2926,9 @@ impl Shell {
             self.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
         }
         self.details_pass(location);
+        if let Some(after) = self.games.due() {
+            self.due_for("game window tooltip", after.as_secs_f64());
+        }
         self.passes.end(Pass::Details);
         dashboard_base::stamps::first_span("first paint: frame scenes", || {
             self.paint_frame(dt);
