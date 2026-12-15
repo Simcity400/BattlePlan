@@ -1999,6 +1999,13 @@ impl BudgetQueue {
         self.cv.notify_all();
     }
 
+    fn check_aborted(&self) -> io::Result<()> {
+        if self.aborted.load(Ordering::Acquire) {
+            return Err(io::Error::other("another rebuild worker failed"));
+        }
+        Ok(())
+    }
+
     fn take_error(&self) -> io::Result<()> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = state.error.take() {
@@ -2018,7 +2025,7 @@ fn drain(queue: &BudgetQueue, cancel: Option<&AtomicBool>, run: impl Fn(&BucketT
 
 fn stopped(task: &BucketTask, payload: &(dyn std::any::Any + Send)) -> io::Error {
     let why = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("it gave no reason");
-    let forms: Vec<&str> = task.forms.iter().map(|spec| spec.name.as_str()).collect();
+    let forms: Vec<&str> = task.engaged.then_some(engagement_fold::form::NAME).into_iter().chain(task.forms.iter().map(|spec| spec.name.as_str())).collect();
     io::Error::other(format!("Rebuilding {} stopped: {why}", forms.join(", ")))
 }
 
@@ -2580,6 +2587,7 @@ fn rebuild_bucket_run<'a>(
     for hour in first..=through {
         if progress_acc == 0 {
             check_cancelled(cancel)?;
+            cfg.queue.check_aborted()?;
         }
         let is_first = hour == first;
         store.begin_hour(hour, &[])?;
