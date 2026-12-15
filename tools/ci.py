@@ -667,12 +667,9 @@ def load_weights(crates, text):
     return {name: known.get(name, median) for name in crates}
 
 
-def shard_crates(crates, names, weights, dirty, count):
-    """`names` split into `count` sorted lists, and the busiest list's cost: each crate's test
-    builds and runs, and the library build of each crate it or its workspace dependencies need
-    that is `dirty` (changed, or above a changed crate, so not fresh in the restored cache), once
-    per runner. Below the busiest runner's load, prefer reusing library builds."""
-    needs = {name: test_reach(crates, {name}) & dirty for name in names}
+def shard_crates(names, weights, needs, count):
+    """Charge each runner for its tests and once for each dirty library they need.
+    Below the busiest runner's load, prefer reusing library builds."""
     own = {name: weights[name][1] + sum(weights[dep][0] for dep in needs[name]) for name in names}
     loads, built, shards = [0] * count, [set() for _ in range(count)], [[] for _ in range(count)]
     for name in sorted(names, key=lambda name: (-own[name], name)):
@@ -685,25 +682,26 @@ def shard_crates(crates, names, weights, dirty, count):
     return [sorted(shard) for shard in shards if shard], max(loads)
 
 
-def split_crates(crates, names, weights, dirty, most, partition=None):
-    """Choose the fewest runners within LEG_SLACK of the shortest plan. Nextest can split
+def split_options(crates, names, weights, dirty, most, partition=None):
+    """The possible runner counts and their busiest loads. Nextest can split
     a long test run, paying its build cost on each runner. Keep other packages out of
     that build so their binaries only link once."""
     if not names:
         return []
+    needs = {name: test_reach(crates, {name}) & dirty for name in names}
 
     def plans(packages, budget):
         if not packages:
             yield 0, []
         for count in range(1, min(budget, len(packages)) + 1):
-            groups, load = shard_crates(crates, packages, weights, dirty, count)
+            groups, load = shard_crates(packages, weights, needs, count)
             yield load, [(group, "") for group in groups]
 
     if partition and partition.package in names:
         package = partition.package
         build, test = weights[package]
         weights = {**weights, package: (build, max(test, partition.seconds))}
-        _, full = shard_crates(crates, [package], weights, dirty, 1)
+        _, full = shard_crates([package], weights, needs, 1)
         remaining = [name for name in names if name != package]
         candidates = list(plans(names, most))
         for load, split in plans(remaining, most - 2):
@@ -713,9 +711,7 @@ def split_crates(crates, names, weights, dirty, most, partition=None):
                 candidates.append((max(load, full - partition.seconds + runtime), pieces + split))
     else:
         candidates = list(plans(names, most))
-    best = min(load for load, _ in candidates)
-    viable = [(load, split) for load, split in candidates if load <= best + LEG_SLACK]
-    return min(viable, key=lambda item: (len(item[1]), item[0]))[1]
+    return candidates
 
 
 @dataclass
@@ -908,11 +904,19 @@ def failure_report(report, beyond=()):
         root = ElementTree.fromstring(report)
     except ElementTree.ParseError:
         return None
-    passed, failures = 0, []
+    passed, failures, timings = 0, [], []
     for suite in root.iter("testsuite"):
         for case in suite.iter("testcase"):
             if case.find("skipped") is not None:
                 continue
+            binary = suite.get("name") or case.get("classname") or ""
+            test = f"{binary} {case.get('name')}"
+            try:
+                seconds = float(case.get("time") or 0)
+            except ValueError:
+                seconds = 0
+            if seconds > 0:
+                timings.append((seconds, test))
             failed = [part for part in (case.find("failure"), case.find("error")) if part is not None]
             if not failed:
                 passed += 1
@@ -920,10 +924,12 @@ def failure_report(report, beyond=()):
             output = "\n".join(filter(None, [
                 *(f"{part.get('type', '')}: {part.get('message', '')}\n{part.text or ''}" for part in failed),
                 *((part.text or "") for part in (case.find("system-out"), case.find("system-err")) if part is not None)]))
-            binary = suite.get("name") or case.get("classname") or ""
-            failures.append((f"{binary} {case.get('name')}", output))
+            failures.append((test, output))
     elapsed = f" in {root.get('time')}s" if root.get("time") else ""
     lines = [f"{passed} passed, {len(failures)} failed{elapsed}"]
+    if timings:
+        slowest = sorted(timings, reverse=True)[:5]
+        lines.append("Slowest tests: " + ", ".join(f"{test} ({seconds:.1f}s)" for seconds, test in slowest))
     outside = [test for test, _ in failures if test.split(" ", 1)[0].split("::", 1)[0] in beyond]
     if outside:
         lines.append(f"{len(outside)} of the failures are in crates beyond a pull request's scope (the changed crates and their"
@@ -1228,18 +1234,31 @@ def split_digest(split):
     return hashlib.sha256(json.dumps(split).encode()).hexdigest()[:12]
 
 
-def shards(decision, crates, table):
-    count = decision.job.shards
-    if not count:
-        return {}
-    if decision.job.kind == "command":
-        return dict.fromkeys(f"{at}/{count}" for at in range(1, count + 1))
-    if not decision.crates:
-        return {}
-    weights = load_weights(crates, table)
-    split = split_crates(crates, decision.crates, weights, decision.dirty, count, decision.job.partition)
-    digest = split_digest(split)
-    return {f"{at}/{len(split)}/{digest}": part for at, part in enumerate(split, 1)}
+def plan_shards(pipeline, decisions, crates, table):
+    """Use the fewest runners within LEG_SLACK of each job's best time. Both platforms
+    must finish, so a faster test job can use the slower one's time without adding a wait."""
+    shards, options = {}, []
+    weights = load_weights(crates or {}, table)
+    for decision in decisions:
+        job = decision.job
+        if decision.state != "run" or not job.shards:
+            continue
+        if job.kind == "command":
+            shards[job.name] = dict.fromkeys(f"{at}/{job.shards}" for at in range(1, job.shards + 1))
+        elif decision.crates:
+            graph = job_graph(crates, pipeline, job)
+            choices = split_options(graph, decision.crates, weights, decision.dirty, job.shards, job.partition)
+            options.append((job, choices, min(load for load, _ in choices)))
+    test_time = max((best for job, _, best in options if "nextest" in job.command), default=0)
+    for job, choices, best in options:
+        limit = best + LEG_SLACK
+        if "nextest" in job.command:
+            limit = max(limit, test_time)
+        viable = ((load, split) for load, split in choices if load <= limit)
+        _, split = min(viable, key=lambda item: (len(item[1]), item[0]))
+        digest = split_digest(split)
+        shards[job.name] = {f"{at}/{len(split)}/{digest}": part for at, part in enumerate(split, 1)}
+    return shards
 
 
 def leg_cache(job):
@@ -1260,10 +1279,11 @@ def matrix_legs(pipeline, decisions, crates, table):
     jobs_by_name = {job.name: job for job in pipeline.jobs}
     has_nextest = lambda names: any("nextest" in jobs_by_name[n].command for n in names if n in jobs_by_name)
     groups, legs, lint = {}, [], {}
+    shards = plan_shards(pipeline, decisions, crates, table)
     for decision in decisions:
         if decision.state != "run":
             continue
-        split = shards(decision, job_graph(crates, pipeline, decision.job), table)
+        split = shards.get(decision.job.name)
         if not split:
             groups.setdefault(decision.job.group, []).append(decision.job.name)
             continue
@@ -1324,12 +1344,15 @@ def changes(args):
     return 0
 
 
-def take_shard(pipeline, decisions, shard, crates, table):
+def take_shard(pipeline, decisions, shard, crates, table, planned=None):
+    shards = plan_shards(pipeline, decisions, crates, table)
+    if planned is not None:
+        decisions = [d for d in decisions if d.job.name in planned]
     sharded = [d for d in decisions if d.state == "run" and d.job.shards]
     if len(sharded) != 1:
         return decisions, [Outcome(shard, "fail", f"shard {shard} names {len(sharded)} sharded jobs to run, not one")]
     decision = sharded[0]
-    split = shards(decision, job_graph(crates, pipeline, decision.job), table)
+    split = shards.get(decision.job.name, {})
     if shard not in split:
         return decisions, [Outcome(decision.job.name, "fail", f"planned as shard {shard}, but this runner splits the job "
                                    f"otherwise ({', '.join(split) or 'no shards'})")]
@@ -1357,12 +1380,13 @@ def job_group(args):
     wrong = [d.job.name for d in decisions if d.job.name in planned and d.job.group != args.group]
     if wrong:
         sys.exit(f"planned jobs outside group {args.group}: {', '.join(wrong)}")
-    decisions = [d for d in decisions if d.job.name in planned]
     outcomes = unplanned_outcomes(planned, decisions)
     if args.shard:
-        decisions, refused = take_shard(ctx.pipeline, decisions, args.shard, ctx.crates, committed_weights())
+        decisions, refused = take_shard(ctx.pipeline, decisions, args.shard, ctx.crates, committed_weights(), planned)
         if refused:
             return report(outcomes + refused, f"group {args.group} shard {args.shard}")
+    else:
+        decisions = [d for d in decisions if d.job.name in planned]
     folder = Path(tempfile.mkdtemp(prefix="ci-"))
     to_run = [d for d in decisions if d.state == "run"]
     snapshot = write_snapshot(folder, ctx, values, to_run, base)
