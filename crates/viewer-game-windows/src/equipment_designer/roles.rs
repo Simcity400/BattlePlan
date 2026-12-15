@@ -50,7 +50,7 @@ pub(super) struct Dropdown<'a> {
 fn text(localisation: &Localisation, key: &str) -> Option<String> {
     localisation.get(key)?;
     let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), &[]);
-    text.ok().map(|text| crate::strip_markup(&text)).filter(|text| !text.is_empty())
+    text.ok().filter(|text| !text.is_empty())
 }
 
 impl Dropdown<'_> {

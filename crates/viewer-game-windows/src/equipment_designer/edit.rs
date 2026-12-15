@@ -1,7 +1,7 @@
 use content_reader_key_names::equipment::{CountKey, Database, DesignParts, Equipment, MissionGroup, MissionTerm, ModularPlane, ModuleDesign, ModuleProblem, ModuleSlot, ModuleXpRules, ResourcePool, StatComponents, StatGroup};
 use content_reader_localisation::localisation::{Argument, Localisation};
 use content_reader_parser::parser::{Item, Operator};
-use content_reader_script::equipment_stats::{STAT_COUNT, category_mask, category_names, stat_metadata};
+use content_reader_script::equipment_stats::{category_mask, category_names, stat_metadata};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -328,7 +328,7 @@ pub fn experience(rules: &ModuleXpRules, database: &Database, target: Option<&st
 }
 
 pub struct Composed {
-    pub stats: [i64; STAT_COUNT],
+    pub stats: Vec<i64>,
     pub missions: Vec<MissionGroup>,
     pub excluded: Vec<(String, u32)>,
     pub resources: Vec<(String, i64)>,
@@ -342,7 +342,8 @@ pub struct Plane {
 pub struct Parts<'a> {
     pub database: &'a Database,
     pub equipment: &'a Equipment,
-    pub bonuses: &'a [(usize, i64)],
+    pub stat_count: usize,
+    pub bonuses: &'a [Vec<(usize, i64)>],
     pub organisation: &'a [(usize, i64)],
     pub upgrades: &'a [(String, u8)],
     pub modules: &'a [String],
@@ -420,6 +421,7 @@ pub fn compose(parts: &Parts<'_>) -> Result<Composed, String> {
     };
     let composed = StatComponents::compose(&DesignParts {
         equipment: parts.equipment,
+        stat_count: parts.stat_count,
         bonuses: parts.bonuses,
         organisation: parts.organisation,
         upgrades: &upgrades,
@@ -445,7 +447,7 @@ pub fn compose(parts: &Parts<'_>) -> Result<Composed, String> {
 fn text(localisation: &Localisation, key: &str, args: &[(&str, Argument<'_>)]) -> Option<String> {
     localisation.get(key)?;
     let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), args);
-    text.ok().map(|text| super::super::strip_markup(&text)).filter(|text| !text.is_empty())
+    text.ok().filter(|text| !text.is_empty())
 }
 
 pub fn short_name(localisation: &Localisation, tag: &str, module: &str) -> String {
@@ -1067,7 +1069,7 @@ mod tests {
         let compose_for = |name: &str, modules: &[&str]| {
             let equipment = database.named(name).unwrap();
             let modules: Vec<String> = modules.iter().map(|module| (*module).to_owned()).collect();
-            compose(&Parts { database: &database, equipment, bonuses: &[], organisation: &[], upgrades: &[], modules: &modules, plane: false, modular_plane: None, max_resources: 3 }).unwrap()
+            compose(&Parts { database: &database, equipment, stat_count: content_reader_script::equipment_stats::STAT_COUNT, bonuses: &[], organisation: &[], upgrades: &[], modules: &modules, plane: false, modular_plane: None, max_resources: 3 }).unwrap()
         };
         let sorted = |mut resources: Vec<(String, i64)>| {
             resources.sort();
@@ -1079,6 +1081,11 @@ mod tests {
         assert_eq!(sorted(capped.resources), [("chromium".into(), 100_000), ("rubber".into(), 200_000), ("steel".into(), 400_000)], "the smallest (tungsten) is dropped to keep three, and chromium 1.5 is cut to a whole unit");
         let index = content_reader_script::equipment_stats::stat_index(b"armor_value").unwrap();
         assert_eq!(capped.stats[index], 15 * 100_000, "a module's stats add to the hull's");
+        let equipment = database.named("heavy_hull_1").unwrap();
+        let modules = vec!["bb_armor".to_owned()];
+        let wide = compose(&Parts { database: &database, equipment, stat_count: content_reader_script::equipment_stats::MAX_STAT_COUNT, bonuses: &[], organisation: &[], upgrades: &[], modules: &modules, plane: false, modular_plane: None, max_resources: 3 }).unwrap();
+        assert_eq!(wide.stats.len(), content_reader_script::equipment_stats::MAX_STAT_COUNT, "a 1.20.2 design composes all 79 of its build's stats, so an edit there leaves none undecided");
+        assert_eq!(wide.stats[index], 15 * 100_000);
     }
 
     #[test]

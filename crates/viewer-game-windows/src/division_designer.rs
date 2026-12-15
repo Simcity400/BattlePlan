@@ -1120,7 +1120,7 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     if template.hq {
         let days = stats.deploy_days.as_ref().map(|&days| {
             let (text, _) = localisation.localise_with_fallbacks(DEPLOY_DAYS.as_bytes(), &[("DAYS", Argument::Int32(days))]);
-            text.ok().map(|text| super::strip_markup(&text)).filter(|text| !text.is_empty()).unwrap_or_else(|| days.to_string())
+            text.ok().filter(|text| !text.is_empty()).unwrap_or_else(|| days.to_string())
         });
         for (path, shown_value) in [(DEPLOY_COST, stats.command_power.clone()), (DEPLOY_TIME, days.map_err(Clone::clone))] {
             set_text_by_name(instance, root, path, shown_value.clone().unwrap_or_else(|_| no_stat.clone()));
@@ -1243,7 +1243,7 @@ fn hint_text(localisation: &Localisation, tag: &str, hint: &Hint) -> Option<Stri
 
 fn localised(localisation: &Localisation, key: &str, arguments: &[(&str, Argument<'_>)]) -> String {
     match localisation.localise_with_fallbacks(key.as_bytes(), arguments).0 {
-        Ok(text) => super::strip_markup(&text),
+        Ok(text) => text,
         Err(_) => key.to_owned(),
     }
 }
@@ -1439,9 +1439,9 @@ fn cost_text(localisation: &Localisation, choice: &Choice, filled: bool, colour:
         _ => return None,
     };
     let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), &[("VALUE", Argument::Fixed5(value))]);
-    let text = text.ok().map(|text| super::strip_markup(&text)).filter(|text| !text.is_empty()).unwrap_or_else(|| game_base::fixed5::format_fixed5(value, true, 5));
+    let text = text.ok().filter(|text| !text.is_empty()).unwrap_or_else(|| game_base::fixed5::format_fixed5(value, true, 5));
     Some(match colour {
-        Some(colour) => format!("\u{a7}{colour}{text}\u{a7}!"),
+        Some(colour) => format!("{COLOR}{colour}{text}{COLOR}!"),
         None => text,
     })
 }
@@ -1717,7 +1717,7 @@ fn adjuster_tooltips(localisation: &Localisation, tag: &str, adjusted: &Adjusted
         }
         let key = format!("STAT_ADJUSTER_{stat}");
         let value_key = format!("{key}_VALUE");
-        lines.push(super::strip_markup(&format!("{}{}", localised_raw(localisation, &key, &[]), piece(&value_key, total.wrapping_add(100_000)))));
+        lines.push(format!("{}{}", localised_raw(localisation, &key, &[]), piece(&value_key, total.wrapping_add(100_000))));
         if let Some(base) = adjusted.base {
             let average = piece(&value_key, base[at].wrapping_add(100_000));
             lines.push(localised(localisation, "STAT_ADJUSTER_BASE", &[("VALUE", Argument::Text(&average))]));
@@ -1731,7 +1731,7 @@ fn adjuster_tooltips(localisation: &Localisation, tag: &str, adjusted: &Adjusted
     let whole = GameWindowTooltip { title: loc_or(localisation, &adjusted.name), body: (!lines.is_empty()).then(|| lines.join("\n")), detail: None, missing: Vec::new() };
     let icons = std::array::from_fn(|at| {
         let key = format!("STAT_ADJUSTER_{}", ADJUSTED[at].0);
-        let title = super::strip_markup(&format!("{}{}", localised_raw(localisation, &key, &[]), piece(&format!("{key}_DIFF"), adjusted.total[at])));
+        let title = format!("{}{}", localised_raw(localisation, &key, &[]), piece(&format!("{key}_DIFF"), adjusted.total[at]));
         GameWindowTooltip { title, body: None, detail: None, missing: Vec::new() }
     });
     (whole, icons)
@@ -1899,7 +1899,7 @@ fn content_row(localisation: &Localisation, line: &DivisionStat, stats: &Stats) 
         Some((now, before)) => content_change(&loc_or(localisation, line.label_key), now, before),
         None => (value(line, stats), None),
     };
-    let tooltip = GameWindowTooltip { title: super::strip_markup(&loc_or(localisation, desc)), body, detail: None, missing: Vec::new() };
+    let tooltip = GameWindowTooltip { title: loc_or(localisation, desc), body, detail: None, missing: Vec::new() };
     Some(StatRow { label: label(localisation, line.label_key), value, tooltip: Some(tooltip) })
 }
 
@@ -1921,7 +1921,7 @@ fn need_row(localisation: &Localisation, tag: &str, need: &Need) -> StatRow {
     let change = need.now.wrapping_sub(need.then);
     let mut missing = Vec::new();
     let body = (change != 0).then(|| {
-        let mut lines = vec![super::strip_markup(&with_icon(change, change))];
+        let mut lines = vec![with_icon(change, change)];
         match (&need.units, &need.stock) {
             (Ok(units), Ok(stock)) => {
                 let total = change.wrapping_mul(*units);
@@ -1971,7 +1971,7 @@ fn stats_panel(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &
             set_text_by_name(instance, entry, "label", line.label.clone());
             set_text_by_name(instance, entry, "count", line.value.clone().unwrap_or_else(|_| no_stat.clone()));
         })?;
-        plan.text(&item, &line.label, line.value.as_ref().map(|value| super::strip_markup(value)).map_err(Clone::clone));
+        plan.text(&item, &line.label, line.value.clone());
         let mut overrides = BTreeMap::new();
         if let (Err(why), Some(count)) = (&line.value, find_direct(entry, "count")) {
             overrides.insert(count.path.clone(), missing(why));
@@ -2224,7 +2224,7 @@ mod tests {
             (Some(Ok('G')), Some(Ok('R'))),
             "a pick the country's 4.8 army experience covers is green and one it does not is red"
         );
-        assert_eq!(cost_text(&localisation, artillery, false, Some('R')), Some(format!("\u{a7}R{added}\u{a7}!")), "the cost is drawn in the game's colour");
+        assert_eq!(cost_text(&localisation, artillery, false, Some('R')), Some(format!("{COLOR}R{added}{COLOR}!")), "the cost is drawn in the game's colour, with the colour code the game's text layout reads");
         let unknown = Opened { funds: Err(NO_EXPERIENCE.to_owned()), ..open.clone() };
         assert_eq!(cost_colour(artillery, &unknown), Some(Err(NO_EXPERIENCE.to_owned())), "a country whose experience was never read leaves the colour undecided, saying why");
         let changed = artillery.after.as_ref().expect("the pick computes");
@@ -2411,7 +2411,11 @@ mod tests {
         let manpower = of(|source| matches!(source, DivisionSource::Manpower));
         let tooltip = manpower.tooltip.expect("the row carries the game's description");
         assert_eq!((manpower.value, tooltip.title.as_str()), (Ok(format!("11000{ICON}decrease_reversed_texticon ")), "Men the division needs"));
-        assert!(tooltip.body.is_some_and(|body| body.starts_with("Manpower: ")), "with the change under it");
+        assert_eq!(
+            tooltip.body,
+            Some(format!("Manpower: {COLOR}R1000{ICON}decrease_reversed_texticon {COLOR}!")),
+            "with the change under it, the label exactly as the localisation writes it, its trailing space included, as FillStatPanels appends it"
+        );
         let training = of(|source| matches!(source, DivisionSource::Training));
         assert_eq!((training.value, training.tooltip.and_then(|tooltip| tooltip.body)), (Ok("90".to_owned()), None), "an unedited row is the plain figure with its description");
     }

@@ -86,7 +86,7 @@ pub(super) fn admit(
             continue;
         }
         let described = match (!conditions.allowed.is_empty()).then(|| describe(&conditions.allowed)) {
-            Some(Ok(written)) => Some(crate::strip_markup(&written)),
+            Some(Ok(written)) => Some(written),
             Some(Err(why)) => {
                 admitted.warnings.push(format!("Module {module}: the game's text for its allowed trigger cannot be written: {why}"));
                 None
@@ -234,7 +234,7 @@ impl Picking<'_> {
         let slot_name = edit::slot_name(localisation, &pick.slot);
         let (title, _) = localisation.localise_with_fallbacks(b"SHIP_DESIGNER_MODULE_SELECTION", &[("NAME", content_reader_localisation::localisation::Argument::Text(&slot_name))]);
         if let Ok(title) = title {
-            set_text_by_name(instance, root, &format!("{SELECTOR}/slot_name"), crate::strip_markup(&title));
+            set_text_by_name(instance, root, &format!("{SELECTOR}/slot_name"), title);
         }
         let sprite = match self.shown_module(&pick.slot) {
             Some(module) => self.module_sprite(module, has),
@@ -261,7 +261,7 @@ impl Picking<'_> {
                     .filter_map(|(name, amount)| {
                         let amount = amount.clone().ok().filter(|amount| *amount != 0)?;
                         let name = String::from_utf8_lossy(name);
-                        let label = localisation.get(&name).map(crate::strip_markup).filter(|text| !text.is_empty()).unwrap_or_else(|| name.clone().into_owned());
+                        let label = localisation.get(&name).map(str::to_owned).filter(|text| !text.is_empty()).unwrap_or_else(|| name.clone().into_owned());
                         Some((label, super::format_fixed5(amount, 0)))
                     })
                     .collect()
@@ -288,7 +288,7 @@ impl Picking<'_> {
     pub fn slot_tooltip(&self, localisation: &Localisation, slot: &str, module: Option<&str>) -> GameWindowTooltip {
         let text = |key: &str, args: &[(&str, content_reader_localisation::localisation::Argument<'_>)]| {
             let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), args);
-            text.ok().map(|text| crate::strip_markup(&text)).filter(|text| !text.is_empty())
+            text.ok().filter(|text| !text.is_empty())
         };
         let slot_name = edit::slot_name(localisation, slot);
         let title = text("EQUIPMENT_DESIGNER_SLOT_NAME_TOOLTIP", &[("NAME", content_reader_localisation::localisation::Argument::Text(&slot_name))]).unwrap_or(slot_name);

@@ -1298,12 +1298,16 @@ pub fn tooltip_line(region: &GameWindowRegion) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
+pub fn spoken_tooltip(region: &GameWindowRegion) -> Option<String> {
+    tooltip_line(region).map(|line| games::strip_markup(&line))
+}
+
 pub fn region_name(region: &GameWindowRegion, title: &str) -> String {
     match control(region) {
         Some(Control::Close) => format!("Close {title}"),
         Some(Control::Scroll(_)) if region.tooltip.is_none() => LIST.to_owned(),
         Some(Control::View(view)) if region.tooltip.is_none() => region.label.clone().unwrap_or(view),
-        _ => region.tooltip.as_ref().map_or_else(|| region.path.clone(), |tip| tip.title.clone()),
+        _ => region.tooltip.as_ref().map_or_else(|| region.path.clone(), |tip| games::strip_markup(&tip.title)),
     }
 }
 
@@ -1318,7 +1322,7 @@ pub fn region_value(region: &GameWindowRegion) -> Option<String> {
         parts.push(format!("{} of {}", scroll.position.round(), scroll.range.round()));
     }
     if let Some(tip) = &region.tooltip {
-        parts.extend([tip.body.clone(), tip.detail.clone()].into_iter().flatten().filter(|part| !part.trim().is_empty()));
+        parts.extend([tip.body.as_deref(), tip.detail.as_deref()].into_iter().flatten().map(games::strip_markup).filter(|part| !part.is_empty()));
     }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
@@ -1445,6 +1449,11 @@ mod tests {
         assert!(!actionable(&tab));
         assert_eq!(region_value(&tab).as_deref(), Some("unavailable, Needs a design team"));
         assert_eq!(region_name(&close, "Equipment Designer"), "Close Equipment Designer");
+        let mut stat = region("root.stat", [0.0, 0.0, 10.0, 10.0]);
+        stat.tooltip = Some(GameWindowTooltip { title: "\u{11}YSoft Attack\u{11}!".to_owned(), body: Some("Damage\n\nLight Tank: \u{11}G+2.0\u{11}!\u{13}increase_texticon ".to_owned()), detail: None, missing: Vec::new() });
+        assert_eq!(tooltip_line(&stat).as_deref(), Some("\u{11}YSoft Attack\u{11}!\nDamage\n\nLight Tank: \u{11}G+2.0\u{11}!\u{13}increase_texticon "), "the drawn tooltip keeps the game's colours and icons");
+        assert_eq!((region_name(&stat, "Equipment Designer"), region_value(&stat).as_deref()), ("Soft Attack".to_owned(), Some("Damage\n\nLight Tank: +2.0")), "its spoken name and value are plain");
+        assert_eq!(spoken_tooltip(&stat).as_deref(), Some("Soft Attack\nDamage\n\nLight Tank: +2.0"));
         let mut slot = region("root.slot", [0.0, 0.0, 10.0, 10.0]);
         slot.view = Some("open".to_owned());
         assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::SHIFT), "open", "a region with no Shift+Click action acts as a click");

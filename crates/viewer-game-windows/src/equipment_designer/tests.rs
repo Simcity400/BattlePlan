@@ -378,6 +378,53 @@ fn a_withheld_category_table_refuses_the_designer_by_equipment_name_before_any_s
 }
 
 #[test]
+fn a_stat_hover_lists_each_source_of_the_stat_as_the_game_writes_it() {
+    let db = test_database();
+    let equipment = db.named("light_tank_chassis_1").unwrap();
+    let definition = VariantDefinitionRow::default();
+    let mut data = extract_design_data(inputs(DesignerKind::Tank, equipment, &db, &definition));
+    let soft = stat_index(b"soft_attack").unwrap();
+    let part = |additive, multiplier| content_reader_key_names::equipment::StatContribution { additive, multiplier, ..Default::default() };
+    let mut sources = vec![Vec::new(); content_reader_script::equipment_stats::STAT_COUNT];
+    sources[soft] = vec![
+        (SourceName::Content("light_tank_chassis_1".to_owned()), part(1_000_000, 0)),
+        (SourceName::Named { name: b"BONUS_NAME".to_vec(), prefix: b"BONUS_PREFIX".to_vec() }, part(0, 10_000)),
+        (SourceName::Unnamed("the idea synthetic_spirit".to_owned()), part(0, 20_000)),
+        (SourceName::Team, part(0, 0)),
+    ];
+    data.sources = Ok(sources);
+    let loc = localisation(&[
+        ("AAA_light_tank_chassis_1", "§YLight Tank§!"),
+        ("BONUS_PREFIX", "Spirit: "),
+        ("BONUS_NAME", "Steel"),
+        ("STAT_SYNTHETIC_SOFT_ATTACK_DIFF", "§G+$VALUE|1$§!"),
+    ]);
+    let mut warnings = Vec::new();
+    assert_eq!(
+        stat_breakdown(&data, soft, &loc, &mut warnings),
+        "\u{11}YLight Tank\u{11}!: \u{11}G+10.0\u{11}!\nSpirit: Steel: \u{11}G+1.0\u{11}!\n",
+        "a line per source, named for the design's country and kept in the game's colours, its multiplier taken against the additive sum, largest first for a stat where more is better, a zero part left out"
+    );
+    assert!(warnings.iter().any(|warning| warning.contains("the idea synthetic_spirit")), "a source the window cannot name is left out and named in the warnings, never guessed: {warnings:?}");
+    let mut text = "Light Tank: 10.0\n".to_owned();
+    ensure_trailing_newlines(&mut text, 2);
+    assert_eq!(text, "Light Tank: 10.0\n\n", "the unsaved-change line follows the breakdown after one blank line");
+    let mut empty = String::new();
+    ensure_trailing_newlines(&mut empty, 2);
+    assert!(empty.is_empty(), "with no breakdown it starts the hover's own part");
+    data.sources = Err("The design's state is missing".to_owned());
+    assert!(stat_breakdown(&data, soft, &loc, &mut warnings).is_empty());
+    assert!(warnings.iter().any(|warning| warning.contains("The design's state is missing")));
+    let scale = ShipScale { supply: 36_000, carrier: 2, submarine_carrier: 3 };
+    let supply = stat_index(b"supply_consumption").unwrap();
+    assert_eq!(
+        (scale.shown(supply, 50_000), scale.shown(content_reader_script::equipment_stats::CARRIER_SIZE_STAT, 100_000), scale.shown(SUBMARINE_CARRIER_SIZE_STAT, 100_000), scale.shown(soft, 7)),
+        (18_000, 200_000, 300_000, 7),
+        "a ship's breakdown shows supply use by NNavy SUPPLY_NEED_FACTOR and carrier sizes by the NAir increments, as its stat rows do"
+    );
+}
+
+#[test]
 fn loc_refs_expand_nested_tokens_and_preserve_unknown_tokens() {
     let loc: Localisation = [
         ("tank_engine_upgrade", "$ARMOR_ENGINE_LABEL$"),
@@ -388,11 +435,11 @@ fn loc_refs_expand_nested_tokens_and_preserve_unknown_tokens() {
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect();
-    assert_eq!(loc_or(&loc, "tank_engine_upgrade"), "Engine");
+    assert_eq!(loc_or(&loc, "tank_engine_upgrade"), "\u{11}YEngine\u{11}!", "the game's colour codes stay for the game's text layout to draw");
     assert_eq!(loc_or(&loc, "tank_armor_upgrade"), "Armor");
     assert_eq!(
         expand_loc_refs(&loc, "$UNKNOWN_TOKEN$ + $ARMOR_ENGINE_LABEL$", 4),
-        "$UNKNOWN_TOKEN$ + Engine"
+        "$UNKNOWN_TOKEN$ + \u{11}YEngine\u{11}!"
     );
 }
 

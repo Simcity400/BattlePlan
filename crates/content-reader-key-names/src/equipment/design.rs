@@ -1,4 +1,5 @@
 use super::{STAT_COUNT, stat_index};
+use content_reader_script::equipment_stats::MAX_STAT_COUNT;
 use content_reader_parser::{fixed5::script_fixed5, parser::Item};
 
 use content_reader_script::equipment_stats::{RELIABILITY_STAT, CARRIER_SIZE_STAT};
@@ -516,6 +517,101 @@ fn stat_term(values: &[StatValue], index: usize) -> i64 {
         .map_or(0, |entry| entry.value)
 }
 
+fn component(group: &StatGroup, index: usize, add: i64, multiply: i64) -> StatContribution {
+    let mut part = StatContribution {
+        additive: stat_term(&group.add, index).wrapping_mul(add) / 100_000,
+        multiplier: stat_term(&group.multiply, index).wrapping_mul(multiply) / 100_000,
+        ..Default::default()
+    };
+    if let Some(term) = group.average.iter().find(|term| term.index == index) {
+        part.average_sum = add.wrapping_mul(term.value) / 100_000;
+        part.average_count = 1;
+    }
+    part
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StatSource {
+    Equipment,
+    Bonus(usize),
+    DesignTeam,
+    Upgrade(usize),
+    Module(usize),
+    Reliability,
+}
+
+pub fn ranked_sources(index: usize, positive: bool, mut sources: Vec<(String, StatContribution)>) -> Vec<(String, i64)> {
+    sources.sort_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
+    let mut total = StatContribution::default();
+    for (_, part) in &sources {
+        total.additive = total.additive.wrapping_add(part.additive);
+        total.average_sum = total.average_sum.wrapping_add(part.average_sum);
+        total.average_count = total.average_count.wrapping_add(part.average_count);
+        total.multiplier = total.multiplier.wrapping_add(part.multiplier);
+    }
+    let mut base = total.additive.wrapping_add(average_component(&total));
+    if index == CARRIER_SIZE_STAT {
+        base = base.wrapping_add(total.multiplier);
+    }
+    let mut ranked: Vec<(String, i64)> = sources
+        .into_iter()
+        .filter_map(|(name, part)| {
+            let multiplied = if index == CARRIER_SIZE_STAT { part.multiplier } else { part.multiplier.wrapping_mul(base) / 100_000 };
+            let value = part.additive.wrapping_add(average_component(&part)).wrapping_add(multiplied);
+            (value != 0).then_some((name, value))
+        })
+        .collect();
+    ranked.sort_by_key(|(_, value)| *value);
+    if positive {
+        ranked.reverse();
+    }
+    let mut table = NameTable::default();
+    for (name, value) in ranked {
+        table.add(name, value);
+    }
+    table.entries.into_iter().map(|(name, value, _)| (name, value)).collect()
+}
+
+struct NameTable {
+    buckets: u64,
+    entries: Vec<(String, i64, u64)>,
+}
+
+impl Default for NameTable {
+    fn default() -> Self {
+        Self { buckets: 16, entries: Vec::new() }
+    }
+}
+
+impl NameTable {
+    fn hash(name: &str) -> u64 {
+        name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3))
+    }
+
+    fn add(&mut self, name: String, value: i64) {
+        if let Some(held) = self.entries.iter_mut().find(|(held, _, _)| *held == name) {
+            held.1 = held.1.wrapping_add(value);
+            return;
+        }
+        if self.entries.len() as u64 + 1 > self.buckets {
+            self.buckets = if self.buckets < 512 { self.buckets * 8 } else { self.buckets * 2 };
+            for (name, value, hash) in std::mem::take(&mut self.entries) {
+                self.place(name, value, hash);
+            }
+        }
+        let hash = Self::hash(&name);
+        self.place(name, value, hash);
+    }
+
+    fn place(&mut self, name: String, value: i64, hash: u64) {
+        let mask = self.buckets - 1;
+        match self.entries.iter().position(|(_, _, held)| held & mask == hash & mask) {
+            Some(first) => self.entries.insert(first, (name, value, hash)),
+            None => self.entries.push((name, value, hash)),
+        }
+    }
+}
+
 fn average_component(source: &StatContribution) -> i64 {
     if source.average_count > 0 {
         if source.average_sum <= i64::MIN + 1 || source.average_sum == i64::MAX {
@@ -528,7 +624,7 @@ fn average_component(source: &StatContribution) -> i64 {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct StatContribution {
     pub additive: i64,
     pub average_sum: i64,
@@ -550,7 +646,8 @@ const WEAKEST_ARMAMENT: i64 = -0x53e2_d620_fb40;
 
 pub struct DesignParts<'a> {
     pub equipment: &'a super::Equipment,
-    pub bonuses: &'a [(usize, i64)],
+    pub stat_count: usize,
+    pub bonuses: &'a [Vec<(usize, i64)>],
     pub organisation: &'a [(usize, i64)],
     pub upgrades: &'a [(&'a StatGroup, u8)],
     pub modules: &'a [&'a StatGroup],
@@ -587,7 +684,7 @@ impl MissionGroup {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComposedStats {
-    pub stats: [i64; STAT_COUNT],
+    pub stats: Vec<i64>,
     pub missions: Vec<MissionGroup>,
     pub excluded: Vec<(Vec<u8>, u32)>,
 }
@@ -923,9 +1020,9 @@ impl StatComponents {
         combined.apply_reliability_scaling(equipment)?;
         Ok(combined.finish())
     }
-    pub fn compose(parts: &DesignParts<'_>) -> Result<ComposedStats, &'static str> {
+    fn raw(parts: &DesignParts<'_>) -> Result<Self, &'static str> {
         let mut raw = Self::base(&parts.equipment.stats);
-        for &(index, value) in parts.bonuses {
+        for &(index, value) in parts.bonuses.iter().flatten() {
             raw.applied(false, index, value)?;
         }
         for &(index, value) in parts.organisation {
@@ -937,6 +1034,52 @@ impl StatComponents {
         for group in parts.modules {
             raw.apply_module(group, parts.equipment)?;
         }
+        Ok(raw)
+    }
+    pub fn sources(parts: &DesignParts<'_>, index: usize) -> Result<Vec<(StatSource, StatContribution)>, &'static str> {
+        let Some(&base) = parts.equipment.stats.get(index) else {
+            return Ok(Vec::new());
+        };
+        let sum = |terms: &[(usize, i64)]| terms.iter().filter(|(held, _)| *held == index).fold(0_i64, |total, (_, value)| total.wrapping_add(*value));
+        let mut sources = Vec::with_capacity(parts.bonuses.len() + parts.upgrades.len() + parts.modules.len() + 3);
+        sources.push((StatSource::Equipment, StatContribution { additive: base, ..Default::default() }));
+        for (at, bonus) in parts.bonuses.iter().enumerate() {
+            sources.push((StatSource::Bonus(at), StatContribution { multiplier: sum(bonus), ..Default::default() }));
+        }
+        let team = sum(parts.organisation);
+        sources.push((
+            StatSource::DesignTeam,
+            if ORGANISATION_ADDITIVE.contains(&index) {
+                StatContribution { additive: team, ..Default::default() }
+            } else {
+                StatContribution { multiplier: team, ..Default::default() }
+            },
+        ));
+        for (at, &(group, level)) in parts.upgrades.iter().enumerate() {
+            let scale = i64::from(level).wrapping_mul(100_000);
+            sources.push((StatSource::Upgrade(at), component(group, index, scale, scale)));
+        }
+        for (at, group) in parts.modules.iter().enumerate() {
+            let add = stat_term(&parts.equipment.module_add_stats_multiplier, index).wrapping_add(100_000);
+            let multiply = stat_term(&parts.equipment.module_multiply_stats_multiplier, index).wrapping_add(100_000);
+            sources.push((StatSource::Module(at), component(group, index, add, multiply)));
+        }
+        if index != RELIABILITY_STAT
+            && let Some(term) = parts.equipment.scaled_by_reliability.iter().find(|term| term.index == index)
+            && term.value != 0
+        {
+            let value = term.value.wrapping_mul(Self::raw(parts)?.effective_reliability()) / 100_000;
+            if value != 0 {
+                sources.push((StatSource::Reliability, StatContribution { additive: value, ..Default::default() }));
+            }
+        }
+        Ok(sources)
+    }
+    pub fn compose(parts: &DesignParts<'_>) -> Result<ComposedStats, &'static str> {
+        if !(STAT_COUNT..=MAX_STAT_COUNT).contains(&parts.stat_count) {
+            return Err("the build's equipment stat count is outside the counts any supported build has");
+        }
+        let raw = Self::raw(parts)?;
         let mut scaled = raw.clone();
         scaled.apply_reliability_scaling(parts.equipment)?;
         let mut stats = scaled.finish();
@@ -982,6 +1125,8 @@ impl StatComponents {
                 }
             }
         }
+        let mut stats = stats.to_vec();
+        stats.resize(parts.stat_count, 0);
         Ok(ComposedStats { stats, missions, excluded })
     }
     pub fn finish(&self) -> [i64; STAT_COUNT] {
@@ -1274,6 +1419,7 @@ mod tests {
         let compose = |single_naval_armament| {
             StatComponents::compose(&DesignParts {
                 equipment: &equipment,
+                stat_count: STAT_COUNT,
                 bonuses: &[],
                 organisation: &[],
                 upgrades: &[],
@@ -1307,6 +1453,81 @@ mod tests {
             "without the single-armament define every armament stacks"
         );
         assert!(stacked.excluded.is_empty());
+    }
+
+    #[test]
+    fn a_stat_breaks_down_by_its_sources_in_the_order_and_wording_the_game_builds() {
+        let mut equipment = super::super::Equipment::new(b"tank".to_vec(), 0);
+        equipment.stats[0] = 1_000_000;
+        equipment.stats[RELIABILITY_STAT] = 80_000;
+        equipment.scaled_by_reliability = vec![StatValue { index: 0, value: 200_000 }];
+        equipment.module_add_stats_multiplier = vec![StatValue { index: 0, value: 50_000 }];
+        let term = |value| vec![StatValue { index: 0, value }];
+        let engine = StatGroup { add: term(300_000), multiply: term(10_000), ..Default::default() };
+        let gun = StatGroup { add: term(200_000), ..Default::default() };
+        let upgrade = StatGroup { add: term(100_000), ..Default::default() };
+        let bonuses = vec![vec![(0, 20_000)], vec![(5, 1)]];
+        let parts = DesignParts {
+            equipment: &equipment,
+            stat_count: STAT_COUNT,
+            bonuses: &bonuses,
+            organisation: &[(0, 30_000)],
+            upgrades: &[(&upgrade, 2)],
+            modules: &[&engine, &gun],
+            plane: false,
+            modular_plane: None,
+            committed: false,
+        };
+        let part = |additive, multiplier| StatContribution { additive, multiplier, ..Default::default() };
+        let sources = StatComponents::sources(&parts, 0).unwrap();
+        assert_eq!(
+            sources,
+            [
+                (StatSource::Equipment, part(1_000_000, 0)),
+                (StatSource::Bonus(0), part(0, 20_000)),
+                (StatSource::Bonus(1), part(0, 0)),
+                (StatSource::DesignTeam, part(0, 30_000)),
+                (StatSource::Upgrade(0), part(200_000, 0)),
+                (StatSource::Module(0), part(450_000, 10_000)),
+                (StatSource::Module(1), part(300_000, 0)),
+                (StatSource::Reliability, part(160_000, 0)),
+            ],
+            "the type, each bonus and named bonus, the design team, each upgrade at its level, each module at the type's module factors, then the reliability-scaled part"
+        );
+        let name = |source: StatSource| match source {
+            StatSource::Equipment => "Tank",
+            StatSource::Bonus(0) => "Spirit",
+            StatSource::Bonus(_) => "Zero",
+            StatSource::DesignTeam => "Team",
+            StatSource::Upgrade(_) | StatSource::Module(1) => "Gun",
+            StatSource::Module(_) => "Engine",
+            StatSource::Reliability => "Reliability",
+        };
+        let named: Vec<(String, StatContribution)> = sources.iter().map(|(source, part)| (name(*source).to_owned(), part.clone())).collect();
+        let lines = |ranked: Vec<(String, i64)>| ranked.into_iter().map(|(name, value)| format!("{name} {value}")).collect::<Vec<_>>();
+        assert_eq!(
+            lines(ranked_sources(0, true, named.clone())),
+            ["Tank 1000000", "Reliability 160000", "Engine 661000", "Team 633000", "Spirit 422000", "Gun 500000"],
+            "a multiplier counts against the sum of every additive part; a zero line is dropped; a stat where more is better runs largest first; equal names merge into the first; a name whose hash bucket is taken goes before the bucket's first, as the game's name table keeps them"
+        );
+        assert_eq!(
+            lines(ranked_sources(0, false, named)),
+            ["Engine 661000", "Reliability 160000", "Gun 500000", "Spirit 422000", "Team 633000", "Tank 1000000"],
+            "a stat where less is better runs smallest first"
+        );
+        let carrier = vec![("Deck".to_owned(), part(200_000, 0)), ("Hangar".to_owned(), part(0, 150_000))];
+        assert_eq!(lines(ranked_sources(CARRIER_SIZE_STAT, true, carrier)), ["Deck 200000", "Hangar 150000"], "carrier size takes its multipliers as plain parts");
+    }
+
+    #[test]
+    fn a_design_composes_every_stat_its_build_counts() {
+        let equipment = super::super::Equipment::new(b"tank".to_vec(), 0);
+        let parts = |stat_count| DesignParts { equipment: &equipment, stat_count, bonuses: &[], organisation: &[], upgrades: &[], modules: &[], plane: false, modular_plane: None, committed: false };
+        assert_eq!(StatComponents::compose(&parts(STAT_COUNT)).unwrap().stats.len(), STAT_COUNT);
+        let wide = StatComponents::compose(&parts(MAX_STAT_COUNT)).unwrap().stats;
+        assert_eq!((wide.len(), wide[STAT_COUNT]), (MAX_STAT_COUNT, 0), "a 1.20.2 build also holds max_strength_factor, which no equipment, upgrade or module can give");
+        assert!(StatComponents::compose(&parts(STAT_COUNT - 1)).is_err());
+        assert!(StatComponents::compose(&parts(MAX_STAT_COUNT + 1)).is_err());
     }
 
     #[test]

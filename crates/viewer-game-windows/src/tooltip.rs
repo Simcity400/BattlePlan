@@ -1,6 +1,9 @@
 use content_reader_gui::gui::native::{self, Element, Fields, fonts::TextColors};
 use content_reader_localisation::localisation::Localisation;
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use viewer_native_gui::{
     native_effects::Effect,
     native_gui::{self, Resources, Sheets, SpriteInfo, Texture, TextureFile, text_sprites},
@@ -13,8 +16,10 @@ use viewer_native_gui::{
 const FALLBACK: &[u8] = b"defaultTextBox";
 const NO_COUNTRIES: &str = "a tooltip of a game window names no country flag";
 
+#[derive(Clone)]
 pub struct TooltipArt {
     element: Element,
+    icons: BTreeMap<Vec<u8>, (SpriteInfo, Option<SpriteSheet>)>,
     font: Option<(Vec<u8>, Font)>,
     sprite: Option<SpriteInfo>,
     sheet: Option<SpriteSheet>,
@@ -42,6 +47,7 @@ impl TooltipArt {
         };
         let name = element.name_bytes();
         Ok(Self {
+            icons: BTreeMap::new(),
             font: gui.font(&text.font).map(|font| (text.font.clone(), font.clone())),
             sprite: gui.sprite(name),
             sheet: Sheets::sheet(gui, name).cloned(),
@@ -54,6 +60,15 @@ impl TooltipArt {
         })
     }
 
+    pub fn with_icons(mut self, gui: &GuiResources, names: &BTreeSet<Vec<u8>>) -> Self {
+        self.icons = names
+            .iter()
+            .filter(|name| name.as_slice() != self.element.name_bytes())
+            .filter_map(|name| Some((name.clone(), (gui.sprite(name)?, Sheets::sheet(gui, name).cloned()))))
+            .collect();
+        self
+    }
+
     pub fn assets(guis: &native::Guis, localisation: &Localisation) -> native_gui::Assets {
         guis.template(text_sprites::TOOLTIP)
             .or_else(|| guis.template(FALLBACK))
@@ -63,8 +78,14 @@ impl TooltipArt {
 
     pub fn bake(&self, text: &str) -> Result<Tip, String> {
         let layout = text_sprites::tooltip(self, text, 0.0, false).map_err(|refusals| refusals.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
-        if !layout.diagnostics.is_empty() {
-            return Err(layout.diagnostics.iter().map(|diagnostic| format!("{}: {}", diagnostic.path, diagnostic.detail)).collect::<Vec<_>>().join("; "));
+        let failed: Vec<String> = layout
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| !matches!(diagnostic.kind, native_gui::DiagnosticKind::UndefinedTextIcon))
+            .map(|diagnostic| format!("{}: {}", diagnostic.path, diagnostic.detail))
+            .collect();
+        if !failed.is_empty() {
+            return Err(failed.join("; "));
         }
         let [Ok(width), Ok(height)] = layout.size.map(u32::try_from) else {
             return Err(format!("{} has no drawable size", self.element.path));
@@ -91,7 +112,10 @@ impl Tip {
 
 impl Resources for TooltipArt {
     fn sprite(&self, name: &[u8]) -> Option<SpriteInfo> {
-        (name == self.element.name_bytes()).then(|| self.sprite.clone()).flatten()
+        if name == self.element.name_bytes() {
+            return self.sprite.clone();
+        }
+        self.icons.get(name).map(|(info, _)| info.clone())
     }
 
     fn font(&self, name: &[u8]) -> Option<&Font> {
@@ -133,7 +157,10 @@ impl Resources for TooltipArt {
 
 impl Sheets for TooltipArt {
     fn sheet(&self, sprite: &[u8]) -> Option<&SpriteSheet> {
-        self.sheet.as_ref().filter(|_| sprite == self.element.name_bytes())
+        if sprite == self.element.name_bytes() {
+            return self.sheet.as_ref();
+        }
+        self.icons.get(sprite).and_then(|(_, sheet)| sheet.as_ref())
     }
 
     fn progress(&self, _sprite: &[u8]) -> Option<[&SpriteSheet; 2]> {

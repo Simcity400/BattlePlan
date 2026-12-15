@@ -670,6 +670,7 @@ pub struct CachedWindow {
     dirty_textures: bool,
     tooltip: Result<Arc<TooltipArt>, String>,
     tooltip_defines: Result<TooltipDefines, String>,
+    tooltip_icons: BTreeSet<Vec<u8>>,
 }
 
 fn tooltip_defines(layers: &ResolvedLayers) -> Result<TooltipDefines, String> {
@@ -780,7 +781,36 @@ impl CachedWindow {
             dirty_textures: false,
             tooltip,
             tooltip_defines,
+            tooltip_icons: BTreeSet::new(),
         })
+    }
+
+    fn refresh_tooltip(&mut self) {
+        self.tooltip = TooltipArt::read(&self.gui, self.guis.as_ref(), Arc::clone(&self.localisation)).map(|art| Arc::new(art.with_icons(&self.gui, &self.tooltip_icons)));
+    }
+
+    pub fn ensure_tooltip_icons<'t>(
+        &mut self,
+        gpu: &GpuContext,
+        layers: &ResolvedLayers,
+        extra: &Assets,
+        texts: impl IntoIterator<Item = &'t str>,
+    ) -> Result<bool, GameWindowError> {
+        let mut wanted = Assets::default();
+        for text in texts {
+            wanted.add_text(text);
+        }
+        wanted.sprites.retain(|name| !self.tooltip_icons.contains(name));
+        if wanted.sprites.is_empty() {
+            return Ok(false);
+        }
+        self.tooltip_icons.extend(wanted.sprites.iter().cloned());
+        self.base_assets.sprites.extend(wanted.sprites.iter().cloned());
+        let mut asked = extra.clone();
+        asked.sprites.extend(wanted.sprites);
+        let loaded = self.ensure_assets(gpu, layers, &asked);
+        self.refresh_tooltip();
+        loaded.map(|()| true)
     }
 
     pub fn bytes(&self) -> u64 {
@@ -856,8 +886,8 @@ impl CachedWindow {
             })?;
             pass.set_layer(true);
             pass.warm(&gpu.device, fresh.effects());
-            self.tooltip = TooltipArt::read(&fresh, self.guis.as_ref(), Arc::clone(&self.localisation)).map(Arc::new);
             self.gui = fresh;
+            self.refresh_tooltip();
             self.images = rebuilt;
             self.base_bytes = textures.resident_bytes();
             self.textures = textures;
@@ -1114,8 +1144,8 @@ impl ComposedPlan {
         };
         self.text.push(GameWindowText {
             path: path.to_owned(),
-            label: label.to_owned(),
-            value,
+            label: strip_markup(label),
+            value: value.map(|value| strip_markup(&value)),
             missing,
         });
     }
@@ -1929,12 +1959,12 @@ pub fn regions_from_layout(
                 .and_then(|authored| {
                     let mut tip = Tooltip::default();
                     authored.fallback(localisation, &icons, &mut tip);
-                    let title = strip_markup(&tip.title);
-                    let body = strip_markup(&tip.body);
                     let missing: Vec<String> = tip.refused.keys().cloned().collect();
-                    if title.is_empty() && body.is_empty() {
+                    let [title, body] = [tip.title, tip.body].map(|text| text.trim_end_matches('\n').to_owned());
+                    let said = |text: &str| !strip_markup(text).is_empty();
+                    if !said(&title) && !said(&body) {
                         None
-                    } else if title.is_empty() {
+                    } else if !said(&title) {
                         Some(GameWindowTooltip {
                             title: body,
                             body: None,
@@ -1944,7 +1974,7 @@ pub fn regions_from_layout(
                     } else {
                         Some(GameWindowTooltip {
                             title,
-                            body: (!body.is_empty()).then_some(body),
+                            body: said(&body).then_some(body),
                             detail: None,
                             missing,
                         })
@@ -1952,7 +1982,7 @@ pub fn regions_from_layout(
                 })
         };
         let view = (!through && !close).then(|| views.get(&region.path).cloned()).flatten();
-        let label = labels.get(&region.path).cloned().or_else(|| element.and_then(|element| button_label(element, localisation)));
+        let label = labels.get(&region.path).map(|label| strip_markup(label)).or_else(|| element.and_then(|element| button_label(element, localisation)));
         if close || tooltip.is_some() || view.is_some() {
             out.push(GameWindowRegion {
                 label,
@@ -3062,7 +3092,7 @@ impl Service {
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
         }
-        let (batch, [min_x, min_y, width, height]) = {
+        let (mut batch, [min_x, min_y, width, height]) = {
             let draw_assets = cached.gui_assets(physical_viewport);
             if plan.sub_windows.is_empty() {
                 compose_batch(&layout, &draw_assets)?
@@ -3119,6 +3149,28 @@ impl Service {
             shift_region(&mut region, extent_origin);
             regions.push(region);
         }
+        let texts: Vec<&str> = regions
+            .iter()
+            .filter_map(|region| region.tooltip.as_ref())
+            .flat_map(|tip| [Some(tip.title.as_str()), tip.body.as_deref(), tip.detail.as_deref()])
+            .flatten()
+            .collect();
+        let before = (cached.bytes(), cached.textures.identity());
+        if self.with_gpu(|gpu| cached.ensure_tooltip_icons(gpu, layers, &extra_assets, texts))? {
+            let after = (cached.bytes(), cached.textures.identity());
+            if after != before {
+                self.reweigh_window(&key, &window_entry, after);
+            }
+            if after.1 != before.1 {
+                let draw_assets = cached.gui_assets(physical_viewport);
+                batch = if plan.sub_windows.is_empty() {
+                    compose_batch(&layout, &draw_assets)?.0
+                } else {
+                    compose_batch(&merge_composed_layout(&layout, &plan.sub_windows), &draw_assets)?.0
+                };
+            }
+        }
+        plan.title = plan.title.take().map(|title| strip_markup(&title));
         let withheld = withheld(&regions, &plan.text, &plan.art, plan.title.as_deref().unwrap_or(window_name));
         for placeholder in &mut placeholders {
             placeholder.rect[0] -= extent_origin[0];
