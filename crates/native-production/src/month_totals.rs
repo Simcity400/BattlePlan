@@ -4,12 +4,13 @@ use std::sync::{Arc, OnceLock};
 use dataset::fold::{Dataset, Fold, Hour, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::reason;
+use dataset::campaign::Start;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use game_model::calendar::{month_first_hour, month_index, month_last_hour};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::months::{Amount, CLAIMED, COUNTED_LATE, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, REPAIR, SCOPE, Scope};
+use crate::months::{Amount, CAMPAIGN_AT, CLAIMED, COUNTED_LATE, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, REPAIR, SCOPE, Scope};
 
 pub const SLOT: ColumnSpec = ColumnSpec::new(views::months::SLOT, CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
 pub const MONTH: ColumnSpec = ColumnSpec::new(views::months::MONTH, CellKind::Value, "The calendar month, counted as year × 12 + month − 1 on the game's calendar").label("Month");
@@ -40,7 +41,7 @@ pub static MONTH_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SCOPE],
-    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; a stretch and its counting that began at the game's first hour, NGame.START_DATE, miss no hour before them; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour and after the game's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month holding the first hour of a run after a load that was not handed the parent's reading of that hour (the save-counter fallback, or a run that starts the hour after its parent's last) has a whole-month row of at least 0 and parts, repairs excepted, of at least what was counted, naming those hours. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
+    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; a stretch and its counting that began at the campaign's first hour (the start date the game holds for the campaign, Campaign.start, or NGame.START_DATE in a recording made before that was recorded) miss no hour before them; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour and after the campaign's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month holding the first hour of a run after a load that was not handed the parent's reading of that hour (the save-counter fallback, or a run that starts the hour after its parent's last) has a whole-month row of at least 0 and parts, repairs excepted, of at least what was counted, naming those hours. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -49,7 +50,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::BranchStart,
     series: false,
-    open: |instance, facts| Box::new(MonthTotals::new(Scope::of(instance), facts.definitions.game_start().ok())),
+    open: |instance, facts| Box::new(MonthTotals::new(Scope::of(instance), Start::new(&facts.definitions))),
 };
 
 const STRETCH_LATE: &str = "This history began after the month began, so the month's total is not known";
@@ -154,11 +155,11 @@ pub struct MonthTotals {
     refused: bool,
     kept_open: bool,
     told: Scalars,
-    game_start: Option<i32>,
+    start: Start,
 }
 
 impl MonthTotals {
-    fn new(scope: Scope, game_start: Option<i32>) -> Self {
+    fn new(scope: Scope, start: Start) -> Self {
         Self {
             counting: Counting::new(scope),
             shown: Shown::new(COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect()),
@@ -171,7 +172,7 @@ impl MonthTotals {
             refused: false,
             kept_open: false,
             told: Scalars::default(),
-            game_start,
+            start,
         }
     }
 
@@ -205,7 +206,7 @@ impl MonthTotals {
     }
 
     fn standing(&self, month: i32) -> Standing {
-        let from_start = |hour: i64| self.game_start.is_some_and(|start| hour <= i64::from(start));
+        let from_start = |hour: i64| self.start.began_by(hour);
         let late = self.from.filter(|&from| from > month_first_hour(month) && !from_start(i64::from(from)));
         if self.gapped && late.is_some() {
             return Standing::Unknown(Arc::from(STRETCH_LATE));
@@ -327,6 +328,7 @@ impl MonthTotals {
 
 impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.start.read(&at.input(CAMPAIGN_AT));
         if (at.fresh && !self.counting.joining()) || self.from.is_none() {
             self.from = Some(at.hour);
         }

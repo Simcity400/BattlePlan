@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::campaign::Start;
 use dataset::categories;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
@@ -40,7 +41,7 @@ pub static CONVERSIONS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Rows are kept from the branch's start, after their line ends. While ProductionLineOutput is not complete the rows hold their last reading and the table says why. A source the recording does not name, including every source in a recording made before ProductionLineConversions, is not recorded with its reason, and its line's conversions are one row. IC the recording does not hold is not recorded; A line counted from its creation, by its output of any purpose, or from the game's first hour misses nothing; IC counted only since an observation began after that is at least its amount, with that date. Units with an inexact history are not recorded. A line living through hours the fold could not count (hours no session read, or the hour of a load whose run was not handed its parent's reading of it) counts its IC and units as at least what was recorded, naming those hours. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
+    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Rows are kept from the branch's start, after their line ends. While ProductionLineOutput is not complete the rows hold their last reading and the table says why. A source the recording does not name, including every source in a recording made before ProductionLineConversions, is not recorded with its reason, and its line's conversions are one row. IC the recording does not hold is not recorded; A line counted from its creation, by its output of any purpose, or from the campaign's first hour (Campaign.start, or NGame.START_DATE in a recording made before that was recorded) misses nothing; IC counted only since an observation began after that is at least its amount, with that date. Units with an inexact history are not recorded. A line living through hours the fold could not count (hours no session read, or the hour of a load whose run was not handed its parent's reading of it) counts its IC and units as at least what was recorded, naming those hours. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -50,6 +51,7 @@ const ARCHETYPES: usize = FIRST + designs::INPUTS.len();
 const OUTPUT: usize = ARCHETYPES + 1;
 const SOURCES: usize = ARCHETYPES + 2;
 const LINES: usize = ARCHETYPES + 3;
+const CAMPAIGN: usize = ARCHETYPES + 4;
 
 const OUTPUT_FIELDS: [&str; 9] = ["country", "variant", "units", "since_hour", "exact", "spent_raw", "purpose", "ended", "observed_since_creation"];
 const SOURCE_FIELDS: [&str; 3] = ["source", "state", "latest_hour"];
@@ -75,6 +77,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ProductionLineOutput, columns: &OUTPUT_FIELDS, keyed: true },
         Input { table: TableId::ProductionLineConversions, columns: &SOURCE_FIELDS, keyed: true },
         Input { table: TableId::ProductionLines, columns: &["active_factories"], keyed: true },
+        dataset::campaign::INPUT,
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -237,7 +240,7 @@ pub struct Conversions {
     keyed: Keyed,
     named: HashMap<NameKey, Vec<Cell>>,
     cols: Cols,
-    game_start: Option<i32>,
+    start: Start,
     stale: Option<String>,
     refused: bool,
     told: Scalars,
@@ -308,7 +311,7 @@ impl Conversions {
             _ => Column::new(spec.key, spec.label),
         });
         Self {
-            game_start: definitions.game_start().ok(),
+            start: Start::new(&definitions),
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
@@ -369,7 +372,7 @@ impl Conversions {
         for (row, key) in output.rows() {
             let (line, ordinal) = ((key >> 32) as u64, key as u32);
             let Some(since) = output.number(c.since, row).and_then(|since| i32::try_from(since).ok()) else { continue };
-            let whole = self.game_start.is_some_and(|start| since <= start) || output.number(c.observed, row).is_some_and(|v| v != 0);
+            let whole = self.start.began_by(i64::from(since)) || output.number(c.observed, row).is_some_and(|v| v != 0);
             let earliest = seen.entry(line).or_insert_with(|| self.seen.get(&line).copied().unwrap_or(Seen { since, whole }));
             if since < earliest.since {
                 *earliest = Seen { since, whole };
@@ -521,6 +524,7 @@ fn counted_since(hour: i32) -> String {
 
 impl Fold for Conversions {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.start.read(&at.input(CAMPAIGN));
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);

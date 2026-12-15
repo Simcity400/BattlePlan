@@ -229,6 +229,7 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
     let reg = Registration::Chain(&aces::DATASET);
     let instance = ACES.instance(ACES.defaults());
     let by_hour = states(&campaign, reg, &instance);
+    dataset_fixtures::read_again_at_a_load(&campaign, reg, &instance, (0, 0), 4, 9);
 
     let h0 = &by_hour[&0];
     assert_eq!(h0.missing, None);

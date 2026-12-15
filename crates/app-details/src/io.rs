@@ -14,6 +14,11 @@ use crate::pool::off_frame;
 pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
 pub const GONE: &str = "isn’t there any more";
 
+fn campaign_start(live: &Live) -> Option<i32> {
+    let on = live.reader();
+    recording_facts::campaign::start(on.reader(), on.line(), &on.facts().definitions)
+}
+
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
     crate::native::campaign(path).map_err(io::Error::other)
@@ -107,7 +112,7 @@ impl Reader {
             return countries.table;
         }
         let live = self.native.live(branch);
-        let game_start = live.as_ref().ok().and_then(|live| live.reader().facts().definitions.game_start().ok());
+        let game_start = live.as_ref().ok().and_then(|live| campaign_start(live));
         let table = live.and_then(|live| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || {
             let on = live.reader();
             let facts = on.facts();
@@ -123,7 +128,7 @@ impl Reader {
         if let Some(countries) = self.cached_countries(branch) {
             return countries.game_start;
         }
-        self.native.facts(branch).ok().and_then(|facts| facts.definitions.game_start().ok())
+        self.native.live(branch).ok().and_then(|live| campaign_start(&live))
     }
 
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {

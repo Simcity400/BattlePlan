@@ -456,3 +456,33 @@ fn both_sessions_keep_their_commands_in_the_hour_the_later_one_read_again_even_w
     assert_eq!(held, [(1, 0, 10), (2, 10, 10), (3, 11, 20)], "the session that held only the hour it read again keeps its packets, and its parent keeps that hour too");
     assert_eq!(replay_capture_spool::commands::command_hours(&pieces), [(0, 10), (10, 10), (11, 20)], "both sessions' commands of the shared hour are read");
 }
+
+#[test]
+fn the_campaign_start_is_read_from_the_branchs_first_hour_and_never_guessed_without_one() {
+    use dataset::testing::snapshot;
+    use replay_data::rows::CampaignRow;
+
+    let written = |start: Option<Option<i32>>| {
+        let recording = dataset::testing::recording(1, |synthetic, _| {
+            if let Some(start) = start {
+                snapshot(synthetic, Table::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]);
+            }
+        });
+        let tables = recording_writer::recorded_tables(CaptureMode::Full).into_iter().filter(|table| table.store == Table::Campaign.index()).collect();
+        let settings = Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables };
+        let mut writer = HourWriter::create(Vec::new(), settings, Box::new(NoForms)).expect("a recording in memory");
+        writer.begin_run(RunId(0), 1, RunStart { first: 3, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None }, None).expect("a run");
+        let mut cursor = recording.cursor(0, &[]);
+        for hour in 3..6 {
+            cursor.at(hour, hour == 3);
+            writer.hour(cursor.store(), hour).expect("an hour");
+        }
+        writer.finish_run(&[]).expect("the run finishes");
+        let reader = Reader::open(Arc::new(writer.into_sink()) as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED).expect("the reader opens");
+        let line = reader.line(0, &Choices::default()).expect("the line");
+        crate::campaign::start(&reader, &line, &dataset::definitions::Definitions::default())
+    };
+    assert_eq!(written(Some(Some(2))), Some(2), "the start date the game holds for the campaign, recorded with it");
+    assert_eq!(written(Some(None)), None, "a start the collector refused is not known");
+    assert_eq!(written(None), None, "with no campaign row and no defines, nothing is guessed");
+}

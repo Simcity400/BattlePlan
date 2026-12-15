@@ -1348,6 +1348,7 @@ fn source(branch: BranchId, hour: Hour) -> DecodedFrame {
                 }])),
                 TableView::Complete(TableRows::Campaign(vec![CampaignRow {
                     id: b"campaign".to_vec(),
+                    start: Default::default(),
                 }])),
                 TableView::Complete(TableRows::Countries(vec![CountryRow {
                     border_land_doctrine_level: crate::rows::Recorded::Value(None),

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
+use dataset::campaign::Start;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named, SharedKey};
@@ -42,7 +43,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 8,
+    version: 9,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",
@@ -50,7 +51,7 @@ pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[STACK],
-    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's at an hour the month was read, or at an hour Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, has its empty month not recorded and its figures at least what the log held, with that reason",
+    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day, or from the campaign's first hour (Campaign.start, or NGame.START_DATE in a recording made before that was recorded), and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's at an hour the month was read, or at an hour Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, has its empty month not recorded and its figures at least what the log held, with that reason",
 };
 
 pub const LOGGING_INPUTS: [Input; 3] = [
@@ -123,6 +124,7 @@ pub static DATASET: Dataset = Dataset {
         LOGGING_INPUTS[0],
         LOGGING_INPUTS[1],
         LOGGING_INPUTS[2],
+        dataset::campaign::INPUT,
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -600,6 +602,7 @@ pub struct Carried {
     told_since: Scalars,
     told_since_kept: Scalars,
     logged_month: Option<i32>,
+    start: Start,
 }
 
 impl Carried {
@@ -623,7 +626,16 @@ impl Carried {
             told_since: Scalars::default(),
             told_since_kept: Scalars::default(),
             logged_month: None,
+            start: Start::new(&facts.definitions),
         }
+    }
+
+    pub fn read_start(&mut self, campaign: &In<'_>) {
+        self.start.read(campaign);
+    }
+
+    fn read_late(&self, since: i32, month: i32) -> bool {
+        since >= month_first_hour(month).saturating_add(HOURS_PER_DAY) && !self.start.began_by(i64::from(since))
     }
 
     fn since_record(&self) -> Vec<u8> {
@@ -673,7 +685,7 @@ impl Carried {
                 self.kept_rows.insert(id, entry);
             }
         }
-        let whole = since < month_first_hour(month).saturating_add(HOURS_PER_DAY);
+        let whole = !self.read_late(since, month);
         let read = if whole { self.empty.clone() } else { Value::NotRecorded(reason(READ_LATE)) };
         let empty_text = empty_part();
         let mut insert_quiet = |slot: u32| {
@@ -796,8 +808,7 @@ impl Carried {
         let since = *self.since.get_or_insert(hour);
         for (&(slot, month, _), (_, _, amount)) in rows.iter_mut() {
             let Some(exact) = amount.exact() else { continue };
-            let late = since >= month_first_hour(month).saturating_add(HOURS_PER_DAY);
-            let why = if late { Some(READ_LATE) } else { self.unlogged.get(&(slot, month)).map(|&code| unlogged_reason(code)) };
+            let why = if self.read_late(since, month) { Some(READ_LATE) } else { self.unlogged.get(&(slot, month)).map(|&code| unlogged_reason(code)) };
             if let Some(why) = why {
                 *amount = Value::partial(exact, reason(why), Bound::AtLeast);
             }
@@ -1220,6 +1231,7 @@ impl MonthTotals {
 impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
         self.last_hour = Some(at.hour);
+        self.carried.read_start(&at.input(9));
         let held = at.holders();
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
         let checked = [&links, &orders, &groups, &manpower];

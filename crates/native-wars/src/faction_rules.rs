@@ -24,12 +24,11 @@ pub const UPGRADE_SECTION: &str = "upgrade";
 pub const RULES_STATUS_KEY: &str = "status/rules";
 pub const UPGRADES_STATUS_KEY: &str = "status/upgrades";
 
-pub const SINCE_BEFORE: &str = "Held when the recording began, and the game keeps no date for when a faction rule or upgrade began";
 pub const SINCE_UNRECORDED: &str = "It began in hours that were not recorded, so when is not recorded";
 
 pub static FACTION_RULES: Descriptor = Descriptor {
     name: "wars.faction-rules",
-    version: 3,
+    version: 4,
     title: "Faction upgrades and rules",
     shape: Shape::Table,
     key: "faction#id/rule#ordinal, faction#id/doctrine#ordinal, faction#id/programme#ordinal, faction#id/minimum#<group>, faction#id/member#<account>#<slot>#<group>; status/rules and status/upgrades carry table refusals when incomplete",
@@ -37,7 +36,7 @@ pub static FACTION_RULES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A rule or upgrade's start date is carried across a load that missed no hours; one held at the game's first hour, NGame.START_DATE, began then; one held at a later branch start or seen after an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show",
+    missing: "A rule or upgrade's start date is carried across a load that missed no hours and across a gap it is held on both sides of; one held when the branch's tables are first read is held since that hour, the campaign's start or the recording's; one first seen after a gap or an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -81,7 +80,6 @@ const STATUS_UPGRADES_ID: KeyId = (0, 0, 2, 0, 0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SinceState {
     Known(i32),
-    BeforeRecording,
     UnrecordedStretch,
 }
 
@@ -89,7 +87,6 @@ impl SinceState {
     fn cell(self) -> Cell {
         match self {
             Self::Known(hour) => Cell::Value(Value::known(Fixed::from(hour))),
-            Self::BeforeRecording => Cell::Value(Value::NotRecorded(reason(SINCE_BEFORE))),
             Self::UnrecordedStretch => Cell::Value(Value::NotRecorded(reason(SINCE_UNRECORDED))),
         }
     }
@@ -158,7 +155,6 @@ fn put_tracked(tracked: &(TrackVal, SinceState), w: &mut Writer) {
             w.u8(0);
             w.i64(i64::from(hour));
         }
-        SinceState::BeforeRecording => w.u8(1),
         SinceState::UnrecordedStretch => w.u8(2),
     }
 }
@@ -171,7 +167,6 @@ fn tracked_of(r: &mut Reader<'_>) -> Result<(TrackVal, SinceState), CodecError> 
     };
     let since = match r.u8()? {
         0 => SinceState::Known(hour_of(r)?),
-        1 => SinceState::BeforeRecording,
         2 => SinceState::UnrecordedStretch,
         tag => return Err(CodecError::BadTag(tag)),
     };
@@ -229,7 +224,7 @@ pub struct FactionRules {
     refused: bool,
     told: Scalars,
     keyed: Keyed,
-    game_start: Option<i32>,
+    opening: bool,
     used_tokens: HashSet<u32>,
     used_projects: HashSet<u128>,
     used_pp: HashSet<u128>,
@@ -426,7 +421,7 @@ impl FactionRules {
             refused: false,
             told: Scalars::default(),
             keyed: Keyed::default(),
-            game_start: facts.definitions.game_start().ok(),
+            opening: true,
             used_tokens: HashSet::new(),
             used_projects: HashSet::new(),
             used_pp: HashSet::new(),
@@ -450,7 +445,7 @@ impl FactionRules {
 
     fn reset(&mut self) {
         self.lexicon.forget();
-        self.tracked.clear();
+        self.opening = false;
         self.prev_rules = false;
         self.prev_doctrines = false;
         self.prev_programmes = false;
@@ -553,9 +548,7 @@ impl FactionRules {
     fn since_for(&self, key: &TrackKey, val: &TrackVal, prev_complete: bool, fresh: bool, hour: i32) -> SinceState {
         match self.tracked.get(key) {
             Some((old, since)) if old == val => *since,
-            _ if prev_complete => SinceState::Known(hour),
-            _ if fresh && self.game_start.is_some_and(|start| hour <= start) => SinceState::Known(hour),
-            _ if fresh => SinceState::BeforeRecording,
+            _ if prev_complete || (fresh && self.opening) => SinceState::Known(hour),
             _ => SinceState::UnrecordedStretch,
         }
     }
@@ -810,6 +803,7 @@ impl Fold for FactionRules {
         self.prev_programmes = prog_full;
         self.prev_minimums = min_ok;
         self.prev_members = members_ok;
+        self.opening = false;
 
         let gone: Vec<KeyId> = self.shown.ids().filter(|id| !rows.contains_key(id)).collect();
         for id in gone {
@@ -890,6 +884,7 @@ impl Fold for FactionRules {
         self.used_links.clear();
         self.used_accounts.clear();
         self.used_ready = false;
+        self.opening = false;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.tracked.import(TRACKED_PART, records, tracked_of)?;

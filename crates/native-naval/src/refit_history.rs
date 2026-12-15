@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::campaign::Start;
 use dataset::categories;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
@@ -38,7 +39,7 @@ pub static REFIT_HISTORY: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Lines are kept from the branch's start, after they end. While ProductionLineOutput, NavalRefitShips or ShipModels is not complete, what they give holds its last reading and the table says why. A line no ship of which was read has its source not recorded. IC the recording does not hold is not recorded; IC counted only since an observation began after the branch's start is at least its amount, with that date. Refitted ships with an inexact history are not recorded. A line running through hours the fold could not count (hours no session read, or the hour of a load whose run was not handed its parent's reading of it) counts its IC and refits as at least what was recorded, naming those hours. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
+    missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Lines are kept from the branch's start, after they end. While ProductionLineOutput, NavalRefitShips or ShipModels is not complete, what they give holds its last reading and the table says why. A line no ship of which was read has its source not recorded. IC the recording does not hold is not recorded; IC counted only since an observation began after the branch's start is at least its amount, with that date, unless it began by the campaign's first hour (Campaign.start, or NGame.START_DATE in a recording made before that was recorded). Refitted ships with an inexact history are not recorded. A line running through hours the fold could not count (hours no session read, or the hour of a load whose run was not handed its parent's reading of it) counts its IC and refits as at least what was recorded, naming those hours. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -50,6 +51,7 @@ const LINES: usize = ARCHETYPES + 2;
 const OUTPUT: usize = ARCHETYPES + 3;
 const ON_LINE: usize = ARCHETYPES + 4;
 const MODELS: usize = ARCHETYPES + 5;
+const CAMPAIGN: usize = ARCHETYPES + 6;
 
 const LINE_FIELDS: [&str; 3] = ["country", "variant", "active_factories"];
 const OUTPUT_FIELDS: [&str; 9] = ["country", "variant", "units", "since_hour", "exact", "spent_raw", "purpose", "ended", "observed_since_creation"];
@@ -77,6 +79,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ProductionLineOutput, columns: &OUTPUT_FIELDS, keyed: true },
         Input { table: TableId::NavalRefitShips, columns: &["line"], keyed: true },
         Input { table: TableId::ShipModels, columns: &["variant"], keyed: true },
+        dataset::campaign::INPUT,
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -191,7 +194,7 @@ pub struct RefitHistory {
     uncounted: Uncounted,
     named: HashMap<NameKey, Vec<Cell>>,
     cols: Cols,
-    game_start: Option<i32>,
+    start: Start,
     stale: Vec<String>,
     refused: bool,
     told: Scalars,
@@ -275,7 +278,7 @@ impl RefitHistory {
             _ => Column::new(spec.key, spec.label),
         });
         Self {
-            game_start: definitions.game_start().ok(),
+            start: Start::new(&definitions),
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
@@ -369,7 +372,7 @@ impl RefitHistory {
                 if line.target == 0 {
                     line.target = output.number(c.out_variant, row).map_or(0, |v| v as u64);
                 }
-                let whole = self.game_start.is_some_and(|start| since <= start) || output.number(c.observed, row).is_some_and(|v| v != 0);
+                let whole = self.start.began_by(i64::from(since)) || output.number(c.observed, row).is_some_and(|v| v != 0);
                 line.runs.insert((since, key as u32), Run { units: output.number(c.units, row), spent: output.number(c.spent, row), exact: output.number(c.exact, row).is_some_and(|v| v != 0), whole });
                 updates.push((handle, line));
             }
@@ -504,6 +507,7 @@ impl RefitHistory {
 
 impl Fold for RefitHistory {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.start.read(&at.input(CAMPAIGN));
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);

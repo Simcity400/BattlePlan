@@ -396,9 +396,10 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
 
     let seen = |hour: i64| Cell::Value(Value::partial(Fixed::from(hour), widget_data::value::Reason::new(decryption::SEEN_LATE).unwrap(), Bound::Partial));
     let none = |why: &str| Cell::Value(Value::NotApplicable(widget_data::value::Reason::new(why).unwrap()));
-    assert_eq!((cell(h0, "0>1", "started"), cell(h0, "0>1", "broken-at")), (&seen(0), &none(decryption::NOT_BROKEN)), "an attempt already under way at the run's first hour began no later than that hour, and is not broken yet");
-    assert_eq!((cell(h0, "0>2", "started"), cell(h0, "0>2", "broken-at")), (&seen(0), &seen(0)));
-    assert_eq!((cell(h6, "0>1", "started"), cell(h6, "0>1", "broken-at")), (&seen(0), &seen(6)), "broken at hour 6, but whether it was broken at hour 5 is not known, so no later than hour 6");
+    let from_start = Cell::Value(Value::known(Fixed::from(0)));
+    assert_eq!((cell(h0, "0>1", "started"), cell(h0, "0>1", "broken-at")), (&from_start, &none(decryption::NOT_BROKEN)), "an attempt already under way when the recording began is shown as of its first hour, and is not broken yet");
+    assert_eq!((cell(h0, "0>2", "started"), cell(h0, "0>2", "broken-at")), (&from_start, &from_start), "a cipher already broken when the recording began is broken as of its first hour");
+    assert_eq!((cell(h6, "0>1", "started"), cell(h6, "0>1", "broken-at")), (&from_start, &seen(6)), "broken at hour 6, but whether it was broken at hour 5 is not known, so no later than hour 6");
     assert_eq!(cell(&states[&2], "2>0", "started"), &seen(1), "an attempt that begins with no earlier attempt seen ending began no later than the first hour it is seen");
     assert!(states[&4].table.position(&RowKey::from("2>0")).is_none(), "the attempt ended at hour 3");
     assert_eq!(cell(&states[&7], "2>0", "started"), &Cell::Value(Value::known(Fixed::from(7))), "after an attempt was seen ending, the next one is dated exactly");
@@ -481,9 +482,9 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let status = |s: &str| ("Status".to_owned(), TipValue::Text(s.into()));
     let broken = tip("KRR#0", "PQQ#2");
     assert_eq!(broken[0].0, "Progress", "a broken pair's hover gives its progress: {broken:?}");
-    let by = |label: &str| (label.to_owned(), TipValue::Text(format!("By {}", day(0))));
-    assert_eq!(broken[1..], [status("Broken"), by("Started"), by("Broken")], "then its status, and when it started and broke; a date known only as a bound reads By");
-    assert_eq!(tip("KRR#0", "MNN#1"), [status("Decrypting"), by("Started")], "a pair not broken gives no break date");
+    let at = |label: &str| (label.to_owned(), TipValue::Text(day(0)));
+    assert_eq!(broken[1..], [status("Broken"), at("Started"), at("Broken")], "then its status, and when it started and broke: held when the recording began, as of its first hour");
+    assert_eq!(tip("KRR#0", "MNN#1"), [status("Decrypting"), at("Started")], "a pair not broken gives no break date");
 
     let unheld_opts = matrix_view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let umodel = project_matrix(&unheld_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();

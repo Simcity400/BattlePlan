@@ -20,9 +20,6 @@ const WHOLE: i128 = 100;
 
 pub const UNIT: &str = "Popularity";
 pub const NOT_LISTED: &str = "This ideology was not recorded at this hour, so its game name is shown";
-pub const ELECTION: &str = "Election markers are not drawn because the recording keeps only each country's last election";
-pub const LEADER_CHANGE: &str = "Leader change markers are not drawn because the recording does not keep leaders over time";
-pub const REFUSED: [&str; 2] = [ELECTION, LEADER_CHANGE];
 pub const RULING: &str = "Ruling Party";
 const RESTEPPED: &str = "A government change enters the chosen country's chart, so the chart is projected again";
 
@@ -104,11 +101,6 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 }
 
 fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    if series::single_country_tag(options).is_some() {
-        for refused in REFUSED {
-            widget_data::missing::met(refused, None, None);
-        }
-    }
     let mut model = series::chart_marked(&LOOK, &lines(options, beside), slice, hour, &markers(options, slice, beside, hour))?.into_model();
     model.spec.0.ruled = true;
     model.spec.0.soft = true;
