@@ -51,6 +51,7 @@ pub struct CellCx<'a, 'b> {
     pub marks: Vec<Mark>,
     pub areas: Vec<(crate::layout::TableTarget, Rect)>,
     pub partial: bool,
+    pub sub_whole: bool,
     pub drawn_value: Option<String>,
     pub wraps: bool,
 }
@@ -575,6 +576,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         if let Some(name) = cc.fits(&f.drawn, role, (right - x).max(0.0)) {
             cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
         }
+        cc.sub_whole = cc.cx.text.width(&sub.drawn, &sub_style) <= (right - x).max(0.0);
         if let Some(under) = cc.fits(&sub.drawn, st.sub_font, (right - x).max(0.0)) {
             let sub_ink = cc.ink(st.tertiary_ink);
             cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &under)), text: under, ink: sub_ink });

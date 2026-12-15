@@ -523,14 +523,13 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             for item in cell.items() {
                 seen.shows(crate::facts::item_fact(cell.key, item.field), item.text().drawn.clone());
             }
-            let sub_drawn = out(column).is_some_and(|o| o.marks.iter().any(|m| matches!(m, crate::layout::Mark::Shown { field: crate::facts::Field::Sub, shown: Shown::Exact })));
-            if column == crate::model::INFO + 1
-                && sub_drawn
-                && let crate::model::TableCell::Who(w) = model.rows().cell(row, column)
-                && let Some(sub) = &w.sub
-            {
-                seen.shows(widget_core::tooltip::Of::sub(), name_of(sub).drawn);
-            }
+        }
+        if column == crate::model::INFO + 1
+            && out(column).is_some_and(|o| o.sub_whole)
+            && let crate::model::TableCell::Who(w) = model.rows().cell(row, column)
+            && let Some(sub) = &w.sub
+        {
+            seen.shows(widget_core::tooltip::Of::sub(), name_of(sub).drawn);
         }
         if !shown_whole && let Some(pair) = pair_row(&cell, look.led) {
             listed.push(pair);
@@ -564,7 +563,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         Some((_, (flag, other))) => (Some(widget_core::tooltip::Pair::new(title.clone(), other)), Some(flag)),
         None => (None, None),
     };
-    let cut = matches!(out(crate::model::INFO + 1), Some(o) if o.partial);
+    let cut = matches!(out(crate::model::INFO + 1), Some(o) if o.partial && !o.sub_whole);
     let sub = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) if cut => w.sub.as_ref().map(|s| name_of(s).drawn).filter(|s| !s.is_empty() && *s != name.drawn),
         _ => None,
