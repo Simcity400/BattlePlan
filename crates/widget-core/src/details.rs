@@ -126,9 +126,8 @@ fn lay(tip: &Tooltip, band: Rect, cx: &Ctx<'_>) -> Laid {
     let floor = band.y1 - d.pad_y;
     let mut laid = Laid { marks: Vec::new(), bottom: band.y0 + d.pad_y, right: right(0) };
     let (title, sub, dated) = tip.heading();
-    let title = if tip.title_seen { String::new() } else { title };
     let mut x = x0;
-    for art in tip.art.iter().chain(&tip.pair_art).filter(|_| !tip.title_seen) {
+    for art in tip.art.iter().chain(&tip.pair_art) {
         laid.marks.push(Mark::Art(Rect::from_size(x, laid.bottom, d.art_width, d.art_height), art.clone()));
         x += d.art_width + d.head_gap;
     }
@@ -138,7 +137,7 @@ fn lay(tip: &Tooltip, band: Rect, cx: &Ctx<'_>) -> Laid {
     for said in [sub, dated].into_iter().flatten() {
         y = column(&mut laid, lines(&said, d.sub_font, head, d.sub_lines_count as usize, cx), |_| x, y, d.sub_font, cx.ink(d.sub_ink), cx);
     }
-    if tip.art.is_some() && !tip.title_seen {
+    if tip.art.is_some() {
         y = y.max(top + d.art_height);
     }
     let rows = tip.lines();

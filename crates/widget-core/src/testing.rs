@@ -879,6 +879,7 @@ mod tests {
         static DRIFT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
         static WRAP: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
         static TYPE: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, 0.0)) };
+        static BODY: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0)) };
     }
 
     struct Sized;
@@ -890,8 +891,9 @@ mod tests {
         type Target = u8;
         type Hover = ();
 
-        fn layout(_: &(), _: Option<&()>, _: &u32, _: Rect, cx: &Ctx<'_>) -> f32 {
+        fn layout(_: &(), _: Option<&()>, _: &u32, body: Rect, cx: &Ctx<'_>) -> f32 {
             LAID.with(|laid| laid.set(laid.get() + 1));
+            BODY.with(|laid| laid.set(body));
             TYPE.with(|ty| ty.set((cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size)));
             cx.tokens.scale.factor()
         }
@@ -972,6 +974,36 @@ mod tests {
         expanded.rebuild(&cx, scene_marks::Fades::NONE);
         expanded.rebuild(&cx, scene_marks::Fades::NONE);
         assert_eq!(expanded.plate(room), Some(Plate::Whole), "a body that says nothing fills the plate");
+    }
+
+    #[test]
+    fn expanded_short_content_moves_to_the_middle_without_losing_height_and_a_grow_lowered_for_overflow_holds() {
+        use crate::natural::Plate;
+        bare_frame();
+        let (tokens, styles) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE));
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_007);
+        let expanded = |rows: u32| {
+            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+            panel.set_body(Body::Picture);
+            panel.set_state(rows);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.set_plate(Some(Plate::Whole));
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel
+        };
+        let whole = expanded(2).body_rect().expect("a laid frame");
+        let laid = BODY.with(std::cell::Cell::get);
+        assert!(laid.y0 > whole.y0 && (laid.height() - whole.height()).abs() < 1.0, "two rows sit lower on the plate, laid in a body as tall as the plate's, so what reads the body's height decides as it did at the top: {laid:?} in {whole:?}");
+        let rows = (whole.height() / 20.0).floor() as u32 + 1;
+        WRAP.with(|wrap| wrap.set(Some((1.2, -25.0))));
+        let mut flipping = expanded(rows);
+        let held = *flipping.layout().expect("laid");
+        flipping.rebuild(&cx, scene_marks::Fades::NONE);
+        WRAP.with(|wrap| wrap.set(None));
+        assert_eq!(held, 1.0, "rows that overflow at their own size but fit once grown and rewrapped settle at their own size instead of flipping without end");
+        assert_eq!(*flipping.layout().expect("laid"), held, "and stay there");
     }
 
     struct Charted;

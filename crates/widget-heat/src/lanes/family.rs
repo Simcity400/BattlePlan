@@ -145,6 +145,10 @@ impl Family for HeatLanes {
         LanesState { list: state.list.settled(&layout.rows(model)), order, ..state.clone() }
     }
 
+    fn says_nothing(model: &LanesModel, layout: &LanesLayout) -> bool {
+        crate::lanes::marks::says_nothing(model, layout)
+    }
+
     fn natural(model: &LanesModel, layout: &LanesLayout, _: &LanesState) -> Option<widget_core::natural::Natural> {
         (!crate::lanes::marks::says_nothing(model, layout)).then_some(layout.geo.natural)
     }

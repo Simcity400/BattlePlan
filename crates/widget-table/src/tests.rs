@@ -1681,7 +1681,7 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
     tree.rebuild(&cx, Fades::NONE);
     let l = tree.layout().unwrap();
     let shown: Vec<&str> = l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).map(|q| q.key.as_str()).collect();
-    assert_eq!(shown, ["decisions", "decisions/war", "laws"], "in its centred column the body is still a page, so a group whose children add a fact opens and one that only repeats stays shut: {:?}", l.body);
+    assert_eq!(shown, ["decisions", "decisions/war", "laws", "laws/army"], "expanded in its centred column, a tree whose every row fits opens every group, the one whose child only repeats it included: {:?}", l.body);
 
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").pinned().id();
@@ -2070,7 +2070,20 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     t.row("g").label(name, "Infantry Equipment").value(width, known(20)).value(held, known(9)).branch();
     t.row("g1").label(name, "Infantry Equipment I").value(width, known(20)).value(held, known(9)).parent("g");
     let same = t.build().unwrap().into_model();
-    assert_eq!(rows(&draw(&kit, &same, None, &state, page)), 1, "a group whose children only repeat its facts stays shut when expanded");
+    assert_eq!(rows(&draw(&kit, &same, None, &state, page)), 1, "a group whose children only repeat its facts stays shut on a page");
+    let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, 200.0))), 2, "expanded, every group opens when the whole table fits, even in a pane shorter than a page");
+    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, 40.0))), 1, "and keeps it shut when its rows would not all fit");
+    let pane = draw(&kit, &same, None, &opened, body(700.0, 200.0));
+    let toggle = TableTarget::Toggle(RowKey::from("g"));
+    let over = || Some(widget_core::Hit { target: toggle.clone(), rect: Rect::default(), local: Point::default() });
+    let (s, _) = TableFamily::reduce(&same, &pane.layout, &opened, &Input::Press { at, over: over(), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&same, &pane.layout, &s, &Input::Release { at, over: over(), button: Button::Primary }, &cx);
+    assert_eq!(rows(&draw(&kit, &same, None, &s, body(700.0, 200.0))), 1, "one click on its chevron closes a group the pane opened");
+    let st = &kit.styles.table;
+    let exact = st.column_head_height + st.row_height.get(scene_style::Density::Normal) + st.child_row_height;
+    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, exact))), 2, "the fit counts the head the table draws and the child's own row height, so a pane exactly that tall opens the group");
+    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, exact - 1.0))), 1, "and a pane a point short keeps it shut");
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Equipment").id();
     let width = t.figure("width", "Needed", Format::Integer).id();
@@ -2496,6 +2509,7 @@ fn arb_choices() -> impl Strategy<Value = Choices> {
                 order: order.into(),
                 columns: std::sync::Arc::new(columns),
                 inherited: widget_models::table::Inherited::default(),
+                opened: false,
             }
         },
     )
@@ -2664,7 +2678,32 @@ fn an_optional_column_starts_hidden_and_shows_when_switched_on() {
     let on = TableState { choices: std::sync::Arc::new(menu.shown(&m.columns()[air.index()].key, true)), ..TableState::default() };
     assert_eq!(shown(&on), [who.index(), total.index(), air.index()], "switched on, it is drawn");
     let off = crate::menu_of(&m, &on).shown(&m.columns()[air.index()].key, false);
-    assert!(off.columns.is_empty(), "switched back off, nothing is stored");
+    assert_eq!(off.column(&m.columns()[air.index()].key).shown, Some(false), "switched back off, the choice is kept, so an expanded table leaves it off too");
+    let expanded = |choices: Choices| TableState { choices: std::sync::Arc::new(Choices { opened: true, ..choices }), ..TableState::default() };
+    assert_eq!(shown(&expanded(Choices::default())), [who.index(), total.index(), air.index()], "expanded, an optional column nobody switched off is drawn, since the widget holds it");
+    assert_eq!(shown(&expanded(off)), [who.index(), total.index()], "and one the reader switched off stays off");
+    assert!(!expanded(Choices::default()).saved().choices.opened, "being expanded is never saved with the table's choices");
+}
+
+#[test]
+fn an_expanded_table_hides_optional_columns_for_room_before_it_scrolls() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let total = t.figure("total", "Total Score", Format::Integer).id();
+    let extra: Vec<_> = (0..6).map(|i| t.figure(&format!("extra{i}"), &format!("Optional Measure {i}"), Format::Integer).optional().id()).collect();
+    let mut row = t.row("ITA");
+    row = row.who(who, Who::named("Italy")).value(total, known(30));
+    for &e in &extra {
+        row = row.value(e, known(123_456));
+    }
+    let m = t.build().unwrap().into_model();
+    let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    for width in [320.0, 600.0, 900.0] {
+        let drawn = draw(&kit, &m, None, &opened, body(width, 600.0));
+        let fit = &drawn.layout.fit;
+        assert!(fit.content <= fit.room + 1.0, "at {width} the optional columns hide for room rather than scroll: content {} room {} hidden {:?}", fit.content, fit.room, fit.hidden);
+    }
 }
 
 fn copy_of(m: &TableModel, l: &TableLayout, state: &TableState, kit: &Kit) -> Vec<Intent> {

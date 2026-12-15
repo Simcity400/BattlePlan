@@ -447,6 +447,13 @@ pub fn layout_in(content: &FrameContent, (width, height): (f32, f32), show_summa
     }
 }
 
+pub fn layout_spanning(content: &FrameContent, (width, height): (f32, f32), show_summary: bool, column: Option<f32>, cx: &Ctx<'_>) -> FrameLayout {
+    match column.filter(|c| *c < width) {
+        Some(c) => FrameLayout { body: layout(content, c, height, show_summary, cx).shifted(f32::midpoint(width - c, 0.0).round()).body, ..layout(content, width, height, show_summary, cx) },
+        None => layout(content, width, height, show_summary, cx),
+    }
+}
+
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
     let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
     (f.layout)(content, width, height, show_summary, cx)

@@ -112,6 +112,10 @@ impl Family for Card {
         CardState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone(), every: state.every }
     }
 
+    fn says_nothing(model: &CardModel, layout: &CardLayout) -> bool {
+        crate::marks::says_nothing(model, layout)
+    }
+
     fn natural(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<widget_core::natural::Natural> {
         (!crate::marks::says_nothing(model, layout)).then_some(layout.natural)
     }

@@ -94,6 +94,7 @@ pub struct BarsState {
     pub list: ListState<BarTarget>,
     pub sort: Option<(Head, Direction)>,
     pub legend_open: bool,
+    pub expanded: bool,
 }
 
 pub fn sorted_by(spec: &BarsSpec, state: &BarsState) -> Option<(Head, Direction)> {
@@ -1163,7 +1164,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         _ => {
             let any = |c: Option<usize>| c.is_some_and(|c| drawn.iter().any(|&i| !matches!(t.cell(i, c), Cell::Empty)));
             let has_media = any(cols.art) || any(cols.opp_art);
-            geometry(model, &cols, drawn, (plot_body, plot_body.width() + pad2), has_media, was_short, cx, &mut name_widths)
+            geometry(model, &cols, drawn, (plot_body, plot_body.width() + pad2), (has_media, !fills(form, state)), was_short, cx, &mut name_widths)
         }
     };
     let mut geo = geo_of(&drawn, prior.as_ref());
@@ -1291,6 +1292,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let every = more.then(|| tall + (contenders - topped) as f32 * st.row_height);
     let tall = if still { tall } else { tall - rows_h + y };
     let natural = match form {
+        _ if fills(form, state) => widget_core::natural::Natural::tall(tall),
         Form::Split | Form::Shares if drawn_right + cx.styles.frame.fit_slack >= geo.right => widget_core::natural::Natural::tall(tall),
         Form::Split | Form::Shares => widget_core::natural::Natural::size(drawn_right + (body.x1 - geo.right) - body.x0, tall),
         _ => widget_core::natural::Natural::size(((geo.plot_left - body.x0) + st.track_max_width + (drawn_right - geo.plot_right) + (body.x1 - geo.right) - geo.held).ceil(), tall),
@@ -1809,7 +1811,7 @@ fn inset(body: Rect, cx: &Ctx<'_>) -> f32 {
 }
 
 #[expect(clippy::too_many_arguments, reason = "geometry reads every part of the body once and keeps the measured names")]
-fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f32), media: bool, was_short: Option<bool>, cx: &Ctx<'_>, name_widths: &mut Vec<(TextValue, f32)>) -> Geo {
+fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f32), (media, reading): (bool, bool), was_short: Option<bool>, cx: &Ctx<'_>, name_widths: &mut Vec<(TextValue, f32)>) -> Geo {
     let st: &BarsStyle = &cx.styles.bars;
     let spec = &model.spec.0;
     let t = &model.rows;
@@ -2054,7 +2056,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
     }
-    if !matches!(spec.form, Form::Split | Form::Shares) {
+    if reading && !matches!(spec.form, Form::Split | Form::Shares) {
         held_to_reading_width(&mut g, st.track_max_width);
     }
     g.names = FlagSet::all(cx.names && flag_least <= g.name_w);
@@ -2064,6 +2066,10 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
 
 fn first_fit<'l>(labels: &[&'l str], fits: impl Fn(&str, bool) -> bool) -> (Option<&'l str>, bool) {
     [true, false].into_iter().find_map(|swatch| labels.iter().copied().find(|l| fits(l, swatch)).map(|l| (Some(l), swatch))).unwrap_or((None, true))
+}
+
+fn fills(form: Form, state: &BarsState) -> bool {
+    state.expanded && !matches!(form, Form::Paired | Form::Net)
 }
 
 fn held_to_reading_width(g: &mut Geo, most: f32) {

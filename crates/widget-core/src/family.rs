@@ -141,6 +141,10 @@ pub trait Family {
         false
     }
 
+    fn says_nothing(model: &Self::Model, layout: &Self::Layout) -> bool {
+        Self::empty(model, layout)
+    }
+
     fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {
         let _ = model;
         None
