@@ -673,6 +673,45 @@ fn equipment_rosters_compare_in_saved_order_and_absent_foreign_is_empty() {
 }
 
 #[test]
+fn unlocked_equipment_modules_cover_every_saved_project_grant_and_refuse_unspelled_tokens() {
+    let saved = production::parse(
+        &parser::parse(
+            br#"countries={GER={production={enable_equipment_modules={ ship_torpedo_sub_4 }}}}"#,
+        )
+        .unwrap()
+        .items,
+    )
+    .unwrap();
+    let countries = [CountryRow {
+        id: 9,
+        canonical_slot: 9,
+        tag: b"GER".to_vec(),
+        ..Default::default()
+    }];
+    let links: BTreeMap<u32, &CountryRow> = countries.iter().map(|row| (row.id, row)).collect();
+    let tokens = BTreeMap::from([
+        (3, b"ship_torpedo_sub_4\0".as_slice()),
+        (4, b"tank_flamethrower\0".as_slice()),
+    ]);
+    let run = |unlocked: Vec<u32>, newest: Vec<u32>| {
+        let mut frame = deployment_frame(vec![], vec![], vec![], vec![], vec![], vec![]);
+        *frame.tables[TableId::CountryEquipmentModules.index()] =
+            TableView::Complete(TableRows::CountryEquipmentModules(vec![
+                replay_data::rows::CountryEquipmentModuleRow { country: 9, unlocked, newest },
+            ]));
+        let mut report = Report::default();
+        compare_equipment_modules(&frame, &saved, &links, &tokens, &mut report).map(|()| report)
+    };
+    let report = run(vec![4, 3], vec![3]).unwrap();
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(report.compared_tables["CountryEquipmentModules"], 1);
+    assert_eq!(run(vec![4], vec![4]).unwrap().differences.len(), 1, "a saved project grant is locked");
+    assert_eq!(run(vec![3], vec![4]).unwrap().differences.len(), 1, "a chain head is not unlocked");
+    assert!(run(vec![3, 3], vec![]).is_err());
+    assert!(run(vec![3, 5], vec![]).unwrap_err().to_string().contains("token 5 has no spelling"));
+}
+
+#[test]
 fn licences_and_the_deployment_queue_compare_exactly_against_a_real_save_shape() {
     let (saved, countries, mut conveyors, lines, manpower, equipment) = deployment_context();
     conveyors[0].name.extend_from_slice(b"\0tail");

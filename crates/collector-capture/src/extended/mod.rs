@@ -164,6 +164,9 @@ macro_rules! spool_inputs {
     (air_records, $captured:expr, $conversion:expr) => {
         $captured.table_inputs()
     };
+    (model_inputs, $captured:expr, $conversion:expr) => {
+        $captured.table_inputs()
+    };
     (air_losses, $captured:expr, $conversion:expr) => {
         // SAFETY: Owning spool publication path converts this frame's air-loss events once.
         unsafe { $captured.table_inputs() }
