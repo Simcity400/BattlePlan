@@ -14,8 +14,7 @@ pub fn start(reader: &Reader, line: &Line, definitions: &Definitions) -> Option<
     let asked = batch.column(&At { revision: reader.revision(), line: line.id, hour: head.first }, column, Keys::All);
     let Ok(read) = batch.run(None).take(asked) else { return define() };
     match read.values.iter().next().map(|(_, cell)| cell) {
-        Some(Cell::Value(start)) => start.number().and_then(|start| i32::try_from(start).ok()),
-        Some(Cell::Unrecorded) | None => define(),
-        Some(Cell::Missing(_) | Cell::Absent) => None,
+        Some(Cell::Value(start)) => start.number().and_then(|start| i32::try_from(start).ok()).or_else(define),
+        _ => define(),
     }
 }

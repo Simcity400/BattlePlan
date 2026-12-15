@@ -7,15 +7,9 @@ pub const INPUT: Input = Input { table: TableId::Campaign, columns: &["start"], 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Start {
-    held: Held,
+    read: bool,
+    recorded: Option<i32>,
     define: Option<i32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Held {
-    Unread,
-    NotInFile,
-    Recorded(Option<i32>),
 }
 
 impl Start {
@@ -24,23 +18,21 @@ impl Start {
     }
 
     pub fn with_define(define: Option<i32>) -> Self {
-        Self { held: Held::Unread, define }
+        Self { read: false, recorded: None, define }
     }
 
     pub fn read(&mut self, campaign: &In<'_>) {
-        if campaign.quiet() && self.held != Held::Unread {
+        if campaign.quiet() && self.read {
             return;
         }
         let Some(slot) = campaign.find(0) else { return };
         let at = column(TableId::Campaign, "start");
-        self.held = if campaign.recorded(at, slot) { Held::Recorded(campaign.number(at, slot).and_then(|start| i32::try_from(start).ok())) } else { Held::NotInFile };
+        self.read = true;
+        self.recorded = campaign.recorded(at, slot).then(|| campaign.number(at, slot).and_then(|start| i32::try_from(start).ok())).flatten();
     }
 
     pub fn hour(&self) -> Option<i32> {
-        match self.held {
-            Held::Recorded(start) => start,
-            Held::Unread | Held::NotInFile => self.define,
-        }
+        self.recorded.or(self.define)
     }
 
     pub fn began_by(&self, hour: i64) -> bool {

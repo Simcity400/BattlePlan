@@ -483,6 +483,6 @@ fn the_campaign_start_is_read_from_the_branchs_first_hour_and_never_guessed_with
         crate::campaign::start(&reader, &line, &dataset::definitions::Definitions::default())
     };
     assert_eq!(written(Some(Some(2))), Some(2), "the start date the game holds for the campaign, recorded with it");
-    assert_eq!(written(Some(None)), None, "a start the collector refused is not known");
+    assert_eq!(written(Some(None)), None, "a start the collector refused is not known, and with no defines nothing is guessed");
     assert_eq!(written(None), None, "with no campaign row and no defines, nothing is guessed");
 }
