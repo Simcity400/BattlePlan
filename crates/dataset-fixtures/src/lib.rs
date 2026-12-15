@@ -152,9 +152,28 @@ pub fn keyed_states(campaign: &Campaign, registration: Registration, instance: &
     hours
 }
 
+#[derive(Debug, PartialEq)]
+enum Took {
+    Table(State, Named),
+    Bytes(Vec<u8>),
+}
+
+fn took(folding: &mut feed::Folding, seed: bool) -> Took {
+    match folding {
+        feed::Folding::Chain(fold) => {
+            fold.settle();
+            let state = fold.shown().clone();
+            let named = named_rows(fold.as_ref(), &state);
+            Took::Table(state, named)
+        }
+        feed::Folding::Stream(_) => Took::Bytes(folding.stream_bytes(seed)),
+    }
+}
+
 pub fn hands_over(campaign: &Campaign, registration: Registration, instance: &Instance) -> Result<(), String> {
-    let Registration::Chain(dataset) = registration else { return Err(format!("{} is not a chain table", registration.name())) };
-    let unbroken = keyed_states(campaign, registration, instance);
+    let seeds = |hour: i32| hour == campaign.span.first();
+    let mut unbroken = Vec::new();
+    feed::feed(campaign, registration, instance, &campaign.stretches, campaign.hours(), |hour, folding| unbroken.push(took(folding, seeds(hour))));
     for at in campaign.hours() {
         let mut fault = None;
         let mut index = 0;
@@ -163,18 +182,14 @@ pub fn hands_over(campaign: &Campaign, registration: Registration, instance: &In
             if fault.is_some() {
                 return;
             }
-            let fold = folding.chain();
-            fold.settle();
-            let state = fold.shown().clone();
-            let named = named_rows(fold, &state);
-            let (_, want, want_named) = &unbroken[index];
+            let want = &unbroken[index];
             index += 1;
-            if state != *want || named != *want_named {
+            if took(folding, seeds(hour)) != *want {
                 fault = Some(format!("handed over at hour {at}, the fold differs at hour {hour}"));
                 return;
             }
             let mut exported = BTreeMap::new();
-            if !fold.export(&mut |key, bytes| {
+            if !folding.export(&mut |key, bytes| {
                 exported.insert(key, bytes.to_vec());
             }) {
                 fault = Some(format!("hour {hour}: the fold keeps no state it can hand over"));
@@ -182,7 +197,7 @@ pub fn hands_over(campaign: &Campaign, registration: Registration, instance: &In
             }
             let mut changed = Vec::new();
             if let Some(held) = ledger.as_mut()
-                && fold.changed(&mut |key, bytes| changed.push((key, bytes.map(<[u8]>::to_vec))))
+                && folding.changed(&mut |key, bytes| changed.push((key, bytes.map(<[u8]>::to_vec))))
             {
                 for (key, bytes) in changed {
                     match bytes {
@@ -195,19 +210,19 @@ pub fn hands_over(campaign: &Campaign, registration: Registration, instance: &In
                     return;
                 }
             } else {
-                let _ = fold.changed(&mut |_, _| {});
+                let _ = folding.changed(&mut |_, _| {});
             }
             ledger = Some(exported.clone());
             if hour == at {
                 let records: Vec<(u128, Vec<u8>)> = exported.into_iter().collect();
-                let mut fresh = (dataset.open)(instance, &campaign.facts);
+                let mut fresh = feed::Folding::open(registration, instance, campaign);
                 if let Err(why) = fresh.import(&records) {
                     fault = Some(format!("hour {hour}: {why}"));
                     return;
                 }
                 let _ = fresh.changed(&mut |_, _| {});
                 ledger = Some(records.into_iter().collect());
-                *folding = feed::Folding::Chain(fresh);
+                *folding = fresh;
             }
         });
         if let Some(fault) = fault {
@@ -215,6 +230,52 @@ pub fn hands_over(campaign: &Campaign, registration: Registration, instance: &In
         }
     }
     Ok(())
+}
+
+fn fold_hours(campaign: &Campaign, registration: Registration, fold: &mut feed::Folding, run: u32, hours: std::ops::RangeInclusive<i32>, mut each: impl FnMut(i32, &mut feed::Folding) -> Result<(), String>) -> Result<(), String> {
+    let mut holders = dataset::fold::Holders::default();
+    let mut cursor = campaign.recording.cursor(run, registration.inputs());
+    let from = *hours.start();
+    for hour in hours {
+        fold.hour(&cursor.at(hour, hour == from), &mut holders, registration, &campaign.facts.identities, hour);
+        each(hour, fold)?;
+    }
+    Ok(())
+}
+
+pub fn carries_over_a_load(campaign: &Campaign, registration: Registration, instance: &Instance) -> Result<(), String> {
+    let &[(parent, first, last), (child, load, end)] = campaign.stretches.as_slice() else {
+        return Err(format!("{instance}: a load carries one parent stretch into one child stretch, not {:?}", campaign.stretches));
+    };
+    let joins = [load];
+    let mut unbroken = BTreeMap::new();
+    feed::feed_many(campaign, &[feed::Fed { registration, instance, joins: Some(&joins) }], &campaign.stretches, campaign.hours(), |_, hour, folding| {
+        unbroken.insert(hour, took(folding, true));
+    });
+    let mut parent_fold = feed::Folding::open(registration, instance, campaign);
+    fold_hours(campaign, registration, &mut parent_fold, parent, first..=last, |_, _| Ok(()))?;
+    let mut records = Vec::new();
+    let mut fold = feed::Folding::open(registration, instance, campaign);
+    match parent_fold.reach() {
+        Some(reach) => {
+            if !parent_fold.export_kept(&mut |key, bytes| records.push((key, bytes.to_vec()))) {
+                return Err(format!("{instance} keeps no state it can carry"));
+            }
+            fold.import_kept(&records).map_err(|why| format!("{instance} takes the carry: {why}"))?;
+            let reached = last.saturating_sub(i32::try_from(reach).unwrap_or(i32::MAX)).saturating_add(1).max(first);
+            fold_hours(campaign, registration, &mut fold, parent, reached..=last, |_, _| Ok(()))?;
+        }
+        None => {
+            if !parent_fold.export(&mut |key, bytes| records.push((key, bytes.to_vec()))) {
+                return Err(format!("{instance} keeps no state it can hand over"));
+            }
+            fold.import(&records).map_err(|why| format!("{instance} takes the hand-over: {why}"))?;
+        }
+    }
+    fold.joined(dataset::fold::Seam { last, first: load, handed: last });
+    fold_hours(campaign, registration, &mut fold, child, load..=end, |hour, fold| {
+        if took(fold, true) == unbroken[&hour] { Ok(()) } else { Err(format!("{instance}: carried over the load at hour {load}, the fold differs from today's fold of the whole line at hour {hour}")) }
+    })
 }
 
 pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance) -> SeriesHours {

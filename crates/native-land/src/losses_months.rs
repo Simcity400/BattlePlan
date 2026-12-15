@@ -50,7 +50,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
 
 pub static LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.losses-months",
-    version: 6,
+    version: 7,
     title: "Army manpower losses by month and source",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the loss source (0 ground, 1 air, 2 navy)",
@@ -79,6 +79,8 @@ pub static DATASET: StreamDataset = StreamDataset {
     seed: Seed::BranchStart,
     open: |_, facts| Box::new(LossesMonths::new(Start::new(&facts.definitions))),
 };
+
+const START: u8 = handover::OWN + 1;
 
 pub fn month_bucket(hour: i32) -> i32 {
     let elapsed = i64::from(hour) - i64::from(HOUR_EPOCH);
@@ -297,7 +299,7 @@ impl LossesMonths {
 impl Stream for LossesMonths {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
-        self.start.read(&at.input(9));
+        let started = self.start.read(&at.input(9));
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
         for input in [
@@ -313,7 +315,7 @@ impl Stream for LossesMonths {
             }
         }
 
-        let mut dirty = self.stale || !rekeyed.is_empty();
+        let mut dirty = self.stale || !rekeyed.is_empty() || started;
 
         if links.whole || self.stale {
             self.links = links
@@ -439,12 +441,14 @@ impl Stream for LossesMonths {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(handover::OWN, 0), self.memory_record().as_slice());
+        self.start.export(START, out);
         self.out.export(handover::SERIES, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SERIES, handover::OWN])?;
+        handover::claimed(records, &[handover::SERIES, handover::OWN, START])?;
         self.told.import();
+        self.start.import(START, records)?;
         self.month = None;
         self.unlogged.clear();
         for (_, bytes) in handover::of(records, handover::OWN) {
@@ -467,7 +471,8 @@ impl Stream for LossesMonths {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let memory = self.told.changed(handover::key(handover::OWN, 0), self.memory_record(), out);
+        let start = self.start.changed(START, out);
         let series = self.out.changed(handover::SERIES, out);
-        memory && series
+        memory && start && series
     }
 }

@@ -257,22 +257,28 @@ fn totals_campaign_counting_from(since: i32) -> Campaign {
 }
 
 fn totals_campaign_started(since: i32, start: Option<i32>) -> Campaign {
+    totals_campaign_read(since, start.map(|start| move |_: i32| Some(Some(start))), false)
+}
+
+fn totals_campaign_read(since: i32, campaign_row: Option<impl Fn(i32) -> Option<Option<i32>>>, quiet: bool) -> Campaign {
     let recording = recording(4, |s, ordinal| {
         let h = ordinal as i32;
-        if start.is_some() {
-            snapshot(s, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]);
+        match campaign_row.as_ref().map(|row| row(h)) {
+            Some(Some(start)) => snapshot(s, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]),
+            Some(None) => snapshot::<CampaignRow>(s, TableId::Campaign, &[]),
+            None => {}
         }
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
         snapshot(s, TableId::VariantDefinitions, &[variant(SKIFF, EquipmentDomain::Naval), variant(FIGHTER, EquipmentDomain::Air), variant(TANK, EquipmentDomain::Land)]);
         if h != TOTALS_DARK {
-            let spent = i64::from(h + 1) * 1_000;
+            let spent = if quiet { 1_000 } else { i64::from(h + 1) * 1_000 };
             snapshot(s, TableId::ProductionTotals, &[line(KRR, SKIFF, OutputPurpose::New, spent), line(KRR, FIGHTER, OutputPurpose::New, 2 * spent), line(KRR, TANK, OutputPurpose::New, 3 * spent)]);
         }
         snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(1), ..Default::default() }]);
         snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(since), ..Default::default() }]);
-        snapshot(s, TableId::DockyardRepairRates, &[DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }]);
+        snapshot(s, TableId::DockyardRepairRates, &[DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(if quiet { 0 } else { 240_000 }), ..Default::default() }]);
     });
     Campaign { recording, stretches: TOTALS_STRETCHES.to_vec(), span: Span::new(735, 2190).unwrap(), facts: Facts::default(), witnessed: BTreeMap::new() }
 }
@@ -382,6 +388,23 @@ fn production_spending_month_totals_holds_the_bakes_property_its_handover_and_it
     for scope in ["dockyards", "air"] {
         let instance = totals_instance(scope);
         dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
+    }
+    let row = |h: i32| match h {
+        ..=736 => Some(Some(735)),
+        737..=739 => None,
+        _ => Some(Some(0)),
+    };
+    let started = Campaign { stretches: vec![(0, 735, 750)], span: Span::new(735, 750).unwrap(), ..totals_campaign_read(735, Some(row), true) };
+    let jan = month_index(0);
+    let states = dataset_fixtures::states(&started, registration, &totals_instance("dockyards"));
+    assert_eq!(ic(&states[&739], &format!("s0/m{jan}/")), Some(0), "a recording that began at the campaign's own start, read before the Campaign row was gone, missed no hour of its first month: {:?}", amount(&states[&739], &format!("s0/m{jan}/")));
+    assert!(
+        matches!(amount(&states[&740], &format!("s0/m{jan}/")), Some(widget_data::Value::Partial { .. })),
+        "a start that comes back before the recording began counts the first month only from the recording's first hour, at once, while spending and repairs hold still: {:?}",
+        amount(&states[&740], &format!("s0/m{jan}/"))
+    );
+    for scope in ["dockyards", "air"] {
+        dataset_fixtures::hands_over(&started, registration, &totals_instance(scope)).unwrap_or_else(|why| panic!("{scope}: {why}"));
     }
 }
 

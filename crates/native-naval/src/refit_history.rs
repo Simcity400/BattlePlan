@@ -31,7 +31,7 @@ pub const COLUMNS: [ColumnSpec; 15] = [COUNTRY, PARENT, categories::FACTORY, cat
 
 pub static REFIT_HISTORY: Descriptor = Descriptor {
     name: "naval.refit-history",
-    version: 7,
+    version: 8,
     title: "Naval refit history",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design refitted to>/r<line handle> for each refit line of the country since the branch began, and that key /v<design refitted from> for each design its ships had on it; the type and design parts match production.spending's keys",
@@ -103,6 +103,7 @@ const UNNAMED: &str = "This recording does not hold the name of this refit's des
 const LINES_KEPT: u8 = handover::OWN;
 const SCALARS: u8 = handover::OWN + 1;
 const UNCOUNTED: u8 = handover::OWN + 2;
+const START: u8 = UNCOUNTED + Uncounted::PARTS;
 
 const FROM_SEVERAL: u8 = 0;
 const FROM_NO_SHIP: u8 = 1;
@@ -508,11 +509,11 @@ impl RefitHistory {
 
 impl Fold for RefitHistory {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.start.read(&at.input(CAMPAIGN));
+        let started = self.start.read(&at.input(CAMPAIGN));
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);
-        let moved = [PROGRESS, LINES, OUTPUT, ON_LINE, MODELS].iter().any(|&input| stirred(&at.input(input)));
+        let moved = started || [PROGRESS, LINES, OUTPUT, ON_LINE, MODELS].iter().any(|&input| stirred(&at.input(input)));
         if moved || at.fresh {
             self.read(at);
         }
@@ -590,11 +591,12 @@ impl Fold for RefitHistory {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.start.export(START, out);
         self.shown.export(handover::SHOWN, out) && self.lines.export(LINES_KEPT, out, put_line) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::KEYS, LINES_KEPT, SCALARS, UNCOUNTED, UNCOUNTED + 1])?;
+        handover::claimed(records, &[handover::SHOWN, handover::KEYS, LINES_KEPT, SCALARS, UNCOUNTED, UNCOUNTED + 1, START])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the refit history's loose fields are not one record".to_owned());
@@ -603,6 +605,7 @@ impl Fold for RefitHistory {
         self.stale = stale;
         self.refused = refused;
         self.told.import();
+        self.start.import(START, records)?;
         self.shown.import(handover::SHOWN, records)?;
         self.lines.import(LINES_KEPT, records, line_of)?;
         self.uncounted.import(UNCOUNTED, records)?;
@@ -611,11 +614,12 @@ impl Fold for RefitHistory {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let start = self.start.changed(START, out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let lines = self.lines.changed(LINES_KEPT, out, put_line);
         let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
-        own && shown && lines && uncounted && keyed
+        own && start && shown && lines && uncounted && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

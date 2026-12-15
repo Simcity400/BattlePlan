@@ -33,7 +33,7 @@ pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, categories::FACTORY, categories:
 
 pub static CONVERSIONS: Descriptor = Descriptor {
     name: "production.conversions",
-    version: 7,
+    version: 8,
     title: "Equipment conversions",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design converted to>/l<line handle>/<source> for each design a line of the country converted from since the branch began, where <source> is v<design converted from>, none when the line had no equipment in stock to convert from, or unread when the recording does not name it; the type and design parts match production.spending's keys",
@@ -101,6 +101,7 @@ const RUNS: u8 = handover::OWN;
 const SCALARS: u8 = handover::OWN + 1;
 const LINES_SEEN: u8 = handover::OWN + 2;
 const UNCOUNTED: u8 = handover::OWN + 3;
+const START: u8 = UNCOUNTED + Uncounted::PARTS;
 
 const DESIGN: u8 = 0;
 const NO_STOCK: u8 = 1;
@@ -525,7 +526,7 @@ fn counted_since(hour: i32) -> String {
 
 impl Fold for Conversions {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.start.read(&at.input(CAMPAIGN));
+        let _ = self.start.read(&at.input(CAMPAIGN));
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);
@@ -607,6 +608,7 @@ impl Fold for Conversions {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.start.export(START, out);
         self.shown.export(handover::SHOWN, out)
             && self.runs.export(RUNS, out, put_run)
             && self.seen.export(LINES_SEEN, out, put_seen)
@@ -615,7 +617,7 @@ impl Fold for Conversions {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::KEYS, RUNS, SCALARS, LINES_SEEN, UNCOUNTED, UNCOUNTED + 1])?;
+        handover::claimed(records, &[handover::SHOWN, handover::KEYS, RUNS, SCALARS, LINES_SEEN, UNCOUNTED, UNCOUNTED + 1, START])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the conversions' loose fields are not one record".to_owned());
@@ -624,6 +626,7 @@ impl Fold for Conversions {
         self.stale = stale;
         self.refused = refused;
         self.told.import();
+        self.start.import(START, records)?;
         self.shown.import(handover::SHOWN, records)?;
         self.runs.import(RUNS, records, run_of)?;
         self.seen.import(LINES_SEEN, records, seen_of)?;
@@ -633,12 +636,13 @@ impl Fold for Conversions {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let start = self.start.changed(START, out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let runs = self.runs.changed(RUNS, out, put_run);
         let seen = self.seen.changed(LINES_SEEN, out, put_seen);
         let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
-        own && shown && runs && seen && uncounted && keyed
+        own && start && shown && runs && seen && uncounted && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {
