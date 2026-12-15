@@ -210,12 +210,12 @@ fn org_art(definitions: &Definitions, short: &str, explicit: Option<&str>, candi
     let mut art = None;
     let mut definitions_err = false;
     for candidate in candidates {
-        match definitions.sprite(candidate) {
-            Ok(Some(_)) => {
+        match definitions.sprite_declared(candidate) {
+            Ok(true) => {
                 art = Some(dataset::art::sprite(candidate, short));
                 break;
             }
-            Ok(None) => {}
+            Ok(false) => {}
             Err(_) => {
                 definitions_err = true;
                 break;

@@ -83,15 +83,30 @@ pub fn read(
 }
 
 pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
-    let paths =
-        content_reader_layers::script_files::paths(layers, "common/scripted_effects/", Some(".txt"))?;
-    let per_file: Vec<io::Result<BTreeSet<Vec<u8>>>> =
-        content_reader_layers::parallel::map(&paths, |path| Ok(file_names(&path.read(layers)?)));
-    let mut names = BTreeSet::new();
-    for found in per_file {
-        names.extend(found?);
-    }
-    Ok(names)
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("scripted_effects/names/v1");
+    hasher.update_fixed(&layers.context_digest());
+    let key = hasher.finish();
+    layers.cached_serde("scripted_effects", "names", 1, key, |layers| {
+        let paths = content_reader_layers::script_files::paths(
+            layers,
+            "common/scripted_effects/",
+            Some(".txt"),
+        )?;
+        let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
+            content_reader_layers::parallel::map(&paths, |path| {
+                let bytes = path.read(layers)?;
+                if let Some(fast) = crate::scripted_triggers::fast_top_level_names(&bytes) {
+                    return Ok(fast.into_iter().map(|(folded, _)| folded).collect());
+                }
+                Ok(file_names(&bytes).into_iter().collect())
+            });
+        let mut names = BTreeSet::new();
+        for found in per_file {
+            names.extend(found?);
+        }
+        Ok(names)
+    })
 }
 
 pub fn file_names(bytes: &[u8]) -> BTreeSet<Vec<u8>> {

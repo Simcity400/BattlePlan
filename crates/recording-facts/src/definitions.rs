@@ -920,10 +920,10 @@ impl Decoded {
                     let role = PORTRAIT_ROLES.get(usize::from(*role_idx)).copied().unwrap_or("");
                     match authored {
                         Authored::Asset(name) => {
-                            resolved = match self.sprites(from).and_then(|sprites| sprites.find(name)) {
-                                Ok(Some(_)) => Ok(Some(IconAsset::Sprite(name.clone()))),
-                                Ok(None) if name.starts_with("GFX_") => Err(format!("character {script_token}: portrait sprite {name} is not declared in the recording's content")),
-                                Ok(None) => Ok(Some(IconAsset::Texture(name.clone()))),
+                            resolved = match self.sprites(from).and_then(|sprites| sprites.declared(name)) {
+                                Ok(true) => Ok(Some(IconAsset::Sprite(name.clone()))),
+                                Ok(false) if name.starts_with("GFX_") => Err(format!("character {script_token}: portrait sprite {name} is not declared in the recording's content")),
+                                Ok(false) => Ok(Some(IconAsset::Texture(name.clone()))),
                                 Err(why) => Err(why),
                             };
                             break;

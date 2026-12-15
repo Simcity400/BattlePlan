@@ -171,7 +171,8 @@ impl KeyNameProducts {
         let key = hasher.finish();
         layers.cached_serde("key-names", "trigger_names", 2, key, |layers| {
             use content_reader_layers::parallel::{join, spawn};
-            let (ideologies, resources, scripted, countries, aliases, sub_units, columns, characters) =
+            let has_buildings = layers.paths()?.any(buildings::is_building_file);
+            let (ideologies, resources, scripted, countries, aliases, sub_units, columns, characters, fast_buildings) =
                 std::thread::scope(|scope| {
                     let ideologies = spawn(scope, || crate::ideologies::read(layers));
                     let resources = spawn(scope, || resources::read(layers));
@@ -180,6 +181,7 @@ impl KeyNameProducts {
                     let sub_units = spawn(scope, || crate::unit_leader::sub_units(layers));
                     let columns = spawn(scope, || template_columns(layers));
                     let scripted = spawn(scope, || crate::scripted_triggers::names(layers));
+                    let fast_b = has_buildings.then(|| spawn(scope, || buildings::read_trigger_info(layers)));
                     let characters = crate::characters::tokens(layers);
                     (
                         join(ideologies),
@@ -190,6 +192,7 @@ impl KeyNameProducts {
                         join(sub_units),
                         join(columns),
                         characters,
+                        fast_b.map(join).transpose(),
                     )
                 });
             let (ideologies, _) = ideologies?;
@@ -205,24 +208,30 @@ impl KeyNameProducts {
                 template_columns: Some(columns),
                 ..KeyNames::default()
             };
-            if layers.paths()?.any(buildings::is_building_file) {
-                let b = buildings::read_with(layers, &names)?;
-                names.counts.buildings =
-                    count_trigger_names(&b, &ideologies, &Default::default()).buildings;
-                for (name, building) in &b.types {
-                    let provincial = building.provincial();
-                    let flag = b
-                        .repeated_types
-                        .get(name)
-                        .map_or(Some(provincial), |repeats| {
-                            repeats
-                                .iter()
-                                .all(|other| other.provincial() == provincial)
-                                .then_some(provincial)
-                        });
-                    names
-                        .province_buildings
-                        .insert(name.as_bytes().to_ascii_lowercase(), flag);
+            if has_buildings {
+                if let Some(info) = fast_buildings?.flatten() {
+                    names.counts.buildings = info.keys().cloned().collect();
+                    names.counts.provincial = info.clone();
+                    names.province_buildings = info;
+                } else {
+                    let b = buildings::read_with(layers, &names)?;
+                    names.counts.buildings =
+                        count_trigger_names(&b, &ideologies, &Default::default()).buildings;
+                    for (name, building) in &b.types {
+                        let provincial = building.provincial();
+                        let flag = b
+                            .repeated_types
+                            .get(name)
+                            .map_or(Some(provincial), |repeats| {
+                                repeats
+                                    .iter()
+                                    .all(|other| other.provincial() == provincial)
+                                    .then_some(provincial)
+                            });
+                        names
+                            .province_buildings
+                            .insert(name.as_bytes().to_ascii_lowercase(), flag);
+                    }
                 }
             }
             Ok(names)

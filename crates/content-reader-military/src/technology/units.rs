@@ -115,7 +115,7 @@ impl Registry {
         }
     }
 
-    fn apply(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn parse_one(&self, bytes: &[u8]) -> io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
         let mut undecided = Vec::new();
         let mut refused = Vec::new();
         let read = native::read(
@@ -134,12 +134,13 @@ impl Registry {
         if let Some(cause) = refused.first() {
             return Err(invalid(cause));
         }
+        let mut units = Vec::new();
+        let mut categories = Vec::new();
         for root in &read.items {
             if root.keyword_is("sub_units") {
                 for unit in root.value.items().unwrap_or_default() {
                     if let Some(key) = &unit.key {
-                        self.units
-                            .insert(parser::c_string(key).to_ascii_lowercase());
+                        units.push(parser::c_string(key).to_ascii_lowercase());
                     }
                     for field in unit.value.items().unwrap_or_default() {
                         if field.keyword_is("type")
@@ -154,7 +155,7 @@ impl Registry {
                 }
             } else if root.keyword_is("sub_unit_categories") {
                 for item in root.value.items().unwrap_or_default() {
-                    self.categories.insert(
+                    categories.push(
                         item.value
                             .read_string()
                             .ok_or_else(|| invalid("subunit category is not scalar"))?
@@ -163,30 +164,46 @@ impl Registry {
                 }
             }
         }
-        Ok(())
+        Ok((units, categories))
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        let equipment = content_reader_key_names::equipment::Database::shared_complete(layers)?;
+        let (equipment, terrains) = std::thread::scope(|scope| {
+            let t_eq = content_reader_layers::parallel::spawn(scope, || {
+                content_reader_key_names::equipment::Database::shared_complete(layers)
+            });
+            let t_tr = content_reader_key_names::terrain::read_definitions(layers);
+            (content_reader_layers::parallel::join(t_eq), t_tr)
+        });
+        let equipment = equipment?;
         let mut registry = Self {
             equipment: equipment_pool_roster(&equipment),
-            terrains: content_reader_key_names::terrain::read_definitions(layers)?
+            terrains: terrains?
                 .categories
                 .into_iter()
                 .map(|entry| entry.name.to_ascii_lowercase())
                 .collect(),
             ..Self::default()
         };
+        let mut all_paths = Vec::new();
         for folder in [
             "common/unit_tags",
             "common/units/critical_parts",
             "common/units",
         ] {
-            for path in layers.directory_files(folder, ".txt")? {
+            all_paths.extend(layers.directory_files(folder, ".txt")?);
+        }
+        let parsed: Vec<io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)>> =
+            content_reader_layers::parallel::map(&all_paths, |path| {
+                let bytes = path.read(layers)?;
                 registry
-                    .apply(&path.read(layers)?)
-                    .map_err(|e| invalid(format!("{path}: {e}")))?;
-            }
+                    .parse_one(&bytes)
+                    .map_err(|e| invalid(format!("{path}: {e}")))
+            });
+        for item in parsed {
+            let (units, categories) = item?;
+            registry.units.extend(units);
+            registry.categories.extend(categories);
         }
         Ok(registry)
     }

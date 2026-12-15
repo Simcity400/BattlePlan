@@ -154,8 +154,8 @@ fn class_of(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(
         Spelled::Spelling(spelling) if !spelling.is_empty() => {
             let art = {
                 let sprite = format!("GFX_unit_{spelling}_icon_medium");
-                match definitions.sprite(&sprite) {
-                    Ok(Some(_)) => Cell::Art(dataset::art::sprite(&sprite, spelling)),
+                match definitions.sprite_declared(&sprite) {
+                    Ok(true) => Cell::Art(dataset::art::sprite(&sprite, spelling)),
                     _ => Cell::Empty,
                 }
             };

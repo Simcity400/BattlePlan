@@ -196,9 +196,9 @@ fn portrait_of(definitions: &Definitions, key: &NameKey) -> Option<Cell> {
     let Ok(name) = std::str::from_utf8(name.bytes_of()?) else { return Some(Cell::Empty) };
     let Ok(surname) = std::str::from_utf8(surname.bytes_of()?) else { return Some(Cell::Empty) };
     let direct = format!("GFX_{tag}_ace_{name}_{surname}");
-    match definitions.sprite(&direct) {
-        Ok(Some(_)) => return Some(Cell::Art(dataset::art::sprite(&direct, tag))),
-        Ok(None) => {}
+    match definitions.sprite_declared(&direct) {
+        Ok(true) => return Some(Cell::Art(dataset::art::sprite(&direct, tag))),
+        Ok(false) => {}
         Err(_) => return Some(Cell::Empty),
     }
     let (gender, pool_index, cached, culture, fallback) = match presentation.list() {
@@ -214,9 +214,9 @@ fn portrait_of(definitions: &Definitions, key: &NameKey) -> Option<Cell> {
         let gender = if gender == 0 { "m" } else { "f" };
         for index in 0..256 {
             let candidate = format!("GFX_{culture}_ace_{gender}_{index}");
-            match definitions.sprite(&candidate) {
-                Ok(Some(_)) => culture_pool.push(candidate),
-                Ok(None) => break,
+            match definitions.sprite_declared(&candidate) {
+                Ok(true) => culture_pool.push(candidate),
+                Ok(false) => break,
                 Err(_) => return Some(Cell::Empty),
             }
         }
@@ -225,7 +225,7 @@ fn portrait_of(definitions: &Definitions, key: &NameKey) -> Option<Cell> {
         let Some(key) = cached.or(fallback).and_then(|b| std::str::from_utf8(b).ok()) else {
             return Some(Cell::Empty);
         };
-        if matches!(definitions.sprite(key), Ok(Some(_))) { Cell::Art(dataset::art::sprite(key, tag)) } else { Cell::Empty }
+        if matches!(definitions.sprite_declared(key), Ok(true)) { Cell::Art(dataset::art::sprite(key, tag)) } else { Cell::Empty }
     } else {
         let index = pool_index % (culture_pool.len() as i32);
         match usize::try_from(index).ok().and_then(|at| culture_pool.get(at)) {

@@ -356,10 +356,20 @@ fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: K, add: bool) {
     }
 }
 
+#[inline]
+fn decimal_digits(mut n: u128) -> u32 {
+    let mut digits = 1u32;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
 pub fn figure(v: &Value, format: &widget_core::Format, compact: bool, cx: &Ctx<'_>) -> String {
     let short = match (format, v.measured()) {
         (widget_core::Format::Number(n), Some(x)) if n.percent == widget_core::format::Percent::No => {
-            let digits = u32::try_from(x.trunc().unsigned_abs().to_string().len()).unwrap_or(u32::MAX);
+            let digits = decimal_digits(x.trunc().unsigned_abs());
             let keep = u8::try_from(cx.styles.heat_matrix.figure_digits.saturating_sub(digits)).unwrap_or(u8::MAX);
             widget_core::Format::Number(widget_core::NumberFormat { decimals: keep.min(n.decimals), fixed: false, ..n.clone() })
         }
@@ -399,19 +409,105 @@ pub fn margin_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Op
     }
 }
 
+#[derive(Clone, Copy)]
+struct HeadMeasure {
+    has_art: bool,
+    name_bits: u32,
+    margin_bits: Option<u32>,
+    margin_full_bits: Option<u32>,
+}
+
+fn measure_head(
+    m: &MatrixModel,
+    i: usize,
+    cx: &Ctx<'_>,
+    margin_width_cache: &mut HashMap<String, u32>,
+) -> HeadMeasure {
+    let st = &cx.styles.heat_matrix;
+    let base = |name: &str| m.rows.column(name).and_then(|c| m.rows.get(i, c)).map(MCell::base);
+    let has_art = base(col::ART).is_some_and(|c| c.art().is_some());
+    let name_bits = cx.text.width(&facts::row_head(m, i).name.drawn, &cx.ty(st.name_font)).max(0.0).to_bits();
+    let margin_font = cx.ty(st.margin_font);
+    let margin_bits = margin_text(m, i, true, cx).map(|t| {
+        *margin_width_cache
+            .entry(t)
+            .or_insert_with_key(|k| cx.text.width(k, &margin_font).max(0.0).to_bits())
+    });
+    let margin_full_bits = margin_text(m, i, false, cx).map(|t| {
+        *margin_width_cache
+            .entry(t)
+            .or_insert_with_key(|k| cx.text.width(k, &margin_font).max(0.0).to_bits())
+    });
+    HeadMeasure { has_art, name_bits, margin_bits, margin_full_bits }
+}
+
 impl Sums {
     fn of(model: &MatrixModel, cx: &Ctx<'_>) -> Sums {
         let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), rests: BTreeMap::new(), rests_full: BTreeMap::new(), rested: 0, art_cols: has_art(&model.columns, |c| c) };
+        let mut margin_cache: HashMap<String, u32> = HashMap::new();
         for i in 0..model.rows.len() {
-            s.row(model, i, true, cx);
+            s.tally.row(model, i, true);
+            let hm = measure_head(model, i, cx, &mut margin_cache);
+            s.add_head_measure(hm);
+            s.rest_cached(model, i, cx, &mut margin_cache);
         }
         s
     }
 
-    fn row(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
-        self.tally.row(m, i, add);
-        self.head(m, i, add, cx);
-        self.rest(m, i, add, cx);
+    fn of_squared(
+        model: &MatrixModel,
+        cx: &Ctx<'_>,
+        heads: &mut HashMap<RowKey, HeadMeasure>,
+        margin_cache: &mut HashMap<String, u32>,
+    ) -> Sums {
+        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), rests: BTreeMap::new(), rests_full: BTreeMap::new(), rested: 0, art_cols: has_art(&model.columns, |c| c) };
+        for i in 0..model.rows.len() {
+            s.tally.row(model, i, true);
+            let key = &model.rows.rows()[i].key;
+            let hm = match heads.get(key) {
+                Some(&cached) => cached,
+                None => {
+                    let measured = measure_head(model, i, cx, margin_cache);
+                    heads.insert(key.clone(), measured);
+                    measured
+                }
+            };
+            s.add_head_measure(hm);
+            s.rest_cached(model, i, cx, margin_cache);
+        }
+        s
+    }
+
+    fn add_head_measure(&mut self, hm: HeadMeasure) {
+        if hm.has_art {
+            self.art_rows += 1;
+        }
+        bump(&mut self.names, hm.name_bits, true);
+        if let Some(b) = hm.margin_bits {
+            bump(&mut self.margins, b, true);
+        }
+        if let Some(b) = hm.margin_full_bits {
+            bump(&mut self.margins_full, b, true);
+        }
+    }
+
+    fn rest_cached(&mut self, m: &MatrixModel, i: usize, cx: &Ctx<'_>, width_cache: &mut HashMap<String, u32>) {
+        let Some(mg) = m.spec.0.margin.as_ref() else { return };
+        let Some(v) = facts::rest_of(m, i) else { return };
+        let font = cx.ty(cx.styles.heat_matrix.margin_font);
+        let t_compact = figure(&v, &mg.format, true, cx);
+        let w_compact = *width_cache
+            .entry(t_compact)
+            .or_insert_with_key(|k| cx.text.width(k, &font).max(0.0).to_bits());
+        bump(&mut self.rests, w_compact, true);
+        if !v.is_zero() {
+            self.rested += 1;
+        }
+        let t_full = figure(&v, &mg.format, false, cx);
+        let w_full = *width_cache
+            .entry(t_full)
+            .or_insert_with_key(|k| cx.text.width(k, &font).max(0.0).to_bits());
+        bump(&mut self.rests_full, w_full, true);
     }
 
     fn rest(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
@@ -1225,9 +1321,11 @@ fn squared_fit(base: &MatrixModel, whole: &Census, geo: &Geo, state: &MatrixStat
         return None;
     }
     let least = cx.styles.heat_matrix.square_least_count as usize;
-    let fit = |n: usize| -> Option<Squared> {
+    let mut head_cache: HashMap<RowKey, HeadMeasure> = HashMap::new();
+    let mut margin_cache: HashMap<String, u32> = HashMap::new();
+    let mut fit = |n: usize| -> Option<Squared> {
         let model = squared(base, n)?;
-        let sums = Sums::of(&model, cx);
+        let sums = Sums::of_squared(&model, cx, &mut head_cache, &mut margin_cache);
         let census = Census { span: whole.span.clone(), ..sums.tally.census(&model.spec.0.scale) };
         let series = legend::categories(&model.spec.0.categories, cx.tokens);
         let legend = Legend { open: state.legend_open, ..legend_of(&model, &census, &series, cx) };

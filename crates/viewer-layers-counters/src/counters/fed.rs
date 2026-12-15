@@ -301,6 +301,14 @@ impl Fed {
         self.spec.perspective()
     }
 
+    pub fn shows_viewer(&self, viewer: u32) -> bool {
+        if self.spec.reads_layer {
+            self.sight.as_ref().and_then(SightKeys::ours) == Some(viewer)
+        } else {
+            self.perspective().is_some_and(|(_, vision)| vision.ours() == viewer)
+        }
+    }
+
     pub fn marked(&self) -> usize {
         self.marked
     }
@@ -406,7 +414,11 @@ impl Fed {
 
 impl Layer for Fed {
     fn held_viewer(&self) -> Option<u32> {
-        self.perspective().map(|(_, vision)| vision.ours())
+        if self.spec.reads_layer {
+            self.sight.as_ref().and_then(SightKeys::ours)
+        } else {
+            self.perspective().map(|(_, vision)| vision.ours())
+        }
     }
 
     fn name(&self) -> &'static str {

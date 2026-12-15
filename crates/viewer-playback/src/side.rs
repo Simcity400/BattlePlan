@@ -303,6 +303,12 @@ impl SideThread {
         Some(Window { turn, signal: &self.shared.signal, products: &mut self.products })
     }
 
+    pub fn window_blocking(&mut self) -> Window<'_> {
+        let turn = lock(&self.shared.held);
+        self.products.missed = None;
+        Window { turn, signal: &self.shared.signal, products: &mut self.products }
+    }
+
     pub fn stepped_window(&mut self, hour: Hour) -> Option<Window<'_>> {
         self.whole_at(hour, LATE, GIVEN_UP)
     }

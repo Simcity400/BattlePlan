@@ -397,15 +397,15 @@ fn fallback_project_art(definitions: &Definitions, tag: Option<&str>, token: &st
     let short: String = name.text().map_or(token, |t| t.as_str()).to_owned();
     if let Some(tag) = tag {
         let country_sprite = format!("{prefix}{tag}_{token}");
-        if let Ok(Some(_)) = definitions.sprite(&country_sprite) {
+        if let Ok(true) = definitions.sprite_declared(&country_sprite) {
             return Cell::Art(dataset::art::sprite(&country_sprite, short));
         }
     }
     let generic = format!("{prefix}{token}");
-    if let Ok(Some(_)) = definitions.sprite(&generic) {
+    if let Ok(true) = definitions.sprite_declared(&generic) {
         return Cell::Art(dataset::art::sprite(&generic, short));
     }
-    if let Ok(Some(_)) = definitions.sprite(PLACEHOLDER_ICON) {
+    if let Ok(true) = definitions.sprite_declared(PLACEHOLDER_ICON) {
         return Cell::Art(dataset::art::sprite(PLACEHOLDER_ICON, short));
     }
     Cell::Empty

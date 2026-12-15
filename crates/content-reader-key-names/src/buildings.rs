@@ -870,6 +870,77 @@ pub fn read_factory_flags(layers: &ResolvedLayers) -> io::Result<Option<Vec<(Str
     Ok((*cached).clone())
 }
 
+/// Lightweight reader for `KeyNames::trigger_key_names`: extracts each building name and whether
+/// all of its declarations agree on `provincial()`, without parsing modifiers or triggers.
+/// Returns `Ok(None)` if any file uses scripted variables or has misreads, so the caller falls
+/// back to `buildings::read_with`.
+pub(crate) fn read_trigger_info(
+    layers: &ResolvedLayers,
+) -> io::Result<Option<BTreeMap<Vec<u8>, Option<bool>>>> {
+    let paths = content_reader_layers::script_files::database_paths(layers, BUILDINGS)?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let mut out: BTreeMap<Vec<u8>, Option<bool>> = BTreeMap::new();
+    for path in paths {
+        let input = path.read(layers)?;
+        let document = native::read(
+            &input,
+            native::Mode::SkipMark,
+            native::Top::File(0u8),
+            None,
+            &mut |node, field| match (node, field.keyword().as_deref()) {
+                (0, Some(b"buildings")) => Shape::Object(1),
+                (1, _) => Shape::Object(2),
+                (2, Some(b"level_cap")) => Shape::Object(3),
+                (3, Some(b"province_max")) => Shape::One,
+                _ => Shape::Skip,
+            },
+        );
+        if !document.misreads.is_empty() || document.unsettled.is_some() {
+            return Ok(None);
+        }
+        for block in document.items.iter().filter(|item| item.keyword_is("buildings")) {
+            let Some(entries) = block.value.items() else { continue };
+            for entry in entries {
+                let name = key_str(entry, "building name")
+                    .map_err(|error| invalid(format!("{path}: {error}")))?;
+                let mut province_max: Option<i32> = None;
+                if let Some(fields) = entry.value.items() {
+                    for field in fields {
+                        if field.keyword_is("level_cap")
+                            && let Some(cap_fields) = field.value.items()
+                        {
+                            for cap in cap_fields {
+                                if cap.keyword_is("province_max") {
+                                    let bytes = cap.value.scalar().unwrap_or_default();
+                                    if bytes.starts_with(b"@") {
+                                        return Ok(None);
+                                    }
+                                    integer(bytes, province_max.get_or_insert(0));
+                                }
+                            }
+                        }
+                    }
+                }
+                let provincial = province_max.is_some_and(|v| v > 0);
+                let key = name.as_bytes().to_ascii_lowercase();
+                out.entry(key)
+                    .and_modify(|known| {
+                        if *known != Some(provincial) {
+                            *known = None;
+                        }
+                    })
+                    .or_insert(Some(provincial));
+            }
+        }
+    }
+    if out.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(out))
+}
+
 pub fn read(layers: &ResolvedLayers) -> io::Result<Buildings> {
     let direct = layers.product("building types direct", 1, &[], |layers| {
         layers.cached_content("key-names", "buildings_direct", 1, |layers| {

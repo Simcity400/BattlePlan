@@ -4815,12 +4815,12 @@ impl Viewer {
         if self.playhead_map.is_some() {
             let drawing = self.last_view.is_some() && self.picture_ready();
             let at = self.wanted_head(drawing);
-            let stepped = matches!(at, crate::playhead_host::Head::Stepped(_)).then(|| self.side_ask(document));
-            let live_ask = (stepped.is_none() && self.hosted.is_some() && !self.dashboard_map && matches!(at, crate::playhead_host::Head::Sample(..)))
+            let for_export = self.for_export();
+            let stepped = (!for_export && matches!(at, crate::playhead_host::Head::Stepped(_))).then(|| self.side_ask(document));
+            let live_ask = (!for_export && stepped.is_none() && self.hosted.is_some() && !self.dashboard_map && matches!(at, crate::playhead_host::Head::Sample(..)))
                 .then(|| self.side_ask(document));
             let wanted = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
             let saved = self.saves_a_frame();
-            let for_export = self.for_export();
             let mut installed = None;
             let mut withdrawn = false;
             let mut unsettled = None;
@@ -4829,26 +4829,30 @@ impl Viewer {
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
                 let settle_saved = saved && (stepped.is_some() || !(side.has_lagging_buildings() || side.has_lagging_scripts()));
                 let hm_tw = prof_hm.then(Instant::now);
-                let window = match (stepped, live_ask) {
-                    (Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)), _) => {
-                        side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
-                        side.stepped_window(hour)
+                let window = if for_export {
+                    Some(side.window_blocking())
+                } else {
+                    match (stepped, live_ask) {
+                        (Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)), _) => {
+                            side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
+                            side.stepped_window(hour)
+                        }
+                        (_, Some((view, at @ crate::playhead_host::Head::Sample(hour, playing), overlay_ask, combat_ask))) => {
+                            let serial = side.ask_serial(view, at, overlay_ask, combat_ask);
+                            let settled = side.on_screen().is_some_and(|on| {
+                                !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
+                            });
+                            let wait = if settled || (playing && !self.scrubbing) || (drawing && self.zoom_moving) {
+                                Duration::ZERO
+                            } else if !playing && !self.scrubbing && !self.zoom_moving {
+                                Duration::from_millis(45)
+                            } else {
+                                Duration::from_millis(4)
+                            };
+                            side.window_for(serial, wait)
+                        }
+                        _ => side.window(),
                     }
-                    (_, Some((view, at @ crate::playhead_host::Head::Sample(hour, playing), overlay_ask, combat_ask))) => {
-                        let serial = side.ask_serial(view, at, overlay_ask, combat_ask);
-                        let settled = side.on_screen().is_some_and(|on| {
-                            !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
-                        });
-                        let wait = if settled || (playing && !self.scrubbing) || (drawing && self.zoom_moving) {
-                            Duration::ZERO
-                        } else if !playing && !self.scrubbing && !self.zoom_moving {
-                            Duration::from_millis(45)
-                        } else {
-                            Duration::from_millis(4)
-                        };
-                        side.window_for(serial, wait)
-                    }
-                    _ => side.window(),
                 };
                 if let Some(mut window) = { window } {
                     if let Some(t) = hm_tw {

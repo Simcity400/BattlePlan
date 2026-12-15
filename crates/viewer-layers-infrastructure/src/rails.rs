@@ -687,37 +687,8 @@ impl Rails {
         });
         self.strips = dirty;
         let n_provs = provinces.len();
-        if provinces.len() > 16 {
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6).min(provinces.len());
-            let chunk = provinces.len().div_ceil(threads);
-            let content = &self.content;
-            let network = &self.network;
-            let built: io::Result<Vec<(u32, Option<RailRun>)>> = std::thread::scope(|scope| {
-                let handles: Vec<_> = provinces
-                    .chunks(chunk)
-                    .map(|slice| {
-                        scope.spawn(move || {
-                            let mut out = Vec::with_capacity(slice.len());
-                            for &province in slice {
-                                out.push((province, content.run(network, province)?));
-                            }
-                            Ok::<_, io::Error>(out)
-                        })
-                    })
-                    .collect();
-                let mut all = Vec::with_capacity(provinces.len());
-                for handle in handles {
-                    all.extend(handle.join().expect("rail strip worker panicked")?);
-                }
-                Ok(all)
-            });
-            for (province, run) in built? {
-                self.apply_strip(province, run);
-            }
-        } else {
-            for province in provinces {
-                self.settle_strip(province)?;
-            }
+        for province in provinces {
+            self.settle_strip(province)?;
         }
         let st3 = prof_s.then(Instant::now);
         let n_pairs = self.pairs.len();

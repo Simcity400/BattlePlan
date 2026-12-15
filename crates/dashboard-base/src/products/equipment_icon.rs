@@ -285,7 +285,7 @@ enum LazyGeography {
     Deferred {
         cell: std::sync::OnceLock<Result<equipment_graphics::context::Content, String>>,
         layers: Arc<content_reader_layers::ResolvedLayers>,
-        default_map: content_reader_key_names::terrain::DefaultMap,
+        default_map: Box<content_reader_key_names::terrain::DefaultMap>,
     },
 }
 
@@ -544,8 +544,16 @@ impl IconContent {
         let layers = Arc::new(content.layers.clone());
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
         let mut warnings = Vec::new();
-        let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
-        let pools = equipment_graphics::Content::load(&layers, &names)?;
+        let (pools_res, ()) = std::thread::scope(|scope| {
+            use content_reader_layers::parallel::{join, spawn};
+            let t_sprites = spawn(scope, || {
+                let _ = base_definitions.sprite_declared("GFX_equipment_unknown");
+            });
+            let pools = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)
+                .and_then(|names| equipment_graphics::Content::load(&layers, &names));
+            (pools, join(t_sprites))
+        });
+        let pools = pools_res?;
         if let Some(t0) = prof_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             if ms >= 15.0 {
@@ -556,7 +564,7 @@ impl IconContent {
         let geography = LazyGeography::Deferred {
             cell: std::sync::OnceLock::new(),
             layers: Arc::clone(&layers),
-            default_map,
+            default_map: Box::new(default_map),
         };
         let enablers = LazyEnablers::Deferred {
             cell: std::sync::OnceLock::new(),

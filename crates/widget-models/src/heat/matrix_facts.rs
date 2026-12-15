@@ -188,27 +188,47 @@ pub fn rest_of(m: &MatrixModel, i: usize) -> Option<Value> {
         Entry::Value(_) => None,
     };
     let mut sum = Fixed::ZERO;
-    for c in m.columns.rows() {
-        let key = c.key.as_str();
-        if key == own {
-            continue;
-        }
-        let add = match list.binary_search_by(|(k, _)| (**k).cmp(key)) {
-            Ok(idx) => match &list[idx].1 {
+    if absent_fixed == Some(Fixed::ZERO) && list.len() < m.columns.len() {
+        for (k, entry) in list {
+            let key = &**k;
+            if key == own || m.columns.position(&RowKey(Arc::clone(k))).is_none() {
+                continue;
+            }
+            let add = match entry {
                 Entry::Value(Value::NotApplicable(_)) | Entry::Word(_) | Entry::Category(_) | Entry::Value(Value::Zero) => Fixed::ZERO,
                 Entry::Value(Value::Known(f)) => f.get(),
                 Entry::Value(_) => return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))),
-            },
-            Err(_) => match absent_fixed {
-                Some(f) => f,
-                None => return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))),
-            },
-        };
-        if add != Fixed::ZERO {
-            let Ok(next) = sum.checked_add(add) else {
-                return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason")));
             };
-            sum = next;
+            if add != Fixed::ZERO {
+                let Ok(next) = sum.checked_add(add) else {
+                    return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason")));
+                };
+                sum = next;
+            }
+        }
+    } else {
+        for c in m.columns.rows() {
+            let key = c.key.as_str();
+            if key == own {
+                continue;
+            }
+            let add = match list.binary_search_by(|(k, _)| (**k).cmp(key)) {
+                Ok(idx) => match &list[idx].1 {
+                    Entry::Value(Value::NotApplicable(_)) | Entry::Word(_) | Entry::Category(_) | Entry::Value(Value::Zero) => Fixed::ZERO,
+                    Entry::Value(Value::Known(f)) => f.get(),
+                    Entry::Value(_) => return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))),
+                },
+                Err(_) => match absent_fixed {
+                    Some(f) => f,
+                    None => return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))),
+                },
+            };
+            if add != Fixed::ZERO {
+                let Ok(next) = sum.checked_add(add) else {
+                    return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason")));
+                };
+                sum = next;
+            }
         }
     }
     let shown = Value::known(sum);

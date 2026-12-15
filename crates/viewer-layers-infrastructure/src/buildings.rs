@@ -1180,6 +1180,8 @@ impl Buildings {
     }
 
     fn settle_dirty(&mut self, mirrors: &Mirrors, upper: Option<&dyn Upper>) -> io::Result<()> {
+        let prof_b = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let bt0 = prof_b.then(Instant::now);
         self.frame += 1;
         let Some(columns) = self.columns else { return Ok(()) };
         self.ensure_seeded()?;
@@ -1190,10 +1192,12 @@ impl Buildings {
             self.take_upstream(upper);
         }
         let held = READ.map(|table| class(mirrors.get(table)));
-        if self.held != Some(held) {
+        let did_restart = self.held != Some(held);
+        if did_restart {
             self.held = Some(held);
             self.restart(mirrors);
         }
+        let bt1 = prof_b.then(Instant::now);
         self.take_touched(mirrors);
         let links = mirrors.get(TableId::CountryLinks);
         let hour = mirrors.get(TableId::Provinces).and_then(Mirror::head);
@@ -1249,6 +1253,8 @@ impl Buildings {
         let found = Found { tables: TABLES.map(|table| rows(mirrors.get(table))), columns, tokens_of: &self.tokens_of };
         let unreadable = std::cell::Cell::new(0u64);
         let (slots, gate_reads, chunks, scoped) = (&mut self.slots, &mut self.gate_reads, &mut self.chunks_changed, &mut self.scoped);
+        let bt2 = prof_b.then(Instant::now);
+        let n_slots_dirty = self.slot_dirty.len();
         if self.slot_dirty.len() >= 512 {
             let mut dirty_ids: Vec<u32> = Vec::with_capacity(self.slot_dirty.len());
             self.slot_dirty.settle(|id| {
@@ -1342,10 +1348,17 @@ impl Buildings {
             }
             Ok(())
         })?;
+        let bt3 = prof_b.then(Instant::now);
+        let n_city_dirty = self.city_dirty[0].len() + self.city_dirty[1].len();
         if self.city_refused.is_none() {
             let templates = self.templates.as_deref().unwrap_or_default();
             let mut moved = Vec::new();
             for (at, provincial) in [false, true].into_iter().enumerate() {
+                let matching: Vec<usize> = templates
+                    .iter()
+                    .copied()
+                    .filter(|&index| assets.types()[index].provincial() == provincial)
+                    .collect();
                 let (city, scoped) = (&mut self.city[at], &mut self.scoped);
                 self.city_dirty[at].settle(|location| {
                     if provincial {
@@ -1353,9 +1366,8 @@ impl Buildings {
                     } else {
                         scoped.state(location);
                     }
-                    let least = templates
+                    let least = matching
                         .iter()
-                        .filter(|&&index| assets.types()[index].provincial() == provincial)
                         .filter_map(|&index| found.row((provincial, location, index), &unreadable))
                         .filter(|row| row.level > 0)
                         .map(|row| average_health(row.level, row.healthy_level, row.partial_health))
@@ -1375,6 +1387,22 @@ impl Buildings {
             }
         }
         self.unreadable += unreadable.get();
+        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (bt0, bt1, bt2, bt3) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 8.0 {
+                eprintln!(
+                    "[PROF bld-settle] {:.1}ms (restart={:.1}[{}] prep/fog={:.1} slots={:.1}[n={}] city={:.1}[n={}])",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    did_restart,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    n_slots_dirty,
+                    t3.elapsed().as_secs_f64() * 1000.0,
+                    n_city_dirty,
+                );
+            }
+        }
         Ok(())
     }
 

@@ -508,7 +508,7 @@ impl Context<'_> {
             [NameKey::Code(words::WINDOW), title, picture] => {
                 let (title, _) = self.words(title)?;
                 let art = match optional_of(picture)? {
-                    Some(picture) if matches!(definitions.sprite(picture), Ok(Some(_))) => Cell::Art(dataset::art::sprite(picture, title.text().map_or(picture, |text| text.as_str()))),
+                    Some(picture) if matches!(definitions.sprite_declared(picture), Ok(true)) => Cell::Art(dataset::art::sprite(picture, title.text().map_or(picture, |text| text.as_str()))),
                     _ => Cell::Empty,
                 };
                 (title, art)

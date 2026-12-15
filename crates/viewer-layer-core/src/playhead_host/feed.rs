@@ -516,7 +516,7 @@ impl ReaderFeed {
         };
         let sought = held.is_some() || decided != epoch;
         let playing = self.clock.live_playing();
-        let scope = scope.filter(|_| (!sought || playing) && !self.blocking && !self.strict && shown.is_some());
+        let scope = scope.filter(|_| !self.blocking && !self.strict && shown.is_some());
         let stride = if sought {
             self.jump_target = Some(head);
             if let Some(ahead) = &self.ahead {
@@ -542,7 +542,9 @@ impl ReaderFeed {
         let moving_list = moving_columns(moving);
         if !sought && shown == Some(head) {
             if self.tables.hour() == Some(head) {
-                if let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref()) {
+                if playing
+                    && let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref())
+                {
                     let essential_decl = self.essential_declared(scope.essential);
                     ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                 }
@@ -556,7 +558,7 @@ impl ReaderFeed {
                     if self.deferred_cooldown > 0 {
                         self.deferred_cooldown -= 1;
                     }
-                    if let Some(ahead) = self.ahead.as_ref() {
+                    if playing && let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }
@@ -573,7 +575,7 @@ impl ReaderFeed {
                 Err(unread) => return Err(unreadable(head, &unread)),
             }
         }
-        if let (Some(scope), Some(from), Some(ahead)) = (scope.as_ref(), shown.filter(|&from| from < head), self.ahead.as_ref()) {
+        if !sought && playing && let (Some(scope), Some(from), Some(ahead)) = (scope.as_ref(), shown.filter(|&from| from < head), self.ahead.as_ref()) {
             let require_snapshot = self.tables.uniform_hour(scope.essential) != Some(from);
             let essential_decl = self.essential_declared(scope.essential);
             let (rev, line_id) = (self.tables.reader().revision(), self.tables.line().id);
@@ -657,7 +659,7 @@ impl ReaderFeed {
             }
             Moved::Same => {
                 if let Some(scope) = scope.as_ref() {
-                    if let Some(ahead) = self.ahead.as_ref() {
+                    if playing && let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }

@@ -990,6 +990,12 @@ pub struct SightKeys {
     relations_gap: Option<&'static str>,
 }
 
+impl SightKeys {
+    pub fn ours(&self) -> Option<u32> {
+        self.refused.is_none().then_some(self.parts.ours)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SightCopy {
     keys: SightKeys,
