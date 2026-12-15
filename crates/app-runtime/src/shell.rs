@@ -3389,7 +3389,7 @@ impl Shell {
                     } else if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
                     } else if let Some(hit) = self.games.hit_of(id, key) {
-                        self.press_game(id, hit, None, false);
+                        self.press_game(id, hit, None, egui::Modifiers::NONE);
                     }
                 }
                 Act::Aircraft(action) => {

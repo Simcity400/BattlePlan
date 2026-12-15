@@ -2569,7 +2569,7 @@ mod tests {
         let mut renamed = matching.clone();
         renamed[0].token += 1;
         assert_eq!(run(renamed).1.differences.len(), 1, "the archetype's token is the logistics row's");
-        let mut twice = matching.clone();
+        let mut twice = matching;
         twice.push(held(11, 0, EquipmentAvailabilityRow::AVAILABLE));
         assert!(!run(twice).0);
         assert!(!run(vec![held(99, 0, EquipmentAvailabilityRow::AVAILABLE)]).0, "a row of an unresolved country is refused");
