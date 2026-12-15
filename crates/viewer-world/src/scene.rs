@@ -3676,16 +3676,20 @@ impl Scene {
             ("poses_trains", self.trains.as_mut().map(|trains| &mut trains.0), trains_visible, seen_ground),
             ("poses_player", self.player.as_mut().map(|player| &mut player.pass), true, None),
         ];
+        let mut model_uploads_left = 2;
         for (residency_lap, pass, drawn, rectangle) in posed_layers {
             let Some(pass) = pass else {
                 continue;
             };
             if drawn {
                 self.detail_laps.lap("poses_before_residency");
-                if camera.free().is_some() && !self.settled_builds
-                    && matches!(residency_lap, "poses_buildings" | "poses_cities" | "poses_bridges" | "poses_units")
-                {
-                    pass.make_live_field_resident(device, queue)?;
+                let streams_materials = matches!(
+                    residency_lap, "poses_buildings" | "poses_cities" | "poses_bridges" | "poses_units",
+                );
+                if !self.settled_builds && streams_materials && (camera.free().is_some() || pass.live_field_pending()) {
+                    if !pass.make_live_field_resident(device, queue, &mut model_uploads_left)? {
+                        arena.request_frame();
+                    }
                 } else {
                     pass.make_field_resident(device, queue)?;
                 }

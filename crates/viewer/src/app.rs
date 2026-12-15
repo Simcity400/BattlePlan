@@ -645,6 +645,7 @@ pub struct Viewer {
     fly_aircraft_source_failed: bool,
     last_mode_camera: Option<Camera>,
     mode_transition: ModeTransition,
+    camera_layers_return: Option<(replay_data::BranchId, replay_data::Hour, u64)>,
     hud: hud::Hud,
     overlay_style: hud::OverlayStyle,
     status_look: Option<Box<(scene_style::Tokens, scene_style::FamilyStyles)>>,
@@ -1341,6 +1342,7 @@ impl Viewer {
             fly_aircraft_source_failed: false,
             last_mode_camera: None,
             mode_transition: None,
+            camera_layers_return: None,
             hud: hud::Hud::default(),
             overlay_style: hud::OverlayStyle::default(),
             status_look: None,
@@ -1773,6 +1775,7 @@ impl Viewer {
 
     pub(crate) fn close_playhead(&mut self) {
         self.full_rendered = None;
+        self.camera_layers_return = None;
         self.window_layout = None;
         self.scene_target.request = None;
         for _ in 0..2 {
@@ -2686,6 +2689,28 @@ impl Viewer {
                     !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
                 })))
         })
+    }
+
+    fn camera_can_present_base(&self) -> bool {
+        if self.dashboard_map || self.capture.is_some() || self.saves_a_frame() || self.for_export()
+            || !self.shown_whole || self.scrubbing || self.seek_owed
+        {
+            return false;
+        }
+        let (Some(head), Some(side)) = (self.playhead, self.live_map()) else {
+            return false;
+        };
+        let epoch = side.clock().epoch();
+        let moving = self.camera_mode != CameraMode::Map || self.mode_transition.is_some()
+            || self.camera_layers_return == Some((head.branch, head.hour, epoch));
+        moving
+            && side.branch() == Some(head.branch)
+            && side.mode_on_screen() == Some(&self.map_mode)
+            && side.view().perspective == self.perspective
+            && side.view().fog == self.perspective.fog
+            && side.on_screen().is_some_and(|on| {
+                !on.composing && on.drawn == Some(head.hour) && on.drawn_epoch == epoch && on.epoch == epoch
+            })
     }
 
     fn scripts_owed(&self) -> bool {
@@ -4827,7 +4852,12 @@ impl Viewer {
             let wanted = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
             let saved = self.saves_a_frame();
             let for_export = self.for_export();
-            let camera_moving = self.zoom_moving || self.mode_transition.is_some();
+            let camera_can_present_base = self.camera_can_present_base();
+            let camera_moving = self.zoom_moving
+                || self.mode_transition.is_some()
+                || self.camera_mode != CameraMode::Map
+                || self.last_view.as_ref().is_some_and(|view| view.camera.free().is_some())
+                || camera_can_present_base;
             let whole_upload = saved || for_export || (!self.playing && !camera_moving);
             if !saved && !for_export && self.mode_transition.is_some() && self.graphics.weather {
                 let wake = ctx.clone();
@@ -4903,6 +4933,7 @@ impl Viewer {
                     && !withdrawn
                     && self.rendered.is_none()
                     && !self.playing
+                    && !camera_can_present_base
                     && (self.overlay_frame.is_none()
                         || (side.has_campaign_scripts()
                             && !side.scripts_overlay_matches(self.overlay_tables.as_deref())))
@@ -5030,9 +5061,20 @@ impl Viewer {
         }
         let orders_owed = self.orders_owed();
         let buildings_owed = self.buildings_owed();
-        if !self.picture_ready() || orders_owed || buildings_owed {
+        let picture_ready = self.picture_ready();
+        let keep_camera_live = pinned.is_none() && self.camera_can_present_base();
+        if keep_camera_live && (orders_owed || buildings_owed) {
             if profiling() {
-                profile_print(format!("PROFILE no_map frame {}", self.profile_frame));
+                profile_print(format!("PROFILE camera_base frame {} mode={:?} orders={orders_owed} buildings={buildings_owed}", self.profile_frame, self.camera_mode));
+            }
+            ctx.request_repaint();
+        }
+        if !picture_ready || (!keep_camera_live && (orders_owed || buildings_owed)) {
+            if profiling() {
+                profile_print(format!(
+                    "PROFILE no_map frame {} mode={:?} picture={picture_ready} orders={orders_owed} buildings={buildings_owed} camera_base={keep_camera_live}",
+                    self.profile_frame, self.camera_mode,
+                ));
             }
             let asked = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
             self.wait_to_draw(asked, || {
@@ -7175,7 +7217,13 @@ impl Viewer {
         }
         let layered_radar = self.playhead_map.as_ref().and_then(|side| side.products().radar.clone());
         let layered = self.layered_orders(shown_hour);
-        if self.buildings_owed() {
+        if self.buildings_owed() && !(pinned.is_none() && self.camera_can_present_base()) {
+            if profiling() {
+                profile_print(format!(
+                    "PROFILE held_map frame {} mode={:?} height={} buildings=true",
+                    self.profile_frame, self.camera_mode, camera.height,
+                ));
+            }
             self.rendered = None;
             let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
             self.wait_to_draw(hour, || "the buildings' installation is still coming".to_owned(), ctx)?;
@@ -7185,6 +7233,9 @@ impl Viewer {
                 self.place_picture();
             }
             return Ok(Shown::Map(Box::new(Frame { picture, corner: self.corner, ..Frame::empty(rect, self.overlay_style) })));
+        }
+        if self.camera_mode == CameraMode::Map && !self.buildings_owed() && !self.orders_owed() {
+            self.camera_layers_return = None;
         }
         let saved_frame = self.saves_a_frame();
         let mut graphics = self.graphics;
@@ -7937,6 +7988,11 @@ impl Viewer {
             return;
         }
         let standing = self.free_mode_ground().or_else(|| self.start_pick.at());
+        self.camera_layers_return = if mode == CameraMode::Map {
+            self.playhead.zip(self.live_map()).map(|(head, side)| (head.branch, head.hour, side.clock().epoch()))
+        } else {
+            None
+        };
         self.mode_transition = if mode == CameraMode::Map || self.overlay_style.reduced {
             None
         } else {

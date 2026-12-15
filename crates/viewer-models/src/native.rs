@@ -2602,6 +2602,10 @@ impl ModelPass {
                                     return Err(PrepareError::Actor(invalid(why.clone())));
                                 }
                                 if !self.ready[source.material_index] {
+                                    if !settled && self.live_art.is_some() {
+                                        arena.request_frame();
+                                        return Ok(());
+                                    }
                                     return Err(io::Error::other(format!(
                                         "{} material is not resident (slot {})",
                                         self.label, source.material_index
