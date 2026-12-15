@@ -138,7 +138,7 @@ fn date(value: &Value) -> TipValue {
 fn level_rows(upgrade: &Upgrade) -> Vec<TipRow> {
     let levels = match &upgrade.held {
         Held::Levels(levels) => levels,
-        Held::NotRecorded(why) => return vec![TipRow::new(LEVEL, TipValue::NotRecorded(why.clone()))],
+        Held::NotRecorded(_) => return vec![TipRow::new(LEVEL, TipValue::NotRecorded)],
     };
     if upgrade.levels <= 1 {
         return match levels.first() {

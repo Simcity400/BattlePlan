@@ -6521,8 +6521,11 @@ impl Shell {
             let reader = Arc::clone(&reader);
             let (id, ticket, hour) = (job.id, job.ticket, job.hour);
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
+            let subject = title.clone();
             self.pool.run(
                 move || {
+                    let _unheld = reader.unheld.enter();
+                    let _within = widget_core::missing::within(&subject);
                     let (handle, facts, links) = crate::details::reader::run(&job, || reader.native().live(branch));
                     Done::ReaderWindow { id, ticket, handle, facts, links }
                 },

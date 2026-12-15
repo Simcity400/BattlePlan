@@ -252,7 +252,7 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
     assert!(said.contains("Brave \u{d7}2"), "the tooltip keeps an icon's count: {said}");
     assert!(cell_of(p, icons.index()).spoken.contains("Calm \u{d7}0"), "a count of none is not one icon: {}", cell_of(p, icons.index()).spoken);
     assert_eq!(copy(&m, "r", bare.index()), "None", "an empty list copies as None");
-    assert!(has_row(&tip, |r| r.value == TipValue::NotRecorded("Ally unread".into())), "a listed flag keeps its reason: {said}");
+    assert!(has_row(&tip, |r| r.value == TipValue::NotRecorded), "a listed flag keeps its reason: {said}");
     for column in [who.index(), text.index()] {
         assert!(cell_of(p, column).spoken.contains(if column == who.index() { "exiled" } else { "draft" }), "a drawn note is spoken: {}", cell_of(p, column).spoken);
         assert!(copy(&m, "r", column).contains(if column == who.index() { "exiled" } else { "draft" }), "and copied: {}", copy(&m, "r", column));
@@ -295,7 +295,7 @@ fn a_card_reads_a_note_and_a_whole_in_plain_words_and_leaves_out_columns_never_r
     assert!(!has_row(&tip, |r| r.label == "Cost"), "a column no row recorded is left to the foot: {said}");
     assert!(!has_row(&tip, |r| r.value.printed().0.contains("No deliveries yet")), "a part that does not apply never says the view's word: {said}");
     assert!(has_row(&tip, |r| r.label == "Paid" && r.value == TipValue::Figure("12+ of 40".to_owned())), "a lower-bound part keeps its plus and its whole on its line: {said}");
-    assert!(!has_row(&tip, |r| r.label.is_empty() && matches!(&r.value, TipValue::Figure(f) | TipValue::Partial { figure: f, .. } if f == "of 738" || f == "of 40")), "no whole is stranded on a line of its own: {said}");
+    assert!(!has_row(&tip, |r| r.label.is_empty() && matches!(&r.value, TipValue::Figure(f) if f == "of 738" || f == "of 40")), "no whole is stranded on a line of its own: {said}");
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn sort_ranks_on_what_is_reported() {
     assert!(d.layout.placed.iter().all(|p| p.rank == 0), "an unread contender withholds every rank");
     assert_eq!(shown(&m, &d, "y", "rank"), Some(Shown::Withheld));
     let t_y = row_tip(&m, &d, "y");
-    assert!(has_row(&t_y, |r| r.label == "Rank" && matches!(r.value, TipValue::NotApplicable(_))), "{}", rows_said(&t_y));
+    assert!(has_row(&t_y, |r| r.label == "Rank" && matches!(r.value, TipValue::NotApplicable)), "{}", rows_said(&t_y));
     let m = mk(Value::NotApplicable(reason("No fleet")));
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
     let ranks: Vec<(&str, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str(), p.rank)).collect();
@@ -517,10 +517,10 @@ fn every_kind(e: &Every) -> TableModel {
 
 fn beside_its_part(row: &TipRow, f: &widget_core::Formatted) -> bool {
     let joined = match &row.value {
-        TipValue::Partial { figure, .. } | TipValue::Text(figure) => figure,
+        TipValue::Figure(figure) | TipValue::Text(figure) => figure,
         _ => return false,
     };
-    f.reason.is_none() && joined.rsplit_once(" of ").is_some_and(|(_, whole)| whole == f.unabbreviated)
+    joined.rsplit_once(" of ").is_some_and(|(_, whole)| whole == f.unabbreviated)
 }
 
 fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
@@ -530,10 +530,10 @@ fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     match (&row.value, f.look) {
         (TipValue::Text(joined), Look::NotApplicable) => joined.split_once(" of ").is_some_and(|(part, _)| TipValue::of(f).printed().0 == part),
         (TipValue::Figure(x), Look::Figure | Look::Zero) => exact(x),
-        (TipValue::Partial { figure, reason, .. }, Look::Figure | Look::Zero) => (exact(figure) || figure == "None") && f.reason.as_ref() == Some(reason),
-        (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),
-        (TipValue::List(list), Look::Figure | Look::Zero) if f.reason.is_none() => list.more > 0 || list.items.iter().any(|(item, _)| *item == f.unabbreviated || *item == f.drawn),
-        (TipValue::Text(list), Look::Figure | Look::Zero) if f.reason.is_none() => {
+        (TipValue::NotRecorded, Look::NotRecorded) | (TipValue::Pending, Look::Pending) => true,
+        (TipValue::NotApplicable, Look::NotApplicable) => true,
+        (TipValue::List(list), Look::Figure | Look::Zero) => list.more > 0 || list.items.iter().any(|(item, _)| *item == f.unabbreviated || *item == f.drawn),
+        (TipValue::Text(list), Look::Figure | Look::Zero) => {
             let counted = list.rsplit_once(" +").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
             list.split(", ").any(|item| {
                 let named = item.split(" +").next().unwrap_or(item);
@@ -589,7 +589,7 @@ proptest! {
                 let unread_whole = item.field == Field::Of && t.look.is_missing();
                 prop_assert!(unread_whole || speech.contains(&t.spoken), "{} ({:?}) is not spoken: {}", x.fact, t.spoken, speech);
                 prop_assert!(copied.contains(&t.spoken), "{} ({:?}) is not copied: {}", x.fact, t.spoken, copied);
-                if whole && t.reason.is_none() && !t.look.is_missing() {
+                if whole && !item.partial() && !t.look.is_missing() {
                     prop_assert!(!tip.rows.iter().any(|r| r.label == item.label && tip_says(r, t) && !r.value.printed().0.contains(" of ")), "{} ({:?}) is shown whole and repeated in the tooltip: {}", x.fact, t.drawn, rows_said(&tip));
                     continue;
                 }

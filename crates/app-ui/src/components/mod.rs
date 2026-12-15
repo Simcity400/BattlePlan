@@ -1458,7 +1458,6 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
                         m.space(c.tooltip_mark_gap);
                     }
-                    crate::missing::met_value(&row.label, &row.value, row.hour.or(tip.hour));
                     let (role, ink) = if row.strong { (c.tooltip_value_font, c.overlay_ink) } else { (c.tooltip_font, c.overlay_quiet_ink) };
                     let (text, value_role, value_ink) = tip_value(c, &row.value, row.tone);
                     let pair_value = match (&row.art, &row.pair_art, &row.value) {
@@ -1972,15 +1971,14 @@ mod tests {
         ctx.set_global_style(crate::style::egui_style(&tokens, &styles, false));
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
         let anchor = egui::Rect::from_min_size(egui::pos2(100.0, 300.0), egui::vec2(600.0, 30.0));
-        let why = |text: &str| widget_core::Reason::from(text);
         let gap = "Part of this period was not recorded; its orders and minutes are both left out.";
         let casualties = "Casualties were not recorded for this country.";
         let rows = vec![
-            widget_core::TipRow::new("Casualties Dealt", TipValue::NotRecorded(why(casualties))),
-            widget_core::TipRow::new("Actions", TipValue::Partial { figure: "171".into(), reason: why(gap), bound: widget_core::Bound::Partial }),
-            widget_core::TipRow::new("Played", TipValue::Partial { figure: "0:08:26".into(), reason: why(gap), bound: widget_core::Bound::Partial }),
-            widget_core::TipRow::new("Fleet", TipValue::NotRecorded(why("fleet.ships[3]"))),
-            widget_core::TipRow::new("Progress", TipValue::NotApplicable(why("goal.progress"))),
+            widget_core::TipRow::new("Casualties Dealt", TipValue::NotRecorded),
+            widget_core::TipRow::new("Actions", TipValue::Figure("171".into())),
+            widget_core::TipRow::new("Played", TipValue::Figure("0:08:26".into())),
+            widget_core::TipRow::new("Fleet", TipValue::NotRecorded),
+            widget_core::TipRow::new("Progress", TipValue::NotApplicable),
         ];
         let tip = Tooltip::new("Imperial Japan", None, rows, scene_marks::Rect::new(100.0, 300.0, 700.0, 330.0));
         for frame in 0..3 {

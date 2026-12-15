@@ -419,8 +419,11 @@ fn words_of(text: &TextValue) -> Option<&str> {
 
 fn name(labels: &Labels, slot: u64, hour: i32) -> (String, Option<widget_data::Reason>) {
     let (named, _, _) = if labels.tenancy().is_some() { labels.who_at(slot, hour) } else { labels.who(slot) };
-    let shown = widget_models::table::name_of(&named);
-    (shown.drawn, shown.reason)
+    let why = match &named {
+        TextValue::Known(_) => None,
+        TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => Some(reason.clone()),
+    };
+    (widget_models::table::name_of(&named).drawn, why)
 }
 
 fn title(m: &Moment, labels: &Labels) -> TextValue {
@@ -516,10 +519,9 @@ pub struct EventShown {
 }
 
 pub(crate) fn shown_text(text: &TextValue) -> Result<String, String> {
-    let printed = widget_models::table::name_of(text);
-    match text.text() {
-        Some(_) => Ok(printed.drawn),
-        None => Err(printed.reason.map_or(printed.drawn, |why| why.as_str().to_owned())),
+    match text {
+        TextValue::Known(_) | TextValue::Partial { .. } => Ok(widget_models::table::name_of(text).drawn),
+        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why) => Err(why.as_str().to_owned()),
     }
 }
 

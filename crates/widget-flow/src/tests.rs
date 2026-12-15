@@ -407,7 +407,7 @@ fn a_missing_edge_is_drawn_as_missing_never_as_a_zero_width_ribbon() {
     assert_eq!(d.scene.hit(Point::new(at.x, at.y + d.layout.offset())).and_then(|k| d.picture.target(k)), Some(Target::Body(ribbon("RAJ", "USA"))), "the missing edge stays a target where it is hatched");
     assert!(!raj.sem.spoken.contains('\u{2014}') && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA"), None).unwrap();
-    assert_eq!(tip.rows[0].value, TipValue::NotRecorded(UNREAD.into()));
+    assert_eq!(tip.rows[0].value, TipValue::NotRecorded);
     let none = centred(known(26), Value::Zero, known(74));
     let d = draw(&kit, &none, 846.0, 360.0);
     assert!(d.layout.placed(&ribbon("RAJ", "USA")).is_none(), "a witnessed zero draws nothing and takes no hit");

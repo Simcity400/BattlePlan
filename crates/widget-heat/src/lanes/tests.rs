@@ -527,7 +527,7 @@ fn parts_readout_names_the_largest_part() {
     assert!(matches!(&tip.rows[0].value, TipValue::Text(t) if t.contains("Red") && t.contains("75%")), "the crosshair follows the largest share: {:?}", tip.rows);
     let crate::legend::Sample::Fill(red) = layout.legend.entries[0].look else { panic!("the red category has a fill") };
     assert_eq!(tip.rows[0].swatch, Some(widget_core::paint::Swatch::Legend(red, widget_core::paint::Pattern::Solid)));
-    assert!(matches!(&tip.rows[1].value, TipValue::NotRecorded(_)));
+    assert!(matches!(&tip.rows[1].value, TipValue::NotRecorded));
     assert_eq!(shown_in(&m, &layout, "b", "readout"), Some(Shown::Missing));
 
     let mut filtered = m.into_model();
