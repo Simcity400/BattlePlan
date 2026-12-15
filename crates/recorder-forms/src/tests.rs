@@ -3169,12 +3169,13 @@ fn a_run_that_starts_at_its_parents_last_hour_counts_what_the_parent_read_there_
     let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
     let day = widget_data::date::format_day(4);
     let bound = |raw_units: i128, why: String| Cell::Value(widget_data::Value::partial(widget_data::Fixed::new(raw_units, 5).expect("a figure"), dataset::rows::reason(&why), widget_data::Bound::AtLeast));
+    let exact = Cell::Value(widget_data::Value::known(widget_data::Fixed::new(1_000_000, 5).expect("a figure")));
     let follows = taken_up_across_a_load(40);
     let (written, _) = written_across_a_load(&facts, &raw, &follows, None);
     assert_eq!(
         air_losses_taken(&written),
-        bound(1_000_000, format!("Anything done while the game was paused at the load on {day} was not recorded")),
-        "the save carries what the parent read in the hour of the load, so the run is handed that reading and counts every hour an unbroken run would"
+        exact,
+        "the save carries what the parent read in the hour of the load, so the run is handed that reading and counts every hour an unbroken run would; the game runs no hour while paused at the load, so the partial event interval there loses nothing"
     );
     let behind = taken_up_across_a_load(39);
     let (written, _) = written_across_a_load(&facts, &raw, &behind, None);

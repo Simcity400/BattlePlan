@@ -1954,7 +1954,7 @@ fn every_cell_kind_draws_and_speaks() {
     assert_eq!(s(out_of.index()), "3/20");
     assert_eq!(s(two.index()), "\u{2212}7");
     assert_eq!(s(shade.index()), "+3");
-    assert_eq!(s(win.index()), "5\u{2013}2");
+    assert_eq!(s(win.index()), "71%", "a win rate reads as the share of decided battles won, not the counts again");
     assert_eq!(s(pair.index()), "Won 3, Lost 1");
     let narrow = draw(&kit, &m, None, &TableState::default(), body(600.0, 200.0));
     assert!(narrow.layout.max_scroll_x > 0.0, "scroll mode keeps every column");
@@ -2910,6 +2910,8 @@ fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_re
     let d = draw(&Kit::new(), &read, None, &TableState::default(), body(700.0, 400.0));
     let ranks: Vec<(&str, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str(), p.rank)).collect();
     assert_eq!(ranks, [("once", 1), ("busy", 2), ("idle", 0)], "a rate with no decided battles does not apply and earns no rank");
+    let printed = |key: &str| d.layout.placed.iter().find(|p| p.key.as_str() == key).and_then(|p| p.cells().find(|c| c.column == rate.index())).map(|c| c.printed.clone());
+    assert_eq!((printed("busy").as_deref(), printed("idle").as_deref()), (Some("50%"), Some("")), "the cell reads as the rate, and a commander with no decided battles leaves it empty");
     let up = TableState { sort: Some(("rate".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["busy", "once", "idle", "open", "part"], "missing rates stay last ascending too");
 }
@@ -4289,8 +4291,8 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
                 }
                 KStep::Beta(i, _) if !track_b && fitted(&report.layouts.0) == fitted(&report.layouts.1) => {
                     let foot = usize::from(report.feet.0 != report.feet.1);
-                    let kids = steps[k].model.as_ref().map_or(0, |(m, _)| {
-                        let key = m.rows.key(i % m.len().max(1));
+                    let kids = steps[k].model.as_ref().filter(|(m, _)| m.len() > 0).map_or(0, |(m, _)| {
+                        let key = m.rows.key(i % m.len());
                         (0..m.len()).filter(|&row| m.rows.info(row).parent.as_ref() == Some(key)).count()
                     });
                     prop_assert!(r.groups - r.groups_kept <= 2 * (1 + kids) + foot, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes, its children's where they repeat it, and the foot only when the foot's words change (a dash or a part read in part appearing or going): {} of {} groups drawn, foot changed {}", k, r.groups - r.groups_kept, r.groups, foot == 1);
@@ -4362,6 +4364,13 @@ fn a_free_wheel_on_a_log_lands_exactly_where_it_was_sent() {
     };
     let changes = vec![(KStep::Flip, vec![]), (KStep::Repane(0), vec![KPoke::Wheel(0.0, 3.325_694_8)])];
     kept_case(spec, &changes, false, (280.0, 120.0), 0).unwrap();
+}
+
+#[test]
+fn a_value_change_on_an_empty_table_keeps_it_as_a_rebuild_draws_it() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
+    let changes = vec![(KStep::Beta(0, Value::Zero), vec![])];
+    kept_case(spec, &changes, false, (280.0, 120.0), 7648340289436317900).unwrap();
 }
 
 #[test]

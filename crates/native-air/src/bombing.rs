@@ -604,7 +604,7 @@ impl Fold for Bombing {
             .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
             .or_else(|| (!bombing.complete()).then(|| bombing.refused("Bombing damage is")));
         if let Some(why) = refusal {
-            if self.seen_observed {
+            if self.seen_observed && !self.uncounted.paused_at_a_taken_up_load(at.hour) {
                 let noted = self.uncounted.missed(at.hour);
                 self.note(noted);
             }

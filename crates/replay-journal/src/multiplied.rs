@@ -1696,16 +1696,16 @@ mod tests {
         let mut writer = JournalWriter::create(folder, 0, &identity, &capture).unwrap();
         let _ = writer.next_segment().unwrap();
         writer.run(1, 0, 0).unwrap();
-        let section = |table: usize, values: Values<'_>| {
-            let hour = TableHour { read: None, changed: &[], deleted: &[], inserted: &[0], keys: &[7], inserts: &[values], runs: &[], unrecorded: &[], touched: &[] };
+        let section = |table: usize, values: &[Values<'_>]| {
+            let hour = TableHour { read: None, changed: &[], deleted: &[], inserted: &[0], keys: &[7], inserts: values, runs: &[], unrecorded: &[], touched: &[] };
             (table, section::write(&before[table], &hour).unwrap())
         };
         let links = TableId::CountryLinks.index() + 1;
-        let mut sections = vec![section(TableId::Campaign.index(), Values::Bytes(&[0]))];
+        let mut sections = vec![section(TableId::Campaign.index(), &[Values::Bytes(&[0]), Values::OptionalI32 { present: &[0], values: &[] }])];
         if removed {
-            sections.push(section(MIDDLE[0].0, Values::I32(&[-5])));
+            sections.push(section(MIDDLE[0].0, &[Values::I32(&[-5])]));
         }
-        sections.push(section(links, Values::U32(&[42])));
+        sections.push(section(links, &[Values::U32(&[42])]));
         let mut statuses = vec![Status::NotRecorded; before.len()];
         let mut read = vec![0_u64; before.len().div_ceil(64)];
         for &(table, _) in &sections {
@@ -1891,7 +1891,7 @@ mod tests {
         let _ = writer.next_segment().unwrap();
         writer.run(1, 0, 0).unwrap();
         let sections = vec![
-            insert_section(&kinds, TableId::Campaign.index(), 1, &[Values::Bytes(&[0])]),
+            insert_section(&kinds, TableId::Campaign.index(), 1, &[Values::Bytes(&[0]), Values::OptionalI32 { present: &[0], values: &[] }]),
             insert_section(&kinds, land_order, 2, &[Values::Opaque { ends: &[2], items: &[9, 8] }]),
             insert_section(&kinds, region_weights, 3, &[Values::I32(&[77])]),
             insert_section(&kinds, building_inputs, 4, &building_values),
@@ -2058,7 +2058,7 @@ mod tests {
         let _ = writer.next_segment().unwrap();
         writer.run(1, 0, 0).unwrap();
         let sections = vec![
-            insert_section(&before, TableId::Campaign.index(), 1, &[Values::Bytes(&[0])]),
+            insert_section(&before, TableId::Campaign.index(), 1, &[Values::Bytes(&[0]), Values::OptionalI32 { present: &[0], values: &[] }]),
             insert_section(&before, region_weights + 1, 77, &[Values::I32(&[321])]),
             insert_section(&before, building_inputs + 1, 78, &building_values),
         ];
@@ -2143,7 +2143,7 @@ mod tests {
         let _ = writer.next_segment().unwrap();
         writer.run(1, 0, 0).unwrap();
         let sections = vec![
-            insert_section(&kinds, TableId::Campaign.index(), 1, &[Values::Bytes(&[0])]),
+            insert_section(&kinds, TableId::Campaign.index(), 1, &[Values::Bytes(&[0]), Values::OptionalI32 { present: &[0], values: &[] }]),
             insert_section(&kinds, land_order, 2, &[Values::Opaque { ends: &[2], items: &[9, 8] }]),
         ];
         write_hour(&mut writer, &kinds, 0, &sections, Vec::new(), vec![&b"campaign"[..]]);
@@ -2158,7 +2158,7 @@ mod tests {
         let empty_opt = Values::OptionalI64 { present: &[0], values: &[] };
         let building = building_values(&empty_opt);
         let sections = vec![
-            insert_section(&kinds, TableId::Campaign.index(), 1, &[Values::Bytes(&[0])]),
+            insert_section(&kinds, TableId::Campaign.index(), 1, &[Values::Bytes(&[0]), Values::OptionalI32 { present: &[0], values: &[] }]),
             insert_section(&kinds, land_order, 2, &[Values::Opaque { ends: &[2], items: &[9, 8] }]),
             insert_section(&kinds, building_inputs, 3, &building),
         ];
@@ -2238,7 +2238,7 @@ mod tests {
         let _ = writer.next_segment().unwrap();
         writer.run(1, 0, 0).unwrap();
         let sections = vec![
-            insert_section(earlier, TableId::Campaign.index(), 1, &[Values::Bytes(&[0])]),
+            insert_section(earlier, TableId::Campaign.index(), 1, &[Values::Bytes(&[0]), Values::OptionalI32 { present: &[0], values: &[] }]),
             insert_section(earlier, TableId::CountryLinks.index(), 4, &[Values::U32(&[42])]),
             insert_section(earlier, army_mix, 5, &[Values::I64(&[7]), Values::I64(&[8])]),
         ];
@@ -2269,7 +2269,7 @@ mod tests {
         let _ = writer.next_segment().unwrap();
         writer.run(1, 0, 0).unwrap();
         let sections = vec![
-            insert_section(&drifted_earlier, TableId::Campaign.index(), 1, &[Values::Bytes(&[0])]),
+            insert_section(&drifted_earlier, TableId::Campaign.index(), 1, &[Values::Bytes(&[0]), Values::OptionalI32 { present: &[0], values: &[] }]),
             insert_section(&drifted_earlier, links, 4, &[Values::U32(&[42]), Values::U32(&[99])]),
         ];
         write_hour(&mut writer, &drifted_earlier, 0, &sections, Vec::new(), vec![&b"campaign"[..]]);
@@ -2303,7 +2303,7 @@ mod tests {
                 read[region_weights / 64] |= 1 << (region_weights % 64);
                 (
                     vec![
-                        insert_section(&kinds, campaign, 1, &[Values::Bytes(&[0])]),
+                        insert_section(&kinds, campaign, 1, &[Values::Bytes(&[0]), Values::OptionalI32 { present: &[0], values: &[] }]),
                         insert_section(&kinds, region_weights, 99, &[Values::I32(&[123])]),
                     ],
                     vec![&b"campaign"[..]],

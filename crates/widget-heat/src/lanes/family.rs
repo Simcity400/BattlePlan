@@ -217,6 +217,9 @@ fn reading_at(model: &LanesModel, layout: &LanesLayout, lane: &RowKey, hour: i32
         return TipRow::new(label, TipValue::Text(widget_core::legend_toggle::HIDDEN.to_owned()));
     }
     let mut row = tile.reading(label, &layout.legend, &model.spec.0.hidden, model.spec.0.scale.unit.as_deref());
+    if let (Some(_), facts::Said::Category(Some(category), _)) = (score, &tile.said) {
+        row.value = TipValue::Text(category.printed().to_owned());
+    }
     row.value = scored(row.value, score);
     row
 }
@@ -235,7 +238,7 @@ fn scored(value: TipValue, score: Option<&Score>) -> TipValue {
     let sep = crate::lanes::scores::SEPARATOR;
     match value {
         TipValue::Figure(f) => TipValue::Text(format!("{f}{sep}{pair}")),
-        TipValue::Text(t) => TipValue::Text(format!("{t}{sep}{pair}")),
+        TipValue::Text(t) => TipValue::Text(crate::lanes::scores::state_and_share(&t, score).unwrap_or_else(|| format!("{t}{sep}{pair}"))),
         TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("{figure}{sep}{pair}"), reason, bound },
         other => other,
     }

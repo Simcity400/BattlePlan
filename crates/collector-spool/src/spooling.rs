@@ -4726,6 +4726,7 @@ fn core_tables(
             std::slice::from_ref(clock),
             |clock| CampaignRow {
                 id: engine_allocation::owned_vec(engine_allocation::copy_vec(clock.campaign_id)),
+                start: clock.start.into(),
             },
         )
         .into(),
@@ -5200,6 +5201,7 @@ fn clock(hour: i32) -> Clock {
         campaign_id: owned_text(ID),
         speed: 5,
         tick_busy: 0,
+        start: None,
     }
 }
 
@@ -8945,6 +8947,7 @@ mod tests {
         tables[TableId::Campaign.index()] =
             TableView::Complete(TableRows::Campaign(vec![CampaignRow {
                 id: b"test".to_vec(),
+                start: Default::default(),
             }]));
         tables[TableId::GameScoreMultipliers.index()] = TableView::Unavailable {
             reason: "score multipliers outside staggered fixture".into(),

@@ -74,7 +74,10 @@ pub const INPUTS: &[Input] = &[
     Input { table: TableId::ProductionCountryTotals, columns: &["spent"], keyed: true },
     Input { table: TableId::ProductionCoverage, columns: &["observation_since", "spending_unknown_from", "spending_reason"], keyed: true },
     Input { table: TableId::DockyardRepairRates, columns: &["rate"], keyed: false },
+    dataset::campaign::INPUT,
 ];
+
+pub(crate) const CAMPAIGN_AT: usize = INPUTS.len() - 1;
 
 pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &MONTHS,

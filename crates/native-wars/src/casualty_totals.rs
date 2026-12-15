@@ -44,7 +44,7 @@ pub const LAST_HOUR: ColumnSpec = ColumnSpec::new(
 
 pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     name: "wars.casualty-totals",
-    version: 2,
+    version: 3,
     title: "Casualties by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot while holding a slot at the hour, or TAG#slot@last for a departed identity last witnessed at hour last); one row for every witnessed country identity holding a casualty total",
@@ -52,7 +52,7 @@ pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; dealt and taken sum every war relation the branch has seen, so a war that ended before a load stays counted after it; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap, or one of whose relations was live when the recording went dark and was not seen again, shows its totals as at-least lower bounds; casualties from unknown attackers are counted again by each session and added to the count so far, an at-least lower bound once hours the recording did not read lie between, or not recorded where either side is; a held country with no war relation took, dealt and took from unknown attackers zero, as the game counts casualties only on war relations, or at least zero once the branch has missed or not read an hour; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it",
+    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; dealt and taken sum every war relation the branch has seen, so a war that ended before a load stays counted after it; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap, or one of whose relations was live when the recording went dark and was not seen again, shows its totals as at-least lower bounds; casualties from unknown attackers are counted again by each session and added to the count so far, an at-least lower bound once hours the recording did not read lie between, or not recorded where either side is; a held country with no war relation took, dealt and took from unknown attackers zero, as the game counts casualties only on war relations, or at least zero once the branch has missed hours in a gap; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it",
 };
 
 pub const FIELDS: [&str; 4] = ["dealt", "taken", "unknown", "partial"];
@@ -624,7 +624,6 @@ impl CasualtyTotals {
     fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
         let why: &widget_data::missing::Missing = &why.into();
         self.lives.dark();
-        self.gapped = true;
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }

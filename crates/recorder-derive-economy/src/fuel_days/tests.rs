@@ -2,7 +2,7 @@ use super::*;
 use recorder_derive_framework::testing::deployed::{Edits, Run, world};
 use replay_columnar::manifest::Status;
 
-const INPUTS: &[TableId] = &[TableId::CountryFuel, TableId::Countries, TableId::CountryLinks, TableId::States];
+const INPUTS: &[TableId] = &[TableId::CountryFuel, TableId::Countries, TableId::CountryLinks, TableId::States, TableId::Campaign];
 
 fn writers() -> Vec<Box<dyn Writer>> {
     vec![Box::new(FuelDays::default())]
@@ -140,6 +140,23 @@ fn a_fuel_day_is_kept_only_when_every_governing_hour_shows_the_country_owning_a_
     idle(&mut run, &mut hour, 65);
     step(&mut run, &mut hour, read(Edits::default().delete(TableId::CountryFuel, 30), &[10, 20]));
     assert_eq!(days(&run), [(10, 65, KEPT, None, Some(500)), (20, 65, KEPT, None, Some(500))], "a country the read no longer lists loses its row");
+}
+
+#[test]
+fn a_campaign_that_begins_at_the_first_read_keeps_its_first_days_hours_before_it_never_existed() {
+    for (start, first) in [(Some(0), KEPT), (Some(-24), UNSEEN), (None, UNSEEN)] {
+        let mut run = Run::new(writers, INPUTS);
+        let mut hour = 0;
+        let mut edits = owned();
+        edits.put(TableId::Campaign, replay_data::rows::CampaignRow { id: b"campaign".to_vec(), start: start.into() });
+        step(&mut run, &mut hour, read(&mut edits, &[10, 20]));
+        let gain = (first == KEPT).then_some(500);
+        assert_eq!(days(&run), [(10, 0, first, None, gain), (20, 0, first, None, gain)], "campaign start {start:?}: the first read's day");
+        idle(&mut run, &mut hour, 17);
+        step(&mut run, &mut hour, read(&mut Edits::default(), &[10, 20]));
+        let overlapped = (first == KEPT).then_some(0);
+        assert_eq!(days(&run)[0], (10, 17, first, overlapped, gain), "campaign start {start:?}: a day reaching back before the campaign covers only the campaign's hours, overlapping the first day, and before the recording otherwise");
+    }
 }
 
 #[test]

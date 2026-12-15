@@ -17,8 +17,8 @@ pub const LEVEL: &str = "level";
 pub const REACHED: &str = "reached";
 pub const STARTED: &str = "started";
 
-pub const SEEN_LATE: &str = "Held when the recording first read it, at the branch's first hour or after an hour it did not read, and the game keeps no date for when a level was reached, so it was reached no later than this";
-pub const WORKED_LATE: &str = "Already under way when the recording first read it, at the branch's first hour or after an hour it did not read, and the game keeps no date for when an upgrade was started, so it was started no later than this";
+pub const SEEN_LATE: &str = "Held when the recording first read it, after an hour it did not read, and the game keeps no date for when a level was reached, so it was reached no later than this";
+pub const WORKED_LATE: &str = "Already under way when the recording first read it, after an hour it did not read, and the game keeps no date for when an upgrade was started, so it was started no later than this";
 pub const NOT_REACHED: &str = "The agency is working toward this level and has not reached it";
 pub const NOT_WORKED: &str = "The agency holds this level; the hour work began is kept only while a level is worked toward";
 const UNPLACED_WHY: &str = "Some agency upgrades could not be placed on a country at this hour";
@@ -26,7 +26,7 @@ const KEY_MISSING: &str = "This upgrade's name was not recorded";
 
 pub static AGENCY_UPGRADES: Descriptor = Descriptor {
     name: "intelligence.agency-upgrades",
-    version: 3,
+    version: 4,
     title: "Agency upgrade levels",
     shape: Shape::Table,
     key: "slot/branch/upgrade/level: the holder's canonical slot (the #slot of world.countries' TAG#slot rows, which give its name, colour and flag), then the game keys of the upgrade's branch and the upgrade, then the level, one row for every level the agency holds of every upgrade at the hour, as the first entry of the upgrade in the acquired list reads it, and one for the level it is working toward; slot/#ordinal for an acquired entry whose identity the recorder refused",
@@ -35,8 +35,8 @@ pub static AGENCY_UPGRADES: Descriptor = Descriptor {
         ColumnSpec::new(BRANCH, CellKind::Text, "The game's key of the upgrade's branch, as common/intelligence_agency_upgrades of the recorded mod stack names it; not recorded naming why when the recorder refused the upgrade's identity or its key is not in the recorded lexicon").label("Branch"),
         ColumnSpec::new(UPGRADE, CellKind::Text, "The game's key of the upgrade; not recorded as branch is").label("Upgrade"),
         ColumnSpec::new(LEVEL, CellKind::Value, "The level: one the agency holds, or the one it is working toward; for a refused identity, the level the agency holds, as recorded").label("Level"),
-        ColumnSpec::new(REACHED, CellKind::Value, "The hour the agency was first read holding this level: exact when the hour before was read without it; partial, an upper bound, when it was already held at the branch's first hour or after an hour the recording did not read, as across a load that missed hours; carried across a load that missed none; not applicable for the level being worked toward; not recorded as branch is").label("Reached"),
-        ColumnSpec::new(STARTED, CellKind::Value, "For the level the agency is working toward, the first hour of the unbroken run of hours in which it was read working toward this level of this upgrade: exact when the hour before was read without it; partial, an upper bound, when the work was already under way at the branch's first hour or after an hour the recording did not read; not applicable for a level held").label("Started"),
+        ColumnSpec::new(REACHED, CellKind::Value, "The hour the agency was first read holding this level: exact when the hour before was read without it, and the branch's first read when it was already held then, as of which it is shown; partial, an upper bound, when it was first read after an hour the recording did not read, as across a load that missed hours; carried across a load that missed none; not applicable for the level being worked toward; not recorded as branch is").label("Reached"),
+        ColumnSpec::new(STARTED, CellKind::Value, "For the level the agency is working toward, the first hour of the unbroken run of hours in which it was read working toward this level of this upgrade: exact when the hour before was read without it, and the branch's first read when the work was already under way then; partial, an upper bound, when it was first read after an hour the recording did not read; not applicable for a level held").label("Started"),
     ],
     cadence: Cadence::Hourly,
     content: false,
@@ -179,6 +179,7 @@ pub struct AgencyUpgrades {
     fields: [usize; 4],
     work_fields: [usize; 4],
     read_before: bool,
+    opening: bool,
     told_read: Scalars,
     refused: bool,
     seen_holding: u64,
@@ -200,6 +201,7 @@ impl AgencyUpgrades {
             fields: LEVEL_FIELDS.map(|field| fold::column(TableId::AgencyUpgradeLevels, field)),
             work_fields: WORK_FIELDS.map(|field| fold::column(TableId::IntelligenceAgencies, field)),
             read_before: false,
+            opening: true,
             told_read: Scalars::default(),
             refused: false,
             seen_holding: u64::MAX,
@@ -235,7 +237,7 @@ impl AgencyUpgrades {
 
     fn step(&mut self, hour: i32, levels: &In<'_>, tokens: &In<'_>) {
         let level_column = self.fields[0];
-        let now = Since { hour, upper_bound: !self.read_before };
+        let now = Since { hour, upper_bound: !self.read_before && !self.opening };
         let mut present = BTreeSet::new();
         let mut rows = levels.rows();
         rows.sort_unstable_by_key(|&(_, key)| key);
@@ -265,7 +267,7 @@ impl AgencyUpgrades {
     }
 
     fn step_work(&mut self, hour: i32, agencies: &In<'_>, tokens: &In<'_>) {
-        let now = Since { hour, upper_bound: !self.read_before };
+        let now = Since { hour, upper_bound: !self.read_before && !self.opening };
         let mut present = BTreeSet::new();
         for (slot, key) in agencies.rows() {
             let country = key as u32;
@@ -350,6 +352,7 @@ impl AgencyUpgrades {
     fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
         let why: &widget_data::missing::Missing = &why.into();
         self.read_before = false;
+        self.opening = false;
         if !self.refused {
             self.shown.clear();
             self.shown.populate(Population::default());
@@ -390,6 +393,7 @@ impl Fold for AgencyUpgrades {
             self.step_work(at.hour, &agencies, &tokens);
         }
         self.read_before = true;
+        self.opening = false;
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
@@ -407,6 +411,7 @@ impl Fold for AgencyUpgrades {
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.opening = false;
         if seam.missed() {
             self.read_before = false;
         }
@@ -444,6 +449,7 @@ impl Fold for AgencyUpgrades {
             _ => return Err("the handed-over read-before flag is not one record".to_owned()),
         };
         self.refused = self.shown.shown().missing.is_some();
+        self.opening = false;
         self.told_read.import();
         Ok(())
     }

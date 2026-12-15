@@ -265,7 +265,7 @@ mod tests {
     use widget_data::{TextValue, Value};
 
     use super::*;
-    use crate::faction_rules::{DATASET, SINCE_BEFORE, SINCE_UNRECORDED};
+    use crate::faction_rules::{DATASET, SINCE_UNRECORDED};
 
     struct UpgradeDefs(Option<i32>);
 
@@ -436,9 +436,10 @@ mod tests {
         let part = |said: &str| TextValue::Known(widget_data::Text::new(said).unwrap());
         assert_eq!(named[1], Cell::List([part("Member"), part("Armor Corps")].into()), "a member's subtitle carries the member and its upgrade group as parts");
         assert_eq!(named[1], cell(15, &member, "subtitle"));
-        assert!(matches!(cell(5, &format!("{fk}/rule#0"), "since"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "rule present at stretch start has no recorded start date");
+        let held_from_start = Cell::Value(Value::known(widget_data::Fixed::from(0)));
+        assert_eq!(cell(5, &format!("{fk}/rule#0"), "since"), held_from_start, "a rule held when the recording began is held since the recording's first hour");
         assert_eq!(cell(15, &format!("{fk}/rule#1"), "since"), Cell::Value(Value::known(widget_data::Fixed::from(10))), "rule enacted during a witnessed stretch keeps its exact hour");
-        assert!(matches!(cell(40, &format!("{fk}/rule#0"), "since"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "after a gap the fresh stretch starts again");
+        assert_eq!(cell(40, &format!("{fk}/rule#0"), "since"), held_from_start, "a rule held on both sides of a gap keeps its start: the gap is not where it began");
         assert!(matches!(cell(63, &format!("{fk}/rule#0"), "since"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_UNRECORDED), "rule seen after an unread rules stretch has no recorded start date");
         assert!(states[&61].table.position(&RowKey::from(RULES_STATUS_KEY)).is_some(), "unread rules emits rules status row while upgrades remain");
         assert!(states[&61].table.position(&RowKey::from(format!("{fk}/doctrine#0").as_str())).is_some());
@@ -454,7 +455,7 @@ mod tests {
             t.cell(t.position(&RowKey::from(row)).unwrap(), t.column("since").unwrap()).clone()
         };
         assert_eq!(since(5, &format!("{fk}/rule#0")), Cell::Value(Value::known(widget_data::Fixed::from(0))), "a rule held at the game's first hour, NGame.START_DATE, was held from it: nothing precedes it");
-        assert!(matches!(since(40, &format!("{fk}/rule#0")), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "a stretch after a gap still cannot date what it found held");
+        assert_eq!(since(40, &format!("{fk}/rule#0")), Cell::Value(Value::known(widget_data::Fixed::from(0))), "a rule held from the game's first hour and on both sides of a gap still began then");
     }
 
     #[test]
@@ -469,7 +470,7 @@ mod tests {
         };
         let fk = crate::factions::key(CINDER);
         assert_eq!(since(40, &format!("{fk}/rule#1")), Cell::Value(Value::known(widget_data::Fixed::from(10))), "a rule enacted before a load that missed no hours keeps its start hour after it");
-        assert!(matches!(since(40, &format!("{fk}/rule#0")), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "one held when the branch began still has no start date");
+        assert_eq!(since(40, &format!("{fk}/rule#0")), Cell::Value(Value::known(widget_data::Fixed::from(0))), "one held when the branch began is held since its first hour, and a load carries it");
     }
 
     #[test]

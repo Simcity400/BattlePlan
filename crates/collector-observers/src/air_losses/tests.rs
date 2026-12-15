@@ -419,6 +419,7 @@ fn clock(hour: i32) -> Option<Clock> {
         campaign_id: Default::default(),
         speed: 0,
         tick_busy: 0,
+        start: None,
     })
 }
 fn setup(world: &World) {

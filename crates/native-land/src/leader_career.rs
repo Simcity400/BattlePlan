@@ -18,7 +18,7 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
-use crate::leaders::{BattleBank, battle_columns, battle_counts, battles_joined, hold_battles, person, portrait_key, rank};
+use crate::leaders::{BattleBank, COMBAT_SIDES, battle_columns, battle_counts, battles_joined, hold_battles, person, portrait_key, rank, side_columns};
 
 pub const ROW_LEADER: &str = "leader";
 pub const ROW_TRAIT: &str = "trait";
@@ -48,7 +48,7 @@ pub const THIRD: ColumnSpec = ColumnSpec::new("third", CellKind::Value, "Plannin
 pub const FOURTH: ColumnSpec = ColumnSpec::new("fourth", CellKind::Value, "Logistics (army) or coordination (navy)").label("Fourth");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Commander or trait-training raw fixed5 experience").label("Experience");
 pub const REQUIRED: ColumnSpec = ColumnSpec::new("required", CellKind::Value, "Required raw fixed5 experience for the next skill level or trait").label("Required");
-pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
+pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, and to the land and naval combats the commander led when the branch began, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
 pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Won");
 pub const LOST: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Battles lost since the branch began, across loads: LeaderBattleTotals.lost of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Lost");
 pub const DATE_KIND: ColumnSpec = ColumnSpec::new("date-kind", CellKind::Text, "On a leader row: since, before, or unknown; on a trait row: held-before, gained, or first-observed");
@@ -131,6 +131,8 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::UnitLeaderTraitExperience, columns: &TRAIT_EXP_FIELDS, keyed: false },
         Input { table: TableId::LeaderBattleTotals, columns: &BATTLE_FIELDS, keyed: true },
         definitions::LEXICON,
+        COMBAT_SIDES[0],
+        COMBAT_SIDES[1],
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -348,6 +350,7 @@ pub struct LeaderCareerFold {
     trait_date_fields: [usize; 4],
     trait_exp_fields: [usize; 2],
     battles: [usize; 3],
+    sides: [usize; 2],
     bank: BattleBank,
     uncounted: Uncounted,
     refused: bool,
@@ -466,6 +469,7 @@ impl LeaderCareerFold {
             trait_date_fields: TRAIT_DATE_FIELDS.map(|f| fold::column(TableId::LeaderTraitDates, f)),
             trait_exp_fields: TRAIT_EXP_FIELDS.map(|f| fold::column(TableId::UnitLeaderTraitExperience, f)),
             battles: battle_columns(),
+            sides: side_columns(),
             bank: BattleBank::default(),
             uncounted: Uncounted::new(),
             refused: false,
@@ -991,7 +995,7 @@ impl Fold for LeaderCareerFold {
             at.input(9),
         );
         self.lexicon.hour(&tokens);
-        hold_battles(&mut self.bank, &battles, self.battles);
+        hold_battles(&mut self.bank, &battles, self.battles, (&at.input(10), &at.input(11), self.sides));
         let reread = std::mem::take(&mut self.whole);
         let from_import = std::mem::take(&mut self.from_import);
         let fast_import = from_import

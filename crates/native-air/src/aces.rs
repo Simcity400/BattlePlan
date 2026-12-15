@@ -66,7 +66,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::WingEquipment, columns: &["variant"], keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Aces::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.identities)), facts, DATASET.inputs),
 };
@@ -371,6 +371,7 @@ pub struct Aces {
     refused: bool,
     told: Scalars,
     keyed: Keyed,
+    handed: bool,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -415,6 +416,7 @@ impl Aces {
             refused: false,
             told: Scalars::default(),
             keyed: Keyed::default(),
+            handed: false,
         }
     }
 
@@ -695,7 +697,10 @@ impl Aces {
 
 impl Fold for Aces {
     fn hour(&mut self, at: &Hour<'_>) {
-        if at.fresh {
+        if std::mem::take(&mut self.handed) {
+            self.designs.forget();
+            self.wing_equipment.clear();
+        } else if at.fresh {
             self.reset_stretch();
         }
         let held = at.holders();
@@ -825,8 +830,13 @@ impl Fold for Aces {
     }
 
     fn gap(&mut self, why: &str) {
+        self.handed = false;
         self.reset_stretch();
         self.refuse(why);
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.handed = !seam.missed();
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -895,6 +905,7 @@ impl Fold for Aces {
         self.first_seen.import(FIRST_SEEN, records, hour_of)?;
         self.deaths.import(DEATHS, records, death_of)?;
         self.alive.import(ALIVE, records, alive_of)?;
+        self.handed = true;
         self.keyed.import(records)
     }
 

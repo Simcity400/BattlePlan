@@ -937,6 +937,7 @@ impl Losses {
                 let drain_state = cov.number(f.cov_drain_state, slot_row).and_then(|v| u8::try_from(v).ok());
                 let partial = drain_state == Some(EquipmentLossCoverageRow::DRAIN_STATE_PARTIAL_INTERVAL);
                 let issue = match (drain_state, drain_text) {
+                    _ if partial && self.uncounted.paused_at_a_taken_up_load(at.hour) => self.uncounted.reason().map(Hole::Said),
                     _ if partial => {
                         if self.uncounted.missed(at.hour) {
                             dirty.all = true;

@@ -45,7 +45,7 @@ fn source(tick: i32) -> DecodedFrame {
     }]))
     .into();
     frame.tables[TableId::Campaign.index()] =
-        TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: vec![0, 255] }])).into();
+        TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: vec![0, 255], start: Default::default() }])).into();
     let first = CountryRow {
         id: 1,
         canonical_slot: 4,
