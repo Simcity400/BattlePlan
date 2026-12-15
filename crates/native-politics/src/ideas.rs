@@ -1023,7 +1023,7 @@ pub struct IdeaTable {
     by_tag: HashMap<String, BTreeSet<u32>>,
     since: BTreeMap<u32, BTreeMap<String, Holdings>>,
     opening: bool,
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     seen: u64,
     rows: BTreeMap<u32, BTreeSet<u32>>,
     reads: HashMap<u32, Reads>,
@@ -1544,7 +1544,7 @@ impl IdeaTable {
         if self.mode == Mode::Names {
             return;
         }
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown_held.clear();
@@ -1552,7 +1552,7 @@ impl IdeaTable {
         self.shown_held.populate(Population::default());
         self.shown_held.refuse(Some(widget_data::missing::Missing::from(why)));
         self.opening = true;
-        self.refused = Some(why.to_string());
+        self.refused = Some(why.clone());
         self.records.dirty.insert(HEADER);
     }
 
@@ -1711,7 +1711,7 @@ impl IdeaTable {
     fn header(&self) -> Vec<u8> {
         let mut w = Writer::default();
         w.bool(self.opening);
-        w.opt(&self.refused, |w, why| w.str(why));
+        dataset::put_missing(&mut w, self.refused.as_ref());
         w.bytes
     }
 
@@ -1751,8 +1751,8 @@ impl IdeaTable {
         match key & (0xff << 120) {
             HEADER => {
                 let opening = r.bool()?;
-                if let Some(why) = r.opt(|r| r.str())? {
-                    self.refuse(why.to_string());
+                if let Some(why) = dataset::take_missing(&mut r)? {
+                    self.refuse(why);
                 }
                 self.opening = opening;
             }

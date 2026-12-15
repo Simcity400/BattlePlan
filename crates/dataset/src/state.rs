@@ -322,7 +322,7 @@ fn put_full(w: &mut Writer, specs: &[ColumnSpec], state: &State) {
     put_population(w, &state.population);
 }
 
-fn put_missing(w: &mut Writer, missing: Option<&Missing>) {
+pub fn put_missing(w: &mut Writer, missing: Option<&Missing>) {
     match missing {
         None => w.u8(0),
         Some(m) if !m.in_part() && m.why().end() == widget_data::body::End::Open => {
@@ -336,7 +336,7 @@ fn put_missing(w: &mut Writer, missing: Option<&Missing>) {
     }
 }
 
-fn take_missing(r: &mut Reader<'_>) -> Result<Option<Missing>, CodecError> {
+pub fn take_missing(r: &mut Reader<'_>) -> Result<Option<Missing>, CodecError> {
     match r.u8()? {
         0 => Ok(None),
         1 => Ok(Some(Missing::whole(r.str()?))),

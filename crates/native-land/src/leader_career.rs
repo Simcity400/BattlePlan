@@ -351,7 +351,7 @@ pub struct LeaderCareerFold {
     bank: BattleBank,
     uncounted: Uncounted,
     refused: bool,
-    why: Option<String>,
+    why: Option<widget_data::missing::Missing>,
     whole: bool,
     from_import: bool,
     records: BTreeSet<u128>,
@@ -891,10 +891,10 @@ impl LeaderCareerFold {
         self.by_token.clear();
         self.keyed.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.shown.refuse(Some(why.clone()));
         self.refused = true;
-        if self.why.as_deref() != Some(why) {
-            self.why = Some(why.to_owned().to_string());
+        if self.why.as_ref() != Some(why) {
+            self.why = Some(why.clone());
             self.records.insert(HEADER);
         }
     }
@@ -920,7 +920,7 @@ impl LeaderCareerFold {
     fn header(&self) -> Vec<u8> {
         let mut w = Writer::default();
         w.u8(prior_index(self.prior));
-        w.opt(&self.why, |w, why| w.str(why));
+        dataset::put_missing(&mut w, self.why.as_ref());
         w.bytes
     }
 
@@ -950,8 +950,8 @@ impl LeaderCareerFold {
         match key & (0xff << 120) {
             HEADER => {
                 self.prior = prior_at(r.u8()?)?;
-                if let Some(why) = r.opt(|r| r.str())? {
-                    self.refuse(&why);
+                if let Some(why) = dataset::take_missing(&mut r)? {
+                    self.refuse(why);
                 }
             }
             LEADER_RECORD => {

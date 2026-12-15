@@ -60,7 +60,7 @@ pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
 pub use names::{Arg, Grouping, Holds, Looked, NameSource, Names, Occurrence, OccurrenceScope, Scope, Scripted, ScriptedSource, TextScope};
 pub use compact::ShownView;
-pub use state::{Changed, MISPLACED, Shown, State, StateCodec, chain_row_id, changed};
+pub use state::{Changed, MISPLACED, Shown, State, StateCodec, chain_row_id, changed, put_missing, take_missing};
 pub use store::{CHUNK_HOURS, chunk_of, chunks, revision_identity};
 
 #[cfg(test)]

@@ -1747,7 +1747,7 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, nam
     let columns = cells::columns_of(&read_bytes(&row[ATTR_COLUMNS as usize])).expect("columns read");
     let columns = crate::named::labelled(reg.name(), columns, &read_bytes(&row[ATTR_LABELS as usize]), &Facts::default()).expect("column labels read");
     let missing = match &row[ATTR_MISSING as usize] {
-        recording::Cell::Missing(id) => Some(Arc::from(reader.text(run, *id).expect("the refusal's text"))),
+        recording::Cell::Missing(id) => Some(crate::back::refusal(&reader.text(run, *id).expect("the refusal's text"), row.get(ATTR_IN_PART as usize))),
         _ => None,
     };
     let population = cells::population_of(&read_bytes(&row[ATTR_POPULATION as usize])).expect("population reads");
@@ -1772,7 +1772,7 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, nam
     for (key, row_cells) in ordered {
         out.push(key, row_cells).expect("a rebuilt row fits");
     }
-    State { table: out, missing: missing.map(widget_data::missing::Missing::from), population }
+    State { table: out, missing, population }
 }
 
 fn dark_of_standing(standing: &recording::Standing) -> Option<Dark> {
