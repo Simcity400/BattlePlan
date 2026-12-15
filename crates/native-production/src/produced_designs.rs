@@ -120,6 +120,10 @@ pub struct Designs {
     rockets: BTreeMap<u32, BTreeSet<u128>>,
     held: BTreeMap<u32, BTreeSet<u32>>,
     rocket_world: Option<bool>,
+    rockets_dropped: bool,
+    run_unknown: Option<(Option<u8>, Option<u8>)>,
+    wake_at: BTreeMap<u32, i32>,
+    wakes: BTreeSet<(i32, u32)>,
     stale: bool,
 }
 
@@ -137,7 +141,7 @@ impl Designs {
             rocket_exact: c(TableId::RocketProductionOutput, "units_exact"),
             rocket_spent: c(TableId::RocketProductionOutput, "spent_raw"),
         };
-        Self { units, refits, columns, totals: BTreeMap::new(), rockets: BTreeMap::new(), held: BTreeMap::new(), rocket_world: None, stale: true }
+        Self { units, refits, columns, totals: BTreeMap::new(), rockets: BTreeMap::new(), held: BTreeMap::new(), rocket_world: None, rockets_dropped: false, run_unknown: None, wake_at: BTreeMap::new(), wakes: BTreeSet::new(), stale: true }
     }
 
     pub fn forget(&mut self) {
@@ -182,12 +186,13 @@ impl Designs {
         self.rocket_world = Some(rocket_world);
         let mut affected: BTreeSet<u32> = BTreeSet::new();
         Self::index(&mut self.totals, &t.totals, |key| Some((key >> 72) as u32), whole || t.totals.whole, &mut affected);
-        let rockets_whole = whole || t.rockets.whole || !t.rockets.complete();
+        let rockets_whole = whole || t.rockets.whole || !t.rockets.complete() || self.rockets_dropped;
         if t.rockets.complete() {
             Self::index(&mut self.rockets, &t.rockets, |key| Some((key >> 64) as u32).filter(|&owner| owner != 0 && key as u64 != 0), rockets_whole, &mut affected);
         } else {
             self.rockets.clear();
         }
+        self.rockets_dropped = !t.rockets.complete();
         let mut all = whole || t.totals.whole || rockets_whole || t.coverage.whole || t.countries.whole;
         for (_, key) in t.coverage.touched().into_iter().chain(t.coverage.deleted().iter().copied()) {
             match (key >> 8) as u32 {
@@ -198,10 +203,30 @@ impl Designs {
             }
         }
         affected.extend(t.countries.touched().into_iter().chain(t.countries.deleted().iter().copied()).map(|(_, key)| key as u32));
+        let run_unknown = (self.unknown_from(&t.coverage, Coverage::RUN, Coverage::LINES, hour), self.unknown_from(&t.coverage, Coverage::RUN, Coverage::ROCKET, hour));
+        all |= self.run_unknown.replace(run_unknown) != Some(run_unknown);
+        if all {
+            self.wake_at.clear();
+            self.wakes.clear();
+        }
+        while let Some(&(from, owner)) = self.wakes.first()
+            && from <= hour
+        {
+            self.wakes.remove(&(from, owner));
+            self.wake_at.remove(&owner);
+            affected.insert(owner);
+        }
         self.stale = false;
         let owners: BTreeSet<u32> = if all { self.totals.keys().chain(self.rockets.keys()).chain(self.held.keys()).copied().collect() } else { affected };
         for owner in owners {
             let now = if t.countries.find(u128::from(owner)).is_some() { self.of(t, owner, rocket_world, hour) } else { BTreeMap::new() };
+            if let Some(from) = self.wake_at.remove(&owner) {
+                self.wakes.remove(&(from, owner));
+            }
+            if let Some(from) = self.rocket_from(&t.coverage, owner).filter(|&from| from > hour) {
+                self.wake_at.insert(owner, from);
+                self.wakes.insert((from, owner));
+            }
             let was = self.held.remove(&owner).unwrap_or_default();
             out.extend(was.iter().filter(|part| !now.contains_key(part)).map(|&part| ((owner, part), None)));
             if !now.is_empty() {
@@ -210,6 +235,12 @@ impl Designs {
             out.extend(now.into_iter().map(|(part, reading)| ((owner, part), Some(reading))));
         }
         out
+    }
+
+    fn rocket_from(&self, coverage: &In<'_>, owner: u32) -> Option<i32> {
+        let slot = coverage.find(coverage_key(owner, Coverage::ROCKET))?;
+        let column = if self.units { self.columns.units_unknown } else { self.columns.spending_unknown };
+        coverage.number(column, slot).and_then(|from| i32::try_from(from).ok())
     }
 
     fn unknown_from(&self, coverage: &In<'_>, owner: u32, source: u8, hour: i32) -> Option<u8> {
