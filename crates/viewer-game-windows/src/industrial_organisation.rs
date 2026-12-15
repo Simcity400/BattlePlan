@@ -2564,7 +2564,7 @@ fn push_tree_scroll_regions(
             passthrough: true,
             view: None,
             preview: None,
-            shift_view: None,
+            modified_views: Vec::new(),
             tooltip: None,
             alpha_mask: None,
             scroll: Some(GameWindowScroll {
@@ -2625,7 +2625,7 @@ fn push_tree_scroll_regions(
             passthrough: false,
             view: None,
             preview: None,
-            shift_view: None,
+            modified_views: Vec::new(),
             tooltip: None,
             alpha_mask: None,
             scroll: Some(GameWindowScroll {

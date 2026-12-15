@@ -888,4 +888,8 @@ fn a_template_read_from_the_frame_has_the_designer_stats_the_dashboard_gives_it_
     assert!(unedited.changed(&unedited).is_empty(), "no change, no difference");
     let unknown = [TemplateSubunit { token: 9, local: 0, count: 1 }];
     assert!(framed.figures(&Template { subunits: &unknown, scope: KRR, owner: KRR, excluded: &[], own: &[] }).is_err_and(|why| why.contains("stat block")), "a sub-unit the recording holds no stat block of is refused by name");
+    let needs = |subunits: &[TemplateSubunit]| crate::template_stats::needs(&rows, KRR, subunits);
+    assert_eq!(needs(&fixture.icon.subunits[..]), Ok(vec![(30, 31_000_000)]), "the template needs each sub-unit's recorded equipment times its count, summed by equipment type: three battalions of 100 rifles and a company of 10");
+    assert_eq!(needs(&added[..]), Ok(vec![(30, 41_000_000)]), "an edit changes the need");
+    assert!(needs(&unknown[..]).is_err_and(|why| why.contains("stat block") && why.contains("token 9")), "a sub-unit the recording holds no stat block of is refused by name");
 }

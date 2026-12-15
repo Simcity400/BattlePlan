@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 pub const NO_LIST: &str = "The recording holds no list of this country's own sub-units at this hour";
 pub const NO_SUBUNITS: &str = "The recording holds no sub-units at this hour";
 pub const NO_STOCK: &str = "Whether the country holds this equipment in its stockpile is read from its daily logistics row, which the recording does not hold for this country at this hour";
-pub const INCOMING: &str = "The country receives lend-lease, and whether a shipment names this equipment type is not recorded in the form the game tests (the receiving exchange's equipment terms by archetype)";
+pub const UNMAPPED: &str = "The country receives lend-lease of a design the recording holds no definition of, so whether its monthly shipments name this equipment type is not known";
 pub const NO_INCOMING: &str = "Whether the country receives this equipment through lend-lease is read from the recorded lend-lease agreements, which are not complete at this hour";
 const AVAILABLE_ROSTER: u8 = 0;
 
@@ -29,18 +29,35 @@ pub struct Listed {
     pub fielding: Fielding,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Incoming {
+    pub archetypes: BTreeSet<u32>,
+    pub unmapped: bool,
+}
+
 pub struct Supply<'a> {
     pub country: u32,
     pub available: BTreeSet<u32>,
     pub stock: Result<&'a [LogisticsEquipmentRow], String>,
-    pub incoming: Result<bool, String>,
+    pub incoming: Result<Incoming, String>,
 }
 
 impl<'a> Supply<'a> {
     pub fn of(rows: &Rows<'_>, country: u32, stock: Result<&'a [LogisticsEquipmentRow], String>, agreements: Result<&[LendLeaseAgreementRow], String>) -> Self {
         let archetypes: HashMap<u64, u32> = rows.variants.iter().map(|variant| (variant.id, variant.archetype_token)).collect();
         let available = rows.rosters.iter().filter(|row| row.country == country && row.roster_kind == AVAILABLE_ROSTER).filter_map(|row| archetypes.get(&row.variant).copied()).collect();
-        let incoming = agreements.map(|agreements| agreements.iter().any(|agreement| agreement.receiver == country && !agreement.monthly.items.is_empty()));
+        let incoming = agreements.map(|agreements| {
+            let mut incoming = Incoming::default();
+            for item in agreements.iter().filter(|agreement| agreement.receiver == country).flat_map(|agreement| &agreement.monthly.items) {
+                match archetypes.get(&item.variant) {
+                    Some(&archetype) => {
+                        incoming.archetypes.insert(archetype);
+                    }
+                    None => incoming.unmapped = true,
+                }
+            }
+            incoming
+        });
         Self { country, available, stock, incoming }
     }
 
@@ -56,8 +73,9 @@ impl<'a> Supply<'a> {
             Err(why) => Err(format!("{NO_STOCK}: {why}")),
         };
         let incoming = match &self.incoming {
-            Ok(false) => Ok(false),
-            Ok(true) => Err(INCOMING.to_owned()),
+            Ok(incoming) if incoming.archetypes.contains(&archetype) => Ok(true),
+            Ok(Incoming { unmapped: true, .. }) => Err(UNMAPPED.to_owned()),
+            Ok(_) => Ok(false),
             Err(why) => Err(format!("{NO_INCOMING}: {why}")),
         };
         match (stock, incoming) {
@@ -458,7 +476,7 @@ mod tests {
 
     #[test]
     fn a_sub_unit_is_listed_only_when_the_country_can_field_every_equipment_type_it_needs() {
-        use replay_data::rows::{AvailableEquipmentVariantRow, VariantDefinitionRow};
+        use replay_data::rows::{AvailableEquipmentVariantRow, MarketEquipment, MarketPool, SharedMarketPool, VariantDefinitionRow};
         let variants = [VariantDefinitionRow { id: 70, archetype_token: 30, ..Default::default() }, VariantDefinitionRow { id: 71, archetype_token: 31, ..Default::default() }];
         let rosters = [AvailableEquipmentVariantRow { country: OWN, roster_kind: 0, ordinal: 0, variant: 70 }, AvailableEquipmentVariantRow { country: OWN, roster_kind: 2, ordinal: 0, variant: 71 }];
         let rows = Rows { designs: &[], variants: &variants, lanes: &[], upgrades: &[], modules: &[], rosters: &rosters, features: &[], lexical: &[], links: &[] };
@@ -471,8 +489,22 @@ mod tests {
         assert_eq!(supply.fielding(&[34, 33]), Fielding::Lacking, "one type the country lacks is enough, whatever the others");
         assert_eq!(supply.fielding(&[34]), Fielding::Unknown(NO_STOCK.to_owned()), "a stock the recording did not read is not guessed");
         assert_eq!(supply.fielding(&[]), Fielding::Fielded, "a sub-unit that needs no equipment is always fielded");
-        let receiving = Supply { incoming: Ok(true), ..Supply::of(&rows, OWN, Ok(&stock[..]), Ok(&[][..])) };
-        assert_eq!(receiving.fielding(&[33]), Fielding::Unknown(INCOMING.to_owned()), "a country receiving lend-lease may be shipped the type, which is not recorded as the game tests it");
+        let shipped = |receiver: u32, variant: u64| {
+            let pool = |variant: Option<u64>| SharedMarketPool::from(MarketPool { allow_zero: false, items: variant.map(|variant| MarketEquipment { variant, amount_raw: 100_000 }).into_iter().collect() });
+            LendLeaseAgreementRow { receiver, monthly: pool(Some(variant)), percentage: pool(None), once: pool(None), ..Default::default() }
+        };
+        let lent = [VariantDefinitionRow { id: 72, archetype_token: 33, ..Default::default() }, VariantDefinitionRow { id: 73, archetype_token: 35, ..Default::default() }];
+        let rows = Rows { variants: &lent, ..rows };
+        let agreements = [shipped(OWN, 72), shipped(OWN + 1, 73)];
+        let receiving = Supply::of(&rows, OWN, Ok(&stock[..]), Ok(&agreements[..]));
+        assert_eq!(receiving.fielding(&[33]), Fielding::Fielded, "a type the country's incoming lend-lease ships each month is fielded, as the game matches a shipped design's archetype");
+        assert_eq!(receiving.fielding(&[35]), Fielding::Unknown(NO_STOCK.to_owned()), "lend-lease shipped to another country fields nothing here");
+        let mut once = shipped(OWN, 72);
+        std::mem::swap(&mut once.monthly, &mut once.once);
+        let one_shipment = Supply::of(&rows, OWN, Ok(&stock[..]), Ok(std::slice::from_ref(&once)));
+        assert_eq!(one_shipment.fielding(&[33]), Fielding::Lacking, "the game tests only the monthly terms, so a one-time shipment fields nothing");
+        let unknown = Supply::of(&rows, OWN, Ok(&stock[..]), Ok(&[shipped(OWN, 99)][..]));
+        assert_eq!(unknown.fielding(&[33]), Fielding::Unknown(UNMAPPED.to_owned()), "a shipped design the recording does not define is not guessed");
         let mut listed = listed(true);
         for unit in &mut listed {
             unit.needs = if unit.key == "artillery_brigade" { vec![33] } else { vec![30] };
