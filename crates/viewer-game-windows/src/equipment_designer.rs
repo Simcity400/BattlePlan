@@ -14,7 +14,7 @@ use content_reader_key_names::{
     resources::Resources as ResourceDatabase,
 };
 use content_reader_layers::{ResolveOptions, ResolvedLayers, content::ResolvedContent};
-use content_reader_localisation::localisation::Localisation;
+use content_reader_localisation::localisation::{Argument, Localisation};
 use content_reader_parser::parser::c_string;
 use content_reader_script::equipment_stats::{category_mask, category_names, stat_index, stat_metadata};
 use dashboard_base::{
@@ -262,9 +262,10 @@ pub struct StatLine {
     pub raw: Option<i64>,
     pub value: Option<String>,
     pub detail: Option<String>,
+    pub change: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatColumns {
     pub base: Vec<StatLine>,
     pub combat: Vec<StatLine>,
@@ -458,17 +459,17 @@ pub fn format_percent_fixed5(raw: i64, decimals: usize) -> String {
 fn lane_line(label_key: &'static str, stats: &RecordedStats, composed: Option<&BTreeMap<usize, i64>>, lane: usize, format_value: impl FnOnce(i64) -> String) -> StatLine {
     let stat = VariantStatsRow::LANE_STATS.get(lane).map(|&index| index as usize);
     let raw = stat.and_then(|index| composed?.get(&index).copied()).or_else(|| stats.lane(lane));
-    StatLine { label_key, stat, raw, value: raw.map(format_value), detail: raw.is_none().then(|| stats.missing_reason()) }
+    StatLine { label_key, stat, raw, value: raw.map(format_value), detail: raw.is_none().then(|| stats.missing_reason()), change: None }
 }
 
 fn residual_stat(stats: &RecordedStats, composed: Option<&BTreeMap<usize, i64>>, label_key: &'static str, keyword: Option<&'static str>, format_value: impl FnOnce(i64) -> String) -> StatLine {
     let stat = keyword.and_then(|keyword| stat_index(keyword.as_bytes()));
     let raw = keyword.and_then(|keyword| stat.and_then(|index| composed?.get(&index).copied()).or_else(|| stats.residual(keyword)));
-    StatLine { label_key, stat, raw, value: raw.map(format_value), detail: None }
+    StatLine { label_key, stat, raw, value: raw.map(format_value), detail: None, change: None }
 }
 
 fn figure(label_key: &'static str, keyword: &str, figure: Option<i64>, format_value: impl FnOnce(i64) -> String) -> StatLine {
-    StatLine { label_key, stat: stat_index(keyword.as_bytes()), raw: figure, value: figure.map(format_value), detail: None }
+    StatLine { label_key, stat: stat_index(keyword.as_bytes()), raw: figure, value: figure.map(format_value), detail: None, change: None }
 }
 
 const CHANGE_ICONS: [&str; 4] = ["increase_texticon", "decrease_texticon", "increase_reversed_texticon", "decrease_reversed_texticon"];
@@ -530,6 +531,7 @@ pub fn build_stat_columns(
                     raw: manpower.map(i64::from),
                     value: manpower.map(|value| value.to_string()),
                     detail: manpower.is_none().then(|| design_state_reason.map(str::to_owned).unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned())),
+                    change: None,
                 },
             ],
             combat: vec![
@@ -607,27 +609,95 @@ pub fn build_stat_columns(
                 residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
             ],
         },
-        DesignerKind::Upgrade(domain) => {
-            let mut rows = vec![match domain {
-                UpgradeDomain::Naval => residual_stat(stats, composed, "STAT_NAVY_MAXIMUM_SPEED", Some("naval_speed"), kn),
-                UpgradeDomain::Land | UpgradeDomain::Air => recorded("STAT_COMMON_MAXIMUM_SPEED", VariantStatsRow::MAXIMUM_SPEED, &kmh),
-            }];
-            rows.push(recorded("STAT_COMMON_RELIABILITY", VariantStatsRow::RELIABILITY, &pct1));
-            rows.push(recorded("STAT_COMMON_FUEL_CONSUMPTION", VariantStatsRow::FUEL_CONSUMPTION, &fixed2));
-            let cost = move |raw: i64| match domain {
-                UpgradeDomain::Naval => format_fixed5(raw, 0),
-                UpgradeDomain::Land | UpgradeDomain::Air => format_fixed5(raw, 2),
-            };
-            rows.push(recorded("STAT_COMMON_BUILD_COST_IC", VariantStatsRow::BUILD_COST_IC, &cost));
-            if matches!(domain, UpgradeDomain::Air) {
-                rows.push(recorded("STAT_AIR_RANGE", VariantStatsRow::AIR_RANGE, &km));
-                rows.push(recorded("STAT_AIR_ATTACK", VariantStatsRow::AIR_ATTACK, &fixed1));
-                rows.push(recorded("STAT_AIR_DEFENCE", VariantStatsRow::AIR_DEFENCE, &fixed1));
-                rows.push(recorded("STAT_AIR_AGILITY", VariantStatsRow::AIR_AGILITY, &fixed1));
-            }
-            StatColumns { base: rows, combat: Vec::new(), misc: Vec::new() }
-        }
+        DesignerKind::Upgrade(_) => StatColumns::default(),
     }
+}
+
+pub struct ChangedStats {
+    pub lines: Vec<StatLine>,
+    pub undecided: Vec<&'static str>,
+    pub missing_keys: Vec<String>,
+}
+
+fn game_stat_order(count: usize) -> impl Iterator<Item = usize> {
+    use engine_executable::native_values::equipment_variant::{MAX_STAT_COUNT, MAX_STRENGTH_FACTOR_NATIVE, STAT_COUNT};
+    (0..count).map(move |native| match native {
+        _ if count != MAX_STAT_COUNT || native < MAX_STRENGTH_FACTOR_NATIVE => native,
+        MAX_STRENGTH_FACTOR_NATIVE => STAT_COUNT,
+        _ => native - 1,
+    })
+}
+
+fn localised_stat(localisation: &Localisation, key: &str, value: Option<i64>) -> Option<String> {
+    localisation.get(key)?;
+    let arguments: Vec<(&str, Argument<'_>)> = value.map(|value| ("VALUE", Argument::Fixed5(value))).into_iter().collect();
+    localisation.localise_with_fallbacks(key.as_bytes(), &arguments).0.ok()
+}
+
+pub fn changed_stat_lines(original: &BTreeMap<usize, i64>, edited: &BTreeMap<usize, i64>, localisation: &Localisation) -> ChangedStats {
+    let metadata = stat_metadata();
+    let mut missing_keys = Vec::new();
+    let mut said = |key: String, value: Option<i64>, fallback: &dyn Fn() -> String| {
+        localised_stat(localisation, &key, value).unwrap_or_else(|| {
+            missing_keys.push(key);
+            fallback()
+        })
+    };
+    let mut unsaved = None;
+    let mut lines = Vec::new();
+    let mut undecided = Vec::new();
+    for index in game_stat_order(metadata.len()) {
+        let Some(&(keyword, label, positive)) = metadata.get(index) else { continue };
+        let (Some(&now), Some(&then)) = (edited.get(&index), original.get(&index)) else {
+            undecided.push(keyword);
+            continue;
+        };
+        let change = now.wrapping_sub(then);
+        if change == 0 {
+            continue;
+        }
+        let icon = change_icon(positive, change).map(|icon| format!("{ICON}{icon} ")).unwrap_or_default();
+        let value = said(format!("{label}_VALUE"), Some(now), &|| format_fixed5(now, 2));
+        let diff = said(format!("{label}_DIFF"), Some(change), &|| format_fixed5(change, 2));
+        let unsaved = unsaved.get_or_insert_with(|| said("DESIGNER_UNSAVED_CHANGES".to_owned(), None, &|| "DESIGNER_UNSAVED_CHANGES".to_owned()));
+        lines.push(StatLine {
+            label_key: label,
+            stat: Some(index),
+            raw: Some(now),
+            value: Some(format!("{value}{icon}")),
+            detail: None,
+            change: Some(strip_markup(&format!("{unsaved}{diff}{icon}"))),
+        });
+    }
+    ChangedStats { lines, undecided, missing_keys }
+}
+
+fn upgrade_stat_lines(data: &EquipmentDesignData, localisation: &Localisation, warnings: &mut Vec<String>) -> Vec<StatLine> {
+    if !data.editing.edit.edited() {
+        return Vec::new();
+    }
+    let edited = match (&data.editing.refused, &data.stats) {
+        (None, RecordedStats::Available { residuals, .. }) => residuals,
+        (Some(why), _) => {
+            warnings.push(format!("The upgrade designer lists no changed stats because the changed design cannot be worked out: {why}"));
+            return Vec::new();
+        }
+        (None, stats) => {
+            warnings.push(format!("The upgrade designer lists no changed stats. {}", stats.missing_reason()));
+            return Vec::new();
+        }
+    };
+    let changed = changed_stat_lines(&data.editing.original, edited, localisation);
+    if !changed.undecided.is_empty() {
+        warnings.push(format!(
+            "The upgrade designer cannot tell whether {} changed: the recording holds no value of the design's own for them at this hour.",
+            changed.undecided.join(", ")
+        ));
+    }
+    for key in changed.missing_keys {
+        warnings.push(format!("Localisation key '{key}' is missing from the recorded localisation."));
+    }
+    changed.lines
 }
 
 pub struct RenderContext<'a> {
@@ -1046,6 +1116,15 @@ fn made(
         witnessed_single_key::<tables::IndustrialOrganisations, _>(&frame, id, |row| row.organisation)
     });
 
+    let original: BTreeMap<usize, i64> = if matches!(kind, DesignerKind::Upgrade(_)) {
+        stats_row
+            .into_iter()
+            .flat_map(|row| VariantStatsRow::LANE_STATS.into_iter().zip(row.values).filter_map(|(index, value)| Some((index as usize, value?))))
+            .chain(design_state.into_iter().flat_map(|state| state.stat_cache.iter().map(|entry| (entry.index as usize, entry.value))))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let data = extract_design_data(ExtractInputs {
         kind,
         tag: &tag,
@@ -1078,7 +1157,7 @@ fn made(
                 }
             }
         }
-        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), recorded_levels, recorded_flags: data.category_mask, edit, unlocked_only: target.unlocked_only, ..Editing::default() };
+        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), recorded_levels, recorded_flags: data.category_mask, original: original.clone(), edit, unlocked_only: target.unlocked_only, ..Editing::default() };
         if let Some(role) = data.editing.edit.role.filter(|_| kind == DesignerKind::Tank && !data.licensed) {
             data.category_mask = role;
         }
@@ -3056,13 +3135,7 @@ fn compose_sub_windows(
                 data.kind.window_name()
             ))
         })?;
-        let columns = build_stat_columns(
-            data.kind,
-            &data.stats,
-            data.figures.clone(),
-            data.manpower,
-            data.design_state_reason.as_deref(),
-        );
+        let lines = upgrade_stat_lines(data, localisation, &mut plan.warnings);
         compose_stat_grid(
             main_layout,
             grid_el,
@@ -3070,7 +3143,7 @@ fn compose_sub_windows(
             StatGridSpec {
                 stat_window_name: "equipment_designer_stat_entry",
                 value_child: "count",
-                lines: &columns.base,
+                lines: &lines,
             },
             resources,
             localisation,
@@ -3690,10 +3763,10 @@ fn compose_stat_grid(
         })?;
         let mut overrides = BTreeMap::new();
         let desc_key = format!("{}_DESC", line.label_key);
-        let desc_text = loc_opt(localisation, &desc_key);
+        let body: Vec<String> = loc_opt(localisation, &desc_key).into_iter().chain(line.change.clone()).collect();
         let tooltip = GameWindowTooltip {
             title: full_label.trim_end_matches(':').trim().to_owned(),
-            body: desc_text,
+            body: (!body.is_empty()).then(|| body.join("\n\n")),
             detail: None,
             missing: line.detail.clone().into_iter().chain(missing_loc_note).collect(),
         };
@@ -3741,6 +3814,7 @@ struct Editing {
     recorded: BTreeMap<String, String>,
     recorded_levels: BTreeMap<String, u8>,
     recorded_flags: u64,
+    original: BTreeMap<usize, i64>,
     steps: BTreeMap<String, (Option<String>, Result<String, String>)>,
     unlocked_only: bool,
     unlocked: Option<Result<Vec<String>, String>>,
