@@ -773,6 +773,10 @@ impl Mirror {
         self.live.count()
     }
 
+    pub(crate) fn text_pages_id(&self) -> usize {
+        self.texts.first_page_id()
+    }
+
     pub(crate) fn columns_count(&self) -> usize {
         self.columns.len()
     }

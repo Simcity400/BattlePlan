@@ -63,6 +63,7 @@ const AIR_LOOKUPS: &[TableId] = &[TableId::AirCountryRelations];
 
 const NAVAL_MISSIONS: &[TableId] = &[
     TableId::NavalMissionLedgers,
+    TableId::NavalMissionTaskForces,
     TableId::SliceReads,
     TableId::WeatherProvinces,
 ];
@@ -174,7 +175,6 @@ const TOOLTIP_ONLY_TABLES: &[TableId] = &[
     TableId::RaidAirScores,
     TableId::NavalCombatDetails,
     TableId::NavalCombatShips,
-    TableId::NavalMissionTaskForces,
 ];
 
 fn is_conditional_family_table(table: TableId) -> bool {
@@ -326,7 +326,20 @@ const RAILWAY_GUN_HOSTILITY: u64 =
         "province",
     ]);
 
-fn overlay_need(table: TableId, weather_wide: bool, tooltips: bool, left_out: Kinds, modifier_narrow: bool) -> RowNeed {
+const NAVAL_MISSION_TF_RAIDING_COLS: u64 =
+    replay_data::rows::mask::<replay_data::rows::NavalMissionTaskForceRow>(&[
+        "raiding_region",
+        "raiding_targets",
+    ]);
+
+fn overlay_need(
+    table: TableId,
+    weather_wide: bool,
+    tooltips: bool,
+    left_out: Kinds,
+    modifier_narrow: bool,
+    naval_tf_narrow: bool,
+) -> RowNeed {
     if table == TableId::WeatherProvinces && !weather_wide {
         RowNeed::columns(
             table,
@@ -387,6 +400,8 @@ fn overlay_need(table: TableId, weather_wide: bool, tooltips: bool, left_out: Ki
         RowNeed::columns(table, MODIFIER_OVERLAY_COLS)
     } else if table == TableId::RailwayGunCounterInputs && left_out.has(Kinds::GUNS) {
         RowNeed::columns(table, RAILWAY_GUN_HOSTILITY)
+    } else if table == TableId::NavalMissionTaskForces && naval_tf_narrow {
+        RowNeed::columns(table, NAVAL_MISSION_TF_RAIDING_COLS)
     } else {
         RowNeed::every(table)
     }
@@ -1158,10 +1173,11 @@ impl Overlay {
         initial_declared.sort_unstable_by_key(|table| table.index());
         initial_declared.dedup();
         let initial_modifier_narrow = initial_by_key && !initial_learned.contains(&TableId::ModifierDefinitions);
+        let initial_naval_tf_narrow = !initial_learned.contains(&TableId::NavalMissionTaskForces);
         let initial_needs: Vec<RowNeed> = initial_declared
             .iter()
             .copied()
-            .map(|table| overlay_need(table, initial_wide, initial_tooltips, Kinds::default(), initial_modifier_narrow))
+            .map(|table| overlay_need(table, initial_wide, initial_tooltips, Kinds::default(), initial_modifier_narrow, initial_naval_tf_narrow))
             .collect();
         let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
         rows.set_lagging(true);
@@ -1718,10 +1734,12 @@ impl Maker {
             let modifier_narrow = by_key
                 && !self.learned.contains(&TableId::ModifierDefinitions)
                 && !self.hover_learned.contains(&TableId::ModifierDefinitions);
+            let naval_tf_narrow = !self.learned.contains(&TableId::NavalMissionTaskForces)
+                && !self.hover_learned.contains(&TableId::NavalMissionTaskForces);
             let needs: Vec<RowNeed> = tables
                 .iter()
                 .copied()
-                .map(|table| overlay_need(table, weather_wide, tooltips, effective_left_for_guns, modifier_narrow))
+                .map(|table| overlay_need(table, weather_wide, tooltips, effective_left_for_guns, modifier_narrow, naval_tf_narrow))
                 .collect();
             let held = lock(&self.shared.held);
             self.rows.declare_only_needs(&needs);

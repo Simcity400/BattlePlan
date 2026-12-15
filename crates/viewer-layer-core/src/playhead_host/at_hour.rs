@@ -854,7 +854,7 @@ impl HourTables {
         let (mut tables, mut hours) = (Vec::new(), Vec::new());
         let mut seen = Visited::default();
         let mut first = hour;
-        let mut parallel_fills: Vec<(TableId, Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)> = Vec::new();
+        let mut parallel_fills: Vec<(TableId, Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>, Option<Hour>)> = Vec::new();
         struct PendingStep<'a> {
             index: usize,
             mirror: Box<Mirror>,
@@ -1038,7 +1038,7 @@ impl HourTables {
                     table.steps = true;
                     if alive.keys.ordinals() > 0 {
                         if let Some(owned) = filling.take_for_fill(table.table.index()) {
-                            parallel_fills.push((table.table, owned, alive, held_columns));
+                            parallel_fills.push((table.table, owned, alive, held_columns, any_from.map(|prev| prev.hour)));
                         }
                     } else if let Some(mut owned) = filling.take_for_fill(table.table.index()) {
                         owned.fill(table_kinds, &alive, &held_columns, hour, names);
@@ -1142,9 +1142,21 @@ impl HourTables {
                 .min(12)
                 .min(parallel_fills.len());
             if parallel_fills.len() <= 2 || workers <= 1 {
-                for (_, mut mirror, alive, held_columns) in parallel_fills {
+                for (_, mut mirror, alive, held_columns, prev_hour) in parallel_fills {
                     let table_kinds = kinds.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
-                    mirror.fill(table_kinds, &alive, &held_columns, hour, &mut *names_guard);
+                    if let Some(prev) = prev_hour
+                        && let Some(pending) = mirror.try_patch_readonly(table_kinds, &alive, &held_columns, prev, hour, &*names_guard)
+                    {
+                        if !pending.is_empty() {
+                            let had_texts = mirror.finish_fill(pending, &held_columns, &mut *names_guard);
+                            if had_texts {
+                                let pages = names_guard.seal().to_vec();
+                                mirror.sync_texts(&pages);
+                            }
+                        }
+                    } else {
+                        mirror.fill(table_kinds, &alive, &held_columns, hour, &mut *names_guard);
+                    }
                     filling.insert(mirror);
                 }
             } else {
@@ -1152,10 +1164,10 @@ impl HourTables {
                 drop(names_guard);
                 let names_ro = names_mutex.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let names_ref: &Names = &*names_ro;
-                let slots: Vec<std::sync::Mutex<Option<(Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)>>> =
+                let slots: Vec<std::sync::Mutex<Option<(Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>, Option<Hour>)>>> =
                     parallel_fills
                         .into_iter()
-                        .map(|(_, mirror, alive, cols)| std::sync::Mutex::new(Some((mirror, alive, cols))))
+                        .map(|(_, mirror, alive, cols, prev)| std::sync::Mutex::new(Some((mirror, alive, cols, prev))))
                         .collect();
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 let kinds_ref: &[Vec<Kind>] = kinds;
@@ -1174,14 +1186,16 @@ impl HourTables {
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(slot) = slots.get(i) else { break };
-                        let Some((mut mirror, alive, held_columns)) =
+                        let Some((mut mirror, alive, held_columns, prev_hour)) =
                             slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
                         else {
                             continue;
                         };
                         let t_m = prof_fill.then(Instant::now);
                         let table_kinds = kinds_ref.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
-                        let pending = mirror.fill_readonly(table_kinds, &alive, &held_columns, hour, names_ref);
+                        let pending = prev_hour
+                            .and_then(|prev| mirror.try_patch_readonly(table_kinds, &alive, &held_columns, prev, hour, names_ref))
+                            .unwrap_or_else(|| mirror.fill_readonly(table_kinds, &alive, &held_columns, hour, names_ref));
                         if let Some(t) = t_m {
                             let ms = t.elapsed().as_secs_f64() * 1000.0;
                             if ms >= 3.0 {

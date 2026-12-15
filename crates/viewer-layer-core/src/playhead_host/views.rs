@@ -201,6 +201,8 @@ pub struct Columns {
     pub bound: usize,
     pub whole_read: bool,
     pub spares: Vec<(SharedView, Vec<(u128, u64)>)>,
+    pub lex_ids: Vec<(usize, usize, Vec<u32>)>,
+    pub pending_lex: Option<(usize, Vec<u32>)>,
     pub costs: Costs,
     pub untold: bool,
     pub told: bool,
@@ -216,12 +218,14 @@ pub type Source<'a> = (&'a Mirror, &'a [Kind], bool);
 
 impl Columns {
     pub fn new() -> Self {
-        Self { stamp: 0, built: None, built_failure: None, rows: 0, touched: Err(Whole::First), bound: 0, whole_read: false, spares: Vec::new(), costs: Costs::default(), untold: false, told: false, last_ns: 0 }
+        Self { stamp: 0, built: None, built_failure: None, rows: 0, touched: Err(Whole::First), bound: 0, whole_read: false, spares: Vec::new(), lex_ids: Vec::new(), pending_lex: None, costs: Costs::default(), untold: false, told: false, last_ns: 0 }
     }
 
     pub fn arriving(&mut self) {
         (self.built, self.built_failure, self.touched) = (None, None, Err(Whole::First));
         self.spares.clear();
+        self.lex_ids.clear();
+        self.pending_lex = None;
         self.stamp += 1;
     }
 
@@ -269,6 +273,25 @@ impl Columns {
         made.untold += built.untold;
         self.untold = built.untold > 0;
         let view = held_fields(SharedView::from(view), columns, from.1.len());
+        if TableId::ALL[table] == TableId::LexicalTokens && columns == 1 {
+            let entry = self.pending_lex.take().or_else(|| {
+                if let TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows)) = &*view {
+                    view::lexical_token_ids(from.0, rows)
+                } else {
+                    None
+                }
+            });
+            if let Some((pages_id, ids)) = entry {
+                let ptr = (&*view as *const TableView) as usize;
+                self.lex_ids.retain(|&(p, _, _)| p != ptr);
+                if self.lex_ids.len() >= FRAMES_KEPT + 3 {
+                    self.lex_ids.remove(0);
+                }
+                self.lex_ids.push((ptr, pages_id, ids));
+            }
+        } else {
+            self.pending_lex = None;
+        }
         self.rows = match view.held() {
             TableView::Complete(rows) | TableView::Truncated { rows, .. } => rows.len(),
             _ => 0,
@@ -366,12 +389,22 @@ impl Columns {
                 self.spares.push((prev, Vec::new()));
             }
             let has_cand = candidate.is_some();
-            if let Some(held) = candidate
-                && let Ok(TableView::Complete(replay_data::rows::TableRows::LexicalTokens(mut rows))) = held.try_unwrap()
-            {
-                let mut made = view::Made::default();
-                if matches!(view::sync_lexical_tokens(from.0, &mut rows, &mut made), Ok(true)) {
-                    return (TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows)), made, Make::InPlace);
+            if let Some(held) = candidate {
+                let old_ptr = (&*held as *const TableView) as usize;
+                let mut cached = self
+                    .lex_ids
+                    .iter()
+                    .position(|&(p, _, _)| p == old_ptr)
+                    .map(|idx| {
+                        let (_, pages_id, ids) = self.lex_ids.swap_remove(idx);
+                        (pages_id, ids)
+                    });
+                if let Ok(TableView::Complete(replay_data::rows::TableRows::LexicalTokens(mut rows))) = held.try_unwrap() {
+                    let mut made = view::Made::default();
+                    if matches!(view::sync_lexical_tokens_cached(from.0, &mut rows, &mut cached, &mut made), Ok(true)) {
+                        self.pending_lex = cached;
+                        return (TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows)), made, Make::InPlace);
+                    }
                 }
             }
             if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {

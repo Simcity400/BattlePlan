@@ -302,8 +302,12 @@ pub fn prepare<'a>(
     let details = frame
         .complete::<tables::NavalCombatDetails>()
         .map_err(|e| e.to_string());
+    const RAIDING_FIELDS: u64 = replay_data::rows::mask::<replay_data::rows::NavalMissionTaskForceRow>(&[
+        "raiding_region",
+        "raiding_targets",
+    ]);
     let raiders = frame
-        .complete::<tables::NavalMissionTaskForces>()
+        .complete_fields::<tables::NavalMissionTaskForces>(RAIDING_FIELDS)
         .map_err(|e| e.to_string());
     let results = naval_markers::result_tables(frame, naval_markers::Viewer { vision, owner })?;
     let ours = vision.ours();

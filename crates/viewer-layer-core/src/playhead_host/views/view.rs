@@ -63,6 +63,114 @@ pub fn lexical_tokens_unchanged(mirror: &Mirror, previous: &[replay_data::rows::
     rows_iter.next().is_none()
 }
 
+pub fn lexical_token_ids(mirror: &Mirror, rows: &[replay_data::rows::LexicalTokenRow]) -> Option<(usize, Vec<u32>)> {
+    let pages_id = mirror.text_pages_id();
+    if pages_id == 0 || mirror.live_count() != rows.len() {
+        return None;
+    }
+    let col0 = mirror.resolve(0);
+    let mut ids = Vec::with_capacity(rows.len());
+    let mut rows_iter = rows.iter();
+    for slot in mirror.rows() {
+        let row = rows_iter.next()?;
+        let key = mirror.key(slot)?;
+        if key != u128::from(row.token) {
+            return None;
+        }
+        let id = match col0.bits(slot) {
+            Cell::Value(id) => id as u32,
+            _ => u32::MAX,
+        };
+        ids.push(id);
+    }
+    rows_iter.next().is_none().then_some((pages_id, ids))
+}
+
+pub fn sync_lexical_tokens_cached(
+    mirror: &Mirror,
+    previous: &mut Vec<replay_data::rows::LexicalTokenRow>,
+    cached: &mut Option<(usize, Vec<u32>)>,
+    made: &mut Made,
+) -> io::Result<bool> {
+    use replay_data::rows::LexicalTokenRow;
+    let pages_id = mirror.text_pages_id();
+    if pages_id != 0
+        && let Some((saved_pages, ids)) = cached.as_mut()
+        && *saved_pages == pages_id
+        && ids.len() == previous.len()
+    {
+        let col0 = mirror.resolve(0);
+        let mut untold = 0u64;
+        let mut index = 0usize;
+        let mut prev_token: Option<u32> = None;
+        let mut fast_ok = true;
+        let mut diverged = false;
+        for slot in mirror.rows() {
+            let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
+            let Ok(token) = u32::try_from(key) else {
+                fast_ok = false;
+                break;
+            };
+            if let Some(prev) = prev_token
+                && token <= prev
+            {
+                fast_ok = false;
+                break;
+            }
+            prev_token = Some(token);
+            let id = match col0.bits(slot) {
+                Cell::Value(id) => id as u32,
+                _ => u32::MAX,
+            };
+            if index < previous.len() {
+                if previous[index].token != token {
+                    diverged = true;
+                    break;
+                }
+                if ids[index] != id {
+                    let bytes: &[u8] = if id == u32::MAX {
+                        &[]
+                    } else if let Some(text) = mirror.string(id) {
+                        text
+                    } else {
+                        untold += 1;
+                        &[]
+                    };
+                    if previous[index].literal.as_slice() != bytes {
+                        previous[index].literal.clear();
+                        previous[index].literal.extend_from_slice(bytes);
+                    }
+                    ids[index] = id;
+                }
+            } else {
+                let bytes: &[u8] = if id == u32::MAX {
+                    &[]
+                } else if let Some(text) = mirror.string(id) {
+                    text
+                } else {
+                    untold += 1;
+                    &[]
+                };
+                previous.push(LexicalTokenRow { token, literal: bytes.to_vec() });
+                ids.push(id);
+            }
+            index += 1;
+        }
+        if fast_ok && !diverged {
+            if index < previous.len() {
+                previous.truncate(index);
+                ids.truncate(index);
+            }
+            made.rows = previous.len();
+            made.untold += untold;
+            return Ok(true);
+        }
+    }
+    let ok = sync_lexical_tokens(mirror, previous, made)?;
+    *cached = if ok { lexical_token_ids(mirror, previous) } else { None };
+    Ok(ok)
+}
+
 pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows::LexicalTokenRow>, made: &mut Made) -> io::Result<bool> {
     use replay_data::rows::LexicalTokenRow;
     const MAX_DIRECT_TOKENS: usize = 262_144;
