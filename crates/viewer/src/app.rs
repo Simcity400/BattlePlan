@@ -8214,14 +8214,14 @@ fn step_mode_transition(
     target: Camera,
     pixels: [u32; 2],
     now: f64,
-    loading: bool,
+    starting: bool,
     choosing: bool,
 ) -> (Camera, ModeTransition) {
     let Some((from, clock)) = transition else {
         return (target, None);
     };
-    if loading {
-        return (from, Some((from, None)));
+    if starting {
+        return (from, Some((from, Some(ModeTransitionClock { last: now, elapsed: 0.0 }))));
     }
     if choosing && from.free().is_none() {
         return (target, None);
@@ -8247,7 +8247,8 @@ fn camera_between(from: Camera, to: Camera, pixels: [u32; 2], progress: f32) -> 
     if progress >= 1.0 {
         return to;
     }
-    let t = progress * progress * progress * (progress * (progress * 6.0 - 15.0) + 10.0);
+    let remaining = 1.0 - progress;
+    let t = progress * progress * (3.0 - 2.0 * progress) + 0.55 * progress * remaining * remaining;
     let lerp = |a: f32, b: f32| a + (b - a) * t;
     let shortest = |a: f32, b: f32, period: f32| (b - a + period * 0.5).rem_euclid(period) - period * 0.5;
     let pose = |camera: Camera| {
