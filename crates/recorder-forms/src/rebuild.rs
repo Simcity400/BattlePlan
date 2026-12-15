@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io;
@@ -625,6 +625,7 @@ struct CaptureNeed {
     regular_uses: usize,
     load_uses: usize,
     writer: bool,
+    load_writer: bool,
     immediate: bool,
 }
 
@@ -643,14 +644,7 @@ fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
         let Some(join) = dir.start.join.filter(|join| join.carried) else { continue };
         let Some(&parent_dir) = dirs_by_id.get(&join.parent) else { continue };
         let read = (join.hour - 1).min(parent_dir.through);
-        let mut load_hour_follows = false;
-        if parent_dir.through == dir.start.first && read != dir.start.first {
-            let parent_counters = branch_links::run_counters(src, parent_dir, dir.start.first);
-            let child_counters = branch_links::run_counters(src, dir, dir.start.first);
-            if parent_counters.zip(child_counters).is_some_and(|(p, c)| branch_links::follows(&p, &c)) {
-                load_hour_follows = true;
-            }
-        }
+        let load_hour_follows = recording::links::rereads(src, parent_dir, dir, join.hour);
         if read >= parent_dir.start.first {
             let need = capture_hours.entry(join.parent).or_default().entry(read).or_default();
             need.regular_uses += 1;
@@ -662,6 +656,7 @@ fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
         if load_hour_follows {
             let need = capture_hours.entry(join.parent).or_default().entry(dir.start.first).or_default();
             need.load_uses += 1;
+            need.load_writer = true;
         }
         child_plans.insert(dir.run, ChildSeedPlan { parent: join.parent, read, parent_through: parent_dir.through, load_hour_follows });
         *remaining_children.entry(join.parent).or_default() += 1;
@@ -1686,14 +1681,15 @@ impl<'a> ShardWorker<'a> {
                 continue;
             }
             let fold_uses = if dataset.fold.takes_up_load_hour() { need.load_uses } else { need.regular_uses };
-            if fold_uses == 0 && !need.writer {
+            let wants_writer = need.writer || (need.load_writer && dataset.fold.takes_up_load_hour() && matches!(dataset.writer, Writer::Log(_)));
+            if fold_uses == 0 && !wants_writer {
                 if drop_live {
                     dataset.fold = Folding::Off;
                     dataset.writer = Writer::Withheld;
                 }
                 continue;
             }
-            let writer = if need.writer { snapshot_writer(dataset, run_id) } else { WriterSnapshot::None };
+            let writer = if wants_writer { snapshot_writer(dataset, run_id) } else { WriterSnapshot::None };
             if fold_uses == 0 || dataset.withheld.is_some() || matches!(dataset.fold, Folding::Off) {
                 if drop_live {
                     dataset.fold = Folding::Off;
@@ -2287,6 +2283,7 @@ fn rebuild_bucket_run<'a>(
                 let read = plan.read;
                 let mut replay_first: Vec<usize> = Vec::new();
                 let mut replay_read: Vec<usize> = Vec::new();
+                let mut taken_up: HashSet<usize> = HashSet::new();
                 let mut outcomes: HashMap<usize, Result<(), String>> = HashMap::new();
 
                 for &d in &carried_locs {
@@ -2305,6 +2302,7 @@ fn rebuild_bucket_run<'a>(
                                     at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
                                     dataset.fold = at_fold;
                                     outcomes.insert(d, Ok(()));
+                                    taken_up.insert(d);
                                 }
                             }
                             Some(FoldSnapshot::Kept(blob)) if parent.hour_stores.contains_key(&first) => {
@@ -2323,6 +2321,7 @@ fn rebuild_bucket_run<'a>(
                                         at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
                                         dataset.fold = at_fold;
                                         outcomes.insert(d, Ok(()));
+                                        taken_up.insert(d);
                                     }
                                 }
                             }
@@ -2350,6 +2349,7 @@ fn rebuild_bucket_run<'a>(
                         fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
                         group[d].fold = fold;
                         outcomes.insert(d, Ok(()));
+                        taken_up.insert(d);
                     }
                     drop(replay_store);
                 }
@@ -2442,8 +2442,9 @@ fn rebuild_bucket_run<'a>(
                     let name = dataset.name.clone();
                     let outcome = outcomes.remove(&d).unwrap_or_else(|| Err(format!("the earlier session holds no carried state of {name}")));
                     let ok = outcome.is_ok();
+                    let handed = if taken_up.contains(&d) && matches!(dataset.writer, Writer::Log(_)) { first } else { read };
                     if ok
-                        && let Some(cp) = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name))
+                        && let Some(cp) = parent.checkpoints.get_mut(&handed).and_then(|map| map.get_mut(&name))
                     {
                         let (reg, rw) = sw.run_with_forms();
                         let mut ft = FormTables::new(reg, rw);
@@ -2462,7 +2463,7 @@ fn rebuild_bucket_run<'a>(
                                 RecordedForms::inherit_history_in_memory(dataset, read, first, spans);
                             }
                             WriterSnapshot::Log(known) => {
-                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known);
+                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, handed, known);
                             }
                             WriterSnapshot::None => {}
                         }

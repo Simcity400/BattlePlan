@@ -33,12 +33,12 @@ fn registration_enumerates_every_declared_view_and_each_reads_a_registered_datas
 fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
     let race = find("army-size", "race").unwrap();
     let owner = race.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("owner")))]).unwrap();
-    assert_eq!(race.sources(&owner).unwrap()[0].to_string(), "land.army?count=owner&parts=none");
+    assert_eq!(race.sources(&owner).unwrap()[0].to_string(), "land.army?count=owner&parts=group-manpower");
     let host = race.options(Vec::new()).unwrap();
-    assert_eq!(race.sources(&host).unwrap()[0].to_string(), "land.army?count=host&parts=none", "by default an army counts under the country commanding it");
-    for (measure, parts) in [("battalions", "line"), ("support", "support"), ("equipment", "equipment"), ("divisions", "none"), ("strength", "none")] {
+    assert_eq!(race.sources(&host).unwrap()[0].to_string(), "land.army?count=host&parts=group-manpower", "by default an army counts under the country commanding it");
+    for (measure, parts) in [("battalions", "line"), ("support", "support"), ("equipment", "equipment"), ("divisions", "group-divisions"), ("strength", "group-strength")] {
         let chosen = race.options([("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))]).unwrap();
-        assert_eq!(race.sources(&chosen).unwrap()[0].params.get("parts"), Some(parts), "{measure} reads the parts it splits into, and measures without parts share one instance");
+        assert_eq!(race.sources(&chosen).unwrap()[0].params.get("parts"), Some(parts), "{measure} reads the parts it splits into");
     }
     let Program::Bars(bind) = race.program else { panic!("the army race is a plain binding") };
     assert_eq!(bind(&owner).label.as_deref(), Some("Fielded Manpower"), "an unset measure is the recorded fielded manpower, as the old view chose it");
@@ -2469,11 +2469,10 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let shared = widget_models::bars::project(&mix_bind(&mix_view.options([("showAs".to_owned(), OptionValue::Choice(Arc::from("share"))), ("barLabels".to_owned(), OptionValue::Toggle(false))]).unwrap()), &army_state.table, 5).unwrap();
     assert!(mix_model.spec.0.counts && mix_model.spec.0.segment_labels, "a new mix draws stacks as long as their totals, as every mix does, with each part's share on it");
     assert!(!shared.spec.0.counts && !shared.spec.0.segment_labels, "Show As Share and Labels On Bars reach the bars");
-    let manpower = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower")))]).unwrap()), &army_state.table, 5).unwrap();
-    let said = manpower.spec.0.empty.as_ref().map(|e| (e.label(), e.why().map(|why| why.as_str())));
-    assert_eq!((manpower.rows.len(), said), (0, Some((crate::army_size::NO_BREAKDOWN, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())))), "a measure without parts says so in a short label instead of drawing grey bars, and why beneath it");
-    assert_eq!(manpower.spec.0.empty.as_ref().and_then(|e| e.pick()), Some(&crate::army_size::broken_down()), "and offers the measure that has one as its one control");
-    assert_eq!(crate::unoffered(mix_view, "manpower"), Some(crate::NO_PARTS));
+    for measure in ["manpower", "divisions", "strength"] {
+        assert_eq!(crate::unoffered(mix_view, measure), None, "{measure} splits by army group, so the mix offers it");
+        assert_eq!(mix_view.sources(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))]).unwrap()).unwrap()[0].to_string(), format!("land.army?count=host&parts=group-{measure}"));
+    }
     let support_mix = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("support")))]).unwrap()), &army_state.table, 5).unwrap();
     assert_eq!(cell_of(&support_mix, "KAA#3", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(9)), "and counts support companies when they are chosen");
     let mix_action_col = mix_model.rows.column(widget_models::bars::col::ACTION).unwrap();
@@ -2482,7 +2481,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
 
     let army_lines = find("army-size", "lines").unwrap();
     let host_opts = army_lines.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("host"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("strength")))]).unwrap();
-    assert_eq!(army_lines.sources(&host_opts).unwrap()[0].to_string(), "land.army?count=host&parts=none", "the lines read the race's instance, so a measure without parts reads none");
+    assert_eq!(army_lines.sources(&host_opts).unwrap()[0].to_string(), "land.army?count=host&parts=group-strength", "the lines read the race's instance, strength split by army group");
     let Program::TimeChart(army_step) = army_lines.program else { panic!("army-size/lines is TimeChart") };
     let mut army_src = series_hours(0, 10, |hour, out| {
         out.lit();
@@ -2504,7 +2503,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     }
     let split_strength = army_lines.options([("measure".to_owned(), OptionValue::Choice(Arc::from("strength"))), ("split".to_owned(), OptionValue::Toggle(true)), ("endLabels".to_owned(), OptionValue::Toggle(false))]).unwrap();
     let m_str = (army_step.project)(&split_strength, &played.slice(10), &beside, 10).unwrap();
-    assert!(!m_str.spec().split && !m_str.spec().end_labels, "a measure without parts offers no Split and keeps its End Labels choice: {:?}", m_str.spec());
+    assert!(m_str.spec().split && !m_str.spec().end_labels, "strength splits by army group and keeps its End Labels choice: {:?}", m_str.spec());
 
     let (infantry, armour, cavalry) = (dataset::parts::series_id("infantry"), dataset::parts::series_id("armour"), dataset::parts::series_id("cavalry"));
     let mut parted_src = series_hours(0, 12, |hour, out| {

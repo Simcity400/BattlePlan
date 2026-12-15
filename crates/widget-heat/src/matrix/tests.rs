@@ -11,7 +11,7 @@ use widget_core::{Art, Family, Fixed, Format, Panel, Shown, Target, Value};
 use crate::matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget};
 use crate::scale::{Category, Scale};
 use crate::kit_tests::{Kit, at_least, draw, known, partial, reason, records, unread};
-use crate::{Entry, HeatMatrix, Head, MatrixBuilder, MatrixModel};
+use crate::{Entry, HeatMatrix, Head, MatrixBuilder, MatrixModel, Span};
 
 fn head(name: &str, i: usize) -> Head {
     Head::named(name).art(Art::new(format!("flag:{i}"), name.chars().take(3).collect::<String>()))
@@ -136,6 +136,10 @@ fn a_diverging_midpoint_sits_exactly_at_the_middle_of_the_ramp() {
     assert_eq!((c.span.low.clone(), c.span.high.clone()), (known(10), known(90)), "the data range is symmetric about the midpoint");
     assert_eq!(c.span.position(Fixed::integer(90)), Some(1.0));
     assert_eq!(c.span.position(Fixed::integer(10)), Some(0.0));
+    let reversed = Span { reversed: true, ..c.span };
+    assert_eq!((reversed.position(Fixed::integer(90)), reversed.position(Fixed::integer(10)), reversed.position(Fixed::integer(50))), (Some(0.0), Some(1.0), Some(f32::midpoint(0.0, 1.0))), "a reversed ramp, as temperature takes it, draws the high end where the low end was");
+    let key = crate::legend::ramp_key(&reversed, &Format::Integer, None);
+    assert!(key.reversed, "and its key draws the gradient the same way round");
 }
 
 #[test]

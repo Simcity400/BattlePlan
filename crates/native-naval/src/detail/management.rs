@@ -47,6 +47,7 @@ pub const ROLE: &str = "role";
 pub const PREFERENCE: &str = "preference";
 pub const PROGRESS: &str = "progress";
 pub const COST: &str = "cost";
+pub const COST_READ: &str = "cost-read";
 pub const HULL: &str = "hull";
 pub const MAXIMUM: &str = "maximum";
 pub const POSITION: &str = "position";
@@ -75,7 +76,7 @@ const NOT_HERE: &str = "Not shown here";
 
 pub static NAVAL_MANAGEMENT: Descriptor = Descriptor {
     name: "naval.management",
-    version: 2,
+    version: 3,
     title: "A country's standing naval orders at the hour",
     shape: Shape::Table,
     key: "<slot> the country; <slot>/f<fleet>; <slot>/t<task force>, with /d<ordinal> each repair detachment, /c<kind>.<ordinal> each composition entry (kind 0 intended, 1 composition count) and /s<ship> each ship on a refit line; <slot>/p<province> each repair port, with /q<ordinal> each ship queued there",
@@ -99,6 +100,7 @@ pub static NAVAL_MANAGEMENT: Descriptor = Descriptor {
         ColumnSpec::new(PREFERENCE, CellKind::Value, "Composition entry: its design preference as recorded").label("Design Preference"),
         ColumnSpec::new(PROGRESS, CellKind::Value, "Ship on a refit line: the line's recorded progress, IC").label("Refit Progress").unit("IC"),
         ColumnSpec::new(COST, CellKind::Value, "Ship on a refit line: the line's cost from its last daily record, IC").label("Refit Cost").unit("IC"),
+        ColumnSpec::new(COST_READ, CellKind::Value, "Ship on a refit line: the game hour of that daily record, the last read of ProductionLines").label("Cost Read"),
         ColumnSpec::new(HULL, CellKind::Value, "Queued ship: its recorded hull strength").label("Hull").unit("HP"),
         ColumnSpec::new(MAXIMUM, CellKind::Value, "Queued ship: its maximum strength, at least 100 as the game holds it").label("Maximum Hull").unit("HP"),
         ColumnSpec::new(POSITION, CellKind::Value, "Detachment and queued ship: the recorded ordinal plus one").label("Position"),
@@ -230,6 +232,7 @@ pub struct Management {
     c: Columns,
     seen: u64,
     refused: bool,
+    lines_read: Option<i32>,
 }
 
 fn whole(n: i64) -> Value {
@@ -354,6 +357,7 @@ impl Management {
             },
             seen: u64::MAX,
             refused: false,
+            lines_read: None,
         }
     }
 
@@ -565,6 +569,7 @@ impl Management {
                     };
                     out.text(DESIGN, target);
                     out.value(COST, line_field(3).map_or_else(|| Value::NotRecorded(reason(&why)), exact));
+                    out.value(COST_READ, daily.and(lines.sampled()).map_or_else(|| Value::NotRecorded(reason(&why)), |hour| whole(i64::from(hour))));
                     out.value(USED, line_field(2).map_or_else(|| Value::NotRecorded(reason(&why)), whole));
                     rows.insert(Id::Task(slot, task, 3, ship), (RowKey::new(format!("{slot}/t{task}/s{ship}")), out.cells));
                 }
@@ -659,7 +664,10 @@ impl Fold for Management {
             let input = at.input(input);
             input.whole || input.moved || !input.quiet()
         });
-        let all = self.refused || holders_changed || designs.all || !designs.variants.is_empty() || moved || self.places.changed(at);
+        let lines_read = at.input(LINES).sampled();
+        let reread = lines_read != self.lines_read;
+        self.lines_read = lines_read;
+        let all = self.refused || holders_changed || designs.all || !designs.variants.is_empty() || moved || reread || self.places.changed(at);
         if all {
             self.places.forget();
         }

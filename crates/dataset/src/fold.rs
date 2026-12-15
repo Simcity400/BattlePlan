@@ -94,11 +94,15 @@ impl Seam {
         self.same_hour() && self.handed == self.last
     }
 
+    pub fn rereads(self, hour: i32) -> bool {
+        self.load_hour_taken_up() && hour == self.first
+    }
+
     pub fn unseen(self, what: &str) -> String {
         use widget_data::date::format_day;
         if self.missed() {
             format!("{what} in the hours not recorded between {} and {}", format_day(self.last.saturating_add(1)), format_day(self.first.saturating_sub(1)))
-        } else if self.same_hour() {
+        } else if self.same_hour() && !self.load_hour_taken_up() {
             format!("{what} in the hour of the load on {}, or while the game was paused there", format_day(self.first))
         } else {
             format!("{what} while the game was paused on {}", format_day(self.first))
@@ -413,6 +417,10 @@ impl<'a> In<'a> {
             Status::Truncated { .. } => self.src.read_rows().is_some_and(|rows| rows.binary_search(&slot).is_ok()),
             Status::NotRecorded | Status::Unavailable { .. } => false,
         }
+    }
+
+    pub fn sampled(&self) -> Option<i32> {
+        self.src.sampled()
     }
 
     pub fn rewitnessed(&self) -> bool {

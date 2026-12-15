@@ -219,15 +219,43 @@ pub struct SubunitDesignRow {
     pub scope: u32,
     pub token: u32,
     pub design: SubunitDesign,
+    pub listing: Recorded<SubunitListing>,
 }
 impl SubunitDesignRow {
     pub const GLOBAL: u32 = 0;
 }
 typed_codec!(SubunitDesignRow, 64, |row| (row.scope as u128) << 32 | row.token as u128,
  |key| Self { scope: (key >> 32) as u32, token: key as u32, ..Default::default() },
- { 0 => (design): Opaque }, |row| {
+ { 0 => (design): Opaque, 1 => (listing): Opaque }, |row| {
     row.design.check_stats()
  });
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitListing {
+    pub ordinal: u32,
+    pub unlocked: bool,
+    pub module_needs: Vec<SubunitModuleNeed>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitModuleNeed {
+    pub group: u32,
+    pub token: u32,
+    pub amount: i32,
+}
+value_struct!(SubunitModuleNeed {
+    group: u32,
+    token: u32,
+    amount: i32
+});
+value_struct!(SubunitListing {
+    ordinal: u32,
+    unlocked: bool,
+    module_needs: Vec<SubunitModuleNeed>
+});
+opaque_value!(SubunitListing);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

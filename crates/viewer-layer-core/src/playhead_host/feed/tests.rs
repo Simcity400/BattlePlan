@@ -533,7 +533,7 @@ fn re_anchoring_to_the_same_target_hour_keeps_partial_progress_without_rereading
     let mut rng = Rng::new(71);
     let tables = some_plain(&mut rng, 2);
     let (a, b) = (tables[0], tables[1]);
-    let campaign = plain_campaign(72, &tables, HOURS);
+    let campaign = crate::test_support::dual::complete_campaign(72, &tables, HOURS);
     let ticking = Arc::new(Ticking::new(Duration::from_secs(3600)));
     let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
     let mut ours = over_reader(&campaign, reader.clone(), line.clone(), &tables);

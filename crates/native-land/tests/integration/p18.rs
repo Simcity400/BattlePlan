@@ -207,7 +207,7 @@ fn land_army_keeps_each_part_of_its_measure_as_a_series_not_recorded_by_name_and
 }
 
 #[test]
-fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_says_when_a_measure_has_none() {
+fn army_breakdown_follows_the_army_measure_and_names_its_parts_from_land_army() {
     let view: &View = &army_parts_view::BREAKDOWN;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("army-size", "breakdown", "Army Size", "Army", "Army Breakdown"));
     let Program::TimeChart(stepping) = view.program else { panic!("army breakdown is a time chart") };
@@ -272,15 +272,9 @@ fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_sa
     assert_eq!((model.spec().measure.as_ref(), named(&model)), ("Equipment Value", vec!["Rifles".to_owned(), "Trucks".to_owned()]), "the equipment value by equipment type");
     assert_eq!(read(&model, &part_line("zq_rifles"), hour), Some(Fixed::integer(50)));
 
-    let (none_sides, none_slice) = (sides("none"), make_slice(&mut replayed(&campaign, "none", hour), 0, hour).0);
-    for (measure, label) in [("manpower", "Fielded Manpower"), ("divisions", "Divisions"), ("strength", "Strength")] {
+    for measure in ["manpower", "divisions", "strength"] {
         let chosen = options(Some(measure));
-        assert_eq!(view.sources(&chosen).unwrap()[0].to_string(), "land.army?count=host&parts=none");
-        let model = (stepping.project)(&chosen, &none_slice, &Beside::new(view.beside(), &none_sides), hour).unwrap();
-        assert_eq!(model.keys().count(), 0, "{measure}: no band is drawn");
-        let said = model.spec().empty.as_ref().map(|e| (e.label(), e.why().map(|why| why.as_str())));
-        assert_eq!(said, Some((views::army_size::NO_BREAKDOWN, Some(army_parts_view::no_breakdown(label).as_str()))), "{measure}: it says in a short label that it has no breakdown, and why");
-        assert_eq!(model.spec().empty.as_ref().and_then(|e| e.pick()), Some(&views::army_size::broken_down()), "{measure}: and offers the measure that has one");
+        assert_eq!(view.sources(&chosen).unwrap()[0].to_string(), format!("land.army?count=host&parts=group-{measure}"), "{measure} is broken down by army group");
     }
 }
 

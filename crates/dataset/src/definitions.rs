@@ -504,6 +504,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn temperature_content(&self) -> Result<Arc<replay_data::temperature::Content>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn building(&self, _token: &str) -> Result<Option<Building>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -901,6 +905,10 @@ impl Definitions {
 
     pub fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {
         self.source()?.terrain(name)
+    }
+
+    pub fn temperature_content(&self) -> Result<Arc<replay_data::temperature::Content>, String> {
+        self.source()?.temperature_content()
     }
 
     pub fn naval_terrain_minimum(&self, naval_terrain: Option<&str>) -> Result<i64, String> {

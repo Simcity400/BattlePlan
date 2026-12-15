@@ -145,6 +145,7 @@ pub const CHAIN_SERIES: &[Decl] = &[
     decl("production.stockpile", Shape::Series, Carry::Local, &[]),
     decl("world.weather", Shape::Series, Carry::Local, &[]),
     decl("world.weather-modifiers", Shape::Series, Carry::Local, &[]),
+    decl("world.weather-temperature", Shape::Series, Carry::Local, &[]),
 ];
 
 pub fn decl_of(name: &str) -> Option<&'static Decl> {

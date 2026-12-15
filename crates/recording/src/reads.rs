@@ -239,7 +239,7 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, table: TableId, slices: Option<(Arc
     let run = placed.stretch.run;
     let (_, info) = ctx.table(run, table)?;
     let marks = ctx.inner.marks(run).map_err(Refusal::from)?;
-    let found = sampling(info, marks, at.hour, placed.stretch.first);
+    let found = sampling(info, marks, at.hour, placed.readings_from());
     let slice_reads = slices.and_then(|(plane, keys)| owners(table, &plane, &keys));
     Ok(SampledAt { at: *at, table, refresh: info.refresh, marked: marks.is_some(), read: found.read, whole: found.whole, last: found.last, sampled: found.sampled, slice_reads })
 }

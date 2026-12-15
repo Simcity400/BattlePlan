@@ -52,7 +52,7 @@ fn commanded(plan: &Plan, campaign: &mut Campaign) -> Arc<recording_facts::comma
     let packets = plan.packets();
     let records = Arc::new(recording_facts::commands::Records { sessions: packets.sessions, branches: Vec::new(), controls: Arc::from(packets.controls) });
     let (Some(&(_, first, _)), Some(&(_, _, last))) = (campaign.stretches.first(), campaign.stretches.last()) else { return records };
-    let pieces = [recording_facts::commands::LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first }];
+    let pieces = [recording_facts::commands::LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first, shares_first: false }];
     let index = recording_facts::commands::index(&records, &pieces, dataset::testing::COMMANDS_BRANCH, &recording_facts::commands::Scanned::default()).expect("the generated packets index");
     campaign.facts.commands = Arc::new(dataset_fixtures::commands::from_index(&campaign.recording, &campaign.stretches, &index));
     records

@@ -50,6 +50,8 @@ Each division counts under both its logical owner and its roster host; a positiv
 
 One unresolved owner withholds that attribution's totals for every country. Missing hit points, manpower or composition withholds that measure; unknown composition also removes the affected mix rows. A country with a complete observation and no divisions gets a recorded zero. A template edit revisits only that template's divisions; identity changes rebuild affected totals.
 
+The same writer totals divisions, strength and manpower per army group in `ArmyGroupTotals`, keyed by country, attribution and army group. A division's army group is its orders group when that is an army group, else its army's parent when that is one; any other division counts under group 0, outside any army group. The groups need `OrdersGroups` whole: without it no group row is written, and any change to an orders group's kind or parent rebuilds the totals. An unknown hit point or manpower withholds that group's figure, never zero. A recording made before the table has no group rows, and the army views show their parts as not recorded.
+
 [Army totals writer](../../crates/recorder-derive-land/src/army.rs)
 
 ## Casualties

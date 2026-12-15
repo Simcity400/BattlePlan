@@ -1881,11 +1881,12 @@ const SERVICE_RECORD: &str = "land.service-record";
 struct Lab {
     writer: FileWriter<Vec<u8>>,
     forms: RecordedForms,
+    clocked: bool,
 }
 
 impl Lab {
     fn new() -> Lab {
-        Lab { writer: FileWriter::create(Vec::new()).expect("a new recording"), forms: RecordedForms::new(Facts::default()) }
+        Lab { writer: FileWriter::create(Vec::new()).expect("a new recording"), forms: RecordedForms::new(Facts::default()), clocked: false }
     }
 
     fn at(&self) -> usize {
@@ -1905,7 +1906,10 @@ impl Lab {
         let mut begun = start(hour);
         begun.join = join;
         let committed = RecordingFile::open(Arc::new(self.writer.sink().clone())).ok();
-        self.writer.begin_run(id, begun)?;
+        let clock = replay_data::rows::TableId::Clock;
+        let unit = (0..clock.schema().len()).find(|&column| clock.field_name(column) == Some("unit")).expect("the clock's unit counter") as u16;
+        let started = self.writer.begin_run(id, begun)?;
+        let clocked = self.clocked.then(|| started.declare(recording_format::TableSpec::state(TableId::from(clock), recording_format::Refresh::Hourly, false, &vec![(recording_format::ColumnKind::Number, recording_format::Class::Hourly); usize::from(unit) + 1])));
         let at = self.at();
         let mut opened = tables(&mut self.writer, id);
         let dataset = &mut self.forms.datasets[at];
@@ -1933,6 +1937,11 @@ impl Lab {
             }
             let Writer::Log(log) = &mut dataset.writer else { panic!("the service record is a log") };
             log.hour(&mut tables(&mut self.writer, id), now, &dataset::log::encoded(entries), None)?;
+            if let Some(clocked) = clocked {
+                let table = self.writer.run(id).expect("the run is open").state(clocked).expect("the clock");
+                let row = if step == 0 { table.born(0) } else { table.ordinal(0).expect("the clock's row") };
+                table.set(row, unit, recording_format::Cell::number(100 + i64::from(now)));
+            }
             self.writer.end_hour(id, now)?;
         }
         self.writer.finish_run(id).map(drop)
@@ -1942,6 +1951,44 @@ impl Lab {
 fn log_of(reader: &recording::Reader, run: u32, hour: Hour) -> LogState {
     let line = reader.line(u64::from(run), &recording::Choices::default()).expect("the session's line");
     log_on_line(reader, &reader_at(reader, &line, hour), &line, SERVICE_RECORD)
+}
+
+#[test]
+fn a_later_session_amends_an_occurrence_born_in_the_hour_its_parent_read_again() {
+    use dataset::log::{Amendment, Birth, Entry};
+    let mut lab = Lab::new();
+    lab.clocked = true;
+    let (first, second) = (lab.cells(1), lab.cells(2));
+    let born = |id| Entry::Born(Birth { id, index: Vec::new(), cells: first.clone(), children: Vec::new() });
+    lab.run(0, 100, None, &[vec![Entry::Seed, Entry::Sight, born(7)], Vec::new()]).unwrap();
+    let reread = Join { parent: RunId(0), hour: 101, evidence: Evidence::Only, carried: true };
+    lab.run(1, 101, Some(reread), &[vec![Entry::Seed, Entry::Sight, born(8)], Vec::new(), Vec::new()]).unwrap();
+    let amendment = Entry::Amend(Amendment { born: 101, id: 8, index: Vec::new(), cells: second, children: Vec::new() });
+    let later = Join { parent: RunId(1), hour: 104, evidence: Evidence::Process, carried: true };
+    lab.run(2, 104, Some(later), &[vec![Entry::Seed, Entry::Sight, amendment]]).expect("the occurrence the session logged in the hour it read again is found and amended");
+    let reader = recording::Reader::open_with(Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).unwrap();
+    let line = reader.line(2, &recording::Choices::default()).unwrap();
+    assert_eq!(line.stretches.iter().map(|stretch| (stretch.run.0, stretch.first, stretch.last)).collect::<Vec<_>>(), [(0, 100, 101), (1, 102, 103), (2, 104, 104)], "the first join is read again");
+    let log = log_of(&reader, 2, 104);
+    assert!(log.occurrences.iter().any(|event| event.id == 8 && event.amended == Some(104)), "{:?}", log.occurrences.iter().map(|event| (event.id, event.amended)).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_session_resumed_after_one_that_held_only_the_hour_it_read_again_amends_that_sessions_occurrence() {
+    use dataset::log::{Amendment, Birth, Entry};
+    let mut lab = Lab::new();
+    lab.clocked = true;
+    let (first, second) = (lab.cells(1), lab.cells(2));
+    let born = |id| Entry::Born(Birth { id, index: Vec::new(), cells: first.clone(), children: Vec::new() });
+    lab.run(0, 100, None, &[vec![Entry::Seed, Entry::Sight, born(7)], Vec::new()]).unwrap();
+    let reread = Join { parent: RunId(0), hour: 101, evidence: Evidence::Only, carried: true };
+    lab.run(1, 101, Some(reread), &[vec![Entry::Seed, Entry::Sight, born(8)]]).unwrap();
+    let amendment = Entry::Amend(Amendment { born: 101, id: 8, index: Vec::new(), cells: second, children: Vec::new() });
+    let resumed = Join { parent: RunId(1), hour: 102, evidence: Evidence::Process, carried: true };
+    lab.run(2, 102, Some(resumed), &[vec![Entry::Seed, Entry::Sight, amendment]]).expect("the resumed session finds the occurrence the one-hour session logged");
+    let reader = recording::Reader::open_with(Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).unwrap();
+    let log = log_of(&reader, 2, 102);
+    assert!(log.occurrences.iter().any(|event| event.id == 8 && event.amended == Some(102)), "{:?}", log.occurrences.iter().map(|event| (event.id, event.amended)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -3057,7 +3104,7 @@ fn air_losses_taken(writing: &Writing<'_>) -> Cell {
 }
 
 #[test]
-fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty_at_a_load() {
+fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty_at_a_load_and_the_carried_logs() {
     let facts = Facts::default();
     let taking: BTreeSet<&str> = crate::registrations()
         .filter(|registration| crate::instances(registration.descriptor()).iter().any(|instance| Folding::open(*registration, instance, &facts).takes_up_load_hour()))
@@ -3067,14 +3114,19 @@ fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty
         "air.bombing",
         "air.bombing-totals",
         "air.losses",
+        "economy.market-ledger",
+        "intelligence.operations-log",
+        "intelligence.raid-log",
         "land.leader-career",
         "land.leader-choices",
         "land.losses-months",
         "naval.losses",
         "naval.refit-history",
         "naval.sunk-classes",
+        "politics.event-choices",
         "politics.power-spending",
         "production.construction",
+        "production.construction-log",
         "production.conversions",
         "production.lines",
         "production.losses",
@@ -3086,7 +3138,7 @@ fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty
         "production.spending-months",
         "wars.scoreboard",
     ]);
-    assert_eq!(taking, want, "every fold summing a ledger the collector starts empty at a load takes up the parent's reading of the hour of the load, and so does the army losses' month so far, which carries the month's unplayed hours across it; no other fold that reads its ledger again does");
+    assert_eq!(taking, want, "every fold summing a ledger the collector starts empty at a load takes up the parent's reading of the hour of the load, and so does the army losses' month so far, which carries the month's unplayed hours across it, and every carried log, whose rows born in that hour are on the line; no other fold that reads its ledger again does");
 }
 
 #[test]

@@ -49,6 +49,8 @@ const ESSENTIALS: usize = 0x6500;
 const CATEGORIES: usize = 0x6600;
 const MULTS: usize = 0x6700;
 const MULT_STATS: usize = 0x6800;
+const NEED_GROUPS: usize = 0x6900;
+const NEEDS: usize = 0x6a00;
 
 fn fixture() -> Fixture {
     let mut memory = Fixture(vec![0; 0x7000]);
@@ -92,6 +94,14 @@ fn fixture() -> Fixture {
     memory.0[MULTS + unit_bonuses::GRANT_ADD] = 1;
     memory.put(MULT_STATS, &0x3c_u32.to_le_bytes());
     memory.put(MULT_STATS + unit_bonuses::GRANT_STAT_AMOUNT, &4_000_i64.to_le_bytes());
+    memory.0[CLONE + definition::UNLOCKED] = 1;
+    memory.array(CLONE + definition::MODULE_NEEDS, NEED_GROUPS, 2);
+    memory.array(NEED_GROUPS, NEEDS, 2);
+    memory.array(NEED_GROUPS + definition::MODULE_NEED_GROUP_STRIDE, NEEDS + 2 * definition::MODULE_NEED_STRIDE, 1);
+    for (at, (token, amount)) in [(0x400_u32, 1_i32), (0x401, 2), (0x402, 1)].into_iter().enumerate() {
+        memory.put(NEEDS + at * definition::MODULE_NEED_STRIDE, &token.to_le_bytes());
+        memory.put(NEEDS + at * definition::MODULE_NEED_STRIDE + 4, &amount.to_le_bytes());
+    }
     memory
 }
 
@@ -103,6 +113,7 @@ struct Captured {
     tokens: Vec<u32>,
     grants: Vec<Grant>,
     grant_stats: Vec<Stat>,
+    module_needs: Vec<ModuleNeed>,
 }
 
 fn capture(memory: &Fixture) -> (Walk, Captured) {
@@ -118,6 +129,7 @@ fn capture(memory: &Fixture) -> (Walk, Captured) {
             &mut captured.tokens,
             &mut captured.grants,
             &mut captured.grant_stats,
+            &mut captured.module_needs,
         ),
     );
     (walk, captured)
@@ -145,6 +157,15 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
     assert_eq!(captured.grant_stats[grant.stats.start], Stat { selector: 0x3c, value_raw: 4_000 });
     let weight = LocalRequirement { archetype_token: 0x100, amount_raw: 300_000 };
     assert_eq!(captured.requirements[clone.weights.start..clone.weights.start + clone.weights.len], [weight, weight], "each needed and essential archetype's fill weight, in order");
+    assert_eq!((global.ordinal, global.unlocked, global.module_needs.len), (1, 0, 0), "a global definition is listed at its database index");
+    assert_eq!((clone.ordinal, clone.unlocked), (0, 1), "a clone is listed at its place in the country's own list, with its unlocked byte");
+    let needs = |captured: &Captured, row: Row| captured.module_needs[row.module_needs.start..row.module_needs.start + row.module_needs.len].to_vec();
+    let expected = vec![
+        ModuleNeed { group: 0, token: 0x400, amount: 1 },
+        ModuleNeed { group: 0, token: 0x401, amount: 2 },
+        ModuleNeed { group: 1, token: 0x402, amount: 1 },
+    ];
+    assert_eq!(needs(&captured, clone), expected, "every module need in group order, each with its group");
     engine_sites::with_postern_1_20_2(|| {
         let mut expanded = fixture();
         let first = CLONE + definition::MAXIMUM_SPEED;
@@ -162,6 +183,8 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
         assert_eq!(updated.requirements[row.weights.start].amount_raw, 333_000);
         assert_eq!(row.group, clone.group);
         assert_eq!(row.affects_speed, clone.affects_speed);
+        assert_eq!(row.unlocked, clone.unlocked);
+        assert_eq!(needs(&updated, row), expected);
     });
 }
 
@@ -184,6 +207,7 @@ fn walk_selected_carry_and_confirm_match_full_walk_bit_for_bit() {
         tokens: &full.tokens,
         grants: &full.grants,
         grant_stats: &full.grant_stats,
+        module_needs: &full.module_needs,
     };
     let held_country = HeldDesigns {
         rows: &full.rows[1..2],
@@ -192,6 +216,7 @@ fn walk_selected_carry_and_confirm_match_full_walk_bit_for_bit() {
         tokens: &full.tokens,
         grants: &full.grants,
         grant_stats: &full.grant_stats,
+        module_needs: &full.module_needs,
     };
     let mut carried = Captured::default();
     let mut visited_read = None;
@@ -206,6 +231,7 @@ fn walk_selected_carry_and_confirm_match_full_walk_bit_for_bit() {
             &mut carried.tokens,
             &mut carried.grants,
             &mut carried.grant_stats,
+            &mut carried.module_needs,
         ),
         Some(held_globals),
         |range| assert_eq!(range, 0..1),
@@ -220,4 +246,5 @@ fn walk_selected_carry_and_confirm_match_full_walk_bit_for_bit() {
     assert_eq!(&carried.tokens[..carried_walk.written.tokens], &full.tokens[..full_walk.written.tokens]);
     assert_eq!(&carried.grants[..carried_walk.written.grants], &full.grants[..full_walk.written.grants]);
     assert_eq!(&carried.grant_stats[..carried_walk.written.grant_stats], &full.grant_stats[..full_walk.written.grant_stats]);
+    assert_eq!(&carried.module_needs[..carried_walk.written.module_needs], &full.module_needs[..full_walk.written.module_needs]);
 }

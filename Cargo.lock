@@ -1278,19 +1278,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "branch-links"
-version = "0.1.0"
-dependencies = [
- "engine-allocation",
- "recording-format",
- "replay-columnar",
- "replay-data",
- "replay-frame",
- "replay-identity",
- "test-unify",
-]
-
-[[package]]
 name = "bstr"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3831,6 +3818,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -4075,6 +4063,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -5231,6 +5220,7 @@ dependencies = [
  "content-reader-script",
  "content-reader-settings",
  "content-reader-state-categories",
+ "content-reader-weather",
  "dashboard-base",
  "dashboard-core",
  "dashboard-effects",
@@ -5669,7 +5659,6 @@ name = "dev-dylib-base"
 version = "0.1.0"
 dependencies = [
  "app-state",
- "branch-links",
  "content-reader-script",
  "engagement-fold",
  "engine-fuel",
@@ -9679,7 +9668,10 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-politics",
  "content-reader-regions",
+ "content-reader-weather",
  "either",
  "engine-executable",
  "engine-native-land",
@@ -9923,7 +9915,6 @@ name = "recorder-forms"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "branch-links",
  "content-reader-abilities",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -9998,6 +9989,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -10156,6 +10148,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -10195,6 +10188,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -10399,6 +10393,7 @@ dependencies = [
  "content-reader-script",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -10604,6 +10599,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -10767,6 +10763,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -11253,6 +11250,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -11334,6 +11332,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -11454,6 +11453,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -11494,6 +11494,7 @@ dependencies = [
  "content-reader-script",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -11666,6 +11667,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -12107,6 +12109,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -12167,6 +12170,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -12383,7 +12387,6 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 name = "replay"
 version = "0.1.0"
 dependencies = [
- "branch-links",
  "content-reader-abilities",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -12399,6 +12402,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-states",
  "content-reader-wargoals",
+ "content-reader-weather",
  "dataset",
  "either",
  "engagement-fold",
@@ -12613,7 +12617,10 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-politics",
  "content-reader-regions",
+ "content-reader-weather",
  "crc32fast",
  "either",
  "engine-allocation",
@@ -15149,6 +15156,7 @@ dependencies = [
  "engine-executable",
  "engine-native-land",
  "game-base",
+ "game-model",
  "getrandom 0.4.3",
  "once_cell",
  "png",
