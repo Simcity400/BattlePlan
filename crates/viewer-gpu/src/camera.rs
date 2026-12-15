@@ -450,7 +450,10 @@ impl Camera {
     }
 
     pub fn project(&self, world: [f32; 3], viewport: [u32; 2]) -> Option<[f32; 2]> {
-        let m = self.view_projection(viewport);
+        Self::project_with(&self.view_projection(viewport), world, viewport)
+    }
+
+    fn project_with(m: &[[f32; 4]; 4], world: [f32; 3], viewport: [u32; 2]) -> Option<[f32; 2]> {
         let mut clip = [0.0f32; 4];
         for (column, value) in clip.iter_mut().enumerate() {
             *value = world[0] * m[0][column]
@@ -540,12 +543,21 @@ impl Camera {
     }
 
     pub fn wrap_offset(&self, world: [f32; 3], viewport: [u32; 2]) -> f32 {
+        self.wrap_offset_with(&self.view_projection(viewport), world, viewport)
+    }
+
+    pub fn wrap_offset_with(
+        &self,
+        matrix: &[[f32; 4]; 4],
+        world: [f32; 3],
+        viewport: [u32; 2],
+    ) -> f32 {
         let middle = viewport[0].max(1) as f32 * 0.5;
         let width = self.map.x();
         [0.0, -width, width]
             .into_iter()
             .filter_map(|offset| {
-                let screen = self.project([world[0] + offset, world[1], world[2]], viewport)?;
+                let screen = Self::project_with(matrix, [world[0] + offset, world[1], world[2]], viewport)?;
                 Some((offset, (screen[0] - middle).abs()))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))

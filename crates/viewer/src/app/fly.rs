@@ -72,8 +72,13 @@ pub(super) fn flight_from_selection(
     )
 }
 
-fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
-    let Ok(assets) = document.aircraft.try_load() else {
+fn airframe(document: &Document, aircraft: Option<usize>, synchronous: bool) -> Airframe {
+    let assets = if synchronous {
+        document.aircraft.try_load().ok()
+    } else {
+        document.aircraft.try_get().and_then(|loaded| loaded.as_ref().ok())
+    };
+    let Some(assets) = assets else {
         return Airframe::NONE;
     };
     let ground = assets
@@ -96,6 +101,13 @@ fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
         explodes: library.has_state(slot, flight::EXPLODE),
         ground,
     }
+}
+
+fn camera_size(shown: f32, target: f32, dt: f32) -> f32 {
+    if (shown - target).abs() < 0.001 {
+        return target;
+    }
+    shown + (target - shown) * (1.0 - (-9.0 * dt).exp())
 }
 
 impl Viewer {
@@ -149,9 +161,12 @@ impl Viewer {
         let floor = |x: f32, z: f32| field.surface_height(x, z);
         let scripted = self.options.fly;
         let ready = self.fly_aircraft(document).map(|aircraft| aircraft.slot);
+        let synchronous = scripted.is_some() || self.saves_a_frame() || self.for_export();
+        let pending = !synchronous && ready.is_none() && self.fly_aircraft.choice().is_some()
+            && self.fly_aircraft.refusal().is_none() && !document.aircraft.try_get().is_some_and(Result::is_err);
         let pilot_aircraft = match scripted {
             Some(scripted) => !scripted.free,
-            None => ready.is_some(),
+            None => ready.is_some() || pending,
         };
         if !pilot_aircraft {
             self.flying = None;
@@ -202,7 +217,12 @@ impl Viewer {
             self.free_cam_speed = Some(free.scale);
             return free.camera(map, FALLBACK_FIGURE, &world);
         }
-        let airframe = airframe(document, ready);
+        let airframe = airframe(document, ready, synchronous);
+        if synchronous || self.flight.is_none() {
+            self.flight_camera_size = airframe.size;
+        } else {
+            self.flight_camera_size = camera_size(self.flight_camera_size, airframe.size, controls.dt);
+        }
         let preferred_view = self.fly_view;
         let flight = self.flight.get_or_insert_with(|| match scripted {
             Some(scripted) => scripted.flight(),
@@ -232,7 +252,7 @@ impl Viewer {
             &mut self.fly_footprints,
         );
         self.fly_view = flight.view;
-        let sight = flight.sight(map, &floor, &airframe);
+        let sight = flight.sight(map, &floor, &Airframe { size: self.flight_camera_size, ..airframe });
         self.last_fly_eye = sight
             .camera
             .free()

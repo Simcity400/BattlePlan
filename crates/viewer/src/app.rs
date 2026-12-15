@@ -637,6 +637,7 @@ pub struct Viewer {
     input: crate::controls::Input,
     walk: walk::Walk,
     flight: Option<crate::controls::flight::Flight>,
+    flight_camera_size: f32,
     free_cam: Option<crate::controls::walker::Walker>,
     free_cam_speed: Option<f32>,
     fly_view: crate::controls::flight::View,
@@ -1334,6 +1335,7 @@ impl Viewer {
             input: crate::controls::Input::default(),
             walk: walk::Walk::new(options.walk.clone()),
             flight: None,
+            flight_camera_size: crate::controls::flight::DEFAULT_SIZE,
             free_cam: None,
             free_cam_speed: None,
             fly_view: Default::default(),
@@ -5183,16 +5185,8 @@ impl Viewer {
         {
             self.set_camera_mode(self.camera_mode.next(), self.free_overlays, ctx);
         }
-        let waiting_aircraft = pinned.is_none()
-            && self.camera_mode == CameraMode::Fly
-            && self.start_pick.at().is_some()
-            && self.fly_aircraft.choice().is_some()
-            && self.fly_aircraft.refusal().is_none()
-            && !document.aircraft.try_get().is_some_and(Result::is_err)
-            && self.fly_aircraft(document).is_none();
         let free_mode = self.camera_mode != CameraMode::Map
             && !self.start_pick.choosing()
-            && !waiting_aircraft
             && (pinned.is_none() || placed_walk || self.options.fly.is_some());
         let interface = match pinned {
             Some(_) if free_mode => self.options.free_overlays.unwrap_or(false),
@@ -5788,10 +5782,10 @@ impl Viewer {
                 camera,
                 pixels,
                 ctx.input(|input| input.time),
-                started || waiting_aircraft,
+                started,
                 self.start_pick.choosing(),
             );
-            if self.mode_transition.is_some() && !waiting_aircraft {
+            if self.mode_transition.is_some() {
                 request_animation_frame(ctx, map_timer.elapsed());
             }
         }
@@ -7023,7 +7017,7 @@ impl Viewer {
             laps.lap("picker");
             drop(_picker_cost);
             let over_confirmation = point.is_some_and(|point| self.air_orders.over(point));
-            let tooltip_point = point.filter(|_| !started && !waiting_aircraft && !self.start_pick.choosing() && !over_combat && !over_picker && !over_confirmation);
+            let tooltip_point = point.filter(|_| !started && !self.start_pick.choosing() && !over_combat && !over_picker && !over_confirmation);
             let map_hit = self.map_tooltip(document, tooltip_point, extent, ctx);
             self.combat_rows.end_frame();
             self.head_rows.end_frame(
