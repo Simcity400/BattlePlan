@@ -3066,6 +3066,25 @@ fn a_name_too_long_for_its_column_takes_a_second_line_rather_than_being_cut() {
     let paired = t.build().unwrap().into_model();
     let d = draw(&kit, &paired, None, &TableState::default(), body(300.0, 400.0));
     assert_eq!(lines(&d, "a").join(" "), long, "beside figures too, a long name takes a second line rather than being cut");
+
+    let narrow_ones = Ctx::new(&kit.tokens, &kit.styles, &NarrowOnes, 0);
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 100, None);
+    let date = t.date("date", "Date").id();
+    let named = t.text("n", "Battle").id();
+    let losses = t.pair("c", "Casualties", Format::Integer, ("Attacker", "Defender")).keep().id();
+    let names: Vec<String> = (110..130).chain([208]).map(|n: i32| format!("{n}{} Battle of Madrid", match n % 10 { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" })).collect();
+    for (i, name) in names.iter().enumerate() {
+        t.row(&format!("e{i}")).at(date, base + i as i32).hour(base + i as i32).label(named, name).pair(losses, known(3), known(504), Vec::new());
+    }
+    let log = t.build().unwrap().into_model();
+    for width in [700.0, 1200.0] {
+        let l = TableFamily::layout(&log, None, &TableState::default(), body(width, 800.0), &narrow_ones);
+        for (i, name) in names.iter().enumerate() {
+            let drawn: Vec<(f32, String, bool)> = l.placed(&RowKey::from(format!("e{i}").as_str())).unwrap().all_marks().filter(|(tag, _)| usize::from(*tag) == named.index()).filter_map(|(_, m)| if let Mark::Text { origin, text, .. } = m { Some((origin.y, glyphs(text), text.truncated)) } else { None }).collect();
+            assert!(drawn.iter().all(|(_, _, cut)| !cut) && drawn.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>().join(" ") == *name, "at {width} pt, a name as long in bytes as the names measured but wider in print reads whole: {drawn:?}");
+        }
+    }
 }
 
 #[test]

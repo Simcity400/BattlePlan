@@ -1,6 +1,5 @@
 use scene_style::{TableStyle, TypeRole};
 use widget_core::Ctx;
-use widget_core::fit::longest_indices;
 use widget_core::format::{Shared, format_shared, set_forms, shared_form, widest_sample};
 use widget_core::value::Text;
 use widget_core::TextValue;
@@ -98,33 +97,23 @@ pub fn rank_width(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, 
     }
 }
 
-fn sampled_text_width(model: &TableModel, column: usize, rows: impl ExactSizeIterator<Item = usize>, cx: &Ctx<'_>) -> f32 {
+fn widest_text_width(model: &TableModel, column: usize, rows: impl Iterator<Item = usize>, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let sample = cx.styles.frame.label_sample_count as usize;
-    if rows.len() == 0 || sample == 0 {
-        return 0.0;
-    }
-    let mut lengths = Vec::with_capacity(rows.len());
-    let mut seen: std::collections::HashSet<(&str, &str, &str)> = std::collections::HashSet::with_capacity(rows.len());
+    let name = cx.ty(st.name_font);
+    let mut seen: std::collections::HashSet<(u8, &str, &str, &str)> = std::collections::HashSet::new();
+    let mut widest = 0.0f32;
     for i in rows {
-        let shown = match model.rows.cell(i, column) {
-            TableCell::Text(tv, note) => (tv.text().map_or("", Text::as_str), note.as_ref().map_or("", Text::as_str), ""),
-            TableCell::Who(w) => (w.name.text().map_or("", Text::as_str), w.note.as_ref().map_or("", Text::as_str), w.sub.as_ref().and_then(TextValue::text).map_or("", Text::as_str)),
-            TableCell::Status(s) => (s.word.text().map_or("", Text::as_str), "", ""),
-            _ => ("", "", ""),
+        let cell = model.rows.cell(i, column);
+        let shown = match cell {
+            TableCell::Text(tv, note) => (0, tv.text().map_or("", Text::as_str), note.as_ref().map_or("", Text::as_str), ""),
+            TableCell::Who(w) => (1, w.name.text().map_or("", Text::as_str), w.note.as_ref().map_or("", Text::as_str), w.sub.as_ref().and_then(TextValue::text).map_or("", Text::as_str)),
+            TableCell::Status(s) => (2, s.word.text().map_or("", Text::as_str), "", ""),
+            _ => continue,
         };
         if !seen.insert(shown) {
             continue;
         }
-        let len = (shown.0.len() + shown.1.len()).max(shown.2.len());
-        if len > 0 {
-            lengths.push((i, len));
-        }
-    }
-    let name = cx.ty(st.name_font);
-    let mut widest = 0.0f32;
-    for &(i, _) in longest_indices(&mut lengths, sample) {
-        let w = match model.rows.cell(i, column) {
+        let w = match cell {
             TableCell::Text(tv, note) => {
                 let main = tv.text().map(Text::as_str).map_or(0.0, |s| cx.text.width(s, &name));
                 let sub = note.as_ref().map_or(0.0, |s| cx.text.width(&format!(" \u{b7} {}", s.as_str()), &cx.ty(st.note_font)));
@@ -221,10 +210,9 @@ fn shortest_named_width(model: &TableModel, column: usize, placed: &[usize], cx:
 fn least_name<'m>(model: &'m TableModel, column: usize, placed: &[usize], word: impl Fn(usize, &'m str) -> (&'m str, bool), cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let name = |i: usize| cell_name(model, i, column).map(|t| word(i, t));
-    let mut lengths: Vec<(usize, usize)> = placed.iter().filter_map(|&i| name(i).map(|(w, cut)| (i, w.len() + usize::from(cut)))).filter(|&(_, n)| n > 0).collect();
     let font = cx.ty(st.name_font);
     let drawn = |i: usize| name(i).map_or(0.0, |(w, cut)| if cut { cx.text.width(&format!("{w}\u{2026}"), &font) } else { cx.text.width(w, &font) });
-    let widest = longest_indices(&mut lengths, cx.styles.frame.label_sample_count as usize).iter().map(|&(i, _)| drawn(i)).fold(0.0, f32::max);
+    let widest = placed.iter().map(|&i| drawn(i)).fold(0.0, f32::max);
     if widest <= 0.0 {
         return 0.0;
     }
@@ -260,7 +248,7 @@ fn whole_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 
 fn whole_names_width(model: &TableModel, column: usize, placed: &[usize], named: bool, lanes: f32, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let names = sampled_text_width(model, column, placed.iter().copied(), cx);
+    let names = widest_text_width(model, column, placed.iter().copied(), cx);
     let content = match model.look(column).kind {
         Kind::Who if !named => who_art(model, st),
         Kind::Who if names > 0.0 => who_lead(model, column, st) + names,
@@ -300,14 +288,12 @@ fn flags_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 
 fn flag_names_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let sample = cx.styles.frame.label_sample_count as usize;
     let alone = |i: usize| match model.rows.cell(i, column) {
         TableCell::Flags(FlagList::Listed(items, _)) if items.len() == 1 => items[0].name.text(),
         _ => None,
     };
-    let mut lengths: Vec<(usize, usize)> = (0..model.rows.len()).filter_map(|i| alone(i).map(|t| (i, t.as_str().len()))).filter(|(_, n)| *n > 0).collect();
     let name = cx.ty(st.name_font);
-    let widest = longest_indices(&mut lengths, sample).iter().filter_map(|&(i, _)| alone(i)).map(|t| cx.text.width(t.as_str(), &name)).fold(0.0, f32::max);
+    let widest = (0..model.rows.len()).filter_map(alone).map(|t| cx.text.width(t.as_str(), &name)).fold(0.0, f32::max);
     if widest > 0.0 { st.flag_w + st.flag_gap + widest } else { 0.0 }
 }
 
@@ -520,8 +506,8 @@ fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let look = model.look(column);
     let name = cx.ty(st.name_font);
     let hinted = look.widest.iter().map(|s| cx.text.width(s, &name)).fold(0.0, f32::max);
-    let sampled = sampled_text_width(model, column, 0..model.rows.len(), cx);
-    let raw = hinted.max(sampled);
+    let measured = widest_text_width(model, column, 0..model.rows.len(), cx);
+    let raw = hinted.max(measured);
     match look.kind {
         Kind::Who if raw > 0.0 => who_lead(model, column, st) + raw,
         Kind::Status if raw > 0.0 => st.status_dot + st.status_gap + raw,
@@ -551,8 +537,8 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     let names = || -> Option<f32> {
         let name = cx.ty(st.name_font);
         let hinted = look.widest.iter().map(|s| cx.text.width(s, &name)).fold(0.0, f32::max);
-        let sampled = sampled_text_width(model, column, 0..model.rows.len(), cx);
-        let w = hinted.max(sampled);
+        let measured = widest_text_width(model, column, 0..model.rows.len(), cx);
+        let w = hinted.max(measured);
         (w > 0.0).then_some(w)
     };
     let sample = (measure != Measure::AtRest).then(|| drawn_sample(model, column, st.figure_sample_count as usize)).flatten().unwrap_or_else(|| widest_sample(&col.format));

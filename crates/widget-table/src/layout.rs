@@ -493,9 +493,8 @@ fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> boo
             TableCell::Text(t, note) => t.text().map(|t| (t.as_str(), note.as_ref().map(|n| format!(" {}", n.as_str())), false)),
             _ => None,
         };
-        let mut lengths: Vec<(usize, usize)> = rows.iter().filter_map(|&row| named(row).map(|(name, note, _)| (row, name.len() + note.map_or(0, |n| n.len())))).collect();
         let (a, b) = c.inner(st.cell_pad_x);
-        widget_core::fit::longest_indices(&mut lengths, cx.styles.frame.label_sample_count as usize).iter().any(|&(row, _)| {
+        rows.iter().any(|&row| {
             let Some((name, note, pictured)) = named(row) else { return false };
             let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
             let art = if pictured && c.pictures { st.flag_w + st.flag_gap } else { 0.0 };
