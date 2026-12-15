@@ -322,6 +322,7 @@ pub struct Panel<F: Family> {
     followed: Option<f32>,
     measured: Option<crate::natural::Natural>,
     regrown: bool,
+    rebased: bool,
     grow_held: Option<(Rect, f32)>,
     relaying: u32,
     names: bool,
@@ -404,6 +405,7 @@ impl<F: Family> Panel<F> {
             followed: None,
             measured: None,
             regrown: false,
+            rebased: false,
             grow_held: None,
             relaying: 0,
             names: true,
@@ -705,8 +707,11 @@ impl<F: Family> Panel<F> {
                 let wanted = if self.plate.and_then(crate::natural::Plate::reserve).is_some() { wanted.min(grow.shared.max(1.0)) } else { wanted };
                 let step = cx.styles.frame.grow_step_ratio;
                 let held = self.grow_held.filter(|(at, _)| *at == content).map(|(_, most)| most);
-                if wanted < self.grow && over {
-                    self.grow_held = Some((content, wanted));
+                let rebased = std::mem::take(&mut self.rebased) && wanted + step + f32::midpoint(step, 0.0) < self.grow;
+                if wanted < self.grow && (over || rebased) {
+                    if over {
+                        self.grow_held = Some((content, wanted));
+                    }
                     wanted
                 } else if wanted > self.grow + step + f32::midpoint(step, 0.0) && held.is_none_or(|most| wanted <= most) {
                     wanted
@@ -1144,6 +1149,7 @@ impl<F: Family> Panel<F> {
             self.base = self.natural;
         } else if !std::mem::take(&mut self.regrown) && was.is_some() && was != self.natural {
             self.base = self.natural.map(|n| n.at(1.0 / self.grow));
+            self.rebased = true;
         }
         if let Some(origin) = origin {
             self.retire(origin.inputs);

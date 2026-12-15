@@ -881,6 +881,7 @@ mod tests {
         static TYPE: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, 0.0)) };
         static BODY: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0)) };
         static SPACE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+        static SCROLLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     struct Sized;
@@ -896,7 +897,7 @@ mod tests {
             LAID.with(|laid| laid.set(laid.get() + 1));
             BODY.with(|laid| laid.set(body));
             TYPE.with(|ty| ty.set((cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size)));
-            SPACE.with(|space| space.set(cx.styles.frame.plot_least));
+            SPACE.with(|space| space.set(cx.styles.bars.row_height));
             cx.tokens.scale.factor()
         }
 
@@ -905,7 +906,7 @@ mod tests {
         fn natural(_: &(), scale: &f32, rows: &u32) -> Option<crate::natural::Natural> {
             let drift = DRIFT.with(std::cell::Cell::get) * (scale - 1.0);
             let wrapped = WRAP.with(std::cell::Cell::get).filter(|(above, _)| *scale > *above).map_or(0.0, |(_, line)| line);
-            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale))
+            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale).scrolling(SCROLLS.with(std::cell::Cell::get)))
         }
 
         fn rows_in(_: &(), _: &f32, room: Rect) -> Option<u32> {
@@ -1009,6 +1010,31 @@ mod tests {
     }
 
     #[test]
+    fn an_expanded_list_that_lengthens_during_playback_lowers_its_growth_to_what_its_new_rows_need() {
+        use crate::natural::Plate;
+        bare_frame();
+        let (tokens, styles) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE));
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_017);
+        SCROLLS.with(|scrolls| scrolls.set(true));
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(2);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.set_plate(Some(Plate::Whole));
+        for _ in 0..3 {
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        let short = panel.grown();
+        panel.set_state(30);
+        for _ in 0..3 {
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        SCROLLS.with(|scrolls| scrolls.set(false));
+        assert!(short > styles.frame.grow_list_ratio && panel.grown() < short, "a list that grew while short gives up that growth once its rows lengthen, as it would expanded fresh at the later hour: {short} then {}", panel.grown());
+    }
+
+    #[test]
     fn expanded_short_content_grows_its_rows_and_marks_past_the_cap_its_text_stops_at() {
         use crate::natural::Plate;
         bare_frame();
@@ -1028,7 +1054,7 @@ mod tests {
         let drawn = TYPE.with(std::cell::Cell::get).0;
         assert!((drawn - body * ty).abs() < 0.5, "text grows to its own cap and no further: {drawn} of {body} at {ty}");
         let space = SPACE.with(std::cell::Cell::get);
-        assert!(space > styles.frame.plot_least * ty + 0.5, "while the rows, gaps and marks grow on toward the plate: {space} of {}", styles.frame.plot_least);
+        assert!(space > styles.bars.row_height * ty + 0.5, "while the rows, gaps and marks grow on toward the plate: {space} of {}", styles.bars.row_height);
     }
 
     struct Charted;

@@ -485,7 +485,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
             None => cc.fill_tone(Tone::Accent),
         };
         let end = if cc.col.reach.is_infinite() { (right - cc.col.notes - cc.col.slot - st.bar_gap).floor() } else { (right_edge - cc.col.slot - st.bar_gap).floor() };
-        let span = (end - left).clamp(0.0, cc.col.reach);
+        let span = (end - left).clamp(0.0, cc.col.reach).min(cc.col.span);
         let length = |f: f32| if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 };
         if span >= st.track_min_width && cc.col.reach.is_finite() {
             let r = |f: f32| Rect::new(end - length(f), y, end, y + h);

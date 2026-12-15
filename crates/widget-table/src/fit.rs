@@ -27,6 +27,7 @@ pub struct Col {
     pub slot: f32,
     pub reach: f32,
     pub notes: f32,
+    pub span: f32,
     pub least: std::sync::Arc<std::collections::HashMap<usize, usize>>,
 }
 
@@ -1132,9 +1133,17 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let slot = if bars { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
         let reach = if choices.opened { f32::INFINITY } else { st.behind_bar_max_width };
         let notes = if bars && choices.opened { widest_note(model, c, placed, cx) } else { 0.0 };
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, reach, notes, least: Default::default() });
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, reach, notes, span: f32::INFINITY, least: Default::default() });
         x += width;
     }
     one_form_per_comparison(model, placed, sorted, &mut cols, cx);
+    let usable = |c: &Col| {
+        let (x0, x1) = c.inner(st.cell_pad_x);
+        x1 - x0 - c.slot - c.notes - st.bar_gap
+    };
+    let common = cols.iter().filter(|c| c.bars && c.reach.is_infinite()).map(usable).fold(f32::INFINITY, f32::min).floor();
+    for col in cols.iter_mut().filter(|c| c.bars && c.reach.is_infinite()) {
+        col.span = common;
+    }
     Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, terse: false, more_folded: false, buttons_over, natural: wish, room: width }
 }

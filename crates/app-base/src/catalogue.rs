@@ -794,6 +794,7 @@ pub fn lent(catalogue: &Catalogue, widget: &app_state::layout::Placement, shown:
         lent.options.insert(views::common::COUNTRIES.name.to_owned(), OptionValue::Countries(vec![tag]));
     }
     lent.countries = widget.countries.clone();
+    lent.zoom = widget.zoom;
     lent.reads = widget.reads;
     lent.title = find(&view).map(|pane| pane_title(widget, pane, &lent.options));
     Some(lent)

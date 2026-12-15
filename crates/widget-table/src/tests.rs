@@ -5764,6 +5764,17 @@ fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_a
     let tip = marks.iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.to.x1 - rect.from.x1) } else { None }).expect("a bar");
     let slid = marks.iter().find_map(|m| if let Mark::Sliding { origin, .. } = m { Some(origin.to.x - origin.from.x) } else { None });
     assert!(tip > 1.0 && slid.is_some_and(|s| (s - tip).abs() <= 1.0), "a figure at its bar's tip eases with the tip, never left behind as the bar grows under it: tip moves {tip}, figure {slid:?}");
+    let mut t = TableBuilder::new(1);
+    let stat = t.text("stat", "Stat").id();
+    let base = t.figure("base", "Baseline", Format::Integer).bars().unsortable().id();
+    let other = t.figure("other", "Other", Format::Integer).bars().unsortable().id();
+    t.bars(widget_models::table::BarsMode::All);
+    t.row("training").label(stat, "Training Time").figure(base, Figure::of(known(90)).bar(Value::known(Fixed::new(5, 1).unwrap()))).figure(other, Figure::of(known(180)).bar(Value::known(Fixed::from(1))).toned_note("+90", Tone::Negative));
+    let compared = t.build().unwrap().into_model();
+    let laid = draw(&kit, &compared, None, &expanded, body(1400.0, 300.0)).layout;
+    let length = |c: usize| marks_of(laid.placed(&RowKey::from("training")).unwrap(), c).iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.from.width()) } else { None }).expect("a bar");
+    let (half, whole) = (length(base.index()), length(other.index()));
+    assert!((whole - 2.0 * half).abs() <= 2.0, "compared columns share one bar scale, so 180 draws twice as long as 90 although only one carries a delta: {half} and {whole}");
     assert!(l.natural.stretches && l.natural.width.is_some(), "and the table takes the plate's whole width while still saying how wide its words are, so it never grows them past it");
 }
 
