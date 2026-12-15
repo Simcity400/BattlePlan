@@ -914,7 +914,7 @@ fn raw_counted(on: &OnReader, name: &str, lit_hours: &[(i32, i32)], filter: &dat
     Ok(Some(total))
 }
 
-fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, filter: &dataset::log::Filter, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
+fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, filter: Option<&dataset::log::Filter>, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
     let (reader, line) = (on.reader(), on.line());
     let name = instance.to_string();
     let inputs = registration.inputs();
@@ -948,9 +948,14 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
         }
         out
     };
-    let counted = raw_counted(on, &name, &lit_hours, filter, generation)?;
+    let counted = match filter.filter(|_| ask.sift.is_plain()) {
+        Some(filter) => raw_counted(on, &name, &lit_hours, filter, generation)?,
+        None => None,
+    };
+    let ordered = ask.sift.order.is_some();
+    let mut every: Vec<(Option<dataset::log_sift::Key>, dataset::log::Occurrence)> = Vec::new();
     let page_of = |total: u64, rows: Vec<dataset::log_read::Row>| {
-        let reaches_head = total.saturating_sub(ask.offset) <= u64::from(ask.limit);
+        let reaches_head = ordered || total.saturating_sub(ask.offset) <= u64::from(ask.limit);
         let from = if reaches_head { head } else { rows.last().map_or(hour, |row: &dataset::log_read::Row| row.occurrence.born) };
         let mut gaps = all_gaps.clone();
         gaps.retain(|run| run.last >= from);
@@ -992,10 +997,12 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
                 folded.extend(chunk.iter().copied());
                 for (born, births) in raw_births(on, registration, instance, log, chunk, generation)? {
                     for birth in births.into_iter().rev() {
-                        if !birth.matches(Some(filter)) {
+                        if !birth.matches(filter) || !ask.sift.admits(&birth.cells) {
                             continue;
                         }
-                        if wanted.contains(&rank) {
+                        if ordered {
+                            every.push((ask.sift.key(&birth.cells), dataset::log::Occurrence::of(born, birth)));
+                        } else if wanted.contains(&rank) {
                             found.push((rank, dataset::log::Occurrence::of(born, birth)));
                         }
                         rank += 1;
@@ -1010,13 +1017,19 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
         Some(total) => total,
         None => rank,
     };
-    let rows = found.into_iter().map(|(rank, occurrence)| dataset::log_read::Row { position: total - 1 - rank, occurrence }).collect();
+    let rows = if ordered {
+        every.reverse();
+        let admitted: Vec<(u64, Option<dataset::log_sift::Key>)> = every.iter().enumerate().map(|(source, (key, _))| (source as u64, key.clone())).collect();
+        ask.sift.window(&admitted, ask.offset, ask.limit).into_iter().map(|(position, source)| dataset::log_read::Row { position, occurrence: every[source as usize].1.clone() }).collect()
+    } else {
+        found.into_iter().map(|(rank, occurrence)| dataset::log_read::Row { position: total - 1 - rank, occurrence }).collect()
+    };
     Ok(RawLogCursor { hour, page: page_of(total, rows), gaps: all_gaps, head })
 }
 
 fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
-    if let Some(filter) = &ask.filter {
-        return raw_filtered(on, registration, instance, hour, ask, filter, generation, prev);
+    if ask.filter.is_some() || !ask.sift.is_plain() {
+        return raw_filtered(on, registration, instance, hour, ask, ask.filter.as_ref(), generation, prev);
     }
     let (reader, line) = (on.reader(), on.line());
     let name = instance.to_string();

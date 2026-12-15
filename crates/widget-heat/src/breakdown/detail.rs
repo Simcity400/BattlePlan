@@ -200,11 +200,15 @@ fn draw_one(c: &Cx<'_, '_>, d: &Detail, rect: Rect, marks: &mut Vec<Mark>) {
     }
 }
 
+pub fn wanted(c: &Cx<'_, '_>, ds: &[&Detail], width: f32) -> f32 {
+    ds.iter().map(|d| height(c, d, width, f32::INFINITY, false)).sum()
+}
+
 pub fn heights(c: &Cx<'_, '_>, ds: &[&Detail], width: f32, room: f32, alone: bool) -> f32 {
     if ds.is_empty() {
         return 0.0;
     }
-    let want: f32 = ds.iter().map(|d| height(c, d, width, f32::INFINITY, false)).sum();
+    let want = wanted(c, ds, width);
     if alone { room } else { want.min(room * c.cx.styles.breakdown.detail_room_ratio) }
 }
 

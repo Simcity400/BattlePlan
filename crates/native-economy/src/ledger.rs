@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
@@ -17,7 +17,7 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 7,
+    version: 8,
     title: "Market ledger",
     shape: Shape::Log,
     key: "One occurrence for every market contract or request the recording saw, from its first event or the first hour it read the contract's terms, whichever came first, and amended across a load too by the game's contract or request id, which the save keeps; its child rows are the contract's dated events",
@@ -264,6 +264,10 @@ fn with_others(name: Cell, others: usize) -> Cell {
     }
 }
 
+fn unread(named: Option<&(Cell, Cell, NameKey)>) -> bool {
+    matches!(named, Some((Cell::Text(TextValue::NotRecorded(why)), _, _)) if why.as_str() != dataset::designs::NOT_NAMED)
+}
+
 fn with_design(named: &mut Option<(Cell, Cell, NameKey)>, design: Option<(Cell, Cell, NameKey)>) {
     let Some(design) = design else { return };
     match named {
@@ -354,6 +358,7 @@ pub struct Ledger {
     told: Scalars,
     keyed: Keyed,
     itemised: HashSet<u64>,
+    unnamed: BTreeSet<u64>,
     known: Kept<u128, ()>,
 }
 
@@ -538,6 +543,7 @@ impl Ledger {
             told: Scalars::default(),
             keyed: Keyed::default(),
             itemised: HashSet::new(),
+            unnamed: BTreeSet::new(),
             known: Kept::new(),
         }
     }
@@ -554,6 +560,8 @@ impl Ledger {
                 w.i64(i64::from(seam.first));
                 w.i64(i64::from(seam.handed));
             });
+            let unnamed: Vec<u64> = self.unnamed.iter().copied().collect();
+            w.list(&unnamed, |w, &id| w.u64(id));
         })
     }
 
@@ -565,6 +573,7 @@ impl Ledger {
         self.open.clear();
         self.known.clear();
         self.ended.clear();
+        self.unnamed.clear();
         self.next = 0;
         self.dark = None;
         self.joined = None;
@@ -643,6 +652,27 @@ impl Ledger {
         }
     }
 
+    fn rename(&mut self, at: &Hour<'_>, holders: &Holders) {
+        for id in std::mem::take(&mut self.unnamed) {
+            let Some(variants) = self.contracts.get(&id).and_then(|contract| contract.contracted.clone()) else { continue };
+            let mut named = None;
+            let mut seen: Vec<u64> = Vec::new();
+            for (variant, _) in variants {
+                if !seen.contains(&variant) {
+                    seen.push(variant);
+                    let design = self.design(at, holders, variant);
+                    with_design(&mut named, Some(design));
+                }
+            }
+            if unread(named.as_ref()) {
+                self.unnamed.insert(id);
+            } else if let Some(contract) = self.contracts.get_mut(&id) {
+                contract.named = named;
+                contract.touched = true;
+            }
+        }
+    }
+
     fn design(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Cell, Cell, NameKey) {
         let (design, key) = self.designs.design_keyed(at, holders, variant);
         (design.name_cell(), design.art_cell(), key)
@@ -674,6 +704,9 @@ impl Ledger {
         }
         let id = self.next;
         self.next += 1;
+        if unread(named.as_ref()) {
+            self.unnamed.insert(id);
+        }
         let pending_countries = [seller_slot, buyer_slot].into_iter().flatten().collect();
         let contract = Contract {
             born: at.hour,
@@ -975,6 +1008,7 @@ impl Stream for Ledger {
             }
         }
         self.read_terms(at, holders, &terms);
+        self.rename(at, holders);
         if terms.complete()
             && let Some(seam) = self.joined.take()
         {
@@ -1011,9 +1045,10 @@ impl Stream for Ledger {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the market ledger's loose fields are not one record".to_owned());
         };
-        let (next, dark, joined) = handover::read("market ledger's fields", bytes, |r| {
-            Ok((r.u64()?, r.opt(|r| Ok((small(r)?, r.str()?)))?, r.opt(|r| Ok(Seam { last: small(r)?, first: small(r)?, handed: small(r)? }))?))
+        let (next, dark, joined, unnamed) = handover::read("market ledger's fields", bytes, |r| {
+            Ok((r.u64()?, r.opt(|r| Ok((small(r)?, r.str()?)))?, r.opt(|r| Ok(Seam { last: small(r)?, first: small(r)?, handed: small(r)? }))?, r.list(|r| r.u64())?))
         })?;
+        self.unnamed = unnamed.into_iter().collect();
         self.next = next;
         self.dark = dark;
         self.joined = joined;

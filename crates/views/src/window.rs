@@ -22,11 +22,12 @@ pub struct LogAsk {
     pub filter: Option<dataset::log::Filter>,
     pub shallow: bool,
     pub feed_kinds: Option<Arc<[&'static str]>>,
+    pub sift: dataset::log_sift::Sift,
 }
 
 impl LogAsk {
     pub fn ask(&self) -> dataset::log_read::Ask {
-        dataset::log_read::Ask { offset: u64::from(self.offset), limit: self.limit, filter: self.filter.clone() }
+        dataset::log_read::Ask { offset: u64::from(self.offset), limit: self.limit, filter: self.filter.clone(), sift: self.sift.clone() }
     }
 }
 

@@ -257,7 +257,7 @@ mod tests {
         let instance = GOVERNMENT_CHANGES.instance(GOVERNMENT_CHANGES.defaults());
         let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
-        let at4 = baked.page(4, Ask { offset: 0, limit: 10, filter: None });
+        let at4 = baked.page(4, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         assert_eq!(at4.total, 2, "a change listed again on later hours is one occurrence");
         let cells = |page: &dataset::log_read::Page, at: usize| page.rows[at].occurrence.cells.clone();
         assert_eq!(cells(&at4, 0)[COL_DATE], Cell::Int(2));
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(cells(&at4, 1)[COL_DATE], Cell::Int(-40), "a change from before the recording keeps its own date");
         assert_eq!(cells(&at4, 1)[COL_IDEOLOGY], text("zz_democratic"));
 
-        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None });
+        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         assert_eq!(at9.total, 4);
         assert_eq!((at9.gaps.len(), at9.gaps.first().map(|g| (g.first, g.last))), (1, Some((5, 5))), "an hour without the table is dark");
         let unnamed = at9.rows.iter().map(|row| &row.occurrence.cells).find(|cells| cells[COL_DATE] == Cell::Int(7)).unwrap();
@@ -274,9 +274,9 @@ mod tests {
         let unlinked = at9.rows.iter().map(|row| &row.occurrence.cells).find(|cells| cells[COL_DATE] == Cell::Int(8)).unwrap();
         assert!(matches!(&unlinked[COL_COUNTRY], Cell::Text(TextValue::NotRecorded(_))));
 
-        let first = baked.page(9, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 1)) });
+        let first = baked.page(9, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 1)), sift: Default::default() });
         assert_eq!(first.total, 2);
-        let second = baked.page(9, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)) });
+        let second = baked.page(9, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)), sift: Default::default() });
         assert_eq!(second.total, 1);
     }
 }

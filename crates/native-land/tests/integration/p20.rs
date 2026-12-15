@@ -215,7 +215,7 @@ fn land_division_log_records_events_with_names_places_killers_filtering_blind_an
     let instance = DIVISION_LOG.instance(DIVISION_LOG.defaults());
     let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
-    let all = baked.page(30, Ask { offset: 0, limit: 20, filter: None });
+    let all = baked.page(30, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
     assert_eq!(all.total, 4);
     assert!(all.bounded);
     assert_eq!(all.rows.len(), 4);
@@ -257,11 +257,11 @@ fn land_division_log_records_events_with_names_places_killers_filtering_blind_an
     assert_eq!(oldest.cells[division_log::EVENT].text().and_then(TextValue::text).map(|t| t.as_str()), Some(CREATED_LABEL));
     assert!(matches!(oldest.cells[division_log::KILLER], Cell::Value(Value::NotApplicable(_))));
 
-    let filtered = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter::one(division_log::COUNTRY as u8, 1)) });
+    let filtered = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter::one(division_log::COUNTRY as u8, 1)), sift: Default::default() });
     let hours: Vec<i32> = filtered.rows.iter().map(|r| r.occurrence.born).collect();
     assert_eq!(hours, [8, 5]);
 
-    let mut born = |filter: Filter| -> Vec<i32> { baked.page(30, Ask { offset: 0, limit: 20, filter: Some(filter) }).rows.iter().map(|r| r.occurrence.born).collect() };
+    let mut born = |filter: Filter| -> Vec<i32> { baked.page(30, Ask { offset: 0, limit: 20, filter: Some(filter), sift: Default::default() }).rows.iter().map(|r| r.occurrence.born).collect() };
     assert_eq!(born(Filter::one(division_log::KIND as u8, division_log::CREATED)), [12, 2]);
     assert_eq!(born(Filter::one(division_log::KIND as u8, division_log::REMOVED)), [8, 5]);
     assert_eq!(born(Filter::one(division_log::COUNTRY_KIND as u8, division_log::country_kind(1, division_log::REMOVED))), [8, 5], "a country's removals include those it is credited with");
@@ -299,7 +299,7 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     let reg = Registration::Stream(&division_log::DATASET);
     let instance = DIVISION_LOG.instance(DIVISION_LOG.defaults());
     let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
-    let page = baked.page(30, Ask { offset: 0, limit: 20, filter: None });
+    let page = baked.page(30, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
 
     let sides = [Side::Read(historical_holders())];
     let beside = Beside::new(view.beside(), &sides);
@@ -330,7 +330,7 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
         "the hover gives the inexact event's lower bound, and never a recorded id"
     );
 
-    let empty_page = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter::one(division_log::COUNTRY as u8, 99)) });
+    let empty_page = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter::one(division_log::COUNTRY as u8, 99)), sift: Default::default() });
     let empty_model = (program.project)(&none, &empty_page, &beside, 30).unwrap();
     assert_eq!(empty_model.len(), 0);
     assert_eq!(empty_model.spec().empty.as_ref().map(|e| e.message.as_ref()), Some(division_log_view::EMPTY));
@@ -489,7 +489,7 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
     let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
     let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
-    let at2 = baked.page(2, Ask { offset: 0, limit: 20, filter: None });
+    let at2 = baked.page(2, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
     assert_eq!(at2.total, 1);
     let b1_live = &at2.rows[0].occurrence;
     assert_eq!(b1_live.cells[battles_log::RESULT].text().and_then(TextValue::text).map(|t| t.as_str()), Some(ONGOING));
@@ -508,7 +508,7 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
     assert_eq!((place(b1_live).as_deref(), province(b1_live).as_deref()), (Some("Vorn Crossing"), Some("Vorn Lowlands")));
     assert_eq!(number(b1_live), Cell::Value(Value::known(Fixed::integer(1))), "the first battle at a place is its first");
 
-    let at3 = baked.page(3, Ask { offset: 0, limit: 20, filter: None });
+    let at3 = baked.page(3, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
     assert_eq!(at3.total, 1);
     assert_eq!(place(&at3.rows[0].occurrence).as_deref(), Some("Vorn Crossing"), "a numbered battle keeps the place name it was numbered under");
     assert!(matches!(
@@ -516,7 +516,7 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
         Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::integer(260)
     ));
 
-    let at26 = baked.page(26, Ask { offset: 0, limit: 20, filter: None });
+    let at26 = baked.page(26, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
     assert_eq!(at26.total, 4);
     assert!(at26.bounded);
     assert!(at26.gaps.iter().any(|g| g.first == 15 && g.last == 15));
@@ -553,7 +553,7 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
     assert_eq!(b1.cells[battles_log::DEFENDER_IC], Cell::Value(Value::known(Fixed::from_i64(0, 5).unwrap())));
     assert_eq!(b1.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::known(Fixed::integer(4))));
 
-    let only_qrr = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 2)) });
+    let only_qrr = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 2)), sift: Default::default() });
     assert_eq!(only_qrr.total, 1);
     assert_eq!(only_qrr.rows[0].occurrence.born, 10);
 }
@@ -582,9 +582,9 @@ fn land_battles_log_refreshes_live_battles_after_a_dark_hour() {
     let reg = Registration::Stream(&battles_log::DATASET);
     let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
     let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
-    let at0 = baked.page(0, Ask { offset: 0, limit: 10, filter: None });
+    let at0 = baked.page(0, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
     assert_eq!(at0.rows[0].occurrence.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::known(Fixed::integer(2))));
-    let at2 = baked.page(2, Ask { offset: 0, limit: 10, filter: None });
+    let at2 = baked.page(2, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
     assert_eq!(at2.rows[0].occurrence.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::known(Fixed::integer(40))));
 }
 
@@ -625,7 +625,7 @@ fn a_battle_read_live_keeps_the_side_its_end_no_longer_lists() {
     });
     let campaign = Campaign { facts: Facts::default(), recording: rec, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
     let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&battles_log::DATASET), &BATTLES_LOG.instance(BATTLES_LOG.defaults()));
-    let mut side = |hour: i32, column: usize| baked.page(hour, Ask { offset: 0, limit: 10, filter: None }).rows[0].occurrence.cells[column].clone();
+    let mut side = |hour: i32, column: usize| baked.page(hour, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() }).rows[0].occurrence.cells[column].clone();
     let known = |text: &str| Cell::Text(TextValue::Known(Text::new(text).unwrap()));
     assert_eq!(side(0, battles_log::ATTACKERS), known("0"), "read live, the attacker is known");
     assert_eq!(side(1, battles_log::ATTACKERS), known("0"), "a later read that lists no attacker, its divisions gone, keeps the one read before");
@@ -699,7 +699,7 @@ fn land_battles_log_names_who_fought_a_battle_seen_only_by_its_result_from_its_o
     let reg = Registration::Stream(&battles_log::DATASET);
     let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
     let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
-    let page = baked.page(3, Ask { offset: 0, limit: 10, filter: None });
+    let page = baked.page(3, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
     let battle = |combat: u64| {
         let key = format!("land:{combat}:");
         &page.rows.iter().find(|row| row.occurrence.cells[battles_log::BATTLE_KEY].key().is_some_and(|k| k.as_str().starts_with(&key))).unwrap_or_else(|| panic!("battle {combat} is logged")).occurrence
@@ -711,7 +711,7 @@ fn land_battles_log_names_who_fought_a_battle_seen_only_by_its_result_from_its_o
     assert_eq!((side(whole, battles_log::ATTACKERS).as_deref(), side(whole, battles_log::DEFENDERS).as_deref()), (Some("0"), Some("2")), "each side is named by its divisions' owners");
     assert_eq!((&whole.cells[battles_log::ATTACKER_DIVISIONS], &whole.cells[battles_log::DEFENDER_DIVISIONS]), (&count(2), &count(1)), "no division joined after the start, so the start is the most present at once");
     assert_eq!(whole.cells[battles_log::DIVISIONS_AT], Cell::Empty, "an exact count says nothing about when it was taken");
-    assert_eq!(baked.page(3, Ask { offset: 0, limit: 10, filter: Some(Filter::one(battles_log::COUNTRY as u8, 2)) }).total, 2, "a country named from the edges finds its battles");
+    assert_eq!(baked.page(3, Ask { offset: 0, limit: 10, filter: Some(Filter::one(battles_log::COUNTRY as u8, 2)), sift: Default::default() }).total, 2, "a country named from the edges finds its battles");
 
     let joined = battle(8);
     assert_eq!(side(joined, battles_log::DEFENDERS).as_deref(), Some("1,2"), "a division that joined after the start names its country, a lent one the country that sent it");
@@ -764,7 +764,7 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     let reg = Registration::Stream(&battles_log::DATASET);
     let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
     let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
-    let page = baked.page(26, Ask { offset: 0, limit: 20, filter: None });
+    let page = baked.page(26, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
 
     let sides = [Side::Read(historical_holders())];
     let beside = Beside::new(view.beside(), &sides);
@@ -840,7 +840,7 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     assert_eq!(outcome(&follow("MNN#1")), (word(battles_log_view::LOST), StatusMark::Lost, Tone::Negative), "Menn defended and lost");
     assert_eq!(outcome(&none), (word(battles_log::ATTACKER_WON), StatusMark::Fill, Tone::Plain), "with no country chosen a result names the winning side");
 
-    let empty_page = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 99)) });
+    let empty_page = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 99)), sift: Default::default() });
     let empty_model = (program.project)(&none, &empty_page, &beside, 26).unwrap();
     assert_eq!(empty_model.len(), 0);
     assert_eq!(empty_model.spec().empty.as_ref().map(|e| e.message.as_ref()), Some(battles_log_view::EMPTY));
@@ -899,7 +899,7 @@ fn division_and_land_battle_logs_resolve_vp_renamed_content_state_and_region_pla
     });
     let campaign = Campaign { facts: p20_facts(), recording: rec, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
     let mut div_log = dataset_fixtures::log(&campaign, Registration::Stream(&division_log::DATASET), &DIVISION_LOG.instance(DIVISION_LOG.defaults()));
-    let page = div_log.page(3, Ask { offset: 0, limit: 20, filter: None });
+    let page = div_log.page(3, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
     let place_of = |idx: usize| &page.rows[idx].occurrence.cells[division_log::PLACE];
     assert!(matches!(place_of(0), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Province 99" && reason.as_str().contains("game content")));
     assert_eq!(place_of(1), &Cell::Text(TextValue::Known(Text::new("Solvik Sound").unwrap())));
@@ -909,7 +909,7 @@ fn division_and_land_battle_logs_resolve_vp_renamed_content_state_and_region_pla
     assert_eq!(place_of(5), &Cell::Text(TextValue::Known(Text::new("Renamed Bastion").unwrap())));
 
     let mut bat_log = dataset_fixtures::log(&campaign, Registration::Stream(&battles_log::DATASET), &BATTLES_LOG.instance(BATTLES_LOG.defaults()));
-    let bpage = bat_log.page(3, Ask { offset: 0, limit: 20, filter: None });
+    let bpage = bat_log.page(3, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
     assert_eq!(bpage.rows[0].occurrence.cells[battles_log::PLACE], Cell::Text(TextValue::Known(Text::new("Solvik Sound").unwrap())));
     assert_eq!(bpage.rows[1].occurrence.cells[battles_log::PLACE], Cell::Text(TextValue::Known(Text::new("Korr Citadel").unwrap())));
 }

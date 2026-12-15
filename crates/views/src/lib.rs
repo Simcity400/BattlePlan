@@ -164,6 +164,10 @@ impl<'a> Beside<'a> {
         self.reads.iter().zip(self.sides).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
     }
 
+    pub fn started(&self, dataset: &Descriptor) -> Vec<&'a Side> {
+        self.reads.iter().zip(self.sides).filter(|(read, _)| read.dataset.name == dataset.name && read.params.iter().any(|(_, param)| matches!(param, Param::RangeStart))).map(|(_, side)| side).collect()
+    }
+
     pub fn every(&self, dataset: &Descriptor) -> Vec<&'a Side> {
         self.reads.iter().zip(self.sides).filter(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side).collect()
     }

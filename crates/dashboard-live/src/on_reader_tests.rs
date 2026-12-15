@@ -490,7 +490,7 @@ fn chart_scopes() -> [Scope; 2] {
 }
 
 fn page_scope() -> Scope {
-    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None, shallow: false, feed_kinds: None }) }
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None, shallow: false, feed_kinds: None, sift: Default::default() }) }
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn event_feed_pages_count_visible_events_and_preserve_their_popup_subjects_acros
     let dual = dual(&plan, 0, false);
     let (_, live) = dual.on_reader(None);
     let read = |hour, offset, limit, feed_kinds| {
-        let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow: false, feed_kinds }) };
+        let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow: false, feed_kinds, sift: Default::default() }) };
         let answer = ask_window(&live, &instance, &scope, hour).unwrap();
         let page = views::log::page(&answer.slice, hour).unwrap();
         let table = (program.project)(&options, &page, &views::Beside::NONE, hour).unwrap();
@@ -534,8 +534,30 @@ fn event_feed_pages_count_visible_events_and_preserve_their_popup_subjects_acros
     }
 }
 
+fn searched_scope(needle: &str) -> Scope {
+    let sift = dataset::log_sift::Sift { search: dataset::log_sift::Search::new(needle), ..Default::default() };
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None, shallow: false, feed_kinds: None, sift }) }
+}
+
+fn needle_of(page: &dataset::log_read::Page) -> Option<String> {
+    let newest = page.rows.first()?;
+    newest.occurrence.cells.iter().filter_map(|cell| cell.text().and_then(widget_data::TextValue::text)).flat_map(|text| text.as_str().split_whitespace().map(str::to_owned).collect::<Vec<_>>()).find(|word| word.chars().count() >= 4 && word.chars().all(char::is_alphabetic))
+}
+
+fn searched(answer: &WindowAnswer, hour: i32, needle: &str) -> Option<String> {
+    let page = match views::log::page(&answer.slice, hour) {
+        Ok(page) => page,
+        Err(why) => return Some(format!("a searched page does not read: {why}")),
+    };
+    let search = dataset::log_sift::Search::new(needle)?;
+    if page.total == 0 {
+        return Some(format!("searching for {needle:?}, a word its newest row shows, found nothing"));
+    }
+    page.rows.iter().find(|row| !search.finds(&row.occurrence.cells)).map(|row| format!("row {} born at {} does not show {needle:?}", row.occurrence.id, row.occurrence.born))
+}
+
 fn filtered_scope(filter: &dataset::log::Filter) -> Scope {
-    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: Some(filter.clone()), shallow: false, feed_kinds: None }) }
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: Some(filter.clone()), shallow: false, feed_kinds: None, sift: Default::default() }) }
 }
 
 fn filters_of(state: &LogState) -> Vec<dataset::log::Filter> {
@@ -816,7 +838,9 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, holders_at_openin
                         batch.push(WindowAsk { instance: instance.clone(), at: new_live.at(hour), scope: filtered_scope(filter) });
                     }
                     let mut answers = new_live.windows(&batch, &Generation::new(1)).into_iter();
-                    let found = match answers.next().expect("page answer") {
+                    let first = answers.next().expect("page answer");
+                    let needle = first.as_ref().ok().filter(|_| hour == last).and_then(|answer| views::log::page(&answer.slice, hour).ok()).and_then(|page| needle_of(&page));
+                    let found = match first {
                         Ok(answer) => same_page(registration, &answer, state, hour == opening && passing, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
                         Err(refusal) => Some(format!("refused {refusal:?}")),
                     };
@@ -832,6 +856,15 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, holders_at_openin
                         };
                         if let Some(what) = found {
                             out.push((format!("{name} filtered by {filter:?}"), hour, format!("session {run}: {what}")));
+                        }
+                    }
+                    if let Some(needle) = needle {
+                        let found = match ask_window(&new_live, instance, &searched_scope(&needle), hour) {
+                            Ok(answer) => searched(&answer, hour, &needle),
+                            Err(refusal) => Some(format!("refused {refusal:?}")),
+                        };
+                        if let Some(what) = found {
+                            out.push((format!("{name} searched for {needle:?}"), hour, format!("session {run}: {what}")));
                         }
                     }
                 }
@@ -1690,7 +1723,7 @@ fn every_chart_views_marker_log_and_history_beside_its_chart_reads_through_the_r
         .flat_map(|view| {
             view.beside().iter().filter_map(move |read| {
                 let scope = match read.dataset.shape {
-                    dataset::Shape::Log => Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: false, feed_kinds: None }) },
+                    dataset::Shape::Log => Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: false, feed_kinds: None, sift: Default::default() }) },
                     dataset::Shape::History => Scope { trailing: None, px: 0, zoom: None, log: None },
                     dataset::Shape::Table | dataset::Shape::Series => return None,
                 };

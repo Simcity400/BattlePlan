@@ -1,13 +1,18 @@
-use dataset::log::Filter;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::log::{Filter, Occurrence};
 use dataset::log_read::Page;
+use dataset::log_sift::{Keep, Sift, Vacant, Word};
 use dataset::rows::reason;
 use views::common::COUNTRIES as CHOSEN;
-use views::log::LogProgram;
+use views::log::{LogProgram, REVERSED, SEARCH, Sort};
 use views::series::{LABELS, Labels};
-use views::{Beside, Family, Options, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
+use widget_data::date::format_date_time;
 use widget_data::model::{Cell, Valid};
-use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
-use widget_models::table::{Figure, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_models::table::{Figure, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::ledger::{self, LEDGER};
 use crate::market::FIXED5;
@@ -17,13 +22,114 @@ const READS: &[Read] = &[Read { dataset: &LEDGER, params: &[] }, LABELS];
 pub const EMPTY: &str = "No Matching Market Contracts";
 const NOT_A_FIGURE: &str = "Not recorded at this hour";
 
+pub const OPEN_REQUESTS: OptionSpec = OptionSpec { name: "requests", label: "Include Open Requests", kind: OptionKind::Toggle { default: true } };
+pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Include Ended Contracts", kind: OptionKind::Toggle { default: true } };
+pub const ORDER: OptionSpec = OptionSpec {
+    name: views::log::ORDER,
+    label: "Sort By",
+    kind: OptionKind::Choice { choices: &[(views::log::DATE, "Date"), ("country", "Country"), ("equipment", "Equipment"), ("delivered", "Delivered"), ("paid", "Paid"), ("status", "Status")], default: views::log::DATE },
+};
+
+const SORTS: &[Sort] = &[
+    Sort { choice: views::log::DATE, shown: "date", stored: ledger::DATE, descending: true, countries: false },
+    Sort { choice: "country", shown: "parties", stored: ledger::SELLER, descending: false, countries: true },
+    Sort { choice: "equipment", shown: "equipment", stored: ledger::EQUIPMENT, descending: false, countries: false },
+    Sort { choice: "delivered", shown: "delivered", stored: ledger::DELIVERED, descending: true, countries: false },
+    Sort { choice: "paid", shown: "paid", stored: ledger::PAID, descending: true, countries: false },
+    Sort { choice: "status", shown: "status", stored: ledger::STATUS, descending: false, countries: false },
+];
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::countries(&LEDGER, "country", options, CHOSEN.name)
 }
 
+fn sift(options: &Options, beside: &Beside<'_>) -> Sift {
+    let mut sift = views::log::searched(options, beside);
+    let (requests, ended) = (options.toggle(OPEN_REQUESTS.name), options.toggle(ENDED.name));
+    if !(requests && ended) {
+        let mut words = vec![Word::Text(Arc::from(ledger::CONTRACT_STARTED)), Word::Text(Arc::from(ledger::UNAVAILABLE)), Word::NotRecorded];
+        if requests {
+            words.push(Word::Text(Arc::from(ledger::REQUEST_POSTED)));
+        }
+        if ended {
+            words.extend([Word::Text(Arc::from(ledger::CONTRACT_ENDED)), Word::Text(Arc::from(ledger::REQUEST_ENDED))]);
+        }
+        sift.keep.extend(u8::try_from(ledger::STATUS).ok().map(|column| Keep::new(column, words)));
+    }
+    sift.order = views::log::ordered(SORTS, options, beside).map(|order| {
+        let order = if order.column == ledger::PAID as u8 || order.column == ledger::DELIVERED as u8 { order.vacant(Vacant::Zero) } else { order };
+        match chosen_slots(options, beside) {
+            slots if order.column == ledger::PAID as u8 && !slots.is_empty() => order.signed(ledger::BUYER as u8, ledger::SELLER as u8, slots),
+            _ => order,
+        }
+    });
+    sift
+}
+
+fn chosen_slots(options: &Options, beside: &Beside<'_>) -> Vec<i64> {
+    let labels = Labels::of(beside);
+    options
+        .countries(CHOSEN.name)
+        .iter()
+        .flat_map(|tag| match tag.rsplit_once('#').and_then(|(_, slot)| slot.parse::<u64>().ok()) {
+            Some(slot) => vec![slot],
+            None => labels.slots(tag),
+        })
+        .filter_map(|slot| i64::try_from(slot).ok())
+        .collect()
+}
+
+fn none_yet(value: Value) -> Value {
+    match value {
+        Value::NotApplicable(_) => Value::Zero,
+        other => other,
+    }
+}
+
+fn paid_on(cells: &[Cell], paid: Value) -> Value {
+    let request = matches!(written(&cells[ledger::STATUS]), Some(ledger::REQUEST_POSTED | ledger::REQUEST_ENDED));
+    if request { paid } else { none_yet(paid) }
+}
+
+fn written(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Text(TextValue::Known(text) | TextValue::Partial { text, .. }) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn when_text(hour: i32) -> TextValue {
+    Text::new(format_date_time(hour)).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known)
+}
+
+fn lifecycle(o: &Occurrence) -> Vec<TipLine> {
+    let first = |word: &str| o.children.iter().find(|child| written(&child.cells[ledger::STATUS]) == Some(word)).map(|child| child.hour);
+    let mut tips = Vec::new();
+    for (label, words) in [("Requested", &[ledger::REQUEST_POSTED][..]), ("Started", &[ledger::CONTRACT_STARTED][..]), ("Ended", &[ledger::CONTRACT_ENDED, ledger::REQUEST_ENDED][..])] {
+        if let Some(hour) = words.iter().find_map(|word| first(word)) {
+            tips.push(TipLine::text(label, when_text(hour)));
+        }
+    }
+    if let Some(events) = value(&o.cells[ledger::EVENTS]).exact() {
+        tips.push(TipLine::value("Events", Value::known(events), Format::Integer));
+    }
+    let mut designs: BTreeMap<String, Value> = BTreeMap::new();
+    for child in o.children.iter().filter(|child| written(&child.cells[ledger::STATUS]) == Some(ledger::DELIVERY)) {
+        let Some(name) = written(&child.cells[ledger::EQUIPMENT]) else { continue };
+        let amount = value(&child.cells[ledger::DELIVERED]);
+        let held = designs.entry(name.to_owned()).or_insert(Value::Zero);
+        *held = Value::sum([&*held, &amount]).unwrap_or(amount.clone());
+    }
+    if designs.len() > 1 {
+        let amount = Format::Number(NumberFormat::new(FIXED5));
+        tips.extend(designs.into_iter().map(|(name, delivered)| TipLine::value(name, delivered, amount.clone())));
+    }
+    tips
+}
+
 fn value(cell: &Cell) -> Value {
     match cell {
+        Cell::Value(Value::Partial { value, .. }) => Value::known(*value),
         Cell::Value(value) => value.clone(),
         Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
         _ => Value::NotApplicable(reason(NOT_A_FIGURE)),
@@ -102,15 +208,29 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let date = t.date("date", "Date").keep().id();
     let equipment = t.who("equipment", "Equipment").keep().id();
     let parties = t.flags("parties", "Seller And Buyer").led().id();
-    let delivered = t.figure("delivered", "Delivered", amount.clone()).id();
-    let paid = t.figure("paid", "Paid", amount).unit("CIC").id();
+    let delivered = t.figure("delivered", "Delivered", amount.clone()).inapplicable("").id();
+    let paid = t.figure("paid", "Paid", amount).unit("CIC").inapplicable("").id();
     let state = t.status("status", "Status").keep().id();
     t.title(LEDGER.title);
+    views::log::stored(&mut t, SORTS, options);
     views::log::gaps(&mut t, page);
+    let deal = |hour: i32, o: &Occurrence| (hour, o.cells[ledger::SELLER].clone(), o.cells[ledger::BUYER].clone());
+    let started = |o: &Occurrence| match o.cells[ledger::DATE] {
+        Cell::Int(at) => i32::try_from(at).unwrap_or(o.born),
+        _ => o.born,
+    };
+    let contracts: Vec<((i32, Cell, Cell), &[Cell])> = page.rows.iter().map(|row| &row.occurrence).filter(|o| matches!(written(&o.cells[ledger::STATUS]), Some(ledger::CONTRACT_STARTED | ledger::CONTRACT_ENDED)) && written(&o.cells[ledger::EQUIPMENT]).is_some()).map(|o| (deal(started(o), o), o.cells.as_slice())).collect();
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
-        let cells = &o.cells;
+        let accepted = (written(&o.cells[ledger::EQUIPMENT]).is_none() && matches!(written(&o.cells[ledger::STATUS]), Some(ledger::REQUEST_ENDED)))
+            .then(|| { let held = deal(o.born, o); contracts.iter().find(|(terms, _)| *terms == held).map(|(_, cells)| *cells) })
+            .flatten();
+        let terms: Vec<Cell> = match accepted {
+            Some(contract) => o.cells.iter().enumerate().map(|(at, cell)| if matches!(at, ledger::EQUIPMENT | ledger::ART | ledger::CONTRACTED) { contract[at].clone() } else { cell.clone() }).collect(),
+            None => o.cells.clone(),
+        };
+        let cells = &terms;
         let when = |cell: &Cell| match cell {
             Cell::Int(at) => i32::try_from(*at).unwrap_or(o.born),
             _ => o.born,
@@ -128,9 +248,10 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
             .at(date, when(&cells[ledger::DATE]))
             .who(equipment, item)
             .flags(parties, party)
-            .figure(delivered, Figure::of(value(&cells[ledger::DELIVERED])).out_of(value(&cells[ledger::CONTRACTED])))
-            .figure(paid, Figure::of(signed(value(&cells[ledger::PAID]), bought)))
-            .status(state, status(&cells[ledger::STATUS]));
+            .figure(delivered, Figure::of(none_yet(value(&cells[ledger::DELIVERED]))).out_of(value(&cells[ledger::CONTRACTED])))
+            .figure(paid, Figure::of(paid_on(cells, signed(value(&cells[ledger::PAID]), bought))))
+            .status(state, status(&cells[ledger::STATUS]))
+            .tips(lifecycle(o));
         if !o.children.is_empty() {
             r.branch();
         }
@@ -165,7 +286,7 @@ pub static LEDGER_VIEW: View = View {
     label: "Ledger",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN],
+    options: &[SEARCH, CHOSEN, OPEN_REQUESTS, ENDED, ORDER, REVERSED],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: ledger_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: ledger_table, filter, sift })),
 };

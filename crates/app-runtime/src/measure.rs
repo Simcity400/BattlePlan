@@ -1795,6 +1795,7 @@ pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
                         views::OptionKind::Row(_) => "row",
                         views::OptionKind::Rows(_) => "rows",
                         views::OptionKind::Keys => "keys",
+                        views::OptionKind::Text { .. } => "text",
                         views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
                     };
                     json!({ "name": option.name, "kind": kind })

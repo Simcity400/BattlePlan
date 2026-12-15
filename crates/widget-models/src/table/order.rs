@@ -78,7 +78,11 @@ pub fn same_store(a: &Store, b: &Store) -> bool {
 }
 
 pub fn sortable(spec: &TableSpec, column: usize) -> bool {
-    spec.order != Order::Product && spec.looks.get(column).is_some_and(|l| l.sortable && l.kind.sortable() && l.missing.is_none())
+    match spec.order {
+        Order::Product => false,
+        Order::Stored => spec.looks.get(column).is_some_and(|l| l.sortable && l.missing.is_none()),
+        Order::Sorted | Order::ProductTies => spec.looks.get(column).is_some_and(|l| l.sortable && l.kind.sortable() && l.missing.is_none()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,7 +245,7 @@ pub struct Sorter<'a> {
 
 impl<'a> Sorter<'a> {
     pub fn new(store: &'a Store, sort: Option<(usize, Direction)>, order: Order, ties: Arc<[u32]>) -> Self {
-        let keys = match sort.filter(|_| order != Order::Product) {
+        let keys = match sort.filter(|_| order.local()) {
             Some((c, _)) => (0..store.len()).map(|i| Compact::of(key_at(store, i, c))).collect(),
             None => Vec::new(),
         };
@@ -274,7 +278,7 @@ impl<'a> Sorter<'a> {
         if a == b {
             return Ordering::Equal;
         }
-        let Some((c, d)) = self.sort.filter(|_| self.order != Order::Product) else { return self.product(a, b) };
+        let Some((c, d)) = self.sort.filter(|_| self.order.local()) else { return self.product(a, b) };
         let s = self.keyed(a, b, c, d);
         if s != Ordering::Equal {
             return s;
@@ -316,7 +320,8 @@ pub fn key_column(spec: &TableSpec, column: usize) -> usize {
 }
 
 pub fn effective_sort(spec: &TableSpec, state: Option<(u16, Direction)>) -> Option<(u16, Direction)> {
-    state.or(spec.sort).filter(|(c, _)| sortable(spec, usize::from(*c)))
+    let wanted = if spec.order == Order::Stored { spec.sort } else { state.or(spec.sort) };
+    wanted.filter(|(c, _)| sortable(spec, usize::from(*c)))
 }
 
 pub fn is_open(store: &Store, row: usize, choices: &BTreeMap<RowKey, bool>) -> bool {
@@ -692,7 +697,7 @@ fn measured_row(sorter: &Sorter<'_>, row: usize) -> bool {
 }
 
 fn contenders(o: &Ordered, sorter: &Sorter<'_>) -> usize {
-    let Some((c, _)) = sorter.sort.filter(|_| sorter.order != Order::Product) else { return 0 };
+    let Some((c, _)) = sorter.sort.filter(|_| sorter.order.local()) else { return 0 };
     o.lines.iter().filter(|l| l.is_row() && l.level == 1 && !sorter.store.info(l.row as usize).total && facts::unread(key_at(sorter.store, l.row as usize, c))).count()
 }
 

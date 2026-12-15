@@ -361,6 +361,7 @@ pub struct Designs {
     icon_columns: variant_icons::Columns,
     facts: Arc<Result<HourFacts, String>>,
     memo: FastMap<u64, (Arc<ResolvedDesign>, [u8; 16])>,
+    unread: Option<Arc<ResolvedDesign>>,
     name_memo: FastMap<u64, (TextValue, [u8; 16])>,
     by_lexical: FastMap<u32, Vec<u64>>,
     by_slot: FastMap<u32, Vec<u64>>,
@@ -404,6 +405,7 @@ impl Designs {
             icon_columns: variant_icons::Columns::default(),
             facts: Arc::new(Err("The hour's country facts for equipment icons are not read yet".to_owned())),
             memo: HashMap::with_hasher(FastHash),
+            unread: None,
             name_memo: HashMap::with_hasher(FastHash),
             by_lexical: HashMap::with_hasher(FastHash),
             by_slot: HashMap::with_hasher(FastHash),
@@ -709,6 +711,11 @@ impl Designs {
     fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &ResolvedDesign {
         if !self.memo.contains_key(&variant) {
             let (query, token, slots, designer_id, owner_id) = self.query(at, holders, variant);
+            if let DesignQuery::Missing(why) = &query
+                && why != NOT_NAMED
+            {
+                return self.unread.insert(Arc::new(ResolvedDesign { design: Design::missing(why), shared: SharedKey::new(query.key_with(None, None)) }));
+            }
             let digest = query_digest(&query);
             let entry = match self.definitions.design_cache().get_resolved(&self.names, &query) {
                 Some(entry) => entry,

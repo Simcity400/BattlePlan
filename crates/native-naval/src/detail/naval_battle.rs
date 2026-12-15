@@ -1850,7 +1850,7 @@ where
         NavalBattleKey::Live { combat, .. } => Filter::one(COL_COMBAT as u8, combat),
         NavalBattleKey::Result { id } => Filter::one(COL_RESULT as u8, id),
     };
-    let page = read(as_of_hour, Ask { offset: 0, limit: u32::MAX, filter: Some(filter) })?;
+    let page = read(as_of_hour, Ask { offset: 0, limit: u32::MAX, filter: Some(filter), sift: Default::default() })?;
     let dark_runs = dark_runs_of(&page);
     let want = key.encode();
     let mut matched: Vec<Occurrence> = page
@@ -1921,7 +1921,7 @@ where
     if occurrence.born > as_of_hour {
         return Ok(None);
     }
-    let page = read(occurrence.born, Ask { offset: 0, limit: 512, filter: None })?;
+    let page = read(occurrence.born, Ask { offset: 0, limit: 512, filter: None, sift: Default::default() })?;
     for row in page.rows {
         if row.occurrence.born == occurrence.born && row.occurrence.id == occurrence.id {
             let summary = summary_from_sinking(&row.occurrence);

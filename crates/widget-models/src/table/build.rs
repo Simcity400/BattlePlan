@@ -623,6 +623,16 @@ impl TableBuilder {
         self
     }
 
+    pub fn stored(&mut self, stored: super::model::Stored, sorted: Option<(&str, Direction)>) -> &mut Self {
+        for (look, column) in self.looks.iter_mut().zip(&self.columns).skip(1) {
+            look.sortable = stored.choice(&column.key).is_some();
+        }
+        self.spec.sort = sorted.and_then(|(key, direction)| Some((u16::try_from(self.columns.iter().position(|c| &*c.key == key)?).ok()?, direction)));
+        self.spec.order = Order::Stored;
+        self.spec.stored = Some(stored);
+        self
+    }
+
     pub fn product_order(&mut self) -> &mut Self {
         self.spec.order = Order::Product;
         self

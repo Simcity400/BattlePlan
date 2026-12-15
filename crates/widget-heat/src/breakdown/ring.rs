@@ -198,7 +198,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     if has_parts {
         let cols = layout::columns(c.size, c.form);
         let (list_nat_w, list_nat_h) = layout::list_natural(c, &cols);
-        let others = body.height() - upper.height();
+        let others = body.height() - content.height() + crate::breakdown::detail::wanted(c, &details, content.width());
         let dial_nat = natural_dial(c);
         l.natural = match c.size {
             Size::Tiny => widget_core::natural::Natural::size(list_nat_w.max(dial_nat), dial_nat + st.bar_gap + list_nat_h + others),

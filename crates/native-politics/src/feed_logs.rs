@@ -50,7 +50,6 @@ pub const EXPIRED: &str = "Expired without a choice";
 pub const NO_OPTIONS: &str = "The event offers no choice";
 pub const UNSEEN: &str = "The recording does not show whether this event waited for a choice";
 pub const NOT_WRITTEN: &str = "The game writes this description only when it shows the event to a player";
-pub const NOT_WRITTEN_WORD: &str = "Not Written";
 const WINDOW_UNKNOWN: u8 = 0;
 const WINDOW_NOT_SHOWN: u8 = 1;
 pub const STOPPED: &str = "The recording stopped following this event before it was answered or expired";
@@ -148,6 +147,7 @@ pub static DECISIONS: Descriptor = Descriptor {
         ColumnSpec::new("art", CellKind::Art, "The decision's sprite handle from the recording's decision and sprite definitions; empty when absent or refused").label("Icon"),
         ColumnSpec::new("place", CellKind::Text, "The localised name of the state the decision targets, from the state target of the event that opened it through the recording's state definitions; not applicable when it targets a country or no state; not recorded when its state target was not recorded").label("Place"),
         ColumnSpec::new("token", CellKind::Text, "The decision's recorded token; not recorded naming why").label("Token"),
+        ColumnSpec::new("price", CellKind::Value, "The political power the decision costs to take, from the recording's own decision definitions; not applicable when it defines no cost").label("Price").unit("PP").decimals(5).parent_only(),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -201,6 +201,7 @@ pub mod decision {
     pub const ART: usize = 11;
     pub const PLACE: usize = 12;
     pub const TOKEN: usize = 13;
+    pub const PRICE: usize = 14;
 }
 
 pub mod choice {
@@ -578,14 +579,23 @@ pub(crate) fn decision_scope(definitions: &Definitions, token: Option<&str>, act
     DecisionScope { actor, aim, highlights: highlights(definitions, token) }
 }
 
-fn decision_named_cells(definitions: &Definitions, names: &Names, scripted: &Scripted, key: &NameKey) -> Option<[Cell; 5]> {
+fn price_cell(definitions: &Definitions, token: Option<&str>) -> Cell {
+    match token.and_then(|token| definitions.decision(token).ok().flatten()).and_then(|decision| decision.cost) {
+        Some(cost) if cost.is_zero() => Cell::Value(Value::Zero),
+        Some(cost) => Cell::Value(Value::known(cost)),
+        None => Cell::Value(Value::NotApplicable(label(decisions::NO_SELECTION_COST))),
+    }
+}
+
+fn decision_named_cells(definitions: &Definitions, names: &Names, scripted: &Scripted, key: &NameKey) -> Option<[Cell; 6]> {
     let (decision, place, fired, owner) = match key.list() {
         [decision, place] => (decision, place, None, None),
         [decision, place, fired, owner] => (decision, place, occurrence::fired_ref(fired)?, occurrence::fired_ref(owner)?),
         _ => return None,
     };
     let (name, category, art) = decision_cells(definitions, Naming::fired(names, scripted, fired), Naming::fired(names, scripted, owner), decision)?;
-    Some([Cell::Text(name), category, art, place_cell(definitions, names, place)?, token_cell(decision_key_token(decision)?)])
+    let token = decision_key_token(decision)?;
+    Some([Cell::Text(name), category, art, place_cell(definitions, names, place)?, token_cell(token), price_cell(definitions, token)])
 }
 
 pub fn decisions_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
@@ -1508,7 +1518,7 @@ impl FeedLog {
                 let aimed = edge.country_target.map(|id| self.slot(None, Some(id), NO_TARGET).1.and_then(|slot| u32::try_from(slot).ok()));
                 let scope = decision_scope(&self.definitions, edge.token.as_deref(), actor_u32, aimed, edge.numeric_target);
                 let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge), occurrence::decision_key(edge.hour, scope), occurrence::country_key(edge.hour, actor_u32)]);
-                let [name, category, art, place, token] = decision_named_cells(&self.definitions, &self.names, &self.scripted, &named).expect("a decision key the fold just made reads");
+                let [name, category, art, place, token, price] = decision_named_cells(&self.definitions, &self.names, &self.scripted, &named).expect("a decision key the fold just made reads");
                 let target = match edge.country_target {
                     Some(target_id) if Some(target_id) != edge.actor => self.slot(None, Some(target_id), NO_TARGET).0,
                     _ => match (edge.target_slot, edge.target) {
@@ -1533,6 +1543,7 @@ impl FeedLog {
                         art,
                         place,
                         token,
+                        price,
                     ],
                     slot,
                     named,
@@ -1714,6 +1725,7 @@ impl FeedLog {
                         Cell::Empty,
                         blank(),
                         blank(),
+                        Cell::Empty,
                     ],
                     named: None,
                 });

@@ -9700,6 +9700,7 @@ fn picked(set: &widget_core::body::Set, kind: Option<views::OptionKind>) -> Opti
         (Set::Every, views::OptionKind::Countries) => OptionValue::Countries(Vec::new()),
         (Set::Every, views::OptionKind::Row(_)) => OptionValue::Row(None),
         (Set::Every, views::OptionKind::Rows(_)) => OptionValue::Rows(Vec::new()),
+        (Set::Every, views::OptionKind::Text { .. }) => OptionValue::Text(String::new()),
         _ => return None,
     })
 }

@@ -117,9 +117,9 @@ pub static SHIPS_SUNK: View = View {
     label: "Log",
     family: Family::Table,
     reads: READS,
-    options: &[COUNTRY],
+    options: &[views::log::SEARCH, COUNTRY],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: sinkings_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: sinkings_table, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(SHIPS_SUNK.hosted(), Ok(()));
         let page = Page {
             hour: 10,
-            ask: Ask { offset: 0, limit: 10, filter: None },
+            ask: Ask { offset: 0, limit: 10, filter: None, sift: Default::default() },
             total: 1,
             bounded: true,
             gaps: vec![dataset::log::Run::new(4, 5, dataset::stream::Dark::Blind(Arc::from("blind hour")))],

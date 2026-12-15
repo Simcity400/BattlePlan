@@ -19,6 +19,13 @@ pub struct Idea {
 pub struct Decision {
     pub category: String,
     pub state_in_title: bool,
+    pub cost: Option<widget_data::Fixed>,
+}
+
+impl Decision {
+    pub fn cost_of(raw: &[u8]) -> Option<widget_data::Fixed> {
+        widget_data::Fixed::parse(std::str::from_utf8(raw).ok()?.trim()).ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

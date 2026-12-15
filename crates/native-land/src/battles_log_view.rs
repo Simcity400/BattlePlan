@@ -192,7 +192,7 @@ pub static DEFAULT: View = View {
     label: "Log",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN],
+    options: &[views::log::SEARCH, CHOSEN],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: battles_log_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: battles_log_table, filter, sift: views::log::searched })),
 };

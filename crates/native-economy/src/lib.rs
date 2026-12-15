@@ -7,6 +7,7 @@ pub mod ledger_view;
 pub mod lend_lease;
 pub mod lend_lease_view;
 pub mod market;
+pub mod parties;
 pub mod requests;
 pub mod requests_view;
 pub mod resource_defs;

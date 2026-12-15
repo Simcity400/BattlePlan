@@ -793,7 +793,7 @@ fn construction_spending_drills_from_a_building_type_into_its_projects() {
     let used = states(&campaign, &civilian_use::DATASET, &[]);
     let page = dataset::log_read::Page {
         hour: 2,
-        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
+        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None, sift: Default::default() },
         total: 4,
         bounded: false,
         rows: vec![
@@ -861,4 +861,38 @@ fn spending_and_construction_handed_the_parents_reading_of_the_load_hour_count_i
             descriptor.name
         );
     }
+}
+
+#[test]
+fn spending_over_a_range_counts_only_what_was_spent_after_the_range_starts() {
+    use native_production::spending_views::{DOCKYARD_PARTS, FACTORY_PARTS};
+    let campaign = campaign();
+    let none = || Side::Without(Arc::from("not read"));
+    let since = |view: &'static View, from: Option<i64>, more: &[(&str, OptionValue)]| {
+        let mut pairs = vec![country("KRR"), ("flow-since", OptionValue::Number(from))];
+        pairs.extend(more.iter().cloned());
+        options(view, &pairs)
+    };
+    let whole = |model: Valid<BreakdownModel>| model.spec.0.whole.clone();
+
+    let land = scope(&campaign, "land");
+    let view = &FACTORY_PARTS;
+    let only_land = [("scope", OptionValue::Choice(Arc::from("land")))];
+    let sides = [none(), none(), none(), Side::Read(Arc::new(land[&1].clone()))];
+    let to_two = whole(project(view, &since(view, None, &only_land), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap());
+    let to_one = whole(project(view, &since(view, None, &only_land), &land[&1], &Beside::NONE, 1).unwrap());
+    let model = project(view, &since(view, Some(1), &only_land), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
+    let values = model.rows.column(widget_models::breakdown::col::VALUE).unwrap();
+    assert!((0..model.rows.len()).all(|row| model.rows.cell(row, values).value() != Some(&Value::Zero)), "a part with nothing spent in the range is left out, never drawn at zero");
+    let between = whole(model);
+    assert_ne!(to_one, Value::Zero, "the fixture spends before the range starts");
+    assert_eq!(between, to_two.difference(&to_one).unwrap(), "a range reads from its start, not from the stretch start");
+
+    let built = scope(&campaign, "dockyard-purposes");
+    let view = &DOCKYARD_PARTS;
+    let sides = [none(), none(), none(), Side::Read(Arc::new(built[&1].clone())), none()];
+    let to_two = whole(project(view, &since(view, None, &[]), &built[&2], &Beside::NONE, 2).unwrap());
+    let to_one = whole(project(view, &since(view, None, &[]), &built[&1], &Beside::NONE, 1).unwrap());
+    let between = whole(project(view, &since(view, Some(1), &[]), &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap());
+    assert_eq!(between, to_two.difference(&to_one).unwrap(), "dockyard spending over a range starts at the range too");
 }

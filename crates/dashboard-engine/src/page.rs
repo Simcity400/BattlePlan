@@ -184,6 +184,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         feed_kinds: (view.kind == "event-feed").then(|| {
             view.options.iter().map(|spec| spec.name).filter(|&name| views::table::kinds::section(name).is_some() && options.toggle(name)).collect()
         }),
+        sift: views::log::sifted(&program, options, &views::Beside::NONE),
     });
     Some(Scope { trailing, px, zoom: None, log })
 }
@@ -191,8 +192,14 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
 type Sourced = (Instance, Option<Scope>, Vec<Instance>);
 
 fn kept_scope(scope: Scope, zoom: Option<(i32, i32)>, rows: Option<u32>, held: Option<Scope>) -> Scope {
-    let filter = held.and_then(|held| held.log).map(|ask| ask.filter);
-    let log = scope.log.map(|ask| views::LogAsk { offset: rows.unwrap_or(ask.offset), filter: filter.unwrap_or(ask.filter), ..ask });
+    let held = held.and_then(|held| held.log).map(|ask| (ask.filter, ask.sift));
+    let log = scope.log.map(|ask| match held {
+        Some((filter, sift)) => {
+            let sift = if sift.unranked() == ask.sift.unranked() { sift } else { ask.sift.clone() };
+            views::LogAsk { offset: rows.unwrap_or(ask.offset), filter, sift, ..ask }
+        }
+        None => views::LogAsk { offset: rows.unwrap_or(ask.offset), ..ask },
+    });
     Scope { zoom, log, ..scope }
 }
 
@@ -227,7 +234,7 @@ fn side_scope(instance: &Instance) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
-        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None }) }),
+        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None, sift: Default::default() }) }),
     }
 }
 
@@ -895,9 +902,11 @@ impl Page {
             let Some(scope) = self.engine.scope(widget.source()) else { continue };
             checked += 1;
             let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.held_side(*source).map(|sided| (read, sided.side.clone()))).unzip();
-            let wanted = views::log::asked(&program, placement.view.options, &placement.options, &views::Beside::new(&reads, &sides));
-            if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
-                moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
+            let beside = views::Beside::new(&reads, &sides);
+            let wanted = views::log::asked(&program, placement.view.options, &placement.options, &beside);
+            let sift = views::log::sifted(&program, &placement.options, &beside);
+            if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted || ask.sift != sift) {
+                moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, sift, ..ask }), ..scope }));
             }
         }
         let moves = moved.len();

@@ -45,6 +45,7 @@ pub const FINAL_BEGIN: u8 = 31;
 pub const FINAL_ITEM: u8 = 32;
 pub const FINAL_END: u8 = 33;
 pub const DELIVERY_UNAVAILABLE: u8 = 34;
+pub const REQUEST_TERMS: u8 = 35;
 const COUNTRY_RESET: u8 = 5;
 const ADMISSION: u8 = 2;
 const HOLDER_MARK: u8 = 3;
@@ -748,13 +749,46 @@ fn contract_removing(
 }
 pub fn publish(events: &mut Vec<MarketEventRow>) -> Result<(), &'static str> {
     events.retain(|row| {
-        row.kind != AMENDMENT_COST && (row.kind < FINAL_BEGIN || row.kind == DELIVERY_UNAVAILABLE)
+        row.kind != AMENDMENT_COST
+            && (row.kind < FINAL_BEGIN
+                || row.kind == DELIVERY_UNAVAILABLE
+                || row.kind == REQUEST_TERMS)
     });
     for event in events {
         OUTPUT_SEQUENCE.fetch_max(event.occurrence, Ordering::AcqRel);
         event.id = OUTPUT_SEQUENCE
             .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
             .map_err(|_| "market output identity exhausted")?;
+    }
+    Ok(())
+}
+fn request_terms(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    event: MarketEventRow,
+) -> Result<(), &'static str> {
+    let pool = pointer
+        .checked_add(engine_production::market_ledger::DRAFT)
+        .and_then(|draft| draft.checked_add(engine_production::market_ledger::DRAFT_EQUIPMENT))
+        .ok_or("market request terms address overflow")?;
+    let header = engine_native::cequipment_variant::pool::entries(memory, base, pool)?;
+    for ordinal in 0..header.count {
+        let item = engine_native_parts::equipment_entry::read(
+            memory,
+            base,
+            header
+                .element(ordinal, engine_native_parts::equipment_entry::STRIDE)
+                .ok_or("market request terms entry address overflow")?,
+            ordinal,
+        )?;
+        append(MarketEventRow {
+            kind: REQUEST_TERMS,
+            ordinal,
+            variant: item.variant_handle,
+            amount_raw: item.amount_raw,
+            ..event
+        })?;
     }
     Ok(())
 }
@@ -926,6 +960,7 @@ fn run(site: usize, args: [usize; 6]) -> usize {
         let witness =
             contract_root(&memory, base, pointer, CONTRACT_REMOVED).and_then(|mut event| {
                 event.flags = u8::from(site == 20);
+                request_terms(&memory, base, pointer, event)?;
                 append(event)
             });
         if let Err(reason) = witness {
@@ -1560,6 +1595,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_removed_requests_terms_are_copied_in_order_ahead_of_its_removal_with_no_allocation() {
+        let _serial = test_support::SERIAL.lock().unwrap();
+        use engine_native::{
+            ccountry::synthetic::World,
+            cequipment_variant::{self as variant, pool},
+        };
+        struct Memory<'a>(&'a World);
+        impl engine_native_memory::Memory for Memory<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                self.0.memory().copy(address, output)
+            }
+        }
+        let mut world = World::new(0, 5000, 0x20);
+        let request = world.alloc(0x400);
+        let model = world.alloc(16);
+        world.u64(model, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        world.u64(model + 8, (31_u64 << 32) | variant::REFERENCE_TYPE as u64);
+        let items = world.alloc(2 * 16);
+        for index in 0..2 {
+            world.u64(items + index * 16, model as u64);
+            world.u64(items + index * 16 + 8, (index as u64 + 1) * 100_000);
+        }
+        let terms = request + engine_production::market_ledger::DRAFT + engine_production::market_ledger::DRAFT_EQUIPMENT;
+        world.u64(terms, pool::VTABLE_RVA.0 as u64);
+        world.array(terms + pool::ITEMS, items, 2);
+        LEDGER.reset();
+        LEDGER.prepare(64);
+        unsafe { LEDGER.boundary(Some(engine_native::cgame_state::Clock { hour: 76, ..Default::default() })) };
+        let _ = unsafe { LEDGER.drain(&mut Vec::new()) };
+        unsafe { LEDGER.boundary(Some(engine_native::cgame_state::Clock { hour: 77, ..Default::default() })) };
+        let removal = MarketEventRow { kind: CONTRACT_REMOVED, country: 5000, agreement: 17, ..Default::default() };
+        let memory = Memory(&world);
+        crate::test_support::with_allocations_denied(|| {
+            request_terms(&memory, 0, request, removal).unwrap();
+            append(removal).unwrap();
+        });
+        let mut drained = Vec::new();
+        unsafe { LEDGER.drain(&mut drained) }.unwrap();
+        let said: Vec<(u8, u32, i64)> = drained.iter().map(|row| (row.kind, row.ordinal, row.amount_raw)).collect();
+        assert_eq!(said, [(REQUEST_TERMS, 0, 100_000), (REQUEST_TERMS, 1, 200_000), (CONTRACT_REMOVED, 0, 0)], "each item of the request's terms, in order, then its removal");
+        assert!(drained[..2].iter().all(|row| row.variant != 0 && row.flags == 0 && row.agreement == 17 && row.country == 5000), "copied as a request's own terms: {drained:?}");
+    }
     #[test]
     fn quiet_fuel_stores_do_no_guarded_reads_or_allocation() {
         struct NoReads;
