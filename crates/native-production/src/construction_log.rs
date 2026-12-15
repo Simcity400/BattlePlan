@@ -36,7 +36,7 @@ pub static LOG: Descriptor = Descriptor {
         ColumnSpec::new("route-provinces", CellKind::Value, "The provinces a railway line's route runs through, from the construction census; empty for a building").label("Provinces On Route"),
         ColumnSpec::new("railway-levels", CellKind::Text, "A railway line's level before and after, from the construction census; empty for a building or a level the census did not read").label("Railway Level"),
         ColumnSpec::new("railway", CellKind::Value, "1 for a railway line, 0 for a building").label("Railway"),
-        ColumnSpec::new("building-key", CellKind::Text, "The building's token as the recording spells it, the key a building-type filter matches; empty when the recording does not spell it").label("Building Token"),
+        ColumnSpec::new("building-key", CellKind::Text, "The building's token as the recording spells it, in ASCII lower case as the game matches tokens, the key a building-type filter matches; empty when the recording does not spell it").label("Building Token"),
         ColumnSpec::new("work", CellKind::Text, "new when the project builds new levels, repair when it repairs damaged ones, new+repair when it does both, from every read of it so far; empty while no read shows which").label("Work"),
         ColumnSpec::new("first-seen", CellKind::Value, "The game hour the recording first read the project in this stretch, the hour its occurrence was born").label("First Seen"),
     ],
@@ -417,7 +417,7 @@ impl ConstructionLog {
             Some(Cell::Key(key)) => (key.as_str() != REPAIR_WORK, key.as_str() != NEW_WORK),
             _ => (false, false),
         };
-        let new = held_new || [10, 12, 15, 19, 29].into_iter().any(n);
+        let new = held_new || [10, 12, 15, 19].into_iter().any(n);
         let repair = held_repair || [11, 13, 16, 20].into_iter().any(n) || self.number(rows, 28, row).is_some();
         match (new, repair) {
             (true, true) => Cell::Key(RowKey::new(BOTH_WORK)),
@@ -443,7 +443,7 @@ impl ConstructionLog {
         let mut cells = vec![date, building, art, owner, place, levels, factories, self.status(rows, row)];
         cells.extend(self.facts(rows, row, live, earlier));
         cells.push(match &building_key {
-            NameKey::Spelling(spelling) => Cell::Key(RowKey::new(Arc::clone(spelling))),
+            NameKey::Spelling(spelling) => Cell::Key(RowKey::new(spelling.to_ascii_lowercase())),
             _ => Cell::Empty,
         });
         cells.push(self.work(rows, row, held.and_then(|cells| cells.get(WORK))));

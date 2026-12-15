@@ -13,7 +13,7 @@ pub static BUILDING_TYPES: Descriptor = Descriptor {
     version: 1,
     title: "Building types",
     shape: Shape::Table,
-    key: "The building's token, for every building type the recording's own building definitions declare, in their declaration order",
+    key: "The building's token in ASCII lower case, as the game matches tokens, for every building type the recording's own building definitions declare, in their declaration order",
     columns: &[NAME, ART],
     cadence: Cadence::Hourly,
     content: true,

@@ -1281,10 +1281,12 @@ impl Decoded {
         let mut seen = std::collections::BTreeSet::new();
         let mut out = Vec::with_capacity(buildings.types.len());
         for token in &buildings.declaration_order {
-            if seen.insert(token.as_str())
+            let key = token.to_ascii_lowercase();
+            if !seen.contains(&key)
                 && let Some(building) = buildings.types.get(token)
             {
-                out.push((token.clone(), building_of(building)));
+                out.push((key.clone(), building_of(building)));
+                seen.insert(key);
             }
         }
         Ok(out)

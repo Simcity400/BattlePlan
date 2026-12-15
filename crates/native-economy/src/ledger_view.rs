@@ -111,12 +111,13 @@ fn is_terms(child: &Child) -> bool {
 }
 
 fn delivered_of(o: &Occurrence, terms: &Child) -> Value {
-    let mut delivered = Value::Zero;
-    for child in o.children.iter().filter(|child| written(&child.cells[ledger::STATUS]) == Some(ledger::DELIVERY) && child.named.is_some() && child.named == terms.named) {
-        let amount = value(&child.cells[ledger::DELIVERED]);
-        delivered = Value::sum([&delivered, &amount]).unwrap_or(amount);
+    let design = &terms.cells[ledger::DESIGN];
+    let latest = o.children.iter().rev().find(|child| !is_terms(child) && !matches!(design, Cell::Empty) && child.cells.get(ledger::DESIGN) == Some(design));
+    match latest.and_then(|child| child.cells.get(ledger::DESIGN_DELIVERED)) {
+        Some(Cell::Value(Value::Partial { value, .. })) => Value::known(*value),
+        Some(Cell::Value(value)) => value.clone(),
+        _ => Value::Zero,
     }
-    delivered
 }
 
 fn item_name(child: &Child) -> String {

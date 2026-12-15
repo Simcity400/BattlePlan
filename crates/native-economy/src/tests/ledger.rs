@@ -486,3 +486,26 @@ fn equipment_the_recording_does_not_name_is_blank_never_invented() {
     let who = crate::ledger_view::equipment_who(&cells);
     assert!(matches!(&who.name, widget_data::TextValue::NotRecorded(_)), "a row's name the recording lacks stays missing, so it is blank, never an invented name: {:?}", who.name);
 }
+
+#[test]
+fn a_designs_progress_counts_its_certified_total_as_the_contract_does() {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(0));
+        snapshot(synthetic, TableId::CountryLinks, &links());
+        snapshot(synthetic, TableId::LexicalTokens, &lexical());
+        snapshot(synthetic, TableId::CountryAppearance, &appearance());
+        snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
+        snapshot(synthetic, TableId::MarketContractTerms, &[terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000), (OWN_NAME, 300_000)], &[])]);
+        let h = i32::try_from(hour).unwrap();
+        let events = if hour == 2 { vec![MarketEventRow { variant: SUFFIXED, amount_raw: 100_000, total_raw: 400_000, flags: 0x80, ..event(1, h, SALE, KRR, MNN, 20) }] } else { Vec::new() };
+        snapshot(synthetic, TableId::MarketEvents, &events);
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: Default::default() };
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let page = baked.page(3, all());
+    let model = table(&page, labels(&campaign, 3), &[]);
+    let tips: Vec<(String, String)> = model.rows().info(0).tips.iter().map(|tip| (tip.label.to_string(), tip_text(tip))).collect();
+    assert!(tips.iter().any(|(label, text)| label == "Korr pattern rifle Mk 2" && text == "4 / 5"), "a contract open when recording began counts the design's certified total, not only the delivery read: {tips:?}");
+    assert!(tips.iter().any(|(_, text)| text == "0 / 3"), "and the design nothing was delivered of yet: {tips:?}");
+}

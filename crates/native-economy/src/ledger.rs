@@ -35,6 +35,8 @@ pub static LEDGER: Descriptor = Descriptor {
         ColumnSpec::new("country", CellKind::Value, "Every country party to the contract, by holder slot, from the hour each is known: the column a view filters on").indexed(),
         ColumnSpec::new("contract-id", CellKind::Value, "The id the game gives the contract or request, which its save keeps; empty when no event named one").label("Contract ID"),
         ColumnSpec::new("price", CellKind::Value, "On a Terms child row, the price the terms agree for that design in civilian industry (recorded in hundred-thousandths); not recorded when the terms hold none for it; empty on every other row").label("Price").unit("CIC").decimals(5),
+        ColumnSpec::new("design", CellKind::Value, "On a Terms or delivery child row, the recorded id of the design it names; empty on every other row").label("Design"),
+        ColumnSpec::new("design-delivered", CellKind::Value, "On a delivery child row, the units of its design delivered by then, counted as the contract's Delivered counts them: the design's latest certified cumulative total plus the deliveries witnessed after it, a lower bound with the reason while one was refused or events were not recorded; empty on every other row").label("Design Delivered").decimals(5),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -55,6 +57,8 @@ pub const EVENTS: usize = 9;
 pub const COUNTRY: usize = 10;
 pub const CONTRACT_ID: usize = 11;
 pub const PRICE: usize = 12;
+pub const DESIGN: usize = 13;
+pub const DESIGN_DELIVERED: usize = 14;
 
 const EVENT_FIELDS: [&str; 12] = ["occurrence", "hour", "agreement", "country", "receiver", "kind", "mode", "ordinal", "variant", "amount_raw", "total_raw", "flags"];
 const TERMS_FIELDS: [&str; 3] = ["buyer", "equipment", "prices"];
@@ -233,6 +237,8 @@ impl Contract {
             Cell::Empty,
             self.agreement.and_then(|id| i64::try_from(id).ok()).map_or(Cell::Empty, |id| Cell::Value(Value::known(Fixed::from(id)))),
             Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
         ]
     }
 }
@@ -316,12 +322,17 @@ pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
 
 fn child(hour: i32, what: Cell, art: Cell, delivered: Cell, paid: Cell, status: &str) -> Child {
     let blank = || absent(NOT_A_CONTRACT);
-    Child { hour, cells: vec![int(i64::from(hour)), what, art, blank(), blank(), delivered, blank(), paid, words(status), blank(), Cell::Empty, Cell::Empty, Cell::Empty], named: None }
+    Child { hour, cells: vec![int(i64::from(hour)), what, art, blank(), blank(), delivered, blank(), paid, words(status), blank(), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty], named: None }
 }
 
-fn terms_child(hour: i32, (name, art, key): (Cell, Cell, NameKey), amount: i64, price: Value) -> Child {
+fn variant_cell(variant: u64) -> Cell {
+    i64::try_from(variant).map_or(Cell::Empty, |id| Cell::Value(Value::known(Fixed::from(id))))
+}
+
+fn terms_child(hour: i32, variant: u64, (name, art, key): (Cell, Cell, NameKey), amount: i64, price: Value) -> Child {
     let mut terms = child(hour, name, art, absent(NOT_A_CONTRACT), absent(NOT_A_CONTRACT), TERMS);
     terms.cells[CONTRACTED] = Cell::Value(known(amount));
+    terms.cells[DESIGN] = variant_cell(variant);
     terms.cells[PRICE] = Cell::Value(price);
     Child { named: Some(key), ..terms }
 }
@@ -734,7 +745,7 @@ impl Ledger {
         let (contracted, prices) = read.map_or((None, Err(NO_PRICE)), |(items, prices)| (Some(items), prices));
         for &(variant, amount) in contracted.iter().flatten() {
             let design = self.design(at, holders, variant);
-            children.push(terms_child(at.hour, design.clone(), amount, price_of(&prices, variant)));
+            children.push(terms_child(at.hour, variant, design.clone(), amount, price_of(&prices, variant)));
             if !seen.contains(&variant) {
                 seen.push(variant);
                 with_design(&mut named, Some(design));
@@ -904,7 +915,7 @@ impl Ledger {
         if let Some(named) = named {
             let amount = event.amount.unwrap_or(0);
             items.push((variant, amount));
-            contract.children.push(terms_child(event.hour, named, amount, Value::NotRecorded(reason(COPIED_TERMS))));
+            contract.children.push(terms_child(event.hour, variant, named, amount, Value::NotRecorded(reason(COPIED_TERMS))));
         }
         with_design(&mut contract.named, design);
         contract.touched = true;
@@ -946,6 +957,7 @@ impl Ledger {
         if contract.named.is_none() || another {
             with_design(&mut contract.named, named);
         }
+        let mut design_delivered = Cell::Empty;
         match event.variant {
             None => contract.refused = Some(Arc::from(unavailable.unwrap_or(NO_DESIGN))),
             Some(variant) => {
@@ -960,13 +972,19 @@ impl Ledger {
                     (None, _, _, Some(amount)) => held.witnessed = held.witnessed.saturating_add(amount),
                     (why, ..) => held.refused = Some(Arc::from(why.unwrap_or(NO_AMOUNT))),
                 }
+                let total = held.certified.unwrap_or(0).saturating_add(held.witnessed);
+                let why = held.refused.as_deref().or(contract.refused.as_deref()).map(str::to_owned).or_else(|| contract.uncovered.clone());
+                design_delivered = Cell::Value(why.map_or_else(|| known(total), |why| lower(total, &why)));
             }
         }
         let (amount, status) = match unavailable {
             Some(why) => (Value::NotRecorded(reason(why)), UNAVAILABLE),
             None => (event.amount.map_or_else(|| Value::NotRecorded(reason(NO_AMOUNT)), known), DELIVERY),
         };
-        contract.children.push(Child { named: design, ..child(event.hour, name, art, Cell::Value(amount), absent(NOT_A_CONTRACT), status) });
+        let mut delivered = Child { named: design, ..child(event.hour, name, art, Cell::Value(amount), absent(NOT_A_CONTRACT), status) };
+        delivered.cells[DESIGN] = event.variant.map_or(Cell::Empty, variant_cell);
+        delivered.cells[DESIGN_DELIVERED] = design_delivered;
+        contract.children.push(delivered);
     }
 
     fn settle(&mut self) {
