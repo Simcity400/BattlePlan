@@ -21,6 +21,10 @@ impl Family for Bars {
     type Target = BarTarget;
     type Hover = Option<BarTarget>;
 
+    fn expanded(state: &mut BarsState, on: bool) -> bool {
+        std::mem::replace(&mut state.expanded, on) != on
+    }
+
     fn retime(_: &BarsModel, _: &BarsLayout, hour: i32) -> Option<crate::model::BarsDelta> {
         Some(crate::model::BarsDelta { hour: Some(hour), ..crate::model::BarsDelta::default() })
     }
@@ -48,7 +52,7 @@ impl Family for Bars {
         for e in events {
             match e {
                 ListEvent::Activate(BarTarget::Head(head)) => {
-                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort, legend_open }, head);
+                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort, legend_open, expanded: state.expanded }, head);
                 }
                 ListEvent::Activate(BarTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => legend_open = !legend_open,
                 ListEvent::Activate(BarTarget::Legend(id)) => {
@@ -71,7 +75,7 @@ impl Family for Bars {
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
-        (BarsState { list, sort, legend_open }, intents)
+        (BarsState { list, sort, legend_open, expanded: state.expanded }, intents)
     }
 
     fn natural(_: &BarsModel, layout: &BarsLayout, _: &BarsState) -> Option<widget_core::natural::Natural> {
@@ -129,7 +133,7 @@ impl Family for Bars {
     }
 
     fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
-        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort, legend_open: state.legend_open }
+        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort, legend_open: state.legend_open, expanded: state.expanded }
     }
 
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, posed: Option<Rect>) -> Option<Tooltip> {

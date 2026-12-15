@@ -38,6 +38,7 @@ pub fn saved(table: &TableChoices) -> Saved {
         order: table.order.iter().map(|key| Arc::from(key.as_str())).collect(),
         columns: Arc::new(columns),
         inherited: Inherited::default(),
+        opened: false,
     };
     let sort = table.sort.as_ref().map(|sort| (Arc::from(sort.column.as_str()), if sort.descending { Direction::Descending } else { Direction::Ascending }));
     Saved { choices: Arc::new(choices), sort }

@@ -48,6 +48,10 @@ impl Family for TimeChart {
         layout::relayout(model, next, tidy.as_ref().unwrap_or(state), body, cx, previous)
     }
 
+    fn says_nothing(model: &TimeChartModel, layout: &ChartLayout) -> bool {
+        Self::empty(model, layout) || marks::says_nothing(layout)
+    }
+
     fn natural(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> Option<widget_core::natural::Natural> {
         (missing_year(model, state).is_none() && !marks::says_nothing(layout)).then_some(widget_core::natural::Natural::chart(layout.max_aspect))
     }

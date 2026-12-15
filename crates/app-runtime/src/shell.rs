@@ -1176,6 +1176,7 @@ pub struct Shell {
     raised: Option<app_state::layout::PlacementId>,
     reserved: Option<app_state::layout::PlacementId>,
     plate: Option<(app_state::layout::PlacementId, Option<widget_core::natural::Plate>)>,
+    silent: Option<app_state::layout::Placement>,
     room: Option<(app_state::layout::PlacementId, (u32, u32), u32)>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
@@ -1907,6 +1908,7 @@ impl Shell {
             lift: None,
             raised: None,
             reserved: None,
+            silent: None,
             plate: None,
             room: None,
             updates,
@@ -4766,24 +4768,29 @@ impl Shell {
         use widget_core::natural::{Pane, Plate, Room};
         let Some(expansion) = expansion else {
             self.plate = None;
+            self.silent = None;
             if let Some(old) = self.reserved.take() {
                 self.dashboard.set_plate(old, None);
             }
             return None;
         };
-        let lent = self.lent(expansion.placement);
+        let lent = self.lent(expansion.placement).filter(|lent| self.silent.as_ref() != Some(lent));
+        if let Some(lent) = lent.as_ref().filter(|lent| self.reserved == Some(expansion.placement) && self.dashboard.says_nothing(lent.id)) {
+            self.silent = Some(lent.clone());
+        }
+        let lent = lent.filter(|lent| self.silent.as_ref() != Some(lent));
         let room = Room::of((area.width(), area.height()), lent.is_some(), gap, &self.styles);
         let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
         let plate = held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held));
         self.plate = Some((expansion.placement, plate));
         let settled = expansion.grow >= 1.0 && expansion.others <= 0.0;
-        let given = plate.map(|plate| if settled { plate } else { plate.unpaned() });
+        let given = plate;
         if let Some(old) = self.reserved.filter(|&old| old != expansion.placement) {
             self.dashboard.set_plate(old, None);
         }
         self.dashboard.set_plate(expansion.placement, given);
         self.reserved = Some(expansion.placement);
-        given.and_then(Plate::reserve).filter(|(_, pane)| *pane == Pane::Lent).and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)))
+        given.and_then(Plate::reserve).filter(|(_, pane)| settled && *pane == Pane::Lent).and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)))
     }
 
     fn dashboard_source(&mut self, role: Role, hour: i32, grouped: bool) -> Option<crate::export::Source> {
