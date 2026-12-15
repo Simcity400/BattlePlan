@@ -1559,8 +1559,9 @@ fn seam(cx: &Ctx<'_>, kit: &Kit, row: &MeterRowGen, w: f32) -> Result<(), String
     }
     let mt = crate::meter::tooltip(&mm, &ml, &crate::meter::MeterTarget::Row(RowKey::from("m"))).ok_or("a standalone tooltip")?;
     let ct = crate::tooltip(&cm, &cl, &CardTarget::Row(RowKey::from("m"))).ok_or("a card tooltip")?;
-    if mt.lines() != ct.lines() {
-        return Err(format!("tooltip {:?} against {:?}", mt.lines(), ct.lines()));
+    let shown = |t: &widget_core::tooltip::Tooltip| t.rows.iter().filter(|r| !r.value.is_missing()).map(|r| (r.label.clone(), r.value.clone())).collect::<Vec<_>>();
+    if shown(&mt) != shown(&ct) {
+        return Err(format!("tooltip {:?} against {:?}", shown(&mt), shown(&ct)));
     }
     let keep = |d: &widget_core::Drawn| &*d.subject == "m" && !CARD_DRAWS_ITSELF.contains(&d.fact.as_str());
     let mut a: Vec<(String, Shown)> = crate::meter::Meters::drawn(&mm, &ml).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();
