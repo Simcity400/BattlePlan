@@ -615,7 +615,7 @@ pub struct Pane<'a> {
 
 impl Games {
     pub fn with_kinds(kinds: &'static [Kind]) -> Self {
-        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, art: Arc::new(Mutex::new(None)), unlocked_only: false }
+        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, art: Arc::new(Mutex::new(None)), unlocked_only: true }
     }
 
     pub fn kind(&self, endpoint: &str) -> Option<&'static Kind> {

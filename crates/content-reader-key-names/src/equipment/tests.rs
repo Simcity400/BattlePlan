@@ -716,15 +716,17 @@ fn duplicate_archetypes_copy_every_level_of_their_source() {
                 spotter = { archetype = kite type = scout_plane air_map_icon_frame = 2
                     variant_name = { spotter_mk2 = Lookout } }
                 patrol = { archetype = kite type = maritime_patrol_plane }
+                hexed = { archetype = kite type = cas air_map_icon_frame = 0x1a }
                 flamecart = { archetype = cart type = { motorized flame } module_slots = none }
                 lonely = { archetype = cart only_duplicate_archetype = yes }
             }",
         ),
     ]);
     assert!(database.lost.is_none(), "{:?}", database.lost);
-    let copies: [(&str, &[&str]); 4] = [
+    let copies: [(&str, &[&str]); 5] = [
         ("spotter", &["spotter_mk1", "spotter_mk2", "spotter_mk3"]),
         ("patrol", &["patrol_mk1", "patrol_mk2", "patrol_mk3"]),
+        ("hexed", &["hexed_mk1", "hexed_mk2", "hexed_mk3"]),
         ("flamecart", &["flamecart_mk1", "flamecart_mk2"]),
         ("lonely", &[]),
     ];
@@ -742,6 +744,7 @@ fn duplicate_archetypes_copy_every_level_of_their_source() {
     assert_eq!(made, expected);
     let frame = |name: &str| database.named(name).unwrap().air_map_icon_frame;
     assert_eq!((frame("spotter"), frame("spotter_mk1"), frame("patrol_mk1")), (2, 2, 1), "a copy takes its duplicate archetype's own map icon, and one without keeps its source's");
+    assert_eq!(frame("hexed_mk1"), 0x1a, "a duplicate's map icon is read as the game reads integers, hexadecimal included");
     for (archetype, levels) in copies {
         for name in std::iter::once(archetype).chain(levels.iter().copied()) {
             assert_eq!(

@@ -103,6 +103,16 @@ fn the_catalogue_reopens_in_the_view_last_used_and_older_settings_open_it_as_a_l
     assert_ne!(older, text, "the catalogue view is written with the settings");
     let restored: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
     assert_eq!(restored.0.catalogue, CatalogueView { look: CatalogueLook::List, columns: GalleryColumns::Two }, "settings saved before the gallery open the catalogue as a list");
+    let mut free = Settings::default();
+    assert!(free.windows.designers_unlocked_only, "designers offer only the country's unlocks until the player turns that off");
+    free.windows.designers_unlocked_only = false;
+    let text = serde_json::to_string(&crate::document::Stored(free)).unwrap();
+    let restored: crate::document::Stored<Settings> = serde_json::from_str(&text).unwrap();
+    assert!(!restored.0.windows.designers_unlocked_only, "turning the limit off is kept");
+    let older = text.replacen(",\"designers_unlocked_only\":false", "", 1);
+    assert_ne!(older, text, "the designer limit is written with the settings");
+    let restored: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
+    assert!(restored.0.windows.designers_unlocked_only, "settings saved before the designer limit open with it on");
 }
 
 #[test]

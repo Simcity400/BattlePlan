@@ -1731,8 +1731,8 @@ fn read_duplicate(definition: &mut Duplicate, fields: &[Item]) {
                 definition.sprite = field.value.read_string().unwrap_or(b"{").to_vec();
             }
             b"air_map_icon_frame" => {
-                if let Some(frame) = field.value.scalar() {
-                    definition.air_map_icon_frame = Some(content_reader_parser::fixed5::decimal_i32(frame));
+                if let Some(Scanned::Stored(frame)) = field.value.scalar().map(scan_i32) {
+                    definition.air_map_icon_frame = Some(frame);
                 }
             }
             b"for_each" => {
