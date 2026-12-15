@@ -161,6 +161,13 @@ impl Picking<'_> {
             };
             plan.view_links.insert(back.path.clone(), back_to.view());
         }
+        let selector = main_layout.regions.iter().find(|region| region.path.ends_with(SELECTOR) && !region.path.contains("/gb_")).map(|region| region.rect);
+        if let (Some(rect), Some(window)) = (selector, find_direct(root, SELECTOR)) {
+            let above = main_layout.parts.iter().position(|part| part.path == window.path || part.path.starts_with(&format!("{}/", window.path)) || part.path.starts_with(&format!("{}.", window.path)));
+            if let Some(above) = above {
+                plan.covers.push((above, rect));
+            }
+        }
         let (slot, listing) = match (&editing.unlocked, self.listing()) {
             (Some(Err(why)), _) => {
                 plan.warnings.push(format!("The modules this country has unlocked are not known: {why}"));
@@ -179,7 +186,6 @@ impl Picking<'_> {
         let columns = usize::try_from(fields.max_slots[0]).ok().filter(|&columns| columns > 0).unwrap_or(1);
         let [slot_w, slot_h] = [fields.slot_size.size[0].value, fields.slot_size.size[1].value];
         let offset = [fields.position.x.value, fields.position.y.value];
-        let selector = main_layout.regions.iter().find(|region| region.path.ends_with(SELECTOR) && !region.path.contains("/gb_")).map(|region| region.rect);
         let visible_rows = selector.map_or(5, |rect| ((rect[3] as i32 - offset[1]) / slot_h.max(1)).max(1)) as usize;
         let rows = listing.entries.len().div_ceil(columns);
         let range = rows.saturating_sub(visible_rows);
@@ -252,7 +258,7 @@ impl Picking<'_> {
             let mut overrides = BTreeMap::new();
             let mut views = BTreeMap::new();
             let mut labels = BTreeMap::new();
-            let target = find_direct(template, "background").map_or_else(|| template.path.clone(), |background| background.path.clone());
+            let target = template.path_named("background").map_or_else(|| template.path.clone(), |background| background.path.clone());
             for path in [&target, &template.path] {
                 views.insert(path.clone(), view.view());
                 labels.insert(path.clone(), label.clone());

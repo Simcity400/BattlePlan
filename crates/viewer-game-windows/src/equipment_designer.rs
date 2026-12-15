@@ -1040,7 +1040,7 @@ fn stepper_links(
                         bound.enabled = Some(false);
                     }
                     if let Some(why) = why {
-                        tooltips.insert(element.path.clone(), GameWindowTooltip { title: String::new(), body: None, detail: None, missing: vec![why] });
+                        tooltips.insert(element.path.clone(), GameWindowTooltip { title: why, body: None, detail: None, missing: Vec::new() });
                     }
                 }
             }
@@ -1244,6 +1244,13 @@ fn made(
         if let Some(role) = data.editing.edit.role.filter(|_| kind == DesignerKind::Tank && !data.licensed) {
             data.category_mask = role;
         }
+        if kind == DesignerKind::Plane
+            && let Some(slot) = std::str::from_utf8(&equipment.type_override).ok().filter(|slot| !slot.is_empty())
+            && let Some(Some(module)) = data.editing.edit.fit.get(slot)
+        {
+            let added = |name: Option<&String>| name.and_then(|name| equipment_db.module_category(name)).unwrap_or(0);
+            data.category_mask = data.category_mask & !added(data.editing.recorded.get(slot)) | added(Some(module));
+        }
         let inputs = EditInputs {
             frame: &frame,
             definition,
@@ -1305,7 +1312,7 @@ fn made(
 
     let xp_rules = defines::for_layers(layers).ok().and_then(|defines| content_reader_key_names::equipment::ModuleXpRules::load(&defines).ok());
     let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref() };
-    let fitted_names: Vec<String> = recorded_fit(&data.fitted_modules).into_values().collect();
+    let fitted_names: Vec<(String, String)> = recorded_fit(&data.fitted_modules).into_iter().collect();
     let dropdown = roles::Dropdown {
         data: &data,
         roles: if kind == DesignerKind::Tank { roles::roles(data.editing.recorded_flags, &archetype_key, equipment, &equipment_db, &fitted_names) } else { Vec::new() },
@@ -1553,6 +1560,11 @@ fn made(
                     }
                 }
                 picking.assets(guis, localisation, &|name| registry.sprite(name.as_bytes()).is_some(), &mut extra);
+                if kind == DesignerKind::Tank
+                    && let Some(entry) = guis.template(b"tank_designer_role_entry")
+                {
+                    merge_assets(&mut extra, native_gui::assets_in(entry, &|name| guis.template(name), localisation));
+                }
             } else if let DesignerKind::Upgrade(domain) = kind {
                 let sub_name = domain.sub_window();
                 let sub = guis.template(sub_name.as_bytes()).ok_or_else(|| {
@@ -3914,6 +3926,15 @@ fn unlocked_modules(inputs: &EditInputs<'_>) -> Result<Vec<String>, String> {
 fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditInputs<'_>) -> Result<(), String> {
     let EditInputs { frame, definition, design_state, lexical, equipment, equipment_db, layers, dlc_mask } = *inputs;
     let state = design_state.ok_or("The design's state is missing, so a changed design cannot be worked out")?;
+    match &data.fitted_modules {
+        RecordedModules::Unavailable(reason) => return Err(reason.clone()),
+        RecordedModules::Available { unattributed_unresolved: Some(reason), .. } => return Err(reason.clone()),
+        RecordedModules::Available { slots, .. } => {
+            if let Some((_, FittedSlot::Unresolved { reason, .. })) = slots.iter().find(|(slot, fitted)| matches!(fitted, FittedSlot::Unresolved { .. }) && !editing.edit.fit.contains_key(*slot)) {
+                return Err(reason.clone());
+            }
+        }
+    }
     let modules: Vec<(String, String)> = data
         .module_slots
         .iter()
@@ -3978,7 +3999,8 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditIn
             .map(|(name, amount)| RecordedResource { key: Some(name.clone()), token: token(name).unwrap_or(0), amount: *amount })
             .collect(),
     );
-    let manpower = equipment.manpower.clone().unwrap_or(Ok(0))?
+    let own_manpower = equipment.manpower.clone().or_else(|| equipment.archetype.and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.manpower.clone()));
+    let manpower = own_manpower.unwrap_or(Ok(0))?
         + modules.iter().filter_map(|(_, module)| equipment_db.module_design(module).and_then(|design| design.manpower.clone())).collect::<Result<Vec<i64>, String>>()?.iter().sum::<i64>();
     data.manpower = i32::try_from(manpower / 100_000).ok();
     if let RecordedModules::Available { slots, .. } = &mut data.fitted_modules {

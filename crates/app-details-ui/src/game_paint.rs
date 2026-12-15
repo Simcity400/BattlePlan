@@ -100,13 +100,31 @@ pub(crate) fn tooltip(f: &mut SceneBuilder, label: &str, anchor: Rect, room: Rec
     let key = Key::of("game tooltip");
     let inset = tokens.space.get(SpaceRole::Sm);
     let widest = c.tooltip_max_width.min(room.width() - twice(inset + c.tooltip_pad_x)).max(0.0);
-    let shaped = text.shape(label, &tokens.type_scale.get(c.tooltip_font), Some(widest));
-    let (w, h) = (shaped.width + twice(c.tooltip_pad_x), shaped.ascent + shaped.descent + twice(c.tooltip_pad_y));
+    let style = tokens.type_scale.get(c.tooltip_font);
+    let mut lines = Vec::new();
+    for paragraph in label.lines() {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let longer = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if !line.is_empty() && text.width(&longer, &style) > widest {
+                lines.push(text.shape(&std::mem::take(&mut line), &style, Some(widest)));
+                line = word.to_owned();
+            } else {
+                line = longer;
+            }
+        }
+        lines.push(text.shape(&line, &style, Some(widest)));
+    }
+    let line_height = lines.first().map_or(0.0, |line| line.ascent + line.descent);
+    let width = lines.iter().map(|line| line.width).fold(0.0, f32::max);
+    let (w, h) = (width + twice(c.tooltip_pad_x), line_height * lines.len() as f32 + twice(c.tooltip_pad_y));
     let x = (anchor.x0 + half(anchor.width() - w)).clamp(room.x0 + inset, (room.x1 - inset - w).max(room.x0 + inset));
     let below = anchor.y1 + c.tooltip_offset;
     let y = if below + h <= room.y1 - inset { below } else { (anchor.y0 - c.tooltip_offset - h).max(room.y0 + inset) };
     let rect = Rect::new(x, y, x + w, y + h);
     crate::plate::plate(f, key.child("plate"), rect, tokens, tokens.radius.get(c.tooltip_radius), scene_style::FloatingSurface::Hover, true);
-    f.text(key, Point::new(rect.x0 + c.tooltip_pad_x, rect.y0 + c.tooltip_pad_y + shaped.ascent), &shaped, tokens.colour(c.overlay_ink).into());
+    for (at, line) in lines.iter().enumerate() {
+        f.text(key.child(("line", at)), Point::new(rect.x0 + c.tooltip_pad_x, rect.y0 + c.tooltip_pad_y + line_height * at as f32 + line.ascent), line, tokens.colour(c.overlay_ink).into());
+    }
     access::Node { key, parent: None, role: egui::accesskit::Role::Tooltip, actionable: false, name: scene_marks::spoken(label).into_owned(), value: None, bounds: rect }
 }

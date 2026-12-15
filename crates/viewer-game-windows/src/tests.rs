@@ -1291,9 +1291,18 @@ fn sub_window_regions_take_their_place_in_paint_order() {
         &parts,
         vec![region("root.backdrop"), region("root.close_button")],
         vec![(2, vec![region("sub.slot")]), (9, vec![region("sub.top")])],
+        &[],
     );
     let paths: Vec<&str> = ordered.iter().map(|region| region.path.as_str()).collect();
     assert_eq!(paths, ["root.backdrop", "sub.slot", "root.close_button", "sub.top"]);
+    let covered = paint_ordered_regions(
+        &parts,
+        vec![region("root.backdrop"), region("root.close_button")],
+        vec![(2, vec![region("sub.slot")]), (9, vec![region("sub.top")])],
+        &[(3, [0.0, 0.0, 100.0, 100.0])],
+    );
+    let paths: Vec<&str> = covered.iter().map(|region| region.path.as_str()).collect();
+    assert_eq!(paths, ["root.close_button", "sub.top"], "a window drawn over others takes the clicks and hovers of what it covers");
 }
 
 #[test]

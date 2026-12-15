@@ -3,7 +3,7 @@ mod picker;
 
 use super::{
     ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender, GameWindowTooltip, Made, Prepared, Service, Wanted,
-    compose::{collect_template_assets, disable_by_name, find_direct, hide_by_name, set_frame_by_name, set_sprite_by_name, set_text_by_name, spell},
+    compose::{collect_template_assets, find_direct, hide_by_name, set_frame_by_name, set_sprite_by_name, set_text_by_name, spell},
     equipment_designer::{loc_or, witnessed_rows, witnessed_single_key},
     facts::{Art, Facts, Reads, View, Window, request_of},
     layout_window, missing_window_refusal,
@@ -477,7 +477,11 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
 }
 
 fn clashes(sheets: &SubUnitSheets, key: &str, layout: &TemplateLayout, slot: (u8, u8, u8), spell: impl Fn(u32) -> Option<String>) -> Vec<String> {
-    let Some(kind) = word(sheets, key, "same_support_type") else { return Vec::new() };
+    let kinds = |key: &str| sheets.subunit(key).map(|unit| unit.sheet.words.iter().filter(|(word, _)| word.eq_ignore_ascii_case("same_support_type")).map(|(_, value)| value.to_ascii_lowercase()).collect::<Vec<_>>()).unwrap_or_default();
+    let own = kinds(key);
+    if own.is_empty() {
+        return Vec::new();
+    }
     let grid = &layout.support;
     let mut out = Vec::new();
     for row in 0..grid.rows {
@@ -485,7 +489,7 @@ fn clashes(sheets: &SubUnitSheets, key: &str, layout: &TemplateLayout, slot: (u8
             continue;
         }
         let Some(other) = edit::cell(grid, 0, row).and_then(|cell| spell(cell.token)) else { continue };
-        if word(sheets, &other, "same_support_type").is_some_and(|theirs| theirs.eq_ignore_ascii_case(kind)) && !out.contains(&other) {
+        if kinds(&other).iter().any(|theirs| own.contains(theirs)) && !out.contains(&other) {
             out.push(other);
         }
     }
@@ -748,7 +752,7 @@ struct Slots<'a> {
 }
 
 fn icon_paths<'e>(entry: &'e Element, names: &[&str]) -> Vec<&'e str> {
-    names.iter().filter_map(|name| find_direct(entry, name)).map(|element| element.path.as_str()).collect()
+    names.iter().filter_map(|name| entry.path_named(name)).map(|element| element.path.as_str()).collect()
 }
 
 #[expect(clippy::too_many_arguments, reason = "one grid of the window, its entry and the composed plan")]
@@ -816,7 +820,7 @@ fn slots(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
         }
         if slot.state == State::Unknown
             && at.0 != edit::REGIMENTAL
-            && let Some(background) = find_direct(entry, "Background")
+            && let Some(background) = entry.path_named("Background")
         {
             overrides.insert(background.path.clone(), missing(ROW_LIMIT));
         }
@@ -949,7 +953,11 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             Entry::Unit(unit) => choose.sheets.and_then(|sheets| word(sheets, &opened.listed[unit].key, word_name)).is_some_and(|value| value.eq_ignore_ascii_case("yes")),
             _ => false,
         };
-        let (special, paradrop) = (flag("special_forces"), flag("can_be_parachuted"));
+        let paradrop = match choice.entry {
+            Entry::Unit(unit) => choose.sheets.and_then(|sheets| sheets.subunit(&opened.listed[unit].key)).is_some_and(|unit| unit.can_be_parachuted == Ok(true)),
+            _ => false,
+        };
+        let special = flag("special_forces");
         let layout = layout_window(entry, resources, viewport, |instance| {
             set_text_by_name(instance, entry, "name", name.clone());
             set_text_by_name(instance, entry, "cost", String::new());
@@ -963,20 +971,24 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             if !paradrop {
                 hide_by_name(instance, entry, "can_paradrop_icon");
             }
-            if choice.next.is_none() && !choice.current {
-                disable_by_name(instance, entry, "Background");
+            if choice.next.is_none() && !choice.current
+                && let Some(background) = entry.path_named("Background")
+                && let Ok(bound) = instance.control(entry, background)
+            {
+                bound.enabled = Some(false);
             }
         })?;
         let item = format!("{PICKER}:{at}");
         plan.text(&item, "Option", Ok(name.clone()));
         let mut views = BTreeMap::new();
         let mut overrides = BTreeMap::new();
-        if let Some(background) = find_direct(entry, "Background") {
+        let targets = [Some(entry), entry.path_named("Background")];
+        for target in targets.into_iter().flatten() {
             if let Some(next) = &choice.next {
-                views.insert(background.path.clone(), next.clone());
+                views.insert(target.path.clone(), next.clone());
             }
             if !matches!(choice.entry, Entry::Group(_)) {
-                overrides.insert(background.path.clone(), choice_tooltip(choice, name, choose));
+                overrides.insert(target.path.clone(), choice_tooltip(choice, name.clone(), choose));
             }
         }
         plan.sub_windows.push(ComposedSubWindow {

@@ -1038,6 +1038,7 @@ pub struct ComposedPlan {
     pub art_label: Option<String>,
     pub view_links: BTreeMap<String, String>,
     pub view_labels: BTreeMap<String, String>,
+    pub covers: Vec<(usize, [f32; 4])>,
     scroll: BTreeMap<String, f32>,
     scrollbars: Vec<ComposedSubWindow>,
     text: Vec<GameWindowText>,
@@ -1949,6 +1950,7 @@ fn paint_ordered_regions(
     part_paths: &[&str],
     main: Vec<GameWindowRegion>,
     mut subs: Vec<(usize, Vec<GameWindowRegion>)>,
+    covers: &[(usize, [f32; 4])],
 ) -> Vec<GameWindowRegion> {
     let mut last_part: HashMap<&str, usize> = HashMap::with_capacity(part_paths.len());
     for (index, path) in part_paths.iter().enumerate() {
@@ -1965,7 +1967,11 @@ fn paint_ordered_regions(
         placed.extend(regions.into_iter().map(|region| (at, 0, region)));
     }
     placed.sort_by_key(|(slot, rank, _)| (*slot, *rank));
-    placed.into_iter().map(|(_, _, region)| region).collect()
+    let covered = |slot: usize, [x, y, w, h]: [f32; 4]| {
+        let centre = [x + w / 2.0, y + h / 2.0];
+        covers.iter().any(|&(above, [cx, cy, cw, ch])| slot < above && centre[0] >= cx && centre[0] < cx + cw && centre[1] >= cy && centre[1] < cy + ch)
+    };
+    placed.into_iter().filter(|(slot, _, region)| !covered(*slot, region.rect)).map(|(_, _, region)| region).collect()
 }
 
 fn format_refusals(refusals: &[native_gui::Refusal]) -> String {
@@ -3042,7 +3048,8 @@ impl Service {
             })
             .collect();
         let part_paths: Vec<&str> = layout.parts.iter().map(|part| part.path.as_str()).collect();
-        let mut regions = paint_ordered_regions(&part_paths, main_regions, sub_region_groups);
+        let covers: Vec<(usize, [f32; 4])> = plan.covers.iter().map(|&(above, [x, y, w, h])| (above, [x - extent_origin[0], y - extent_origin[1], w, h])).collect();
+        let mut regions = paint_ordered_regions(&part_paths, main_regions, sub_region_groups, &covers);
         for mut region in std::mem::take(&mut plan.extra_regions) {
             shift_region(&mut region, extent_origin);
             regions.push(region);

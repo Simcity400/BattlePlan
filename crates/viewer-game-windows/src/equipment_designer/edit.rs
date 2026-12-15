@@ -104,7 +104,8 @@ pub fn allowed(rule: &ModuleSlot, module_category: &[u8]) -> bool {
 
 fn chain_root<'a>(database: &'a Database, module: &'a str) -> &'a str {
     let mut at = module;
-    for _ in 0..64 {
+    let mut seen = BTreeSet::new();
+    while seen.insert(at) {
         match database.module_design(at).map(|design| design.parent.as_slice()).filter(|parent| !parent.is_empty()).and_then(|parent| std::str::from_utf8(parent).ok()) {
             Some(parent) if database.module_design(parent).is_some() => at = parent,
             _ => break,
