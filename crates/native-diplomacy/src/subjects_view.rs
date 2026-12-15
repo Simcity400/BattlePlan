@@ -25,7 +25,7 @@ pub const LEVEL_NAMES: OptionSpec = OptionSpec { name: "names", label: "Level Na
 
 pub const LEVEL: &str = "Level";
 pub const STATUS: &str = "Status";
-pub const LEVEL_UNNAMED: &str = "This autonomy level's name is not recorded at this hour";
+pub const LEVEL_UNNAMED: &str = "No name for this autonomy level at this hour";
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so it cannot filter by country.";
 const UNREASONED: &str = "The recording gives no reason.";
