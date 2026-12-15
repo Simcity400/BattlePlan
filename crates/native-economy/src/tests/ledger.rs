@@ -384,10 +384,9 @@ fn a_request_withdrawn_between_two_reads_takes_its_terms_from_the_copy_made_as_i
     let tips: Vec<(String, String)> = model.rows().info(0).tips.iter().map(|tip| (tip.label.to_string(), tip_text(tip))).collect();
     let fixed = ["Contract ID", "Totals At", "Events In Range", "First Seen", "Requested", "Started", "Ended"];
     let items: Vec<&(String, String)> = tips.iter().filter(|(label, _)| !fixed.contains(&label.as_str())).collect();
-    assert_eq!(items.len(), 4, "a request of two designs prices each and gives each one's progress: {tips:?}");
-    assert!(tips.iter().any(|(label, text)| label == "Korr pattern rifle Mk 2" && text == "0 / 2"), "delivered out of the units its terms ask for that design: {tips:?}");
-    let unpriced = model.rows().info(0).tips.iter().find(|tip| &*tip.label == "Price (Korr pattern rifle Mk 2)").map(|tip| tip.figure.clone());
-    assert!(matches!(unpriced, Some(widget_models::table::TipFigure::Value(Value::NotRecorded(why), _)) if why.as_str() == ledger::COPIED_TERMS), "a copy with no price says it holds none: {tips:?}");
+    assert_eq!(items.len(), 2, "a request of two designs gives each one line: {tips:?}");
+    assert!(tips.iter().any(|(label, text)| label == "Korr pattern rifle Mk 2" && text == "0 / 2"), "delivered out of the units its terms ask for that design, and no price where the copy holds none: {tips:?}");
+    assert!(!tips.iter().any(|(label, _)| label == "Price"), "several designs price on their own lines: {tips:?}");
     let mut old = dataset_fixtures::log(&withdrawn_within_the_hour(false), Registration::Stream(&DATASET), &instance());
     let page = old.page(3, all());
     assert!(matches!(value(&page.rows[0].occurrence.cells[ledger::CONTRACTED]), Value::NotRecorded(why) if why.as_str() == ledger::NO_TERMS), "a recording made before the copy keeps saying its terms were not recorded");
@@ -496,7 +495,7 @@ fn a_designs_progress_counts_its_certified_total_as_the_contract_does() {
         snapshot(synthetic, TableId::LexicalTokens, &lexical());
         snapshot(synthetic, TableId::CountryAppearance, &appearance());
         snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
-        snapshot(synthetic, TableId::MarketContractTerms, &[terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000), (OWN_NAME, 300_000)], &[])]);
+        snapshot(synthetic, TableId::MarketContractTerms, &[replay_data::rows::MarketContractTermsRow { prices: pool(&[(SUFFIXED, 1_250_000)]), ..terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000), (OWN_NAME, 300_000)], &[]) }]);
         let h = i32::try_from(hour).unwrap();
         let events = if hour == 2 { vec![MarketEventRow { variant: SUFFIXED, amount_raw: 100_000, total_raw: 400_000, flags: 0x80, ..event(1, h, SALE, KRR, MNN, 20) }] } else { Vec::new() };
         snapshot(synthetic, TableId::MarketEvents, &events);
@@ -506,6 +505,15 @@ fn a_designs_progress_counts_its_certified_total_as_the_contract_does() {
     let page = baked.page(3, all());
     let model = table(&page, labels(&campaign, 3), &[]);
     let tips: Vec<(String, String)> = model.rows().info(0).tips.iter().map(|tip| (tip.label.to_string(), tip_text(tip))).collect();
-    assert!(tips.iter().any(|(label, text)| label == "Korr pattern rifle Mk 2" && text == "4 / 5"), "a contract open when recording began counts the design's certified total, not only the delivery read: {tips:?}");
-    assert!(tips.iter().any(|(_, text)| text == "0 / 3"), "and the design nothing was delivered of yet: {tips:?}");
+    assert!(tips.iter().any(|(label, text)| label == "Korr pattern rifle Mk 2" && text == "4 / 5 \u{b7} 12.5 CIC"), "a contract open when recording began counts the design's certified total, not only the delivery read, beside its price: {tips:?}");
+    assert!(tips.iter().any(|(_, text)| text == "0 / 3"), "and the design nothing was delivered of yet, with no price where the terms hold none: {tips:?}");
+
+    let mut twins = page.clone();
+    let sale = &mut twins.rows[0].occurrence;
+    let mut twin = sale.children.iter().find(|child| named(&child.cells[ledger::STATUS]) == Some(ledger::TERMS)).expect("a Terms row").clone();
+    twin.cells[ledger::DESIGN] = Cell::Value(Value::known(Fixed::from(7_777)));
+    sale.children.insert(1, twin);
+    let model = table(&twins, labels(&campaign, 3), &[]);
+    let labels_shown: Vec<String> = model.rows().info(0).tips.iter().map(|tip| tip.label.to_string()).filter(|label| label.starts_with("Korr pattern rifle Mk 2")).collect();
+    assert_eq!(labels_shown, ["Korr pattern rifle Mk 2 (1)", "Korr pattern rifle Mk 2 (2)"], "two designs of one name are told apart");
 }

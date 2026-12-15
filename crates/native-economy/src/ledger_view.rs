@@ -145,14 +145,21 @@ fn lifecycle(o: &Occurrence, hour: i32) -> Vec<TipLine> {
     }
     let items: Vec<&Child> = o.children.iter().filter(|child| is_terms(child)).collect();
     let price = Format::Number(NumberFormat::new(FIXED5).unit("CIC"));
-    for item in &items {
-        let label = if items.len() > 1 { format!("Price ({})", item_name(item)) } else { "Price".to_owned() };
-        tips.push(TipLine::value(label, value(&item.cells[ledger::PRICE]), price.clone()));
-    }
-    if items.len() > 1 {
-        for item in &items {
-            let progress = format!("{} / {}", widget_data::fact::printed(&delivered_of(o, item), &amount).drawn, widget_data::fact::printed(&value(&item.cells[ledger::CONTRACTED]), &amount).drawn);
-            tips.push(TipLine::text(item_name(item), Text::new(progress).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known)));
+    if let [item] = items.as_slice() {
+        tips.push(TipLine::value("Price", value(&item.cells[ledger::PRICE]), price));
+    } else if !items.is_empty() {
+        let names: Vec<String> = items.iter().map(|item| item_name(item)).collect();
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for (item, name) in items.iter().zip(&names) {
+            let repeated = names.iter().filter(|other| *other == name).count() > 1;
+            let nth = seen.entry(name.as_str()).and_modify(|n| *n += 1).or_insert(1);
+            let label = if repeated { format!("{name} ({nth})") } else { name.clone() };
+            let mut line = format!("{} / {}", widget_data::fact::printed(&delivered_of(o, item), &amount).drawn, widget_data::fact::printed(&value(&item.cells[ledger::CONTRACTED]), &amount).drawn);
+            let agreed = value(&item.cells[ledger::PRICE]);
+            if agreed.measured().is_some() {
+                line = format!("{line} \u{b7} {}", widget_data::fact::printed(&agreed, &price).drawn);
+            }
+            tips.push(TipLine::text(label, Text::new(line).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known)));
         }
         return tips;
     }
