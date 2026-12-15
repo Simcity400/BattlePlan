@@ -556,7 +556,7 @@ fn designs_campaign() -> Campaign {
         ];
         snapshot(synthetic, TableId::ProducedValues, &rows);
     });
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(DEFS))), ..Facts::default() };
     Campaign { recording, stretches: vec![(0, 0, 10)], span: Span::new(0, 10).unwrap(), facts, witnessed: BTreeMap::new() }
 }
 
@@ -1231,7 +1231,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let sides = [Side::Read(holders), Side::Read(Arc::new(h0.clone())), Side::Read(Arc::new(types[&BASE_HOUR].clone()))];
     let beside = Beside::new(time.beside(), &sides);
     let time_opts = time.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
-    assert_eq!(time.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["country", "endLabels", "legend", widget_data::legend_toggle::OPTION], "the legend chooses the types shown");
+    assert_eq!(time.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["country", "measure", "endLabels", "legend", widget_data::legend_toggle::OPTION], "the Measure switch chooses stock or share, and the legend the types shown");
     let Program::TimeChart(stepping) = time.program else { panic!("expected time chart") };
     let chart = (stepping.project)(&time_opts, &sl, &beside, 3).unwrap();
     let name_col = widget_models::time_chart::LOOK_COLS.name;

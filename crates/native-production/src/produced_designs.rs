@@ -171,7 +171,7 @@ impl Designs {
         }
     }
 
-    pub fn refusal(t: &Tables<'_>) -> Option<String> {
+    pub fn refusal(t: &Tables<'_>) -> Option<widget_data::missing::Missing> {
         [&t.totals, &t.coverage, &t.countries].into_iter().find(|input| !input.complete() && !input.never_recorded()).map(In::refusal)
     }
 
