@@ -604,7 +604,7 @@ impl Fold {
                     changed_cells.extend(part);
                 }
             } else if dirty.len() >= 4096 {
-                let chunk_len = ((texels.len().div_ceil(12).max(4096) + 63) & !63).max(64);
+                let chunk_len = 8_192usize;
                 let dirty_bits = dirty.bits();
                 let parts: Vec<Vec<u32>> = viewer_runtime::parallel::map_chunks_mut(
                     texels,

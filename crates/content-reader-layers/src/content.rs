@@ -4376,7 +4376,7 @@ impl ResolvedLayers {
                 Ok(ResolvedItem::Fallback(out_idx))
             }
         };
-        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 64 {
+        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 4_096 {
             let indexed: Vec<(usize, &P)> = paths.iter().enumerate().collect();
             crate::parallel::map(&indexed, |&(out_idx, raw_path)| {
                 resolve_one(out_idx, raw_path.as_ref())

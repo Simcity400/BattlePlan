@@ -673,26 +673,38 @@ impl IconContent {
     ) -> io::Result<Self> {
         let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let layers = Arc::new(content.layers.clone());
-        let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
         let mut warnings = Vec::new();
         let tables = engine_executable::executable_tables::current();
-        let (pools_res, enablers_res, ()) = std::thread::scope(|scope| {
+        let (default_map_res, pools_res, enablers_res, (sprites_ms, enablers_ms, pools_ms)) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_sprites = spawn(scope, || {
+                let t = prof_t0.map(|_| std::time::Instant::now());
                 let _ = base_definitions.sprite_declared("GFX_equipment_unknown");
+                t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)
             });
             let t_enablers = spawn(scope, || {
-                engine_executable::executable_tables::scope(tables, || load_enablers(&content, &language))
+                let t = prof_t0.map(|_| std::time::Instant::now());
+                let res = engine_executable::executable_tables::scope(tables, || load_enablers(&content, &language));
+                (res, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
             });
-            let pools = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)
-                .and_then(|names| equipment_graphics::Content::load(&layers, &names));
-            (pools, join(t_enablers), join(t_sprites))
+            let tp = prof_t0.map(|_| std::time::Instant::now());
+            let default_map = content_reader_key_names::terrain::read_default_map(&layers);
+            let pools = match &default_map {
+                Ok(dm) => equipment_graphics::Names::read(&layers, dm, &mut warnings)
+                    .and_then(|names| equipment_graphics::Content::load(&layers, &names)),
+                Err(_) => Ok(equipment_graphics::Content::default()),
+            };
+            let p_ms = tp.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+            let (e_res, e_ms) = join(t_enablers);
+            let s_ms = join(t_sprites);
+            (default_map, pools, e_res, (s_ms, e_ms, p_ms))
         });
+        let default_map = default_map_res?;
         let pools = pools_res?;
         if let Some(t0) = prof_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if ms >= 15.0 {
-                eprintln!("[PROF equip-icon] {:.1}ms (pools+sprites+enablers parallel)", ms);
+            if ms >= 4.0 {
+                eprintln!("[PROF equip-icon] {:.1}ms (sprites={:.1} enablers={:.1} pools={:.1})", ms, sprites_ms, enablers_ms, pools_ms);
             }
         }
         let dlc = layers.dlc_names()?;

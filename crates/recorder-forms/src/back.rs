@@ -2620,7 +2620,15 @@ fn resolve_one_row(
                 return Ok(Some(false));
             }
         } else {
-            if let Some(hit) = lookup_raw_cache(raw_guard, local_cache, bytes) {
+            let skip_raw_cache = ctx.cache_mode == RawCacheMode::LeaderCareer
+                && bytes.len() >= 4
+                && bytes[0] == 5
+                && bytes[1] < 128
+                && bytes[2] == 0
+                && bytes[3] == 0;
+            if !skip_raw_cache
+                && let Some(hit) = lookup_raw_cache(raw_guard, local_cache, bytes)
+            {
                 if ctx.cache_mode == RawCacheMode::ActiveIdeas && hit.is_none() {
                     if !ctx.facts.show_hidden {
                         return Ok(None);
@@ -2670,15 +2678,21 @@ fn resolve_one_row(
                 }
                 RawCacheMode::LeaderCareer => {
                     let out = (resolver.resolve)(ctx.facts, key.as_str(), Some(&decoded), ctx.hour);
-                    let cells_arc = match out {
-                        Some(dataset::keyed::Named::Cells(found)) => Some(Arc::from(found)),
-                        _ => None,
-                    };
                     let pure = native_land::leader_career::is_pure_key(&decoded);
                     if pure {
+                        let cells_arc = match out {
+                            Some(dataset::keyed::Named::Cells(found)) => Some(Arc::from(found)),
+                            _ => None,
+                        };
                         cache_insert(local_cache, pending, bytes, cells_arc.clone());
+                        filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, ctx.hour, ctx.facts, shared);
+                    } else {
+                        let slice = match &out {
+                            Some(dataset::keyed::Named::Cells(found)) => Some(found.as_slice()),
+                            _ => None,
+                        };
+                        filled.fill_pure_cached(naming, key.as_str(), slice, held, ctx.hour, ctx.facts, shared);
                     }
-                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, ctx.hour, ctx.facts, shared);
                     return Ok(Some(!pure));
                 }
                 RawCacheMode::ProductionLines => {
