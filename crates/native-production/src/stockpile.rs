@@ -363,6 +363,8 @@ impl Stockpile {
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
+        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let t0 = prof.then(std::time::Instant::now);
         let holders = at.holders();
         let (archetypes, lexical, links, stock, lines, logistics) =
             (at.input(ARCHETYPES), at.input(LEXICAL), at.input(LINKS), at.input(STOCK), at.input(PROD_LINES), at.input(LOGISTICS));
@@ -468,11 +470,13 @@ impl Stockpile {
             }
         }
 
+        let t1 = prof.then(std::time::Instant::now);
         if lexical.complete() && (self.convoy_types.is_none() || stirred(&lexical)) {
             self.convoy_types = Some(self.convoy_types(&lexical));
         }
         let convoy_types = self.convoy_types.clone().unwrap_or_default();
         self.add_convoy_pools(at, &convoy_types, &mut by_country);
+        let t2 = prof.then(std::time::Instant::now);
 
         self.shown.clear();
         let mut live_series: BTreeMap<u64, Reading> = BTreeMap::new();
@@ -501,6 +505,7 @@ impl Stockpile {
                 batch_art.insert(v, design.art_cell());
             }
         }
+        let t3 = prof.then(std::time::Instant::now);
 
         let mut type_name_cache: std::collections::HashMap<u32, TextValue> = std::collections::HashMap::new();
         let mut type_art_cache: std::collections::HashMap<(u32, Option<&str>), Cell> = std::collections::HashMap::new();
@@ -600,6 +605,7 @@ impl Stockpile {
             }
         }
         self.shown.set_sorted(shown_rows);
+        let t4 = prof.then(std::time::Instant::now);
 
         if let Some(why) = stock_refusal {
             self.series.dark(Dark::Blind(Arc::from(why)));
@@ -619,6 +625,21 @@ impl Stockpile {
         let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
         self.shown.populate(Population { unplaced, refused, ..Population::default() });
+        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (t0, t1, t2, t3, t4) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 10.0 {
+                eprintln!(
+                    "[PROF stockpile] {:.1}ms (scan={:.1} conv={:.1} batch={:.1} rows={:.1} series={:.1}) h={}",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t4.duration_since(t3).as_secs_f64() * 1000.0,
+                    t4.elapsed().as_secs_f64() * 1000.0,
+                    at.hour,
+                );
+            }
+        }
     }
 }
 

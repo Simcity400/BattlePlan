@@ -329,12 +329,65 @@ enum LazyEnablers {
     },
 }
 
+fn eval_static_enabler_item(
+    item: &content_reader_parser::parser::Item,
+    dlcs: &BTreeSet<String>,
+) -> Option<bool> {
+    use content_reader_parser::parser::Operator;
+    if item.operator != Operator::Equals {
+        return None;
+    }
+    let key = std::str::from_utf8(item.key.as_deref()?).ok()?;
+    if key.eq_ignore_ascii_case("has_dlc") {
+        let dlc = item.value.scalar_str()?;
+        return Some(dlcs.contains(dlc));
+    }
+    if key.eq_ignore_ascii_case("always") {
+        return content_reader_parser::parser::read_bool(item.value.scalar()?);
+    }
+    if key.eq_ignore_ascii_case("and") || key.eq_ignore_ascii_case("hidden_trigger") {
+        return eval_static_enabler_all(item.value.items()?, dlcs);
+    }
+    if key.eq_ignore_ascii_case("or") {
+        return eval_static_enabler_any(item.value.items()?, dlcs);
+    }
+    if key.eq_ignore_ascii_case("not") {
+        return eval_static_enabler_any(item.value.items()?, dlcs).map(|v| !v);
+    }
+    None
+}
+
+fn eval_static_enabler_all(
+    items: &[content_reader_parser::parser::Item],
+    dlcs: &BTreeSet<String>,
+) -> Option<bool> {
+    let mut out = true;
+    for item in items {
+        let v = eval_static_enabler_item(item, dlcs)?;
+        out &= v;
+    }
+    Some(out)
+}
+
+fn eval_static_enabler_any(
+    items: &[content_reader_parser::parser::Item],
+    dlcs: &BTreeSet<String>,
+) -> Option<bool> {
+    let mut out = false;
+    for item in items {
+        let v = eval_static_enabler_item(item, dlcs)?;
+        out |= v;
+    }
+    Some(out)
+}
+
 impl LazyEnablers {
     fn get(&self) -> Result<&Enablers, String> {
         match self {
             Self::Ready(enablers) => Ok(enablers),
             Self::Deferred { cell, content, language, tables } => cell
                 .get_or_init(|| {
+                    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
                     engine_executable::executable_tables::scope(*tables, || {
                         let layers = &content.layers;
                         let _loading = layers.loading();
@@ -345,8 +398,14 @@ impl LazyEnablers {
                         let enablers_key = hasher.finish();
                         let res = layers
                             .cached_serde("military", "tech_enablers", 1, enablers_key, |layers| {
+                                let dlcs = layers.dlc_names().ok();
                                 let scripted_cell = std::cell::OnceCell::new();
                                 content_reader_military::technology::read_enablers(layers, |limit| {
+                                    if let Some(dlcs) = dlcs.as_ref()
+                                        && let Some(decided) = eval_static_enabler_all(limit, dlcs)
+                                    {
+                                        return Ok(decided);
+                                    }
                                     let scripted = scripted_cell
                                         .get_or_init(|| {
                                             dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
@@ -366,6 +425,12 @@ impl LazyEnablers {
                         drop(_loading);
                         if !layers.is_loading() {
                             layers.release_caches();
+                        }
+                        if let Some(t0) = prof_t0 {
+                            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                            if ms >= 5.0 {
+                                eprintln!("[PROF equip-enablers] {:.1}ms", ms);
+                            }
                         }
                         res
                     })

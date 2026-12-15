@@ -121,7 +121,23 @@ fn query_digest<T: std::hash::Hash>(query: &T) -> [u8; 16] {
 
 pub(crate) struct ResolvedDesign {
     design: Design,
-    shared: Arc<SharedKey>,
+    shared: std::sync::OnceLock<Arc<SharedKey>>,
+}
+
+impl ResolvedDesign {
+    fn new(design: Design, shared: Arc<SharedKey>) -> Self {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(shared);
+        Self { design, shared: cell }
+    }
+
+    fn without_key(design: Design) -> Self {
+        Self { design, shared: std::sync::OnceLock::new() }
+    }
+
+    fn ensure_shared(&self, make: impl FnOnce() -> Arc<SharedKey>) -> &Arc<SharedKey> {
+        self.shared.get_or_init(make)
+    }
 }
 
 #[derive(Default)]
@@ -343,6 +359,21 @@ impl SharedDesignCache {
         let made = definitions.equipment_category(equipment).and_then(|token| Category::of_type(token.as_deref(), false));
         let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.category_cache.entry(key).or_insert_with(|| made.clone()).clone()
+    }
+
+    fn icon(&self, definitions: &Definitions, query: &VariantIconQuery) -> Result<Option<Picture>, String> {
+        {
+            let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = guard.icon_cache.get(query) {
+                return cached.clone();
+            }
+        }
+        let made = definitions.variant_icon(query);
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.icon_cache.len() >= SHARED_RESOLVED_LIMIT {
+            guard.icon_cache.clear();
+        }
+        guard.icon_cache.entry(query.clone()).or_insert_with(|| made.clone()).clone()
     }
 }
 
@@ -701,13 +732,22 @@ impl Designs {
     }
 
     pub fn design_keyed(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Design, NameKey) {
-        let entry = self.held(at, holders, variant);
-        (entry.design.clone(), entry.shared.key())
+        let (design, shared) = self.design_shared(at, holders, variant);
+        (design, shared.key())
     }
 
     pub fn design_shared(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Design, Arc<SharedKey>) {
-        let entry = self.held(at, holders, variant);
-        (entry.design.clone(), Arc::clone(&entry.shared))
+        if let Some((entry, _)) = self.memo.get(&variant)
+            && let Some(shared) = entry.shared.get()
+        {
+            return (entry.design.clone(), Arc::clone(shared));
+        }
+        let (entry, digest, token, slots) = self.resolve_entry(at, holders, variant);
+        self.index_variant(variant, token, slots);
+        let shared = Arc::clone(entry.shared.get().expect("resolve_entry initializes shared key"));
+        let design = entry.design.clone();
+        self.memo.insert(variant, (entry, digest));
+        (design, shared)
     }
 
     fn resolve_design(&self, query: &DesignQuery) -> Design {
@@ -719,7 +759,7 @@ impl Designs {
         let name = cache.name(&self.names, name_query);
         let short = shown_text(&name).unwrap_or("Equipment").to_owned();
         let (picture, entry) = match picked {
-            Picked::Asked(query) => (self.definitions.variant_icon(query).map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry),
+            Picked::Asked(query) => (cache.icon(&self.definitions, query).map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry),
             Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
         };
         let category = match picked {
@@ -743,15 +783,22 @@ impl Designs {
     fn resolve_entry(&self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>) {
         let (query, token, slots, designer_id, owner_id) = self.query(at, holders, variant);
         let digest = query_digest(&query);
-        let entry = match self.definitions.design_cache().get_resolved(&self.names, &query) {
-            Some(entry) => entry,
+        let cache = self.definitions.design_cache();
+        let entry = match cache.get_resolved(&self.names, &query) {
+            Some(entry) => {
+                entry.ensure_shared(|| {
+                    let designer_k = designer_id.and_then(|id| cache.designer_key_for(&self.facts, id));
+                    let owner_k = owner_id.and_then(|id| cache.owner_key_for(&self.facts, id));
+                    SharedKey::new(query.key_with(designer_k, owner_k))
+                });
+                entry
+            }
             None => {
                 let design = self.resolve_design(&query);
-                let cache = self.definitions.design_cache();
                 let designer_k = designer_id.and_then(|id| cache.designer_key_for(&self.facts, id));
                 let owner_k = owner_id.and_then(|id| cache.owner_key_for(&self.facts, id));
                 let shared = SharedKey::new(query.key_with(designer_k, owner_k));
-                let fresh = Arc::new(ResolvedDesign { design, shared });
+                let fresh = Arc::new(ResolvedDesign::new(design, shared));
                 cache.put_resolved(&self.names, query, fresh)
             }
         };
@@ -1348,26 +1395,13 @@ impl Designs {
                     icon_map.insert(k, v);
                 }
                 let mut query_local: FastMap<DesignQuery, Arc<ResolvedDesign>> = HashMap::with_capacity_and_hasher(all_missed.len(), FastHash);
-                for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in all_missed {
+                for (variant, fp_opt, query, digest, token, slots, _designer_id, _owner_id) in all_missed {
                     if let Some(hit) = query_local.get(&query) {
                         resolved.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
                         continue;
                     }
                     let design = this.resolve_design_with_locals(&query, &mut name_map, &mut cat_map, &mut icon_map);
-                    let designer_k = designer_id.and_then(|id| {
-                        designer_map_ref
-                            .get(&id)
-                            .map(|(_, k, _)| k.clone())
-                            .or_else(|| cache.designer_key_for(&this.facts, id))
-                    });
-                    let owner_k = owner_id.and_then(|id| {
-                        owner_map_ref
-                            .get(&id)
-                            .map(|(_, k, _)| k.clone())
-                            .or_else(|| cache.owner_key_for(&this.facts, id))
-                    });
-                    let shared = SharedKey::new(query.key_with(designer_k, owner_k));
-                    let entry = Arc::new(ResolvedDesign { design, shared });
+                    let entry = Arc::new(ResolvedDesign::without_key(design));
                     query_local.insert(query.clone(), Arc::clone(&entry));
                     resolved.push((variant, Some(query), fp_opt, entry, digest, token, slots));
                 }
@@ -1657,9 +1691,33 @@ pub fn design_of_cached(names: &Arc<Names>, definitions: &Definitions, query: &D
     if let Some(hit) = shared_cache.get_resolved(names, query) {
         return hit.design.clone();
     }
-    let design = design_of(names, definitions, query);
-    let shared = SharedKey::new(query.key());
-    shared_cache.put_resolved(names, query.clone(), Arc::new(ResolvedDesign { design: design.clone(), shared }));
+    let (name_query, picked) = match query {
+        DesignQuery::Missing(why) => return Design::missing(why),
+        DesignQuery::Read { name, picture } => (name, picture),
+    };
+    let name = shared_cache.name(names, name_query);
+    let short = shown_text(&name).unwrap_or("Equipment").to_owned();
+    let (picture, entry) = match picked {
+        Picked::Asked(icon_q) => (shared_cache.icon(definitions, icon_q).map(|picture| picture.ok_or_else(|| no_picture(&icon_q.equipment))), &icon_q.entry),
+        Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
+    };
+    let category = match picked {
+        Picked::Asked(icon_q) => shared_cache.category(definitions, &icon_q.equipment, icon_q.capital),
+        Picked::Unpictured { equipment, capital, .. } => shared_cache.category(definitions, equipment, *capital),
+        Picked::Unasked { why, .. } => Err(why.clone()),
+    };
+    let art = match picture {
+        Ok(Ok(Picture::Sprite(name))) => art::equipment(EquipmentIcon::Sprite(&name), short),
+        Ok(Ok(Picture::Path(path))) => art::equipment(EquipmentIcon::Path(&path), short),
+        Ok(Err(none)) => art::equipment(EquipmentIcon::Unresolved(&none), short),
+        Err(why) => match entry {
+            RecordedIcon::Sprite(name) if usable(name) => art::equipment(EquipmentIcon::Sprite(name), short),
+            RecordedIcon::Path(path) if usable(path) => art::equipment(EquipmentIcon::Path(path), short),
+            _ => art::equipment(EquipmentIcon::Unresolved(&why), short),
+        },
+    };
+    let design = Design { name, art, category };
+    shared_cache.put_resolved(names, query.clone(), Arc::new(ResolvedDesign::without_key(design.clone())));
     design
 }
 

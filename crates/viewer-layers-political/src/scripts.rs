@@ -359,6 +359,8 @@ impl Evaluating {
         if restart {
             self.chain = Some(Chain { request: job.request, content: Arc::downgrade(assets), country: job.choice.country.clone(), hour: frame.hour, cycle: Cycle::new(frame.branch, ours), icons: IconCache::default() });
         }
+        let prof_raids = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let t_r0 = prof_raids.then(Instant::now);
         let world = match learning(missed, || World::new(frame, assets.trigger_content.facts()).map(|w| w.with_name_indexes(&self.name_indexes))) {
             Ok(world) => world,
             Err(reason) => {
@@ -368,8 +370,11 @@ impl Evaluating {
                 return unavailable_raids(frame, if job.campaign { ours } else { 0 }, reason.to_string());
             }
         };
+        let t_r1 = prof_raids.then(Instant::now);
         let paths = learning(missed, || HourPaths::new(assets, frame));
+        let t_r2 = prof_raids.then(Instant::now);
         let layer = learning(missed, || HourLayer::new(assets, &world, ours, &paths));
+        let t_r3 = prof_raids.then(Instant::now);
         let chain = self.chain.as_mut().expect("started above");
         let mut cycle = match chain.cycle.clone() {
             cycle if cycle.ours() == ours && cycle.branch() == frame.branch => cycle,
@@ -387,7 +392,24 @@ impl Evaluating {
             }
             layer.icons(&cycle, &mut chain.icons)
         });
+        let t_r4 = prof_raids.then(Instant::now);
         let notes = learning(missed, || raid_notes(frame, ours));
+        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (t_r0, t_r1, t_r2, t_r3, t_r4) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 5.0 {
+                eprintln!(
+                    "[PROF raids-eval] {:.1}ms (world={:.1} paths={:.1} layer={:.1} cycle_icons={:.1} notes={:.1}) h={} whole={}",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t4.duration_since(t3).as_secs_f64() * 1000.0,
+                    t4.elapsed().as_secs_f64() * 1000.0,
+                    frame.hour,
+                    job.whole,
+                );
+            }
+        }
         if !missed.is_empty() {
             chain.icons = IconCache::default();
             return (None, None, false);
@@ -536,10 +558,15 @@ impl Scripts {
 
     pub fn new(held: Held) -> Self {
         use replay_data::rows::{
-            LexicalTokenRow, ProjectRow, ResearchTechnologyRow, TechnologyDefinitionRow, mask,
+            BuildingRow, CountryBuildingResourceRow, LexicalTokenRow, ProjectRow,
+            ResearchTechnologyRow, StateBaseResourceRow, TechnologyDefinitionRow, mask,
         };
         let mut needs = Vec::new();
         joined(&mut needs, [
+            (TableId::Countries, u64::MAX),
+            (TableId::CountryLinks, u64::MAX),
+            (TableId::Provinces, u64::MAX),
+            (TableId::States, u64::MAX),
             (TableId::LocalPlayer, u64::MAX),
             (TableId::RaidPathDistances, u64::MAX),
             (TableId::RaidCountries, u64::MAX),
@@ -548,12 +575,58 @@ impl Scripts {
             (TableId::Raids, u64::MAX),
             (TableId::RaidPlayerAllowedTypes, u64::MAX),
             (TableId::RaidTargets, u64::MAX),
+            (TableId::RaidAirSites, u64::MAX),
             (TableId::ScriptVariables, u64::MAX),
             (TableId::ScriptVariableNames, u64::MAX),
+            (TableId::ScriptFlags, u64::MAX),
+            (TableId::Politics, u64::MAX),
+            (TableId::PoliticalParties, u64::MAX),
+            (TableId::CountryAppearance, u64::MAX),
+            (TableId::CountryCommandPower, u64::MAX),
+            (TableId::CountryCounterInputs, u64::MAX),
+            (TableId::CountryStabilityInputs, u64::MAX),
+            (TableId::FactionMembers, u64::MAX),
+            (TableId::GlobalSavedEventTargets, u64::MAX),
+            (TableId::CountryWars, u64::MAX),
+            (TableId::CountryCivilWars, u64::MAX),
+            (TableId::WarRelations, u64::MAX),
+            (TableId::Subjects, u64::MAX),
             (TableId::LexicalTokens, mask::<LexicalTokenRow>(&["literal"])),
+            (TableId::UnitLeaders, u64::MAX),
+            (TableId::UnitLeaderTraits, u64::MAX),
+            (TableId::Characters, u64::MAX),
+            (TableId::CharacterRoleTraits, u64::MAX),
+            (TableId::CharacterOperatives, u64::MAX),
+            (TableId::CountryRetiredCharacters, u64::MAX),
+            (TableId::CompletedFocuses, u64::MAX),
+            (TableId::ModifierDefinitions, u64::MAX),
+            (TableId::AdvisorTokens, u64::MAX),
+            (TableId::ReservedCountryNaming, u64::MAX),
+            (TableId::ActiveIdeas, u64::MAX),
+            (TableId::ResourceDefinitions, u64::MAX),
+            (TableId::StateDynamicModifiers, u64::MAX),
+            (TableId::ProvinceBuildings, u64::MAX),
+            (TableId::StateResourceInputs, u64::MAX),
+            (TableId::StateResources, u64::MAX),
+            (TableId::SliceReads, u64::MAX),
+            (TableId::StateBuildings, mask::<BuildingRow>(&["level", "healthy_level"])),
+            (TableId::StateBaseResources, mask::<StateBaseResourceRow>(&["amount"])),
+            (TableId::CountryBuildingResources, mask::<CountryBuildingResourceRow>(&["building", "count", "resource", "amount"])),
+            (TableId::WingEquipment, u64::MAX),
             (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
+            (TableId::Nukes, u64::MAX),
+            (TableId::RaidCooldowns, u64::MAX),
+            (TableId::Divisions, u64::MAX),
+            (TableId::DivisionTemplateIcons, u64::MAX),
+            (TableId::DivisionMovement, u64::MAX),
+            (TableId::AirBases, u64::MAX),
+            (TableId::AirWings, u64::MAX),
+            (TableId::VariantDefinitions, u64::MAX),
             (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
             (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
+            (TableId::NavalBases, u64::MAX),
+            (TableId::RaidEquipment, u64::MAX),
+            (TableId::RaidSpeedInputs, u64::MAX),
         ]);
         Self::with(held, needs)
     }

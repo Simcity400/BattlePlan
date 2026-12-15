@@ -4784,7 +4784,9 @@ impl Viewer {
                     side.on_screen().is_some_and(|on| !on.composing && self.playhead.is_some_and(|p| on.drawn == Some(p.hour)))
                 }));
         if self.for_export() || self.scrubbing {
-            self.hover_rows.end_frame(false);
+            for _ in 0..2 {
+                self.hover_rows.end_frame(false);
+            }
         } else if !self.hover_rows.playing
             && !self.zoom_moving
             && hover_settled

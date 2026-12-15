@@ -93,7 +93,7 @@ fn sort_order(order: &mut Vec<(u128, u32)>) {
     if order.len() <= 1 || order.is_sorted() {
         return;
     }
-    if order.len() < 16_384 || job_priority::usable_processors() < 4 {
+    if order.len() < 131_072 || job_priority::usable_processors() < 4 {
         order.sort_unstable();
         return;
     }
@@ -177,105 +177,51 @@ fn direct_fast_rows(
         TableId::ResearchTechnologies if declared == 1 => {
             let col0 = mirror.resolve(0);
             let mut rows = vec![ResearchTechnologyRow::default(); order.len()];
-            let fill = |src: &[(u128, u32)], dst: &mut [ResearchTechnologyRow]| {
-                for (&(key, slot), out) in src.iter().zip(dst.iter_mut()) {
-                    out.country = (key >> 32) as u32;
-                    out.database_index = key as u32 as i32;
-                    out.classifier = match col0.bits(slot) {
-                        Cell::Value(bits) => bits as u32,
-                        _ => 0,
-                    };
-                }
-            };
-            if order.len() >= 16_384 {
-                let workers = job_priority::usable_processors().min(4).min(order.len() / 4096);
-                if workers > 1 {
-                    let chunk_size = order.len().div_ceil(workers);
-                    std::thread::scope(|scope| {
-                        for (src, dst) in order.chunks(chunk_size).zip(rows.chunks_mut(chunk_size)) {
-                            job_priority::spawn_in(scope, move || fill(src, dst));
-                        }
-                    });
-                } else {
-                    fill(order, &mut rows);
-                }
-            } else {
-                fill(order, &mut rows);
+            for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
+                out.country = (key >> 32) as u32;
+                out.database_index = key as u32 as i32;
+                out.classifier = match col0.bits(slot) {
+                    Cell::Value(bits) => bits as u32,
+                    _ => 0,
+                };
             }
             Some(TableRows::ResearchTechnologies(rows))
         }
         TableId::LexicalTokens if declared == 1 => {
             let col0 = mirror.resolve(0);
             let mut rows = vec![LexicalTokenRow::default(); order.len()];
-            let fill = |src: &[(u128, u32)], dst: &mut [LexicalTokenRow]| -> u64 {
-                let mut untold = 0u64;
-                for (&(key, slot), out) in src.iter().zip(dst.iter_mut()) {
-                    out.token = key as u32;
-                    out.literal = match col0.bits(slot) {
-                        Cell::Value(id) => match mirror.string(id as u32) {
-                            Some(text) => text.to_vec(),
-                            None => {
-                                untold += 1;
-                                Vec::new()
-                            }
-                        },
-                        _ => Vec::new(),
-                    };
-                }
-                untold
-            };
-            if order.len() >= 16_384 {
-                let workers = job_priority::usable_processors().min(4).min(order.len() / 4096);
-                if workers > 1 {
-                    let chunk_size = order.len().div_ceil(workers);
-                    let untold: u64 = std::thread::scope(|scope| {
-                        let mut handles = Vec::with_capacity(workers);
-                        for (src, dst) in order.chunks(chunk_size).zip(rows.chunks_mut(chunk_size)) {
-                            handles.push(job_priority::spawn_in(scope, move || fill(src, dst)));
+            let mut untold = 0u64;
+            for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
+                out.token = key as u32;
+                out.literal = match col0.bits(slot) {
+                    Cell::Value(id) => match mirror.string(id as u32) {
+                        Some(text) => text.to_vec(),
+                        None => {
+                            untold += 1;
+                            Vec::new()
                         }
-                        handles.into_iter().map(|h| h.join().unwrap_or(0)).sum()
-                    });
-                    made.untold += untold;
-                } else {
-                    made.untold += fill(order, &mut rows);
-                }
-            } else {
-                made.untold += fill(order, &mut rows);
+                    },
+                    _ => Vec::new(),
+                };
             }
+            made.untold += untold;
             Some(TableRows::LexicalTokens(rows))
         }
         TableId::Projects if declared == 0x9 => {
             let col0 = mirror.resolve(0);
             let col3 = mirror.resolve(3);
             let mut rows = vec![ProjectRow::default(); order.len()];
-            let fill = |src: &[(u128, u32)], dst: &mut [ProjectRow]| {
-                for (&(key, slot), out) in src.iter().zip(dst.iter_mut()) {
-                    out.owner = (key >> 32) as u32;
-                    out.local_id = key as u32;
-                    out.definition_id = match col0.bits(slot) {
-                        Cell::Value(bits) => bits as u32,
-                        _ => 0,
-                    };
-                    out.completed = match col3.bits(slot) {
-                        Cell::Value(bits) => bits as u8,
-                        _ => 0,
-                    };
-                }
-            };
-            if order.len() >= 8_192 {
-                let workers = job_priority::usable_processors().min(4).min(order.len() / 2048);
-                if workers > 1 {
-                    let chunk_size = order.len().div_ceil(workers);
-                    std::thread::scope(|scope| {
-                        for (src, dst) in order.chunks(chunk_size).zip(rows.chunks_mut(chunk_size)) {
-                            job_priority::spawn_in(scope, move || fill(src, dst));
-                        }
-                    });
-                } else {
-                    fill(order, &mut rows);
-                }
-            } else {
-                fill(order, &mut rows);
+            for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
+                out.owner = (key >> 32) as u32;
+                out.local_id = key as u32;
+                out.definition_id = match col0.bits(slot) {
+                    Cell::Value(bits) => bits as u32,
+                    _ => 0,
+                };
+                out.completed = match col3.bits(slot) {
+                    Cell::Value(bits) => bits as u8,
+                    _ => 0,
+                };
             }
             Some(TableRows::Projects(rows))
         }
