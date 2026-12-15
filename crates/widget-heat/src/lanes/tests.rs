@@ -79,8 +79,9 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activi
     assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Exact));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
     assert_eq!(other.rows[0].value, TipValue::Text(crate::lanes::facts::IDLE.into()), "an hour no run covers reads as no activity");
-    assert_eq!(d.layout.placed(&RowKey::from("11")).unwrap().spoken.1, "None", "and its value column says None, never the dash of a reading not recorded");
-    assert!(d.layout.legend.states.iter().any(|e| e.label == crate::legend::IDLE), "the legend keys the empty track in the word its readout and card use");
+    let idle = &d.layout.placed(&RowKey::from("11")).unwrap().spoken;
+    assert_eq!((idle.1.as_str(), idle.2.as_str()), ("", crate::lanes::facts::IDLE), "its value column is left empty, never a word standing in for a value, and is still spoken");
+    assert!(d.layout.legend.states.iter().any(|e| e.label == crate::legend::IDLE), "the legend keys the empty track in the word its readout speaks");
     let nodes = d.scene.semantics();
     let item = nodes.iter().find(|n| n.role == Role::ListItem && n.name == "English Channel").expect("a lane node");
     assert_eq!(item.value.as_ref().map(|v| v.printed.as_str()), Some("40"));
@@ -790,9 +791,9 @@ proptest! {
             let now = crate::lanes::facts::at_hour(&m, &runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
             let gap = crate::lanes::facts::gap_at(&m, m.hour).is_some();
             if now.is_none() && !gap {
-                prop_assert_eq!(v.printed, crate::lanes::facts::IDLE, "no reading at the playhead is no activity, never Not recorded");
+                prop_assert_eq!((v.printed.as_str(), v.spoken.as_str()), ("", crate::lanes::facts::IDLE), "no reading at the playhead leaves the value empty and is spoken as no activity, never Not recorded");
             } else if let Some(t) = now.as_ref().filter(|_| !gap) {
-                prop_assert!(v.printed == t.printed(&m.spec.0.hidden).0 || v.printed == crate::lanes::facts::IDLE);
+                prop_assert!(v.printed == t.printed(&m.spec.0.hidden).0 || v.printed.is_empty());
             }
         }
     }
@@ -1476,6 +1477,13 @@ fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and
     let hover = (s + 10, d.layout.geo.x(s + 10));
     let card = crate::lanes::family::tooltip(&top, &crate::LanesLayout { hover: Some(hover), ..d.layout }, &LaneTarget::Lane(RowKey::from("10"))).unwrap();
     assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 % · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
+    let control = crate::lanes::model::Score { lane: RowKey::from("10"), start: s, end: None, friendly: known(1_200), enemy: known(3_896) };
+    let said = |state: &str, score: &crate::lanes::model::Score| crate::lanes::scores::state_and_share(state, score);
+    assert_eq!(said("Enemy", &control).as_deref(), Some("Enemy · Share 76%"), "a controlled cell says its state once, then that side's share of the score");
+    assert_eq!(said("Contested", &control).as_deref(), Some("Contested · Enemy 76%"), "a contested cell names the side whose share it gives");
+    let fixed = |raw: i64| widget_core::Value::known(Fixed::from_i64(raw, 5).unwrap());
+    assert_eq!(said("Friendly", &crate::lanes::model::Score { friendly: fixed(250_000), enemy: fixed(0), ..control.clone() }).as_deref(), Some("Friendly · Share 100%"), "a one-sided score of mixed decimals still gives its share");
+    assert_eq!(said("Contested", &crate::lanes::model::Score { friendly: known(0), enemy: known(0), ..control }), None, "no score, no share");
 
     let m = scored(140, true);
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));

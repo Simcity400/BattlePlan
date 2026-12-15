@@ -813,26 +813,22 @@ fn win_rate(cc: &mut CellCx<'_, '_>, won: &Item<'_>, lost: &Item<'_>, rate: &Ite
         cc.missing(field, f, true, left, right);
         return f.drawn.clone();
     }
-    let text = format!("{}\u{2013}{}", fw.drawn, fl.drawn);
+    cc.shown(Field::Won, facts::shown(fw));
+    cc.shown(Field::Lost, facts::shown(fl));
+    cc.shown(Field::Rate, rate.shown());
+    let Some(share) = rate.fraction() else { return String::new() };
+    let text = rate.text().drawn.clone();
     let role = cc.figure_font();
     let ink = cc.primary();
     let tx = cc.right_text(right, &text, role, ink, cc.room());
-    cc.shown(Field::Won, facts::shown(fw));
-    cc.shown(Field::Lost, facts::shown(fl));
     let tw = (tx - left - st.bar_gap).min(st.track_width);
     if tw > 0.0 {
         let y = (cc.mid() - f32::midpoint(st.track_height, 0.0)).round();
-        cc.shown(Field::Rate, rate.shown());
-        match rate.fraction() {
-            Some(share) => {
-                let share = share as f32;
-                let won_r = Rect::from_size(left, y, tw * share, st.track_height);
-                let lost_r = Rect::new(left + tw * share, y, left + tw, y + st.track_height);
-                cc.marks.push(Mark::Fill { rect: Tween::from(won_r), colour: cc.ink(st.positive_mark), radius: 0.0, is_bar: true });
-                cc.marks.push(Mark::Fill { rect: Tween::from(lost_r), colour: cc.ink(st.negative_mark), radius: 0.0, is_bar: true });
-            }
-            None => cc.marks.push(Mark::Rule { rect: Rect::from_size(left, y, tw, st.track_height), role: st.track_ground }),
-        }
+        let share = share as f32;
+        let won_r = Rect::from_size(left, y, tw * share, st.track_height);
+        let lost_r = Rect::new(left + tw * share, y, left + tw, y + st.track_height);
+        cc.marks.push(Mark::Fill { rect: Tween::from(won_r), colour: cc.ink(st.positive_mark), radius: 0.0, is_bar: true });
+        cc.marks.push(Mark::Fill { rect: Tween::from(lost_r), colour: cc.ink(st.negative_mark), radius: 0.0, is_bar: true });
     }
     text
 }
