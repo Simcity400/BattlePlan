@@ -43,7 +43,7 @@ A widget slot can ride another slot's transform (`SceneBuilder::ride`, `Out::rid
 
 ## Frame-cost benchmark
 
-Run the repeatable headless check against a pre-built release `battleplan` binary (built on Boat or locally; the command itself never invokes Cargo):
+Run the repeatable headless check against a pre-built release `battleplan` binary (the command itself never invokes Cargo):
 
 ```
 python tools/dev.py frame-cost --exe <path-to-battleplan.exe> --recording <name-or-file> [--data <all-widgets-template>] [--size 1920x1080] [--scheme dark|light|both] [--igpu] [--cpu] [--hover] [--one-core] [--affinity <hex>...]
