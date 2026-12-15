@@ -8,7 +8,7 @@ use super::{
         RenderContext, designer_database, script_tables, witnessed_rows,
         witnessed_single_key,
     },
-    layout_window, missing_window_refusal, strip_markup,
+    layout_window, missing_window_refusal,
 };
 use super::compose::{
     collect_template_assets, disable_by_name, find_direct, hide_by_name, row_size, set_frame_by_name,
@@ -718,7 +718,7 @@ impl<'a> Loc<'a> {
             .and_then(|text| text.organisation_template(data.organisation_id));
         let (name, scopes) = match (&scripted, template) {
             (Ok(text), Ok((template, scopes))) => (
-                text.expand_in(&template, &scopes).map(|name| strip_markup(&name)),
+                text.expand_in(&template, &scopes),
                 scopes,
             ),
             (_, Err(why)) => (Err(why), EventScopes::organisation(data.organisation_id, None)),
@@ -751,7 +751,7 @@ impl<'a> Loc<'a> {
 
     fn expand(&self, raw: &str) -> Result<String, String> {
         let scripted = self.scripted.as_ref().map_err(Clone::clone)?;
-        scripted.expand_in(raw, &self.scopes).map(|text| strip_markup(&text))
+        scripted.expand_in(raw, &self.scopes)
     }
 
     fn localise(&self, key: &str) -> Result<String, String> {
@@ -809,7 +809,7 @@ impl<'a> Loc<'a> {
             Ok(text) => text,
             Err(why) => {
                 self.fail(key, &why);
-                strip_markup(&filled)
+                filled
             }
         }
     }
@@ -841,9 +841,6 @@ impl<'a> Loc<'a> {
             Content::default(),
         );
         mio_text(text, &context, &self.scopes)
-            .into_iter()
-            .map(|line| line.map(|text| strip_markup(&text)))
-            .collect()
     }
 
     fn evaluate<R>(

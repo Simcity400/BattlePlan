@@ -1,6 +1,6 @@
 use app_base::access;
 use crate::controls::{self, Icon};
-use app_details::details::game::{Hit, Laid, Look, actionable, control, hour_text, key, panel_origin, region_key, region_name, region_value, role, tooltip_line};
+use app_details::details::game::{Hit, Laid, Look, actionable, control, hour_text, key, panel_origin, region_key, region_name, region_value, role, spoken_tooltip};
 use scene_marks::{Color, Key, Point, Rect, RectStyle, SceneBuilder, ShapedText, TextMeasure};
 use scene_style::{ColourRole, SpaceRole, Tokens, TypeRole};
 
@@ -80,10 +80,10 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
             nodes.push(access::Node { key: Key::of(("game text", at)), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: entry.label.clone(), value, bounds });
         }
         tipped = match held.tip() {
-            Some((at, tip, [x, y])) => held.regions().get(at).and_then(tooltip_line).map(|line| Tipped::Game(line, place([x, y, tip.size[0] as f32, tip.size[1] as f32]))),
+            Some((at, tip, [x, y])) => held.regions().get(at).and_then(spoken_tooltip).map(|line| Tipped::Game(line, place([x, y, tip.size[0] as f32, tip.size[1] as f32]))),
             None => held.tip_refused().and_then(|(at, why)| {
                 let region = held.regions().get(at)?;
-                Some(Tipped::Missing(tooltip_line(region)?, why, place(region.rect)))
+                Some(Tipped::Missing(spoken_tooltip(region)?, why, place(region.rect)))
             }),
         };
     }

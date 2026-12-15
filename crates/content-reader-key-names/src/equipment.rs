@@ -10,8 +10,8 @@ pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleProblem, Module
 mod groups;
 pub use design::{
     Amount, ComposedStats, DesignParts, MissionGroup, MissionTerm, ModularPlane, ModuleConversion, ModuleDesign,
-    ModuleXpRules, ResourcePool, StatComponents, StatContribution, StatGroup, StatValue, UpgradeCurrency,
-    UpgradeDesign, UpgradeXpRules, module_save_xp,
+    ModuleXpRules, ResourcePool, StatComponents, StatContribution, StatGroup, StatSource, StatValue, UpgradeCurrency,
+    UpgradeDesign, UpgradeXpRules, module_save_xp, ranked_sources,
 };
 
 pub use groups::{GROUPS_DIRECTORY, Group, Groups};

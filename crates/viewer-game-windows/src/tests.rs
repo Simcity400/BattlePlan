@@ -343,9 +343,10 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
     let close = regions.iter().find(|region| region.close).unwrap();
     assert_eq!(close.rect, [90.0, 4.0, 20.0, 10.0]);
     assert_eq!(
-        close.tooltip.as_ref().map(|tip| tip.title.as_str()),
+        close.tooltip.as_ref().map(|tip| strip_markup(&tip.title)).as_deref(),
         Some("Close window")
     );
+    assert!(close.tooltip.as_ref().is_some_and(|tip| tip.title.contains("\u{11}YClose\u{11}!")), "a tooltip keeps the game's colour codes, as the game's text layout draws them");
 
     let disabled = regions
         .iter()
@@ -355,8 +356,9 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
     assert!(!disabled.close);
     assert_eq!(disabled.rect, [10.0, 30.0, 20.0, 10.0]);
     let tip = disabled.tooltip.as_ref().unwrap();
-    assert_eq!(tip.title, "Disabled in replay");
-    assert_eq!(tip.body.as_deref(), Some("Delayed detail"));
+    assert_eq!(strip_markup(&tip.title), "Disabled in replay");
+    assert_eq!(tip.body.as_deref().map(strip_markup).as_deref(), Some("Delayed detail"));
+    assert!(tip.title.contains("\u{11}RDisabled\u{11}!") && tip.body.as_deref().is_some_and(|body| body.contains("\u{11}Gdetail\u{11}!")));
 
     assert!(
         !regions.iter().any(|region| region.path.ends_with("ghost_icon")),

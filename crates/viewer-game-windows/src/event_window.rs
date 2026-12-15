@@ -180,7 +180,7 @@ fn text_tip(value: &Result<String, String>) -> Option<GameWindowTooltip> {
 }
 
 fn fallback(localisation: &Localisation, shown: &Shown) -> ((Result<String, String>, bool), Result<String, String>) {
-    let label = localisation.get(FALLBACK_OPTION).map_or_else(|| FALLBACK_OPTION.to_owned(), super::strip_markup);
+    let label = localisation.get(FALLBACK_OPTION).map_or_else(|| FALLBACK_OPTION.to_owned(), str::to_owned);
     ((Ok(label), false), shown.options_note.clone().ok_or_else(|| NO_OPTIONS.to_owned()))
 }
 
