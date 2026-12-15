@@ -4784,13 +4784,13 @@ impl Shell {
         let plate = held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held));
         self.plate = Some((expansion.placement, plate));
         let settled = expansion.grow >= 1.0 && expansion.others <= 0.0;
-        let given = plate.map(|plate| if settled { plate } else { plate.unpaned() });
+        let given = plate;
         if let Some(old) = self.reserved.filter(|&old| old != expansion.placement) {
             self.dashboard.set_plate(old, None);
         }
         self.dashboard.set_plate(expansion.placement, given);
         self.reserved = Some(expansion.placement);
-        given.and_then(Plate::reserve).filter(|(_, pane)| *pane == Pane::Lent).and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)))
+        given.and_then(Plate::reserve).filter(|(_, pane)| settled && *pane == Pane::Lent).and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)))
     }
 
     fn dashboard_source(&mut self, role: Role, hour: i32, grouped: bool) -> Option<crate::export::Source> {

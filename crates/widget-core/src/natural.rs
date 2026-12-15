@@ -212,14 +212,6 @@ impl Plate {
             Plate::Whole | Plate::Pane(..) => None,
         }
     }
-
-    pub fn unpaned(self) -> Self {
-        match self {
-            Plate::Pane(..) => Plate::Whole,
-            Plate::Read(width, _) => Plate::Column(width),
-            plate => plate,
-        }
-    }
 }
 
 pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate {
@@ -320,8 +312,5 @@ mod tests {
         assert_eq!(at(Some(Natural::size(1400.0, 700.0).growing(true)), own), Plate::Column(1424.0), "content that leaves no room for a reading is centred");
         assert_eq!(at(None, own), Plate::Whole, "a body that says nothing has no reading");
         assert!(details.holds(3) && !details.holds(2), "a reading of fewer than three lines docks nothing, so the room goes to the content");
-        assert_eq!(Plate::Pane(Reserve::Below(10.0), Pane::Lent).unpaned(), Plate::Whole, "a pane waits until the expansion settles, the content's place does not");
-        assert_eq!(Plate::Column(700.0).unpaned(), Plate::Column(700.0));
-        assert_eq!(Plate::Read(1096.0, 360.0).unpaned(), Plate::Column(1096.0), "while the frame opens the column is already in place");
     }
 }

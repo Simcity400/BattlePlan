@@ -297,6 +297,8 @@ pub struct Panel<F: Family> {
     resized: bool,
     zoom: f32,
     grow: f32,
+    grow_held: Option<(Rect, f32)>,
+    relaying: u32,
     names: bool,
     footers: bool,
     natural: Option<crate::natural::Natural>,
@@ -372,6 +374,8 @@ impl<F: Family> Panel<F> {
             resized: false,
             zoom: 1.0,
             grow: 1.0,
+            grow_held: None,
+            relaying: 0,
             names: true,
             footers: true,
             natural: None,
@@ -552,7 +556,8 @@ impl<F: Family> Panel<F> {
         if height + foot >= body.height() * frame.grow_short_ratio || spare <= 0.0 {
             return body;
         }
-        Rect::new(body.x0, body.y0 + (spare * frame.grow_lift_ratio).floor(), body.x1, body.y1)
+        let lift = (spare * frame.grow_lift_ratio).floor();
+        Rect::new(body.x0, body.y0 + lift, body.x1, body.y1 + lift)
     }
 
     fn held_body(&self, body: Rect) -> Rect {
@@ -640,13 +645,26 @@ impl<F: Family> Panel<F> {
 
     fn regrow(&mut self, content: Rect, cx: &Ctx<'_>) -> bool {
         let grow = match self.natural.filter(|_| self.expanded()) {
-            None if !self.expanded() => 1.0,
+            None if !self.expanded() => {
+                self.grow_held = None;
+                1.0
+            }
             None => return false,
             Some(natural) => {
-                let wanted = crate::natural::Grow::of(&cx.styles.frame).by(natural.at(1.0 / self.grow), (content.width(), content.height()));
-                let over = natural.width.is_some_and(|w| w > content.width() + 1.0);
+                let base = natural.at(1.0 / self.grow);
+                let wanted = crate::natural::Grow::of(&cx.styles.frame).by(base, (content.width(), content.height()));
+                let tall = |h: f32| !natural.grows && h > content.height() + 1.0 && base.height.is_some_and(|b| b <= content.height());
+                let over = natural.width.is_some_and(|w| w > content.width() + 1.0) || natural.height.is_some_and(tall);
                 let step = cx.styles.frame.grow_step_ratio;
-                if (wanted - self.grow).abs() > step + f32::midpoint(step, 0.0) || (wanted < self.grow && over) { wanted } else { return false }
+                let held = self.grow_held.filter(|(at, _)| *at == content).map(|(_, most)| most);
+                if wanted < self.grow && over {
+                    self.grow_held = Some((content, wanted));
+                    wanted
+                } else if wanted > self.grow + step + f32::midpoint(step, 0.0) && held.is_none_or(|most| wanted <= most) {
+                    wanted
+                } else {
+                    return false;
+                }
             }
         };
         if grow == self.grow {
@@ -1055,9 +1073,12 @@ impl<F: Family> Panel<F> {
             self.out.retain_targets(|k| live.contains(k));
         }
         let column = self.column(cx);
-        if self.fault.is_none() && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.centred(self.held_body(split), foot_h, cx) != body || self.regrow(split, cx)) {
+        if self.fault.is_none() && self.relaying < cx.styles.frame.relayout_count && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.centred(self.held_body(split), foot_h, cx) != body || self.regrow(split, cx)) {
             self.dirty = true;
-            return self.rebuild(cx, fades);
+            self.relaying += 1;
+            let rebuilt = self.rebuild(cx, fades);
+            self.relaying -= 1;
+            return rebuilt;
         }
         true
     }

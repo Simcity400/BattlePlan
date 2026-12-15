@@ -2070,7 +2070,10 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     t.row("g").label(name, "Infantry Equipment").value(width, known(20)).value(held, known(9)).branch();
     t.row("g1").label(name, "Infantry Equipment I").value(width, known(20)).value(held, known(9)).parent("g");
     let same = t.build().unwrap().into_model();
-    assert_eq!(rows(&draw(&kit, &same, None, &state, page)), 1, "a group whose children only repeat its facts stays shut when expanded");
+    assert_eq!(rows(&draw(&kit, &same, None, &state, page)), 1, "a group whose children only repeat its facts stays shut on a page");
+    let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, 200.0))), 2, "expanded, every group opens when the whole table fits, even in a pane shorter than a page");
+    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, 40.0))), 1, "and keeps it shut when its rows would not all fit");
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Equipment").id();
     let width = t.figure("width", "Needed", Format::Integer).id();

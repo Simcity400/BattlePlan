@@ -159,6 +159,7 @@
   "growStepRatio": 0.05,
   "growShortRatio": 0.6,
   "growLiftRatio": 0.4,
+  "relayoutCount": 4,
   "plotLeast": 48,
   "timePlotLeast": 96,
   "namedPlotLeast": 120,
