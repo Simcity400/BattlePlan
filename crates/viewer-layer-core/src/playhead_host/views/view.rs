@@ -72,58 +72,11 @@ pub(crate) fn failed_rows(table: TableId, error: io::Error) -> (TableView, Optio
     (TableView::Unavailable { reason: failure.format() }, Some(failure))
 }
 
-fn merge_sorted(a: &[(u128, u32)], b: &[(u128, u32)], out: &mut Vec<(u128, u32)>) {
-    out.clear();
-    out.reserve(a.len() + b.len());
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        if a[i] <= b[j] {
-            out.push(a[i]);
-            i += 1;
-        } else {
-            out.push(b[j]);
-            j += 1;
-        }
-    }
-    out.extend_from_slice(&a[i..]);
-    out.extend_from_slice(&b[j..]);
-}
-
 fn sort_order(order: &mut Vec<(u128, u32)>) {
     if order.len() <= 1 || order.is_sorted() {
         return;
     }
-    if order.len() < 131_072 || job_priority::usable_processors() < 4 {
-        order.sort_unstable();
-        return;
-    }
-    let len = order.len();
-    let q1 = len / 4;
-    let q2 = len / 2;
-    let q3 = (len * 3) / 4;
-    let (left, right) = order.split_at_mut(q2);
-    let (s0, s1) = left.split_at_mut(q1);
-    let (s2, s3) = right.split_at_mut(q3 - q2);
-    std::thread::scope(|scope| {
-        let h0 = job_priority::spawn_in(scope, || s0.sort_unstable());
-        let h1 = job_priority::spawn_in(scope, || s1.sort_unstable());
-        let h2 = job_priority::spawn_in(scope, || s2.sort_unstable());
-        s3.sort_unstable();
-        let _ = h0.join();
-        let _ = h1.join();
-        let _ = h2.join();
-    });
-    let (m01, m23) = std::thread::scope(|scope| {
-        let h_left = job_priority::spawn_in(scope, || {
-            let mut out = Vec::with_capacity(s0.len() + s1.len());
-            merge_sorted(s0, s1, &mut out);
-            out
-        });
-        let mut right_out = Vec::with_capacity(s2.len() + s3.len());
-        merge_sorted(s2, s3, &mut right_out);
-        (h_left.join().unwrap_or_default(), right_out)
-    });
-    merge_sorted(&m01, &m23, order);
+    order.sort_unstable();
 }
 
 fn can_merge_parallel(table: TableId) -> bool {
@@ -197,6 +150,159 @@ fn merge_table_chunks(chunks: Vec<TableRows>, total: usize) -> Option<TableRows>
     None
 }
 
+fn direct_unsorted_fast_rows(
+    table: TableId,
+    mirror: &Mirror,
+    declared: u64,
+    keep: &impl Fn(u128) -> bool,
+    made: &mut Made,
+) -> io::Result<Option<TableRows>> {
+    use replay_data::rows::{LexicalTokenRow, ResearchTechnologyRow};
+    match table {
+        TableId::ResearchTechnologies if declared == 1 => {
+            const MAX_COUNTRIES: usize = 4096;
+            let mut counts = vec![0u32; MAX_COUNTRIES];
+            let mut max_country = 0usize;
+            let mut total = 0usize;
+            for slot in mirror.rows() {
+                let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
+                if !keep(key) {
+                    continue;
+                }
+                if (key >> 64) != 0 {
+                    return Ok(None);
+                }
+                let country = (key >> 32) as usize;
+                if country >= MAX_COUNTRIES {
+                    return Ok(None);
+                }
+                counts[country] += 1;
+                if country > max_country {
+                    max_country = country;
+                }
+                total += 1;
+            }
+            let num_buckets = max_country + 1;
+            let mut offsets = vec![0usize; num_buckets + 1];
+            let mut acc = 0usize;
+            for c in 0..num_buckets {
+                offsets[c] = acc;
+                acc += counts[c] as usize;
+            }
+            offsets[num_buckets] = acc;
+            let mut cursor = offsets[..num_buckets].to_vec();
+            let col0 = mirror.resolve(0);
+            let mut rows = vec![ResearchTechnologyRow::default(); total];
+            for slot in mirror.rows() {
+                let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
+                if !keep(key) {
+                    continue;
+                }
+                let country = (key >> 32) as usize;
+                let dst = cursor[country];
+                cursor[country] = dst + 1;
+                let out = &mut rows[dst];
+                out.country = country as u32;
+                out.database_index = key as u32 as i32;
+                out.classifier = match col0.bits(slot) {
+                    Cell::Value(bits) => bits as u32,
+                    _ => 0,
+                };
+            }
+            for c in 0..num_buckets {
+                let start = offsets[c];
+                let end = offsets[c + 1];
+                if end - start > 1 {
+                    let slice = &mut rows[start..end];
+                    if !slice.is_sorted_by_key(|r| r.database_index as u32) {
+                        slice.sort_unstable_by_key(|r| r.database_index as u32);
+                    }
+                }
+            }
+            made.rows = total;
+            Ok(Some(TableRows::ResearchTechnologies(rows)))
+        }
+        TableId::LexicalTokens if declared == 1 => {
+            const MAX_DIRECT_TOKENS: usize = 262_144;
+            let mut max_key = 0usize;
+            let mut total = 0usize;
+            let mut in_order = true;
+            let mut prev_key: Option<u128> = None;
+            for slot in mirror.rows() {
+                let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
+                if !keep(key) {
+                    continue;
+                }
+                if key >= MAX_DIRECT_TOKENS as u128 {
+                    return Ok(None);
+                }
+                if let Some(prev) = prev_key
+                    && key < prev
+                {
+                    in_order = false;
+                }
+                prev_key = Some(key);
+                let k = key as usize;
+                if k > max_key {
+                    max_key = k;
+                }
+                total += 1;
+            }
+            let col0 = mirror.resolve(0);
+            let mut rows = Vec::with_capacity(total);
+            let mut untold = 0u64;
+            if in_order {
+                for slot in mirror.rows() {
+                    let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
+                    if !keep(key) {
+                        continue;
+                    }
+                    let literal = match col0.bits(slot) {
+                        Cell::Value(id) => match mirror.string(id as u32) {
+                            Some(text) => text.to_vec(),
+                            None => {
+                                untold += 1;
+                                Vec::new()
+                            }
+                        },
+                        _ => Vec::new(),
+                    };
+                    rows.push(LexicalTokenRow { token: key as u32, literal });
+                }
+            } else {
+                let mut direct = vec![u32::MAX; max_key + 1];
+                for slot in mirror.rows() {
+                    let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
+                    if !keep(key) {
+                        continue;
+                    }
+                    direct[key as usize] = slot;
+                }
+                for (token, &slot) in direct.iter().enumerate() {
+                    if slot == u32::MAX {
+                        continue;
+                    }
+                    let literal = match col0.bits(slot) {
+                        Cell::Value(id) => match mirror.string(id as u32) {
+                            Some(text) => text.to_vec(),
+                            None => {
+                                untold += 1;
+                                Vec::new()
+                            }
+                        },
+                        _ => Vec::new(),
+                    };
+                    rows.push(LexicalTokenRow { token: token as u32, literal });
+                }
+            }
+            made.rows = total;
+            made.untold += untold;
+            Ok(Some(TableRows::LexicalTokens(rows)))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn direct_fast_rows(
     table: TableId,
     mirror: &Mirror,
@@ -209,36 +315,13 @@ fn direct_fast_rows(
         TableId::ResearchTechnologies if declared == 1 => {
             let col0 = mirror.resolve(0);
             let mut rows = vec![ResearchTechnologyRow::default(); order.len()];
-            let workers = job_priority::usable_processors().min(4).min(order.len() / 65_536);
-            if workers > 1 {
-                let chunk = order.len().div_ceil(workers);
-                std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(workers);
-                    for (ord_slice, out_slice) in order.chunks(chunk).zip(rows.chunks_mut(chunk)) {
-                        handles.push(job_priority::spawn_in(scope, move || {
-                            for (&(key, slot), out) in ord_slice.iter().zip(out_slice.iter_mut()) {
-                                out.country = (key >> 32) as u32;
-                                out.database_index = key as u32 as i32;
-                                out.classifier = match col0.bits(slot) {
-                                    Cell::Value(bits) => bits as u32,
-                                    _ => 0,
-                                };
-                            }
-                        }));
-                    }
-                    for h in handles {
-                        let _ = h.join();
-                    }
-                });
-            } else {
-                for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
-                    out.country = (key >> 32) as u32;
-                    out.database_index = key as u32 as i32;
-                    out.classifier = match col0.bits(slot) {
-                        Cell::Value(bits) => bits as u32,
-                        _ => 0,
-                    };
-                }
+            for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
+                out.country = (key >> 32) as u32;
+                out.database_index = key as u32 as i32;
+                out.classifier = match col0.bits(slot) {
+                    Cell::Value(bits) => bits as u32,
+                    _ => 0,
+                };
             }
             Some(TableRows::ResearchTechnologies(rows))
         }
@@ -285,6 +368,9 @@ fn direct_fast_rows(
 }
 
 fn rows(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), keep: &impl Fn(u128) -> bool, order: &mut Vec<(u128, u32)>, made: &mut Made) -> io::Result<replay_data::rows::TableRows> {
+    if let Some(fast) = direct_unsorted_fast_rows(table, mirror, declared, keep, made)? {
+        return Ok(fast);
+    }
     order.clear();
     let slots = mirror.slots();
     if order.capacity() < slots {

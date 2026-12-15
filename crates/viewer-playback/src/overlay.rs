@@ -158,9 +158,22 @@ fn overlay_learned() -> Vec<TableId> {
     lock(&OVERLAY_LEARNED).clone()
 }
 
+fn is_conditional_family_table(table: TableId) -> bool {
+    LAND_UNIT_COUNTERS.contains(&table)
+        || GUN_COUNTERS.contains(&table)
+        || LAND_COMBATS.contains(&table)
+        || BASE_ICONS.contains(&table)
+        || AIR_LOOKUPS.contains(&table)
+        || NAVAL_MARKER_TABLES.contains(&table)
+        || NAVAL_MISSIONS.contains(&table)
+        || NAVAL_LOOKUPS.contains(&table)
+        || NAVAL_DEFERRED_BY_KEY.contains(&table)
+        || AIR_DEFERRED_BY_KEY.contains(&table)
+}
+
 fn remember_overlay_learned(missed: &[TableId]) {
     let mut held = lock(&OVERLAY_LEARNED);
-    held.extend(missed.iter().copied());
+    held.extend(missed.iter().copied().filter(|&t| !is_conditional_family_table(t)));
     held.sort_unstable_by_key(|table| table.index());
     held.dedup();
 }
@@ -1062,7 +1075,7 @@ impl Overlay {
             let need = ask.need(&self.content.counters.defines);
             (need.shown, need.by_key)
         });
-        let initial_tooltips = initial_shown.units || initial_shown.bases;
+        let initial_tooltips = false;
         let mut initial_declared = declared_for(initial_shown, initial_by_key, false, false, Kinds::default());
         initial_declared.extend(initial_learned.iter().copied());
         initial_declared.sort_unstable_by_key(|table| table.index());
@@ -1468,20 +1481,26 @@ impl Maker {
     fn learn(&mut self, missed: &[TableId]) {
         let already_weather = self.declared.contains(&TableId::WeatherProvinces);
         let was_wide = self.weather_wide;
-        if already_weather && self.weather_tooltips && missed.contains(&TableId::WeatherProvinces) {
-            self.weather_wide = true;
+        let was_tooltips = self.weather_tooltips;
+        if already_weather && missed.contains(&TableId::WeatherProvinces) {
+            if !self.weather_tooltips {
+                self.weather_tooltips = true;
+            } else {
+                self.weather_wide = true;
+            }
         }
         remember_overlay_learned(missed);
         let now_wide = self.weather_wide;
-        if now_wide != was_wide && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            eprintln!("[PROF overlay-weather-wide] missed={missed:?} shown={:?} by_key={}", self.shown, self.by_key);
+        let now_tooltips = self.weather_tooltips;
+        if (now_wide != was_wide || now_tooltips != was_tooltips) && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+            eprintln!("[PROF overlay-weather-wide] missed={missed:?} tooltips={now_tooltips} wide={now_wide} shown={:?} by_key={}", self.shown, self.by_key);
         }
         let before = self.learned.len();
         self.learned.extend(missed.iter().copied());
         self.learned.sort_unstable_by_key(|table| table.index());
         self.learned.dedup();
-        if self.learned.len() != before || now_wide != was_wide {
-            if now_wide != was_wide {
+        if self.learned.len() != before || now_wide != was_wide || now_tooltips != was_tooltips {
+            if now_wide != was_wide || now_tooltips != was_tooltips {
                 self.declared.clear();
             }
             self.declare_now(self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out);
@@ -1495,13 +1514,32 @@ impl Maker {
     }
 
     fn declare_now(&mut self, shown: Shown, by_key: bool, left_radar: bool, operatives: bool, left_out: Kinds) {
+        let gained_left = Kinds::ALL
+            .into_iter()
+            .filter(|&kind| left_out.has(kind) && !self.declared_left_out.has(kind))
+            .fold(Kinds::default(), Kinds::with);
+        if gained_left != Kinds::default() {
+            self.learned.retain(|&t| {
+                !(gained_left.has(Kinds::LAND) && LAND_UNIT_COUNTERS.contains(&t))
+                    && !(gained_left.has(Kinds::GUNS) && GUN_COUNTERS.contains(&t))
+                    && !(gained_left.has(Kinds::LAND_MARKERS) && LAND_COMBATS.contains(&t))
+                    && !(gained_left.has(Kinds::BASES) && (BASE_ICONS.contains(&t) || AIR_LOOKUPS.contains(&t)))
+                    && !(gained_left.has(Kinds::NAVAL_MARKERS) && NAVAL_MARKER_TABLES.contains(&t))
+            });
+        }
         let mut tables = declared_for(shown, by_key, left_radar, operatives, left_out);
         tables.extend(self.learned.iter().copied());
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
         (self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out) = (shown, by_key, left_radar, operatives, left_out);
-        let tooltips = shown.units || shown.bases;
-        if self.declared != tables || self.weather_tooltips != tooltips {
+        let tooltips = self.weather_tooltips;
+        if self.declared != tables {
+            if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && tables.len() > 60 {
+                eprintln!(
+                    "[PROF overlay-decl] n={} shown={:?} by_key={} left_out={:?} learned={}",
+                    tables.len(), shown, by_key, left_out, self.learned.len(),
+                );
+            }
             let weather_wide = self.weather_wide;
             let needs: Vec<RowNeed> = tables
                 .iter()
@@ -1511,7 +1549,6 @@ impl Maker {
             let held = lock(&self.shared.held);
             self.rows.declare_only_needs(&needs);
             self.declared = tables;
-            self.weather_tooltips = tooltips;
             drop(held);
             self.shared.signal.notify_all();
         }

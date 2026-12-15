@@ -906,13 +906,23 @@ impl Map {
                 match held.viewer.export_side(ask) {
                     None => return picture(),
                     Some(Exported::Ready(stamp)) => stamp,
-                    Some(Exported::Waiting(outstanding)) => return Readiness::Waiting(waits(placement, hour, outstanding)),
+                    Some(Exported::Waiting(outstanding)) => {
+                        if prof {
+                            eprintln!("[PROF export-wait] after_paint h={} total={:.1}ms side={:.1}ms frame={:.1}ms wait={:?}", hour, t_export.elapsed().as_secs_f64() * 1000.0, t_side_ms, t_frame_ms, outstanding);
+                        }
+                        return Readiness::Waiting(waits(placement, hour, outstanding));
+                    }
                     Some(Exported::Absent(_)) => return refused(LINES_DISAGREE),
                     Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
                     Some(Exported::Cancelled) => return Readiness::Cancelled,
                 }
             }
-            Some(Exported::Waiting(outstanding)) => return Readiness::Waiting(waits(placement, hour, outstanding)),
+            Some(Exported::Waiting(outstanding)) => {
+                if prof {
+                    eprintln!("[PROF export-wait] first_side h={} side={:.1}ms wait={:?}", hour, t_side_ms, outstanding);
+                }
+                return Readiness::Waiting(waits(placement, hour, outstanding));
+            }
             Some(Exported::Absent(_)) => return refused(LINES_DISAGREE),
             Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
             Some(Exported::Cancelled) => return Readiness::Cancelled,

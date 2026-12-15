@@ -775,21 +775,38 @@ impl Buildings {
         }
         let tokens: Vec<u32> = self.rows_of.keys().copied().collect();
         tokens.into_iter().for_each(|token| self.classify(mirrors, token));
+        let mut by_controller_vec: Vec<(u32, u8, u32)> = Vec::with_capacity(16_384);
+        let mut state_provinces_vec: Vec<(u32, u32)> = Vec::with_capacity(16_384);
         for (at, table) in [TableId::Provinces, TableId::States].into_iter().enumerate() {
             let Some(mirror) = rows(mirrors.get(table)) else { continue };
+            let cap = mirror.slots();
+            if self.controller_of[at].capacity() < cap {
+                self.controller_of[at].reserve(cap - self.controller_of[at].len());
+            }
             for slot in mirror.rows() {
                 let Some(location) = mirror.key(slot).map(|key| key as u32) else { continue };
                 if let Some(raw) = mirror.number(columns.controller[at], slot).value() {
                     self.controller_of[at].insert(location, raw);
-                    self.by_controller.insert((raw, at as u8, location));
+                    by_controller_vec.push((raw, at as u8, location));
                 }
                 if at == 0 {
                     let state = mirror.number(columns.province_state, slot).value();
                     self.unreadable += u64::from(state.is_none());
-                    self.set_state(location, state);
+                    let idx = location as usize;
+                    if idx >= self.province_state.len() {
+                        self.province_state.resize(idx + 1, NO_ROW);
+                    }
+                    self.province_state[idx] = state.unwrap_or(NO_ROW);
+                    if let Some(state_id) = state {
+                        state_provinces_vec.push((state_id, location));
+                    }
                 }
             }
         }
+        by_controller_vec.sort_unstable();
+        self.by_controller = by_controller_vec.into_iter().collect();
+        state_provinces_vec.sort_unstable();
+        self.state_provinces = state_provinces_vec.into_iter().collect();
         if let Some(mirror) = mirrors.get(TableId::RaidTargetStatuses).filter(|mirror| mirror.complete()) {
             let ordinals: Vec<u32> = mirror.rows().filter_map(|slot| mirror.key(slot)).map(|key| key as u32).collect();
             for ordinal in ordinals {
