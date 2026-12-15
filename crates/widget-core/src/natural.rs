@@ -7,10 +7,11 @@ pub struct Natural {
     pub grows: bool,
     pub aspect: Option<f32>,
     pub every: Option<f32>,
+    pub stretches: bool,
 }
 
 impl Natural {
-    pub const FILLS: Natural = Natural { width: None, height: None, grows: false, aspect: None, every: None };
+    pub const FILLS: Natural = Natural { width: None, height: None, grows: false, aspect: None, every: None, stretches: false };
 
     pub fn size(width: f32, height: f32) -> Self {
         Self { width: Some(width), height: Some(height), ..Self::FILLS }
@@ -30,6 +31,10 @@ impl Natural {
 
     pub fn growing(self, grows: bool) -> Self {
         Self { grows, ..self }
+    }
+
+    pub fn stretching(self, stretches: bool) -> Self {
+        Self { stretches, ..self }
     }
 
     pub fn every(self, every: Option<f32>) -> Self {
@@ -53,7 +58,7 @@ impl Natural {
 }
 
 pub fn column(frame: &FrameStyle, width: f32, natural: Option<Natural>) -> Option<f32> {
-    (width > frame.column_max_width && natural.is_some_and(|n| n.width.is_some())).then_some(frame.column_max_width)
+    (width > frame.column_max_width && natural.is_some_and(|n| n.width.is_some() && !n.stretches)).then_some(frame.column_max_width)
 }
 
 pub fn wide(frame: &FrameStyle, width: f32) -> bool {
@@ -141,13 +146,14 @@ pub struct Grow {
     pub list: f32,
     pub chart: f32,
     pub step: f32,
+    pub shared: f32,
 }
 
 impl Grow {
-    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 1.0 };
+    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 1.0, shared: 1.0 };
 
     pub fn of(frame: &FrameStyle) -> Self {
-        Self { most: frame.grow_most_ratio, list: frame.grow_list_ratio, chart: frame.grow_chart_ratio, step: frame.grow_step_ratio }
+        Self { most: frame.grow_most_ratio, list: frame.grow_list_ratio, chart: frame.grow_chart_ratio, step: frame.grow_step_ratio, shared: frame.grow_type_ratio }
     }
 
     pub fn by(self, natural: Natural, (width, height): (f32, f32)) -> f32 {
@@ -157,7 +163,8 @@ impl Grow {
             self.chart
         } else {
             let down = fit(if natural.grows { natural.every } else { natural.height }, height);
-            let most = if natural.grows { self.list } else { self.most };
+            let cut = natural.grows && !(natural.every.is_some() && down >= 1.0);
+            let most = if cut { self.list } else { self.most };
             if down >= 1.0 { across.min(down).min(most) } else { across.min(self.list) }
         };
         let step = if self.step > 0.0 { self.step } else { 1.0 };
@@ -218,16 +225,18 @@ pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate 
     let (width, height) = room.area;
     let Some(natural) = natural else { return Plate::Whole };
     let whole = scene_marks::Rect::new(0.0, 0.0, (width - chrome.0).max(0.0), (height - chrome.1).max(0.0));
-    let natural = natural.at(room.grow.by(natural, (whole.width(), whole.height())));
-    let lent = || room.lends.then(|| Reserve::for_companion(whole, natural, (room.gap, room.companion), room.aspect)).flatten().map(|reserve| Plate::Pane(reserve, Pane::Lent));
+    let grow = room.grow.by(natural, (whole.width(), whole.height()));
+    let shared = natural.at(grow.min(room.grow.shared.max(1.0)));
+    let natural = natural.at(grow);
+    let lent = || room.lends.then(|| Reserve::for_companion(whole, shared, (room.gap, room.companion), room.aspect)).flatten().map(|reserve| Plate::Pane(reserve, Pane::Lent));
     let centred = |need: f32| (need.max(room.column_least) + chrome.0).ceil();
     let docked = || {
         let details = room.details?;
-        let reserve = details.room(whole, natural, room.gap)?;
-        let read = natural.width.filter(|_| matches!(reserve, Reserve::Beside(_))).map(|need| centred(need + room.gap + details.width)).filter(|&column| column < width);
+        let reserve = details.room(whole, shared, room.gap)?;
+        let read = shared.width.filter(|_| !natural.stretches && matches!(reserve, Reserve::Beside(_))).map(|need| centred(need + room.gap + details.width)).filter(|&column| column < width);
         Some(read.map_or(Plate::Pane(reserve, Pane::Details), |column| Plate::Read(column, details.width)))
     };
-    let column = || natural.width.map(centred).filter(|&column| column < width).map(Plate::Column);
+    let column = || natural.width.filter(|_| !natural.stretches).map(centred).filter(|&column| column < width).map(Plate::Column);
     lent().or_else(docked).or_else(column).unwrap_or(Plate::Whole)
 }
 
@@ -261,7 +270,7 @@ mod tests {
 
     #[test]
     fn expanded_content_grows_to_fill_its_room_up_to_a_ceiling() {
-        let grow = Grow { most: 1.5, list: 1.3, chart: 1.2, step: 0.05 };
+        let grow = Grow { most: 1.5, list: 1.3, chart: 1.2, step: 0.05, shared: 1.5 };
         let room = (1600.0, 800.0);
         let by = |natural: Natural| (grow.by(natural, room) * 100.0).round() / 100.0;
         assert_eq!(by(Natural::size(1000.0, 200.0)), 1.5, "a short block grows to the ceiling, never past it");
@@ -271,7 +280,7 @@ mod tests {
         assert_eq!(by(Natural::size(600.0, 2400.0)), 1.3, "a list that scrolls anyway grows by its width, to the list ceiling");
         assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(3000.0))), 1.3, "a Top that cannot show every row grows only to the list ceiling");
         assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(700.0))), 1.1, "a Top whose every row fits grows until they meet the room");
-        assert_eq!(by(Natural::size(600.0, 200.0).growing(true).every(Some(300.0))), 1.3, "and never past the list ceiling, so a ranked list keeps room for its rows and its pane");
+        assert_eq!(by(Natural::size(600.0, 200.0).growing(true).every(Some(300.0))), 1.5, "a list that shows every row has no more rows to trade for size, so it grows like any short block; a plate shared with a pane holds it to the shared ceiling instead");
         assert_eq!(by(Natural::chart(0.66)), 1.2, "a chart that fills is lifted by the chart ratio");
         assert_eq!(Grow::NONE.by(Natural::size(100.0, 100.0), room), 1.0, "no grow leaves everything at its size");
     }

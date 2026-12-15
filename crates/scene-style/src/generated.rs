@@ -2712,7 +2712,7 @@ impl FrameStyle {
         tile_height: 280.0,
         zoom_kept_count: 3,
         grow_most_ratio: 2.4,
-        grow_type_ratio: 1.6,
+        grow_type_ratio: 2.0,
         grow_list_ratio: 1.4,
         grow_chart_ratio: 1.3,
         grow_step_ratio: 0.05,

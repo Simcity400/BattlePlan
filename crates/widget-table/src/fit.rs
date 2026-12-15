@@ -25,6 +25,7 @@ pub struct Col {
     pub compact: bool,
     pub form: Shared,
     pub slot: f32,
+    pub reach: f32,
     pub least: std::sync::Arc<std::collections::HashMap<usize, usize>>,
 }
 
@@ -1051,6 +1052,20 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             spare -= give;
         }
     }
+    let barred = |c: usize| draws_bar(model, choices, c, sorted) && model.look(c).kind == Kind::Figure;
+    if spare > 0.0 && !sized.is_empty() && choices.opened && sized.iter().any(|&(c, _)| barred(c)) {
+        let bars: Vec<usize> = (0..sized.len()).filter(|&i| barred(sized[i].0)).collect();
+        let even = ((bars.iter().map(|&i| sized[i].1).sum::<f32>() + spare) / bars.len() as f32).floor();
+        for &i in &bars {
+            let add = (even - sized[i].1).clamp(0.0, spare);
+            sized[i].1 += add;
+            spare -= add;
+        }
+        if let Some(&i) = bars.last() {
+            sized[i].1 += spare;
+        }
+        spare = 0.0;
+    }
     if spare > 0.0 && !sized.is_empty() && !wide {
         let weight = |c: usize, w: f32| if grows(c) && !model.look(c).kind.text_like() { w } else { 0.0 };
         let sum: f32 = sized.iter().map(|&(c, w)| weight(c, w)).sum();
@@ -1102,7 +1117,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, ((width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c)), was, cx) } else if look.kind.numeric() { set_form(model, c, compacted.contains(&c)) } else { column_form(model, c, compacted.contains(&c)) };
         let bars = draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure;
         let slot = if bars { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, least: Default::default() });
+        let reach = if choices.opened { f32::INFINITY } else { st.behind_bar_max_width };
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, reach, least: Default::default() });
         x += width;
     }
     one_form_per_comparison(model, placed, sorted, &mut cols, cx);

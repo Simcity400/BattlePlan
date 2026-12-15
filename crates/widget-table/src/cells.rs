@@ -479,10 +479,19 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
             None => cc.fill_tone(Tone::Accent),
         };
         let end = (right_edge - cc.col.slot - st.bar_gap).floor();
-        let span = (end - left).clamp(0.0, st.behind_bar_max_width);
-        if span >= st.track_min_width {
-            let r = |f: f32| Rect::new(end - if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 }, y, end, y + h);
+        let span = (end - left).clamp(0.0, cc.col.reach);
+        let length = |f: f32| if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 };
+        if span >= st.track_min_width && cc.col.reach.is_finite() {
+            let r = |f: f32| Rect::new(end - length(f), y, end, y + h);
             cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+        } else if span >= st.track_min_width {
+            let r = |f: f32| Rect::new(left, y, left + length(f), y + h);
+            cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+            if right_edge == right && !v.look.is_missing() {
+                let shown = crate::fit::drawn(cc.model, (cc.row, cc.column), v, f.value.value(), &cc.col.form);
+                let figure = cc.cx.text.width(&shown, &cc.cx.ty(cc.figure_font()));
+                right_edge = (left + length(n) + st.bar_gap + figure).ceil().min(right_edge);
+            }
         }
     }
     let value = if v.look.is_missing() {

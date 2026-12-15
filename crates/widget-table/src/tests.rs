@@ -5735,6 +5735,24 @@ fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_a
         let last = col(playing.index());
         assert!(last.x + last.width < w - 100.0, "at {w} px the spare room sits after the figures, not between them and the name: the group ends at {}", last.x + last.width);
     }
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Name").id();
+    let factories = t.figure("factories", "Factories", Format::Integer).bars().id();
+    t.sort(factories, Direction::Descending);
+    t.row("a").label(name, "Vessin").value(factories, known(912));
+    t.row("b").label(name, "Korrland").value(factories, known(300));
+    let barred = t.build().unwrap().into_model();
+    let expanded = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    let l = draw(&kit, &barred, None, &expanded, body(1400.0, 300.0)).layout;
+    let col = |c: usize| l.fit.cols.iter().find(|x| x.column == c).unwrap();
+    let bar = col(factories.index());
+    assert!(bar.x + bar.width > 1400.0 - 2.0 && bar.reach.is_infinite(), "expanded, the spare room goes to the bar column, whose bar may take all of it, so the bars read big beside their names: ends at {}", bar.x + bar.width);
+    let row = l.placed(&RowKey::from("a")).unwrap();
+    let marks = marks_of(row, factories.index());
+    let (bar, figure) = (marks.iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.from) } else { None }).expect("a bar"), marks.iter().find_map(|m| if let Mark::Text { origin, .. } = m { Some(origin.x) } else { None }).expect("a figure"));
+    let name = col(name.index());
+    assert!(bar.x0 < name.x + name.width + kit.styles.table.cell_pad_x + kit.styles.table.cell_pad_x && figure >= bar.x1 && figure - bar.x1 < 3.0 * kit.styles.table.bar_gap, "the bar starts by the name and its figure sits just past its tip, never over it: bar {bar:?}, figure at {figure}");
+    assert!(l.natural.stretches && l.natural.width.is_some(), "and the table takes the plate's whole width while still saying how wide its words are, so it never grows them past it");
 }
 
 #[test]

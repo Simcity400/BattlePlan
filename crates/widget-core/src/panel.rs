@@ -203,6 +203,9 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: Scaled) -> Option<(scene_style::Tokens, scene
     styles.frame.body_pad_bottom = cx.styles.frame.body_pad_bottom;
     styles.frame.tile_width = cx.styles.frame.tile_width;
     styles.frame.tile_height = cx.styles.frame.tile_height;
+    let texts = scene_style::FamilyStyles::at(scene_style::Scale::new(base * zoom.ty).ok()?);
+    (styles.table.subject_art_w, styles.table.subject_art_h) = (texts.table.subject_art_w, texts.table.subject_art_h);
+    styles.details = texts.details;
     Some((tokens, styles))
 }
 
@@ -677,7 +680,9 @@ impl<F: Family> Panel<F> {
                 let tall = |h: f32| !natural.grows && h > content.height() + 1.0 && measured.height.is_some_and(|b| b <= content.height());
                 let over = natural.width.is_some_and(|w| w > content.width() + 1.0) || natural.height.is_some_and(tall);
                 let base = if over { measured } else { self.base.unwrap_or(measured) };
-                let wanted = crate::natural::Grow::of(&cx.styles.frame).by(base, (content.width(), content.height()));
+                let grow = crate::natural::Grow::of(&cx.styles.frame);
+                let wanted = grow.by(base, (content.width(), content.height()));
+                let wanted = if self.plate.and_then(crate::natural::Plate::reserve).is_some() { wanted.min(grow.shared.max(1.0)) } else { wanted };
                 let step = cx.styles.frame.grow_step_ratio;
                 let held = self.grow_held.filter(|(at, _)| *at == content).map(|(_, most)| most);
                 if wanted < self.grow && over {
