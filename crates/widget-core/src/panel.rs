@@ -206,6 +206,7 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: Scaled) -> Option<(scene_style::Tokens, scene
     let texts = scene_style::FamilyStyles::at(scene_style::Scale::new(base * zoom.ty).ok()?);
     (styles.table.subject_art_w, styles.table.subject_art_h) = (texts.table.subject_art_w, texts.table.subject_art_h);
     styles.details = texts.details;
+    (styles.frame.plot_least, styles.frame.named_plot_least, styles.frame.time_plot_least, styles.frame.named_time_plot_least) = (texts.frame.plot_least, texts.frame.named_plot_least, texts.frame.time_plot_least, texts.frame.named_time_plot_least);
     Some((tokens, styles))
 }
 
@@ -553,7 +554,7 @@ impl<F: Family> Panel<F> {
         let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some()).map(|natural| self.base.unwrap_or_else(|| natural.at(1.0 / self.grow)));
         let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
         let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None, self.dock_least)).map_or(0, |reading| reading.lines().len());
-        let details = room.details.filter(|details| details.holds(lines));
+        let details = room.details.filter(|details| details.holds(lines)).map(|details| details.reading(lines));
         Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
     }
 

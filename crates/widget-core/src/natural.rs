@@ -123,11 +123,18 @@ pub struct Details {
     pub width: f32,
     pub least: (f32, f32),
     pub lines: usize,
+    pub wants: f32,
 }
 
 impl Details {
     pub fn of(details: &scene_style::DetailsStyle) -> Self {
-        Self { width: details.pane_width, least: (details.pane_least_width, details.pane_least_height), lines: usize::try_from(details.pane_least_lines_count).unwrap_or(usize::MAX) }
+        let lines = usize::try_from(details.pane_least_lines_count).unwrap_or(usize::MAX);
+        Self { width: details.pane_width, least: (details.pane_least_width, details.pane_least_height), lines, wants: details.pane_least_height }
+    }
+
+    pub fn reading(self, lines: usize) -> Self {
+        let line = self.least.1 / self.lines.max(1) as f32;
+        Self { wants: (line * lines as f32).ceil().max(self.least.1), ..self }
     }
 
     pub fn holds(self, lines: usize) -> bool {
@@ -140,7 +147,7 @@ impl Details {
             return (whole.width() - self.width - gap >= self.width).then_some(Reserve::Beside(self.width));
         }
         let beside = natural.width.map(|need| (whole.width() - need - gap).floor()).filter(|&spare| spare >= least_w);
-        let below = natural.height.filter(|_| !natural.grows).map(|need| (whole.height() - need - gap).floor()).filter(|&spare| spare >= least_h);
+        let below = natural.height.filter(|_| !natural.grows).map(|need| (whole.height() - need - gap).floor()).filter(|&spare| spare >= least_h.max(self.wants));
         beside.map(Reserve::Beside).or_else(|| below.map(Reserve::Below))
     }
 }
@@ -233,12 +240,24 @@ pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate 
     let whole = scene_marks::Rect::new(0.0, 0.0, (width - chrome.0).max(0.0), (height - chrome.1).max(0.0));
     let grow = room.grow.by(natural, (whole.width(), whole.height()));
     let shared = natural.at(grow.min(room.grow.shared.max(1.0)));
+    let base = natural;
     let natural = natural.at(grow);
     let lent = || room.lends.then(|| Reserve::for_companion(whole, shared, (room.gap, room.companion), room.aspect)).flatten().map(|reserve| Plate::Pane(reserve, Pane::Lent));
     let centred = |need: f32| (need.max(room.column_least) + chrome.0).ceil();
     let docked = || {
         let details = room.details?;
-        let reserve = details.room(whole, shared, room.gap)?;
+        let step = room.grow.step.max(f32::EPSILON);
+        let mut g = grow.min(room.grow.shared.max(1.0));
+        let (reserve, shared) = loop {
+            let at = base.at(g);
+            if let Some(reserve) = details.room(whole, at, room.gap) {
+                break (reserve, at);
+            }
+            if g <= 1.0 {
+                return None;
+            }
+            g = (g - step).max(1.0);
+        };
         let read = shared.width.filter(|_| !natural.stretches && matches!(reserve, Reserve::Beside(_))).map(|need| centred(need + room.gap + details.width)).filter(|&column| column < width);
         Some(read.map_or(Plate::Pane(reserve, Pane::Details), |column| Plate::Read(column, details.width)))
     };
@@ -306,7 +325,7 @@ mod tests {
 
     #[test]
     fn an_expanded_plate_is_the_whole_area_and_its_room_goes_to_a_companion_then_a_reading_then_a_centred_column() {
-        let details = Details { width: 360.0, least: (280.0, 140.0), lines: 3 };
+        let details = Details { width: 360.0, least: (280.0, 140.0), lines: 3, wants: 140.0 };
         let room = Room { area: (1600.0, 880.0), column_least: 560.0, aspect: 0.66, lends: false, details: None, gap: 12.0, companion: 1.0 / 3.0, grow: Grow::NONE };
         let chrome = (24.0, 80.0);
         let at = |natural: Option<Natural>, room: Room| plate(natural, chrome, room);
@@ -329,5 +348,8 @@ mod tests {
         assert_eq!(at(Some(Natural::size(1400.0, 700.0).growing(true)), own), Plate::Column(1424.0), "content that leaves no room for a reading is centred");
         assert_eq!(at(None, own), Plate::Whole, "a body that says nothing has no reading");
         assert!(details.holds(3) && !details.holds(2), "a reading of fewer than three lines docks nothing, so the room goes to the content");
+        let grown = Room { details: Some(details.reading(9)), grow: Grow { most: 2.4, list: 1.4, chart: 1.3, step: 0.05, shared: 2.0 }, ..room };
+        let Some(Plate::Pane(Reserve::Below(spare), Pane::Details)) = Some(at(Some(Natural::tall(280.0)), grown)) else { panic!("a long reading docks below: {:?}", at(Some(Natural::tall(280.0)), grown)) };
+        assert!(spare >= details.reading(9).wants, "a reading of nine lines keeps room for all nine, the content growing less to give it: {spare}");
     }
 }
