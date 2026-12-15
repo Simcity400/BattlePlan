@@ -1639,6 +1639,10 @@ impl Dashboard {
         }
     }
 
+    pub fn says_nothing(&self, placement: PlacementId) -> bool {
+        self.widgets.iter().position(|widget| widget.placement == placement).and_then(|at| self.hosted(at)).is_some_and(|hosted| hosted.says_nothing())
+    }
+
     pub fn rows_in(&self, placement: PlacementId) -> Option<u32> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
         self.hosted(at)?.rows_in()

@@ -4,7 +4,7 @@ use crate::layout::TableState;
 use crate::model::TableModel;
 
 pub fn menu_of(model: &TableModel, state: &TableState) -> Menu {
-    Menu::from_saved(model, state.saved())
+    Menu::from_saved(model, crate::choices::Saved { choices: state.choices.clone(), sort: state.sort.clone() })
 }
 
 pub fn menu_laid(model: &TableModel, state: &TableState, layout: Option<&crate::layout::TableLayout>) -> Menu {

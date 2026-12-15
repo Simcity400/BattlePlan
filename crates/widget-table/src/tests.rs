@@ -2496,6 +2496,7 @@ fn arb_choices() -> impl Strategy<Value = Choices> {
                 order: order.into(),
                 columns: std::sync::Arc::new(columns),
                 inherited: widget_models::table::Inherited::default(),
+                opened: false,
             }
         },
     )
@@ -2664,7 +2665,32 @@ fn an_optional_column_starts_hidden_and_shows_when_switched_on() {
     let on = TableState { choices: std::sync::Arc::new(menu.shown(&m.columns()[air.index()].key, true)), ..TableState::default() };
     assert_eq!(shown(&on), [who.index(), total.index(), air.index()], "switched on, it is drawn");
     let off = crate::menu_of(&m, &on).shown(&m.columns()[air.index()].key, false);
-    assert!(off.columns.is_empty(), "switched back off, nothing is stored");
+    assert_eq!(off.column(&m.columns()[air.index()].key).shown, Some(false), "switched back off, the choice is kept, so an expanded table leaves it off too");
+    let expanded = |choices: Choices| TableState { choices: std::sync::Arc::new(Choices { opened: true, ..choices }), ..TableState::default() };
+    assert_eq!(shown(&expanded(Choices::default())), [who.index(), total.index(), air.index()], "expanded, an optional column nobody switched off is drawn, since the widget holds it");
+    assert_eq!(shown(&expanded(off)), [who.index(), total.index()], "and one the reader switched off stays off");
+    assert!(!expanded(Choices::default()).saved().choices.opened, "being expanded is never saved with the table's choices");
+}
+
+#[test]
+fn an_expanded_table_hides_optional_columns_for_room_before_it_scrolls() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let total = t.figure("total", "Total Score", Format::Integer).id();
+    let extra: Vec<_> = (0..6).map(|i| t.figure(&format!("extra{i}"), &format!("Optional Measure {i}"), Format::Integer).optional().id()).collect();
+    let mut row = t.row("ITA");
+    row = row.who(who, Who::named("Italy")).value(total, known(30));
+    for &e in &extra {
+        row = row.value(e, known(123_456));
+    }
+    let m = t.build().unwrap().into_model();
+    let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    for width in [320.0, 600.0, 900.0] {
+        let drawn = draw(&kit, &m, None, &opened, body(width, 600.0));
+        let fit = &drawn.layout.fit;
+        assert!(fit.content <= fit.room + 1.0, "at {width} the optional columns hide for room rather than scroll: content {} room {} hidden {:?}", fit.content, fit.room, fit.hidden);
+    }
 }
 
 fn copy_of(m: &TableModel, l: &TableLayout, state: &TableState, kit: &Kit) -> Vec<Intent> {

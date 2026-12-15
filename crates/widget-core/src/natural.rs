@@ -136,6 +136,36 @@ impl Details {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grow {
+    pub most: f32,
+    pub list: f32,
+    pub chart: f32,
+    pub step: f32,
+}
+
+impl Grow {
+    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 0.05 };
+
+    pub fn of(frame: &FrameStyle) -> Self {
+        Self { most: frame.grow_most_ratio, list: frame.grow_list_ratio, chart: frame.grow_chart_ratio, step: frame.grow_step_ratio }
+    }
+
+    pub fn by(self, natural: Natural, (width, height): (f32, f32)) -> f32 {
+        let fit = |need: Option<f32>, room: f32| need.filter(|&need| need > 0.0).map_or(f32::INFINITY, |need| room / need);
+        let across = fit(natural.width, width);
+        let grown = if natural.fills() {
+            self.chart
+        } else {
+            let down = fit(if natural.grows { natural.every } else { natural.height }, height);
+            let most = if natural.grows { self.list } else { self.most };
+            if down >= 1.0 { across.min(down).min(most) } else { across.min(self.list) }
+        };
+        let step = if self.step > 0.0 { self.step } else { 1.0 };
+        if grown.is_finite() { ((grown / step + 1e-3).floor() * step).max(1.0) } else { 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
     pub area: (f32, f32),
     pub column_least: f32,
@@ -144,11 +174,12 @@ pub struct Room {
     pub details: Option<Details>,
     pub gap: f32,
     pub companion: f32,
+    pub grow: Grow,
 }
 
 impl Room {
     pub fn of(area: (f32, f32), lends: bool, gap: f32, styles: &scene_style::FamilyStyles) -> Self {
-        Self { area, column_least: styles.frame.tile_width, aspect: styles.time_chart.max_aspect, lends, details: Some(Details::of(&styles.details)), gap, companion: styles.frame.companion_ratio }
+        Self { area, column_least: styles.frame.tile_width, aspect: styles.time_chart.max_aspect, lends, details: Some(Details::of(&styles.details)), gap, companion: styles.frame.companion_ratio, grow: Grow::of(&styles.frame) }
     }
 }
 
@@ -195,6 +226,7 @@ pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate 
     let (width, height) = room.area;
     let Some(natural) = natural else { return Plate::Whole };
     let whole = scene_marks::Rect::new(0.0, 0.0, (width - chrome.0).max(0.0), (height - chrome.1).max(0.0));
+    let natural = natural.at(room.grow.by(natural, (whole.width(), whole.height())));
     let lent = || room.lends.then(|| Reserve::for_companion(whole, natural, (room.gap, room.companion), room.aspect)).flatten().map(|reserve| Plate::Pane(reserve, Pane::Lent));
     let centred = |need: f32| (need.max(room.column_least) + chrome.0).ceil();
     let docked = || {
@@ -236,6 +268,23 @@ mod tests {
     }
 
     #[test]
+    fn expanded_content_grows_to_fill_its_room_up_to_a_ceiling() {
+        let grow = Grow { most: 1.5, list: 1.3, chart: 1.2, step: 0.05 };
+        let room = (1600.0, 800.0);
+        let by = |natural: Natural| (grow.by(natural, room) * 100.0).round() / 100.0;
+        assert_eq!(by(Natural::size(1000.0, 200.0)), 1.5, "a short block grows to the ceiling, never past it");
+        assert_eq!(by(Natural::size(1200.0, 700.0)), 1.1, "a block nearly filling its room grows until one side meets the room, in whole steps");
+        assert_eq!(by(Natural::size(1700.0, 300.0)), 1.0, "a block wider than its room never shrinks below its own size");
+        assert_eq!(by(Natural::tall(300.0)), 1.5, "a race across the width grows by its height");
+        assert_eq!(by(Natural::size(600.0, 2400.0)), 1.3, "a list that scrolls anyway grows by its width, to the list ceiling");
+        assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(3000.0))), 1.3, "a Top that cannot show every row grows only to the list ceiling");
+        assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(700.0))), 1.1, "a Top whose every row fits grows until they meet the room");
+        assert_eq!(by(Natural::size(600.0, 200.0).growing(true).every(Some(300.0))), 1.3, "and never past the list ceiling, so a ranked list keeps room for its rows and its pane");
+        assert_eq!(by(Natural::chart(0.66)), 1.2, "a chart that fills is lifted by the chart ratio");
+        assert_eq!(Grow::NONE.by(Natural::size(100.0, 100.0), room), 1.0, "no grow leaves everything at its size");
+    }
+
+    #[test]
     fn a_chart_held_to_its_aspect_takes_the_width_and_stops_short_of_stretching_down_a_tall_body() {
         let body = scene_marks::Rect::new(10.0, 20.0, 1610.0, 3020.0);
         assert_eq!(Natural::chart(0.66).held(body), scene_marks::Rect::new(10.0, 20.0, 1610.0, 1076.0), "a tall window gains room below the chart, not a taller chart");
@@ -249,7 +298,7 @@ mod tests {
     #[test]
     fn an_expanded_plate_is_the_whole_area_and_its_room_goes_to_a_companion_then_a_reading_then_a_centred_column() {
         let details = Details { width: 360.0, least: (280.0, 140.0), lines: 3 };
-        let room = Room { area: (1600.0, 880.0), column_least: 560.0, aspect: 0.66, lends: false, details: None, gap: 12.0, companion: 1.0 / 3.0 };
+        let room = Room { area: (1600.0, 880.0), column_least: 560.0, aspect: 0.66, lends: false, details: None, gap: 12.0, companion: 1.0 / 3.0, grow: Grow::NONE };
         let chrome = (24.0, 80.0);
         let at = |natural: Option<Natural>, room: Room| plate(natural, chrome, room);
         assert_eq!(at(None, room), Plate::Whole, "a body that says nothing fills the plate, so its sentence takes the page's empty-state role and sits centred");

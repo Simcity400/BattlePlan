@@ -185,6 +185,8 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_st
     styles.frame.rail_gap = cx.styles.frame.rail_gap;
     styles.frame.rail_min_length = cx.styles.frame.rail_min_length;
     styles.frame.body_pad_bottom = cx.styles.frame.body_pad_bottom;
+    styles.frame.tile_width = cx.styles.frame.tile_width;
+    styles.frame.tile_height = cx.styles.frame.tile_height;
     Some((tokens, styles))
 }
 
@@ -277,6 +279,7 @@ struct FrameInputs {
     content: FrameContent,
     size: (f32, f32),
     column: Option<f32>,
+    spans: bool,
     shows: bool,
     hover: Option<FrameControl>,
     keyed: Option<KeyStop>,
@@ -293,6 +296,7 @@ pub struct Panel<F: Family> {
     built_size: Option<(f32, f32)>,
     resized: bool,
     zoom: f32,
+    grow: f32,
     names: bool,
     footers: bool,
     natural: Option<crate::natural::Natural>,
@@ -367,6 +371,7 @@ impl<F: Family> Panel<F> {
             built_size: None,
             resized: false,
             zoom: 1.0,
+            grow: 1.0,
             names: true,
             footers: true,
             natural: None,
@@ -513,7 +518,7 @@ impl<F: Family> Panel<F> {
 
     pub fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate> {
         let whole = self.whole.filter(|_| !self.loading())?;
-        let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some());
+        let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some()).map(|natural| natural.at(1.0 / self.grow));
         let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
         let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None, self.dock_least)).map_or(0, |reading| reading.lines().len());
         let details = room.details.filter(|details| details.holds(lines));
@@ -540,6 +545,16 @@ impl<F: Family> Panel<F> {
         self.plate.is_some() || self.frame.pane
     }
 
+    fn centred(&self, body: Rect, foot: f32, cx: &Ctx<'_>) -> Rect {
+        let frame = &cx.styles.frame;
+        let Some(height) = self.natural.filter(|natural| self.plate.is_some() && !self.frame.pane && self.reserve().is_none() && !natural.grows).and_then(|natural| natural.height) else { return body };
+        let spare = body.height() - height - foot;
+        if height + foot >= body.height() * frame.grow_short_ratio || spare <= 0.0 {
+            return body;
+        }
+        Rect::new(body.x0, body.y0 + (spare * frame.grow_lift_ratio).floor(), body.x1, body.y1)
+    }
+
     fn held_body(&self, body: Rect) -> Rect {
         self.natural.filter(|_| self.expanded()).map_or(body, |natural| natural.held(body))
     }
@@ -552,8 +567,22 @@ impl<F: Family> Panel<F> {
         self.plate.and_then(crate::natural::Plate::column).filter(|&column| column < self.size.0).or_else(|| crate::natural::column(&cx.styles.frame, self.size.0, self.natural))
     }
 
+    fn spans(&self) -> bool {
+        self.plate.and_then(crate::natural::Plate::column).is_some_and(|column| column < self.size.0)
+    }
+
     pub fn band(&self) -> Option<Rect> {
         self.band.filter(|_| self.reserve().is_some_and(|(_, pane)| pane == crate::natural::Pane::Lent))
+    }
+
+    pub fn says_nothing(&self) -> bool {
+        if self.loading() || self.dirty {
+            return false;
+        }
+        match self.shown() {
+            Some((model, layout)) => F::says_nothing(model, layout),
+            None => !self.body().shows_picture(),
+        }
     }
 
     pub fn rows_in(&self) -> Option<u32> {
@@ -596,12 +625,37 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    fn scale(&self) -> f32 {
+        self.zoom * self.grow
+    }
+
     fn ensure_zoom(&mut self, cx: &Ctx<'_>) {
-        if self.zoom == 1.0 {
+        let scale = self.scale();
+        if scale == 1.0 {
             self.zoomed = None;
-        } else if !self.zoomed.as_ref().is_some_and(|z| z.matches(cx, self.zoom)) {
-            self.zoomed = shared_zoomed(cx, self.zoom);
+        } else if !self.zoomed.as_ref().is_some_and(|z| z.matches(cx, scale)) {
+            self.zoomed = shared_zoomed(cx, scale);
         }
+    }
+
+    fn regrow(&mut self, content: Rect, cx: &Ctx<'_>) -> bool {
+        let grow = match self.natural.filter(|_| self.expanded()) {
+            None if !self.expanded() => 1.0,
+            None => return false,
+            Some(natural) => {
+                let wanted = crate::natural::Grow::of(&cx.styles.frame).by(natural.at(1.0 / self.grow), (content.width(), content.height()));
+                let over = natural.width.is_some_and(|w| w > content.width() + 1.0);
+                let step = cx.styles.frame.grow_step_ratio;
+                if (wanted - self.grow).abs() > step * 1.5 || (wanted < self.grow && over) { wanted } else { return false }
+            }
+        };
+        if grow == self.grow {
+            return false;
+        }
+        self.natural = self.natural.map(|n| n.at(grow / self.grow));
+        self.grow = grow;
+        self.relaid();
+        true
     }
 
     pub fn set_subject(&mut self, subject: Subject) {
@@ -649,7 +703,7 @@ impl<F: Family> Panel<F> {
         if let Some(chip) = frame.time.filter(|chip| !matches!(chip.unwrapped(), TimeChip::Held { .. })) {
             self.steady = Some(chip.unwrapped());
         }
-        if F::expanded(&mut self.state, frame.expand == Some(crate::Expand::Restore)) {
+        if F::expanded(&mut self.state, frame.expand == Some(crate::Expand::Restore) || frame.pane) {
             self.dirty = true;
         }
         if self.frame != frame {
@@ -713,7 +767,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn measuring(&self) -> Measure<F> {
-        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), footers: self.footers, size: self.size, state: self.state.clone(), zoom: self.zoom, zoomed: self.zoomed.clone(), natural: self.natural }
+        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), footers: self.footers, size: self.size, state: self.state.clone(), zoom: self.scale(), zoomed: self.zoomed.clone(), natural: self.natural }
     }
 
     #[cfg(test)]
@@ -827,14 +881,15 @@ impl<F: Family> Panel<F> {
         };
         let held = self.held(cx);
         let column = self.column(cx);
+        let spans = self.spans();
         let (full, measured) = {
             let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
             let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
-            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
+            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, spans, shows), looks, cx);
             let full = fl.body;
             self.counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
             self.header = frame::header_words(&presented, fl);
-            let body_cx = bodied(self.zoomed.as_ref(), (self.zoom, self.names), cx);
+            let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
             self.foot = match (&self.model, shows) {
                 (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), self.counted.as_ref(), &self.header),
                 (None, _) if self.body == Body::Picture => frame::Foot { scope: self.counted.clone(), ..frame::Foot::default() },
@@ -854,14 +909,17 @@ impl<F: Family> Panel<F> {
             }
             None => (whole, None),
         };
-        let body = self.held_body(split);
+        if self.regrow(split, cx) {
+            self.ensure_zoom(cx);
+        }
+        let body = self.centred(self.held_body(split), foot_h, cx);
         self.whole = Some(whole);
         self.band = band;
         let laid = self.fitted(shows, body, cx);
         let drawn_view = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::drawn_view(model, layout).map(|mut drawn| {
                 if self.offering {
-                    let body_cx = bodied(self.zoomed.as_ref(), (self.zoom, self.names), cx);
+                    let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
                     drawn.refused.extend(F::other_views_refused(model, &self.state, body, &body_cx));
                 }
                 drawn
@@ -874,7 +932,7 @@ impl<F: Family> Panel<F> {
             self.drawn_view = drawn_view;
             let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
             let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
-            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
+            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, spans, shows), looks, cx);
             let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
             let header = frame::header_words(&presented, fl);
             if counted != self.counted || header != self.header {
@@ -892,7 +950,7 @@ impl<F: Family> Panel<F> {
                 frame::ring(fl, stop, None, cx, out);
             }
         });
-        let body_cx = bodied(self.zoomed.as_ref(), (self.zoom, self.names), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
         let empty = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::empty(model, layout),
             _ => false,
@@ -973,7 +1031,7 @@ impl<F: Family> Panel<F> {
             self.out.forget();
             self.out.begin();
             self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, column: None, shows: false, hover: self.lifted(), keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, column: None, spans: false, shows: false, hover: self.lifted(), keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
             let fl = self.frame_layout.as_ref().expect("frame layout");
             let (content, hover, lit, reduced) = (&self.frame, self.lifted(), self.lit(), self.reduced);
@@ -997,7 +1055,7 @@ impl<F: Family> Panel<F> {
             self.out.retain_targets(|k| live.contains(k));
         }
         let column = self.column(cx);
-        if self.fault.is_none() && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.held_body(split) != body) {
+        if self.fault.is_none() && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.centred(self.held_body(split), foot_h, cx) != body || self.regrow(split, cx)) {
             self.dirty = true;
             return self.rebuild(cx, fades);
         }
@@ -1005,7 +1063,7 @@ impl<F: Family> Panel<F> {
     }
 
     fn fitted(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>) -> Option<F::Layout> {
-        let zoom = self.zoom;
+        let zoom = self.scale();
         let mut origin = self.laid.take().map(|Laid { layout, state, body, inputs }| Origin { layout: Some(layout), state, body, inputs, zoom });
         self.ensure_zoom(cx);
         let laid = self.lay(shows, body, cx, origin.as_mut());
@@ -1018,7 +1076,7 @@ impl<F: Family> Panel<F> {
 
     fn lay(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>, origin: Option<&mut Origin<F>>) -> Option<F::Layout> {
         let model: &F::Model = self.model.as_deref().filter(|_| shows)?;
-        let body_cx = bodied(self.zoomed.as_ref(), (self.zoom, self.names), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
         let layout = match origin {
             Some(origin) => {
                 let (m, n) = match &origin.inputs {
@@ -1026,7 +1084,7 @@ impl<F: Family> Panel<F> {
                     None => (model, self.next.as_deref()),
                 };
                 let at = match origin.layout.take() {
-                    Some(layout) if origin.zoom == self.zoom => layout,
+                    Some(layout) if origin.zoom == self.scale() => layout,
                     _ => F::layout(m, n, &origin.state, origin.body, &body_cx),
                 };
                 let previous = Previous { model: m, next: n, state: &origin.state, body: origin.body, layout: at };
@@ -1307,7 +1365,7 @@ impl<F: Family> Panel<F> {
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
         self.ensure_zoom(cx);
-        let body_cx = bodied(self.zoomed.as_ref(), (self.zoom, self.names), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
         let was = F::scroll(&mut self.state).map(|scroll| scroll.at());
         let across = F::scroll_x(&mut self.state).copied();
         let Some((model, layout)) = self.shown() else { return Vec::new() };
@@ -1485,7 +1543,7 @@ impl<F: Family> Panel<F> {
     }
 
     fn click_does(&self, cx: &Ctx<'_>, at: Point, over: Option<Hit<F::Target>>) -> Option<crate::tooltip::Click> {
-        let body_cx = bodied(self.zoomed.as_ref(), (self.zoom, self.names), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
         let (model, layout) = self.shown()?;
         let (pressed, _) = F::reduce(model, layout, &self.state, &Input::Press { at, over: over.clone(), button: Button::Primary }, &body_cx);
         let (released, intents) = F::reduce(model, layout, &pressed, &Input::Release { at, over, button: Button::Primary }, &body_cx);
@@ -1706,14 +1764,14 @@ const KEYED: &[FrameControl] = &[FrameControl::Back, FrameControl::Measure, Fram
 fn lay_frame<'a>(
     (layout, inputs, stamp): (&'a mut Option<FrameLayout>, &mut Option<FrameInputs>, &mut Stamp),
     content: &FrameContent,
-    (size, column, shows): ((f32, f32), Option<f32>, bool),
+    (size, column, spans, shows): ((f32, f32), Option<f32>, bool, bool),
     (hover, keyed, lit, reduced): (Option<FrameControl>, Option<KeyStop>, bool, bool),
     cx: &Ctx<'_>,
 ) -> &'a FrameLayout {
-    let unchanged = inputs.as_ref().is_some_and(|f| f.content == *content && f.size == size && f.column == column && f.shows == shows && f.hover == hover && f.keyed == keyed && f.lit == lit && f.reduced == reduced);
+    let unchanged = inputs.as_ref().is_some_and(|f| f.content == *content && f.size == size && f.column == column && f.spans == spans && f.shows == shows && f.hover == hover && f.keyed == keyed && f.lit == lit && f.reduced == reduced);
     if !unchanged || layout.is_none() {
-        *layout = Some(frame::layout_in(content, size, shows, column, cx));
-        *inputs = Some(FrameInputs { content: content.clone(), size, column, shows, hover, keyed, lit, reduced });
+        *layout = Some(if spans { frame::layout_spanning(content, size, shows, column, cx) } else { frame::layout_in(content, size, shows, column, cx) });
+        *inputs = Some(FrameInputs { content: content.clone(), size, column, spans, shows, hover, keyed, lit, reduced });
         *stamp = Stamp::fresh();
     }
     layout.as_ref().expect("frame layout")

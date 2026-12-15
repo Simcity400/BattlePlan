@@ -27,6 +27,14 @@ impl Family for TableFamily {
     type Target = TableTarget;
     type Hover = Option<TableTarget>;
 
+    fn expanded(state: &mut TableState, on: bool) -> bool {
+        if state.choices.opened == on {
+            return false;
+        }
+        state.choices = Arc::new(crate::choices::Choices { opened: on, ..(*state.choices).clone() });
+        true
+    }
+
     fn retime(model: &TableModel, layout: &TableLayout, hour: i32) -> Option<crate::model::TableModelDelta> {
         let (lo, hi) = (hour.min(model.hour), hour.max(model.hour));
         let still = model.spec().gaps.iter().all(|g| g.last < lo || g.first > hi);
