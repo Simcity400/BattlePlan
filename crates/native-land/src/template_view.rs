@@ -111,10 +111,7 @@ fn stat(t: &Table, row: usize, column: Option<usize>) -> Value {
 }
 
 fn printed(value: &Value, format: &Format) -> Result<String, String> {
-    match value.measured() {
-        Some(fixed) => widget_data::format::format_shown(fixed, format).map_err(|why| why.to_string()),
-        None => Err(value.reason().map_or_else(|| NO_DESIGNER_STATS.to_owned(), |why| why.as_str().to_owned())),
-    }
+    crate::template_stats::printed(value, format, NO_DESIGNER_STATS)
 }
 
 pub struct TemplateShown {
