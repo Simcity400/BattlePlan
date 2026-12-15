@@ -560,6 +560,8 @@ impl Ledger {
                 w.i64(i64::from(seam.first));
                 w.i64(i64::from(seam.handed));
             });
+            let unnamed: Vec<u64> = self.unnamed.iter().copied().collect();
+            w.list(&unnamed, |w, &id| w.u64(id));
         })
     }
 
@@ -571,6 +573,7 @@ impl Ledger {
         self.open.clear();
         self.known.clear();
         self.ended.clear();
+        self.unnamed.clear();
         self.next = 0;
         self.dark = None;
         self.joined = None;
@@ -1042,9 +1045,10 @@ impl Stream for Ledger {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the market ledger's loose fields are not one record".to_owned());
         };
-        let (next, dark, joined) = handover::read("market ledger's fields", bytes, |r| {
-            Ok((r.u64()?, r.opt(|r| Ok((small(r)?, r.str()?)))?, r.opt(|r| Ok(Seam { last: small(r)?, first: small(r)?, handed: small(r)? }))?))
+        let (next, dark, joined, unnamed) = handover::read("market ledger's fields", bytes, |r| {
+            Ok((r.u64()?, r.opt(|r| Ok((small(r)?, r.str()?)))?, r.opt(|r| Ok(Seam { last: small(r)?, first: small(r)?, handed: small(r)? }))?, r.list(|r| r.u64())?))
         })?;
+        self.unnamed = unnamed.into_iter().collect();
         self.next = next;
         self.dark = dark;
         self.joined = joined;
