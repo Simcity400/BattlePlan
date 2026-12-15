@@ -2604,6 +2604,9 @@ impl ModelPass {
                                 if !self.ready[source.material_index] {
                                     if !settled && self.live_art.is_some() {
                                         arena.request_frame();
+                                        if let Some(recording) = recording.as_deref_mut() {
+                                            recording.wait();
+                                        }
                                         return Ok(());
                                     }
                                     return Err(io::Error::other(format!(

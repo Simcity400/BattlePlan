@@ -366,6 +366,7 @@ impl Viewer {
             Action::Install(scene) => {
                 self.scene = Some(scene);
                 self.trees_work = TreesWork::Idle;
+                self.static_sprites_warmed = false;
                 self.scene_error = None;
                 self.rendered = None;
                 self.uploaded = Uploaded::default();
@@ -429,6 +430,7 @@ impl Viewer {
         self.uploaded = Uploaded::default();
         self.presented = MapPresented::default();
         self.shown_whole = false;
+        self.static_sprites_warmed = false;
         let retired = (scene, std::mem::take(&mut self.faction_highlight));
         retire_graphics(self.dropper.as_deref(), self.gpu.as_ref().map(|(device, _)| device), retired);
     }

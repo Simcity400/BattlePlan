@@ -537,6 +537,10 @@ pub struct Terrain {
     geometry: BTreeMap<Patch, Geometry>,
     retained_heights: Vec<(u32, Patch, bool, Arc<[u8]>)>,
     cut: Option<Cut>,
+    patch_stream: Option<wgpu::Buffer>,
+    patch_slots: BTreeMap<Patch, PatchSlot>,
+    patch_slot_lru: Vec<Option<(Patch, u64)>>,
+    patch_tick: u64,
     rim_cache: BTreeMap<(Patch, Arc<[u8]>), Option<Arc<[u8]>>>,
     last_rims: Option<(super::terrain_coast::Steps, BTreeMap<(Patch, i64), BlockRim>)>,
     rim_stream: Option<wgpu::Buffer>,
@@ -774,6 +778,10 @@ impl Terrain {
             geometry,
             retained_heights: Vec::new(),
             cut: None,
+            patch_stream: None,
+            patch_slots: BTreeMap::new(),
+            patch_slot_lru: Vec::new(),
+            patch_tick: 0,
             rim_cache: BTreeMap::new(),
             last_rims: None,
             rim_stream: None,
@@ -870,6 +878,10 @@ impl Terrain {
         }
         self.coasts = Coasts::new(&self.effect, &self.bytes, self.map);
         self.cut = None;
+        self.patch_stream = None;
+        self.patch_slots.clear();
+        self.patch_slot_lru.clear();
+        self.patch_tick = 0;
         self.rim_cache.clear();
         self.last_rims = None;
         self.rim_stream = None;
@@ -888,11 +900,10 @@ impl Terrain {
     }
 
     fn place_patches(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         arena: Option<&gpu::Arena>,
         needed: &[Patch],
-        before: Option<&Cut>,
     ) -> io::Result<(BTreeMap<Patch, PatchSlot>, Option<wgpu::Buffer>)> {
         if needed.is_empty() {
             return Ok((BTreeMap::new(), None));
@@ -907,43 +918,81 @@ impl Terrain {
             )));
         }
 
-        let capacity = needed.len().next_power_of_two().min(max_slots);
-        let size = (capacity * PATCH_BYTES) as u64;
-        let mut slots = BTreeMap::new();
-        let mut occupied = vec![false; capacity];
-        let stream = match before.and_then(|cut| cut.patch_stream.as_ref().map(|buffer| (cut, buffer))) {
-            Some((cut, buffer)) if buffer.size() == size => {
-                for patch in needed {
-                    if let Some(&slot) = cut.patches.get(patch) {
-                        occupied[slot.index] = true;
-                        slots.insert(*patch, slot);
-                    }
-                }
-                buffer.clone()
-            }
-            _ => device.create_buffer(&wgpu::BufferDescriptor {
+        self.patch_tick = self.patch_tick.wrapping_add(1);
+        let tick = self.patch_tick;
+        let current_capacity = self.patch_slot_lru.len();
+        if self.patch_stream.is_none() || needed.len() > current_capacity {
+            let capacity = needed
+                .len()
+                .max(512)
+                .next_power_of_two()
+                .min(max_slots);
+            let size = (capacity * PATCH_BYTES) as u64;
+            self.patch_stream = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("native terrain heights"),
                 size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            }),
-        };
-        let mut free = occupied.iter().enumerate().filter_map(|(index, used)| (!used).then_some(index));
-        let mut heights = Vec::new();
+            }));
+            self.patch_slots.clear();
+            self.patch_slot_lru.clear();
+            self.patch_slot_lru.resize(capacity, None);
+        }
+        let stream = self.patch_stream.as_ref().expect("created above").clone();
+        let mut slots = BTreeMap::new();
+        let mut missing = Vec::new();
         for &patch in needed {
-            let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(patch) else { continue };
-            let index = free.next().expect("the stream fits the visible patches");
-            heights_into(&self.positions_cpu, &self.bytes, self.map, patch, &mut heights);
-            let capped = patch.step >= 2
-                && self.coasts.coast.as_ref().is_ok_and(|coast| {
-                    coast.cap(&self.positions_cpu, patch.origin, patch.step, &mut heights)
-                });
-            entry.insert(PatchSlot { index, capped });
-            let data = bytemuck::cast_slice(&heights);
-            let offset = (index * PATCH_BYTES) as u64;
-            match arena {
-                Some(arena) => arena.write(&stream, offset, data),
-                None => self.queue.write_buffer(&stream, offset, data),
+            if let Some(&slot) = self.patch_slots.get(&patch) {
+                self.patch_slot_lru[slot.index] = Some((patch, tick));
+                slots.insert(patch, slot);
+            } else {
+                missing.push(patch);
+            }
+        }
+        if !missing.is_empty() {
+            let mut heights = Vec::new();
+            let mut next_free = 0usize;
+            for patch in missing {
+                let index = loop {
+                    if next_free < self.patch_slot_lru.len() {
+                        let candidate = next_free;
+                        next_free += 1;
+                        if self.patch_slot_lru[candidate].is_none() {
+                            break candidate;
+                        }
+                    } else {
+                        let (victim, old) = self
+                            .patch_slot_lru
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, entry)| {
+                                let (old_patch, used_at) = (*entry)?;
+                                (used_at != tick).then_some((i, old_patch, used_at))
+                            })
+                            .min_by_key(|&(_, _, used_at)| used_at)
+                            .map(|(i, old_patch, _)| (i, old_patch))
+                            .expect("the stream fits the visible patches");
+                        self.patch_slots.remove(&old);
+                        break victim;
+                    }
+                };
+                heights_into(&self.positions_cpu, &self.bytes, self.map, patch, &mut heights);
+                let capped = patch.step >= 2
+                    && self.coasts.coast.as_ref().is_ok_and(|coast| {
+                        coast.cap(&self.positions_cpu, patch.origin, patch.step, &mut heights)
+                    });
+                let slot = PatchSlot { index, capped };
+                self.patch_slots.insert(patch, slot);
+                self.patch_slot_lru[index] = Some((patch, tick));
+                slots.insert(patch, slot);
+                let data = bytemuck::cast_slice(&heights);
+                let offset = (index * PATCH_BYTES) as u64;
+                match arena {
+                    Some(arena) => arena.write(&stream, offset, data),
+                    None => self.queue.write_buffer(&stream, offset, data),
+                }
             }
         }
         Ok((slots, Some(stream)))
@@ -992,7 +1041,7 @@ impl Terrain {
             .collect();
         unique_patches.sort_unstable();
         unique_patches.dedup();
-        let (cut_patches, patch_stream) = self.place_patches(device, arena, &unique_patches, before)?;
+        let (cut_patches, patch_stream) = self.place_patches(device, arena, &unique_patches)?;
         let columns = i64::from(self.map[0] / SIDE);
         let copy = |offset: f32| (offset / self.map[0] as f32).round() as i64;
         let steps = self.coasts.coast.is_ok().then(|| {
@@ -1045,33 +1094,25 @@ impl Terrain {
                             && steps.rim(patch, cells, copy(offset), &mut rules) =>
                         {
                             let key = (patch, Arc::<[u8]>::from(rules.as_slice()));
-                            let held = self.rim_cache.remove(&key);
-                            let made = match held.or_else(|| cache.get(&key).cloned()) {
-                                Some(made) => made,
-                                None => {
-                                    let capped = is_capped
-                                        .then(|| {
-                                            self.coasts.capped(
-                                                &self.positions_cpu,
-                                                &self.bytes,
-                                                self.map,
-                                                patch,
-                                            )
-                                        })
-                                        .flatten();
-                                    coast
-                                        .rim(
-                                            steps,
-                                            &self.positions_cpu,
-                                            &self.bytes,
-                                            self.map,
-                                            patch,
-                                            cells,
-                                            copy(offset),
-                                            capped.as_deref(),
-                                        )
-                                        .map(|rimmed| Arc::<[u8]>::from(bytemuck::cast_slice(&rimmed)))
-                                }
+                            let made = if let Some(made) =
+                                self.rim_cache.get(&key).or_else(|| cache.get(&key))
+                            {
+                                made.clone()
+                            } else {
+                                let made = coast
+                                    .rim(
+                                        steps,
+                                        &self.positions_cpu,
+                                        &self.bytes,
+                                        self.map,
+                                        patch,
+                                        cells,
+                                        copy(offset),
+                                        is_capped,
+                                    )
+                                    .map(|rimmed| Arc::<[u8]>::from(bytemuck::cast_slice(&rimmed)));
+                                cache.insert((patch, Arc::clone(&key.1)), made.clone());
+                                made
                             };
                             Some((key.1, made))
                         }
@@ -1085,7 +1126,6 @@ impl Terrain {
                             });
                             heights = Heights::Rim(rims.len() - 1);
                         }
-                        cache.insert((patch, Arc::clone(rules)), made.clone());
                     }
                     block_rims.insert((patch, copy(offset)), rim);
                 }
@@ -1098,7 +1138,11 @@ impl Terrain {
             views.push((offset.to_bits(), drawn));
         }
         self.last_rims = steps.map(|steps| (steps, block_rims));
-        self.rim_cache = cache;
+        if self.rim_cache.len() + cache.len() > 1024 {
+            self.rim_cache = cache;
+        } else {
+            self.rim_cache.extend(cache);
+        }
         let slots = self.place_rims(device, arena, &rims);
         let stream = self.rim_stream.clone().filter(|_| !rims.is_empty());
         let views = views
@@ -1180,7 +1224,7 @@ impl Terrain {
             }
             _ if written.is_empty() && self.rim_slots.len() <= capacity => {}
             _ => {
-                let capacity = self.rim_slots.len().max(capacity).next_power_of_two().max(16);
+                let capacity = self.rim_slots.len().max(capacity).next_power_of_two().max(64);
                 let mut contents = vec![0u8; capacity * PATCH_BYTES];
                 for (slot, rim) in self.rim_slots.iter().enumerate() {
                     contents[slot * PATCH_BYTES..][..rim.heights.len()].copy_from_slice(&rim.heights);

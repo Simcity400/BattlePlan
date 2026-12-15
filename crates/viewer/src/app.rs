@@ -632,6 +632,7 @@ pub struct Viewer {
     free_overlay: Batch,
     overlay_written: u64,
     free_icon_prefetch: Option<std::sync::mpsc::Receiver<()>>,
+    static_sprites_warmed: bool,
     free_presented: Option<(viewer_gpu::camera::Camera, [u32; 2], u32, u64, viewer_gpu::icon_tracks::Head)>,
     looks: Option<free_icons::Looks>,
     input: crate::controls::Input,
@@ -1330,6 +1331,7 @@ impl Viewer {
             free_overlay: Batch::default(),
             overlay_written: 0,
             free_icon_prefetch: None,
+            static_sprites_warmed: false,
             free_presented: None,
             looks: None,
             input: crate::controls::Input::default(),
@@ -2495,7 +2497,7 @@ impl Viewer {
             }
             return Ok(false);
         }
-        if (placed == camera && !advanced)
+        if (placed == camera && !advanced && self.overlay_shifts.is_empty())
             || self.overlay_placed_view != Some((pixels, ui_scale.to_bits()))
             || self.overlay_drawn_fraction.is_none()
         {
@@ -6187,8 +6189,15 @@ impl Viewer {
                 && self.overlay_placed == Some(overlay_camera)
                 && self.overlay_placed_view == Some((pixels, ui_scale.to_bits()))
                 && self.overlay_paced_skips < if full_map_upload_busy || self.speed >= 720.0 { 3 } else { 2 };
-            let allow_zoom_shift = (stepped || moved) && !saved;
-            let moved_now = !(clock_lost || clock_recovered || saved || pace_overlay)
+            let needs_repaint = self.overlay_fraction != Some(document.hour_fraction)
+                && !(self.overlay_fraction.is_some_and(f32::is_nan)
+                    && self.overlay_drawn_fraction == Some(document.hour_fraction));
+            let allow_zoom_shift = (stepped || moved || overlay_camera.free().is_some()) && !saved;
+            let moved_now = !(clock_lost
+                || clock_recovered
+                || saved
+                || pace_overlay
+                || (needs_repaint && overlay_camera.free().is_some()))
                 && self.move_overlay(overlay_camera, pixels, ui_scale, at, allow_zoom_shift)?;
             let place_outcome = if moved_now || pace_overlay {
                 OverlayPlaced::Unchanged
@@ -7248,7 +7257,33 @@ impl Viewer {
         let sync_scenery = pinned.is_some() || self.export_projection.is_some() || self.exported.is_some();
         if !sync_scenery {
             self.prepare_live_trees(ctx, &document.content, &state.device, &state.queue,
-                self.camera_mode != CameraMode::Map || camera.height <= defines.tree_fade[1]);
+                self.camera_mode != CameraMode::Map || camera.height <= defines.tree_fade[1] * 1.5);
+        }
+        if self.shown_whole
+            && !self.static_sprites_warmed
+            && !saved_frame
+            && pinned.is_none()
+            && !self.for_export()
+            && let Some((textures, pages)) = self.scene.as_ref().and_then(Scene::cold_static_sprite_pages)
+        {
+            if self.worker_pool().is_ok_and(|pool| {
+                pool.try_submit(
+                    Box::new(move || {
+                        for chunk in pages.chunks(4) {
+                            let Some(textures) = textures.upgrade() else {
+                                break;
+                            };
+                            if textures.failure().is_some() {
+                                break;
+                            }
+                            textures.warm_pages(chunk);
+                        }
+                    }),
+                    || {},
+                )
+            }) {
+                self.static_sprites_warmed = true;
+            }
         }
         let scene = self.scene.as_mut().unwrap();
         scene.suspend_map_buildings(suspend_buildings);
@@ -7376,7 +7411,10 @@ impl Viewer {
                     SceneInput::SetGraphics(graphics),
                 )
                 .map_err(|error| error.to_string())?;
-            if !sync_scenery && camera.height <= defines.map_objects_cutoff * 1.5 {
+            if !sync_scenery
+                && (self.camera_mode != CameraMode::Map
+                    || camera.height <= defines.tree_fade[1] * 1.5)
+            {
                 let wake = ctx.clone();
                 document.trees.warm(move || wake.request_repaint());
                 let wake = ctx.clone();
@@ -7406,7 +7444,9 @@ impl Viewer {
                     .map_err(|error| error.to_string())?;
             }
             if !scene.has_sprawl()
-                && camera.height - viewer_gpu::camera::WATER_HEIGHT < defines.sprawl_cutoff
+                && (self.camera_mode != CameraMode::Map
+                    || camera.height - viewer_gpu::camera::WATER_HEIGHT
+                        < defines.sprawl_cutoff * 1.5)
             {
                 let loaded = if sync_scenery {
                     document.sprawl.try_load().ok()

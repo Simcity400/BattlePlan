@@ -116,8 +116,8 @@ pub fn present(
                 .or_insert_with(|| sight_alpha(ground, eye, world, distance))
         })
     };
-    let mut seen: HashMap<[u32; 6], Option<(Present, f32)>> = HashMap::new();
-    let mut shown: Vec<[u32; 6]> = Vec::new();
+    let mut seen: HashMap<[u32; 6], Option<(Present, f32)>> = HashMap::with_capacity(batch.quads.len() / 4);
+    let mut shown: Vec<[u32; 6]> = Vec::with_capacity(batch.quads.len() / 8);
     for quad in &batch.quads {
         let Some(anchor) = &quad.anchor else {
             continue;
@@ -142,7 +142,10 @@ pub fn present(
             present.rank = rank as u32;
         }
     }
-    let mut looks = Looks::default();
+    let mut looks = Looks {
+        by_icon: HashMap::with_capacity(shown.len()),
+    };
+    out.quads.reserve(batch.quads.len());
     let mut unanchored: Vec<&Quad> = Vec::new();
     for quad in &batch.quads {
         let Some(anchor) = &quad.anchor else {
@@ -209,8 +212,21 @@ fn look(
     if distance.is_nan() || distance >= anchor.cutoff.min(range) {
         return None;
     }
-    let pivot = camera.project_map_icon_with(projection, world, extent)?.position;
     let (scale, alpha) = distance_look(distance, anchor.cutoff, range);
+    if alpha < DRAWN_ALPHA {
+        return None;
+    }
+    let pivot = camera.project_map_icon_with(projection, world, extent)?.position;
+    let margin = (1024.0 * scale).max(256.0);
+    if !pivot[0].is_finite()
+        || !pivot[1].is_finite()
+        || pivot[0] < -margin
+        || pivot[0] > extent[0] as f32 + margin
+        || pivot[1] < -margin
+        || pivot[1] > extent[1] as f32 + margin
+    {
+        return None;
+    }
     let alpha = alpha * visibility(world, distance);
     (alpha >= DRAWN_ALPHA).then_some((
         Present {

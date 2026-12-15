@@ -479,6 +479,8 @@ impl InstanceRing {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         allocation.bytes.truncate(offset as usize);
+        allocation.bytes.reserve(length as usize);
+        allocation.known.reserve(count);
         for instance in instances {
             let at = allocation.bytes.len() as u64;
             allocation
@@ -798,6 +800,7 @@ struct Program {
     layouts: Vec<gpu::VertexLayout>,
     state: gpu::State,
     raster: content_reader_gui::pdxshader::RasterizerState,
+    batchable: bool,
 }
 
 impl Program {
@@ -810,15 +813,50 @@ impl Program {
             let technique = &effect.source.techniques[selection.index];
             let layouts = particle_shader::layouts(&compiled.vertex.inputs, trail)?;
             let packing = (!trail).then(|| packing::Plan::new(&layouts)).flatten();
+            let recorded_reads_instance = selection.recorded().is_some_and(|fallback| {
+                fallback
+                    .effect
+                    .compiled(fallback.index)
+                    .map_or(true, |c| gpu::vertex_reads_instance_index(&c.vertex.wgsl))
+            });
+            let batchable = !gpu::vertex_reads_instance_index(&compiled.vertex.wgsl)
+                && !recorded_reads_instance;
             Ok(Some(Self {
                 packing,
                 layouts,
                 state: gpu::State::authored(&effect.source, technique).map_err(io::Error::other)?,
                 raster: effect.source.rasterizer(technique),
                 selection,
+                batchable,
             }))
         })
     }
+}
+
+fn adjacent_batch_end(
+    ordered: &[&DrawPacket],
+    cached_ids: &[usize],
+    index: usize,
+    cached: usize,
+    max_particles: usize,
+) -> usize {
+    let packet = ordered[index];
+    let mut end = index + 1;
+    let mut total = packet.instances.len();
+    while end < ordered.len() {
+        let next = ordered[end];
+        if next.instances.is_empty()
+            || next.descriptor.trail
+            || cached_ids[end] != cached
+            || !same_packet_bindings(packet, next)
+            || total.saturating_add(next.instances.len()) > max_particles
+        {
+            break;
+        }
+        total += next.instances.len();
+        end += 1;
+    }
+    end
 }
 
 impl Renderer {
@@ -949,12 +987,6 @@ impl Renderer {
         planned_uploads.clear_view();
         let mut applied = Applied::default();
         self.retained.inherit(inputs.retained);
-        let mut pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("compiled particles"),
-            color_attachments: &[Some(targets.scene_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: Some(targets.depth_attachment(wgpu::LoadOp::Load)),
-            ..Default::default()
-        });
         let ordered: Vec<_> = packets
             .iter()
             .filter(|packet| packet.views.contains(view))
@@ -973,15 +1005,7 @@ impl Renderer {
             add("weather draw", "instances", instances);
             add("weather draw", "trails", trails);
         }
-        let mut actor = None;
-        let mut ordinary_offset = 0;
-        let mut ring = InstanceRing::new(allocation_size(self.max_particles, 48)?);
-        let trail_size = allocation_size(self.max_particles, TRAIL_STRIDE)?;
         let depth = particle_depth();
-        let [list, strip] = [
-            particle_pass(self.samples, wgpu::PrimitiveTopology::TriangleList),
-            particle_pass(self.samples, wgpu::PrimitiveTopology::TriangleStrip),
-        ];
         {
             let stream = &mut self.retained.stream;
             for stage in [Stage::Vertex, Stage::Pixel] {
@@ -1002,13 +1026,54 @@ impl Renderer {
             }
         }
         let quad = &self.quad;
+        if ordered.iter().all(|packet| packet.instances.is_empty()) {
+            if let Some(last) = ordered.last() {
+                let scale = [last.constants.scale[0], last.constants.scale[1], 0., 0.];
+                applied.scale(&mut self.retained, bytemuck::bytes_of(&scale));
+                applied.quad(&mut self.retained, quad);
+            }
+            inputs.retained.inherit(&self.retained);
+            planned_uploads.clear_view();
+            self.packing = planned_uploads;
+            return Ok(());
+        }
+        let mut cached_ids = Vec::with_capacity(ordered.len());
+        for packet in &ordered {
+            if packet.instances.is_empty() {
+                cached_ids.push(0);
+            } else {
+                let _profile = viewer_runtime::profiling::thread_span("weather_technique");
+                cached_ids.push(self.techniques.get(&self.effect, &packet.descriptor)?);
+            }
+        }
+        #[cfg(test)]
+        let tracing = self.trace.is_some();
+        #[cfg(not(test))]
+        let tracing = false;
+        let mut pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("compiled particles"),
+            color_attachments: &[Some(targets.scene_attachment(wgpu::LoadOp::Load))],
+            depth_stencil_attachment: Some(targets.depth_attachment(wgpu::LoadOp::Load)),
+            ..Default::default()
+        });
+        let trail_size = allocation_size(self.max_particles, TRAIL_STRIDE)?;
+        let [list, strip] = [
+            particle_pass(self.samples, wgpu::PrimitiveTopology::TriangleList),
+            particle_pass(self.samples, wgpu::PrimitiveTopology::TriangleStrip),
+        ];
         let mut previous: Option<PreviousDraw> = None;
         let mut bound: Vec<Option<gpu::Slice>> = Vec::new();
         let mut drawn = 0u64;
         let mut uploads = OrdinaryUploads::default();
         shader_pipeline::gpu::stats::state();
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        for (index, packet) in ordered.iter().enumerate() {
+        let mut ring = InstanceRing::new(allocation_size(self.max_particles, 48)?);
+        let mut actor = None;
+        let mut ordinary_offset = 0;
+        let mut merged_instances: Vec<Instance> = Vec::new();
+        let mut index = 0;
+        while index < ordered.len() {
+            let packet = ordered[index];
             let key_actor = (packet.registration, packet.actor);
             if actor != Some(key_actor) {
                 actor = Some(key_actor);
@@ -1021,9 +1086,9 @@ impl Renderer {
                     .flat_map(|p| &p.instances);
                 ordinary_offset = ring.append(instances)?;
                 uploads.begin(ordinary_offset, ring.cursor);
-                planned_uploads.begin(ordinary_offset, ring.cursor);
             }
             if packet.instances.is_empty() {
+                index += 1;
                 continue;
             }
             let trail = if packet.descriptor.trail {
@@ -1034,6 +1099,7 @@ impl Renderer {
                     packet.descriptor.billboard,
                 )?;
                 if vertices.is_empty() {
+                    index += 1;
                     continue;
                 }
                 Some(vertices)
@@ -1041,16 +1107,42 @@ impl Renderer {
                 None
             };
             drawn += 1;
-            let cached = {
-                let _profile = viewer_runtime::profiling::thread_span("weather_technique");
-                self.techniques.get(&self.effect, &packet.descriptor)?
-            };
+            let cached = cached_ids[index];
             let named = &mut self.techniques.programs[cached];
             let (name, program, native_cache) = (
                 named.name.as_str(),
                 &named.program,
                 named.program.as_ref().map(|_| &mut named.cache),
             );
+            let mut end = if !tracing
+                && trail.is_none()
+                && program
+                    .as_ref()
+                    .is_some_and(|p| p.batchable && p.packing.is_some())
+            {
+                adjacent_batch_end(&ordered, &cached_ids, index, cached, self.max_particles)
+            } else {
+                index + 1
+            };
+            let direct_merged = if end > index + 1 {
+                merged_instances.clear();
+                for p in &ordered[index..end] {
+                    merged_instances.extend_from_slice(&p.instances);
+                }
+                let plan = program
+                    .as_ref()
+                    .and_then(|p| p.packing.as_ref())
+                    .expect("checked above");
+                match planned_uploads.packet_direct(arena, plan, quad, &merged_instances) {
+                    packing::Attempt::Handled(Some(upload)) => Some(upload),
+                    packing::Attempt::Handled(None) | packing::Attempt::Unproved => {
+                        end = index + 1;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             let constants = DrawConstants::new(&packet.constants);
             let scale = bytemuck::bytes_of(&constants.scale);
             let object = constants.object.as_slice();
@@ -1084,7 +1176,7 @@ impl Renderer {
                 );
                 applied.texture = texture;
             }
-            let packet_offset = ordinary_offset;
+            let mut packet_offset = ordinary_offset;
             if let Some(vertices) = &trail {
                 let upload: &[u8] = bytemuck::cast_slice(vertices);
                 if upload.len() as u64 > trail_size {
@@ -1102,35 +1194,52 @@ impl Renderer {
                 applied.quad = false;
             } else {
                 applied.quad(&mut self.retained, quad);
-                self.retained
-                    .bind_partial_vertex(1, 48, ring.allocation.clone(), ordinary_offset);
                 ordinary_offset += (packet.instances.len() * 48) as u64;
+                for k in (index + 1)..end {
+                    let next = ordered[k];
+                    let next_actor = (next.registration, next.actor);
+                    if actor != Some(next_actor) {
+                        actor = Some(next_actor);
+                        let instances = ordered[k..]
+                            .iter()
+                            .take_while(|p| {
+                                (p.registration, p.actor) == next_actor && !p.descriptor.trail
+                            })
+                            .flat_map(|p| &p.instances);
+                        ordinary_offset = ring.append(instances)?;
+                        uploads.begin(ordinary_offset, ring.cursor);
+                    }
+                    packet_offset = ordinary_offset;
+                    ordinary_offset += (next.instances.len() * 48) as u64;
+                }
+                self.retained
+                    .bind_partial_vertex(1, 48, ring.allocation.clone(), packet_offset);
             }
             let count =
                 u32::try_from(trail.as_ref().map_or(4, Vec::len)).map_err(io::Error::other)?;
             let instances = if trail.is_some() {
                 1
+            } else if end > index + 1 {
+                u32::try_from(merged_instances.len()).map_err(io::Error::other)?
             } else {
                 u32::try_from(packet.instances.len()).map_err(io::Error::other)?
             };
             #[cfg(test)]
             let mut planned = false;
-            let upload = if trail.is_none() {
+            let upload = if let Some(upload) = direct_merged {
+                #[cfg(test)]
+                {
+                    planned = true;
+                }
+                Some(upload)
+            } else if trail.is_none() {
                 program.as_ref().and_then(|program| {
-                    let attempt =
-                        program
-                            .packing
-                            .as_ref()
-                            .map_or(packing::Attempt::Unproved, |plan| {
-                                planned_uploads.packet(
-                                    arena,
-                                    plan,
-                                    &ring,
-                                    quad,
-                                    packet_offset,
-                                    instances,
-                                )
-                            });
+                    let attempt = program
+                        .packing
+                        .as_ref()
+                        .map_or(packing::Attempt::Unproved, |plan| {
+                            planned_uploads.packet_direct(arena, plan, quad, &packet.instances)
+                        });
                     match attempt {
                         packing::Attempt::Handled(upload) => {
                             #[cfg(test)]
@@ -1239,11 +1348,12 @@ impl Renderer {
                 pass.draw_indexed(0..6, 0, 0..instances);
             }
             previous = Some(PreviousDraw {
-                packet: index,
+                packet: end - 1,
                 cached,
                 trail: trail.is_some(),
                 pass: submission.pass,
             });
+            index = end;
         }
         inputs.retained.inherit(&self.retained);
         planned_uploads.clear_view();
@@ -2033,6 +2143,59 @@ mod tests {
         let packets = [packet];
         assert!(submission_order(&packets, 8).is_empty());
         assert_eq!(submission_order(&packets, 10).len(), 1);
+    }
+    #[test]
+    fn adjacent_batch_merges_only_contiguous_compatible_packets() {
+        let packet = |page: usize, trail: bool, count: usize, time: f32| DrawPacket {
+            page,
+            registration: 0,
+            actor: [0; 4],
+            views: ViewMask::All,
+            descriptor: RenderDescriptor {
+                texture: String::new(),
+                shader: "ParticleAdditive".to_owned(),
+                tiles: [1, 1],
+                trail,
+                billboard: true,
+                local_space: false,
+                sort: content_reader_mesh::particles::Sort::None,
+                invert: false,
+            },
+            constants: Packet {
+                world: [
+                    [1., 0., 0., 0.],
+                    [0., 1., 0., 0.],
+                    [0., 0., 1., 0.],
+                    [0., 0., 0., 1.],
+                ],
+                scale: [1., 1.],
+                tiles: [1, 1],
+                time,
+            },
+            instances: vec![
+                Instance {
+                    position_size: [0., 0., 0., 1.],
+                    rotation: [0., 0., 0.],
+                    tile: [0, 0, 0, 0],
+                    color: [255, 255, 255, 255],
+                    tail: [0; 12],
+                };
+                count
+            ],
+        };
+        let a1 = packet(0, false, 3, 1.0);
+        let a2 = packet(0, false, 4, 1.0);
+        let b1 = packet(1, false, 2, 1.0);
+        let a3 = packet(0, false, 2, 1.0);
+        let empty = packet(0, false, 0, 1.0);
+        let trail = packet(0, true, 2, 1.0);
+        let ordered = [&a1, &a2, &b1, &a3, &empty, &a1, &trail, &a1];
+        let cached = [0, 0, 0, 0, 0, 0, 1, 0];
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 0, 0, 100), 2, "merges contiguous A1+A2 without skipping B1 to reach A3");
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 0, 0, 5), 1, "respects max_particles cap");
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 2, 0, 100), 3, "B1 does not merge with A3");
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 3, 0, 100), 4, "empty packet breaks batch");
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 5, 0, 100), 6, "trail packet breaks batch");
     }
 }
 

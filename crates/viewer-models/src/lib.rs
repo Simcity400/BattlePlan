@@ -2007,6 +2007,7 @@ pub struct GameCull {
     pub sides: [[f32; 4]; 4],
     pub x: f32,
     pub pad: f32,
+    pub turn: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2022,16 +2023,22 @@ impl GameCull {
 
     pub fn padded(camera: &Camera, viewport: [u32; 2], pad: f32) -> Self {
         let planes = view_cone(camera, viewport);
-        Self { eye: camera.eye(), sides: [planes[0], planes[1], planes[2], planes[3]], x: camera.center[0], pad }
+        Self { eye: camera.eye(), sides: [planes[0], planes[1], planes[2], planes[3]], x: camera.center[0], pad, turn: 0.0 }
+    }
+
+    pub fn held(camera: &Camera, viewport: [u32; 2], slack: viewer_gpu::camera::Slack) -> Self {
+        let planes = view_cone(camera, viewport);
+        Self { eye: camera.eye(), sides: [planes[0], planes[1], planes[2], planes[3]], x: camera.center[0], pad: slack.pad, turn: slack.turn }
     }
 
     pub fn test(&self, centre: [f32; 3], radius: f32, cull_distance_squared: f32) -> Option<Culled> {
         let [dx, dy, dz] = [centre[0] - self.eye[0], centre[1] - self.eye[1], centre[2] - self.eye[2]];
         let distance = cull_distance_squared.sqrt() + self.pad;
-        if dx * dx + dy * dy + dz * dz >= distance * distance {
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        if dist_sq >= distance * distance {
             return Some(Culled::Distance);
         }
-        let reach = radius + self.pad;
+        let reach = radius + self.pad + if self.turn > 0.0 { self.turn * dist_sq.sqrt() } else { 0.0 };
         self.sides
             .iter()
             .any(|[a, b, c, d]| a * centre[0] + b * centre[1] + c * centre[2] + d < -reach)
@@ -2663,14 +2670,27 @@ impl ModelPass {
             .as_ref()
             .is_none_or(|installed| !Arc::ptr_eq(&installed.source, records))
         {
-            let order: BTreeMap<_, _> = records
+            let mut keyed: Vec<(ClockKey, usize)> = records
                 .iter()
                 .enumerate()
                 .map(|(index, record)| (record.key, index))
                 .collect();
+            keyed.sort_unstable_by_key(|&(key, _)| key);
+            let mut order = Vec::with_capacity(keyed.len());
+            let mut i = 0;
+            while i < keyed.len() {
+                let key = keyed[i].0;
+                let mut best = keyed[i].1;
+                i += 1;
+                while i < keyed.len() && keyed[i].0 == key {
+                    best = best.max(keyed[i].1);
+                    i += 1;
+                }
+                order.push(best);
+            }
             self.clock_records = Some(ClockRecords {
                 source: Arc::clone(records),
-                order: order.into_values().collect(),
+                order,
             });
         }
         let installed = self.clock_records.as_ref().unwrap();
@@ -3102,19 +3122,37 @@ impl ModelPass {
             }
             all_ready &= mesh_ready;
         }
-        if !art.pending && art.ready.is_empty() && !wanted.is_empty() {
-            let batch: Vec<_> = wanted.into_iter().take(4)
+        if !art.pending && art.ready.len() < 8 && !wanted.is_empty() {
+            let queued: BTreeSet<usize> = art.ready.iter().map(|(slot, _, _)| *slot).collect();
+            let batch: Vec<_> = wanted
+                .into_iter()
+                .filter(|slot| !queued.contains(slot))
+                .take(12)
                 .map(|slot| (slot, self.sources[slot].0.clone()))
                 .collect();
-            let decode = self.decode;
-            art.batch += 1;
-            art.pending = art.reads.try_ask(art.batch, move || {
-                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Normal);
-                batch.into_iter().map(|(slot, source)| {
-                    let decoded = source.decode(decode);
-                    (slot, source, decoded)
-                }).collect()
-            }, || {}).is_ok();
+            if !batch.is_empty() {
+                let decode = self.decode;
+                art.batch += 1;
+                art.pending = art
+                    .reads
+                    .try_ask(
+                        art.batch,
+                        move || {
+                            viewer_runtime::worker_priority::enter(
+                                viewer_runtime::worker_priority::Class::Normal,
+                            );
+                            batch
+                                .into_iter()
+                                .map(|(slot, source)| {
+                                    let decoded = source.decode(decode);
+                                    (slot, source, decoded)
+                                })
+                                .collect()
+                        },
+                        || {},
+                    )
+                    .is_ok();
+            }
         }
         self.field_resident = all_ready;
         Ok(all_ready)

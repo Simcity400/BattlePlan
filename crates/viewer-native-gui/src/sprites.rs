@@ -793,6 +793,10 @@ impl IconTextures {
         self.deferred.as_ref().map_or_else(Vec::new, |pages| pages.cold_page_representatives(indices))
     }
 
+    pub fn all_cold_representatives(&self) -> Vec<usize> {
+        self.deferred.as_ref().map_or_else(Vec::new, |pages| pages.all_cold_representatives())
+    }
+
     pub fn warm_pages(&self, indices: &[usize]) {
         if let Some(deferred) = &self.deferred {
             deferred.warm_pages(indices);

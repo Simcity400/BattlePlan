@@ -3153,6 +3153,11 @@ impl Scene {
         ))
     }
 
+    pub fn cold_static_sprite_pages(&self) -> Option<(std::sync::Weak<IconTextures>, Vec<usize>)> {
+        let pages = self.icon_textures.all_cold_representatives();
+        (!pages.is_empty()).then(|| (Arc::downgrade(&self.icon_textures), pages))
+    }
+
     pub fn warm_gui(
         &mut self,
         device: &wgpu::Device,
@@ -3525,8 +3530,8 @@ impl Scene {
             self.cover_for = Some((camera, size));
             self.cover = viewer_terrain::terrain::cover_for(camera, size);
         }
-        let (candidates, slack) = self.admitted_against.at(camera, size);
-        let cull = Some(viewer_models::GameCull::padded(&candidates, size, slack.pad));
+        let (candidates, slack) = self.admitted_against.at_free_slack(camera, size, 32.0, 0.20);
+        let cull = Some(viewer_models::GameCull::held(&candidates, size, slack));
         let seen = Some(viewer_models::GameCull::of(&camera, size));
         for pass in [
             self.unit_models.as_ref(),
@@ -3676,7 +3681,7 @@ impl Scene {
             ("poses_trains", self.trains.as_mut().map(|trains| &mut trains.0), trains_visible, seen_ground),
             ("poses_player", self.player.as_mut().map(|player| &mut player.pass), true, None),
         ];
-        let mut model_uploads_left = 2;
+        let mut model_uploads_left = 8;
         for (residency_lap, pass, drawn, rectangle) in posed_layers {
             let Some(pass) = pass else {
                 continue;
@@ -3686,7 +3691,7 @@ impl Scene {
                 let streams_materials = matches!(
                     residency_lap, "poses_buildings" | "poses_cities" | "poses_bridges" | "poses_units",
                 );
-                if !self.settled_builds && streams_materials && (camera.free().is_some() || pass.live_field_pending()) {
+                if !self.settled_builds && streams_materials {
                     if !pass.make_live_field_resident(device, queue, &mut model_uploads_left)? {
                         arena.request_frame();
                     }

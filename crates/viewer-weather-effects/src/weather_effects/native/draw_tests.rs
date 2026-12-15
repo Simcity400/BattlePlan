@@ -562,6 +562,7 @@ fn weather_draws_match_fixed_bytes_states_and_pixels_many_frames() {
                 },
                 &packets,
             );
+            let mut prod_retained = retained.snapshot();
             let mut encoder = device.create_command_encoder(&Default::default());
             clear(&mut encoder);
             renderer.trace = Some(Vec::new());
@@ -708,6 +709,46 @@ fn weather_draws_match_fixed_bytes_states_and_pixels_many_frames() {
                 pixels, expected_pixels,
                 "pixels, frame {frame}, replacement {replacement}"
             );
+            if expected_result.is_none() {
+                arena.reset();
+                let mut prod_encoder = device.create_command_encoder(&Default::default());
+                clear(&mut prod_encoder);
+                renderer.trace = None;
+                renderer
+                    .draw(
+                        &arena,
+                        &mut prod_encoder,
+                        &targets,
+                        projection,
+                        [0., 0., 2.],
+                        0,
+                        Inputs {
+                            frame: &frame_bytes,
+                            grid: &grid,
+                            textures: std::array::from_fn(|_| &pages[frame % 2]),
+                            retained: &mut prod_retained,
+                        },
+                        &packets,
+                    )
+                    .expect("production batched path succeeds on valid frame");
+                assert!(
+                    renderer.retained.same_bindings(&expected.final_state),
+                    "production retained state, frame {frame}, replacement {replacement}"
+                );
+                assert!(
+                    prod_retained.same_bindings(&expected_retained),
+                    "production inherited state, frame {frame}, replacement {replacement}"
+                );
+                arena.flush(&queue);
+                queue.submit([prod_encoder.finish()]);
+                let prod_pixels =
+                    gpu_contract::read_texture(&device, &queue, targets.scene_texture(), 8)
+                        .unwrap();
+                assert_eq!(
+                    prod_pixels, expected_pixels,
+                    "production pixels, frame {frame}, replacement {replacement}"
+                );
+            }
             visible += pixels.iter().filter(|&&byte| byte != 0).count();
             arena.reset();
             expected_arena.reset();

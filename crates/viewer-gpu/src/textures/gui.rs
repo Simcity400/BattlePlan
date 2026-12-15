@@ -736,6 +736,14 @@ impl DeferredGui {
         group_ids.into_iter().filter_map(|group| self.groups[group].indices.first().copied()).collect()
     }
 
+    pub fn all_cold_representatives(&self) -> Vec<usize> {
+        self.groups
+            .iter()
+            .filter(|group| group.loaded.get().is_none())
+            .filter_map(|group| group.indices.first().copied())
+            .collect()
+    }
+
     pub fn warm_pages(&self, indices: &[usize]) {
         let cold = self.cold_page_representatives(indices);
         match cold.as_slice() {
