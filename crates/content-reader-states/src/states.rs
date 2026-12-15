@@ -619,11 +619,11 @@ pub fn read_names(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Result<St
             State,
         }
         let paths = script_files::paths(layers, DIRECTORY, Some(".txt"))?;
+        let raw_paths: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
         let parsed: Vec<io::Result<Vec<(u32, Result<String, String>)>>> =
-            content_reader_layers::parallel::map(&paths, |listed| {
-                let bytes = listed.read(layers)?;
+            layers.scan_paths(&raw_paths, |bytes| {
                 let read = native::read(
-                    &bytes,
+                    bytes,
                     native::Mode::KeepMark,
                     native::Top::File(NameNode::Top),
                     None,
@@ -657,7 +657,7 @@ pub fn read_names(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Result<St
                     }
                 }
                 Ok(out)
-            });
+            })?;
         let mut map = BTreeMap::new();
         for entries in parsed {
             for (id, name_key) in entries? {

@@ -1289,14 +1289,8 @@ impl Decoded {
     fn state_names(&self, from: &dyn Holder) -> Result<&BTreeMap<u32, Result<String, String>>, String> {
         loaded(from, &self.state_names, || {
             let layers = from.layers()?;
-            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-            hasher.update_str("state_names/v1");
-            hasher.update_fixed(&layers.context_digest());
-            let key = hasher.finish();
-            let cached = layers.cached_serde("states", "state_names", 1, key, |layers| {
-                content_reader_states::states::read_names(layers)
-            });
-            cached.map_err(|error| format!("The recording's state definitions are unreadable: {error}"))
+            content_reader_states::states::read_names(&layers)
+                .map_err(|error| format!("The recording's state definitions are unreadable: {error}"))
         })
     }
 

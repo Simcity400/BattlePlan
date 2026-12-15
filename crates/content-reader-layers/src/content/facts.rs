@@ -887,12 +887,14 @@ impl Pack {
 
     fn decompressed(&self, index: usize, chunk: Chunk, keep: bool) -> io::Result<Arc<Vec<u8>>> {
         let keeps = self.keeps.load(Ordering::Acquire);
-        if keep && keeps > 0 {
+        if keeps > 0 {
             let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
-                let entry = kept.remove(at);
-                let raw = Arc::clone(&entry.1);
-                kept.push(entry);
+                let raw = Arc::clone(&kept[at].1);
+                if keep {
+                    let entry = kept.remove(at);
+                    kept.push(entry);
+                }
                 return Ok(raw);
             }
         }

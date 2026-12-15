@@ -502,30 +502,120 @@ impl File {
         self.runs[at].table(table).ok_or_else(|| io::Error::other(format!("session {} holds no table {table:?}", run.0)))
     }
 
-    fn blocks(&self, run: RunId, table: TableId, wanted: &[&LogBlockEntry]) -> io::Result<Vec<Arc<recording_format::LogRows>>> {
-        let mut out = Vec::with_capacity(wanted.len());
-        for block in wanted {
-            let key = (run, table, block.extent.offset);
-            let gen_before = self.release_gen.load(Ordering::Acquire);
-            let cached = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key);
-            let rows = match cached {
-                Some(rows) => rows,
-                None => self.log_blocks_flight.run(key, || {
-                    if let Some(rows) = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
-                        return Ok(rows);
-                    }
-                    let rows = Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?);
-                    let size = log_rows_bytes(&rows);
-                    let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
-                    if self.release_gen.load(Ordering::Acquire) == gen_before {
-                        cache.insert(key, Arc::clone(&rows), size, LOG_BLOCK_CACHE_CAP, LOG_BLOCK_CACHE_BYTES);
-                    }
-                    Ok(rows)
-                })?,
-            };
-            out.push(rows);
+    fn load_log_block(&self, run: RunId, table: TableId, block: &LogBlockEntry) -> io::Result<Arc<recording_format::LogRows>> {
+        let key = (run, table, block.extent.offset);
+        let gen_before = self.release_gen.load(Ordering::Acquire);
+        if let Some(rows) = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+            return Ok(rows);
         }
-        Ok(out)
+        self.log_blocks_flight.run(key, || {
+            if let Some(rows) = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+                return Ok(rows);
+            }
+            let rows = Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?);
+            let size = log_rows_bytes(&rows);
+            let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.release_gen.load(Ordering::Acquire) == gen_before {
+                cache.insert(key, Arc::clone(&rows), size, LOG_BLOCK_CACHE_CAP, LOG_BLOCK_CACHE_BYTES);
+            }
+            Ok(rows)
+        })
+    }
+
+    fn blocks(&self, run: RunId, table: TableId, wanted: &[&LogBlockEntry]) -> io::Result<Vec<Arc<recording_format::LogRows>>> {
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut slots: Vec<Option<Arc<recording_format::LogRows>>> = Vec::with_capacity(wanted.len());
+        let mut missing: Vec<(usize, &LogBlockEntry)> = Vec::new();
+        {
+            let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
+            for (i, &block) in wanted.iter().enumerate() {
+                if let Some(rows) = cache.get((run, table, block.extent.offset)) {
+                    slots.push(Some(rows));
+                } else {
+                    slots.push(None);
+                    missing.push((i, block));
+                }
+            }
+        }
+        if missing.len() >= 2 {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(missing.len());
+            let chunk = missing.len().div_ceil(threads);
+            let loaded: Vec<io::Result<Vec<(usize, Arc<recording_format::LogRows>)>>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = missing
+                    .chunks(chunk)
+                    .map(|slice| {
+                        scope.spawn(move || {
+                            let mut part = Vec::with_capacity(slice.len());
+                            for &(idx, block) in slice {
+                                part.push((idx, self.load_log_block(run, table, block)?));
+                            }
+                            Ok(part)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("log block worker panicked")).collect()
+            });
+            for part in loaded {
+                for (idx, rows) in part? {
+                    slots[idx] = Some(rows);
+                }
+            }
+        } else {
+            for (idx, block) in missing {
+                slots[idx] = Some(self.load_log_block(run, table, block)?);
+            }
+        }
+        Ok(slots.into_iter().map(|s| s.expect("every requested log block loaded")).collect())
+    }
+
+    fn amendments_blocks(&self, run: RunId, table: TableId, wanted: &[&AmendEntry], column_kinds: &[ColumnKind]) -> io::Result<Vec<Arc<recording_format::Amendments>>> {
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut slots: Vec<Option<Arc<recording_format::Amendments>>> = Vec::with_capacity(wanted.len());
+        let mut missing: Vec<(usize, &AmendEntry)> = Vec::new();
+        {
+            let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
+            for (i, &entry) in wanted.iter().enumerate() {
+                if let Some(decoded) = cache.get((run, table, entry.extent.offset)) {
+                    slots.push(Some(decoded));
+                } else {
+                    slots.push(None);
+                    missing.push((i, entry));
+                }
+            }
+        }
+        if missing.len() >= 2 {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(missing.len());
+            let chunk = missing.len().div_ceil(threads);
+            let loaded: Vec<io::Result<Vec<(usize, Arc<recording_format::Amendments>)>>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = missing
+                    .chunks(chunk)
+                    .map(|slice| {
+                        scope.spawn(move || {
+                            let mut part = Vec::with_capacity(slice.len());
+                            for &(idx, entry) in slice {
+                                part.push((idx, self.amendments_block(run, table, entry, column_kinds)?));
+                            }
+                            Ok(part)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("amendments block worker panicked")).collect()
+            });
+            for part in loaded {
+                for (idx, decoded) in part? {
+                    slots[idx] = Some(decoded);
+                }
+            }
+        } else {
+            for (idx, entry) in missing {
+                slots[idx] = Some(self.amendments_block(run, table, entry, column_kinds)?);
+            }
+        }
+        Ok(slots.into_iter().map(|s| s.expect("every requested amendments block loaded")).collect())
     }
 
     fn amendments_block(&self, run: RunId, table: TableId, entry: &AmendEntry, column_kinds: &[ColumnKind]) -> io::Result<Arc<recording_format::Amendments>> {
@@ -605,13 +695,13 @@ impl File {
         let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
         let mut seen_low: Vec<u64> = vec![0u64; out_rows.len()];
         let mut seen_high: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
-        for entry in held
+        let amend_entries: Vec<&AmendEntry> = held
             .amendments
             .iter()
             .rev()
             .filter(|entry| entry.first <= through && entry.low <= last_row && entry.high >= first_row)
-        {
-            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
+            .collect();
+        for decoded in self.amendments_blocks(run, table, &amend_entries, &column_kinds)? {
             let end = decoded.through(through);
             for at in (0..end).rev() {
                 let field = decoded.fields[at];
@@ -691,15 +781,19 @@ impl File {
         let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
         let mut seen_low: Vec<u64> = vec![0u64; out_rows.len()];
         let mut seen_high: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
-        for entry in held.amendments.iter().rev() {
-            if entry.first > through {
-                continue;
-            }
-            let pos = out_rows.partition_point(|r| r.row < entry.low);
-            if pos >= out_rows.len() || out_rows[pos].row > entry.high {
-                continue;
-            }
-            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
+        let amend_entries: Vec<&AmendEntry> = held
+            .amendments
+            .iter()
+            .rev()
+            .filter(|entry| {
+                if entry.first > through {
+                    return false;
+                }
+                let pos = out_rows.partition_point(|r| r.row < entry.low);
+                pos < out_rows.len() && out_rows[pos].row <= entry.high
+            })
+            .collect();
+        for decoded in self.amendments_blocks(run, table, &amend_entries, &column_kinds)? {
             let end = decoded.through(through);
             for at in (0..end).rev() {
                 let row = decoded.rows[at];

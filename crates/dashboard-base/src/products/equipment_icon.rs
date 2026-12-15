@@ -381,60 +381,63 @@ fn eval_static_enabler_any(
     Some(out)
 }
 
+fn load_enablers(
+    content: &Arc<content_reader_layers::content::ResolvedContent>,
+    language: &str,
+) -> Result<Enablers, String> {
+    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
+    let layers = &content.layers;
+    let _loading = layers.loading();
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("tech_enablers/v1");
+    hasher.update_fixed(&layers.context_digest());
+    hasher.update_str(language);
+    let enablers_key = hasher.finish();
+    let res = layers
+        .cached_serde("military", "tech_enablers", 1, enablers_key, |layers| {
+            let dlcs = layers.dlc_names().ok();
+            let scripted_cell = std::cell::OnceCell::new();
+            content_reader_military::technology::read_enablers(layers, |limit| {
+                if let Some(dlcs) = dlcs.as_ref()
+                    && let Some(decided) = eval_static_enabler_all(limit, dlcs)
+                {
+                    return Ok(decided);
+                }
+                let scripted = scripted_cell
+                    .get_or_init(|| {
+                        dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
+                            Arc::clone(content),
+                            language.to_owned(),
+                        )
+                    })
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                scripted
+                    .unrecorded_trigger_world()?
+                    .evaluate(limit, crate::triggers::Scopes::empty())
+                    .decided()
+            })
+        })
+        .map_err(|error| format!("technology equipment enablers are unreadable: {error}"));
+    drop(_loading);
+    if !layers.is_loading() {
+        layers.release_caches();
+    }
+    if let Some(t0) = prof_t0 {
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if ms >= 5.0 {
+            eprintln!("[PROF equip-enablers] {:.1}ms", ms);
+        }
+    }
+    res
+}
+
 impl LazyEnablers {
     fn get(&self) -> Result<&Enablers, String> {
         match self {
             Self::Ready(enablers) => Ok(enablers),
             Self::Deferred { cell, content, language, tables } => cell
-                .get_or_init(|| {
-                    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
-                    engine_executable::executable_tables::scope(*tables, || {
-                        let layers = &content.layers;
-                        let _loading = layers.loading();
-                        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-                        hasher.update_str("tech_enablers/v1");
-                        hasher.update_fixed(&layers.context_digest());
-                        hasher.update_str(language);
-                        let enablers_key = hasher.finish();
-                        let res = layers
-                            .cached_serde("military", "tech_enablers", 1, enablers_key, |layers| {
-                                let dlcs = layers.dlc_names().ok();
-                                let scripted_cell = std::cell::OnceCell::new();
-                                content_reader_military::technology::read_enablers(layers, |limit| {
-                                    if let Some(dlcs) = dlcs.as_ref()
-                                        && let Some(decided) = eval_static_enabler_all(limit, dlcs)
-                                    {
-                                        return Ok(decided);
-                                    }
-                                    let scripted = scripted_cell
-                                        .get_or_init(|| {
-                                            dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
-                                                Arc::clone(content),
-                                                language.clone(),
-                                            )
-                                        })
-                                        .as_ref()
-                                        .map_err(Clone::clone)?;
-                                    scripted
-                                        .unrecorded_trigger_world()?
-                                        .evaluate(limit, crate::triggers::Scopes::empty())
-                                        .decided()
-                                })
-                            })
-                            .map_err(|error| format!("technology equipment enablers are unreadable: {error}"));
-                        drop(_loading);
-                        if !layers.is_loading() {
-                            layers.release_caches();
-                        }
-                        if let Some(t0) = prof_t0 {
-                            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                            if ms >= 5.0 {
-                                eprintln!("[PROF equip-enablers] {:.1}ms", ms);
-                            }
-                        }
-                        res
-                    })
-                })
+                .get_or_init(|| engine_executable::executable_tables::scope(*tables, || load_enablers(content, language)))
                 .as_ref()
                 .map_err(Clone::clone),
         }
@@ -544,20 +547,21 @@ impl IconContent {
         let layers = Arc::new(content.layers.clone());
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
         let mut warnings = Vec::new();
-        let (pools_res, ()) = std::thread::scope(|scope| {
+        let (pools_res, enablers_res, ()) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_sprites = spawn(scope, || {
                 let _ = base_definitions.sprite_declared("GFX_equipment_unknown");
             });
+            let t_enablers = spawn(scope, || load_enablers(&content, &language));
             let pools = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)
                 .and_then(|names| equipment_graphics::Content::load(&layers, &names));
-            (pools, join(t_sprites))
+            (pools, join(t_enablers), join(t_sprites))
         });
         let pools = pools_res?;
         if let Some(t0) = prof_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             if ms >= 15.0 {
-                eprintln!("[PROF equip-icon] {:.1}ms (pools={:.1} enablers=lazy)", ms, ms);
+                eprintln!("[PROF equip-icon] {:.1}ms (pools+sprites+enablers parallel)", ms);
             }
         }
         let dlc = layers.dlc_names()?;
@@ -566,8 +570,10 @@ impl IconContent {
             layers: Arc::clone(&layers),
             default_map: Box::new(default_map),
         };
+        let enablers_cell = std::sync::OnceLock::new();
+        let _ = enablers_cell.set(enablers_res);
         let enablers = LazyEnablers::Deferred {
-            cell: std::sync::OnceLock::new(),
+            cell: enablers_cell,
             content,
             language,
             tables: engine_executable::executable_tables::current(),
@@ -1697,19 +1703,30 @@ impl RecordedIcons {
     fn full(&self) -> Result<&IconContent, String> {
         self.full
             .get_or_init(|| {
-                let units = Arc::clone(self.units()?);
                 engine_executable::executable_tables::scope(self.stack.tables, || {
                     let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
                     recording_facts::definitions::registries()?;
                     let layers = &self.stack.content.layers;
                     let _loading = layers.loading();
-                    let built = IconContent::native_for_definitions(
-                        Arc::clone(&self.stack.content),
-                        self.stack.language.clone(),
-                        units,
-                        Arc::clone(&self.base),
-                    )
-                    .map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
+                    let (units_res, built_res) = std::thread::scope(|scope| {
+                        use content_reader_layers::parallel::{join, spawn};
+                        let t_units = spawn(scope, || self.units().map(Arc::clone));
+                        let built = IconContent::native_for_definitions(
+                            Arc::clone(&self.stack.content),
+                            self.stack.language.clone(),
+                            Arc::new(Database::default()),
+                            Arc::clone(&self.base),
+                        )
+                        .map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
+                        (join(t_units), built)
+                    });
+                    let built = match (units_res, built_res) {
+                        (Ok(units), Ok(mut icon_content)) => {
+                            icon_content.units = units;
+                            Ok(icon_content)
+                        }
+                        (Err(e), _) | (_, Err(e)) => Err(e),
+                    };
                     drop(_loading);
                     if !layers.is_loading() {
                         layers.release_caches();

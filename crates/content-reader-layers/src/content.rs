@@ -4210,30 +4210,41 @@ impl ResolvedLayers {
             }
         }
         let groups: Vec<((usize, usize), Vec<ChunkItem>)> = by_chunk.into_iter().collect();
-        let chunk_results: Vec<io::Result<Vec<(usize, T)>>> =
-            crate::parallel::map(&groups, |((layer_idx, chunk_idx), items)| {
+        let raw_chunks: Vec<io::Result<Arc<Vec<u8>>>> =
+            crate::parallel::map(&groups, |((layer_idx, chunk_idx), _)| {
                 let facts = self.layers[*layer_idx]
                     .facts
                     .as_ref()
                     .expect("carried fact layer");
-                let raw = facts.pack.decompress_chunk_uncached(*chunk_idx)?;
-                let mut out = Vec::with_capacity(items.len());
-                for item in items {
-                    let slice = &raw[item.from..item.to];
-                    facts.pack.verify_slice(item.fact, slice, item.digest)?;
-                    if self.read_trace.is_some() {
-                        self.trace_read(
-                            &item.real,
-                            Some(item.layer),
-                            ReadOutcome::Bytes {
-                                length: item.length,
-                                digest: item.digest,
-                            },
-                        );
-                    }
-                    out.push((item.out_idx, f(slice)));
+                facts.pack.decompress_chunk_uncached(*chunk_idx)
+            });
+        let raw_chunks: Vec<Arc<Vec<u8>>> = raw_chunks.into_iter().collect::<io::Result<Vec<_>>>()?;
+        let mut flat: Vec<(usize, &ChunkItem)> = Vec::with_capacity(paths.len());
+        for (group_idx, (_, items)) in groups.iter().enumerate() {
+            for item in items {
+                flat.push((group_idx, item));
+            }
+        }
+        let item_results: Vec<io::Result<(usize, T)>> =
+            crate::parallel::map(&flat, |&(group_idx, item)| {
+                let facts = self.layers[item.layer]
+                    .facts
+                    .as_ref()
+                    .expect("carried fact layer");
+                let raw = &raw_chunks[group_idx];
+                let slice = &raw[item.from..item.to];
+                facts.pack.verify_slice(item.fact, slice, item.digest)?;
+                if self.read_trace.is_some() {
+                    self.trace_read(
+                        &item.real,
+                        Some(item.layer),
+                        ReadOutcome::Bytes {
+                            length: item.length,
+                            digest: item.digest,
+                        },
+                    );
                 }
-                Ok(out)
+                Ok((item.out_idx, f(slice)))
             });
         let fallback_results: Vec<io::Result<(usize, T)>> =
             crate::parallel::map(&fallback, |&out_idx| {
@@ -4241,10 +4252,9 @@ impl ResolvedLayers {
                 Ok((out_idx, f(&bytes)))
             });
         let mut slots: Vec<Option<T>> = (0..paths.len()).map(|_| None).collect();
-        for batch in chunk_results {
-            for (out_idx, val) in batch? {
-                slots[out_idx] = Some(val);
-            }
+        for item in item_results {
+            let (out_idx, val) = item?;
+            slots[out_idx] = Some(val);
         }
         for item in fallback_results {
             let (out_idx, val) = item?;
