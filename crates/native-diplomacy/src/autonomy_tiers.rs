@@ -111,7 +111,7 @@ impl Fold for AutonomyTiers {
             self.shown.remove(gone);
         }
         for (part, token) in tiers {
-            let id = Text::new(token.as_str()).map_or_else(|_| TextValue::NotRecorded(dataset::rows::reason("This level's id was not recorded")), TextValue::Known);
+            let id = Text::new(token.as_str()).map_or_else(|_| TextValue::NotRecorded(dataset::rows::reason("The level has no id")), TextValue::Known);
             self.shown.set(u64::from(part), row_key(part), vec![Cell::Text(self.names.text(&token)), Cell::Paint(paint(part)), Cell::Text(id)]);
         }
         self.keys = next;

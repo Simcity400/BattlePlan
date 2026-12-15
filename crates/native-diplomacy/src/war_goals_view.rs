@@ -27,7 +27,7 @@ pub const USED_SECTION: &str = "used";
 pub const EXPIRED_SECTION: &str = "expired";
 pub const REMOVED_SECTION: &str = "removed";
 pub const REMOVALS_UNMATCHED: &str = "Who held each country is not known, so removed war goals cannot be matched to the chosen country";
-pub const REMOVED_UNSEEN: &str = "War goals removed in hours not recorded in full are not shown";
+pub const REMOVED_UNSEEN: &str = "Removed war goals leave out hours whose war goals were incomplete";
 
 fn section_of(shown: GoalState) -> (u8, &'static str, &'static str) {
     match shown {
