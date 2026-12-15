@@ -3,8 +3,16 @@ use std::cell::RefCell;
 use crate::body::Cause;
 use crate::value::Reason;
 
-pub const DASH: &str = "\u{2014}";
+pub const BLANK_VALUE: &str = "";
 pub const BUSY: &str = "\u{2026}";
+
+pub fn slashed(a: &str, b: &str) -> String {
+    match (a.is_empty(), b.is_empty()) {
+        (false, false) => format!("{a} / {b}"),
+        (false, true) => a.to_owned(),
+        (true, _) => b.to_owned(),
+    }
+}
 pub const RECORDING_GAP: &str = "Recording Gap";
 
 pub const AT_HOUR_NOT_RECORDED: &str = "not recorded at this hour";

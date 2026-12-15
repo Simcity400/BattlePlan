@@ -92,7 +92,7 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
         Answer::Dark { first, last, kind, reason } if kind.is_gap() => {
             widget_core::missing::met_reason(&reason, Some(first));
             let words = format!("{} \u{b7} {}", kind.label(), widget_core::date::format_hour_span(first, last));
-            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words.clone(), spoken: words, reason: Some(reason) };
+            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::BLANK_VALUE.to_owned(), unabbreviated: widget_core::missing::BLANK_VALUE.to_owned(), exact: words.clone(), spoken: words, reason: Some(reason) };
             return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, gap: true, range: false });
         }
         Answer::Dark { first, reason, .. } => (first, None, value(&Value::NotRecorded(reason)), None, false),

@@ -251,8 +251,8 @@ impl TipValue {
             TipValue::Figure(text) | TipValue::Text(text) | TipValue::Partial { figure: text, .. } => (text.clone(), false),
             TipValue::List(list) => (list.words(), false),
             TipValue::Pair(pair) => (pair.words(), false),
-            TipValue::NotApplicable(reason) => (reason.short().unwrap_or(crate::format::NOT_APPLICABLE_LABEL).to_owned(), true),
-            TipValue::NotRecorded(_) => (crate::missing::DASH.to_owned(), true),
+            TipValue::NotApplicable(_) => (crate::missing::BLANK_VALUE.to_owned(), true),
+            TipValue::NotRecorded(_) => (crate::missing::BLANK_VALUE.to_owned(), true),
             TipValue::Pending(_) => (crate::missing::BUSY.to_owned(), true),
         }
     }
@@ -456,7 +456,8 @@ impl Tooltip {
         let mut lines: Vec<TipRow> = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
             let row = row.clone().unprefixed();
-            if row.seen || row.figure().is_some_and(|v| headed(v) || identity(v)) || lines.iter().any(|earlier| row.repeats(earlier)) {
+            let blank = matches!(row.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_));
+            if blank || row.seen || row.figure().is_some_and(|v| headed(v) || identity(v)) || lines.iter().any(|earlier| row.repeats(earlier)) {
                 continue;
             }
             lines.push(TipRow { value: listed_value(row.value, most), ..row });
@@ -603,17 +604,16 @@ mod tests {
     }
 
     #[test]
-    fn a_card_says_a_missing_value_with_a_dash_and_never_its_reason() {
+    fn a_card_leaves_out_a_missing_value_and_never_says_its_reason() {
         use crate::value::{Bound, Reason};
         let why = "Political power spending is not available at this hour";
         let tip = Tooltip::new("Advisors", Some(100), vec![TipRow::new("PP Spent", TipValue::Partial { figure: "550".into(), reason: Reason::from(why), bound: Bound::Partial }), TipRow::new("Chief of Army", TipValue::NotRecorded(Reason::from(why)))], Rect::new(0.0, 0.0, 1.0, 1.0));
-        assert_eq!(tip.lines().len(), tip.rows.len(), "no line is added under the rows");
         let printed: Vec<_> = tip.lines().iter().map(|row| row.value.printed()).collect();
-        assert_eq!(printed, [("550".to_owned(), false), (crate::missing::DASH.to_owned(), true)], "a figure is shown as it is, and a missing value is a muted dash with no words");
+        assert_eq!(printed, [("550".to_owned(), false)], "a figure is shown as it is, and a missing value leaves its row out, with no words");
         assert_eq!(TipValue::Pending(Reason::from(why)).printed(), (crate::missing::BUSY.to_owned(), true));
-        assert_eq!(TipValue::NotApplicable(Reason::label("Ongoing").unwrap()).printed(), ("Ongoing".to_owned(), true), "a value the game has none of keeps its own word");
-        assert_eq!(TipValue::NotApplicable(Reason::from("No war is being fought at this hour")).printed(), (crate::format::NOT_APPLICABLE_LABEL.to_owned(), true), "and never a sentence: it says None, as its cell does");
-        assert_eq!(TipValue::NotRecorded(Reason::label("Before recording").unwrap()).printed(), (crate::missing::DASH.to_owned(), true), "a missing value never says why, however short");
+        assert_eq!(TipValue::NotApplicable(Reason::label("Ongoing").unwrap()).printed(), (String::new(), true), "a value that does not apply is blank, never an app word");
+        assert_eq!(TipValue::NotApplicable(Reason::from("No war is being fought at this hour")).printed(), (String::new(), true), "and never a sentence or None");
+        assert_eq!(TipValue::NotRecorded(Reason::label("Before recording").unwrap()).printed(), (crate::missing::BLANK_VALUE.to_owned(), true), "a missing value never says why, however short");
     }
 
     #[test]
@@ -631,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_caps_each_list_folds_repeats_dashes_each_missing_field_and_shows_no_identities() {
+    fn a_card_caps_each_list_folds_repeats_leaves_out_each_missing_field_and_shows_no_identities() {
         let at = Rect::new(0.0, 0.0, 1.0, 1.0);
         let text = |label: &str, value: &str| TipRow::new(label, TipValue::Text(value.into()));
         let missing = |label: &str| TipRow::new(label, TipValue::NotRecorded(crate::value::Reason::from("The game kept no record of this field at this hour")));
@@ -647,8 +647,7 @@ mod tests {
         let traits: Vec<&(String, String)> = lines.iter().skip_while(|(label, _)| label != "Traits").skip(1).collect();
         assert_eq!(traits.len(), 4, "a run of seventeen lines keeps three and folds the rest into one list line: {traits:?}");
         assert_eq!(traits[3].1, "Trait 3, Trait 4, Trait 5 +11", "the folded line names what it holds as a list does, never a bare count");
-        let dash = crate::missing::DASH.to_owned();
-        assert!(lines.contains(&("Attack".to_owned(), dash.clone())) && lines.contains(&("Defence".to_owned(), dash)), "each missing field keeps its own row with a dash: {lines:?}");
+        assert!(!lines.iter().any(|(label, _)| label == "Attack" || label == "Defence"), "each missing field leaves its row out: {lines:?}");
         assert!(!lines.iter().any(|(label, _)| label == "Not Recorded"), "and no line names what is missing");
         assert_eq!(Tooltip::new("t", None, vec![text("Price", "3.5K"), text("Ratio", "1.25")], at).lines().len(), 2, "a figure is never taken for an identity");
     }

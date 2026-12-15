@@ -511,7 +511,7 @@ fn banded(cc: &mut CellCx<'_, '_>, f: &Figured<'_>, band: Band) -> String {
     cc.shown(Field::Value, facts::shown(v));
     cc.partial = true;
     if band.label {
-        let text = cc.cx.fit_whole(widget_core::missing::DASH, st.missing_font, (cc.cell_x1 - cc.cell_x0 - st.cell_pad_x - st.cell_pad_x).max(0.0));
+        let text = cc.cx.fit_whole(widget_core::missing::BLANK_VALUE, st.missing_font, (cc.cell_x1 - cc.cell_x0 - st.cell_pad_x - st.cell_pad_x).max(0.0));
         let x = f32::midpoint(cc.cell_x0 + cc.cell_x1, -text.width).round();
         let ink = cc.ink(st.missing_ink);
         cc.text_at(x, text, ink);

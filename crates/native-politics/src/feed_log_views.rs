@@ -369,7 +369,7 @@ fn lifecycle(o: &dataset::log::Occurrence, hour: i32) -> String {
     let failed = o.children.iter().find(|child| word_of(&child.cells[decision::STATUS]) == Some(feed_logs::FAILED_WORD));
     let end_word = end.and_then(|end| word_of(&end.cells[decision::NAME]));
     match &o.cells[decision::STATUS] {
-        Cell::Text(TextValue::NotRecorded(_)) => started.clone().unwrap_or_else(|| widget_data::missing::DASH.to_owned()),
+        Cell::Text(TextValue::NotRecorded(_)) => started.clone().unwrap_or_else(|| widget_data::missing::BLANK_VALUE.to_owned()),
         status => match word_of(status).unwrap_or_default() {
             feed_logs::ACTIVE => match (&o.cells[decision::TIMER], days_left(&o.cells, hour).measured()) {
                 (Cell::Value(timer), left) if timer.exact().is_some() => {

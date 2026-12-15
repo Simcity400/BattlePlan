@@ -1774,6 +1774,10 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         let id = last.id;
         out.push(Mark::Shown { subject: subject.clone(), fact: format!("label {id}"), shown: Shown::of(*look) });
     }
+    let label_fact = format!("label {}", last.id);
+    if last.label_said().is_some_and(|said| said.look.is_missing()) && !out.iter().any(|m| matches!(m, Mark::Shown { fact, .. } if *fact == label_fact)) {
+        out.push(Mark::Shown { subject: subject.clone(), fact: label_fact, shown: Shown::Missing });
+    }
     if art
         && let Some(a) = last.icon
         && unshown(a, cx).is_some()

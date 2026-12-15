@@ -406,7 +406,7 @@ pub(crate) fn merge_tolerance(domain: &Domain, plot: Rect, width: f32) -> f32 {
 }
 
 fn value_texts(form: Form, format: &widget_core::Format, (lo, hi): (f64, f64)) -> Vec<String> {
-    let mut texts = vec![widget_core::missing::DASH.to_owned(), widget_core::format::NOT_APPLICABLE_LABEL.to_owned()];
+    let mut texts = vec![widget_core::missing::BLANK_VALUE.to_owned()];
     if form == Form::Share {
         texts.extend(widget_core::format::share_samples());
     } else {
@@ -646,7 +646,7 @@ fn readout_of(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> Option<Readou
     let spec = model.spec();
     let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map_or(f32::NEG_INFINITY, |(_, v)| v.abs());
     let key = spec.followed.as_ref().filter(|f| model.has_line(f)).or_else(|| model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part)).max_by(|a, b| size(a).total_cmp(&size(b))))?;
-    let (printed, heard) = said_last(model, key).map_or_else(|| (widget_core::missing::DASH.to_owned(), widget_core::missing::DASH.to_owned()), |s| s.node());
+    let (printed, heard) = said_last(model, key).map_or_else(|| (widget_core::missing::BLANK_VALUE.to_owned(), widget_core::missing::BLANK_VALUE.to_owned()), |s| s.node());
     let words = format!("{} \u{b7} {}", name_of(model.name(key)).drawn, spec.measure);
     let figure = cx.shape(&printed, st.readout_figure_font, None);
     let said = cx.fit_label(&words, st.readout_name_font, (body.width() - figure.width - st.end_label_offset).max(0.0));
@@ -829,7 +829,7 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
             let spoken = said.span.map_or_else(|| spoken.clone(), |(a, z)| format!("{spoken}, {}", widget_core::date::format_date_range(a, z)));
             Spoken { name, printed, spoken, hour: Some(said.at), shown: Some(said.shown()) }
         }
-        None => Spoken { name, printed: String::new(), spoken: widget_core::missing::DASH.into(), hour: None, shown: None },
+        None => Spoken { name, printed: String::new(), spoken: widget_core::missing::BLANK_VALUE.into(), hour: None, shown: None },
     }
 }
 
@@ -1514,7 +1514,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let unread = none_read.then(|| {
         widget_core::missing::met(crate::facts::UNREAD, None, Some(model.hour()));
-        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::DASH, TypeRole::Micro, None))
+        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::BLANK_VALUE, TypeRole::Micro, None))
     });
 
     let marker_lane = Rect::new(plot.x0, plot.y1, plot.x1, plot.y1 + lane_h);

@@ -158,7 +158,7 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> To
 
 pub fn missing(title: &str, hour: i32, reason: &str) -> Tooltip {
     let _ = reason;
-    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::DASH, TipValue::Text(String::new()))], NOWHERE)
+    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::BLANK_VALUE, TipValue::Text(String::new()))], NOWHERE)
 }
 
 const OPTIONS_SHOWN: FormatOptions<'static> = FormatOptions { figure: None, compact: false };
@@ -193,7 +193,7 @@ pub(super) fn text_of_tip(value: &TipValue) -> String {
         TipValue::Figure(text) | TipValue::Text(text) => text.clone(),
         TipValue::List(_) | TipValue::Pair(_) => value.printed().0,
         TipValue::Partial { figure, .. } => figure.clone(),
-        TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => crate::missing::DASH.to_owned(),
+        TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => crate::missing::BLANK_VALUE.to_owned(),
     }
 }
 
@@ -325,11 +325,11 @@ mod tests {
         Cell::Text(TextValue::Known(Text::new(words).unwrap()))
     }
 
-    fn missing_shows_a_dash(facts: &Tooltip) {
+    fn missing_is_blank(facts: &Tooltip) {
         for row in &facts.rows {
             if matches!(row.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_)) {
                 let said = crate::details::layout::value_text(&row.value).0;
-                assert!(!said.is_empty() && said.split_whitespace().count() <= 3, "{}: a missing value is said in a few words, never a sentence: {said}", row.label);
+                assert!(said.is_empty(), "{}: a missing value is blank, never a word, a dash or a sentence: {said}", row.label);
             }
         }
     }
@@ -377,7 +377,7 @@ mod tests {
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own, not the dashboard's", job.endpoint);
             assert!(facts.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))), "{}: the first picture is read, never left waiting", job.endpoint);
-            missing_shows_a_dash(&facts);
+            missing_is_blank(&facts);
             assert!(links.is_empty(), "{}: a row window offers no window inside it", job.endpoint);
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push((job.endpoint.clone(), handle.counts()));
@@ -410,7 +410,7 @@ mod tests {
             }
             for (endpoint, subject) in subjects {
                 let shown = read(&window, endpoint, &subject, hour);
-                missing_shows_a_dash(&shown);
+                missing_is_blank(&shown);
             }
         }
     }
@@ -458,7 +458,7 @@ mod tests {
 
     #[test]
     fn the_faction_window_lays_out_its_rows_values_and_named_refusals_from_its_datasets() {
-        let dash = crate::missing::DASH.to_owned();
+        let dash = crate::missing::BLANK_VALUE.to_owned();
         use native_wars::faction_goals::FACTION_GOALS;
         use native_wars::faction_history::FACTION_HISTORY;
         use native_wars::faction_pools::FACTION_POOLS;
@@ -479,16 +479,16 @@ mod tests {
             runs: vec![(FACTION_HISTORY.name, vec![run(1, 7, 1, 0, None, true), run(2, 7, 0, 5, Some(9), false), run(2, 8, 1, 2, None, false)])],
         };
         let facts = read(&fake, FACTION, "faction#7", 20);
-        missing_shows_a_dash(&facts);
+        missing_is_blank(&facts);
         assert_eq!(facts.title, "Iron Pact", "the faction's latest name");
         assert_eq!(row_of(&facts, war_windows::STATUS).as_deref(), Some(war_windows::ACTIVE));
-        let unrecorded = crate::missing::DASH.to_owned();
-        assert_eq!(row_of(&facts, war_windows::FOUNDED), Some(unrecorded.clone()), "a faction held from before the recorded hours has no founding date to show, so it is a dash, never the first recorded hour");
+        let unrecorded = crate::missing::BLANK_VALUE.to_owned();
+        assert_eq!(row_of(&facts, war_windows::FOUNDED), Some(unrecorded.clone()), "a faction held from before the recorded hours has no founding date to show, so it is blank, never the first recorded hour");
         assert_eq!(row_of(&facts, war_windows::LEADER).as_deref(), Some("Zedland"), "the member with the leader's run, named at the hour");
         let members: Vec<(String, String)> = facts.rows.iter().skip_while(|row| row.label != war_windows::MEMBERS).skip(1).take_while(|row| row.indent).map(|row| (row.label.clone(), crate::details::layout::value_text(&row.value).0)).collect();
         assert_eq!(
             members,
-            [("Zedland".to_owned(), format!("Since {}", widget_data::date::format_date_time(0))),("Bexmark".to_owned(), format!("{} – {}", widget_data::date::format_date_time(5), widget_data::date::format_date_time(9)))],
+            [("Zedland".to_owned(), war_windows::JOINED.to_owned()),("Bexmark".to_owned(), format!("{} – {}", widget_data::date::format_date_time(5), widget_data::date::format_date_time(9)))],
             "every member of this faction and no other, with the hours it joined and left"
         );
         assert_eq!(row_of(&facts, "Old Pact"), Some(widget_data::date::format_date_time(3)), "each name the faction held, from the hour it was first seen");
@@ -501,7 +501,7 @@ mod tests {
         assert_eq!(row_of(&read(&fake, FACTION, "faction#8", 20), war_windows::MANIFEST_LABEL).as_deref(), Some(war_windows::NO_MANIFEST), "a faction that holds no manifest says so");
         assert!(named_refusal(&facts, war_windows::LOGO_LABEL, war_windows::LOGO));
         let unread = read(&Fake { tables: vec![(dataset::countries::COUNTRIES.name, Arc::clone(&countries))], page: None, runs: Vec::new() }, FACTION, "faction#7", 20);
-        missing_shows_a_dash(&unread);
+        missing_is_blank(&unread);
         assert_eq!((unread.title.as_str(), row_of(&unread, war_windows::STATUS)), (dash.as_str(), Some(unrecorded)), "a faction whose tables were not read says so, never a guess");
     }
 }

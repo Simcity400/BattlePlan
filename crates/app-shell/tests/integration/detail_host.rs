@@ -159,7 +159,7 @@ fn a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published(ben
     assert!(!names(&last).contains(&"Country 0".to_owned()), "rows above the visible area leave the tree");
     assert!(names(&last).contains(&"Country 39".to_owned()) && names(&last).contains(&"Unknown partner".to_owned()), "scrolled to the end: {:?}", names(&last));
     let unknown = last[0].nodes.iter().find(|node| node.name == "Unknown partner").unwrap();
-    assert_eq!(unknown.value.as_deref(), Some(widget_core::missing::DASH), "a missing figure reads as a dash, never its reason");
+    assert_eq!(unknown.value.as_deref(), Some(widget_core::missing::BLANK_VALUE), "a missing figure reads as a dash, never its reason");
 }
 
 fn the_host_retains_no_colour_target_and_reports_what_each_window_costs(bench: &mut Bench) {

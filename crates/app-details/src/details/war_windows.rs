@@ -10,7 +10,7 @@ use widget_data::tooltip::{TipRow, TipValue, Tooltip};
 use widget_data::{Format, Value};
 
 use super::reader::{BAD_SUBJECT, NO_ROW, NOWHERE, Source, heading, indented, labels_of, refused, shown, text_of, text_of_tip, why};
-use crate::missing::DASH;
+use crate::missing::BLANK_VALUE;
 
 pub const FACTION: &str = native_wars::faction_timeline::DETAIL;
 
@@ -55,7 +55,7 @@ fn date(hour: i32) -> TipValue {
 }
 
 fn begun(run: &Run) -> TipValue {
-    date(run.start)
+    if run.held_before { TipValue::NotRecorded(why(BEFORE)) } else { date(run.start) }
 }
 
 fn ended(run: &Run) -> TipValue {
@@ -69,7 +69,7 @@ fn ended(run: &Run) -> TipValue {
 fn span_text(first: &Run, last: &Run) -> String {
     let (from, missing) = begun(first).printed();
     match last.end {
-        None if missing => format!("{JOINED} · {from}"),
+        None if missing => JOINED.to_owned(),
         None => format!("Since {from}"),
         Some(_) => format!("{from} – {}", ended(last).printed().0),
     }
@@ -117,8 +117,8 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
     let runs = source.spans(&native_wars::faction_history::FACTION_HISTORY, hour).map(|runs| runs.into_iter().filter(|run| run.lane == id).collect::<Vec<Run>>());
 
     let title = match &names {
-        Ok(state) => state.table.position(&RowKey::new(subject)).and_then(|row| cell_of(&state.table, row, dataset::NAME.key)).map_or_else(|| DASH.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None))),
-        Err(_) => DASH.to_owned(),
+        Ok(state) => state.table.position(&RowKey::new(subject)).and_then(|row| cell_of(&state.table, row, dataset::NAME.key)).map_or_else(|| BLANK_VALUE.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None))),
+        Err(_) => BLANK_VALUE.to_owned(),
     };
     let mut rows = Vec::new();
     match &runs {
@@ -170,7 +170,7 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
                 .iter()
                 .enumerate()
                 .filter(|(_, row)| row.key.as_str().starts_with(&prefix))
-                .map(|(at, _)| (whole(cell_of(&state.table, at, SINCE.key)).unwrap_or(i64::MIN), cell_of(&state.table, at, dataset::NAME.key).map_or_else(|| DASH.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)))))
+                .map(|(at, _)| (whole(cell_of(&state.table, at, SINCE.key)).unwrap_or(i64::MIN), cell_of(&state.table, at, dataset::NAME.key).map_or_else(|| BLANK_VALUE.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)))))
                 .collect();
             runs.sort();
             if !runs.is_empty() {
@@ -190,14 +190,14 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
             let ours: Vec<usize> = (0..table.len()).filter(|&row| text_at(table, row, OF_FACTION.key).as_deref() == Some(subject)).collect();
             let mut terms: BTreeMap<String, Vec<TipRow>> = BTreeMap::new();
             for &row in ours.iter().filter(|&&row| table.rows()[row].key.as_str().contains("/held#")) {
-                let name = cell_of(table, row, dataset::NAME.key).map_or_else(|| DASH.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)));
+                let name = cell_of(table, row, dataset::NAME.key).map_or_else(|| BLANK_VALUE.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)));
                 let progress = cell_of(table, row, PROGRESS.key).filter(|cell| cell.value().and_then(Value::measured).is_some());
                 let value = match progress {
                     Some(cell) => shown(cell, &table.columns()[table.column(PROGRESS.key).unwrap_or(0)].format, PROGRESS.unit),
                     None => cell_of(table, row, STATE.key).map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), |cell| shown(cell, &Format::Integer, None)),
                 };
                 let art = cell_of(table, row, dataset::ART.key).and_then(Cell::art).cloned();
-                let term = text_at(table, row, TERM.key).unwrap_or_else(|| format!("{} · {}", TERM.label, DASH));
+                let term = text_at(table, row, TERM.key).unwrap_or_default();
                 terms.entry(term).or_default().push(indented(TipRow::new(name, value).art(art)));
             }
             rows.push(heading(GOALS));
@@ -231,7 +231,7 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
                 None => {
                     rows.push(heading(RESOURCES));
                     for row in held {
-                        let name = cell_of(table, row, dataset::NAME.key).map_or_else(|| DASH.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)));
+                        let name = cell_of(table, row, dataset::NAME.key).map_or_else(|| BLANK_VALUE.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)));
                         let value = cell_of(table, row, AMOUNT.key).map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), |cell| shown(cell, &amount_format, None));
                         rows.push(indented(TipRow::new(name, value).art(cell_of(table, row, dataset::ART.key).and_then(Cell::art).cloned())));
                     }

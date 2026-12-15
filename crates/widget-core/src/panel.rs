@@ -1738,7 +1738,7 @@ fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Optio
         path: frame.back.as_ref().filter(|_| shows && cx.offers(frame::FOOT_PATH)),
         share,
         scope: foot.scope.as_ref(),
-        total: foot.total.as_ref().filter(|_| cx.offers(frame::FOOT_TOTAL)),
+        total: foot.total.as_ref().filter(|t| t.shown() && cx.offers(frame::FOOT_TOTAL)),
         all: foot.all,
     }
 }

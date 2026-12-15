@@ -145,6 +145,10 @@ class Disclaimers(unittest.TestCase):
         self.assertEqual(banned, [(3, "Tooltip::new(\"Damage\", None, Vec::new(), anchor).note("), (6, "empty_because"), (7, "Part Not Recorded")])
         self.assertEqual(counted, 1, "the reason is counted, the panic and the test are not")
 
+    def test_a_bare_dash_as_a_missing_value_is_refused(self):
+        banned, _ = uc.disclaimers(r'const MISSING: &str = "\u{2014}";' + '\nconst SEP: &str = " \u2014 ";\nfn f() -> String { "\u2014".to_owned() }\nconst OK: &str = "A \u2014 B";\n')
+        self.assertEqual([line for line, _ in banned], [1, 3], "a dash on its own is refused; a dash between words is a separator")
+
     def test_a_widget_file_may_hold_no_more_disclaimer_strings_than_its_allowance(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

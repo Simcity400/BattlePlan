@@ -318,7 +318,7 @@ fn a_butterfly_ratio_divides_right_by_left_and_prints_in_the_row_ink_whichever_s
     assert_eq!(Ratio::of(&known(4), &Value::Zero).text(2), "0.00", "a zero dealt is a figure in the same places");
     assert_eq!(Ratio::of(&known(1), &known(4_000)).text(2), "4,000", "a ratio past a thousand drops its places, as every rational figure does");
     assert_eq!(Ratio::of(&Value::Zero, &known(3)), Ratio::Undivided, "nothing on the left to divide by");
-    assert_eq!(Ratio::of(&Value::Zero, &known(3)).text(2), widget_core::format::NOT_APPLICABLE_LABEL, "a ratio with nothing to divide by does not apply and says so, never the dash of a side not recorded");
+    assert_eq!(Ratio::of(&Value::Zero, &known(3)).text(2), "", "a ratio with nothing to divide by does not apply and is blank");
     let at_least = |n: i64| Value::partial(Fixed::integer(i128::from(n)), reason("Air losses in hours the recording missed are not counted"), Bound::AtLeast);
     let bounded = Ratio::of(&at_least(34), &at_least(439));
     assert_eq!(bounded.text(2), "12.91", "a ratio of two known amounts is a figure even where they are lower bounds; the foot says the figures are");
@@ -348,7 +348,7 @@ fn a_butterfly_ratio_divides_right_by_left_and_prints_in_the_row_ink_whichever_s
     let l = layout_of(&kit, &toned, None, 640.0, 200.0);
     assert_eq!(ink_of(&l, "up", "2.50"), Some(cx.ink(st.primary_ink)), "a ratio carries no sign, so it is never toned, even where a higher one is better");
     assert_eq!(ink_of(&l, "down", "0.40"), Some(cx.ink(st.primary_ink)));
-    assert!(ink_of(&l, "none", widget_core::format::NOT_APPLICABLE_LABEL).is_some(), "a zero left has nothing to divide by and prints None, never the dash of a side not recorded");
+    assert!(ink_of(&l, "none", "\u{2014}").is_none() && texts(&l, "none").last().is_some_and(String::is_empty), "a zero left has nothing to divide by and prints nothing: {:?}", texts(&l, "none"));
     assert_eq!(l.heads.last().map(|h| h.head), Some(Some(Head::Ratio)));
     assert_eq!(crate::ratio::named("Own Losses", "Enemy Losses"), "Enemy \u{f7} Own", "a ratio is named by the words that tell its sides apart, right over left");
     let tip = crate::tooltip(&toned, &l, &BarTarget::Side(RowKey::from("up"), Side::Right)).unwrap();
@@ -914,8 +914,8 @@ fn row_names_carry_their_value_state_into_print_and_speech() {
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 500.0, 200.0));
     let p = &d.layout.visible[0];
-    assert!(texts(&d.layout, "X").contains(&"\u{2014}".to_owned()), "a name the recording cannot give is a dash");
-    assert_eq!(p.spoken.name, widget_core::missing::DASH);
+    assert!(!texts(&d.layout, "X").contains(&"\u{2014}".to_owned()), "a name the recording cannot give is blank");
+    assert_eq!(p.spoken.name, widget_core::missing::BLANK_VALUE);
     let missing = kit.cx().ink(ColourRole::Missing);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { colour, .. } if *colour == missing)), "an unnamed row's bar is grey, not a guessed colour");
 }
@@ -1100,7 +1100,7 @@ fn an_unformattable_value_is_a_dash_not_a_bare_figure() {
     let p = &l.visible[0];
     assert_ne!(p.spoken.printed, "1.2");
     assert!(!texts(&l, "r").contains(&"1.2".to_owned()), "{:?}", texts(&l, "r"));
-    assert!(texts(&l, "r").contains(&"\u{2014}".to_owned()) && !p.spoken.spoken.contains("cannot be printed"), "{}", p.spoken.spoken);
+    assert!(!texts(&l, "r").contains(&"\u{2014}".to_owned()) && !p.spoken.spoken.contains("cannot be printed"), "{}", p.spoken.spoken);
 }
 
 #[test]
@@ -3675,7 +3675,7 @@ fn a_ranking_withheld_for_every_row_draws_no_column_of_dashes_and_a_readout_name
     assert!(!l.geo.ranked && l.geo.media_x == l.geo.left, "no rank column is reserved when no row can be ranked");
     let cue = |row: &str, way: &str| d.scene.extent(scene_marks::Key::of(("bars", way, row)).child("mark"));
     assert!(["a", "b"].iter().all(|row| cue(row, "up").is_none() && cue(row, "down").is_none()), "with no rank column, no rank-change cue is drawn over the flag or name");
-    assert!(l.visible.iter().all(|p| !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if glyph_string(text) == widget_core::missing::DASH))), "no column of dashes");
+    assert!(l.visible.iter().all(|p| !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if glyph_string(text) == widget_core::missing::BLANK_VALUE))), "no column of dashes");
     assert_eq!(shown_as(&m, l, "a", "rank"), Some(Shown::Withheld), "the withheld rank is still in the reading");
     assert!(l.geo.show_readout, "the readout is shown at 700 px");
     assert!(d.scene.semantics().iter().any(|n| n.role == Role::Label && n.name == "Launched \u{b7} Succeeded"), "the readout column says which figure is which");

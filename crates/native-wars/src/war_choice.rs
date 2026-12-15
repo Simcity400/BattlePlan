@@ -34,7 +34,7 @@ pub fn player_name(slot: Option<u32>, labels: &views::series::Labels) -> Option<
 }
 
 pub fn unrecorded_here() -> views::Blocked {
-    let ask = widget_data::body::Ask::titled(widget_data::missing::DASH);
+    let ask = widget_data::body::Ask::titled(widget_data::missing::BLANK_VALUE);
     views::Blocked::NotHere(ask.offering(widget_data::body::Action::Choose(WAR_CHOICES.choose)))
 }
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";

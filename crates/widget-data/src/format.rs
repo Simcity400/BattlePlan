@@ -2,13 +2,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::fixed::{Fixed, Ratio};
-use crate::missing::{BUSY, DASH};
+use crate::missing::{BUSY, BLANK_VALUE};
 use crate::value::{Reason, TextValue, Value};
 
-pub const NOT_APPLICABLE_LABEL: &str = "None";
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
-pub const NOT_APPLICABLE_SPOKEN: &str = NOT_APPLICABLE_LABEL;
 pub const AT_LEAST: &str = "+";
 pub const MINUS: char = '\u{2212}';
 pub const DEFAULT_PERCENT_DECIMALS: u8 = 1;
@@ -1023,11 +1021,11 @@ fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted 
 
 fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
     met(reason, options);
-    missing(Look::NotRecorded, DASH, DASH, reason)
+    missing(Look::NotRecorded, BLANK_VALUE, BLANK_VALUE, reason)
 }
 
 fn not_applicable(reason: &Reason) -> Formatted {
-    missing(Look::NotApplicable, NOT_APPLICABLE_LABEL, NOT_APPLICABLE_SPOKEN, reason)
+    missing(Look::NotApplicable, BLANK_VALUE, BLANK_VALUE, reason)
 }
 
 fn pending(reason: &Reason) -> Formatted {

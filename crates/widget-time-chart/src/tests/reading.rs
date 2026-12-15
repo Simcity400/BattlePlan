@@ -255,7 +255,7 @@ fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
     b.line("T", who("Trucks", 1)).reading(H1936, known(2));
     let m = b.build().unwrap().into_model();
     let (_, entries, _) = draw(&kit, &m, None, &ChartState::default(), 800.0, 300.0).layout.legend.unwrap();
-    assert_eq!(entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), [widget_core::missing::DASH, "Trucks"], "a series the recording does not name keeps its key, drawn as a dash");
+    assert_eq!(entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), [widget_core::missing::BLANK_VALUE, "Trucks"], "a series the recording does not name keeps its key, drawn as a dash");
     let (n, hits) = one_folded.expect("some series count folds exactly one series");
     assert!(hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore)), "a legend folding a single series still offers +1 More");
     assert_eq!(hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count(), n - 1, "and lists every other series");

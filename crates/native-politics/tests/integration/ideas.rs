@@ -450,7 +450,7 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     let listed_keys: Vec<&str> = listed.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(listed_keys, ["synth_cat_design", "synth_cat_council", "synth_cat_laws", "synth_cat_untold"], "only political-screen categories with slots are listed as choices");
     let category = |key: &str, at: usize| categories[&0].table.cell(categories[&0].table.position(&RowKey::from(key)).unwrap(), at).clone();
-    assert_eq!(category("synth_cat_untold", ideas::CAT_NAME_AT), Cell::Text(TextValue::Known(Text::new("synth_cat_untold").unwrap())), "a category the game has no name for is named by its key");
+    assert!(matches!(category("synth_cat_untold", ideas::CAT_NAME_AT), Cell::Text(TextValue::NotRecorded(_))), "a category the game has no name for is blank, never named by its key");
     assert!(matches!(category("synth_cat_untold", ideas::CAT_NOTE_AT), Cell::Text(TextValue::NotApplicable(_))), "and carries no note");
     assert!(matches!(category("synth_cat_laws", ideas::CAT_NOTE_AT), Cell::Text(TextValue::NotApplicable(_))), "a category the game names needs no note");
 }

@@ -23,7 +23,7 @@ fn shown_text(value: &TipValue) -> String {
     match value {
         TipValue::Text(text) | TipValue::Figure(text) => text.clone(),
         TipValue::Partial { figure, .. } => figure.clone(),
-        _ => widget_core::missing::DASH.to_owned(),
+        _ => widget_core::missing::BLANK_VALUE.to_owned(),
     }
 }
 
@@ -100,8 +100,8 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(facts.title, name, "the title is the dashboard's project name");
     let cell = |column: &str| state.table.cell(row, state.table.column(column).unwrap()).clone();
     let text_cell = |column: &str| match cell(column) {
-        widget_core::model::Cell::Text(text) => text.text().map_or_else(|| widget_core::missing::DASH.to_owned(), |text| text.as_str().to_owned()),
-        _ => widget_core::missing::DASH.to_owned(),
+        widget_core::model::Cell::Text(text) => text.text().map_or_else(|| widget_core::missing::BLANK_VALUE.to_owned(), |text| text.as_str().to_owned()),
+        _ => widget_core::missing::BLANK_VALUE.to_owned(),
     };
     assert_eq!(one(&facts, projects::STATE), text_cell(native_research::projects::COL_STATE));
     assert_eq!(one(&facts, projects::SCIENTIST), text_cell(native_research::projects::COL_SCIENTIST));

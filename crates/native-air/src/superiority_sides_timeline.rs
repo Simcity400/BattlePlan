@@ -30,7 +30,7 @@ pub const READS: &[ViewRead] = &[
 
 const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer zoom shows each hour.";
 const UNREASONED: &str = "The recording gives no reason.";
-const UNNAMED: &str = "\u{2014}";
+const UNNAMED: &str = "";
 const ALLIES: &str = " and allies";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const NEW_SIDE: &str = "A war side enters at this hour, so the lanes are projected again";

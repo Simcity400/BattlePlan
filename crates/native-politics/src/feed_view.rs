@@ -436,7 +436,7 @@ fn title(m: &Moment, labels: &Labels) -> TextValue {
         }
         None => {
             missing.get_or_insert_with(|| reason(NO_COUNTRY));
-            widget_data::missing::DASH.to_owned()
+            widget_data::missing::BLANK_VALUE.to_owned()
         }
     };
     let a = named(m.side);

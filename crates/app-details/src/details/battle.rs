@@ -34,7 +34,7 @@ pub const SINKING_TITLE: &str = "Ship Sunk";
 pub const NOT_A_BATTLE: &str = "That row names no battle the window can open.";
 pub const MAP_OTHER_WINDOW: &str = "Showing In Another Battle Window";
 pub const MAP_WAITS: &str = "Campaign Map Loading";
-pub const MAP_PLACE: &str = crate::missing::DASH;
+pub const MAP_PLACE: &str = crate::missing::BLANK_VALUE;
 pub const BATTLE_TIME: &str = "Battle Time";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
@@ -905,12 +905,12 @@ impl Held {
     pub fn battle_note(&self) -> Option<String> {
         let selection = match &self.link {
             Link::Wanted | Link::Asked => return Some(crate::missing::BUSY.into()),
-            Link::Refused(_) => return Some(crate::missing::DASH.into()),
+            Link::Refused(_) => return Some(crate::missing::BLANK_VALUE.into()),
             Link::Ready(selection) => selection,
         };
-        let Some(hour) = self.shown_hour() else { return Some(crate::missing::DASH.into()) };
+        let Some(hour) = self.shown_hour() else { return Some(crate::missing::BLANK_VALUE.into()) };
         match selection.battle_tab_refusal(hour) {
-            Some(_) => Some(crate::missing::DASH.to_owned()),
+            Some(_) => Some(crate::missing::BLANK_VALUE.to_owned()),
             None => self.note.clone(),
         }
     }
@@ -1870,7 +1870,7 @@ mod tests {
         assert_eq!(held.gaps, vec![HourSpan { first: 111, last: 115 }], "the hour the battle ended is its end, not a gap");
         held.clock.as_mut().unwrap().seek(113.0);
         assert!(in_gap(&held.gaps, 113));
-        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::DASH));
+        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::BLANK_VALUE));
         assert!(!held.wants_view(), "no read is asked for an hour the battle was not recorded");
         assert_eq!(held.hour_text(113), format!("{} · {}", widget_data::date::format_date_time(113), widget_data::body::STATE_NOT_RECORDED));
         assert_eq!(held.hour_text(131), widget_data::date::format_date_time(131));
@@ -1896,12 +1896,12 @@ mod tests {
         held.linked(Ok(chosen.clone()));
         assert!(held.gaps.is_empty(), "the recording read the battle's only hour and the one before it");
         assert_eq!(held.hour_text(131), format!("{} · {WITHIN_HOUR}", widget_data::date::format_date_time(131)));
-        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::DASH), "the game area has no window to show and says nothing about why");
+        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::BLANK_VALUE), "the game area has no window to show and says nothing about why");
         assert!(!held.wants_view());
         chosen.within_hour = false;
         held.linked(Ok(chosen));
         assert_eq!(held.gaps, vec![HourSpan { first: 131, last: 131 }], "a result after an hour the recording did not read is not known to be short");
-        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::DASH));
+        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::BLANK_VALUE));
     }
 
     #[test]

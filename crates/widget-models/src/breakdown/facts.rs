@@ -1,7 +1,7 @@
 use widget_data::format::{FormatOptions, MAX_DISPLAY_DECIMALS, RationalOptions, format_compact, format_rational_nearest, format_text};
 use widget_data::{Bound, Format, Formatted, TextValue, Value};
 
-pub const MISSING: &str = widget_data::missing::DASH;
+pub const MISSING: &str = widget_data::missing::BLANK_VALUE;
 pub const DETAILS: &str = "Details";
 pub const TOTAL: &str = "Total";
 pub const UNSUMMED: &str = "The figures left after hiding parts could not be summed.";

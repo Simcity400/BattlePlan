@@ -2274,7 +2274,7 @@ fn place(
                 r.shows_as(Field::Rank, Shown::Exact);
             } else if spec.ranks && spec.unranked.is_some() {
                 if g.ranked {
-                    let text = cx.shape(widget_core::missing::DASH, st.rank_font, None);
+                    let text = cx.shape(widget_core::missing::BLANK_VALUE, st.rank_font, None);
                     r.plain(g.rank_x + cx.styles.ranked_row.rank_width - text.width, text, cx.ink(st.rank_ink));
                 }
                 r.shows_as(Field::Rank, Shown::Withheld);

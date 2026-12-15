@@ -97,7 +97,7 @@ fn held_none(s: &Summary) -> bool {
 }
 
 fn date_label(hour: i32, yearly: bool) -> String {
-    let Some(d) = game_base::calendar::game_date(hour) else { return widget_core::missing::DASH.to_owned() };
+    let Some(d) = game_base::calendar::game_date(hour) else { return widget_core::missing::BLANK_VALUE.to_owned() };
     if yearly { widget_core::date::year_tick(d.year) } else { widget_core::date::month_tick(d.month, Some(d.year)).unwrap_or_else(|| widget_core::date::year_tick(d.year)) }
 }
 
@@ -210,7 +210,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         let measured = said.as_ref().and_then(|s| s.measured);
         let printed = match measured {
             Some(m) => widget_core::format::format_compact(m, &spec.format).map_or_else(|_| said.as_ref().map_or_else(String::new, |s| s.text.drawn.clone()), |c| c.text),
-            None => said.as_ref().map_or_else(|| widget_core::missing::DASH.to_owned(), |s| s.text.drawn.clone()),
+            None => said.as_ref().map_or_else(|| widget_core::missing::BLANK_VALUE.to_owned(), |s| s.text.drawn.clone()),
         };
         let total = cx.shape(&printed, TypeRole::Data, None);
         let level_y = measured.map_or(plot.y1, |m| plot.y1 - m.plotted() / top * plot.height());

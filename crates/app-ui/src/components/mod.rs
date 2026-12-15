@@ -1962,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hover_card_says_a_missing_value_in_words_on_its_row_and_draws_no_reason_sentence() {
+    fn a_hover_card_leaves_out_a_missing_value_and_draws_no_reason_sentence() {
         let scale = Scale::new(1.0).unwrap();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
         let styles = FamilyStyles::at(scale);
@@ -1995,10 +1995,10 @@ mod tests {
         }).collect();
         let drawn = |words: &str| texts.iter().filter(|text| text.as_str() == words).count();
         assert_eq!((drawn(casualties), drawn(gap)), (0, 0), "no reason sentence is drawn on the card: {texts:?}");
-        assert_eq!((drawn(widget_core::body::STATE_NOT_RECORDED), drawn(widget_core::missing::DASH)), (0, 2), "each missing value is a dash on its own row: {texts:?}");
+        assert_eq!((drawn(widget_core::body::STATE_NOT_RECORDED), drawn("\u{2014}"), drawn("Casualties Dealt"), drawn("Fleet")), (0, 0, 0, 0), "a missing value leaves its row out, with no dash and no words: {texts:?}");
         assert_eq!((drawn("171"), drawn("0:08:26")), (1, 1), "a figure known in part is its figure: {texts:?}");
         assert!(!texts.iter().any(|text| text.contains("fleet.ships")), "and a reason not written for a reader stays in the log: {texts:?}");
-        assert_eq!((drawn(widget_core::format::NOT_APPLICABLE_LABEL), drawn("N/A")), (1, 0), "a reading that does not apply says None, as its row does: {texts:?}");
+        assert_eq!((drawn("None"), drawn("N/A"), drawn("Progress")), (0, 0, 0), "and so does a reading that does not apply: {texts:?}");
         assert_eq!(sheet.elevation, Some(kit.c.tooltip_elevation), "a hover card lifts by the tooltip's own, tighter elevation");
         let reach = |role| tokens.elevation.get(role).iter().map(|layer| layer.y + layer.blur + layer.spread).fold(0.0, f32::max);
         assert!(reach(kit.c.tooltip_elevation) < reach(scene_style::ElevationRole::Overlay), "a tooltip's shadow reaches less far than a menu's");

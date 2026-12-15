@@ -144,7 +144,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     for mode in ["built", "available", "damaged"] {
         let damaged = if mode == "damaged" { "Damaged " } else { "" };
         assert_eq!(label(&renamed[0], &format!("military.{mode}")), format!("{damaged}Foundry \u{b7} Works"), "every building the recorded content counts in the group names it");
-        assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_data::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
+        assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_data::missing::BLANK_VALUE, "no recorded building counts as naval, so its label is not recorded");
         assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), format!("{damaged}Works \u{b7} zz_unnamed_mill"), "a building the recording's localisation has no entry for shows its key, as the game does");
     }
     let unnamed = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::default()), ..facts.clone() }, &[], 1);
@@ -154,7 +154,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     assert_eq!(cell(&renamed[0], "AAA#7", "military.built"), &known(4), "the group keys and their counts stay");
     let unopened = drive(&held, &crate::factories::DATASET, &Facts::default(), &[], 1);
     for group in crate::factories::FACTORY_GROUPS {
-        assert_eq!(label(&unopened[0], &format!("{group}.built")), widget_data::missing::DASH, "{group}: without recorded definitions no English default stands in");
+        assert_eq!(label(&unopened[0], &format!("{group}.built")), widget_data::missing::BLANK_VALUE, "{group}: without recorded definitions no English default stands in");
     }
 }
 

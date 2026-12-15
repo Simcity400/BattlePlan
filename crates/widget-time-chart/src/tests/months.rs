@@ -183,7 +183,7 @@ fn a_month_with_no_reading_of_its_own_draws_nothing_and_never_repeats_an_earlier
     assert!(!later.is_empty() && later.iter().all(|c| !c.read && c.parts.is_empty() && c.missing.is_empty()), "a month the chart holds no reading for draws nothing, never October's 113 again");
     assert!(months.slots.iter().any(|s| s.folded() && s.months.1 == month_index(head)), "the unrecorded run folds to the chart's hour");
     let tip = crate::tooltip(&build(false), &l, &ChartTarget::Hour(at(1939, 6, 1, 1))).unwrap();
-    assert_eq!(tip_rows(&tip), [("Total", widget_core::missing::DASH), ("Ground", widget_core::missing::DASH), ("Air", widget_core::missing::DASH)].map(|(a, b)| (a.to_owned(), b.to_owned())), "the hover never repeats October's figure either");
+    assert_eq!(tip_rows(&tip), [("Total", widget_core::missing::BLANK_VALUE), ("Ground", widget_core::missing::BLANK_VALUE), ("Air", widget_core::missing::BLANK_VALUE)].map(|(a, b)| (a.to_owned(), b.to_owned())), "the hover never repeats October's figure either");
 
     let l = draw(&kit, &build(true), None, &ChartState::default(), 900.0, 300.0).layout;
     let years = &l.months.as_ref().unwrap().cols;
@@ -291,7 +291,7 @@ fn tip_rows(tip: &widget_core::tooltip::Tooltip) -> Vec<(String, String)> {
         .map(|r| {
             let v = match &r.value {
                 TipValue::Figure(f) | TipValue::Partial { figure: f, .. } => f.clone(),
-                TipValue::NotRecorded(_) => widget_core::missing::DASH.to_owned(),
+                TipValue::NotRecorded(_) => widget_core::missing::BLANK_VALUE.to_owned(),
                 other => format!("{other:?}"),
             };
             (r.label.clone(), v)
@@ -317,7 +317,7 @@ fn yearly_columns_sum_each_parts_months_and_a_part_with_any_unrecorded_month_is_
 
     let tip = crate::tooltip(&m, &l, &ChartTarget::Hour(at(1941, 6, 1, 1))).expect("a year has a hover");
     assert_eq!(tip.title, "1941");
-    assert_eq!(tip_rows(&tip), [("Total", widget_core::missing::DASH), ("Ground", "1,200"), ("Air", widget_core::missing::DASH), ("Navy", "0")].map(|(a, b)| (a.to_owned(), b.to_owned())), "Total first, a recorded zero shows 0, and a month not read is a dash");
+    assert_eq!(tip_rows(&tip), [("Total", widget_core::missing::BLANK_VALUE), ("Ground", "1,200"), ("Air", widget_core::missing::BLANK_VALUE), ("Navy", "0")].map(|(a, b)| (a.to_owned(), b.to_owned())), "Total first, a recorded zero shows 0, and a month not read is a dash");
     assert!(l.legend.as_ref().is_none_or(|(_, entries, _)| entries.iter().all(|e| e.label != "Tactical")), "the legend leaves out the series drawn nowhere, as the card does");
     assert!(tip.title_seen, "the axis already names 1941 under the column, so the card does not say it again");
     let whole = crate::tooltip(&m, &l, &ChartTarget::Hour(at(1940, 6, 1, 1))).expect("a year has a hover");
@@ -399,10 +399,10 @@ fn a_month_total_with_no_reading_shown_is_not_recorded_and_a_recorded_zero_stays
         b.line("F", who("Factories", 0));
     });
     let (words, value) = said(&unread);
-    assert_eq!(words, ["Total", widget_core::missing::DASH], "a series with no reading in any month shown has no sum, never Total 0");
+    assert!(words == ["Total"] && !crate::months::total(&unread, None, crate::layout::window_of(&unread, None)).is_some_and(|t| t.shown()), "a series with no reading in any month shown has no sum, and the foot leaves the total out, never Total 0");
     assert!(matches!(value, Value::NotRecorded(_)), "the foot keeps the reason the whole is missing: {value:?}");
     let none = losses(origin, head, true, |_| {});
-    assert_eq!(said(&none).0, ["Total", widget_core::missing::DASH], "with no parts at all the whole is a dash too");
+    assert_eq!(said(&none).0, ["Total"], "with no parts at all the whole is blank too, and the foot leaves it out");
     let zero = losses(origin, head, true, |b| {
         b.line("F", who("Factories", 0)).readings([(at(1940, 1, 31, 24), known(0)), (at(1940, 2, 28, 24), known(0)), (at(1940, 3, 31, 24), known(0)), (at(1940, 4, 14, 9), known(0))]);
     });

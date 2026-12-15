@@ -56,7 +56,7 @@ fn bars_who(member: &MemberRow) -> Who {
 
 fn side_summary(label: &str, permyriad: Option<u32>, raw_zero: bool) -> String {
     let Some(permyriad) = permyriad else {
-        return format!("{label} {}", widget_data::missing::DASH);
+        return label.to_owned();
     };
     let val = if raw_zero { Value::Zero } else { widget_data::Fixed::new(i128::from(permyriad), 4).map_or(Value::Zero, Value::known) };
     format!("{label} {}", widget_data::fact::printed(&val, &Format::Share).drawn)

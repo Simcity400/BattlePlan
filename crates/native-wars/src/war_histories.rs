@@ -310,7 +310,7 @@ fn empty(b: &mut TimelineBuilder, dark: Option<Darkness>, _whole: bool) {
     let label = |text: &str| Text::new(text).expect("a fixed label");
     match dark {
         Some(kind) if kind.is_gap() => b.empty(label(widget_data::body::STATE_NOT_RECORDED)),
-        Some(_) => b.empty(label(widget_data::missing::DASH)),
+        Some(_) => b.blank_when_empty(),
         None => b.empty(label(NO_WARS)),
     };
 }
@@ -344,7 +344,7 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
         b.trailing(hours);
     }
     if wars.is_empty() && !fought {
-        b.empty(Text::new(widget_data::missing::DASH).expect("a fixed label"));
+        b.blank_when_empty();
     } else if wars.is_empty() {
         empty(&mut b, dark, gaps.is_empty());
     }

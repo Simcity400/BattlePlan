@@ -90,6 +90,7 @@ DISCLAIMER_SCANNED = ("crates/widget-", "crates/views/", "crates/native-", "crat
 BANNED = re.compile(r"\b(?:part_not_recorded|part_reasons|NOT_RECORDED_KEY|said_scope|empty_because|none_because|nothing_because|shown_note|expand_note|end_why|hit_note|gives_reason|since_words)\b|\.because\(|\bTarget::Note\b|\bTooltip::new\([^;]*\)\s*\.note\(")
 BANNED_LABELS = re.compile(r"Part Not Recorded|Parts Not Recorded|Name Not Recorded|Counted Since|Read In Part|Save Loaded|\u2014 Not Recorded|Columns Not Recorded|Hatching marks")
 DISCLAIMER = re.compile(r"not recorded|could not be read|couldn\u2019t be read|withheld|lower bound|\bat least\b|is not shown|are not shown|cannot show|before the recorder|before recording|not read\b|unread|read only in part|was made before|not counted|recording missed|recording gap", re.IGNORECASE)
+DASH_MARKS = ("\u2014", "\\u{2014}")
 BASELINE = Path(__file__).resolve().parent / "ui-copy-disclaimers.json"
 
 
@@ -287,6 +288,8 @@ def disclaimers(text):
         found = BANNED_LABELS.search(value)
         if found:
             banned.append((text.count("\n", 0, offset) + 1, found.group()))
+        elif value in DASH_MARKS:
+            banned.append((text.count("\n", 0, offset) + 1, "a dash as a missing value"))
         elif DISCLAIMER.search(value):
             counted += 1
     return banned, counted
@@ -303,7 +306,7 @@ def disclaimer_scan(root, baseline):
     lines = []
     for path, (banned, counted) in disclaimer_counts(root).items():
         for line, what in banned:
-            lines.append(f"{path}:{line}: {what!r} puts words about what the recording lacks on a widget; show the value, a dash, or nothing")
+            lines.append(f"{path}:{line}: {what!r} puts words about what the recording lacks on a widget; show the value or leave it blank")
         allowed = baseline.get(path, 0)
         if counted > allowed:
             lines.append(f"{path}: {counted} string(s) word what the recording lacks, more than the {allowed} allowed; a widget shows the value, a dash or nothing, never why")

@@ -364,7 +364,7 @@ fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out
         out.node(node);
     }
     for s in m.slots.iter().filter(|s| m.unread(s)) {
-        let said = widget_core::missing::DASH;
+        let said = widget_core::missing::BLANK_VALUE;
         out.node(Node::new(Key::of((l.stacked.ns, "unread-node", s.months.0)), Role::Point, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).parent(chart).name(m.slot_title(s)).value(said.to_owned(), said.to_owned()));
     }
     let Some(h) = &l.hover else { return };

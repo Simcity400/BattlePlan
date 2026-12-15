@@ -78,10 +78,10 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activi
     assert_eq!(ro.rows[0].value, TipValue::Figure("40 %".into()), "a partial readout is its plain figure: {:?}", ro.rows);
     assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Exact));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
-    assert_eq!(other.rows[0].value, TipValue::Text(crate::lanes::facts::IDLE.into()), "an hour no run covers reads as no activity");
+    assert_eq!(other.rows[0].value, crate::lanes::facts::idle_tip(), "an hour no run covers is blank, and its card leaves the row out");
     let idle = &d.layout.placed(&RowKey::from("11")).unwrap().spoken;
-    assert_eq!((idle.1.as_str(), idle.2.as_str()), ("", crate::lanes::facts::IDLE), "its value column is left empty, never a word standing in for a value, and is still spoken");
-    assert!(d.layout.legend.states.iter().any(|e| e.label == crate::legend::IDLE), "the legend keys the empty track in the word its readout speaks");
+    assert_eq!((idle.1.as_str(), idle.2.as_str()), ("", ""), "and its value column is blank, never None or a dash");
+    assert!(!d.layout.legend.states.iter().any(|e| e.label.is_empty() || e.label == "None"), "the legend keys no empty track");
     let nodes = d.scene.semantics();
     let item = nodes.iter().find(|n| n.role == Role::ListItem && n.name == "English Channel").expect("a lane node");
     assert_eq!(item.value.as_ref().map(|v| v.printed.as_str()), Some("40"));
@@ -1270,7 +1270,7 @@ fn the_date_card_leads_with_the_pointed_lane_then_the_active_ones_and_folds_the_
     assert_eq!(labels[1..4], ["Sea Zone 2", "Sea Zone 5", "Sea Zone 7"], "then the lanes with something to say");
     assert!(fold >= 3, "the test names three distinct readings");
     assert_eq!(labels[4..], ["5 Others"], "the lanes that share a reading fold into one line counting them");
-    assert_eq!(tip.rows[4].value, TipValue::Text(crate::lanes::facts::IDLE.to_owned()), "and say the reading they share");
+    assert_eq!(tip.rows[4].value, crate::lanes::facts::idle_tip(), "and share the blank reading");
     assert_eq!(d.layout.now.as_ref().map(|t| t.text.glyphs.len()), Some(crate::lanes::facts::NOW.chars().count()), "the value column is headed Now");
     assert!(d.layout.now.as_ref().is_some_and(|t| t.x >= d.layout.geo.plot.x1), "over the value column, clear of the time axis");
     let band = d.layout.geo.now_band.expect("a legend on top carries the head");

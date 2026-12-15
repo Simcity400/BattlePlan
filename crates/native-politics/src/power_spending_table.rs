@@ -74,9 +74,8 @@ fn format_points(value: &Value, unit: &str) -> Option<String> {
 
 fn summary(whole: &Value, gained: Option<&Value>, lost_at_cap: Option<&Value>, spec: TableSpec) -> String {
     let mut parts = Vec::new();
-    match format_points(whole, spec.unit) {
-        Some(text) => parts.push(format!("{text} spent")),
-        None => parts.push(format!("{} spent", widget_data::missing::DASH)),
+    if let Some(text) = format_points(whole, spec.unit) {
+        parts.push(format!("{text} spent"));
     }
     if let Some(g) = gained
         && let Some(text) = format_points(g, spec.unit)

@@ -1,6 +1,6 @@
 use widget_data::tooltip::TipValue;
 
-pub const DASH: &str = widget_data::missing::DASH;
+pub const BLANK_VALUE: &str = widget_data::missing::BLANK_VALUE;
 pub const BUSY: &str = viewer::battle::BUSY;
 pub const RECORDING_GAP: &str = "Recording Gap";
 

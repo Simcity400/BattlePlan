@@ -142,6 +142,9 @@ impl Pen<'_, '_> {
         let ink = if f.look.is_missing() { self.ink(st.missing_ink) } else { ink };
         let shaped = self.cx.fit_whole(&f.drawn, font, width);
         if shaped.glyphs.is_empty() {
+            if f.look.is_missing() {
+                self.shows(field, Shown::of(f.look));
+            }
             return (x, x);
         }
         if !shaped.truncated {

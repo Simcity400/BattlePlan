@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::date::format_date_time;
-use crate::missing::DASH;
+use crate::missing::BLANK_VALUE;
 
 pub const WAITING_BADGE_DELAY_MS: u64 = 400;
 pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
@@ -900,7 +900,7 @@ fn data_missing(subject: &Subject, reason: Option<&str>, cause: Option<&Cause>) 
     if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
         crate::missing::met_as(&subject.subject, reason, cause, None);
     }
-    StateText { title: Some(DASH.to_owned()), actions: time_actions(subject), ..StateText::default() }
+    StateText { title: Some(BLANK_VALUE.to_owned()), actions: time_actions(subject), ..StateText::default() }
 }
 
 fn not_recorded_text(reason: &Option<String>, span: &Option<Span>, subject: &Subject) -> StateText {
@@ -961,7 +961,7 @@ impl Body {
                 ..StateText::default()
             },
             Body::NotOverTime { .. } | Body::NotShown { .. } => StateText {
-                title: Some(DASH.to_owned()),
+                title: Some(BLANK_VALUE.to_owned()),
                 ..StateText::default()
             },
             Body::NotUpToDate { .. } => StateText {

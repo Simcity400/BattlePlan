@@ -1604,7 +1604,7 @@ fn an_inspected_missing_reading_stays_in_the_accessibility_tree() {
     let m = gappy();
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 45), line: Some(RowKey::from("A")), ..ChartState::default() }, 600.0, 240.0);
     let point = d.scene.semantics().into_iter().find(|n| n.role == Role::Point).expect("a point node for the missing reading");
-    assert!(point.value.as_ref().is_some_and(|v| v.spoken.contains(widget_core::missing::DASH)), "{point:?}");
+    assert!(point.value.as_ref().is_some_and(|v| v.spoken.contains(widget_core::missing::BLANK_VALUE)), "{point:?}");
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936, known(5));
@@ -1893,7 +1893,7 @@ fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 900.0, 320.0);
     let trk = d.layout.labels.iter().find(|e| e.key.as_str() == "TRK").expect("a series read only at isolated hours still ends in its label");
-    assert_eq!(glyphs(&trk.value), widget_core::missing::DASH, "its figure at the hour is not recorded, never its last reading passed off as current");
+    assert_eq!(glyphs(&trk.value), widget_core::missing::BLANK_VALUE, "its figure at the hour is not recorded, never its last reading passed off as current");
     assert!((trk.anchor.from - 380.0).abs() < 0.5, "the label sits at its last drawn mark: {}", trk.anchor.from);
     let tip = TimeChart::tooltip(&m, &d.layout, &ChartTarget::Label(trk.key.clone()), None).expect("its label has a hover");
     assert_eq!(tip.title, "Trucks", "the hover names the series");
@@ -2596,7 +2596,7 @@ fn a_reason_changed_in_place_is_still_said_as_data_missing_and_never_by_its_word
     };
     let l = relaid(&kit, &with("old reason"), &with("new reason"), &ChartState::default(), 600.0, 240.0);
     let said = &l.lines[0].spoken.spoken;
-    assert!(said.contains(widget_core::missing::DASH) && !said.contains("new reason") && !said.contains("old reason"), "{:?}", l.lines[0].spoken);
+    assert!(said.contains(widget_core::missing::BLANK_VALUE) && !said.contains("new reason") && !said.contains("old reason"), "{:?}", l.lines[0].spoken);
 }
 
 #[test]
@@ -3974,7 +3974,7 @@ fn marker_gaps_and_unrecorded_markers_draw_in_lane_without_blocking_series() {
     assert!(gtip.title.starts_with(widget_core::body::STATE_NOT_RECORDED), "{}", gtip.title);
     assert!(gtip.rows.is_empty());
     let mtip = TimeChart::tooltip(m, &d.layout, &ChartTarget::Marker(RowKey::from("m1")), None).unwrap();
-    assert_eq!(mtip.title, widget_core::missing::DASH);
+    assert_eq!(mtip.title, widget_core::missing::BLANK_VALUE);
     assert_eq!(mtip.sub.as_deref(), Some("Event detail"));
     let shown = TimeChart::drawn(m, &d.layout);
     assert!(shown.iter().any(|x| &*x.subject == gkey.as_str() && &*x.fact == "marker gap" && x.shown == widget_core::Shown::Missing));

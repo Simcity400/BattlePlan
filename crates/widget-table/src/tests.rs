@@ -215,8 +215,8 @@ fn a_missing_value_prints_its_state_and_never_a_digit() {
     assert_eq!(cell_of(lux, 2).printed, "0", "zero prints as 0");
     let fra = d.layout.placed(&RowKey::from("FRA")).unwrap();
     let cell = fra.cells().find(|c| c.column == 3).unwrap();
-    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("None", "None"), "an inapplicable figure says None where its column names no word of its own, never the dash of a reading not recorded");
-    assert_eq!(cell_of(tib, 2).printed, "\u{2014}", "a missing figure is a dash");
+    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("", ""), "an inapplicable figure is blank, never None or a dash");
+    assert_eq!(cell_of(tib, 2).printed, "", "a missing figure is blank");
     let usa = d.layout.placed(&RowKey::from("USA")).unwrap();
     let cell = usa.cells().find(|c| c.column == 2).unwrap();
     assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("300", "300"), "a partial figure is a plain number");
@@ -926,12 +926,12 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     let column = |label: &str| m.columns().iter().position(|c| &*c.label == label).unwrap();
     let white = d.layout.placed(&RowKey::from("a")).unwrap();
     let cell = cell_of(white, column("Terms"));
-    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("No Terms", "No Terms"), "a reading that does not apply says the column's word, on a parent row that holds readings of its own too");
+    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("", ""), "a reading that does not apply is blank, never an app word, on a parent row that holds readings of its own too");
     assert!(d.layout.placed.iter().flat_map(texts).all(|t| t != "\u{2014}"), "and no cell draws the dash of a reading not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Cell(RowKey::from("a"), std::sync::Arc::from("terms"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Terms" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "A white peace has no terms")), "its hover keeps the reason: {tip:?}");
     let conference = d.layout.placed(&RowKey::from("b")).unwrap();
-    assert_eq!(cell_of(conference, column("Company")).spoken, "None", "a mark column's cell with no mark says its word, never a blank");
+    assert_eq!(cell_of(conference, column("Company")).spoken, "", "a mark column's cell with no mark is blank");
     assert_eq!(cell_of(conference, column("Priority")).spoken, "Default", "and a mark column that names its word says it, and is not hidden though no row has a mark");
     let group = d.layout.placed(&RowKey::from("all")).unwrap();
     assert!(texts(group).iter().all(|t| t != "No Terms" && t != "\u{2014}"), "a group heading draws no cell that does not apply to it: {:?}", texts(group));
@@ -1717,14 +1717,14 @@ fn a_band_of_stats_not_recorded_names_whole_stats_and_counts_the_rest() {
         let row = d.layout.placed.iter().find(|p| p.key.as_str() == "rest").expect("the band row shows");
         let said = row.scrolled.iter().find_map(|(_, mark)| if let Mark::Text { text, .. } = mark { Some(glyphs(text)) } else { None }).expect("the band says something");
         let shown: Vec<&str> = said.split(" \u{b7} ").collect();
-        assert_eq!(shown[0], widget_core::missing::DASH, "{width}: {said}");
+        assert_eq!(shown[0], widget_core::missing::BLANK_VALUE, "{width}: {said}");
         let listed = &shown[1..];
         let (named, more) = match listed.last() {
             Some(last) if last.ends_with(" More") => (&listed[..listed.len() - 1], Some(*last)),
             _ => (listed, None),
         };
         assert!(named.iter().all(|n| names.contains(n)), "{width}: every stat it names is whole: {said}");
-        if said == widget_core::missing::DASH {
+        if said == widget_core::missing::BLANK_VALUE {
             continue;
         }
         assert_eq!(more.map(String::from), (named.len() < names.len()).then(|| format!("{} More", names.len() - named.len())), "{width}: the stats it leaves out are counted, or the band too narrow for a count says Not recorded alone: {said}");
@@ -2879,7 +2879,7 @@ fn copy_carries_every_component_of_each_figure_without_a_qualification() {
     let m = t.build().unwrap().into_model();
     assert_eq!(exact_text(&m, 0, of.index()), "3 / 20 or more");
     assert_eq!(exact_text(&m, 0, icons.index()), "Brave \u{d7}2");
-    assert_eq!(exact_text(&m, 0, pair.index()), "3 / \u{2014}");
+    assert_eq!(exact_text(&m, 0, pair.index()), "3", "a pair with its second side missing is its first side alone");
 }
 
 #[test]
@@ -2898,7 +2898,7 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
     assert!(p.cells().all(|c| c.column != army.index()) && !texts(p).iter().any(|t| t.contains("42")), "a column declared not recorded never draws a supplied figure, nor a column of dashes");
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and the reading still shows it as missing");
-    assert_eq!(exact_text(&m, 0, army.index()), widget_core::missing::DASH);
+    assert_eq!(exact_text(&m, 0, army.index()), widget_core::missing::BLANK_VALUE);
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
     assert_eq!(foot.text(), "1 Row", "the foot says nothing about the missing column");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a missing value has a card");
@@ -2940,7 +2940,7 @@ fn an_absent_flags_cell_is_a_dash_and_only_decorative_cells_may_be_blank() {
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
     assert_eq!(foot.text(), "1 Row", "a list the recording holds for no row is not said in the foot");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
-    assert_eq!(exact_text(&m, 0, allies.index()), widget_core::missing::DASH);
+    assert_eq!(exact_text(&m, 0, allies.index()), widget_core::missing::BLANK_VALUE);
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).expect("a row with a missing list has a card");
     assert!(!tip.rows.iter().any(|r| r.label == "Allies"), "the card never repeats the dash its row draws: {:?}", tip.rows);
     let mut t = TableBuilder::new(1);

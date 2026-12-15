@@ -182,7 +182,7 @@ pub struct TimelineSpec {
     pub height: Height,
     pub gaps: Vec<Gap>,
     pub legend: Vec<Entry>,
-    pub empty: Text,
+    pub empty: Option<Text>,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
     pub plated: bool,
@@ -869,7 +869,7 @@ pub const NOTHING_YET: &str = "Nothing Yet";
 
 impl TimelineBuilder {
     pub fn new(hour: i32, first: i32) -> Self {
-        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).expect("a fixed sentence"), placed: widget_data::legend_at::LegendAt::Top, hidden: Vec::new(), plated: false };
+        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).ok(), placed: widget_data::legend_at::LegendAt::Top, hidden: Vec::new(), plated: false };
         Self { hour, spec, lanes: Vec::new(), runs: Vec::new() }
     }
 
@@ -889,7 +889,12 @@ impl TimelineBuilder {
     }
 
     pub fn empty(&mut self, sentence: Text) -> &mut Self {
-        self.spec.empty = sentence;
+        self.spec.empty = Some(sentence);
+        self
+    }
+
+    pub fn blank_when_empty(&mut self) -> &mut Self {
+        self.spec.empty = None;
         self
     }
 
@@ -1043,7 +1048,7 @@ impl Codec for TimelineSpec {
         w.u8(tag8(HEIGHTS, &self.height));
         w.list(&self.gaps, |w, g| g.encode(w));
         w.list(&self.legend, |w, e| e.encode(w));
-        w.str(self.empty.as_str());
+        w.str(self.empty.as_ref().map_or("", Text::as_str));
         self.placed.encode(w);
         w.list(&self.hidden, |w, id| w.str(id));
         w.bool(self.plated);
@@ -1055,7 +1060,7 @@ impl Codec for TimelineSpec {
         let height = pick8(HEIGHTS, r)?;
         let gaps = r.list(Gap::decode)?;
         let legend = r.list(Entry::decode)?;
-        let empty = Text::new(r.str()?).map_err(|_| CodecError::BadText)?;
+        let empty = Text::new(r.str()?).ok();
         let placed = widget_data::legend_at::LegendAt::decode(r)?;
         let hidden = r.list(Reader::str)?;
         let plated = r.bool()?;

@@ -59,7 +59,7 @@ fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
     }
     let nodes = d.scene.semantics();
     let cell = nodes.iter().find(|n| n.role == Role::Cell && n.name == "German Reich → France").expect("the cell is a node");
-    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some(widget_core::missing::DASH));
+    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some(widget_core::missing::BLANK_VALUE));
 }
 
 #[test]
@@ -323,11 +323,11 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
     assert_eq!(l.columns.len(), 11, "the default selection plus a followed country fits without scrolling");
     let margin = l.geo.margin.unwrap();
     let text = &l.visible[0].margin.as_ref().unwrap().text.as_ref().unwrap().1;
-    assert_eq!(glyphs(text), "No Agency", "a count that does not apply keeps its own word");
+    assert_eq!(glyphs(text), "", "a count that does not apply is blank");
     assert_eq!(l.margin_head.as_ref().map(|(_, t)| glyphs(t)).as_deref(), Some("Operatives"), "the count column is headed in words");
     let row = Point::new(margin.x1 - cx.styles.heat_matrix.head_gap, margin.y0 + f32::midpoint(0.0, l.geo.ch));
     let _ = p.pointer_move(&cx, row);
-    assert_eq!(p.tooltip().unwrap().rows[0].value.printed().0, "No Agency");
+    assert_eq!(p.tooltip().unwrap().rows[0].value.printed().0, "");
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn a_total_beside_a_matrix_of_some_countries_shows_what_the_rest_of_the_world_ho
     assert_eq!(d.layout.rest_head.as_ref().map(|(_, t)| glyphs(t)).as_deref(), Some("Others"));
     assert_eq!((rest(&d.layout, "USA").as_deref(), rest(&d.layout, "GER").as_deref(), rest(&d.layout, "SPA").as_deref()), (Some("0"), Some("10"), Some("30")), "each row's cells and Others add up to its total, a pair the reading does not apply to holding none");
     let gaps = draw::<HeatMatrix>(&kit, &model(30, true), None, &MatrixState::default(), body(700.0, 300.0));
-    assert_eq!(rest(&gaps.layout, "GER").as_deref(), Some(widget_core::missing::DASH), "a row with an unread cell cannot say what the rest holds");
+    assert_eq!(rest(&gaps.layout, "GER").as_deref(), Some(widget_core::missing::BLANK_VALUE), "a row with an unread cell cannot say what the rest holds");
     let whole = draw::<HeatMatrix>(&kit, &model(0, false), None, &MatrixState { ..MatrixState::default() }, body(700.0, 300.0));
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     b.total("Total", Format::Integer, "Others");

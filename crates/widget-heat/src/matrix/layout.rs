@@ -18,11 +18,11 @@ use crate::matrix::facts::{self, CellFacts, Census, Said, Tally};
 use crate::matrix::family::HeatMatrix;
 use crate::matrix::model::{MCell, MatrixModel, Part, col};
 
-const DASH: &str = "\u{2014}";
+const BLANK_VALUE: &str = "";
 pub const PAIR: &str = "pair";
 
 fn is_dash(w: &str) -> bool {
-    w == DASH
+    w == BLANK_VALUE
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

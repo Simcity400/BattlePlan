@@ -1827,7 +1827,7 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
     assert_eq!(start["app"]["shown"]["role"], 0, "loading the second campaign leaves the first one shown: {:#}", start["app"]["shown"]);
     assert_eq!(extent(&start), (0, 95), "the clock spans the shown campaign and the campaign the page reads");
     let at_start = widget(&start, COMPARED);
-    assert_eq!((at_start["campaign"].as_u64(), at_start["body"].as_str(), at_start["reason"].as_str()), (Some(1), Some("unavailable"), Some(widget_core::missing::DASH)), "before the second recording began its widget shows a dash: {at_start:#}");
+    assert_eq!((at_start["campaign"].as_u64(), at_start["body"].as_str(), at_start["reason"].as_str()), (Some(1), Some("unavailable"), Some(widget_core::missing::BLANK_VALUE)), "before the second recording began its widget shows a dash: {at_start:#}");
     assert_eq!(at_start["requests"], 0, "and asks nothing: {at_start:#}");
     for shot in [&start, &run.snapshot("thirty.json"), &run.snapshot("eighty.json"), &run.snapshot("page.json")] {
         assert_eq!(shot["resources"]["readers"], 2);
@@ -1848,7 +1848,7 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
     let eighty = run.snapshot("eighty.json");
     assert_eq!(values(&eighty, COMPARED), values(&reference[2], COMPARED));
     let beyond = widget(&eighty, 4);
-    assert_eq!((beyond["body"].as_str(), beyond["reason"].as_str()), (Some("unavailable"), Some(widget_core::missing::DASH)), "after the shown recording ended its own widgets show a dash: {beyond:#}");
+    assert_eq!((beyond["body"].as_str(), beyond["reason"].as_str()), (Some("unavailable"), Some(widget_core::missing::BLANK_VALUE)), "after the shown recording ended its own widgets show a dash: {beyond:#}");
     let held: Vec<&Value> = thirty["resources"]["recordingMemory"].as_array().unwrap().iter().filter(|memory| memory["role"] == 1).collect();
     let [memory] = held[..] else { panic!("the second recording's reader reports what it holds: {:#}", thirty["resources"]["recordingMemory"]) };
     let n = |key: &str| memory[key].as_u64().unwrap();
@@ -4535,7 +4535,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     let (roads, ports) = ("40%", "65%");
     let shows = |snapshot: &Value, progress: &str| {
         let nodes = rows(snapshot);
-        nodes.iter().any(|(role, name, _)| role == "Row" && name == app_shell::missing::DASH) && nodes.iter().any(|(role, name, value)| role == "Cell" && name == "Progress" && value == progress)
+        nodes.iter().any(|(role, name, _)| role == "Row" && name == app_shell::missing::BLANK_VALUE) && nodes.iter().any(|(role, name, value)| role == "Cell" && name == "Progress" && value == progress)
     };
 
     let steps = script([

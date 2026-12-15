@@ -199,7 +199,7 @@ pub fn month_bars_of(spec: &MonthTable<'_>, options: &Options, slice: &Slice, be
         b.quiet_months(a, z);
     }
     match unread.filter(|_| parts.is_empty()) {
-        Some(_) => b.empty(widget_data::missing::DASH),
+        Some(_) => b.empty(widget_data::missing::BLANK_VALUE),
         None => b.empty(spec.nothing),
     };
     if months.is_empty() {

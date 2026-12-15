@@ -532,7 +532,7 @@ fn roles_resources_and_missing_inputs_never_guess() {
     let mut warnings = Vec::new();
     assert_eq!(
         format_resources_text(None, &empty_resources, &loc, &mut warnings),
-        "\u{2014}"
+        ""
     );
     let bill = vec![
         RecordedResource {
@@ -548,7 +548,7 @@ fn roles_resources_and_missing_inputs_never_guess() {
     ];
     assert_eq!(
         format_resources_text(Some(&bill), &empty_resources, &loc, &mut warnings),
-        "3 Custom Ore 2 \u{2014}"
+        "3 Custom Ore 2"
     );
     assert_eq!(warnings.len(), 2);
     assert!(warnings[0].contains("custom_ore"));

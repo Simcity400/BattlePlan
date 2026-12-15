@@ -395,7 +395,7 @@ fn the_wars_timeline_shows_each_war_with_its_sides_dates_and_capitulations_colou
     let unfought = project(&GANTT, vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("ZQQ"))))]);
     assert_eq!(
         (unfought.lanes.len(), unfought.spec.0.empty.as_str().to_owned()),
-        (0, widget_data::missing::DASH.to_owned()),
+        (0, widget_data::missing::BLANK_VALUE.to_owned()),
         "the recording follows only the player's country's wars, so another country outside them has its wars not recorded, never \"no war\""
     );
 

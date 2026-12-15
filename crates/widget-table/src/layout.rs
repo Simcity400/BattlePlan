@@ -1663,12 +1663,12 @@ fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &str, p: &mut Place
     let listed: Vec<&str> = names.split(" \u{b7} ").filter(|n| !n.is_empty()).collect();
     let said = |k: usize| {
         let more = (k < listed.len()).then(|| format!("{} More", widget_core::frame::count_words(listed.len() - k)));
-        std::iter::once(widget_core::missing::DASH).chain(listed[..k].iter().copied()).chain(more.as_deref()).collect::<Vec<_>>().join(" \u{b7} ")
+        std::iter::once(widget_core::missing::BLANK_VALUE).chain(listed[..k].iter().copied()).chain(more.as_deref()).collect::<Vec<_>>().join(" \u{b7} ")
     };
     let style = cx.ty(st.missing_font);
     let fits = |k: usize| cx.text.width(&said(k), &style) <= room;
     let k = if fits(listed.len()) { listed.len() } else { (0..listed.len()).collect::<Vec<_>>().partition_point(|&k| fits(k)).saturating_sub(1) };
-    let text = cx.fit_entire(&said(k), st.missing_font, room).unwrap_or_else(|| cx.fit_whole(widget_core::missing::DASH, st.missing_font, room));
+    let text = cx.fit_entire(&said(k), st.missing_font, room).unwrap_or_else(|| cx.fit_whole(widget_core::missing::BLANK_VALUE, st.missing_font, room));
     p.scrolled.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
 }
 
@@ -2090,7 +2090,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         }
     }
     if r.unranked {
-        let text = cx.shape(widget_core::missing::DASH, st.rank_font, None);
+        let text = cx.shape(widget_core::missing::BLANK_VALUE, st.rank_font, None);
         let x = x0 + crate::fit::rank_right(cx) - text.width;
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Withheld }));
@@ -2182,7 +2182,7 @@ impl Families {
             return false;
         }
         let said = |row: usize| self.printed[row * self.columns + column].as_str();
-        let filler = |text: &str| text.is_empty() || text == crate::facts::NONE || text == "\u{2014}";
+        let filler = |text: &str| text.is_empty() || text == crate::facts::NONE;
         let named = matches!(model.look(column).kind, Kind::Text | Kind::Status) && self.name.is_some_and(|name| name != column && said(row) == self.printed[row * self.columns + name]);
         let (cell, above) = (model.rows.cell(row, column), model.rows.cell(p, column));
         let unread = cell.unrecorded().is_some() || cell.shown_values().any(|v| matches!(v, widget_core::Value::NotRecorded(_) | widget_core::Value::Pending(_)));

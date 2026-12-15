@@ -17,7 +17,7 @@ use crate::scale::Ramp;
 use crate::span::{Seen, Span};
 
 pub const NOT_ACCOUNTED: &str = "Not accounted for";
-pub const IDLE: &str = widget_core::format::NOT_APPLICABLE_LABEL;
+pub const IDLE: &str = widget_core::missing::BLANK_VALUE;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sample {
@@ -128,9 +128,7 @@ pub fn ramp_key(span: &Span, format: &Format, ends: Option<(&str, &str)>) -> Ram
 
 pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
     let mut entries = Vec::new();
-    if idle {
-        entries.push(Entry::key(IDLE, Sample::Outline(Color::TRANSPARENT)));
-    }
+    let _ = idle;
     if seen.unaccounted {
         entries.push(Entry::key(NOT_ACCOUNTED, Sample::Unaccounted));
     }

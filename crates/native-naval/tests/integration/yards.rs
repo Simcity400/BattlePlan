@@ -358,7 +358,7 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert_eq!(&*model.columns()[dockyards].label, "Repair Dockyards", "the head names the dockyards repairing at the port, never the state's dockyard buildings, so 0 at an idle port reads as nothing being repaired");
     assert_eq!(tips(&model, 0), [("Repair policy", "Zq yard first".to_owned()), ("Ships waiting", "2".to_owned())]);
     assert_eq!(tips(&model, 2)[0], ("Name", ships::DESIGN_NAME.to_owned()));
-    assert_eq!(tips(&model, 2)[4], ("Class", "—".to_owned()), "a class the recording does not hold is a dash");
+    assert_eq!(tips(&model, 2)[4], ("Class", String::new()), "a class the recording does not hold is blank");
     let fen = project(view, h0, "MNN", 0);
     assert_eq!(keys(&fen), ["MNN#1/p7003", "MNN#1/p7006", "MNN#1/p7007", "MNN#1/p7008"]);
 }

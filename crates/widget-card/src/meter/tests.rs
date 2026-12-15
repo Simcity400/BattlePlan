@@ -229,7 +229,7 @@ fn a_missing_reading_lays_its_track_on_the_missing_ground_and_prints_a_dash() {
     assert_eq!(shown_as(&m, &d.layout, "r", "fill"), Some(Shown::Missing));
     let p = placed(&d.layout, "r");
     assert!(!p.row.spoken.printed.chars().any(|c| c.is_ascii_digit()), "{}", p.row.spoken.printed);
-    assert!(p.row.spoken.printed.contains('\u{2014}') && p.row.spoken.spoken.contains('\u{2014}') && !p.row.spoken.spoken.to_lowercase().contains("not recorded"), "{}", p.row.spoken.spoken);
+    assert!(!p.row.spoken.printed.contains('\u{2014}') && !p.row.spoken.spoken.contains('\u{2014}') && !p.row.spoken.spoken.to_lowercase().contains("not recorded"), "{}", p.row.spoken.spoken);
     let cx = kit.cx();
     assert!(p.row.marks.iter().any(|mk| matches!(mk, crate::meter::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.missing.hatch_ground))), "a missing value's track lies on the neutral missing ground, never an empty track that reads as zero");
     assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::meter::row::Mark::Fill { .. })), "and draws no fill");
@@ -312,7 +312,7 @@ fn a_figure_of_its_maximum_names_both_and_marks_an_unknown_maximum() {
     let a = compose(&m.rows, &cols, &m.spec.0, 0).printed();
     assert_eq!((a.drawn.as_str(), a.shown), ("124 / 200", Shown::Exact));
     let b = compose(&m.rows, &cols, &m.spec.0, 1).printed();
-    assert_eq!((b.drawn.as_str(), b.shown), ("12 / \u{2014}", Shown::Exact));
+    assert_eq!((b.drawn.as_str(), b.shown), ("12", Shown::Exact), "an unknown maximum is left out, never a dash");
     assert_eq!(b.spoken, "12", "a figure whose maximum is not recorded is not spoken as a fraction; the dash marks the maximum where it is drawn");
 }
 
@@ -1219,7 +1219,7 @@ fn a_missing_reading_draws_a_dash_in_its_figure_slot() {
     let m = one(unread(), known(100));
     let d = draw(&kit, &m, 750.0, 120.0);
     let shown = texts(&placed(&d.layout, "r").row);
-    assert!(shown.iter().any(|t| t == "\u{2014}"), "the missing figure is a dash: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains('\u{2014}')), "the missing figure is blank: {shown:?}");
     assert!(!shown.iter().any(|t| t.contains("Not recorded")), "{shown:?}");
 }
 
@@ -1264,7 +1264,7 @@ fn chips_sit_in_a_row_under_their_owner_wrap_at_the_edge_and_each_answers_for_it
     assert_eq!(shown_as(&m, &d.layout, "GER>SOV", "pair"), Some(Shown::Exact), "a wide widget names the target");
     assert_eq!(shown_as(&m, &d.layout, "GER>SOV", "chip"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "GER>ENG", "chip"), Some(Shown::Missing), "a break date not recorded is a dash");
-    assert_eq!(eng.row.spoken.printed, "\u{2014}");
+    assert_eq!(eng.row.spoken.printed, "");
     assert_eq!(sov.row.spoken.name, "German Reich to Soviet Union");
     assert!(sov.row.spoken.spoken.contains("12 Mar 1941") && sov.row.spoken.spoken.contains("1 Jan 1936"), "{}", sov.row.spoken.spoken);
     assert!(sov.row.marks.iter().all(|mk| !matches!(mk, crate::meter::row::Mark::Track { .. } | crate::meter::row::Mark::Fill { .. })), "a chip draws no track");

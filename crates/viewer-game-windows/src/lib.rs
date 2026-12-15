@@ -58,7 +58,7 @@ pub const STEADY_TICK: Tick = Tick {
     dt: 0.0,
 };
 pub const DEFAULT_VIEWPORT: [u32; 2] = [2752, 1152];
-pub const DASH: &str = "\u{2014}";
+pub const BLANK_VALUE: &str = "";
 pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
@@ -3119,7 +3119,7 @@ impl Service {
 }
 
 fn withheld(regions: &[GameWindowRegion], text: &[GameWindowText], art: &BTreeSet<String>, window: &str) -> Vec<(String, String)> {
-    let named = |title: &str| if title.is_empty() || title == DASH { window.to_owned() } else { title.to_owned() };
+    let named = |title: &str| if title.is_empty() || title == BLANK_VALUE { window.to_owned() } else { title.to_owned() };
     let mut out: Vec<(String, String)> = regions
         .iter()
         .filter_map(|region| region.tooltip.as_ref())

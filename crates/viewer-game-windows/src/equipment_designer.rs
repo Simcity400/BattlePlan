@@ -45,7 +45,7 @@ use viewer_native_gui::native_text::{COLOR, ICON};
 mod tests;
 
 const FIXED5_SCALE: f64 = 100_000.0;
-const NOT_RECORDED_VALUE: &str = super::DASH;
+const NOT_RECORDED_VALUE: &str = super::BLANK_VALUE;
 const NOT_RECORDED_TOOLTIP: &str =
     "Not recorded: this stat is not recorded in the current recording format and is never guessed.";
 
@@ -2235,9 +2235,9 @@ pub fn format_resources_text(
             out.push(' ');
         }
         let Some(token) = entry.key.as_deref() else {
-            out.push_str(&format!("{amount} {NOT_RECORDED_VALUE}"));
+            out.push_str(&amount.to_string());
             warnings.push(format!(
-                "Resource token {} is not spelled in LexicalTokens; showing amount with {NOT_RECORDED_VALUE}.",
+                "Resource token {} is not spelled in LexicalTokens; showing the amount alone.",
                 entry.token
             ));
             continue;
@@ -2266,7 +2266,7 @@ fn format_production_cost(
 ) -> String {
     let label = loc_or(localisation, "STAT_COMMON_BUILD_COST_IC");
     let Some(cost) = build_cost else {
-        return format!("{label} {NOT_RECORDED_VALUE}");
+        return label;
     };
     match kind {
         DesignerKind::Ship => {
@@ -2392,7 +2392,7 @@ fn configure_main_window(
             if data.build_resources.is_none() {
                 tooltips.insert(
                     res_el.path.clone(),
-                    GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![data.design_state_reason
+                    GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![data.design_state_reason
                                 .clone()
                                 .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),] },
                 );
@@ -2406,7 +2406,7 @@ fn configure_main_window(
                     .collect();
                 tooltips.insert(
                     res_el.path.clone(),
-                    GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
+                    GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![format!(
                             "Not recorded: resource token(s) {} have no spelling in LexicalTokens.",
                             missing_tokens.join(", ")
                         )] },
@@ -2603,7 +2603,7 @@ fn configure_main_window(
                         if let Some(role_el) = find_direct(root, "dropdown_tank_roles/role_text") {
                             tooltips.insert(
                                 role_el.path.clone(),
-                                GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
+                                GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![format!(
                                         "Tank role could not be determined from witnessed classification for '{}'.",
                                         data.equipment_key
                                     )] },
@@ -2650,7 +2650,7 @@ fn configure_main_window(
                         if let Some(role_el) = find_direct(root, "plane_role/role_text") {
                             tooltips.insert(
                                 role_el.path.clone(),
-                                GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
+                                GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![format!(
                                         "Plane role could not be determined from witnessed classification for '{}'.",
                                         data.equipment_key
                                     )] },

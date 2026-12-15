@@ -6,7 +6,7 @@ use app_details::details::leaders::{
     SKILL, STATUS, TRAIT_EXPERIENCE, TRAITS, TRY_AGAIN, TWO, WON, assignment_dates, career_of, contains, experience_figure, format_int, key,
     service_start, spoken_experience, text_shown, whole_of, window_title,
 };
-use app_details::missing::{BUSY, DASH};
+use app_details::missing::{BUSY, BLANK_VALUE};
 use app_state::details::Read;
 use app_state::settings::DossierColumns;
 use native_land::detail::leaders::{CommanderDossier, TrainingRead, TraitsRead};
@@ -275,8 +275,8 @@ fn fold_head(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &lea
 fn missing_line(pen: &mut Pen<'_>, styles: &FamilyStyles, col: &mut Column, k: Key, name: &str, why: &str) {
     app_details::missing::met(name, why, None);
     let h = styles.chrome.dossier_fact_height;
-    pen.line(k, DASH, TypeRole::Label, ColourRole::TextTertiary, col.x0, col.y, h, Some(col.w()));
-    pen.node(k, egui::accesskit::Role::ListItem, false, name, Some(DASH.to_owned()), Rect::new(col.x0, col.y, col.x1, col.y + h));
+    pen.line(k, BLANK_VALUE, TypeRole::Label, ColourRole::TextTertiary, col.x0, col.y, h, Some(col.w()));
+    pen.node(k, egui::accesskit::Role::ListItem, false, name, Some(BLANK_VALUE.to_owned()), Rect::new(col.x0, col.y, col.x1, col.y + h));
     col.y += h + styles.chrome.dossier_tile_row_gap;
 }
 
@@ -379,7 +379,7 @@ fn service(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &leade
     match &dossier.assignments.current_missing {
         Some(why) => {
             app_details::missing::met(COMMAND, why.as_str(), None);
-            facts.push((COMMAND.to_owned(), DASH.to_owned(), true));
+            facts.push((COMMAND.to_owned(), BLANK_VALUE.to_owned(), true));
         }
         None if dossier.assignments.current.is_empty() => facts.push((COMMAND.to_owned(), NO_COMMAND.to_owned(), false)),
         None => {
@@ -437,14 +437,11 @@ fn hero(pen: &mut Pen<'_>, styles: &FamilyStyles, dossier: &CommanderDossier, co
     for (i, (value, label)) in [(lost, LOST), (won, WON), (fought, BATTLES)].into_iter().enumerate() {
         let k = Key::of(("leader dossier record", i));
         let lw = pen.right(k.child("label"), label, TypeRole::Label, ColourRole::TextTertiary, battles_left, battles_y, line_h);
-        let shown = value.map_or_else(|| app_details::missing::DASH.to_owned(), format_int);
+        let shown = value.map_or_else(|| app_details::missing::BLANK_VALUE.to_owned(), format_int);
         let vw = pen.right(k, &shown, TypeRole::LabelStrong, if value.is_some() { ColourRole::TextPrimary } else { ColourRole::TextTertiary }, battles_left - lw - c.dossier_word_gap, battles_y, line_h);
         let left = battles_left - lw - c.dossier_word_gap - vw;
         let rect = Rect::new(left, battles_y, battles_left, battles_y + line_h);
-        if value.is_none() {
-            pen.hints.push((rect, format!("{label} · {DASH}")));
-        }
-        pen.node(k, egui::accesskit::Role::ListItem, false, label, Some(if value.is_some() { shown } else { DASH.to_owned() }), rect);
+        pen.node(k, egui::accesskit::Role::ListItem, false, label, Some(if value.is_some() { shown } else { BLANK_VALUE.to_owned() }), rect);
         battles_left = left - gap;
     }
     let mut skills_left = x1;
@@ -456,7 +453,7 @@ fn hero(pen: &mut Pen<'_>, styles: &FamilyStyles, dossier: &CommanderDossier, co
                 if let Some(why) = comp.value.reason() {
                     app_details::missing::met(comp.label, why.as_str(), None);
                 }
-                (app_details::missing::DASH.to_owned(), true)
+                (app_details::missing::BLANK_VALUE.to_owned(), true)
             }
         };
         let vw = pen.right(k, &shown, TypeRole::FigureStrong, if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }, skills_left, skills_y, name_h);
@@ -464,9 +461,9 @@ fn hero(pen: &mut Pen<'_>, styles: &FamilyStyles, dossier: &CommanderDossier, co
         let icon = Rect::new(ix1 - c.dossier_skill_icon_width, skills_y + half(name_h - c.dossier_skill_icon_height), ix1, skills_y + half(name_h + c.dossier_skill_icon_height));
         let sprite = dataset::art::sprite(&format!("{SKILL_SPRITE}{}", comp.label.to_ascii_lowercase()), comp.label);
         pen.picture(k.child("icon"), icon, Some(&sprite), comp.label);
-        let hint = if missing { format!("{} · {DASH}", comp.label) } else { comp.label.to_owned() };
+        let hint = comp.label.to_owned();
         pen.hints.push((Rect::new(icon.x0, skills_y, skills_left, skills_y + name_h), hint));
-        pen.node(k, egui::accesskit::Role::ListItem, false, comp.label, Some(if missing { DASH.to_owned() } else { shown }), Rect::new(icon.x0, skills_y, skills_left, skills_y + name_h));
+        pen.node(k, egui::accesskit::Role::ListItem, false, comp.label, Some(if missing { BLANK_VALUE.to_owned() } else { shown }), Rect::new(icon.x0, skills_y, skills_left, skills_y + name_h));
         skills_left = icon.x0 - gap;
     }
     right = right.min(skills_left.min(battles_left) + gap);
@@ -564,8 +561,8 @@ pub fn lay(paint: &Paint<'_>, size: (f32, f32), tokens: &Tokens, styles: &Family
         }
         Some(Read::Missing(why) | Read::Unsupported(why)) => {
             app_details::missing::met("Commander Dossier", why, None);
-            pen.line(Key::of("leader dossier missing"), DASH, TypeRole::Body, ColourRole::TextSecondary, x0, y, c.dossier_fact_height, Some(x1 - x0));
-            pen.node(Key::of("leader dossier missing"), egui::accesskit::Role::Label, false, DASH, None, Rect::new(x0, y, x1, y + c.dossier_fact_height));
+            pen.line(Key::of("leader dossier missing"), BLANK_VALUE, TypeRole::Body, ColourRole::TextSecondary, x0, y, c.dossier_fact_height, Some(x1 - x0));
+            pen.node(Key::of("leader dossier missing"), egui::accesskit::Role::Label, false, BLANK_VALUE, None, Rect::new(x0, y, x1, y + c.dossier_fact_height));
             y += c.dossier_fact_height;
         }
         Some(Read::Empty) => {

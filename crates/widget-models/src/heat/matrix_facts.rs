@@ -193,7 +193,8 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
     let trailing = base(col::TRAILING).text().map(|text| {
         let mut formatted = name_of(text);
         if let TextValue::NotApplicable(reason) = text {
-            let word = reason.short().unwrap_or(widget_data::missing::DASH);
+            let _ = reason;
+            let word = widget_data::missing::BLANK_VALUE;
             formatted.drawn = word.to_owned();
             formatted.spoken = word.to_owned();
         }
@@ -226,7 +227,7 @@ impl RowFacts<'_> {
         }
         let m = self.margin.as_ref()?;
         Some(match &self.cap {
-            Some(c) => format!("{} / {}", m.text().drawn, c.text().drawn),
+            Some(c) => widget_data::missing::slashed(&m.text().drawn, &c.text().drawn),
             None => m.text().drawn.clone(),
         })
     }

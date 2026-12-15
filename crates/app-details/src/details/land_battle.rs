@@ -3,7 +3,7 @@ use std::sync::Arc;
 use game_model::battle_link::HourSpan;
 use game_model::land_battle::{BattleResult, LandBattleCourse};
 use scene_marks::Rect;
-use crate::missing::DASH;
+use crate::missing::BLANK_VALUE;
 
 pub const DETAILS_TAB: &str = "Details";
 pub const COURSE_UNREAD: &str = "The battle’s course couldn’t be read.";
@@ -71,7 +71,7 @@ pub fn header_span(course: Option<&LandBattleCourse>, as_of: i32, clock_span: Op
     } else if let Some(end_hour) = end {
         widget_data::date::format_date_range(course.start_hour, end_hour)
     } else if course.end_seen {
-        format!("{} – {DASH}", widget_data::date::format_day(course.start_hour))
+        format!("{} –", widget_data::date::format_day(course.start_hour))
     } else {
         widget_data::date::format_day(course.start_hour)
     };

@@ -333,7 +333,7 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
         let h = hero_of(&d.layout, "div");
         if value == Shown::Missing {
             assert!(!digits(&h.drawn.spoken.printed), "{what}: printed {}", h.drawn.spoken.printed);
-            assert!(h.drawn.spoken.spoken.contains('\u{2014}') && !h.drawn.spoken.spoken.to_lowercase().contains("not recorded"), "{what}: {}", h.drawn.spoken.spoken);
+            assert!(!h.drawn.spoken.spoken.contains('\u{2014}') && !h.drawn.spoken.spoken.to_lowercase().contains("not recorded"), "{what}: {}", h.drawn.spoken.spoken);
         }
         if change != Some(Shown::Exact) {
             let wedges = h.drawn.marks.iter().filter(|mk| matches!(mk, crate::Mark::Wedge { .. })).count();
@@ -402,7 +402,7 @@ fn a_missing_figure_is_a_dash_in_the_drawing_and_keeps_its_typed_reason_in_the_t
     let m = glance([unread(), known(1), known(2)], [known(400), known(1), known(2)]);
     let d = draw(&kit, &m, 640.0, 400.0);
     let h = hero_of(&d.layout, "div");
-    assert!(h.drawn.marks.iter().any(|mk| matches!(mk, crate::Mark::Text { text, .. } if text.glyphs.iter().any(|g| g.id.0 == u32::from('\u{2014}')))), "the figure slot carries a dash");
+    assert!(!h.drawn.marks.iter().any(|mk| matches!(mk, crate::Mark::Text { text, .. } if text.glyphs.iter().any(|g| g.id.0 == u32::from('\u{2014}')))), "the figure slot is blank");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Hero(Arc::from("div"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Divisions" && matches!(&r.value, TipValue::NotRecorded(why) if why == "Not recorded at this hour")), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Change in 30 days" && matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
@@ -528,7 +528,7 @@ fn war_goals_keep_their_states_name_a_missing_expiry_and_show_unread_progress_as
     }
     assert_eq!(shown_as(&m, &d.layout, "goal:2", "row figure"), Some(Shown::Missing), "an unrecorded expiry is a named stub, never blank");
     let said = &placed(&d.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::DASH) && !said.contains("expiry was not recorded"), "a missing expiry is said as a dash, never by its reason: {said}");
+    assert!(said.contains(widget_core::missing::BLANK_VALUE) && !said.contains("expiry was not recorded"), "a missing expiry is said as a dash, never by its reason: {said}");
     assert_eq!(shown_as(&m, &d.layout, "unread", "fill"), Some(Shown::Missing), "progress not read is not zero");
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "fill"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "place"), Some(Shown::Exact));
@@ -556,7 +556,7 @@ fn the_size_ladder_moves_the_bar_under_the_name_then_moves_data_lines_and_rates_
     let tip = crate::tooltip(&m, &compressed.layout, &CardTarget::Row(RowKey::from("goal:1"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Place"), "the hover card still gives the place: {:?}", tip.rows);
     let said = &placed(&compressed.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::DASH) && !said.contains("expiry was not recorded"), "and a missing expiry is spoken as a dash, never its reason: {said}");
+    assert!(said.contains(widget_core::missing::BLANK_VALUE) && !said.contains("expiry was not recorded"), "and a missing expiry is spoken as a dash, never its reason: {said}");
     let mut b = CardBuilder::new(HOUR, "Justified", percent());
     b.item("civil", text("Civil War")).flag(flag("SPR")).sub(text("Spain")).state(StateMark::Ended, text("Used"));
     b.item("bare", text("Puppet")).flag(flag("COR")).state(StateMark::Running, text("At war"));
@@ -668,7 +668,7 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     assert!(current.said.iter().any(|s| s == "38 days left") && current.said.iter().any(|s| s == "Armament Rationalization"), "a row records every string it draws whole: {:?}", current.said);
     for p in &d.layout.visible {
         if let Some(tip) = crate::tooltip(&m, &d.layout, &CardTarget::Row(p.key.clone())) {
-            let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).filter(|v| v != widget_core::missing::DASH).collect();
+            let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).filter(|v| v != widget_core::missing::BLANK_VALUE).collect();
             assert!(lines.iter().all(|v| !p.said.contains(v)), "{}'s card repeats nothing its row draws whole: {:?} against {:?}", p.key.as_str(), lines, p.said);
         }
     }
@@ -1559,8 +1559,8 @@ fn seam(cx: &Ctx<'_>, kit: &Kit, row: &MeterRowGen, w: f32) -> Result<(), String
     }
     let mt = crate::meter::tooltip(&mm, &ml, &crate::meter::MeterTarget::Row(RowKey::from("m"))).ok_or("a standalone tooltip")?;
     let ct = crate::tooltip(&cm, &cl, &CardTarget::Row(RowKey::from("m"))).ok_or("a card tooltip")?;
-    if mt.rows != ct.rows {
-        return Err(format!("tooltip {:?} against {:?}", mt.rows, ct.rows));
+    if mt.lines() != ct.lines() {
+        return Err(format!("tooltip {:?} against {:?}", mt.lines(), ct.lines()));
     }
     let keep = |d: &widget_core::Drawn| &*d.subject == "m" && !CARD_DRAWS_ITSELF.contains(&d.fact.as_str());
     let mut a: Vec<(String, Shown)> = crate::meter::Meters::drawn(&mm, &ml).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();

@@ -293,7 +293,7 @@ impl Foot {
     }
 
     pub fn rows(&self) -> usize {
-        usize::from(self.scope.is_some() || self.total.is_some())
+        usize::from(self.scope.is_some() || self.total.as_ref().is_some_and(Total::shown))
     }
 }
 
@@ -303,6 +303,10 @@ pub fn count_words(n: usize) -> String {
 }
 
 impl Total {
+    pub fn shown(&self) -> bool {
+        self.value.measured().is_some()
+    }
+
     pub fn of_all(&self, all: Option<usize>) -> Total {
         let Some(all) = all else { return self.clone() };
         let tail = format!("{IN_ALL} {}", count_words(all));
@@ -348,7 +352,6 @@ impl Total {
 
     fn figure(&self, v: &crate::Value, compact: bool, spoken: bool, out: &mut Vec<(String, bool)>) -> bool {
         if v.measured().is_none() {
-            out.push((crate::missing::DASH.to_owned(), true));
             return false;
         }
         let format = if self.out.is_some() { crate::fact::to_magnitude(v, &self.format) } else { self.format.clone() };
@@ -666,7 +669,7 @@ mod tests {
         let part = Total { value: crate::Value::partial(crate::Fixed::integer(4), crate::Reason::new("Two days unread").unwrap(), crate::Bound::Partial), ..bounded.clone() };
         assert_eq!(part.said(), "Total 4 Building Levels");
         let none = Total { value: crate::Value::NotRecorded(crate::Reason::new("Not read").unwrap()), ..bounded };
-        assert_eq!(none.said(), format!("Total {}", crate::missing::DASH));
+        assert!(!none.shown(), "a total with no figure is left out of the foot");
     }
 
     #[test]

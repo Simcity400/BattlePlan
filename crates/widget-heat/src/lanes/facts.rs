@@ -18,6 +18,10 @@ use crate::span::{Seen, Span};
 
 pub const UNCOVERED: &str = "Not recorded at this hour";
 pub use crate::legend::IDLE;
+
+pub fn idle_tip() -> widget_core::tooltip::TipValue {
+    widget_core::tooltip::TipValue::NotApplicable(widget_core::value::Reason::from("no run covers this hour"))
+}
 pub const NOW: &str = "Now";
 pub const OTHERS: &str = "Others";
 const WHEN: &str = "When";
@@ -77,7 +81,7 @@ impl TileFacts<'_> {
     }
 
     pub fn printed(&self, hidden: &[Arc<str>]) -> (String, Shown) {
-        let missing = || (widget_core::missing::DASH.to_owned(), Shown::Missing);
+        let missing = || (widget_core::missing::BLANK_VALUE.to_owned(), Shown::Missing);
         let label = match &self.said {
             Said::Figure(f) => {
                 let shown = Shown::of(f.text().look);

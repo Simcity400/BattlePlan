@@ -483,7 +483,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     let unread_sides = [holders.clone(), Side::Read(Arc::new(State::new(unread)))];
     let model = (factory.project)(&options(&FACTORY_MONTHS, vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("scope", OptionValue::Choice(Arc::from("air")))]), &slice, &Beside::new(FACTORY_MONTHS.beside(), &unread_sides), hour).unwrap();
     let _ = why;
-    assert_eq!(model.spec().empty.as_ref().map(|e| e.label()), Some(widget_data::missing::DASH), "a country whose only months were not read shows a dash, never Not Recorded and never a reason");
+    assert_eq!(model.spec().empty.as_ref().map(|e| e.label()), Some(widget_data::missing::BLANK_VALUE), "a country whose only months were not read shows a dash, never Not Recorded and never a reason");
 
     let mut quiet = Table::new(month_totals::MONTH_TOTALS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     for month in [jan, feb] {

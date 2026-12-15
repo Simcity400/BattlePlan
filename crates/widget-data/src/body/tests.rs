@@ -232,7 +232,7 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         span: None,
     }
     .text(&pinned);
-    assert_eq!(bare.title.as_deref(), Some(crate::missing::DASH), "a reading that is missing outside a gap is a dash, never Not Recorded");
+    assert_eq!(bare.title.as_deref(), Some(crate::missing::BLANK_VALUE), "a reading that is missing outside a gap is a dash, never Not Recorded");
     assert_eq!((bare.detail, bare.actions), (None, vec![Action::ChangeTime]), "no reason and no Details button");
 
     let refusal = |cause: Option<Cause>, reason: &str| Body::Refused {
@@ -245,11 +245,11 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     };
     for refused in [refusal(Some(Cause::Dlc { dlc_name: "No Step Back".into() }), ""), refusal(None, "Routes were not read."), refusal(None, "")] {
         let said = refused.text(&plain);
-        assert_eq!(said.title.as_deref(), Some(crate::missing::DASH));
+        assert_eq!(said.title.as_deref(), Some(crate::missing::BLANK_VALUE));
         assert_eq!((said.detail, said.actions), (None, Vec::new()), "{refused:?}");
     }
     let in_part = refusal(None, &format!("Operatives are {}", crate::missing::AT_HOUR_IN_PART)).text(&plain);
-    assert_eq!(in_part.title.as_deref(), Some(crate::missing::DASH), "an hour read only in part is a dash, never Part Not Recorded");
+    assert_eq!(in_part.title.as_deref(), Some(crate::missing::BLANK_VALUE), "an hour read only in part is a dash, never Part Not Recorded");
     let recording = std::sync::Arc::new(unheld::Unheld::default());
     let (none, unavailable) = {
         let _entered = recording.enter();
@@ -266,10 +266,10 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     assert_eq!(unavailable.title.as_deref(), Some("This widget’s family isn’t built in the native app yet."), "a state the user acts on keeps its plain sentence");
     assert_eq!((unavailable.detail, unavailable.actions), (None, Vec::new()));
     let lacking = Body::NotOverTime { detail: "land.army?count=owner&parts=none is not read live as a window".into() }.text(&Subject { subject: "army size".into(), ..plain.clone() });
-    assert_eq!(lacking.title.as_deref(), Some(crate::missing::DASH), "a history the widget cannot draw is a dash, with no words about why");
+    assert_eq!(lacking.title.as_deref(), Some(crate::missing::BLANK_VALUE), "a history the widget cannot draw is a dash, with no words about why");
     assert_eq!((lacking.detail, lacking.actions, lacking.alert), (None, Vec::new(), false));
     let unshown = Body::NotShown { detail: "intelligence.decryption is not in this recording format".into() }.text(&Subject { subject: "decryption".into(), ..plain.clone() });
-    assert_eq!(unshown.title.as_deref(), Some(crate::missing::DASH), "what the widget cannot show is a dash, never Not Recorded, and never its reason");
+    assert_eq!(unshown.title.as_deref(), Some(crate::missing::BLANK_VALUE), "what the widget cannot show is a dash, never Not Recorded, and never its reason");
     assert_eq!((unshown.detail, unshown.actions, unshown.alert), (None, Vec::new(), false));
     assert_eq!(none.title.as_deref(), Some(NOTHING_SHOWN), "not applicable is an empty state, never missing data");
     assert_eq!((none.detail, none.actions), (None, Vec::new()));

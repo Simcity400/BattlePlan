@@ -43,7 +43,7 @@ fn type_tips(t: &Table, row: usize, c: &[usize], rows: &[usize]) -> Vec<TipLine>
     designs.sort_by_key(|&design| std::cmp::Reverse(chosen::value(t, design, c[5]).measured()));
     let rest = designs.split_off(designs.len().min(DESIGNS_LISTED + usize::from(designs.len() == DESIGNS_LISTED + 1)));
     for (at, &design) in designs.iter().enumerate() {
-        let label = chosen::text(t, design, c[2]).text().map_or_else(|| widget_data::missing::DASH.to_owned(), |name| name.as_str().to_owned());
+        let label = chosen::text(t, design, c[2]).text().map_or_else(|| widget_data::missing::BLANK_VALUE.to_owned(), |name| name.as_str().to_owned());
         let line = TipLine::value(label, chosen::value(t, design, c[5]), Format::Integer).indent();
         tips.push(if at == 0 { line.divider() } else { line });
     }

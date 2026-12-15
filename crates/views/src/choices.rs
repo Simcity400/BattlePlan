@@ -225,7 +225,7 @@ pub fn listed(choices: &Choices, state: &State) -> Vec<Listed> {
         };
         let (label, missing) = match text(row, Some(choices.label)) {
             Some(label) => (label, None),
-            None => (key.to_owned(), Some(unnamed(choices, t, row))),
+            None => (widget_data::missing::BLANK_VALUE.to_owned(), Some(unnamed(choices, t, row))),
         };
         out.push(Listed { key: key.to_owned(), label, missing, art, group: text(row, choices.group) });
     }
@@ -320,7 +320,7 @@ mod tests {
         table.push(RowKey::from("w:20.0"), vec![known("20.0"), Cell::Text(TextValue::NotRecorded(Reason::new("unnamed").unwrap()))]).unwrap();
         let state = Arc::new(State::new(table));
         let rows = listed(&MIXED_CHOICES, &state);
-        assert_eq!(rows.iter().map(|r| (r.key.as_str(), r.label.as_str())).collect::<Vec<_>>(), [("10.0", "First conflict"), ("20.0", "20.0")], "an unnamed row stays listed, and choosable, after the named ones, named by its key as the game does");
+        assert_eq!(rows.iter().map(|r| (r.key.as_str(), r.label.as_str())).collect::<Vec<_>>(), [("10.0", "First conflict"), ("20.0", "")], "an unnamed row stays listed, and choosable, after the named ones, with a blank name");
         assert_eq!(rows.iter().map(|r| r.missing.as_deref()).collect::<Vec<_>>(), [None, Some("unnamed")], "and carries the recording's reason for the missing name, for the diagnostics list");
         let reads = [Read { dataset: &MIXED, params: &[] }];
         let sides = [Side::Read(Arc::clone(&state))];

@@ -218,7 +218,7 @@ fn a_view_that_cannot_draw_says_why_in_its_own_kind_and_only_a_missing_reading_r
         (|_, _, _, _, _| Err(Blocked::Gone(Ask::titled("Chosen War Not Found").offering(Action::Choose("Choose A War")))), BodyKind::Gone, "Chosen War Not Found", Some("Choose A War")),
         (|_, _, _, _, _| Err(Blocked::NoMatch(Ask::titled("No Matching Battles").offering(Action::Pick(Pick::every("country", "Clear Filter"))))), BodyKind::NoMatch, "No Matching Battles", Some("Clear Filter")),
         (|_, _, _, _, _| Err(Blocked::NotHere(Ask::titled("No Faction").offering(Action::Choose("Choose A Faction")))), BodyKind::NotHere, "No Faction", Some("Choose A Faction")),
-        (|_, _, _, _, _| Err(Blocked::not_recorded("Factories were not recorded at this hour")), BodyKind::NotRecorded, widget_core::missing::DASH, None),
+        (|_, _, _, _, _| Err(Blocked::not_recorded("Factories were not recorded at this hour")), BodyKind::NotRecorded, widget_core::missing::BLANK_VALUE, None),
     ];
     let subject = Subject { subject: "factories".to_owned(), things: "factories".to_owned(), loading_label: None, pinned: false };
     for (program, kind, title, control) in cases {

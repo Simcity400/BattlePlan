@@ -45,7 +45,7 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
     let missing = state(&Value::NotRecorded(reason("Unrecorded")), &Format::Integer);
     assert_eq!(
         (missing.look, missing.drawn.as_str()),
-        (Look::NotRecorded, "\u{2014}")
+        (Look::NotRecorded, "")
     );
     assert_eq!(missing.reason, Some(reason("Unrecorded")), "the reason is kept, typed, for the recording details");
     let not_applicable = state(
@@ -54,11 +54,11 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
     );
     assert_eq!(
         (not_applicable.look, not_applicable.drawn.as_str(), not_applicable.reason.as_ref().map(Reason::as_str)),
-        (Look::NotApplicable, "None", Some("Not at war")),
-        "a reading that does not apply says a word in every family, never the dash that means not recorded"
+        (Look::NotApplicable, "", Some("Not at war")),
+        "a reading that does not apply is blank in every family, never a word or a dash"
     );
     let worded = crate::fact::Fact::new("", std::borrow::Cow::Owned(Value::NotApplicable(reason("Shares research, adds no figure"))), &Format::Integer).worded(Some("Sharing"));
-    assert_eq!((worded.text().look, worded.text().drawn.as_str(), worded.text().spoken.as_str()), (Look::NotApplicable, "Sharing", "Sharing"), "and the view's own word where it gives one");
+    assert_eq!((worded.text().look, worded.text().drawn.as_str(), worded.text().spoken.as_str()), (Look::NotApplicable, "", ""), "and so is a view's own word: no app word stands in for a reading that does not apply");
     let recorded = crate::fact::Fact::new("", std::borrow::Cow::Owned(Value::known(f(3.0))), &Format::Integer).worded(Some("Sharing"));
     assert_eq!(recorded.text().drawn, "3", "a word never stands in for a figure");
 
@@ -75,8 +75,8 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
     assert_eq!(pending.reason, Some(reason("Name is loading")));
 
     assert_eq!(spoken(&Value::Zero, &Format::Integer), "0");
-    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "\u{2014}", "a missing figure is spoken as the dash it draws, never as the words Not Recorded");
-    assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "None", "an inapplicable reading speaks its word, never a bare dash or the missing-data words");
+    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "", "a missing figure is blank, never a dash or the words Not Recorded");
+    assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "", "and so is an inapplicable reading, never None or a dash");
     assert_eq!(
         spoken(
             &Value::partial(f(15.0), reason("Gaps"), Bound::Partial),
@@ -219,8 +219,8 @@ fn missing_vocabulary_and_compact_suffixes_keep_the_exact_figure() {
     .unwrap();
     assert_eq!(
         (named.look, named.drawn.as_str(), named.spoken.as_str()),
-        (Look::NotRecorded, "\u{2014}", "\u{2014}"),
-        "a named figure is a dash too; its name and reason go to the recording details"
+        (Look::NotRecorded, "", ""),
+        "a named figure is blank too; its name and reason go to the recording details"
     );
 
     assert_eq!(
@@ -887,7 +887,7 @@ proptest! {
         let shown = format_value(&value, &format, &options).unwrap();
         prop_assert!(shown.look.is_missing());
         prop_assert!(!shown.drawn.chars().any(|c| c.is_ascii_digit()), "{}", shown.drawn);
-        prop_assert!(!shown.drawn.is_empty());
+        prop_assert!(shown.drawn.is_empty() || shown.look == Look::Pending, "a missing value is blank: {}", shown.drawn);
     }
 }
 
@@ -904,7 +904,7 @@ fn a_dash_and_a_plain_partial_report_their_reason_once_per_data_to_the_entered_r
         let _within = crate::missing::within("Naval losses");
         for _ in 0..3 {
             let dash = format_value(&gone, &Format::Integer, &options).unwrap();
-            assert_eq!(dash.drawn, crate::missing::DASH);
+            assert_eq!(dash.drawn, crate::missing::BLANK_VALUE);
             let plain = format_value(&some, &Format::Integer, &options).unwrap();
             assert_eq!((plain.look, plain.drawn.as_str()), (Look::Figure, "137+"));
         }
@@ -928,7 +928,7 @@ fn a_date_figure_prints_an_hour_as_the_app_draws_dates_and_every_older_format_ke
     assert_eq!((read.drawn.as_str(), read.exact.as_str(), read.spoken.as_str()), (day.as_str(), day.as_str(), day.as_str()), "and said and given exactly as the same day");
     let compact = format_value(&Value::known(Fixed::integer(i128::from(hour))), &Format::Date, &FormatOptions { compact: true, ..FormatOptions::default() }).unwrap();
     assert_eq!(compact.drawn, day, "a date is never shortened to a count");
-    assert_eq!(state(&Value::NotRecorded(reason("never read")), &Format::Date).drawn, "\u{2014}", "an hour not recorded is a dash");
+    assert_eq!(state(&Value::NotRecorded(reason("never read")), &Format::Date).drawn, "", "an hour not recorded is blank");
     let late = state(&Value::partial(Fixed::integer(i128::from(hour)), reason("read late"), Bound::Partial), &Format::Date);
     assert_eq!((late.drawn.as_str(), late.reason.as_ref().map(Reason::as_str)), (day.as_str(), Some("read late")));
     assert_eq!(format_shown(Fixed::integer(i128::from(i64::MAX)), &Format::Date), Err(FormatError::Overflow), "an hour past the calendar is refused, never wrapped");

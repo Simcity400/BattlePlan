@@ -58,7 +58,7 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
             let key = egui::Id::new(("table column", &*column.key));
             let (rect, handle) = line(m, key, label, column.locked, |m| {
                 if column.unrecorded {
-                    state_word(m, key.with("unrecorded"), widget_core::missing::DASH);
+                    state_word(m, key.with("unrecorded"), widget_core::missing::BLANK_VALUE);
                 } else if column.cramped {
                     if let Some(true) = m.switch(key.with("kept"), false, &column_switch(label, false), Availability::Open).to {
                         acts.push(put(menu, set, menu.kept(&column.key)));

@@ -592,7 +592,7 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
     assert!(rows.contains(&("Units Lost".to_owned(), widget_core::TipValue::Figure("14,616".into()))), "{rows:?}");
     assert!(rows.contains(&("Average Production Cost".to_owned(), widget_core::TipValue::Figure("19.8 IC".into()))), "{rows:?}");
     let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("old")).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Average Production Cost" && r.value == widget_core::TipValue::Text(widget_core::missing::DASH.into())));
+    assert!(tip.rows.iter().any(|r| r.label == "Average Production Cost" && r.value == widget_core::TipValue::Text(widget_core::missing::BLANK_VALUE.into())));
     assert!(tip.lines().len() <= tip.rows.len(), "no reason sentence is added under the figure");
 }
 
@@ -971,10 +971,10 @@ fn a_part_whose_name_is_missing_is_a_dash_with_no_reason() {
     let mut p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
     p.rebuild(&kit.cx(), Fades::NONE);
     let names: Vec<String> = p.semantics().into_iter().map(|n| n.name).collect();
-    assert!(names.iter().any(|n| n == widget_core::missing::DASH) && !names.iter().any(|n| n.contains("Not Recorded")), "{names:?}");
+    assert!(names.iter().any(|n| n == widget_core::missing::BLANK_VALUE) && !names.iter().any(|n| n.contains("Not Recorded")), "{names:?}");
     let l = p.layout().unwrap();
     let tip = crate::breakdown::tooltip(p.model().unwrap(), l, &row("w2")).expect("a hover");
-    assert_eq!(tip.title.as_str(), widget_core::missing::DASH);
+    assert_eq!(tip.title.as_str(), widget_core::missing::BLANK_VALUE);
     assert!(tip.rows.iter().all(|r| !r.label.contains(why)), "the hover gives no reason");
     let winter = crate::breakdown::tooltip(p.model().unwrap(), l, &row("w1")).expect("a hover");
     let said = l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row("w1")).and_then(|r| r.marks.iter().find_map(|m| match m {

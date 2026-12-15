@@ -190,10 +190,7 @@ fn signed(paid: Value, buyer: bool) -> Value {
 }
 
 pub(crate) fn equipment_who(cells: &[Cell]) -> Who {
-    let name = match text(&cells[ledger::EQUIPMENT]) {
-        TextValue::NotRecorded(why) => TextValue::Partial { text: widget_data::Text::new(widget_data::missing::DASH).expect("a fixed name"), reason: why, bound: Bound::Partial },
-        other => other,
-    };
+    let name = text(&cells[ledger::EQUIPMENT]);
     match &cells[ledger::ART] {
         Cell::Art(art) => Who::new(name).art(art.clone()),
         _ => Who::new(name),

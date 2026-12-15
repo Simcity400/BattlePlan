@@ -1588,7 +1588,7 @@ fn a_window_withholds_each_typed_missing_reason_once_under_its_data_and_never_it
     let region = |path: &str, tooltip: GameWindowTooltip| GameWindowRegion { path: path.to_owned(), rect: [0.0; 4], clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: Some(tooltip), alpha_mask: None, scroll: None };
     let regions = vec![
         region("funds", tip("Funds", Some("12"), &["funds are unavailable at this hour"])),
-        region("trait", tip(DASH, None, &["the trait's visibility cannot be evaluated"])),
+        region("trait", tip(BLANK_VALUE, None, &["the trait's visibility cannot be evaluated"])),
         region("again", tip("Funds", None, &["funds are unavailable at this hour"])),
         region("cost", tip("Cost", Some("40"), &[])),
     ];

@@ -448,7 +448,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     ];
     for body in missing {
         let (spoken, targets, hatched) = state(&body);
-        assert_eq!(spoken, vec![widget_core::missing::DASH.to_owned(), "Change Time".to_owned()], "a reading missing outside a gap is a dash, never Not Recorded, and never its reason: {body:?}");
+        assert_eq!(spoken, vec![widget_core::missing::BLANK_VALUE.to_owned(), "Change Time".to_owned()], "a reading missing outside a gap is a dash, never Not Recorded, and never its reason: {body:?}");
         assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
@@ -2260,7 +2260,7 @@ fn a_widget_reports_each_dash_and_plain_partial_it_draws_to_the_recording_once_u
     p.set_model(Valid::new(Count(3, 0)).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     let drawn: Vec<String> = Reported::layout(&Count(1, 0), None, &(), Rect::new(0.0, 0.0, 0.0, 0.0), &cx).into_iter().map(|f| f.drawn).collect();
-    assert_eq!(drawn, vec![widget_core::missing::DASH.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
+    assert_eq!(drawn, vec![widget_core::missing::BLANK_VALUE.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
     let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
     met.sort();
     let both = || vec!["Army size".to_owned(), "Name".to_owned()];

@@ -77,9 +77,9 @@ impl Ratio {
 
     pub fn text(&self, decimals: u8) -> String {
         match (self, self.figure()) {
-            (_, Some(ratio)) => format_ratio_padded(ratio.numerator(), ratio.denominator(), decimals).unwrap_or_else(|_| widget_data::missing::DASH.to_owned()),
-            (Ratio::Undivided, None) => widget_data::format::NOT_APPLICABLE_LABEL.to_owned(),
-            (_, None) => widget_data::missing::DASH.to_owned(),
+            (_, Some(ratio)) => format_ratio_padded(ratio.numerator(), ratio.denominator(), decimals).unwrap_or_else(|_| widget_data::missing::BLANK_VALUE.to_owned()),
+            (Ratio::Undivided, None) => widget_data::missing::BLANK_VALUE.to_owned(),
+            (_, None) => widget_data::missing::BLANK_VALUE.to_owned(),
         }
     }
 

@@ -47,9 +47,11 @@ fn format_threat_delta(raw_fixed5: i64) -> String {
 }
 
 pub fn format_threat_group(lead_reason: &str, lead_delta: Option<i64>, count: usize) -> (String, Option<String>) {
-    let amount = lead_delta.map_or_else(|| "\u{2014}".to_owned(), format_threat_delta);
     let detail = (count > 1).then(|| format!("+{} More", count - 1));
-    (format!("{lead_reason} ({amount})"), detail)
+    match lead_delta {
+        Some(delta) => (format!("{lead_reason} ({})", format_threat_delta(delta)), detail),
+        None => (lead_reason.to_owned(), detail),
+    }
 }
 
 #[cfg(test)]

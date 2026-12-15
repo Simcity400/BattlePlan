@@ -156,7 +156,7 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     assert!(b.printed.contains("20") && b.spoken.contains("20"), "a missing numerator still draws and speaks its recorded denominator: {b:?}");
     assert_eq!((shown(&m, &d, "b", "of"), shown(&m, &d, "b", "of of")), (Some(Shown::Missing), Some(Shown::Exact)));
     let c = cell_of(placed(&d, "c"), of.index());
-    assert_eq!(c.spoken, "None", "a fraction with no recorded whole is not spoken as one, and the part says its own state in its column's words: {c:?}");
+    assert_eq!(c.spoken, "", "a fraction with no recorded whole is not spoken as one, and a part that does not apply is blank: {c:?}");
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
     let of = t.figure_as("of", "Delivered", Format::Integer, Kind::OutOf).id();
@@ -216,7 +216,7 @@ fn a_figure_that_cannot_be_printed_keeps_its_state() {
     let p = placed(&d, "r");
     let share = cell_of(p, s.index());
     assert_ne!(share.spoken, "2", "a figure that cannot be printed is not an exact-looking 2");
-    assert_eq!(share.spoken, "\u{2014}", "{}", share.spoken);
+    assert_eq!(share.spoken, "", "{}", share.spoken);
     assert!(!matches!(shown(&m, &d, "r", "s"), Some(Shown::Exact) | None));
     assert_eq!(shown(&m, &d, "r", "d"), Some(Shown::Exact), "a lower-bound date is a plain date");
     assert!(!cell_of(p, date.index()).spoken.starts_with("at least"), "{}", cell_of(p, date.index()).spoken);
@@ -293,7 +293,7 @@ fn a_card_reads_a_note_and_a_whole_in_plain_words_and_leaves_out_columns_never_r
     assert!(has_row(&tip, |r| r.label == "Operatives" && matches!(r.value, TipValue::NotRecorded(_))), "a missing part keeps its own line: {said}");
     assert!(has_row(&tip, |r| r.label.is_empty() && r.indent && r.value == TipValue::Figure("of 6".to_owned())), "and its whole continues it: {said}");
     assert!(!has_row(&tip, |r| r.label == "Cost"), "a column no row recorded is left to the foot: {said}");
-    assert!(has_row(&tip, |r| r.label == "Delivered" && r.value == TipValue::Text("No deliveries yet of 738".to_owned())), "a part that does not apply reads beside its label with its whole on one line: {said}");
+    assert!(!has_row(&tip, |r| r.value.printed().0.contains("No deliveries yet")), "a part that does not apply never says the view's word: {said}");
     assert!(has_row(&tip, |r| r.label == "Paid" && r.value == TipValue::Figure("12+ of 40".to_owned())), "a lower-bound part keeps its plus and its whole on its line: {said}");
     assert!(!has_row(&tip, |r| r.label.is_empty() && matches!(&r.value, TipValue::Figure(f) | TipValue::Partial { figure: f, .. } if f == "of 738" || f == "of 40")), "no whole is stranded on a line of its own: {said}");
 }
@@ -672,7 +672,6 @@ fn a_deep_tree_cell_keeps_room_past_its_indent_and_shows_its_missing_state_with_
         let cell = cell_of(p, v.index()).rect;
         assert!(cell.width() > kit.cx().styles.table.tree_indent * 5.0 + kit.cx().styles.table.cell_pad_x * 2.0, "the column gives its deepest row room past the indent lanes: {cell:?}");
         let area = |r: Rect| r.width() > 0.0 && r.height() > 0.0;
-        let inside = |r: Rect| r.x0 >= cell.x0 - 1e-3 && r.x1 <= cell.x1 + 1e-3 && r.y0 >= cell.y0 - 1e-3 && r.y1 <= cell.y1 + 1e-3;
         let marks = marks_of(p, v.index());
         let state = marks.iter().filter_map(|k| match k {
             Mark::Hatch { rect } => Some(*rect),
@@ -682,11 +681,7 @@ fn a_deep_tree_cell_keeps_room_past_its_indent_and_shows_its_missing_state_with_
         });
         let state: Vec<Rect> = state.collect();
         assert!(state.iter().all(|r| area(*r)), "{key}: a state mark is emitted at zero width: {state:?}");
-        if matches!(end, Value::NotApplicable(_)) {
-            assert!(state.is_empty(), "{key}: a child draws no None filler under a field its parent holds: {state:?}");
-        } else {
-            assert!(state.iter().any(|r| area(*r) && inside(*r)), "{key} ({end:?}): no mark with area inside its cell {cell:?}: {state:?}");
-        }
+        assert!(state.is_empty() || matches!(end, Value::Pending(_)), "{key} ({end:?}): a missing or inapplicable field is blank: {state:?}");
         let shown = reading(&m, &d).into_iter().find(|x| *x.subject == *key && x.fact == "v").map(|x| x.shown);
         assert_eq!(shown, Some(Shown::of(formatted(end, &Format::Integer).look)), "{key}");
     }

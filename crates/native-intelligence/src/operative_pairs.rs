@@ -97,7 +97,7 @@ pub fn names_of(names: &[&TextValue]) -> Cell {
             }
             TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
                 why.get_or_insert(reason.as_str());
-                widget_data::missing::DASH
+                widget_data::missing::BLANK_VALUE
             }
         })
         .collect();
