@@ -1150,13 +1150,14 @@ impl HourTables {
             } else {
                 let _ = names_guard.seal();
                 drop(names_guard);
+                let names_ro = names_mutex.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let names_ref: &Names = &*names_ro;
                 let slots: Vec<std::sync::Mutex<Option<(Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)>>> =
                     parallel_fills
                         .into_iter()
                         .map(|(_, mirror, alive, cols)| std::sync::Mutex::new(Some((mirror, alive, cols))))
                         .collect();
                 let next = std::sync::atomic::AtomicUsize::new(0);
-                let shared_names: &std::sync::RwLock<Names> = names_mutex;
                 let kinds_ref: &[Vec<Kind>] = kinds;
                 static FILL_WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
                 let pool = FILL_WORKERS.get_or_init(|| {
@@ -1164,7 +1165,8 @@ impl HourTables {
                     let p = Arc::new(viewer_runtime::builder_pool::Pool::new(n).expect("at_hour fill pool"));
                     viewer_runtime::parallel::Workers::new(p)
                 });
-                let worker_slots: Vec<std::sync::OnceLock<Vec<Box<Mirror>>>> =
+                type FillOut<'a> = (Box<Mirror>, Option<(super::mirror::PendingFill, Vec<ColumnAt<'a>>)>);
+                let worker_slots: Vec<std::sync::OnceLock<Vec<FillOut<'_>>>> =
                     (0..workers).map(|_| std::sync::OnceLock::new()).collect();
                 let prof_fill = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
                 pool.run(workers, &|worker_idx| {
@@ -1179,7 +1181,7 @@ impl HourTables {
                         };
                         let t_m = prof_fill.then(Instant::now);
                         let table_kinds = kinds_ref.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
-                        mirror.fill_shared(table_kinds, &alive, &held_columns, hour, shared_names);
+                        let pending = mirror.fill_readonly(table_kinds, &alive, &held_columns, hour, names_ref);
                         if let Some(t) = t_m {
                             let ms = t.elapsed().as_secs_f64() * 1000.0;
                             if ms >= 3.0 {
@@ -1192,14 +1194,40 @@ impl HourTables {
                                 );
                             }
                         }
-                        done.push(mirror);
+                        let leftover = (!pending.is_empty()).then_some((pending, held_columns));
+                        done.push((mirror, leftover));
                     }
                     let _ = worker_slots[worker_idx].set(done);
                 });
-                let filled: Vec<Vec<Box<Mirror>>> =
+                drop(names_ro);
+                let filled: Vec<Vec<FillOut<'_>>> =
                     worker_slots.into_iter().filter_map(std::sync::OnceLock::into_inner).collect();
+                let mut needs_finish: Vec<(Box<Mirror>, super::mirror::PendingFill, Vec<ColumnAt<'_>>)> = Vec::new();
                 for chunk in filled {
-                    for mirror in chunk {
+                    for (mirror, leftover) in chunk {
+                        match leftover {
+                            Some((pending, held_columns)) => needs_finish.push((mirror, pending, held_columns)),
+                            None => {
+                                filling.insert(mirror);
+                            }
+                        }
+                    }
+                }
+                if !needs_finish.is_empty() {
+                    let mut guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut sync_indices = Vec::new();
+                    for (idx, (mirror, pending, held_columns)) in needs_finish.iter_mut().enumerate() {
+                        let pending = std::mem::take(pending);
+                        if mirror.finish_fill(pending, held_columns, &mut guard) {
+                            sync_indices.push(idx);
+                        }
+                    }
+                    let pages = guard.seal();
+                    for idx in sync_indices {
+                        needs_finish[idx].0.sync_texts(pages);
+                    }
+                    drop(guard);
+                    for (mirror, _, _) in needs_finish {
                         filling.insert(mirror);
                     }
                 }

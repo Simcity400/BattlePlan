@@ -16,7 +16,7 @@ use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 mod at_hour;
 
 pub use at_hour::{Marks, Names, Touched, Visited};
-pub(crate) use at_hour::MirrorTexts;
+pub(crate) use at_hour::{MirrorTexts, PendingFill};
 
 const ABSENT: u16 = u16::MAX;
 pub const UNREAD_REASON: &str = "its recorded reason was not read";

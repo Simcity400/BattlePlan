@@ -835,27 +835,79 @@ impl Mirror {
     pub(crate) fn fill(&mut self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], hour: Hour, names: &mut Names) {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         self.fill_standing(&alive.standing, sampled, names);
-        self.fill_cells(kinds, alive, columns, hour, NamesAccess::Mut(names));
+        let _ = self.fill_cells(kinds, alive, columns, hour, NamesAccess::Mut(names));
     }
 
-    pub(crate) fn fill_shared(
+    pub(crate) fn fill_readonly(
         &mut self,
         kinds: &[Kind],
         alive: &AliveAt<'_>,
         columns: &[ColumnAt<'_>],
         hour: Hour,
-        names: &std::sync::RwLock<Names>,
-    ) {
+        names: &Names,
+    ) -> PendingFill {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
-        if matches!(alive.standing, Standing::Complete) {
-            self.status = (Status::Complete, sampled);
-            self.reason = None;
-        } else {
-            let mut guard = names.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.fill_standing(&alive.standing, sampled, &mut guard);
-            let _ = guard.seal();
+        let pending_standing = match &alive.standing {
+            Standing::Complete => {
+                self.status = (Status::Complete, sampled);
+                self.reason = None;
+                None
+            }
+            Standing::Truncated { missing } => {
+                self.status = (Status::Truncated { missing: *missing }, sampled);
+                self.reason = None;
+                None
+            }
+            Standing::NotRecorded(_) => {
+                self.status = (Status::NotRecorded, sampled);
+                self.reason = None;
+                None
+            }
+            Standing::Unavailable(why) | Standing::Withheld(why) => {
+                if let Some(reason) = names.find(why.as_bytes()) {
+                    if self.reason.as_ref().is_none_or(|(held, _)| *held != reason) {
+                        self.reason = Some((reason, Box::from(&**why)));
+                    }
+                    self.status = (Status::Unavailable { reason }, sampled);
+                    None
+                } else {
+                    Some((alive.standing.clone(), sampled))
+                }
+            }
+        };
+        let text_slots = self.fill_cells(kinds, alive, columns, hour, NamesAccess::ReadOnly(names));
+        PendingFill {
+            standing: pending_standing,
+            text_slots,
         }
-        self.fill_cells(kinds, alive, columns, hour, NamesAccess::Shared(names));
+    }
+
+    pub(crate) fn finish_fill(&mut self, pending: PendingFill, columns: &[ColumnAt<'_>], names: &mut Names) -> bool {
+        if let Some((standing, sampled)) = pending.standing {
+            self.fill_standing(&standing, sampled, names);
+        }
+        let had_texts = !pending.text_slots.is_empty();
+        for (col_pos, slots) in pending.text_slots {
+            let column = &mut self.columns[col_pos];
+            let answer = &columns[col_pos];
+            if let Some(RawPlane::Bytes(raw)) = answer.values.raw_plane() {
+                for slot in slots {
+                    let at = slot as usize;
+                    let id = names.id(raw.bytes(at));
+                    column.cells.put(at, u64::from(id));
+                }
+            } else {
+                let mut put = Put { column, text: true, names };
+                for slot in slots {
+                    put.cell(slot as usize, &answer.values.at(slot));
+                }
+            }
+        }
+        had_texts
+    }
+
+    pub(crate) fn sync_texts(&mut self, pages: &[Arc<TextPage>]) {
+        self.texts.sync_from(pages);
     }
 
     fn fill_cells(
@@ -865,7 +917,7 @@ impl Mirror {
         columns: &[ColumnAt<'_>],
         hour: Hour,
         mut names_access: NamesAccess<'_>,
-    ) {
+    ) -> Vec<(usize, Vec<u32>)> {
         (self.gap, self.head, self.rows_from) = (false, Some(hour), Some(hour));
         let slots = alive.keys.ordinals();
         let words = slots.div_ceil(64);
@@ -906,8 +958,10 @@ impl Mirror {
             self.index.take();
         }
         let Mirror { columns: held, live, texts, .. } = self;
-        for (column, answer) in held.iter_mut().zip(columns) {
+        let mut pending_texts: Vec<(usize, Vec<u32>)> = Vec::new();
+        for (col_pos, (column, answer)) in held.iter_mut().zip(columns).enumerate() {
             let text = kinds.get(column.index) == Some(&Kind::Bytes);
+            let prev_len = column.cells.len();
             column.cells.grow(slots);
             for bits in [&mut column.missing, &mut column.unrecorded].into_iter().flatten() {
                 bits.0.iter_mut().for_each(|word| *word = 0);
@@ -917,23 +971,48 @@ impl Mirror {
                 if let Some(RawPlane::Bytes(raw)) = answer.values.raw_plane() {
                     let Column { cells, missing, unrecorded, .. } = &mut *column;
                     match &mut names_access {
-                        NamesAccess::Shared(rw) => {
-                            let guard = rw.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        NamesAccess::ReadOnly(guard) => {
+                            let empty_id = guard.find(&[]);
                             let mut any_text = false;
-                            for slot in live.ones() {
-                                let at = slot as usize;
-                                match raw.state(at) {
-                                    STATE_VALUE => {
-                                        any_text = true;
-                                        let bytes = raw.bytes(at);
-                                        if let Some(id) = guard.find(bytes) {
-                                            cells.put(at, u64::from(id));
-                                        } else {
-                                            needs_intern.push(slot);
+                            if let Cells::W4(dst) = &mut *cells {
+                                for slot in live.ones() {
+                                    let at = slot as usize;
+                                    match raw.state(at) {
+                                        STATE_VALUE => {
+                                            any_text = true;
+                                            let bytes = raw.bytes(at);
+                                            if bytes.is_empty()
+                                                && let Some(id) = empty_id
+                                            {
+                                                dst[at] = id;
+                                            } else if at < prev_len && guard.get(dst[at]) == Some(bytes) {
+                                                // Previous slot already holds the exact interned id.
+                                            } else if let Some(id) = guard.find(bytes) {
+                                                dst[at] = id;
+                                            } else {
+                                                needs_intern.push(slot);
+                                            }
                                         }
+                                        STATE_MISSING => mark(missing, at, true),
+                                        _ => mark(unrecorded, at, true),
                                     }
-                                    STATE_MISSING => mark(missing, at, true),
-                                    _ => mark(unrecorded, at, true),
+                                }
+                            } else {
+                                for slot in live.ones() {
+                                    let at = slot as usize;
+                                    match raw.state(at) {
+                                        STATE_VALUE => {
+                                            any_text = true;
+                                            let bytes = raw.bytes(at);
+                                            if let Some(id) = guard.find(bytes) {
+                                                cells.put(at, u64::from(id));
+                                            } else {
+                                                needs_intern.push(slot);
+                                            }
+                                        }
+                                        STATE_MISSING => mark(missing, at, true),
+                                        _ => mark(unrecorded, at, true),
+                                    }
                                 }
                             }
                             if any_text && needs_intern.is_empty() {
@@ -941,37 +1020,50 @@ impl Mirror {
                             }
                         }
                         NamesAccess::Mut(names) => {
-                            for slot in live.ones() {
-                                let at = slot as usize;
-                                match raw.state(at) {
-                                    STATE_VALUE => {
-                                        let id = names.id(raw.bytes(at));
-                                        cells.put(at, u64::from(id));
+                            let empty_id = names.find(&[]);
+                            if let Cells::W4(dst) = &mut *cells {
+                                for slot in live.ones() {
+                                    let at = slot as usize;
+                                    match raw.state(at) {
+                                        STATE_VALUE => {
+                                            let bytes = raw.bytes(at);
+                                            if bytes.is_empty()
+                                                && let Some(id) = empty_id
+                                            {
+                                                dst[at] = id;
+                                            } else if at < prev_len && names.get(dst[at]) == Some(bytes) {
+                                            } else {
+                                                dst[at] = names.id(bytes);
+                                            }
+                                        }
+                                        STATE_MISSING => mark(missing, at, true),
+                                        _ => mark(unrecorded, at, true),
                                     }
-                                    STATE_MISSING => mark(missing, at, true),
-                                    _ => mark(unrecorded, at, true),
+                                }
+                            } else {
+                                for slot in live.ones() {
+                                    let at = slot as usize;
+                                    match raw.state(at) {
+                                        STATE_VALUE => {
+                                            let id = names.id(raw.bytes(at));
+                                            cells.put(at, u64::from(id));
+                                        }
+                                        STATE_MISSING => mark(missing, at, true),
+                                        _ => mark(unrecorded, at, true),
+                                    }
                                 }
                             }
                             texts.sync_from(names.seal());
                         }
                     }
-                    if !needs_intern.is_empty()
-                        && let NamesAccess::Shared(rw) = &mut names_access
-                    {
-                        let mut guard = rw.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        for &slot in &needs_intern {
-                            let at = slot as usize;
-                            let id = guard.id(raw.bytes(at));
-                            column.cells.put(at, u64::from(id));
-                        }
-                        texts.sync_from(guard.seal());
+                    if !needs_intern.is_empty() {
+                        pending_texts.push((col_pos, needs_intern));
                     }
                 } else {
                     {
                         let Column { cells, missing, unrecorded, .. } = &mut *column;
                         match &mut names_access {
-                            NamesAccess::Shared(rw) => {
-                                let guard = rw.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            NamesAccess::ReadOnly(guard) => {
                                 let mut any_text = false;
                                 for slot in live.ones() {
                                     let at = slot as usize;
@@ -1002,15 +1094,8 @@ impl Mirror {
                             }
                         }
                     }
-                    if !needs_intern.is_empty()
-                        && let NamesAccess::Shared(rw) = &mut names_access
-                    {
-                        let mut guard = rw.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let mut put = Put { column, text: true, names: &mut guard };
-                        for &slot in &needs_intern {
-                            put.cell(slot as usize, &answer.values.at(slot));
-                        }
-                        texts.sync_from(guard.seal());
+                    if !needs_intern.is_empty() {
+                        pending_texts.push((col_pos, needs_intern));
                     }
                 }
             } else {
@@ -1100,6 +1185,7 @@ impl Mirror {
                 }
             }
         }
+        pending_texts
     }
 
     pub(crate) fn fill_log(&mut self, kinds: &[Kind], log: &LogAt, hour: Hour, names: &mut Names) {
@@ -1135,9 +1221,21 @@ impl Mirror {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct PendingFill {
+    standing: Option<(Standing, Option<Hour>)>,
+    text_slots: Vec<(usize, Vec<u32>)>,
+}
+
+impl PendingFill {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.standing.is_none() && self.text_slots.is_empty()
+    }
+}
+
 enum NamesAccess<'a> {
     Mut(&'a mut Names),
-    Shared(&'a std::sync::RwLock<Names>),
+    ReadOnly(&'a Names),
 }
 
 #[inline]

@@ -1473,10 +1473,16 @@ impl Fold {
         }
         let cutoffs = std::time::Instant::now();
         self.spent[0] += (cutoffs - started).as_nanos() as u64;
+        if bulk {
+            self.sources.reserve(self.source_dirty.len());
+            self.source_marked.clear();
+        }
         let mut done = 0;
         while done < self.source_dirty.len() {
             let source = self.source_dirty[done];
-            self.source_marked.remove(&source);
+            if !bulk {
+                self.source_marked.remove(&source);
+            }
             done += 1;
             self.regenerate(source, &reads, frame, bulk);
         }
