@@ -364,7 +364,7 @@ fn module_multipliers_and_reliability_scaling_follow_inheritance_duplication_and
     assert_eq!(leaf_stats[strength], 825_000);
     assert_eq!(leaf_stats[agility], 750_000);
     assert_eq!(leaf_stats[soft], 3_330_000);
-    assert_eq!(leaf_stats[BUILD_COST_IC_STAT], 0);
+    assert_eq!(leaf_stats[BUILD_COST_IC_STAT], 10_000);
     assert_eq!(leaf_stats[CARRIER_SIZE_STAT], 0);
     assert_eq!(child_stats[soft], 1_500_000);
     assert_eq!(child_stats[agility], 1_500_000);
@@ -480,16 +480,16 @@ fn duplicated_archetypes_generate_their_clones() {
     let database = read(&[
         (
             "a.txt",
-            "equipments = { hull = { is_archetype = yes type = screen_ship lg_attack = 2 hardness = 0.3 }
+            "equipments = { hull = { is_archetype = yes type = screen_ship lg_attack = 2 hardness = 0.3 build_cost_ic = 0 }
                hull_1 = { archetype = hull parent = hull }
-               hull_2 = { archetype = hull parent = hull_1 lg_attack = 3 }
-               raider_2 = { } }",
+               hull_2 = { archetype = hull parent = hull_1 lg_attack = 3 build_cost_ic = 0.5 }
+               raider_2 = { build_cost_ic = -1 } }",
         ),
         (
             "b.txt",
             "duplicate_archetypes = {
                raider = { archetype = HULL type = { convoy }
-                 for_each = { lg_attack = { multiply = 1.5 } hardness = { set = 0.5 }
+                 for_each = { lg_attack = { multiply = 1.5 } hardness = { set = 0.5 } build_cost_ic = { multiply = 0.2 }
                    variant_name = { find_and_replace = { \"hull\" \"raider\" } } } }
                solo = { archetype = hull only_duplicate_archetype = yes }
                nothing = { archetype = missing } }
@@ -513,6 +513,16 @@ fn duplicated_archetypes_generate_their_clones() {
     );
     assert_eq!(raider_1.parent, database.by_name[b"raider".as_slice()]);
     assert_eq!(raider_1.stats[stat("lg_attack")], 300_000);
+    for (name, cost) in [
+        ("hull", 10_000),
+        ("hull_1", 10_000),
+        ("hull_2", 50_000),
+        ("raider_2", 10_000),
+        ("raider", 10_000),
+        ("raider_1", 10_000),
+    ] {
+        assert_eq!(named(&database, name).stats[BUILD_COST_IC_STAT], cost, "{name}");
+    }
     assert!(!named(&database, "raider_2").duplicate);
     assert!(
         database.misreads.iter().any(|note| note
