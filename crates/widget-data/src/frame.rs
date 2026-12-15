@@ -720,6 +720,7 @@ pub struct FrameContent {
     pub title: String,
     pub short: Option<String>,
     pub icon: Option<Art>,
+    pub icon_ink: Option<scene_marks::Color>,
     pub summary: Option<String>,
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,

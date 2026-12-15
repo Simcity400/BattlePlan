@@ -18,6 +18,15 @@ use crate::map::{Folders, Host, MapView};
 
 pub const MAP: PlacementKey = PlacementKey(0);
 pub const CLOSING_SECONDS: f64 = 1.0;
+pub const FINE_PIXELS: u64 = 2560 * 1440;
+
+pub fn graphics(size: [u32; 2], chosen: dashboard_core::protocol::MapGraphics) -> dashboard_core::protocol::MapGraphics {
+    if u64::from(size[0]) * u64::from(size[1]) > FINE_PIXELS {
+        dashboard_core::protocol::MapGraphics { full_resolution: true, samples: 1, ..chosen }
+    } else {
+        chosen
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CameraPath {
@@ -221,7 +230,8 @@ impl Surface {
         let source = (native.map_reader(job.branch)?, run.reader.revision());
         let token = app_state::machine::Mint::default().next();
         let kept = Kept { place: job.framed.place, projection_scale: job.framed.projection_scale, options: None };
-        map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;
+        let settings = dashboard_core::protocol::ResolvedMapSettings { graphics: graphics(run.recipe.size, inputs.map.graphics), ..inputs.map.clone() };
+        map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &settings, Host { muted: true, diagnostics: false }))?;
         let projection = match job.framed.camera.mode {
             app_state::export::CameraMode::Follow => None,
             app_state::export::CameraMode::Fixed | app_state::export::CameraMode::Scripted => job.framed.projection_scale,
@@ -297,7 +307,7 @@ impl Map {
         }
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
-        card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
+        card.set_backdrop(inputs.backdrop.spec(&tokens, 1.0));
         card.set_tier(GlassTier::Full);
         let widget = card.add_widget(Placement { rect, layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
         let output_seconds = match &run.recipe.media {

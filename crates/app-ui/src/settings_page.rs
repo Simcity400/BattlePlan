@@ -175,6 +175,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "widgets.count_for", section: Section::Widgets, title: "Expeditionary Forces Count For", keywords: "owner host roster fleets count army air navy widgets" },
     SettingEntry { id: "widgets.country_names", section: Section::Widgets, title: "Country Names", keywords: "flags names countries labels widgets" },
     SettingEntry { id: "widgets.country_colours", section: Section::Widgets, title: crate::settings_widgets::COUNTRY_COLOURS, keywords: "colors countries lines charts bars campaign widgets" },
+    SettingEntry { id: "widgets.recorded_colours", section: Section::Widgets, title: crate::settings_widgets::RECORDED_COLOURS, keywords: "country colors raw adjusted readable lightness game map widgets" },
     SettingEntry { id: "about.version", section: Section::About, title: "Version", keywords: "version release channel update stable nightly" },
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
@@ -736,7 +737,8 @@ pub fn confirm_from(m: &mut Menu<'_>, id: egui::Id, opener: &egui::Response, ope
         return false;
     }
     let mut confirmed = false;
-    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), title).align(kit_ui::PopoverAlign::End).opener(kit_ui::popover_opener(&ctx, id));
+    let pad = m.kit.space(scene_style::SpaceRole::Md);
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), title).align(kit_ui::PopoverAlign::End).padding(egui::Vec2::splat(pad)).opener(kit_ui::popover_opener(&ctx, id));
     let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
         let just = m.scope.just_opened;
         match m.confirm(Confirmation { title, action }, just) {
@@ -772,9 +774,8 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
         None,
         |m| {
             m.filler();
-            if m.button_as(egui::Id::new("import theme"), Kind::Quiet, Size::Small, None, IMPORT_THEME, true).clicked() {
-                asked.push(Act::PickTheme);
-            }
+            let import = m.button_as(egui::Id::new("import theme"), Kind::Quiet, Size::Small, None, IMPORT_THEME, true);
+            crate::theme_library::import(m, &import, app, &mut asked);
             if m.button_as(egui::Id::new("new theme"), Kind::Secondary, Size::Small, Some(Icon::Plus), NEW_THEME, true).clicked() {
                 let mut draft = app_state::look::built_in_theme(app_state::look::reference());
                 draft.id = settings.free_theme_id();

@@ -597,7 +597,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     if let (Some(r), Some(a)) = (l.icon, &content.icon) {
         if let Some(icon) = Icon::from_handle(&a.handle) {
             let panel_bg: Color = material.flat_tint.into();
-            let ink = mix(panel_bg, cx.ink(f.icon_mark), f.icon_opacity);
+            let ink = content.icon_ink.unwrap_or_else(|| mix(panel_bg, cx.ink(f.icon_mark), f.icon_opacity));
             icons::draw(out, Key::of(("frame", "icon")), r.centred(f.icon_glyph_size, f.icon_glyph_size), icon, ink);
         } else {
             art(out, Key::of(("frame", "icon")), r, a, cx.radius(RadiusRole::Mark), cx);

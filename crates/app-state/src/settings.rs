@@ -36,6 +36,14 @@ pub enum FrameRate {
     Uncapped,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CountryColours {
+    #[default]
+    #[serde(rename = "Fixed")]
+    Adjusted,
+    Raw,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
     pub scheme: Scheme,
@@ -45,6 +53,8 @@ pub struct Appearance {
     #[serde(default = "smooth_numbers")]
     pub smooth_numbers: bool,
     pub frame_rate: FrameRate,
+    #[serde(default)]
+    pub country_colours: CountryColours,
 }
 
 fn smooth_numbers() -> bool {
@@ -57,6 +67,32 @@ pub enum Backdrop {
     Solid,
     Image(String),
     Clear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImageLook {
+    pub dim: u8,
+    pub blur: u8,
+}
+
+impl Default for ImageLook {
+    fn default() -> Self {
+        Self { dim: crate::look::DIM_DEFAULT, blur: 0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ground {
+    pub backdrop: Backdrop,
+    #[serde(default)]
+    pub image: ImageLook,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredImage {
+    pub name: String,
+    pub label: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +265,9 @@ impl SurfaceOpacity {
 #[serde(default)]
 pub struct ThemeStyle {
     pub backdrop: Backdrop,
+    pub image: ImageLook,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main: Option<Ground>,
     pub pattern: Pattern,
     pub panels: Panels,
     pub glass: u8,
@@ -266,30 +305,83 @@ pub enum Half {
     Light,
 }
 
+impl Half {
+    pub const ALL: [Half; 2] = [Half::Dark, Half::Light];
+
+    pub fn other(self) -> Half {
+        match self {
+            Half::Dark => Half::Light,
+            Half::Light => Half::Dark,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Half::Dark => "dark",
+            Half::Light => "light",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Theme {
     pub id: String,
     pub name: String,
-    pub dark: Box<ThemeHalf>,
-    pub light: Box<ThemeHalf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark: Option<Box<ThemeHalf>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<Box<ThemeHalf>>,
     #[serde(default)]
     pub style: Box<ThemeStyle>,
 }
 
 impl Theme {
-    pub fn half(&self, half: Half) -> &ThemeHalf {
+    pub fn half(&self, half: Half) -> Option<&ThemeHalf> {
         match half {
-            Half::Dark => &self.dark,
-            Half::Light => &self.light,
+            Half::Dark => self.dark.as_deref(),
+            Half::Light => self.light.as_deref(),
         }
     }
 
-    pub fn half_mut(&mut self, half: Half) -> &mut ThemeHalf {
+    pub fn half_mut(&mut self, half: Half) -> Option<&mut ThemeHalf> {
         match half {
-            Half::Dark => &mut self.dark,
-            Half::Light => &mut self.light,
+            Half::Dark => self.dark.as_deref_mut(),
+            Half::Light => self.light.as_deref_mut(),
         }
     }
+
+    pub fn has(&self, half: Half) -> bool {
+        self.half(half).is_some()
+    }
+
+    pub fn shown(&self, wanted: Half) -> Half {
+        if self.has(wanted) { wanted } else { wanted.other() }
+    }
+
+    pub fn with_half(&self, half: Half, values: Option<ThemeHalf>) -> Theme {
+        let mut next = self.clone();
+        *match half {
+            Half::Dark => &mut next.dark,
+            Half::Light => &mut next.light,
+        } = values.map(Box::new);
+        next
+    }
+
+    pub fn images(&self) -> impl Iterator<Item = &str> {
+        fn ground(backdrop: &Backdrop) -> Option<&str> {
+            match backdrop {
+                Backdrop::Image(name) => Some(name.as_str()),
+                _ => None,
+            }
+        }
+        ground(&self.style.backdrop).into_iter().chain(self.style.main.as_ref().and_then(|main| ground(&main.backdrop)))
+    }
+}
+
+pub const NO_VARIANT: &str = "A theme needs a light or a dark variant.";
+
+pub fn no_variant(half: Half) -> String {
+    format!("This theme has no {} variant. Add one first.", half.word())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -448,6 +540,8 @@ pub struct Settings {
     pub sidebar_icons: BTreeMap<String, IconStyle>,
     pub widget_icons: BTreeMap<String, IconStyle>,
     pub themes: Vec<Theme>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backdrops: Vec<StoredImage>,
     pub sidebar: Sidebar,
     pub folders: Folders,
     pub map: MapSettings,
@@ -532,11 +626,20 @@ pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<u16> = 200..=400;
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            appearance: Appearance { scheme: Scheme::Dark, theme: DEFAULT_THEME.into(), motion: Motion::System, chart_motion: ChartMotion::Smooth, smooth_numbers: smooth_numbers(), frame_rate: FrameRate::Sixty },
+            appearance: Appearance {
+                scheme: Scheme::Dark,
+                theme: DEFAULT_THEME.into(),
+                motion: Motion::System,
+                chart_motion: ChartMotion::Smooth,
+                smooth_numbers: smooth_numbers(),
+                frame_rate: FrameRate::Sixty,
+                country_colours: CountryColours::default(),
+            },
             typography: Typography::default(),
             sidebar_icons: BTreeMap::new(),
             widget_icons: BTreeMap::new(),
             themes: Vec::new(),
+            backdrops: Vec::new(),
             sidebar: Sidebar { shown: true, width: 232, library_open: true },
             folders: Folders::default(),
             map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: map_muted(), choices: crate::map_settings::MapChoices::default(), overlay: None },
@@ -627,7 +730,28 @@ impl Document for Settings {
             if !ids.insert(&theme.id) || !names.insert(theme.name.trim().to_lowercase()) {
                 return Err(Refusal(theme_taken(&theme.name)));
             }
+            if theme.dark.is_none() && theme.light.is_none() {
+                return Err(Refusal(format!("The theme “{}”: {NO_VARIANT}", theme.name)));
+            }
             crate::look::check_style(&theme.style).map_err(|why| Refusal(format!("The theme “{}”: {why}", theme.name)))?;
+        }
+        let mut stored = BTreeSet::new();
+        for image in &self.backdrops {
+            if !crate::look::stored_name(&image.name) || !stored.insert(&image.name) {
+                return Err(Refusal(format!("The backdrop image “{}” isn’t one BattlePlan stored.", image.label)));
+            }
+        }
+        for (what, styles) in [("sidebar", &self.sidebar_icons), ("widget", &self.widget_icons)] {
+            for (id, style) in styles {
+                if let Some(colour) = &style.colour {
+                    crate::look::parse_colour(colour).map_err(|why| Refusal(format!("The {what} icon colour for “{id}”: {why}")))?;
+                }
+                if let Some(Icon::Image(name)) = &style.icon
+                    && !crate::look::stored_name(name)
+                {
+                    return Err(Refusal(format!("The {what} icon image for “{id}” isn’t one BattlePlan stored.")));
+                }
+            }
         }
         Ok(())
     }
@@ -649,18 +773,22 @@ impl Settings {
         use crate::files::ImageUse;
         let icon = |styles: &BTreeMap<String, IconStyle>, id: &String| Choice::Icon(styles.get(id).and_then(|style| style.icon.clone()));
         match use_for {
-            ImageUse::Backdrop => Choice::Backdrop(editing.map(|theme| theme.style.backdrop.clone())),
+            ImageUse::Backdrop | ImageUse::MainBackdrop => Choice::Backdrop(editing.map(|theme| (theme.style.backdrop.clone(), theme.style.main.clone()))),
             ImageUse::SidebarIcon(id) => icon(&self.sidebar_icons, id),
             ImageUse::WidgetIcon(kind) => icon(&self.widget_icons, kind),
         }
     }
 
-    pub fn with_image(&self, image: String, use_for: &crate::files::ImageUse) -> Settings {
+    pub fn with_image(&self, image: String, label: &str, use_for: &crate::files::ImageUse) -> Settings {
         use crate::files::ImageUse;
         let mut next = self.clone();
         let icon = |styles: &mut BTreeMap<String, IconStyle>, id: &String| styles.entry(id.clone()).or_default().icon = Some(Icon::Image(image.clone()));
         match use_for {
-            ImageUse::Backdrop => {}
+            ImageUse::Backdrop | ImageUse::MainBackdrop => {
+                if !next.backdrops.iter().any(|held| held.name == image) {
+                    next.backdrops.push(StoredImage { name: image.clone(), label: label.to_owned() });
+                }
+            }
             ImageUse::SidebarIcon(id) => icon(&mut next.sidebar_icons, id),
             ImageUse::WidgetIcon(kind) => icon(&mut next.widget_icons, kind),
         }
@@ -674,6 +802,17 @@ impl Settings {
             None => next.themes.push(theme),
         }
         next
+    }
+
+    pub fn without_backdrop(&self, name: &str) -> Settings {
+        let mut next = self.clone();
+        next.backdrops.retain(|held| held.name != name);
+        next
+    }
+
+    pub fn uses_image(&self, name: &str) -> bool {
+        let icon = |styles: &BTreeMap<String, IconStyle>| styles.values().any(|style| style.icon == Some(Icon::Image(name.to_owned())));
+        self.backdrops.iter().any(|held| held.name == name) || self.themes.iter().any(|theme| theme.images().any(|held| held == name)) || icon(&self.sidebar_icons) || icon(&self.widget_icons)
     }
 
     pub fn without_theme(&self, id: &str) -> Settings {
@@ -704,7 +843,7 @@ impl Settings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    Backdrop(Option<Backdrop>),
+    Backdrop(Option<(Backdrop, Option<Ground>)>),
     Icon(Option<Icon>),
 }
 
@@ -787,18 +926,23 @@ impl Machine for ThemeEditor {
 
     fn step(&mut self, event: ThemeEvent) -> Outcome<ThemeEffect> {
         match (&*self, event) {
+            (ThemeEditor::Closed, ThemeEvent::Begin { draft, .. }) if draft.dark.is_none() && draft.light.is_none() => Outcome::refuse(NO_VARIANT),
             (ThemeEditor::Closed, ThemeEvent::Begin { base, draft, half }) => {
+                let half = draft.shown(half);
                 *self = ThemeEditor::Editing { base, draft, half };
                 Outcome::none()
             }
+            (ThemeEditor::Editing { .. }, ThemeEvent::Edit(next)) if next.dark.is_none() && next.light.is_none() => Outcome::refuse(NO_VARIANT),
             (ThemeEditor::Editing { base, draft, half }, ThemeEvent::Edit(next)) => {
                 if *draft == next {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                *self = ThemeEditor::Editing { base: base.clone(), draft: next, half: *half };
+                let half = next.shown(*half);
+                *self = ThemeEditor::Editing { base: base.clone(), draft: next, half };
                 Outcome::none()
             }
             (ThemeEditor::Editing { half, .. }, ThemeEvent::Half(next)) if *half == next => Outcome::Ignored(Ignored::Unchanged),
+            (ThemeEditor::Editing { draft, .. }, ThemeEvent::Half(next)) if !draft.has(next) => Outcome::refuse(no_variant(next)),
             (ThemeEditor::Editing { base, draft, .. }, ThemeEvent::Half(half)) => {
                 *self = ThemeEditor::Editing { base: base.clone(), draft: draft.clone(), half };
                 Outcome::none()

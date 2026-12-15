@@ -214,7 +214,10 @@ impl Tokens {
     }
 
     pub fn backdrop(&self) -> Backdrop {
-        let lit = self.appearance.backdrop == BackdropStyle::Ambient;
+        self.backdrop_lit(self.appearance.backdrop == BackdropStyle::Ambient)
+    }
+
+    pub fn backdrop_lit(&self, lit: bool) -> Backdrop {
         Backdrop {
             canvas: self.colour(BACKDROP_CANVAS),
             lights: BACKDROP_LIGHTS.map(|role| if lit { self.colour(role) } else { self.colour(role).with_alpha(0.0) }),
