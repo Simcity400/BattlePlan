@@ -1,3 +1,4 @@
+mod cost;
 mod edit;
 mod picker;
 
@@ -19,7 +20,7 @@ use edit::{Edit, LINE, Limits, SUPPORT, State};
 use game_base::designer_panels::{DIVISION, DivisionSource, DivisionStat, Panel};
 use native_land::template_stats::{self, Figures, Framed, Rows};
 use picker::{Entry, Know, Listed, Picker, Rules};
-use replay_data::rows::{LexicalTokenRow, Recorded, TableId, TemplateCell, TemplateGrid, TemplateLayout, TemplateSettings, TemplateSubunit, tables};
+use replay_data::rows::{DesignCountryModifierRow, LexicalTokenRow, Recorded, SubunitDesignRow, TableId, TemplateCell, TemplateGrid, TemplateLayout, TemplateSettings, TemplateSubunit, tables};
 use replay_frame::frame::DecodedFrame;
 use std::{
     collections::BTreeMap,
@@ -53,6 +54,8 @@ const TABLES: &[TableId] = &[
     TableId::Countries,
     TableId::LogisticsEquipment,
     TableId::LendLeaseAgreements,
+    TableId::DesignCountryModifiers,
+    TableId::ModifierDefinitions,
 ];
 const NEW_SLOT: &str = "GFX_new_regiment_slot";
 const LOCKED_SLOT: &str = "GFX_locked_icon";
@@ -67,9 +70,11 @@ const NO_DEPLOY_DEFINES: &str = "The deployment time is set by NMilitary UNIT_LE
 const NO_DEFINITIONS: &str = "The recording's definitions are not open, so the template cannot be edited";
 const NO_RULES: &str = "Which sub-units a slot takes is read from the recorded mod stack's sub-unit definitions, which are not readable";
 const NO_REGIMENTAL: &str = "How many regimental support rows a column opens is set by NMilitary REGIMENTAL_SUPPORT_REQUIRED_BATTALIONS, which the recording's definitions do not give";
-const ROW_LIMIT: &str = "Whether this country may field a fifth battalion row depends on the country's division brigade height modifier (modifier 0x264 of its modifier accumulator), which the recording does not hold";
+const ROW_LIMIT: &str = "Whether this country may field a fifth battalion row depends on the country's division brigade height modifier (modifier 0x264 of its modifier accumulator) and NMilitary MIN_ and MAX_DIVISION_BRIGADE_HEIGHT, which the recording does not hold for this country at this hour";
 const NOT_GROUPED: &str = "The template's recorded sub-units do not follow from its recorded layout, so an edit of it is not calculated";
-const EDIT_COST: &str = "The army experience an edit costs scales each sub-unit's change by the country's design cost modifier named by that sub-unit, which the recording does not hold";
+const EDIT_COST: &str = "The army experience an edit costs scales each sub-unit's change by the country's design cost modifier named by that sub-unit, which the recording does not hold for this country at this hour";
+const NO_COST_KEY: &str = "The army experience an edit costs scales each sub-unit's change by the country modifier the sub-unit names, and the recording predates that name";
+const NO_COST_DEFINES: &str = "The army experience an edit costs is set by NMilitary BASE_DIVISION_BRIGADE_CHANGE_COST, BASE_DIVISION_BRIGADE_GROUP_COST, BASE_DIVISION_SUPPORT_SLOT_COST and REGIMENTAL_SUPPORT_SLOT_COST_MULTIPLIER, which the recording's definitions do not give";
 const CONTENT_MANPOWER: &str = "The recorded mod stack's sub-units do not add up to this template's recorded manpower, so an edited template's manpower is left blank";
 const CONTENT_TRAINING: &str = "The recorded mod stack's sub-units do not give this template's recorded training time, so an edited template's training time is left blank";
 const PRIORITY_ICON: &str = "GFX_division_priority_icon_strip";
@@ -378,6 +383,55 @@ fn country_tag(frame: &DecodedFrame, link: u32) -> String {
     countries.iter().find(|row| row.canonical_slot == slot).and_then(|row| std::str::from_utf8(row.tag.split(|&b| b == 0).next().unwrap_or_default()).ok()).unwrap_or_default().to_owned()
 }
 
+struct Country<'f> {
+    id: u32,
+    modifiers: Result<&'f [DesignCountryModifierRow], String>,
+}
+
+impl Country<'_> {
+    fn row(&self, key: u32) -> Result<Option<&DesignCountryModifierRow>, String> {
+        let rows = self.modifiers.as_ref().map_err(Clone::clone)?;
+        Ok(rows.binary_search_by_key(&(self.id, key), |row| (row.country, row.modifier)).ok().map(|at| &rows[at]))
+    }
+
+    fn modifier(&self, key: u32, implied: bool, missing: &str) -> Result<i64, String> {
+        match self.row(key).map_err(|why| format!("{missing}: {why}"))? {
+            Some(row) => row.value.ok_or_else(|| format!("{missing}: the country's modifier {key:#x} was not readable at this hour")),
+            None if implied && self.row(DesignCountryModifierRow::BRIGADE_HEIGHT).ok().flatten().is_some() => Ok(0),
+            None => Err(missing.to_owned()),
+        }
+    }
+}
+
+fn brigade_height(raw: i64, least: u32, most: u32) -> u32 {
+    let height = i64::from(least).saturating_add(raw.div_euclid(100_000));
+    if height < i64::from(least) { least } else { u32::try_from(height.min(i64::from(most))).unwrap_or(most) }
+}
+
+fn brigade_limits(recorded: &TemplateLayout, least: Option<u32>, most: Option<u32>, country: &Country<'_>, checked: Result<(), String>) -> [u32; 2] {
+    let rows = recorded.regiments.rows;
+    match (least, most, checked.and_then(|()| country.modifier(DesignCountryModifierRow::BRIGADE_HEIGHT, false, ROW_LIMIT))) {
+        (Some(least), Some(most), Ok(raw)) => {
+            let height = brigade_height(raw, least, most).min(rows);
+            [height, height]
+        }
+        (least, most, _) => {
+            let most = most.unwrap_or(rows).min(rows);
+            edit::brigade_rows(recorded, least.unwrap_or(rows).min(most), most)
+        }
+    }
+}
+
+fn edit_defines(definitions: &Definitions) -> Result<cost::Defines, String> {
+    let fixed = |name: &str| definitions.define_fixed5("NMilitary", name).map_err(|why| format!("{NO_COST_DEFINES}: {name}: {why}"));
+    Ok(cost::Defines {
+        change: fixed("BASE_DIVISION_BRIGADE_CHANGE_COST")?,
+        group: fixed("BASE_DIVISION_BRIGADE_GROUP_COST")?,
+        support: fixed("BASE_DIVISION_SUPPORT_SLOT_COST")?,
+        regimental: fixed("REGIMENTAL_SUPPORT_SLOT_COST_MULTIPLIER")?,
+    })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 struct Totals {
     width: Option<i64>,
@@ -395,9 +449,19 @@ struct Editing<'f> {
     tag: String,
     sheets: Option<&'f SubUnitSheets>,
     content: [Result<(), String>; 2],
+    country: Country<'f>,
+    prices: Result<cost::Defines, String>,
 }
 
 impl Editing<'_> {
+    fn edit_cost(&self, kind: Option<u8>, current: &TemplateLayout, proposed: Option<&TemplateLayout>) -> Result<i64, String> {
+        let defines = self.prices.as_ref().map_err(Clone::clone)?;
+        match (kind, proposed) {
+            (Some(kind), Some(proposed)) => cost::delta(kind, self.recorded, current, proposed, self, defines),
+            _ => cost::total(self.recorded, current, self, defines),
+        }
+    }
+
     fn picked(&self, edit: &Edit, extra: Option<u32>) -> Vec<u32> {
         let mut own: Vec<u32> = edit.changes.iter().filter_map(|(_, unit)| unit.filter(|&(_, local)| local != 0).map(|(token, _)| token)).chain(extra).collect();
         own.retain(|token| !self.recorded_local.contains(token));
@@ -448,6 +512,21 @@ impl Editing<'_> {
     }
 }
 
+impl cost::Price for Editing<'_> {
+    fn factor(&self, token: u32, local: u8) -> Result<i64, String> {
+        let scope = if local != 0 { self.raw.scope } else { SubunitDesignRow::GLOBAL };
+        let row = self.framed.rows().design_row(scope, token).ok_or_else(|| format!("{EDIT_COST}: the recording holds no sub-unit design for token {token}"))?;
+        match row.cost_modifier {
+            Recorded::Value(key) => self.country.modifier(key, true, EDIT_COST),
+            Recorded::NotRecorded => Err(NO_COST_KEY.to_owned()),
+        }
+    }
+
+    fn group(&self, token: u32, local: u8) -> Result<u32, String> {
+        self.group_of(token, local).ok_or_else(|| format!("{EDIT_COST}: the recording holds no group for sub-unit token {token}"))
+    }
+}
+
 impl Know for Editing<'_> {
     fn group(&self, token: u32, local: u8) -> Option<u32> {
         self.group_of(token, local)
@@ -484,6 +563,7 @@ struct Choice {
     clashes: Vec<String>,
     current: bool,
     unknown: Option<String>,
+    cost: Option<Result<i64, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -492,6 +572,7 @@ struct Opened {
     choices: Vec<Choice>,
     listed: Vec<Listed>,
     refused: Option<String>,
+    total: Result<i64, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -546,7 +627,7 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
     let (slot, group) = edit.open?;
     let listed = match &editing.listed {
         Ok(listed) => listed.clone(),
-        Err(why) => return Some(Opened { picker: Picker { slot, current: None, entries: Vec::new() }, choices: Vec::new(), listed: Vec::new(), refused: Some(why.clone()) }),
+        Err(why) => return Some(Opened { picker: Picker { slot, current: None, entries: Vec::new() }, choices: Vec::new(), listed: Vec::new(), refused: Some(why.clone()), total: Err(why.clone()) }),
     };
     let rules = picker::rules_for(&listed, &*editing);
     let picker = picker::picker(slot, group, layout, &listed, &rules, editing.limits.hq, &*editing);
@@ -565,10 +646,11 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
             Entry::Unit(at) if slot.0 != LINE => picker::exclusive(&listed, &rules, at).into_iter().map(|other| listed[other].key.clone()).collect(),
             _ => Vec::new(),
         };
-        let (after, totals) = if matches!(entry, Entry::Group(_)) {
-            (Ok(Vec::new()), [None; 3])
+        let (after, totals, cost) = if matches!(entry, Entry::Group(_)) {
+            (Ok(Vec::new()), [None; 3], None)
         } else {
             let changed = editing.layout(&next);
+            let cost = (!current).then(|| editing.edit_cost(Some(slot.0), layout, Some(&changed)));
             let own = editing.picked(&next, extra);
             let figures = editing.figures(&changed, &own);
             let totals = editing.totals(&changed, figures.as_ref().ok());
@@ -578,7 +660,7 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
                 (Err(why), _) => Err(why.clone()),
                 (Ok(_), None) => Err(NOT_GROUPED.to_owned()),
             };
-            (after, [pair(base_totals.width, totals.width), pair(base_totals.manpower, totals.manpower), pair(base_totals.training, totals.training)])
+            (after, [pair(base_totals.width, totals.width), pair(base_totals.manpower, totals.manpower), pair(base_totals.training, totals.training)], cost)
         };
         let next = (!current).then(|| next.view());
         let unknown = match entry {
@@ -588,9 +670,10 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
             },
             _ => None,
         };
-        choices.push(Choice { entry, next, after, totals, clashes, current, unknown });
+        choices.push(Choice { entry, next, after, totals, clashes, current, unknown, cost });
     }
-    Some(Opened { picker, choices, listed, refused: None })
+    let total = editing.edit_cost(None, layout, None);
+    Some(Opened { picker, choices, listed, refused: None, total })
 }
 
 fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout, grouped: &Result<(), String>) -> (Stats, Option<Figures>) {
@@ -632,15 +715,29 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 picker::field(listed, supply.as_ref());
             }
             let define = |name: &str| definitions.define_i32("NMilitary", name).ok().and_then(|value| u32::try_from(value).ok());
-            let least = define("MIN_DIVISION_BRIGADE_HEIGHT").unwrap_or(recorded.regiments.rows);
-            let most = define("MAX_DIVISION_BRIGADE_HEIGHT").unwrap_or(recorded.regiments.rows).min(recorded.regiments.rows);
+            let country = Country { id: raw.scope, modifiers: frame.complete::<tables::DesignCountryModifiers>().map_err(|why| why.to_string()) };
+            let decoded: &DecodedFrame = &frame;
+            let checked = replay_derive::fixed_layout::validate_recording(decoded, replay_derive::fixed_layout::DIVISION_BRIGADE_HEIGHT);
+            let brigade_rows = brigade_limits(recorded, define("MIN_DIVISION_BRIGADE_HEIGHT"), define("MAX_DIVISION_BRIGADE_HEIGHT"), &country, checked);
             let regimental = definitions
                 .define_fixed5_array("NMilitary", "REGIMENTAL_SUPPORT_REQUIRED_BATTALIONS")
                 .ok()
                 .and_then(|needs| needs.into_iter().map(|need| (need % 100_000 == 0).then_some(need / 100_000).and_then(|whole| u32::try_from(whole).ok())).collect::<Option<Vec<u32>>>());
-            let limits = Limits { editable: !raw.locked, hq: template.hq, brigade_rows: edit::brigade_rows(recorded, least.min(most), most), regimental };
+            let limits = Limits { editable: !raw.locked, hq: template.hq, brigade_rows, regimental };
             let recorded_local = raw.subunits.iter().filter(|unit| unit.local != 0).map(|unit| unit.token).collect();
-            let mut editing = Editing { framed, raw: &raw, recorded, recorded_local, listed, limits, tag: country_tag(&frame, raw.owner), sheets: sheets.as_ref().ok().map(|sheets| &**sheets), content: [Ok(()), Ok(())] };
+            let mut editing = Editing {
+                framed,
+                raw: &raw,
+                recorded,
+                recorded_local,
+                listed,
+                limits,
+                tag: country_tag(&frame, raw.owner),
+                sheets: sheets.as_ref().ok().map(|sheets| &**sheets),
+                content: [Ok(()), Ok(())],
+                country,
+                prices: edit_defines(definitions),
+            };
             let content = editing.content_totals(recorded);
             editing.content = [
                 content.filter(|totals| Some(totals.0) == raw.manpower.map(i64::from)).map(|_| ()).ok_or_else(|| CONTENT_MANPOWER.to_owned()),
@@ -1034,7 +1131,7 @@ fn choice_tooltip(choice: &Choice, title: String, choose: &Choose<'_>) -> GameWi
             lines.push(format!("{}: {}", label(localisation, key), signed(before, after, whole)));
         }
     }
-    let mut missing: Vec<String> = choice.unknown.iter().cloned().chain([EDIT_COST.to_owned()]).collect();
+    let mut missing: Vec<String> = choice.unknown.iter().cloned().chain(choice.cost.clone().and_then(Result::err)).collect();
     match &choice.after {
         Ok(changed) => {
             for (key, shown, difference) in changed {
@@ -1047,6 +1144,22 @@ fn choice_tooltip(choice: &Choice, title: String, choose: &Choose<'_>) -> GameWi
     GameWindowTooltip { title, body: (!lines.is_empty()).then(|| lines.join("\n")), detail: None, missing }
 }
 
+fn cost_text(localisation: &Localisation, choice: &Choice, filled: bool) -> Option<String> {
+    let (key, value) = match (choice.entry, &choice.cost) {
+        (Entry::Group(_), _) => return Some(String::new()),
+        (_, _) if choice.current => return Some(loc_or(localisation, "SELECTED_SUBUNIT")),
+        (_, Some(Ok(cost))) => match choice.entry {
+            Entry::Remove if *cost > 0 => ("DESIGNER_REMOVE_DESC", *cost),
+            Entry::Remove => ("DESIGNER_REMOVE_NEGATIVE_DESC", cost.wrapping_neg()),
+            _ if filled => ("DESIGNER_REPLACE_DESC", *cost),
+            _ => ("DESIGNER_ADD_DESC", *cost),
+        },
+        _ => return None,
+    };
+    let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), &[("VALUE", Argument::Fixed5(value))]);
+    Some(text.ok().map(|text| super::strip_markup(&text)).filter(|text| !text.is_empty()).unwrap_or_else(|| game_base::fixed5::format_fixed5(value, true, 5)))
+}
+
 fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, choose: &Choose<'_>) -> Result<(), GameWindowError> {
     let opened = choose.opened;
     if let Some(picker) = find_direct(root, PICKER) {
@@ -1056,7 +1169,7 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
         plan.text(PICKER, "Sub-units", Err(why.clone()));
         return Ok(());
     }
-    plan.text(PICKER, "Army experience", Err(EDIT_COST.to_owned()));
+    plan.text(PICKER, "Army experience", opened.total.as_ref().map(|&raw| game_base::fixed5::format_fixed5(raw, true, 5)).map_err(Clone::clone));
     let grid = find_direct(root, PICKER_GRID).ok_or_else(|| GameWindowError::refused(format!("Window '{WINDOW}' has no '{PICKER_GRID}'.")))?;
     let Some(holder) = layout.holders.iter().find(|holder| holder.path == grid.path) else {
         plan.warnings.push(format!("{}: the sub-units are not laid out by the installed interface.", grid.path));
@@ -1105,9 +1218,10 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             _ => false,
         };
         let special = flag("special_forces");
+        let cost = cost_text(localisation, choice, opened.picker.current.is_some()).unwrap_or_else(|| no_stat.clone());
         let layout = layout_window(entry, resources, viewport, |instance| {
             set_text_by_name(instance, entry, "name", name.clone());
-            set_text_by_name(instance, entry, "cost", if matches!(choice.entry, Entry::Group(_)) { String::new() } else { no_stat.clone() });
+            set_text_by_name(instance, entry, "cost", cost.clone());
             match &sprite {
                 Some(sprite) => set_sprite_by_name(instance, entry, "subunit_icon", sprite),
                 None => hide_by_name(instance, entry, "subunit_icon"),
@@ -1331,7 +1445,7 @@ mod tests {
             }
             stats
         };
-        let design = |token, amount, own: &[(usize, i64)], ordinal| SubunitDesignRow {
+        let design = |token: u32, amount, own: &[(usize, i64)], ordinal| SubunitDesignRow {
             scope: OWN,
             token,
             design: SubunitDesign {
@@ -1344,6 +1458,7 @@ mod tests {
                 ..SubunitDesign::default()
             },
             listing: Recorded::Value(SubunitListing { ordinal, unlocked: true, module_needs: Vec::new() }),
+            cost_modifier: Recorded::Value(0x300 + token - 7),
         };
         let designs = [design(7, 10_000_000, &[(0x3c, 6_000_000)], 0), design(8, 5_000_000, &[(0x04, 500_000)], 1)];
         let handle = (1_u64 << 32) | 7;
@@ -1368,8 +1483,27 @@ mod tests {
         let raw = Raw { layout: Ok(recorded.clone()), subunits: template_stats::grouped(&recorded), scope: OWN, owner: OWN, excluded: Vec::new(), locked: false, manpower: None, training: None };
         let framed = Framed::new(Arc::new(Definitions::with_source(Arc::new(Defs))), rows);
         let listed = picker::listing(framed.rows(), OWN, 4, true, |token| framed.literal(token));
+        let modifiers = [
+            DesignCountryModifierRow { country: OWN, modifier: DesignCountryModifierRow::BRIGADE_HEIGHT, value: Some(0), failure: 0 },
+            DesignCountryModifierRow { country: OWN, modifier: 0x300, value: Some(-5_000), failure: 0 },
+        ];
+        let country = Country { id: OWN, modifiers: Ok(&modifiers[..]) };
+        assert_eq!(brigade_limits(&recorded, Some(4), Some(5), &country, Ok(())), [4, 4], "a recorded brigade height of zero keeps the fifth row shut");
         let limits = Limits { editable: true, hq: false, brigade_rows: edit::brigade_rows(&recorded, 4, 5), regimental: Some(vec![3]) };
-        let mut editing = Editing { framed, raw: &raw, recorded: &recorded, recorded_local: vec![7], listed, limits, tag: String::new(), sheets: None, content: [Err(CONTENT_MANPOWER.to_owned()), Err(CONTENT_TRAINING.to_owned())] };
+        let prices = Ok(cost::Defines { change: 500_000, group: 2_500_000, support: 1_000_000, regimental: 50_000 });
+        let mut editing = Editing {
+            framed,
+            raw: &raw,
+            recorded: &recorded,
+            recorded_local: vec![7],
+            listed,
+            limits,
+            tag: String::new(),
+            sheets: None,
+            content: [Err(CONTENT_MANPOWER.to_owned()), Err(CONTENT_TRAINING.to_owned())],
+            country,
+            prices,
+        };
         let base = editing.figures(&recorded, &[]).expect("the recorded template computes");
         let edit = Edit::default().opened((LINE, 0, 3), None);
         let open = opened(&edit, &mut editing, &edit.layout(&recorded), Some(&base)).expect("the slot's picker is open");
@@ -1381,6 +1515,14 @@ mod tests {
         assert_eq!(keys, ["infantry", "artillery"], "an empty slot under a column of infantry lists the column's group from the country's own list, with nothing to remove");
         let artillery = &open.choices[1];
         assert_eq!(artillery.totals[0], Some((600_000, 800_000)), "the tooltip names the combat width the pick makes");
+        assert_eq!(
+            (open.choices[0].cost.clone(), artillery.cost.clone(), open.total.clone()),
+            (Some(Ok(475_000)), Some(Ok(500_000)), Ok(0)),
+            "each pick shows the army experience it adds, scaled by the country's factor for that sub-unit, a zero factor implied by the recorded brigade height"
+        );
+        let localisation: Localisation = [("DESIGNER_ADD_DESC".to_owned(), "Add: $VALUE|0$".to_owned())].into_iter().collect();
+        let added = cost_text(&localisation, artillery, false).unwrap();
+        assert!(added.starts_with("Add: ") && added.contains('5'), "an empty slot's entry reads the game's add line: {added}");
         let changed = artillery.after.as_ref().expect("the pick computes");
         let attack = changed.iter().find(|(key, _, _)| *key == "soft-attack").expect("the pick changes soft attack");
         let next = Edit::of(artillery.next.as_deref()).unwrap();
@@ -1422,6 +1564,47 @@ mod tests {
         editing.listed = Err(picker::NO_LIST.to_owned());
         let refused = opened(&unrecorded, &mut editing, &unrecorded.layout(&recorded), Some(&base)).unwrap();
         assert_eq!((refused.choices.len(), refused.refused.as_deref()), (0, Some(picker::NO_LIST)), "a country whose own list is not recorded opens an empty picker that says why");
+    }
+
+    #[test]
+    fn the_fifth_battalion_row_and_edit_cost_factors_follow_the_country_s_recorded_modifiers() {
+        const OWN: u32 = 100;
+        let row = |country, modifier, value: Option<i64>| DesignCountryModifierRow { country, modifier, value, failure: if value.is_some() { 0 } else { 2 } };
+        let rows = [row(OWN, 0x10, Some(30_000)), row(OWN, DesignCountryModifierRow::BRIGADE_HEIGHT, Some(150_000)), row(OWN, 0x300, None)];
+        let country = Country { id: OWN, modifiers: Ok(&rows[..]) };
+        assert_eq!(country.modifier(0x10, true, EDIT_COST), Ok(30_000));
+        assert_eq!(country.modifier(0x301, true, EDIT_COST), Ok(0), "a sub-unit factor the collector left out beside a recorded brigade height is zero");
+        assert_eq!(country.modifier(0x301, false, EDIT_COST), Err(EDIT_COST.to_owned()));
+        assert!(country.modifier(0x300, true, EDIT_COST).unwrap_err().contains("not readable"), "a failed read is never zero");
+        let other = Country { id: OWN + 1, modifiers: Ok(&rows[..]) };
+        assert_eq!(other.modifier(0x301, true, EDIT_COST), Err(EDIT_COST.to_owned()), "without the country's brigade height row nothing is implied");
+        let older = Country { id: OWN, modifiers: Err("table absent".to_owned()) };
+        assert!(older.modifier(0x10, true, EDIT_COST).unwrap_err().starts_with(EDIT_COST), "an older recording names the fact it lacks");
+        assert_eq!(brigade_height(150_000, 4, 5), 5, "MIN_DIVISION_BRIGADE_HEIGHT plus the whole part of the modifier");
+        assert_eq!(brigade_height(-50_000, 4, 5), 4, "rounded down, never below the least");
+        assert_eq!(brigade_height(900_000, 4, 5), 5, "never above MAX_DIVISION_BRIGADE_HEIGHT");
+        let mut cells = vec![TemplateCell::default(); 25];
+        for cell in &mut cells[..3] {
+            *cell = TemplateCell { token: 7, local: 1, occupied: true };
+        }
+        let recorded = TemplateLayout {
+            regiments: TemplateGrid { columns: 5, rows: 5, cells },
+            support: TemplateGrid { columns: 1, rows: 5, cells: vec![TemplateCell::default(); 5] },
+            regimental_support: TemplateGrid { columns: 5, rows: 1, cells: vec![TemplateCell::default(); 5] },
+        };
+        assert_eq!(brigade_limits(&recorded, Some(4), Some(5), &country, Ok(())), [5, 5], "a recorded modifier settles the fifth row");
+        assert_eq!(brigade_limits(&recorded, Some(4), Some(5), &older, Ok(())), [4, 5], "an older recording leaves it unknown, as before");
+        assert_eq!(brigade_limits(&recorded, None, Some(5), &country, Ok(())), [5, 5], "without the least define the grid's own rows stand in, as before");
+        assert_eq!(
+            brigade_limits(&recorded, Some(4), Some(5), &country, Err("division brigade height refused".to_owned())),
+            [4, 5],
+            "a recording whose modifier 0x264 names another modifier than this build's leaves the row unknown"
+        );
+        let limits = Limits { editable: true, hq: false, brigade_rows: brigade_limits(&recorded, Some(4), Some(5), &older, Ok(())), regimental: None };
+        assert_eq!(edit::state(&recorded, LINE, 0, 4, &limits), State::Unknown, "and the slot says why");
+        let limits = Limits { brigade_rows: brigade_limits(&recorded, Some(4), Some(5), &country, Ok(())), ..limits };
+        assert_eq!(edit::state(&recorded, LINE, 0, 3, &limits), State::Addable);
+        assert_eq!(edit::state(&recorded, LINE, 0, 4, &limits), State::Locked, "a fifth row the country may field is open once the fourth is filled");
     }
 
     #[test]

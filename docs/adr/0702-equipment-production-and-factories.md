@@ -46,6 +46,16 @@ The save keeps only the project grants, and the game rebuilds the rest on load. 
 
 [Unlocked modules](../../crates/engine-native/src/cproduction_status/equipment_modules.rs) · [Frame accessor](../../crates/replay-frame/src/equipment_modules.rs)
 
+## Record each country's division designer modifiers
+
+The division designer reads two kinds of country modifier from the country's modifier accumulator (`CCountry`+0x5b8). `CCountry::GetDivisionBrigadeHeight` adds modifier 0x264, rounded down to whole rows, to `MIN_DIVISION_BRIGADE_HEIGHT` and keeps the sum between that define and `MAX_DIVISION_BRIGADE_HEIGHT`. That height decides whether a fifth battalion row opens. The army experience of an edit (`CalculateSubUnitEditCostDelta` and its brigade, support and regimental helpers) scales each sub-unit's change by one plus the modifier the sub-unit definition names at +0x5f0, floored at -100%.
+
+`SubunitDesigns` carries that key for every definition, global and local, as its trailing `cost_modifier` column. The key is read in the same copy as the rest of the definition, at an offset after the inserted stat. `DesignCountryModifiers` carries the values. At a full context seed, the design context takes a census of every country, AI or not, and of the keys of every global sub-unit definition with a group. It demands 0x264 and every such key for each country. The sub-unit content is read once per load and the countries at each full seed. A country the country-input observer marks between full seeds joins at that hour with every key, so a quiet daily seed still reads nothing. Values refresh on the same owner marks as the equipment designer's operands.
+
+A sub-unit key whose value reads exactly zero is not written for a country in the census. Most countries hold no such modifier, so this keeps the table near one row per country rather than one per country and sub-unit. A consumer reads an absent sub-unit key as zero only when the same frame holds that country's 0x264 row; without that row the factor is not recorded. A failed read is always written, with its failure. A census that cannot read the sub-unit database or the countries drops the demand with a counted refusal, so the designer names the missing fact instead of guessing it. A recording made before the column reads the key as not recorded.
+
+The division designer's equipment filter also needs each country's available stockpile (`Logistics_GetAvailableEquipmentStockpile`). The daily logistics row holds it only for countries no AI controls (ADR 0309). Recording it for every country needs a reader for `CLogisticsStatus::GetArchetypeTotal` and the supply-system adjustments, and that reader does not exist yet. Until it does, the filter says it could not decide for an AI country.
+
 ## Preserve production roster order and stored factory totals
 
 Production lines share an authenticated base. Keep full signed fixed-point cost, speed and produced amounts. Factory-efficiency reads follow active factory demand. The equipment type's limit wins over its archetype's, then the native define supplies an absent optional. A type-specific limit does not authorize reading beyond the efficiency array. A zero active count does not demand even the efficiency header. Preserve the prior field reads when that final span fails.

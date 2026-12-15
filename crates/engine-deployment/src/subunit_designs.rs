@@ -33,6 +33,7 @@ pub struct Row {
     pub ordinal: u32,
     pub unlocked: u8,
     pub module_needs: Span,
+    pub cost_modifier: u32,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -425,6 +426,7 @@ fn copy_held(held: HeldDesigns<'_>, output: &mut Output<'_>) -> Result<(), &'sta
             ordinal: row.ordinal,
             unlocked: row.unlocked,
             module_needs,
+            cost_modifier: row.cost_modifier,
         })?;
         if !fits {
             output.withdraw(marks)?;
@@ -582,8 +584,8 @@ fn read_definition(
     output: &mut Output<'_>,
     cache: &mut LookupCache,
 ) -> Result<(), &'static str> {
-    let mut bytes = [0; definition::DESIGN_SPAN + 8];
-    if !read_slice(memory, at, &mut bytes[..after_strength(definition::DESIGN_SPAN)]) {
+    let mut bytes = [0; definition::DESIGNER_SPAN + 8];
+    if !read_slice(memory, at, &mut bytes[..after_strength(definition::DESIGNER_SPAN)]) {
         return Err("sub-unit definition unreadable");
     }
     let token = dword(&bytes, definition::TOKEN);
@@ -835,6 +837,7 @@ fn read_definition(
         ordinal,
         unlocked: bytes[after_strength(definition::UNLOCKED)],
         module_needs,
+        cost_modifier: dword(&bytes, after_strength(definition::DESIGN_COST_MODIFIER)),
     })?;
     if !fits {
         output.withdraw(marks)?;
