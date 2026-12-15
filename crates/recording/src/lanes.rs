@@ -201,6 +201,7 @@ impl Buffer {
             })
         };
         work.count(rebuilt, applied.unwrap_or_else(|| plane.touched()), plane);
+        plane.compact_if_bloated();
         match moved {
             Ok(()) => {
                 if self.decoding {

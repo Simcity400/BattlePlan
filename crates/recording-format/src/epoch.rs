@@ -286,6 +286,32 @@ pub trait EpochSink {
         Ok(())
     }
 
+    fn number_deltas(&mut self, groups: &[(Hour, usize)], ordinals: &[Ordinal], states: &[u8], deltas: &[i64]) -> Result<(), Refused> {
+        let mut at = 0;
+        let mut delta = deltas.iter();
+        let mut values = Vec::new();
+        for &(hour, held) in groups {
+            values.clear();
+            let mut last: Option<(Ordinal, u8, i64)> = None;
+            for (&ordinal, &state) in ordinals[at..at + held].iter().zip(&states[at..at + held]) {
+                let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
+                let previous = match last {
+                    Some((key, status, value)) if key == ordinal => (status == VALUE).then_some(value),
+                    _ => self.prior_number(ordinal),
+                };
+                let number = match (state == VALUE, previous) {
+                    (true, Some(previous)) => previous.wrapping_add(raw),
+                    _ => raw,
+                };
+                last = Some((ordinal, state, number));
+                values.push(number);
+            }
+            self.numbers(hour, &ordinals[at..at + held], &states[at..at + held], &values)?;
+            at += held;
+        }
+        Ok(())
+    }
+
     fn provides_prior(&self) -> bool {
         false
     }
@@ -791,18 +817,16 @@ fn decode_group<S: EpochSink + ?Sized>(
     sink: &mut S,
 ) -> Result<(), Refused> {
     let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
-    let (hour, mut held) = run.groups[run.group];
+    let (_, mut held) = run.groups[run.group];
     let start = run.at;
     let mut end = run.group + 1;
     let sink_prior = sink.provides_prior();
-    if prior.kind == ColumnKind::Number && !sink_prior {
-        while let Some(&(at, more)) = run.groups.get(end) {
-            if at > upto || held >= BATCH {
-                break;
-            }
-            held += more;
-            end += 1;
+    while let Some(&(at, more)) = run.groups.get(end) {
+        if at > upto || held >= BATCH {
+            break;
         }
+        held += more;
+        end += 1;
     }
     let planed = run.planed;
     let plane = &raw[run.plane.clone()];
@@ -843,128 +867,123 @@ fn decode_group<S: EpochSink + ?Sized>(
             deltas.clear();
             unpack_range(number_bytes, number_width, run.numbers_read..run.numbers_read + numbered, deltas, |delta| base.wrapping_add(delta as i64));
             run.numbers_read += numbered;
-            values.clear();
             if sink_prior {
-                let mut last: Option<(Ordinal, u8, i64)> = None;
-                let mut delta = deltas.iter();
-                for (&ordinal, &state) in ordinals.iter().zip(states.iter()) {
-                    let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
-                    let previous = match last {
-                        Some((key, status, value)) if key == ordinal => (status == VALUE).then_some(value),
-                        _ => sink.prior_number(ordinal),
-                    };
-                    let number = match (state == VALUE, previous) {
-                        (true, Some(previous)) => previous.wrapping_add(raw),
-                        _ => raw,
-                    };
-                    last = Some((ordinal, state, number));
-                    values.push(number);
-                }
-            } else if planed {
-                let mut delta = deltas.iter();
-                for (&ordinal, &state) in ordinals.iter().zip(states.iter()) {
-                    let ordinal = ordinal as usize;
-                    let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
-                    let number = if state == VALUE && prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
-                    prior.numbers[ordinal] = number;
-                    prior.states[ordinal] = state;
-                    values.push(number);
-                }
+                sink.number_deltas(&run.groups[run.group..end], ordinals, states, deltas)?;
             } else {
-                for (&ordinal, &raw) in ordinals.iter().zip(deltas.iter()) {
-                    let ordinal = ordinal as usize;
-                    let number = if prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
-                    prior.numbers[ordinal] = number;
-                    prior.states[ordinal] = VALUE;
-                    values.push(number);
+                values.clear();
+                if planed {
+                    let mut delta = deltas.iter();
+                    for (&ordinal, &state) in ordinals.iter().zip(states.iter()) {
+                        let ordinal = ordinal as usize;
+                        let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
+                        let number = if state == VALUE && prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
+                        prior.numbers[ordinal] = number;
+                        prior.states[ordinal] = state;
+                        values.push(number);
+                    }
+                } else {
+                    for (&ordinal, &raw) in ordinals.iter().zip(deltas.iter()) {
+                        let ordinal = ordinal as usize;
+                        let number = if prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
+                        prior.numbers[ordinal] = number;
+                        prior.states[ordinal] = VALUE;
+                        values.push(number);
+                    }
                 }
+                sink.number_run(&run.groups[run.group..end], ordinals, states, values)?;
             }
-            sink.number_run(&run.groups[run.group..end], ordinals, states, values)?;
         }
         ColumnKind::Bytes => {
+            let Scratch { keys, bytes_buf, .. } = scratch;
+            keys.clear();
+            unpack_range(key_bytes, key_width, start..start + held, keys, |delta| delta);
             let mut edits = Bytes::new(&raw[run.edits..]);
-            let mut key = 0u64;
-            for at in start..start + held {
-                key = key.saturating_add(packed(key_bytes, key_width, at));
-                let key = Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))? as usize;
-                let state = state_at(at);
-                let raw = if carries(state) {
-                    run.numbers_read += 1;
-                    base.wrapping_add(packed(number_bytes, number_width, run.numbers_read - 1) as i64)
-                } else {
-                    0
-                };
-                if let Some((lo, hi)) = ord_range
-                    && (key < lo || key >= hi)
-                {
-                    if state == VALUE {
-                        let _ = edits.count()?;
-                        let _ = edits.count()?;
-                        let _ = edits.blob()?;
-                    }
-                    continue;
-                }
-                if sink_prior {
-                    let ordinal = key as Ordinal;
-                    let buf = &mut scratch.bytes_buf;
-                    let cell = match State::from_bits(state) {
-                        State::Value => {
-                            let keep_front = edits.count()?;
-                            let keep_back = edits.count()?;
-                            let middle = edits.blob()?;
-                            let prev = sink.prior_bytes(ordinal).unwrap_or(&[]);
-                            if keep_front + keep_back > prev.len() {
-                                return Err(bad("keeps more of a value than it held"));
-                            }
-                            buf.clear();
-                            buf.extend_from_slice(&prev[..keep_front]);
-                            buf.extend_from_slice(middle);
-                            buf.extend_from_slice(&prev[prev.len() - keep_back..]);
-                            Cell::Value(Value::Bytes(buf))
-                        }
-                        State::Missing => Cell::Missing(reason_of(raw)),
-                        State::Unrecorded => Cell::Unrecorded,
-                        State::Absent => Cell::Absent,
+            let mut offset = 0usize;
+            for &(hour, count) in &run.groups[run.group..end] {
+                let mut key = 0u64;
+                for i in 0..count {
+                    let at = start + offset + i;
+                    key = key.saturating_add(keys[offset + i]);
+                    let key = Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))? as usize;
+                    let state = state_at(at);
+                    let raw = if carries(state) {
+                        run.numbers_read += 1;
+                        base.wrapping_add(packed(number_bytes, number_width, run.numbers_read - 1) as i64)
+                    } else {
+                        0
                     };
-                    sink.change(hour, ordinal, cell)?;
-                    continue;
-                }
-                if key >= prior.numbers.len() {
-                    prior.numbers.resize(key + 1, 0);
-                    prior.states.resize(key + 1, ABSENT);
-                }
-                let (old_start, old_len) = if prior.states[key] == VALUE {
-                    prior.spans.get(prior.numbers[key] as usize).copied().unwrap_or((0, 0))
-                } else {
-                    (0, 0)
-                };
-                let number = if state != VALUE {
-                    raw
-                } else {
-                    let keep_front = edits.count()?;
-                    let keep_back = edits.count()?;
-                    let middle = edits.blob()?;
-                    if keep_front + keep_back > old_len as usize {
-                        return Err(bad("keeps more of a value than it held"));
+                    if let Some((lo, hi)) = ord_range
+                        && (key < lo || key >= hi)
+                    {
+                        if state == VALUE {
+                            let _ = edits.count()?;
+                            let _ = edits.count()?;
+                            let _ = edits.blob()?;
+                        }
+                        continue;
                     }
-                    let begin = prior.heap.len();
-                    let start = old_start as usize;
-                    let end = start + old_len as usize;
-                    prior.heap.extend_from_within(start..start + keep_front);
-                    prior.heap.extend_from_slice(middle);
-                    prior.heap.extend_from_within(end - keep_back..end);
-                    prior.spans.push((begin as u32, (prior.heap.len() - begin) as u32));
-                    (prior.spans.len() - 1) as i64
-                };
-                if prior.states[key] == VALUE {
-                    prior.dead = prior.dead.saturating_add(old_len as usize);
+                    if sink_prior {
+                        let ordinal = key as Ordinal;
+                        let cell = match State::from_bits(state) {
+                            State::Value => {
+                                let keep_front = edits.count()?;
+                                let keep_back = edits.count()?;
+                                let middle = edits.blob()?;
+                                let prev = sink.prior_bytes(ordinal).unwrap_or(&[]);
+                                if keep_front + keep_back > prev.len() {
+                                    return Err(bad("keeps more of a value than it held"));
+                                }
+                                bytes_buf.clear();
+                                bytes_buf.extend_from_slice(&prev[..keep_front]);
+                                bytes_buf.extend_from_slice(middle);
+                                bytes_buf.extend_from_slice(&prev[prev.len() - keep_back..]);
+                                Cell::Value(Value::Bytes(bytes_buf))
+                            }
+                            State::Missing => Cell::Missing(reason_of(raw)),
+                            State::Unrecorded => Cell::Unrecorded,
+                            State::Absent => Cell::Absent,
+                        };
+                        sink.change(hour, ordinal, cell)?;
+                        continue;
+                    }
+                    if key >= prior.numbers.len() {
+                        prior.numbers.resize(key + 1, 0);
+                        prior.states.resize(key + 1, ABSENT);
+                    }
+                    let (old_start, old_len) = if prior.states[key] == VALUE {
+                        prior.spans.get(prior.numbers[key] as usize).copied().unwrap_or((0, 0))
+                    } else {
+                        (0, 0)
+                    };
+                    let number = if state != VALUE {
+                        raw
+                    } else {
+                        let keep_front = edits.count()?;
+                        let keep_back = edits.count()?;
+                        let middle = edits.blob()?;
+                        if keep_front + keep_back > old_len as usize {
+                            return Err(bad("keeps more of a value than it held"));
+                        }
+                        let begin = prior.heap.len();
+                        let start = old_start as usize;
+                        let end = start + old_len as usize;
+                        prior.heap.extend_from_within(start..start + keep_front);
+                        prior.heap.extend_from_slice(middle);
+                        prior.heap.extend_from_within(end - keep_back..end);
+                        prior.spans.push((begin as u32, (prior.heap.len() - begin) as u32));
+                        (prior.spans.len() - 1) as i64
+                    };
+                    if prior.states[key] == VALUE {
+                        prior.dead = prior.dead.saturating_add(old_len as usize);
+                    }
+                    prior.numbers[key] = number;
+                    prior.states[key] = state;
+                    sink.change(hour, key as Ordinal, prior.cell(key))?;
+                    if prior.dead >= 64 * 1024 && prior.dead.saturating_mul(2) > prior.heap.len() {
+                        prior.compact();
+                    }
                 }
-                prior.numbers[key] = number;
-                prior.states[key] = state;
-                sink.change(hour, key as Ordinal, prior.cell(key))?;
-                if prior.dead >= 64 * 1024 && prior.dead.saturating_mul(2) > prior.heap.len() {
-                    prior.compact();
-                }
+                offset += count;
             }
             run.edits += edits.at();
         }

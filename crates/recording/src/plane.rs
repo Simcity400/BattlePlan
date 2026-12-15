@@ -393,6 +393,21 @@ impl Plane {
         }
     }
 
+    pub fn put_number_deltas(&mut self, ordinals: &[u32], states: &[u8], deltas: &[i64], missing: impl Fn(u8, i64) -> Option<u32>) {
+        if let Some(top) = ordinals.iter().copied().max() {
+            self.grow(top as usize + 1);
+        }
+        self.touched.note(ordinals);
+        let Plane { words, states: to_states, reasons, .. } = self;
+        match words {
+            Words::One(to) => put_deltas_fixed(to, to_states, reasons, ordinals, states, deltas, |prev, d| prev.wrapping_add(d as u8), |d| d as u8, &missing),
+            Words::Two(to) => put_deltas_fixed(to, to_states, reasons, ordinals, states, deltas, |prev, d| prev.wrapping_add(d as u16), |d| d as u16, &missing),
+            Words::Four(to) => put_deltas_fixed(to, to_states, reasons, ordinals, states, deltas, |prev, d| prev.wrapping_add(d as u32), |d| d as u32, &missing),
+            Words::Eight(to) => put_deltas_fixed(to, to_states, reasons, ordinals, states, deltas, |prev, d| prev.wrapping_add(d as u64), |d| d as u64, &missing),
+            Words::Var(_) => {}
+        }
+    }
+
     pub fn assign(&mut self, from: &Plane) {
         #[cfg(test)]
         crate::counts::reset();
@@ -490,6 +505,12 @@ impl Plane {
         self.garbage += held.len as usize;
         spans[ordinal] = Span { at: self.heap.len() as u64, len };
         self.heap.extend_from_slice(bytes);
+        if self.heap.len() > (COMPACT_FLOOR << 2) && self.garbage * 3 > self.heap.len() * 2 {
+            self.compact();
+        }
+    }
+
+    pub(crate) fn compact_if_bloated(&mut self) {
         if self.heap.len() > COMPACT_FLOOR && self.garbage * 2 > self.heap.len() {
             self.compact();
         }
@@ -816,6 +837,41 @@ fn put_fixed<T: Copy>(
                 if before == MISSING {
                     clear_reason(reasons, ordinal);
                 }
+            }
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "the plane's three parts, a change run's delta parts and width ops, split so each is borrowed once")]
+fn put_deltas_fixed<T: Copy>(
+    to: &mut [T],
+    to_states: &mut [u8],
+    reasons: &mut Vec<(u32, u32)>,
+    ordinals: &[u32],
+    states: &[u8],
+    deltas: &[i64],
+    add: impl Fn(T, i64) -> T,
+    from: impl Fn(i64) -> T,
+    missing: impl Fn(u8, i64) -> Option<u32>,
+) {
+    let mut delta = deltas.iter();
+    for (&ordinal, &state) in ordinals.iter().zip(states) {
+        let at = ordinal as usize;
+        let raw = if state <= MISSING { delta.next().copied().unwrap_or(0) } else { 0 };
+        let before = to_states[at];
+        if state == VALUE {
+            to[at] = if before == VALUE { add(to[at], raw) } else { from(raw) };
+            to_states[at] = VALUE;
+            if before == MISSING {
+                clear_reason(reasons, ordinal);
+            }
+        } else if let Some(reason) = missing(state, raw) {
+            to_states[at] = MISSING;
+            set_reason(reasons, ordinal, reason);
+        } else {
+            to_states[at] = state;
+            if before == MISSING {
+                clear_reason(reasons, ordinal);
             }
         }
     }

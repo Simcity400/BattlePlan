@@ -1142,6 +1142,36 @@ impl recording_format::EpochSink for PlaneSink<'_> {
         }
     }
 
+    fn number_deltas(&mut self, groups: &[(Hour, usize)], ordinals: &[u32], states: &[u8], deltas: &[i64]) -> Result<(), recording_format::Refused> {
+        if self.convert.bulk(&self.plane.words) && !optional(self.convert.kind) && !self.plane.recording_events() && self.undo.is_none() {
+            self.plane.put_number_deltas(ordinals, states, deltas, plain_missing);
+            return Ok(());
+        }
+        let mut at = 0;
+        let mut delta = deltas.iter();
+        let mut values = Vec::new();
+        for &(hour, held) in groups {
+            values.clear();
+            let mut last: Option<(u32, u8, i64)> = None;
+            for (&ordinal, &state) in ordinals[at..at + held].iter().zip(&states[at..at + held]) {
+                let raw = if state <= MISSING { delta.next().copied().unwrap_or(0) } else { 0 };
+                let previous = match last {
+                    Some((key, status, value)) if key == ordinal => (status == VALUE).then_some(value),
+                    _ => self.plane.prior_number(ordinal as usize),
+                };
+                let number = match (state == VALUE, previous) {
+                    (true, Some(previous)) => previous.wrapping_add(raw),
+                    _ => raw,
+                };
+                last = Some((ordinal, state, number));
+                values.push(number);
+            }
+            self.numbers(hour, &ordinals[at..at + held], &states[at..at + held], &values)?;
+            at += held;
+        }
+        Ok(())
+    }
+
     fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         if self.convert.bulk(&self.plane.words) {
             if let Some(undo) = self.undo.as_deref_mut() {

@@ -952,7 +952,7 @@ impl<'r> Ctx<'r> {
         }
         let prof_mat = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
         let mat_t0 = prof_mat.then(Instant::now);
-        let slow_lanes = std::sync::Mutex::new(Vec::<(TableId, ColumnId, f64)>::new());
+        let slow_lanes = std::sync::Mutex::new(Vec::<(TableId, ColumnId, f64, u32, u32, usize)>::new());
         let order = &s.order;
         let serve = |(_, lane, range): &mut (LaneKey, Lane, Range<usize>)| {
             let lane_t0 = prof_mat.then(Instant::now);
@@ -982,7 +982,11 @@ impl<'r> Ctx<'r> {
                     && let Some(&first_at) = order[range.clone()].first()
                 {
                     let n = &needs[first_at];
-                    slow_lanes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((n.table, n.column, ms));
+                    let (keys, changes, parts) = match &n.entry {
+                        Some(Ok(e)) => (e.keys, e.changes, e.parts.len()),
+                        _ => (0, 0, 0),
+                    };
+                    slow_lanes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((n.table, n.column, ms, keys, changes, parts));
                 }
             }
         };
