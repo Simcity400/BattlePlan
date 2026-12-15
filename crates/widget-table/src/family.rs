@@ -180,6 +180,17 @@ fn toggle(model: &TableModel, l: &TableLayout, state: &mut TableState, key: &Row
     Arc::make_mut(&mut state.open).insert(key.clone(), !open);
 }
 
+fn unfold(model: &TableModel, state: &mut TableState, row: usize) {
+    let parent = model.rows.info(row).parent.clone();
+    let more = match model.rows.info(row).fold {
+        Some(widget_models::table::Fold::More(_)) => Some(row),
+        _ => (0..model.rows.len()).find(|&r| matches!(model.rows.info(r).fold, Some(widget_models::table::Fold::More(_))) && model.rows.info(r).parent == parent),
+    };
+    let Some(more) = more else { return };
+    let all = order::showing_all(&model.rows, more, &state.open);
+    Arc::make_mut(&mut state.open).insert(model.rows.key(more).clone(), !all);
+}
+
 fn column_key(model: &TableModel, column: usize) -> Option<Arc<str>> {
     model.columns().get(column).map(|c| c.key.clone())
 }
@@ -279,6 +290,10 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
             let Some(row) = model.rows.position(k) else { return };
             let info = model.rows.info(row);
+            if info.fold.is_some() {
+                unfold(model, s, row);
+                return;
+            }
             let action = matches!(target, TableTarget::Cell(_, c) if model.column(c).is_some_and(|c| model.look(c).kind == Kind::Action && matches!(model.rows.cell(row, c), TableCell::Action(_))));
             if info.branch && !action {
                 toggle(model, l, s, k);

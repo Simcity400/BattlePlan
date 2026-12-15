@@ -17,10 +17,10 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 8,
+    version: 9,
     title: "Market ledger",
     shape: Shape::Log,
-    key: "One occurrence for every market contract or request the recording saw, from its first event or the first hour it read the contract's terms, whichever came first, and amended across a load too by the game's contract or request id, which the save keeps; its child rows are the contract's dated events",
+    key: "One occurrence for every market contract or request the recording saw, from its first event or the first hour it read the contract's terms, whichever came first, and amended across a load too by the game's contract or request id, which the save keeps; its child rows are the contract's dated events, and a Terms row for each design its terms list, born with the terms",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the request was posted or the contract accepted; when neither was seen, the hour its terms were first read or of its first recorded event, whichever came first. On a child row, the hour the event happened").label("Date"),
         ColumnSpec::new("equipment", CellKind::Text, "The first design the contract's terms list, else the first design delivered, from the recording's own design definitions and localisation, followed by +N when the terms and deliveries name N other designs; on a child row the event's design or what the event was").label("Equipment"),
@@ -33,6 +33,10 @@ pub static LEDGER: Descriptor = Descriptor {
         ColumnSpec::new("status", CellKind::Text, "Request posted, contract started, contract ended or request ended, by the latest event; not recorded with the reason while events were not recorded since the last one").label("Status"),
         ColumnSpec::new("events", CellKind::Value, "The contract's events recorded by the hour, each a child row").label("Events"),
         ColumnSpec::new("country", CellKind::Value, "Every country party to the contract, by holder slot, from the hour each is known: the column a view filters on").indexed(),
+        ColumnSpec::new("contract-id", CellKind::Value, "The id the game gives the contract or request, which its save keeps; empty when no event named one").label("Contract ID"),
+        ColumnSpec::new("price", CellKind::Value, "On a Terms child row, the price the terms agree for that design in civilian industry (recorded in hundred-thousandths); not recorded when the terms hold none for it; empty on every other row").label("Price").unit("CIC").decimals(5),
+        ColumnSpec::new("design", CellKind::Value, "On a Terms or delivery child row, the recorded id of the design it names; empty on every other row").label("Design"),
+        ColumnSpec::new("design-delivered", CellKind::Value, "On a delivery child row, the units of its design delivered by then, counted as the contract's Delivered counts them: the design's latest certified cumulative total plus the deliveries witnessed after it, a lower bound with the reason while one was refused or events were not recorded; empty on every other row").label("Design Delivered").decimals(5),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -51,9 +55,13 @@ pub const PAID: usize = 7;
 pub const STATUS: usize = 8;
 pub const EVENTS: usize = 9;
 pub const COUNTRY: usize = 10;
+pub const CONTRACT_ID: usize = 11;
+pub const PRICE: usize = 12;
+pub const DESIGN: usize = 13;
+pub const DESIGN_DELIVERED: usize = 14;
 
 const EVENT_FIELDS: [&str; 12] = ["occurrence", "hour", "agreement", "country", "receiver", "kind", "mode", "ordinal", "variant", "amount_raw", "total_raw", "flags"];
-const TERMS_FIELDS: [&str; 2] = ["buyer", "equipment"];
+const TERMS_FIELDS: [&str; 3] = ["buyer", "equipment", "prices"];
 const OWN: usize = BASE.len();
 
 const INPUTS: [Input; 16] = [
@@ -88,6 +96,9 @@ pub const REQUEST_ENDED: &str = "Request ended";
 pub const DELIVERY: &str = "Delivered";
 pub const PAYMENT: &str = "Payment";
 pub const UNAVAILABLE: &str = "Unavailable";
+pub const TERMS: &str = "Terms";
+pub const NO_PRICE: &str = "The recording holds no agreed price for this design in the contract's terms";
+pub const COPIED_TERMS: &str = "The terms copied as the request ended hold no agreed price";
 pub const START_UNSEEN: &str = "The contract began before its first recorded event";
 pub const NO_CONTRACT: &str = "The contract of this event was not recorded";
 pub const NO_DESIGN: &str = "A delivery's design was not recorded";
@@ -122,6 +133,7 @@ struct Contract {
     born: i32,
     date: i32,
     request: bool,
+    agreement: Option<u64>,
     seller: Cell,
     buyer: Cell,
     buyer_known: bool,
@@ -223,6 +235,10 @@ impl Contract {
             self.status_cell(),
             Cell::Value(Value::known(Fixed::from(i64::try_from(self.events).unwrap_or(i64::MAX)))),
             Cell::Empty,
+            self.agreement.and_then(|id| i64::try_from(id).ok()).map_or(Cell::Empty, |id| Cell::Value(Value::known(Fixed::from(id)))),
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
         ]
     }
 }
@@ -306,13 +322,35 @@ pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
 
 fn child(hour: i32, what: Cell, art: Cell, delivered: Cell, paid: Cell, status: &str) -> Child {
     let blank = || absent(NOT_A_CONTRACT);
-    Child { hour, cells: vec![int(i64::from(hour)), what, art, blank(), blank(), delivered, blank(), paid, words(status), blank(), Cell::Empty], named: None }
+    Child { hour, cells: vec![int(i64::from(hour)), what, art, blank(), blank(), delivered, blank(), paid, words(status), blank(), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty], named: None }
+}
+
+fn variant_cell(variant: u64) -> Cell {
+    i64::try_from(variant).map_or(Cell::Empty, |id| Cell::Value(Value::known(Fixed::from(id))))
+}
+
+fn terms_child(hour: i32, variant: u64, (name, art, key): (Cell, Cell, NameKey), amount: i64, price: Value) -> Child {
+    let mut terms = child(hour, name, art, absent(NOT_A_CONTRACT), absent(NOT_A_CONTRACT), TERMS);
+    terms.cells[CONTRACTED] = Cell::Value(known(amount));
+    terms.cells[DESIGN] = variant_cell(variant);
+    terms.cells[PRICE] = Cell::Value(price);
+    Child { named: Some(key), ..terms }
+}
+
+type Prices = Result<Vec<(u64, i64)>, &'static str>;
+
+fn price_of(prices: &Prices, variant: u64) -> Value {
+    match prices {
+        Ok(prices) => prices.iter().find(|&&(held, _)| held == variant).map_or_else(|| Value::NotRecorded(reason(NO_PRICE)), |&(_, raw)| known(raw)),
+        Err(why) => Value::NotRecorded(reason(why)),
+    }
 }
 
 struct Fields {
     event: [usize; 12],
     equipment: usize,
     buyer: usize,
+    prices: usize,
 }
 
 const HOUR: usize = 1;
@@ -398,6 +436,7 @@ fn put_contract(c: &Contract, w: &mut Writer) {
     w.i64(i64::from(c.born));
     w.i64(i64::from(c.date));
     w.bool(c.request);
+    w.opt(&c.agreement, |w, &id| w.u64(id));
     c.seller.encode(w);
     c.buyer.encode(w);
     w.bool(c.buyer_known);
@@ -442,6 +481,7 @@ fn contract_of(r: &mut Reader<'_>) -> Result<Contract, CodecError> {
     let born = small(r)?;
     let date = small(r)?;
     let request = r.bool()?;
+    let agreement = r.opt(Reader::u64)?;
     let seller = Cell::decode(r)?;
     let buyer = Cell::decode(r)?;
     let buyer_known = r.bool()?;
@@ -474,6 +514,7 @@ fn contract_of(r: &mut Reader<'_>) -> Result<Contract, CodecError> {
         born,
         date,
         request,
+        agreement,
         seller,
         buyer,
         buyer_known,
@@ -531,6 +572,7 @@ impl Ledger {
                 event: EVENT_FIELDS.map(|name| fold::column(TableId::MarketEvents, name)),
                 equipment: fold::column(TableId::MarketContractTerms, "equipment"),
                 buyer: fold::column(TableId::MarketContractTerms, "buyer"),
+                prices: fold::column(TableId::MarketContractTerms, "prices"),
             },
             designs: Designs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), fold::HOLDER_TABLES.len()),
             seen: u64::MAX,
@@ -678,7 +720,7 @@ impl Ledger {
         (design.name_cell(), design.art_cell(), key)
     }
 
-    fn terms(&self, terms: &In<'_>, seller: Option<i64>, agreement: u64, request: bool) -> Option<Vec<(u64, i64)>> {
+    fn terms(&self, terms: &In<'_>, seller: Option<i64>, agreement: u64, request: bool) -> Option<(Vec<(u64, i64)>, Prices)> {
         let seller = u32::try_from(seller?).ok()?;
         if !terms.complete() {
             return None;
@@ -686,19 +728,26 @@ impl Ledger {
         let key = (u128::from(seller) << 72) | (u128::from(agreement) << 8) | u128::from(u8::from(!request));
         let slot = terms.find(key)?;
         let pool = terms.opaque::<SharedMarketPool>(self.fields.equipment, slot)?.ok()?;
-        Some(pool.items.iter().filter(|item| item.variant != 0).map(|item| (item.variant, item.amount_raw)).collect())
+        let prices = match terms.opaque::<SharedMarketPool>(self.fields.prices, slot) {
+            Some(Ok(prices)) => Ok(prices.items.iter().map(|item| (item.variant, item.amount_raw)).collect()),
+            Some(Err(_)) | None => Err(NO_PRICE),
+        };
+        Some((pool.items.iter().filter(|item| item.variant != 0).map(|item| (item.variant, item.amount_raw)).collect(), prices))
     }
 
     fn begin(&mut self, at: &Hour<'_>, holders: &Holders, terms: &In<'_>, event: &Event, request: bool) -> u64 {
         let (seller, seller_slot) = self.party(at, event.seller, "The recording names no seller");
         let (buyer, buyer_slot) = self.party(at, event.buyer, NO_BUYER);
-        let contracted = event.agreement.and_then(|agreement| self.terms(terms, event.seller, agreement, request));
+        let read = event.agreement.and_then(|agreement| self.terms(terms, event.seller, agreement, request));
         let mut named = None;
         let mut seen: Vec<u64> = Vec::new();
-        for &(variant, _) in contracted.iter().flatten() {
+        let mut children = Vec::new();
+        let (contracted, prices) = read.map_or((None, Err(NO_PRICE)), |(items, prices)| (Some(items), prices));
+        for &(variant, amount) in contracted.iter().flatten() {
+            let design = self.design(at, holders, variant);
+            children.push(terms_child(at.hour, variant, design.clone(), amount, price_of(&prices, variant)));
             if !seen.contains(&variant) {
                 seen.push(variant);
-                let design = self.design(at, holders, variant);
                 with_design(&mut named, Some(design));
             }
         }
@@ -712,6 +761,7 @@ impl Ledger {
             born: at.hour,
             date: event.hour,
             request,
+            agreement: event.agreement,
             seller,
             buyer,
             buyer_known: buyer_slot.is_some(),
@@ -725,7 +775,7 @@ impl Ledger {
             unread: None,
             uncovered: (!request && event.kind != 11).then(|| START_UNSEEN.to_owned()),
             events: 0,
-            children: Vec::new(),
+            children,
             touched: true,
             born_pending: true,
             countries: Vec::new(),
@@ -854,15 +904,18 @@ impl Ledger {
         if !starts && !self.itemised.contains(&id) {
             return;
         }
-        let listed = contract.contracted.iter().flatten().any(|&(held, _)| held == variant);
-        let design = (variant != 0 && !listed && contract.designs.is_empty()).then(|| self.design(at, holders, variant));
+        let first = !contract.contracted.iter().flatten().any(|&(held, _)| held == variant) && contract.designs.is_empty();
+        let named = (variant != 0).then(|| self.design(at, holders, variant));
+        let design = named.clone().filter(|_| first);
         let Some(contract) = self.contracts.get_mut(&id) else { return };
         if starts {
             self.itemised.insert(id);
         }
         let items = contract.contracted.get_or_insert_with(Vec::new);
-        if variant != 0 {
-            items.push((variant, event.amount.unwrap_or(0)));
+        if let Some(named) = named {
+            let amount = event.amount.unwrap_or(0);
+            items.push((variant, amount));
+            contract.children.push(terms_child(event.hour, variant, named, amount, Value::NotRecorded(reason(COPIED_TERMS))));
         }
         with_design(&mut contract.named, design);
         contract.touched = true;
@@ -904,6 +957,7 @@ impl Ledger {
         if contract.named.is_none() || another {
             with_design(&mut contract.named, named);
         }
+        let mut design_delivered = Cell::Empty;
         match event.variant {
             None => contract.refused = Some(Arc::from(unavailable.unwrap_or(NO_DESIGN))),
             Some(variant) => {
@@ -918,13 +972,19 @@ impl Ledger {
                     (None, _, _, Some(amount)) => held.witnessed = held.witnessed.saturating_add(amount),
                     (why, ..) => held.refused = Some(Arc::from(why.unwrap_or(NO_AMOUNT))),
                 }
+                let total = held.certified.unwrap_or(0).saturating_add(held.witnessed);
+                let why = held.refused.as_deref().or(contract.refused.as_deref()).map(str::to_owned).or_else(|| contract.uncovered.clone());
+                design_delivered = Cell::Value(why.map_or_else(|| known(total), |why| lower(total, &why)));
             }
         }
         let (amount, status) = match unavailable {
             Some(why) => (Value::NotRecorded(reason(why)), UNAVAILABLE),
             None => (event.amount.map_or_else(|| Value::NotRecorded(reason(NO_AMOUNT)), known), DELIVERY),
         };
-        contract.children.push(Child { named: design, ..child(event.hour, name, art, Cell::Value(amount), absent(NOT_A_CONTRACT), status) });
+        let mut delivered = Child { named: design, ..child(event.hour, name, art, Cell::Value(amount), absent(NOT_A_CONTRACT), status) };
+        delivered.cells[DESIGN] = event.variant.map_or(Cell::Empty, variant_cell);
+        delivered.cells[DESIGN_DELIVERED] = design_delivered;
+        contract.children.push(delivered);
     }
 
     fn settle(&mut self) {
