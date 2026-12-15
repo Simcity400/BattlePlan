@@ -9,9 +9,9 @@ pub use families::{CategoryFamilies, ModularDesigner, category_families, modular
 pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleValidity};
 mod groups;
 pub use design::{
-    Amount, DesignParts, ModuleConversion, ModuleDesign, ModuleXpRules, ResourcePool, StatComponents,
-    StatContribution, StatGroup, StatValue, UpgradeCurrency, UpgradeDesign, UpgradeXpRules,
-    module_save_xp,
+    Amount, ComposedStats, DesignParts, MissionGroup, MissionTerm, ModularPlane, ModuleConversion, ModuleDesign,
+    ModuleXpRules, ResourcePool, StatComponents, StatContribution, StatGroup, StatValue, UpgradeCurrency,
+    UpgradeDesign, UpgradeXpRules, module_save_xp,
 };
 
 pub use groups::{GROUPS_DIRECTORY, Group, Groups};
@@ -107,12 +107,14 @@ pub fn equipment_pool_roster(database: &Database) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
-pub fn mission_mask(name: &[u8]) -> u32 {
+pub fn mission_mask(name: &[u8]) -> Result<u32, String> {
     let name = c_string(name);
-    engine_executable::executable_tables::required(engine_executable::executable_tables::auxiliary_part(|tables| &tables.equipment_missions))
+    engine_executable::executable_tables::auxiliary_part(|tables| &tables.equipment_missions)
+        .map_err(|withheld| format!("The game's air missions are not known: {withheld}"))?
         .iter()
         .find(|(known, _)| known.as_bytes().eq_ignore_ascii_case(name))
-        .map_or(0, |(_, mask)| *mask)
+        .map(|(_, mask)| *mask)
+        .ok_or_else(|| format!("{} is not an air mission of this game build", String::from_utf8_lossy(name)))
 }
 
 fn single_value_field(keyword: &[u8]) -> bool {
