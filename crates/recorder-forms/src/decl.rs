@@ -97,7 +97,7 @@ pub const DECLS: &[Decl] = &[
     decl("naval.battle-details", Shape::Log, Carry::Concatenate, &["place"]),
     decl("naval.sinkings-log", Shape::Log, Carry::None, &["ship", "class", "sea_zone", "cause"]),
     decl("politics.feed", Shape::Log, Carry::Concatenate, &["date", "event"]),
-    decl("politics.decisions", Shape::Log, Carry::Concatenate, &["decision", "category", "place", "token"]),
+    decl("politics.decisions", Shape::Log, Carry::Concatenate, &["decision", "category", "place", "token", "price"]),
     decl("politics.event-choices", Shape::Log, Carry::None, &["event", "option", "description", "letter", "token"]),
     decl("production.construction-log", Shape::Log, Carry::None, &["building", "place"]),
     decl("production.spending", Shape::Points, Carry::None, SPENDING_DISPLAY),

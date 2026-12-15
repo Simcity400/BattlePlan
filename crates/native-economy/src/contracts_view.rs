@@ -5,9 +5,10 @@ use widget_data::Direction;
 use widget_data::model::Valid;
 use widget_models::table::TableModel;
 
+use crate::parties::Party;
 use crate::contracts::CONTRACTS;
 
-const READS: &[Read] = &[Read { dataset: &CONTRACTS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &CONTRACTS, params: &[] }, views::series::LABELS];
 
 const LOOK: TableLook = TableLook {
     who: "Seller",
@@ -32,7 +33,7 @@ const LOOK: TableLook = TableLook {
 };
 
 fn contracts_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    table(&LOOK, options, state, population, beside, hour)
+    table(&LOOK, options, &crate::parties::kept(state, options, beside, &[Party::Own, Party::Partner { name: "buyer", art: "buyer-art" }]), population, beside, hour)
 }
 
 pub static CONTRACTS_VIEW: View = View {
@@ -43,7 +44,7 @@ pub static CONTRACTS_VIEW: View = View {
     label: "Contracts",
     family: Family::Table,
     reads: READS,
-    options: &[],
+    options: &[views::common::COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(contracts_table)),
 };

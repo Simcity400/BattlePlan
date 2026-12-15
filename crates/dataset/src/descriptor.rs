@@ -40,13 +40,14 @@ pub struct ColumnSpec {
     pub scale: Scale,
     pub indexed: bool,
     pub words: Option<Words>,
+    pub parent_only: bool,
 }
 
 pub type Words = fn(&str) -> Option<String>;
 
 impl ColumnSpec {
     pub const fn new(key: &'static str, kind: CellKind, meaning: &'static str) -> Self {
-        Self { key, label: key, kind, unit: None, meaning, family: false, decimals: 0, scale: Scale::ONE, indexed: false, words: None }
+        Self { key, label: key, kind, unit: None, meaning, family: false, decimals: 0, scale: Scale::ONE, indexed: false, words: None, parent_only: false }
     }
 
     pub const fn decimals(self, decimals: u8) -> Self {
@@ -75,6 +76,10 @@ impl ColumnSpec {
 
     pub const fn indexed(self) -> Self {
         Self { indexed: true, ..self }
+    }
+
+    pub const fn parent_only(self) -> Self {
+        Self { parent_only: true, ..self }
     }
 
     pub const fn words(self, words: Words) -> Self {

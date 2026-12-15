@@ -1,16 +1,16 @@
 use super::*;
 use native_politics::feed_view::{FeedEntry, FeedIndex};
 
-struct Read<'a> {
-    reader: &'a Reader,
-    line: &'a Line,
-    generation: &'a Generation,
-    form: &'a LogForm,
-    hour: i32,
+pub(super) struct Read<'a> {
+    pub(super) reader: &'a Reader,
+    pub(super) line: &'a Line,
+    pub(super) generation: &'a Generation,
+    pub(super) form: &'a LogForm,
+    pub(super) hour: i32,
 }
 
 impl Read<'_> {
-    fn scan(&self, pieces: Vec<Piece>, mut visit: impl FnMut(usize, RunId, &recording::LogRow, &[Cell<'static>]) -> Result<(), Refusal>) -> Result<(), Refusal> {
+    pub(super) fn scan(&self, pieces: Vec<Piece>, mut visit: impl FnMut(usize, RunId, &recording::LogRow, &[Cell<'static>]) -> Result<(), Refusal>) -> Result<(), Refusal> {
         let at = at_of(self.reader, self.line, self.hour);
         let table = TableId::Form(self.form.index);
         for piece in pieces {
@@ -33,6 +33,10 @@ impl Read<'_> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn amended(&self, since: i32) -> Result<bool, Refusal> {
+        Ok(self.amended_rows(since + 1..=self.hour)?.is_none_or(|rows| !rows.is_empty()))
     }
 
     fn amended_rows(&self, range: std::ops::RangeInclusive<i32>) -> Result<Option<Vec<(RunId, u64)>>, Refusal> {
@@ -98,7 +102,7 @@ impl Read<'_> {
             let replacement = match held.row(0) {
                 Some((row, cells)) if !self.form.hidden(cells)? => {
                     let o = self.form.occurrence(row, cells, self.hour, false)?;
-                    if o.matches(ask.filter.as_ref()) { FeedEntry::of(source, &o) } else { None }
+                    if o.matches(ask.filter.as_ref()) && self.form.admits(&ask.sift, row, cells, self.hour, &o)? { FeedEntry::of(source, &o) } else { None }
                 }
                 _ => None,
             };
@@ -130,7 +134,7 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
         (rows, gaps)
     };
     let mut page_reusable = false;
-    let prev_match = prev.filter(|c| c.page.ask.filter == ask.filter && c.feed.is_some());
+    let prev_match = prev.filter(|c| c.page.ask.filter == ask.filter && c.page.ask.sift == ask.sift && c.feed.is_some());
     let index = if let Some(cursor) = prev_match
         && let Some(prior) = cursor.feed.as_ref()
     {
@@ -149,7 +153,7 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
                             read.scan(added, |source, _, row, cells| {
                                 if !form.hidden(cells)? {
                                     let o = form.occurrence(row, cells, hour, false)?;
-                                    if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
+                                    if o.matches(ask.filter.as_ref()) && form.admits(&ask.sift, row, cells, hour, &o)? && let Some(entry) = FeedEntry::of(source, &o) {
                                         fresh.push(entry);
                                     }
                                 }
@@ -188,7 +192,7 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
                     read.scan(pieces(&births, 0, u64::MAX), |source, _, row, cells| {
                         if !form.hidden(cells)? {
                             let o = form.occurrence(row, cells, hour, false)?;
-                            if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
+                            if o.matches(ask.filter.as_ref()) && form.admits(&ask.sift, row, cells, hour, &o)? && let Some(entry) = FeedEntry::of(source, &o) {
                                 fresh.push(entry);
                             }
                         }
@@ -201,7 +205,7 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
                     read.scan(pieces(&births, 0, u64::MAX), |source, _, row, cells| {
                         if !form.hidden(cells)? {
                             let o = form.occurrence(row, cells, hour, false)?;
-                            if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
+                            if o.matches(ask.filter.as_ref()) && form.admits(&ask.sift, row, cells, hour, &o)? && let Some(entry) = FeedEntry::of(source, &o) {
                                 fresh.push(entry);
                             }
                         }
@@ -226,7 +230,7 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
                     read.scan(pieces(&births, 0, u64::MAX), |source, _, row, cells| {
                         if !form.hidden(cells)? {
                             let o = form.occurrence(row, cells, hour, false)?;
-                            if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
+                            if o.matches(ask.filter.as_ref()) && form.admits(&ask.sift, row, cells, hour, &o)? && let Some(entry) = FeedEntry::of(source, &o) {
                                 fresh.push(entry);
                             }
                         }
@@ -241,7 +245,7 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
         read.scan(pieces(&births, 0, u64::MAX), |source, _, row, cells| {
             if !form.hidden(cells)? {
                 let o = form.occurrence(row, cells, hour, false)?;
-                if o.matches(ask.filter.as_ref()) && let Some(entry) = FeedEntry::of(source, &o) {
+                if o.matches(ask.filter.as_ref()) && form.admits(&ask.sift, row, cells, hour, &o)? && let Some(entry) = FeedEntry::of(source, &o) {
                     fresh.push(entry);
                 }
             }
@@ -272,5 +276,5 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
     let shown: Vec<_> = gaps.iter().filter(|run| run.last >= from && run.first <= through).cloned().collect();
     let light = shown.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
     let page = Page { hour, ask: ask.clone(), total, bounded: !gaps.is_empty(), rows, gaps: shown, light, cost: Cost::default() };
-    Ok(LogCursor { hour, births, page, found: Vec::new(), gaps, total, head, tally: None, feed: Some(index) })
+    Ok(LogCursor { hour, births, page, found: Vec::new(), gaps, total, head, tally: None, feed: Some(index), sifted: None })
 }

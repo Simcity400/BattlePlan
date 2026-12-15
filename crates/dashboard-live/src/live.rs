@@ -347,7 +347,7 @@ impl Live {
                     }
                     Windowed::Log(decl, registration) => guarded_window(&ask.instance, ask.at.hour, || {
                         let mut scope = ask.scope.clone();
-                        if let Some(log) = scope.log.as_mut().filter(|log| log.feed_kinds.is_some()) {
+                        if let Some(log) = scope.log.as_mut().filter(|log| log.feed_kinds.is_some() || !log.sift.is_plain()) {
                             log.offset = 0;
                         }
                         let cacheable = scope.log.as_ref().is_some_and(|log| log.offset == 0);

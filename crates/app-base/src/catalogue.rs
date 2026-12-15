@@ -73,6 +73,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
         views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
         views::OptionKind::Keys => OptionKind::Keys,
+        views::OptionKind::Text { max } => OptionKind::Text { max },
         views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
     };
     let when = spec.kind.when().map(|when| When {
@@ -852,7 +853,8 @@ fn spans_time(program: views::Program) -> bool {
 
 pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
     if view.ranked() || matches!(view.family, views::Family::Breakdown | views::Family::Flow) {
-        return vec![TimeKind::Follow, TimeKind::Pin];
+        let from_a_start = view.family == views::Family::Breakdown && view.starts().contains(&true);
+        return if from_a_start { vec![TimeKind::Follow, TimeKind::Pin, TimeKind::Range] } else { vec![TimeKind::Follow, TimeKind::Pin] };
     }
     let mut kinds = vec![TimeKind::Follow];
     if !follows_and_pins(view) {
@@ -949,6 +951,7 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
             OptionValue::Countries(countries) => views::OptionValue::Countries(countries.iter().map(|tag| Arc::from(tag.as_str())).collect()),
             OptionValue::Row(key) => views::OptionValue::Row(key.as_deref().map(Arc::from)),
             OptionValue::Rows(keys) => views::OptionValue::Rows(keys.iter().map(|key| Arc::from(key.as_str())).collect()),
+            OptionValue::Text(text) => views::OptionValue::Text(Arc::from(text.as_str())),
         };
         (name.clone(), value)
     });
@@ -1132,6 +1135,11 @@ mod tests {
     fn a_line_view_offers_its_live_windows_in_the_time_menu_and_reads_them_only_while_live() {
         use app_state::layout::{OptionKind, OptionValue, TimeKind, TimeMode};
         let built = super::build();
+        for (kind, view) in [("dockyard-spending", "parts"), ("military-factory-spending", "ring"), ("construction-spending", "parts")] {
+            let entry = built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).unwrap();
+            let ranged = kind != "construction-spending";
+            assert_eq!(entry.times.contains(&TimeKind::Range), ranged, "{kind}/{view}: a breakdown offers a Date Range only when it reads its start");
+        }
         let lines: Vec<_> = built.views.iter().filter(|entry| entry.options.iter().any(|option| option.name == views::chart::WINDOW.name)).collect();
         let kinds: std::collections::BTreeSet<&str> = lines.iter().map(|entry| entry.view.kind.as_str()).collect();
         let lined = ["air-force-size", "air-kills-losses", "army-size", "command-power", "equipment-produced", "factories", "naval-losses", "navy-size", "nuclear-arsenal", "occupation-trend", "political-power", "raid-tally", "ships-produced", "stability", "territory"];

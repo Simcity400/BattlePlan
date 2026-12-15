@@ -185,9 +185,9 @@ pub static NAVAL_BATTLES: View = View {
     label: "Log",
     family: Family::Table,
     reads: READS,
-    options: &[COUNTRY],
+    options: &[views::log::SEARCH, COUNTRY],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: battles_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: battles_table, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]
@@ -234,7 +234,7 @@ mod tests {
         let ic = Cell::Value(Value::known(Fixed::from_i64(350_000, FIXED5).unwrap()));
         let page = Page {
             hour: 10,
-            ask: Ask { offset: 0, limit: 10, filter: None },
+            ask: Ask { offset: 0, limit: 10, filter: None, sift: Default::default() },
             total: 1,
             bounded: false,
             gaps: Vec::new(),

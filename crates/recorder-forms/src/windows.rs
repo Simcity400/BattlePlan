@@ -22,7 +22,9 @@ use crate::streams::{ID as SPAN_ID, LANE};
 use crate::{CHILDREN, cells, form_name};
 
 mod feed;
+mod sifted;
 pub use feed::feed_page;
+pub use sifted::sifted_page;
 
 pub const FILTER_NOT_STORED: &str = "log filter not stored";
 pub const WITHHELD: &str = "withheld";
@@ -158,7 +160,7 @@ impl LogForm {
         self.child_fields
             .iter()
             .map(|field| {
-                let field = field.ok_or_else(|| damaged(self.name, "a child column the form does not keep"))?;
+                let Some(field) = *field else { return Ok(widget_data::model::Cell::Empty) };
                 let held = cells.get(usize::from(first + field)).and_then(bytes).ok_or_else(|| damaged(self.name, "a cell with no bytes"))?;
                 cells::cell(held).map_err(|why| damaged(self.name, format!("{why:?}")))
             })
@@ -225,6 +227,13 @@ impl LogForm {
             return Ok(false);
         }
         Ok(naming.hidden(&self.facts, self.name_key(cells, FIRST_CELL)?.as_ref()))
+    }
+
+    fn admits(&self, sift: &dataset::log_sift::Sift, row: &recording::LogRow, cells: &[Cell<'static>], asked: i32, shallow: &Occurrence) -> Result<bool, Refusal> {
+        if sift.search.is_none() {
+            return Ok(sift.admits(&shallow.cells));
+        }
+        Ok(sift.admits(&self.occurrence(row, cells, asked, true)?.cells))
     }
 
     fn occurrence(&self, row: &recording::LogRow, cells: &[Cell<'static>], asked: i32, include_children: bool) -> Result<Occurrence, Refusal> {
@@ -346,6 +355,7 @@ pub struct LogCursor {
     pub head: i32,
     pub tally: Option<Tally>,
     feed: Option<Arc<native_politics::feed_view::FeedIndex>>,
+    sifted: Option<Arc<sifted::SiftIndex>>,
 }
 
 fn piece_row_count(pieces: &[Piece]) -> u64 {
@@ -675,6 +685,9 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
 #[expect(clippy::too_many_arguments, reason = "incremental log paging takes the reader, line, generation, form, hour, ask, prior cursor and whether child rows are wanted")]
 pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, prev: Option<&LogCursor>, include_children: bool) -> Result<LogCursor, Refusal> {
     let include_children = include_children || form.name == native_world::threat_events::THREAT_EVENTS.name;
+    if !ask.sift.is_plain() {
+        return sifted_page(reader, line, generation, form, hour, ask, prev, include_children);
+    }
     if let Some(prev) = prev
         && ask.offset == 0
         && prev.page.ask == *ask
@@ -691,6 +704,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                 head: prev.head,
                 tally: prev.tally.clone(),
                 feed: None,
+                sifted: None,
             });
         }
         let index = TableId::Form(form.index);
@@ -963,7 +977,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                     let light = shown_gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
                     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
                     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps: shown_gaps, light, cost: Cost::default() };
-                    return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally, feed: None });
+                    return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally, feed: None, sifted: None });
                 }
             }
         }
@@ -972,6 +986,9 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
 }
 
 pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask) -> Result<Page, Refusal> {
+    if !ask.sift.is_plain() {
+        return sifted_page(reader, line, generation, form, hour, ask, None, true).map(|cursor| cursor.page);
+    }
     Ok(page_fresh(reader, line, generation, form, hour, ask, true, None)?.page)
 }
 
@@ -1112,7 +1129,7 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
     let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps, light, cost: Cost::default() };
-    Ok(LogCursor { hour, births, page, found, gaps: all_gaps, total, head, tally, feed: None })
+    Ok(LogCursor { hour, births, page, found, gaps: all_gaps, total, head, tally, feed: None, sifted: None })
 }
 
 fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<(), Refusal> {

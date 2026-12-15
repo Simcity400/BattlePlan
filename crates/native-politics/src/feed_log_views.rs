@@ -1,8 +1,12 @@
+use std::sync::Arc;
+
 use dataset::log::Filter;
 use dataset::log_read::Page;
+use dataset::log_sift::{Keep, Sift, Vacant, Word};
 use dataset::rows::reason;
 use views::common::COUNTRY as CHOSEN;
-use views::log::LogProgram;
+use views::log::{LogProgram, REVERSED, SEARCH, Sort};
+use views::table::kinds;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
 use widget_data::date::{format_date_time, format_day};
@@ -28,6 +32,97 @@ const NOT_A_READING: &str = "The log holds no reading here";
 const HOURS_PER_DAY: i64 = 24;
 
 pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
+
+const fn shown_on(name: &'static str, label: &'static str) -> OptionSpec {
+    OptionSpec { name, label, kind: OptionKind::Toggle { default: true } }
+}
+
+pub const STATUSES: [(OptionSpec, &[&str]); 7] = [
+    (shown_on(kinds::ACTIVE, "Active"), &[feed_logs::ACTIVE]),
+    (shown_on(kinds::AVAILABLE, "Available"), &[feed_logs::AVAILABLE_WORD]),
+    (shown_on(kinds::COMPLETED, "Completed"), &[feed_logs::TAKEN, feed_logs::DONE]),
+    (shown_on(kinds::FAILED, "Failed"), &[feed_logs::FAILED_WORD]),
+    (shown_on(kinds::CANCELLED, "Cancelled"), &[feed_logs::CANCELLED_WORD, feed_logs::ABORTED_WORD]),
+    (shown_on(kinds::TIMED_OUT, "Timed Out"), &[feed_logs::TIMED_OUT_WORD]),
+    (shown_on(kinds::REMOVED, "Removed"), &[feed_logs::REMOVED_WORD]),
+];
+
+pub const EVENT_KINDS: [(OptionSpec, &str); 2] = [(shown_on(kinds::COUNTRY_EVENTS, "Country Events"), COUNTRY_EVENT), (shown_on(kinds::WORLD_NEWS, "News Events"), NEWS_EVENT)];
+
+pub const AWAITING_ONLY: OptionSpec = OptionSpec { name: "awaiting", label: "Awaiting Choice Only", kind: OptionKind::Toggle { default: false } };
+
+pub const DECISION_ORDER: OptionSpec = OptionSpec {
+    name: views::log::ORDER,
+    label: "Sort By",
+    kind: OptionKind::Choice { choices: &[(views::log::DATE, "Date"), ("country", "Country"), ("decision", "Decision"), ("cost", "Cost"), ("status", "Status")], default: views::log::DATE },
+};
+
+pub const CHOICE_ORDER: OptionSpec = OptionSpec {
+    name: views::log::ORDER,
+    label: "Sort By",
+    kind: OptionKind::Choice { choices: &[(views::log::DATE, "Date"), ("country", "Country"), ("event", "Event"), ("choice", "Choice")], default: views::log::DATE },
+};
+
+const DECISION_SORTS: &[Sort] = &[
+    Sort { choice: views::log::DATE, shown: "date", stored: decision::DATE, descending: true, countries: false },
+    Sort { choice: "country", shown: "countries", stored: decision::ACTOR, descending: false, countries: true },
+    Sort { choice: "decision", shown: "decision", stored: decision::NAME, descending: false, countries: false },
+    Sort { choice: "cost", shown: "cost", stored: decision::PP_COST, descending: true, countries: false },
+    Sort { choice: "status", shown: "status", stored: decision::STATUS, descending: false, countries: false },
+];
+
+const CHOICE_SORTS: &[Sort] = &[
+    Sort { choice: views::log::DATE, shown: "date", stored: choice::DATE, descending: true, countries: false },
+    Sort { choice: "country", shown: "country", stored: choice::RECEIVER, descending: false, countries: true },
+    Sort { choice: "event", shown: "event", stored: choice::NAME, descending: false, countries: false },
+    Sort { choice: "choice", shown: "choice", stored: choice::OPTION, descending: false, countries: false },
+];
+
+const DECISION_OPTIONS: &[OptionSpec] = &[
+    SEARCH,
+    CHOSEN,
+    STATUSES[0].0,
+    STATUSES[1].0,
+    STATUSES[2].0,
+    STATUSES[3].0,
+    STATUSES[4].0,
+    STATUSES[5].0,
+    STATUSES[6].0,
+    DECISION_ORDER,
+    REVERSED,
+    ARTWORK,
+];
+
+const CHOICE_OPTIONS: &[OptionSpec] = &[SEARCH, CHOSEN, EVENT_KINDS[0].0, EVENT_KINDS[1].0, AWAITING_ONLY, CHOICE_ORDER, REVERSED, ARTWORK];
+
+fn kept<'a>(options: &Options, column: usize, offered: impl ExactSizeIterator<Item = (&'a OptionSpec, &'a [&'a str])>, unknown: Option<&str>) -> Option<Keep> {
+    let total = offered.len();
+    let on: Vec<(&str, &[&str])> = offered.filter(|(spec, _)| options.toggle(spec.name)).map(|(spec, words)| (spec.name, words)).collect();
+    let column = u8::try_from(column).ok()?;
+    let not_recorded = unknown.is_some_and(|name| on.iter().any(|(held, _)| *held == name));
+    let words = on.iter().flat_map(|(_, words)| words.iter()).map(|word| Word::Text(Arc::from(*word))).chain(not_recorded.then_some(Word::NotRecorded));
+    (on.len() < total).then(|| Keep::new(column, words))
+}
+
+fn decision_sift(options: &Options, beside: &Beside<'_>) -> Sift {
+    let mut sift = views::log::searched(options, beside);
+    sift.keep.extend(kept(options, decision::STATUS, STATUSES.iter().map(|(spec, words)| (spec, *words)), Some(kinds::ACTIVE)));
+    sift.order = views::log::ordered(DECISION_SORTS, options, beside).map(|order| match u8::try_from(decision::PRICE) {
+        Ok(price) if order.column == decision::PP_COST as u8 => order.vacant(Vacant::Column(price)),
+        _ => order,
+    });
+    sift
+}
+
+fn choice_sift(options: &Options, beside: &Beside<'_>) -> Sift {
+    let mut sift = views::log::searched(options, beside);
+    sift.keep.extend(kept(options, choice::KIND, EVENT_KINDS.iter().map(|(spec, word)| (spec, std::slice::from_ref(word))), None));
+    if options.toggle(AWAITING_ONLY.name) {
+        sift.keep.extend(u8::try_from(choice::OPTION).ok().map(|column| Keep::new(column, [Word::NotApplicable(Arc::from(feed_logs::AWAITING))])));
+    }
+    sift.order = views::log::ordered(CHOICE_SORTS, options, beside);
+    sift
+}
 
 const DECISION_READS: &[Read] = &[Read { dataset: &DECISIONS, params: &[] }, LABELS];
 const CHOICE_READS: &[Read] = &[Read { dataset: &CHOICES, params: &[] }, LABELS];
@@ -97,6 +192,8 @@ fn hour_of(cell: &Cell, born: i32) -> i32 {
     }
 }
 
+const COOLDOWN: &str = "Cooldown";
+
 fn status(cell: &Cell) -> Status {
     let word = text(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
@@ -106,7 +203,7 @@ fn status(cell: &Cell) -> Status {
         Some(feed_logs::FAILED_WORD) => (StatusMark::Cross, Tone::Negative),
         Some(feed_logs::ABORTED_WORD | feed_logs::CANCELLED_WORD | feed_logs::TIMED_OUT_WORD) => (StatusMark::Cross, Tone::Grey),
         Some(feed_logs::REMOVED_WORD) => (StatusMark::Dash, Tone::Grey),
-        Some(feed_logs::REENABLE_COOLDOWN_WORD) => (StatusMark::Outline, Tone::Grey),
+        Some(feed_logs::REENABLE_COOLDOWN_WORD) => return Status { word: known(COOLDOWN), mark: StatusMark::Outline, tone: Tone::Grey },
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
@@ -242,6 +339,14 @@ fn cost(pp: &Cell, cp: &Cell) -> TextValue {
     }
 }
 
+fn priced(paid: TextValue, price: Option<&Cell>) -> TextValue {
+    let shown = match (&paid, price) {
+        (TextValue::NotApplicable(_), Some(Cell::Value(value))) => value.exact().filter(|amount| !amount.is_zero()).and_then(|amount| format_shown(amount, &Format::Amount).ok()),
+        _ => None,
+    };
+    shown.map_or(paid, |amount| known(&format!("{amount} PP")))
+}
+
 fn word_of(cell: &Cell) -> Option<&str> {
     match cell {
         Cell::Text(TextValue::Known(text) | TextValue::Partial { text, .. }) => Some(text.as_str()),
@@ -315,12 +420,13 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let date = t.date("date", "Date").keep().id();
     let name = t.who("decision", "Decision").keep().id();
     let state = t.status("status", "Status").keep().id();
-    let category = t.text("category", "Category").id();
+    let category = t.text("category", "Category").inapplicable("").id();
     let countries = t.flags("countries", "Countries").id();
-    let place = t.text("place", "Place").id();
-    let left = t.figure_as("left", "Days Left", Format::Integer, Kind::Track).id();
-    let spent = t.text("cost", "Cost").id();
+    let place = t.text("place", "Place").inapplicable("").id();
+    let left = t.figure_as("left", "Days Left", Format::Integer, Kind::Track).inapplicable("").id();
+    let spent = t.text("cost", "Cost").inapplicable("").id();
     t.title(DECISIONS.title);
+    views::log::stored(&mut t, DECISION_SORTS, options);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
@@ -344,7 +450,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
             .text(place, text(&cells[decision::PLACE]))
             .status(state, status(&cells[decision::STATUS]))
             .figure(left, Figure { bar, ..Figure::of(left_value) })
-            .text(spent, cost(&cells[decision::PP_COST], &cells[decision::CP_COST]))
+            .text(spent, priced(cost(&cells[decision::PP_COST], &cells[decision::CP_COST]), cells.get(decision::PRICE)))
             .tips(decision_tips(o, hour));
         if !o.children.is_empty() {
             r.branch();
@@ -408,10 +514,10 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").keep().id();
-    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::NO_CHOICE)).id();
-    let description = t.text("description", "Description").inapplicable(feed_logs::NOT_WRITTEN_WORD).id();
+    let resolved = t.date("resolved", "Resolved").inapplicable("").id();
     let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);
+    views::log::stored(&mut t, CHOICE_SORTS, options);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
@@ -447,16 +553,14 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .who(kind, who_item(text(&cells[choice::KIND]), art_of(&cells[choice::ART]).filter(|_| artwork)))
             .flags(country, parties)
             .text(option, lettered(&cells[choice::LETTER], picked))
-            .text(description, text(&cells[choice::DESCRIPTION]))
             .tips(tips);
         let r = match event_shown(cells, &state, &labels) {
             Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, "Event", &shown.subject()),
             None => r,
         };
-        let r = match (&state, &cells[choice::RESOLVED]) {
-            (ChoiceState::Chosen { at } | ChoiceState::Expired { at }, _) => r.date(resolved, Value::known(widget_data::Fixed::integer(i128::from(*at)))),
-            (_, Cell::Value(absent)) => r.date(resolved, absent.clone()),
-            _ => r,
+        let r = match &state {
+            ChoiceState::Chosen { at } | ChoiceState::Expired { at } => r.date(resolved, Value::known(widget_data::Fixed::integer(i128::from(*at)))),
+            _ => r.date(resolved, Value::NotApplicable(reason(feed_logs::NO_CHOICE))),
         };
         if !o.children.is_empty() {
             r.branch();
@@ -470,7 +574,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 .who(kind, Who::new(text(&child.cells[choice::KIND])))
                 .flags(country, Vec::new())
                 .text(option, text(&child.cells[choice::OPTION]))
-                .text(description, text(&child.cells[choice::DESCRIPTION]));
+                .date(resolved, Value::NotApplicable(reason(feed_logs::NO_CHOICE)));
         }
     }
     t.counted(page.total, "Event", "Events");
@@ -490,9 +594,9 @@ pub static DECISIONS_VIEW: View = View {
     label: "Table",
     family: Family::Table,
     reads: DECISION_READS,
-    options: &[CHOSEN, ARTWORK],
+    options: DECISION_OPTIONS,
     choose: None,
-    program: Program::Log(LogProgram { project: decisions_table, filter: decision_filter }),
+    program: Program::Log(LogProgram { project: decisions_table, filter: decision_filter, sift: decision_sift }),
 };
 
 pub static CHOICES_VIEW: View = View {
@@ -503,7 +607,7 @@ pub static CHOICES_VIEW: View = View {
     label: "Table",
     family: Family::Table,
     reads: CHOICE_READS,
-    options: &[CHOSEN, ARTWORK],
+    options: CHOICE_OPTIONS,
     choose: None,
-    program: Program::Log(LogProgram { project: choices_table, filter: choice_filter }),
+    program: Program::Log(LogProgram { project: choices_table, filter: choice_filter, sift: choice_sift }),
 };

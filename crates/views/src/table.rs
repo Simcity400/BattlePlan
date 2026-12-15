@@ -86,8 +86,16 @@ pub mod kinds {
     pub const LEFT_FACTION: &str = "leftFaction";
     pub const BECAME_SUBJECT: &str = "becameSubject";
     pub const GUARANTEED: &str = "guaranteed";
+    pub const ACTIVE: &str = "active";
+    pub const AVAILABLE: &str = "available";
+    pub const COMPLETED: &str = "completed";
+    pub const FAILED: &str = "failed";
+    pub const CANCELLED: &str = "cancelled";
+    pub const TIMED_OUT: &str = "timedOut";
+    pub const REMOVED: &str = "removed";
 
     pub const SECTIONS: &[(&str, &[&str])] = &[
+        ("Status", &[ACTIVE, AVAILABLE, COMPLETED, FAILED, CANCELLED, TIMED_OUT, REMOVED]),
         ("Events", &[COUNTRY_EVENTS, WORLD_NEWS, AIR_ACE_EVENTS]),
         ("War And Peace", &[WAR_DECLARED, WAR_STARTED, JOINED_WAR, CAPITULATED, ANNEXED, CEASED_TO_EXIST, PEACE, PEACE_CONFERENCE, STATE_TRANSFERRED, RELEASED, CIVIL_WAR, NUCLEAR_STRIKE]),
         ("Diplomacy And Factions", &[JOINED_FACTION, LEFT_FACTION, BECAME_SUBJECT, GUARANTEED]),

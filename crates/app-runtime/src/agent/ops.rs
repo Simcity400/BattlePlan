@@ -746,6 +746,7 @@ impl Operator<'_> {
             views::OptionKind::Country => OptionValue::Country(Some(text.to_uppercase())),
             views::OptionKind::Countries => OptionValue::Countries(text.split(',').map(|tag| tag.trim().to_uppercase()).filter(|tag| !tag.is_empty()).collect()),
             views::OptionKind::Row(_) => OptionValue::Row(if none { None } else { Some(text.to_owned()) }),
+            views::OptionKind::Text { max } => OptionValue::Text(if none { String::new() } else { Some(text.to_owned()).filter(|text| text.chars().count() <= usize::from(*max))? }),
             views::OptionKind::Rows(_) | views::OptionKind::Keys | views::OptionKind::Shown { .. } => return None,
         })
     }
@@ -759,6 +760,7 @@ impl Operator<'_> {
             views::OptionKind::Country => json!(["TAG", "none"]),
             views::OptionKind::Countries => json!(["TAG,TAG,…"]),
             views::OptionKind::Row(_) => json!(["a row key", "none"]),
+            views::OptionKind::Text { max } => json!([format!("text of up to {max} characters"), "none"]),
             views::OptionKind::Rows(_) | views::OptionKind::Keys | views::OptionKind::Shown { .. } => json!(["set through the widget's menu"]),
         }
     }

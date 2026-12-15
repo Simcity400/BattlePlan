@@ -910,15 +910,16 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     let cooldown = t.figure("cooldown", "Cooldown", Format::Integer).id();
     let stats = t.figure("soft", "Soft Attack", Format::Integer).id();
     let width = t.figure("width", "Width", Format::Integer).id();
+    let target = t.figure("target", "Target", Format::Integer).inapplicable("").id();
     let logo = t.mark("logo", "Company").id();
     let rank = t.mark("rank", "Priority").inapplicable("Default").id();
-    t.row("all").who(name, Who::named("Every Deal")).value(terms, Value::NotApplicable(reason("A group has no terms"))).value(cooldown, Value::NotApplicable(reason("A group has no cooldown"))).value(stats, Value::NotApplicable(reason("A group has no stats"))).value(width, Value::NotApplicable(reason("A group has no width"))).branch();
+    t.row("all").who(name, Who::named("Every Deal")).value(terms, Value::NotApplicable(reason("A group has no terms"))).value(cooldown, Value::NotApplicable(reason("A group has no cooldown"))).value(stats, Value::NotApplicable(reason("A group has no stats"))).value(width, Value::NotApplicable(reason("A group has no width"))).value(target, Value::NotApplicable(reason("No target"))).branch();
     for (key, deal, term) in [("a", "White Peace", Value::NotApplicable(reason("A white peace has no terms"))), ("b", "Conference", known(3))] {
-        let r = t.row(key).who(name, Who::named(deal)).value(terms, term).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(5)).blank(rank).parent("all");
+        let r = t.row(key).who(name, Who::named(deal)).value(terms, term).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(5)).value(target, Value::NotApplicable(reason("No target"))).blank(rank).parent("all");
         if key == "a" { r.mark(logo, MarkCell::Art(Art::new("logo:a", "A"))) } else { r.blank(logo) };
     }
-    t.row("sum").who(name, Who::named("Every Deal Summed")).value(terms, Value::NotApplicable(reason("A summary has no terms"))).value(cooldown, Value::NotApplicable(reason("A summary has no cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(7)).blank(logo).blank(rank).total();
-    t.row("a1").who(name, Who::named("Ceded State")).value(terms, known(1)).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(2)).blank(logo).blank(rank).parent("a");
+    t.row("sum").who(name, Who::named("Every Deal Summed")).value(terms, Value::NotApplicable(reason("A summary has no terms"))).value(cooldown, Value::NotApplicable(reason("A summary has no cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(7)).value(target, Value::NotApplicable(reason("No target"))).blank(logo).blank(rank).total();
+    t.row("a1").who(name, Who::named("Ceded State")).value(terms, known(1)).value(cooldown, Value::NotApplicable(reason("Not on cooldown"))).value(stats, Value::NotRecorded(reason(unheld))).value(width, known(2)).value(target, Value::NotApplicable(reason("No target"))).blank(logo).blank(rank).parent("a");
     let m = t.build().unwrap().into_model();
     let state = TableState { open: std::sync::Arc::new([(RowKey::from("all"), true)].into_iter().collect()), ..TableState::default() };
     let d = draw(&kit, &m, None, &state, body(700.0, 300.0));
@@ -949,6 +950,7 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).expect("a row with hidden columns has a card");
     assert!(!tip.rows.iter().any(|r| r.label == "Soft Attack"), "a row's hover leaves a folded column to Widget Settings, which already says it: {:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Cooldown" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "Not on cooldown")), "and a hidden column's that does not apply: {:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| r.label == "Target"), "a column whose word for not applying is empty says nothing on hover either, folded or not: {:?}", tip.rows);
     let reading = TableFamily::drawn(&m, &d.layout);
     let said = |fact: &str| reading.iter().find(|x| &*x.subject == "b" && x.fact == fact).map(|x| x.shown);
     assert_eq!((said("soft"), said("cooldown")), (Some(widget_core::Shown::Missing), Some(widget_core::Shown::Withheld)), "and the host's reading still reports each cell in its state");
@@ -2003,7 +2005,7 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
 }
 
 #[test]
-fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_before_it_scrolls() {
+fn at_its_least_width_a_table_wraps_a_long_name_and_hides_kept_columns_last_before_it_scrolls() {
     let kit = Kit::new();
     let base = 60_759_360;
     let mut t = TableBuilder::log(base + 100, None);
@@ -2038,9 +2040,9 @@ fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_be
     assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "the log's name never hides");
     let figured = (300..=600).step_by(10).map(|w| draw(&kit, &m, None, &TableState::default(), body(w as f32, 300.0))).find(|d| d.layout.fit.cols.iter().any(|c| c.column == attackers.index()) && !d.layout.fit.hidden.is_empty()).expect("a width that shows the losses and hides something");
     let row = figured.layout.placed(&RowKey::from("b0")).unwrap();
-    assert_eq!(row.height, kit.styles.table.row_height.get(TableState::default().choices.density(&m)), "a row with figures is one line, never a quiet second line");
-    let lines = row.outs.iter().find(|o| o.column == battle.index()).map(|o| o.marks.iter().filter(|mk| matches!(mk, crate::layout::Mark::Text { .. })).count());
-    assert_eq!(lines, Some(1), "and its long name is cut after a word on that line rather than wrapped onto a second");
+    assert_eq!(row.height, kit.styles.table.media_row_height.get(TableState::default().choices.density(&m)), "a long name beside figures gives the rows a second line");
+    let said: Vec<String> = row.outs.iter().find(|o| o.column == battle.index()).map(|o| o.marks.iter().filter_map(|mk| match mk { crate::layout::Mark::Text { text, .. } => Some(glyphs(text)), _ => None }).collect()).unwrap_or_default();
+    assert!(said.first().is_some_and(|first| first.starts_with("17th")), "a name too long even for two lines keeps at least its first word: {said:?}");
     let tip = tooltip(&m, l, &TableTarget::Row(RowKey::from("b0"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Attacker Losses"), "the card gives the folded column");
     let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
@@ -3057,6 +3059,34 @@ fn a_name_too_long_for_its_column_takes_a_second_line_rather_than_being_cut() {
     assert!(d.layout.placed.iter().all(|p| p.height >= name_h + name_h), "the table takes rows tall enough for two lines");
     let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
     assert!(wide.layout.placed.iter().all(|p| p.height < name_h + name_h) && lines(&wide, "a") == [long], "with room for every name on one line the rows stay one line tall");
+
+    let mut t = TableBuilder::new(1);
+    let named = t.who("d", "Battle").id();
+    let losses = t.pair("c", "Casualties", Format::Integer, ("Attacker", "Defender")).keep().id();
+    t.row("a").who(named, Who::named(long)).pair(losses, known(1_378), known(277), Vec::new());
+    t.row("c").who(named, Who::named("Short")).pair(losses, known(3), known(4), Vec::new());
+    let paired = t.build().unwrap().into_model();
+    let d = draw(&kit, &paired, None, &TableState::default(), body(300.0, 400.0));
+    assert_eq!(lines(&d, "a").join(" "), long, "beside figures too, a long name takes a second line rather than being cut");
+
+    let narrow_ones = Ctx::new(&kit.tokens, &kit.styles, &NarrowOnes, 0);
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 100, None);
+    let date = t.date("date", "Date").id();
+    let named = t.text("n", "Battle").id();
+    let losses = t.pair("c", "Casualties", Format::Integer, ("Attacker", "Defender")).keep().id();
+    let names: Vec<String> = (110..130).chain([208]).map(|n: i32| format!("{n}{} Battle of Madrid", match n % 10 { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" })).collect();
+    for (i, name) in names.iter().enumerate() {
+        t.row(&format!("e{i}")).at(date, base + i as i32).hour(base + i as i32).label(named, name).pair(losses, known(3), known(504), Vec::new());
+    }
+    let log = t.build().unwrap().into_model();
+    for width in [700.0, 1200.0] {
+        let l = TableFamily::layout(&log, None, &TableState::default(), body(width, 800.0), &narrow_ones);
+        for (i, name) in names.iter().enumerate() {
+            let drawn: Vec<(f32, String, bool)> = l.placed(&RowKey::from(format!("e{i}").as_str())).unwrap().all_marks().filter(|(tag, _)| usize::from(*tag) == named.index()).filter_map(|(_, m)| if let Mark::Text { origin, text, .. } = m { Some((origin.y, glyphs(text), text.truncated)) } else { None }).collect();
+            assert!(drawn.iter().all(|(_, _, cut)| !cut) && drawn.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>().join(" ") == *name, "at {width} pt, a name as long in bytes as the names measured but wider in print reads whole: {drawn:?}");
+        }
+    }
 }
 
 #[test]
@@ -5232,13 +5262,15 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
     let drawn_of = |key: &str| -> Option<String> {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let out = row.outs.iter().find(|o| o.column == who.index()).unwrap();
-        out.marks.iter().find_map(|mk| match mk {
-            crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+        let mut lines: Vec<(f32, String)> = out.marks.iter().filter_map(|mk| match mk {
+            crate::layout::Mark::Text { origin, text, .. } => Some((origin.y, text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())),
             _ => None,
-        })
+        }).collect();
+        lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (!lines.is_empty()).then(|| lines.into_iter().map(|(_, line)| line).collect::<Vec<_>>().join(" "))
     };
     assert_eq!(drawn_of("ITA").as_deref(), Some("Italy"), "a country whose name fits keeps it whole");
-    assert!(drawn_of("DRC").is_none_or(|t| t != "DRC" && widget_core::testing::beside_flag(&t, long)), "one too long is cut after a word that tells it apart, or shows its flag alone, never a tag: {:?}", drawn_of("DRC"));
+    assert!(drawn_of("DRC").is_none_or(|t| t != "DRC" && widget_core::testing::beside_flag(&t, long)), "one too long is cut after a word that tells it apart, read over the lines its row has, or shows its flag alone, never a tag: {:?}", drawn_of("DRC"));
     assert!(drawn_of("gun").is_some_and(|g| g.starts_with("Infan") && g != "ITA"), "a row that belongs to a country but names something else keeps its own label, shortened: {:?}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);

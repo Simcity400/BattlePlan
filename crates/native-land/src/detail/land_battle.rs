@@ -1522,7 +1522,7 @@ where
     let mut gaps = Vec::new();
     let wanted = key.encode();
     loop {
-        let page = read(as_of_hour, Ask { offset, limit: 256, filter: filter.clone() })?;
+        let page = read(as_of_hour, Ask { offset, limit: 256, filter: filter.clone(), sift: Default::default() })?;
         if offset == 0 {
             gaps = page.gaps.iter().filter_map(|g| HourSpan::new(g.first, g.last)).collect();
         }
