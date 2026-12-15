@@ -54,7 +54,7 @@ The division designer reads two kinds of country modifier from the country's mod
 
 A sub-unit key whose value reads exactly zero is not written for a country in the census. Most countries hold no such modifier, so this keeps the table near one row per country rather than one per country and sub-unit. A consumer reads an absent sub-unit key as zero only when the same frame holds that country's 0x264 row; without that row the factor is not recorded. A failed read is always written, with its failure. A census that cannot read the sub-unit database or the countries drops the demand with a counted refusal, so the designer names the missing fact instead of guessing it. A recording made before the column reads the key as not recorded.
 
-The division designer's equipment filter also needs each country's available stockpile (`Logistics_GetAvailableEquipmentStockpile`). The daily logistics row holds it only for countries no AI controls (ADR 0309). Recording it for every country needs a reader for `CLogisticsStatus::GetArchetypeTotal` and the supply-system adjustments, and that reader does not exist yet. Until it does, the filter says it could not decide for an AI country.
+The division designer's equipment filter also needs each country's available stockpile (`Logistics_GetAvailableEquipmentStockpile`). The daily logistics row holds it only for countries no AI controls, so `EquipmentAvailability` records whether it is positive for every country, AI included (ADR 0309). A recording made before that table keeps the filter's "could not decide" for an AI country.
 
 ## Preserve production roster order and stored factory totals
 

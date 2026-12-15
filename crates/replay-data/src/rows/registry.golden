@@ -532,3 +532,4 @@
 531 ArmyGroupTotals 104 divisions:I64,strength_raw:I64,manpower:I64
 532 TemperatureContent 32 content:Opaque
 533 CountryEquipmentModules 32 unlocked:U32List,newest:U32List
+534 EquipmentAvailability 64 token:U32,state:U8

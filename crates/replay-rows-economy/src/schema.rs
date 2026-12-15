@@ -990,6 +990,24 @@ typed_codec!(LogisticsEquipmentRow, 64, |row| (row.country as u128) << 32 | row.
     Ok(())
 });
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct EquipmentAvailabilityRow {
+    pub country: u32,
+    pub archetype: u32,
+    pub token: u32,
+    pub state: u8,
+}
+impl EquipmentAvailabilityRow {
+    pub const AVAILABLE: u8 = 1;
+    pub const UNDECIDED: u8 = 2;
+}
+typed_codec!(EquipmentAvailabilityRow, 64, |row| (row.country as u128) << 32 | row.archetype as u128, |key| Self { country: (key >> 32) as u32, archetype: key as u32, ..Default::default() },
+ { 0 => (token): U32, 1 => (state): U8 }, |row| {
+    if !matches!(row.state, Self::AVAILABLE | Self::UNDECIDED) { return Err(invalid("equipment availability state is neither available nor undecided")) }
+    Ok(())
+});
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct VariantBonusSnapshotRow {

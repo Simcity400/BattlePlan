@@ -19,6 +19,7 @@ pub const HULL_SPRITE: usize = 0x118;
 pub const SLOTS: usize = 0x70;
 pub const SLOTS_COUNT: usize = 0x7c;
 pub const FILL_WEIGHT: usize = 0x3b0;
+pub const SUPPLY_TRUCK: usize = 0x44b;
 pub const ARCHETYPE_ID: usize = 0x478;
 pub const ARCHETYPE: usize = 0x538;
 pub const PARENT: usize = 0x540;
@@ -38,6 +39,7 @@ pub const NORMALIZE_SECOND_SELECTOR: u64 = 0x80;
 pub const NORMALIZE_SECOND_CLEAR: u64 = 0x101;
 pub const NORMALIZE_THIRD_SELECTOR: u64 = 0x100;
 pub const SPECIAL_POOL_MASK: u64 = 1;
+pub const TRAIN_MASK: u64 = 1 << 31;
 
 mod category_cache;
 pub use category_cache::CategoryCache;
