@@ -1540,7 +1540,7 @@ mod tests {
         let carrier = vec![("Deck".to_owned(), part(200_000, 0)), ("Hangar".to_owned(), part(0, 150_000))];
         assert_eq!(lines(ranked_sources(CARRIER_SIZE_STAT, true, carrier.clone())), ["Deck 200000", "Hangar 150000"], "carrier size takes its multipliers as plain parts");
         let parts: Vec<StatContribution> = named.iter().map(|(_, part)| part.clone()).collect();
-        assert_eq!(finished_stat(0, &parts), 1_000_000 + 1_600_000 + 450_000 + 300_000 + 160_000 + 200_000, "the equipment's own total: every additive part times one plus every multiplier");
+        assert_eq!(finished_stat(0, &parts), (1_000_000 + 200_000 + 450_000 + 300_000 + 160_000) * 160_000 / 100_000, "the equipment's own total: every additive part times one plus every multiplier, which is also the sum of the ranked lines");
         assert_eq!(finished_stat(CARRIER_SIZE_STAT, &carrier.iter().map(|(_, part)| part.clone()).collect::<Vec<_>>()), 300_000, "carrier size adds its multipliers and keeps whole units");
         let after = vec![("Light Armor".to_owned(), 250_000), ("Nothing".to_owned(), 0), ("Doctrine".to_owned(), 160_000)];
         assert_eq!(
