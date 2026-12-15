@@ -1166,6 +1166,64 @@ fn a_stop_and_a_load_continue_to_the_same_bytes_in_the_cases_of_seed_55288848362
         .unwrap_or_else(|why| panic!("{why}"));
 }
 
+#[test]
+fn a_campaign_start_that_moves_or_goes_unread_continues_after_a_stop_to_the_same_bytes_in_the_cases_ci_shrank() {
+    use dataset::testing::Coverage::{Complete as C, NotRecorded as N, Truncated as T, Unavailable as U};
+    let hour = |ops: Vec<Op>, coverage| HourPlan { recorded: true, ops, coverage };
+    let cases: [(u8, u64, usize, Vec<HourPlan>); 3] = [
+    (4, 14_166_055_916_488_150_989, 10, vec![
+        hour(vec![Op::Unresolved { number: 0, on: true }], [C, C, C, N, C, C, C]),
+        HourPlan { recorded: false, ops: vec![Op::Subject { overlord: 2, subject: 0, on: false }, Op::Hold { slot: 1, number: 2 }], coverage: [C, U, C, C, U, C, C] },
+        hour(Vec::new(), [C, C, C, C, N, C, C]),
+        hour(vec![Op::Twin { slot: 1, on: false }, Op::SubjectRenew { overlord: 0, subject: 1, back: 34 }], [N, C, C, C, C, C, C]),
+        hour(Vec::new(), [C, C, T, C, U, C, C]),
+        hour(Vec::new(), [C, C, N, C, C, C, C]),
+        hour(vec![Op::Factories { slot: 0, military: Some(1) }], [C, C, C, C, U, N, N]),
+        hour(Vec::new(), [C, C, C, C, C, N, C]),
+        hour(vec![Op::Release { slot: 3, number: 2 }], [C, N, C, C, C, C, C]),
+        hour(vec![Op::Factories { slot: 0, military: Some(8) }], [C, U, C, N, C, C, C]),
+        hour(vec![Op::Twin { slot: 3, on: false }], [C; 7]),
+        hour(vec![Op::Release { slot: 2, number: 0 }, Op::Twin { slot: 2, on: true }], [T, C, C, C, C, C, U]),
+        hour(vec![Op::Twin { slot: 1, on: false }], [C, C, C, C, C, N, C]),
+        hour(vec![Op::Factories { slot: 1, military: None }], [C, C, C, C, C, C, N]),
+        hour(vec![Op::SubjectEnds { overlord: 2, subject: 1, after: Some(5) }, Op::Total { slot: 1, battalions: Some(Some(18)) }], [T, C, C, C, C, C, C]),
+        HourPlan { recorded: false, ops: vec![Op::SubjectRenew { overlord: 1, subject: 2, back: 15 }], coverage: [C, U, C, C, C, C, C] },
+    ]),
+    (10, 3_019_088_243_073_888_248, 12, vec![
+        hour(Vec::new(), [C, T, C, U, C, T, C]),
+        hour(Vec::new(), [C, T, T, C, U, C, C]),
+        hour(vec![Op::Hold { slot: 4, number: 2 }], [C; 7]),
+        hour(Vec::new(), [C, C, C, C, C, C, T]),
+        hour(vec![Op::Total { slot: 3, battalions: Some(None) }], [T, C, C, C, C, C, T]),
+        hour(Vec::new(), [C, C, N, C, U, C, C]),
+        hour(vec![Op::Release { slot: 1, number: 0 }], [T, C, C, C, U, U, C]),
+        hour(vec![Op::Factories { slot: 3, military: Some(16) }, Op::Release { slot: 3, number: 0 }], [U, C, C, C, C, C, C]),
+        hour(vec![Op::SubjectRenew { overlord: 2, subject: 3, back: 15 }], [N, C, C, C, T, C, C]),
+        hour(vec![Op::SubjectEnds { overlord: 1, subject: 4, after: None }, Op::TwinFactories { slot: 0, military: Some(19) }], [C, N, C, C, C, C, C]),
+        hour(Vec::new(), [U, N, C, C, C, C, C]),
+        HourPlan { recorded: false, ops: vec![Op::Score { slot: 2, total: Some(Some(12)) }], coverage: [C, C, C, C, N, C, C] },
+        hour(Vec::new(), [C, N, C, C, T, C, C]),
+        hour(vec![Op::Mix { slot: 3, token: 0, battalions: Some(7) }, Op::Total { slot: 4, battalions: Some(Some(19)) }], [N, C, C, C, C, C, C]),
+    ]),
+    (0, 5_746_923_213_297_187_886, 7, vec![
+        hour(vec![Op::TwinFactories { slot: 1, military: Some(10) }], [C, T, T, C, C, C, C]),
+        hour(vec![Op::Hold { slot: 3, number: 0 }], [C, C, U, C, T, C, C]),
+        hour(vec![Op::Score { slot: 3, total: None }, Op::Factories { slot: 4, military: Some(14) }], [C, C, U, C, N, C, C]),
+        hour(Vec::new(), [N, C, C, T, C, C, C]),
+        hour(vec![Op::Subject { overlord: 1, subject: 3, on: true }, Op::TwinFactories { slot: 2, military: Some(19) }], [C; 7]),
+        hour(vec![Op::Factories { slot: 0, military: Some(15) }, Op::Unresolved { number: 0, on: true }], [C, C, C, C, T, C, C]),
+        hour(Vec::new(), [C; 7]),
+        hour(vec![Op::Subject { overlord: 2, subject: 2, on: false }, Op::Release { slot: 3, number: 1 }], [C; 7]),
+        hour(Vec::new(), [C; 7]),
+        hour(vec![Op::SubjectEnds { overlord: 1, subject: 1, after: Some(3) }, Op::SubjectRenew { overlord: 1, subject: 0, back: 26 }], [C; 7]),
+    ]),
+    ];
+    for (start, seed, stop, hours) in cases {
+        let plan = Plan { start, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
+        stopped_and_loaded(&plan, seed, stop).unwrap_or_else(|why| panic!("{why}"));
+    }
+}
+
 fn recorded_hours(count: usize) -> Vec<HourPlan> {
     (0..count).map(|_| HourPlan::recorded(Vec::new())).collect()
 }
