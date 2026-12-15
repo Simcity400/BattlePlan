@@ -667,9 +667,6 @@ fn legend_of(model: &MatrixModel, census: &Census, series: &Dealt<Arc<str>>, cx:
     if census.none {
         entries.push(Entry::key(facts::NONE, Sample::Fill(cx.ink(st.blank_ground))));
     }
-    if census.seen.not_applicable {
-        entries.push(Entry::key(facts::NOT_APPLICABLE, Sample::Outline(cx.ink(st.empty_mark))));
-    }
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
     let unit = ramp.as_ref().and(spec.scale.unit.as_deref()).map(str::to_owned);
     Legend { states: legend::states(&census.seen, false), ramp, unit, entries, states_last: false, open: false }

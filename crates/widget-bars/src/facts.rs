@@ -330,7 +330,7 @@ impl Facts<'_> {
             }
             Shape::Sides { left, right, ratio } => {
                 said.extend([spoken_as(left), spoken_as(right)]);
-                said.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", ratio::named(left.label, right.label), r.text(*decimals))));
+                said.extend(ratio.as_ref().map(|(r, decimals)| r.text(*decimals)).filter(|t| !t.is_empty()).map(|t| format!("{} {t}", ratio::named(left.label, right.label))));
             }
             Shape::Split { ours, theirs, .. } => {
                 said.extend(ours.iter().map(|f| f.text().spoken.clone()));

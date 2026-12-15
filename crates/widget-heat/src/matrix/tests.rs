@@ -191,7 +191,7 @@ fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     assert!(matches!(cells[3].look, CellLook::Ramp { .. }));
     assert!(d.layout.legend.states.iter().all(|e| !e.label.contains("Not Recorded") && !e.label.contains("not recorded")), "a missing cell is not keyed as Not Recorded");
     let keyed = |label: &str| d.layout.legend.entries.iter().find(|e| e.label == label).map(|e| e.look);
-    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Fill(kit.cx().ink(kit.cx().styles.heat_matrix.blank_ground))), Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.empty_mark)))), "none and not applicable are each keyed in their own words: the empty cell, and the outline of a cell not drawn");
+    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Fill(kit.cx().ink(kit.cx().styles.heat_matrix.blank_ground))), None), "none is keyed in its own word, and a pair that does not apply has no key");
     for mode in [scene_style::Mode::Light, scene_style::Mode::Dark] {
         let tokens = scene_style::Tokens::resolve(&scene_style::Theme::built_in(mode), scene_style::Scale::ONE);
         let st = scene_style::FamilyStyles::at(scene_style::Scale::ONE).heat_matrix;
@@ -1137,7 +1137,7 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
     let apart = tip("FRA", "GER").rows;
     assert!(matches!(&apart[..], [r] if r.value == TipValue::NotApplicable(reason("Not at war with each other"))), "a pair the reading does not apply to says so with its reason, never that nothing was recorded: {apart:?}");
     let spoken = |row: &str, column: &str| crate::matrix::facts::cell(&m, m.rows.position(&RowKey::from(row)).unwrap(), column).spoken();
-    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE.to_owned(), crate::matrix::facts::NOT_APPLICABLE.to_owned()), "and speech tells the two apart, saying the key's words");
+    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE.to_owned(), String::new()), "and speech says None for the one and nothing for the other");
     assert!(crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("GER"))).is_none(), "a country's cell with itself has nothing to add, so it shows no card");
     let mut wrong = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     wrong.column("A", Head::named("A"));

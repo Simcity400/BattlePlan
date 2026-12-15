@@ -2926,7 +2926,7 @@ fn printed(f: &Facts<'_>, readout_shown: bool) -> Vec<String> {
         }
         Shape::Sides { left, right, ratio } => {
             let mut sides = vec![format!("{} {}", left.label, left.text().drawn), format!("{} {}", right.label, right.text().drawn)];
-            sides.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", crate::ratio::named(left.label, right.label), r.text(*decimals))));
+            sides.extend(ratio.as_ref().map(|(r, decimals)| r.text(*decimals)).filter(|t| !t.is_empty()).map(|t| format!("{} {t}", crate::ratio::named(left.label, right.label))));
             sides
         }
         Shape::Split { ours, theirs, .. } => {

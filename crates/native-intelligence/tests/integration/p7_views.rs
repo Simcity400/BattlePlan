@@ -179,7 +179,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
         assert!(matches!(side(key, "trailing"), Some(Cell::Text(TextValue::NotApplicable(why))) if why.as_str() == "No Agency"), "{key} has no agency to count operatives for");
     }
     let said = |row: &str| widget_models::heat::matrix_facts::row(&model, model.rows.position(&RowKey::from(row)).unwrap());
-    assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), ("No Agency".to_owned(), 1), "a country with no agency has no operatives to count: its row says so, never that its operatives were not recorded");
+    assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), (String::new(), 1), "a country with no agency has no operatives to count: its row is blank, never a word or that its operatives were not recorded");
     assert_eq!(said("KRR#0").speech(), "Active 3 of 5", "a spy still counts its active operatives");
     assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Active"), "the margin counts every active operative, home and abroad, so it is never read as the cells' sum");
     assert_eq!(model.spec.0.axes.as_ref().map(|a| (&*a.rows, &*a.columns)), Some(("Agency", "Target")), "the matrix says which way it reads");

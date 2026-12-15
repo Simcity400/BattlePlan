@@ -31,14 +31,12 @@ pub const COMPLETED: &str = "Completed Goals";
 pub const MANIFEST_LABEL: &str = "Manifest";
 pub const RESOURCES: &str = "Pooled Resources";
 pub const NONE_POOLED: &str = "None";
-pub const NO_MANIFEST: &str = "None";
 pub const LOGO_LABEL: &str = "Logo";
 pub const WAR: &str = "War";
 pub const SIDE: &str = "Side";
 pub const ONGOING: &str = "Ongoing";
 pub const ENDED: &str = "Ended";
 pub const AS_OF: &str = "As of";
-pub const JOINED: &str = "Joined";
 pub const LEFT: &str = "Left";
 pub const CAPITULATED: &str = "Capitulated";
 pub const MONTH: &str = "Month";
@@ -67,11 +65,13 @@ fn ended(run: &Run) -> TipValue {
 }
 
 fn span_text(first: &Run, last: &Run) -> String {
-    let (from, missing) = begun(first).printed();
-    match last.end {
-        None if missing => JOINED.to_owned(),
-        None => format!("Since {from}"),
-        Some(_) => format!("{from} – {}", ended(last).printed().0),
+    let (from, _) = begun(first).printed();
+    let until = last.end.map(|_| ended(last).printed().0).unwrap_or_default();
+    match (from.is_empty(), until.is_empty(), last.end.is_some()) {
+        (false, true, false) => format!("Since {from}"),
+        (false, false, _) => format!("{from} – {until}"),
+        (true, false, _) => format!("Until {until}"),
+        _ => String::new(),
     }
 }
 
@@ -212,7 +212,6 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
     }
     rows.push(match &goals {
         Ok(state) => match state.table.position(&RowKey::new(format!("{subject}/manifest"))).and_then(|row| cell_of(&state.table, row, dataset::NAME.key).map(|cell| (row, cell))) {
-            Some((_, Cell::Text(widget_data::TextValue::NotApplicable(_)))) => TipRow::new(MANIFEST_LABEL, TipValue::Text(NO_MANIFEST.to_owned())),
             Some((row, cell)) => TipRow::new(MANIFEST_LABEL, shown(cell, &Format::Integer, None)).art(cell_of(&state.table, row, dataset::ART.key).and_then(Cell::art).cloned()),
             None => TipRow::new(MANIFEST_LABEL, TipValue::NotRecorded(why(NO_MANIFEST_ROW))),
         },

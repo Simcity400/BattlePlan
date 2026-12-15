@@ -488,7 +488,7 @@ mod tests {
         let members: Vec<(String, String)> = facts.rows.iter().skip_while(|row| row.label != war_windows::MEMBERS).skip(1).take_while(|row| row.indent).map(|row| (row.label.clone(), crate::details::layout::value_text(&row.value).0)).collect();
         assert_eq!(
             members,
-            [("Zedland".to_owned(), war_windows::JOINED.to_owned()),("Bexmark".to_owned(), format!("{} – {}", widget_data::date::format_date_time(5), widget_data::date::format_date_time(9)))],
+            [("Zedland".to_owned(), String::new()),("Bexmark".to_owned(), format!("{} – {}", widget_data::date::format_date_time(5), widget_data::date::format_date_time(9)))],
             "every member of this faction and no other, with the hours it joined and left"
         );
         assert_eq!(row_of(&facts, "Old Pact"), Some(widget_data::date::format_date_time(3)), "each name the faction held, from the hour it was first seen");
@@ -498,7 +498,7 @@ mod tests {
         assert!(row_of(&facts, "Steel").is_some_and(|value| value != dash), "the faction's pooled resources");
         assert_eq!(row_of(&facts, war_windows::MANIFEST_LABEL).as_deref(), Some("Unity Charter"), "the goal the faction holds as its manifest, and not a held goal");
         assert!(row_of(&facts, "Unity Charter").is_none(), "the manifest is not listed again among the held goals");
-        assert_eq!(row_of(&read(&fake, FACTION, "faction#8", 20), war_windows::MANIFEST_LABEL).as_deref(), Some(war_windows::NO_MANIFEST), "a faction that holds no manifest says so");
+        assert_eq!(row_of(&read(&fake, FACTION, "faction#8", 20), war_windows::MANIFEST_LABEL).as_deref(), Some(""), "a faction that holds no manifest has a blank manifest, never None");
         assert!(named_refusal(&facts, war_windows::LOGO_LABEL, war_windows::LOGO));
         let unread = read(&Fake { tables: vec![(dataset::countries::COUNTRIES.name, Arc::clone(&countries))], page: None, runs: Vec::new() }, FACTION, "faction#7", 20);
         missing_is_blank(&unread);

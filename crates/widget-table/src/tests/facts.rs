@@ -153,8 +153,8 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     assert_eq!(shown(&m, &d, "a", "of of"), Some(Shown::Exact), "a lower-bound denominator is a plain number");
     assert!(!cell_of(placed(&d, "a"), of.index()).printed.contains('\u{2265}'), "with no bound mark: {}", cell_of(placed(&d, "a"), of.index()).printed);
     let b = cell_of(placed(&d, "b"), of.index());
-    assert!(b.printed.contains("20") && b.spoken.contains("20"), "a missing numerator still draws and speaks its recorded denominator: {b:?}");
-    assert_eq!((shown(&m, &d, "b", "of"), shown(&m, &d, "b", "of of")), (Some(Shown::Missing), Some(Shown::Exact)));
+    assert!(b.printed.is_empty() && b.spoken.is_empty(), "a missing numerator leaves the whole figure blank, never its denominator alone: {b:?}");
+    assert_eq!(shown(&m, &d, "b", "of"), Some(Shown::Missing));
     let c = cell_of(placed(&d, "c"), of.index());
     assert_eq!(c.spoken, "", "a fraction with no recorded whole is not spoken as one, and a part that does not apply is blank: {c:?}");
     let mut t = TableBuilder::new(1);

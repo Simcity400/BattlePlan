@@ -3,7 +3,6 @@ use std::sync::Arc;
 use game_model::battle_link::HourSpan;
 use game_model::land_battle::{BattleResult, LandBattleCourse};
 use scene_marks::Rect;
-use crate::missing::BLANK_VALUE;
 
 pub const DETAILS_TAB: &str = "Details";
 pub const COURSE_UNREAD: &str = "The battle’s course couldn’t be read.";

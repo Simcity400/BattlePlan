@@ -100,8 +100,14 @@ pub fn names_of(names: &[&TextValue]) -> Cell {
                 widget_data::missing::BLANK_VALUE
             }
         })
+        .filter(|name| !name.is_empty())
         .collect();
-    let Ok(text) = Text::new(shown.join(", ")) else { return Cell::Empty };
+    let Ok(text) = Text::new(shown.join(", ")) else {
+        return match why {
+            Some(why) => Cell::Text(TextValue::NotRecorded(reason(why))),
+            None => Cell::Empty,
+        };
+    };
     Cell::Text(match why {
         None => TextValue::Known(text),
         Some(why) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },

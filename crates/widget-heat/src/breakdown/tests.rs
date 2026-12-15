@@ -592,7 +592,7 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
     assert!(rows.contains(&("Units Lost".to_owned(), widget_core::TipValue::Figure("14,616".into()))), "{rows:?}");
     assert!(rows.contains(&("Average Production Cost".to_owned(), widget_core::TipValue::Figure("19.8 IC".into()))), "{rows:?}");
     let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("old")).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Average Production Cost" && r.value == widget_core::TipValue::Text(widget_core::missing::BLANK_VALUE.into())));
+    assert!(!tip.lines().iter().any(|r| r.label == "Average Production Cost"), "an average with no cost leaves its row out");
     assert!(tip.lines().len() <= tip.rows.len(), "no reason sentence is added under the figure");
 }
 

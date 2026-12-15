@@ -348,7 +348,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 if let Some(per) = spec.per_unit.as_deref() {
                     let avg = match facts::ratio(&s.value, units, spec.unit.as_deref()) {
                         Some(text) => TipValue::Figure(text),
-                        None => TipValue::Text(facts::MISSING.to_owned()),
+                        None => TipValue::NotRecorded(widget_core::value::Reason::from("no average for this part")),
                     };
                     rows.push(TipRow::new(per, avg));
                 }

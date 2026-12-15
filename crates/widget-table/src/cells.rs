@@ -353,9 +353,9 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     if worded {
         cc.partial = true;
     }
-    if let Some(of) = f.of.as_ref().filter(|_| !worded) {
+    if let Some(of) = f.of.as_ref().filter(|of| !worded && !v.look.is_missing() && !of.text().look.is_missing()) {
         let o = of.text();
-        let x = if o.look.is_missing() { cc.missing(Field::Of, o, true, left, right_edge) } else {
+        let x = {
             let (role, ink) = (cc.figure_font(), cc.ink(st.tertiary_ink));
             cc.figure_in(Field::Of, o, right_edge, room, role, ink)
         };
