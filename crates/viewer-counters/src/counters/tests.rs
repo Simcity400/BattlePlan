@@ -5422,7 +5422,7 @@ fn the_dominance_sources_are_made_where_no_naval_mission_icon_draws() {
             (far, Kinds::default(), false),
             (Shown { land_combats: true, ..far }, layered, false),
         ] {
-            let need = Need { air_missions: false, by_key: true, shown };
+            let need = Need { air_missions: false, by_key: true, shown, hovers: true };
             let tables = hour_tables_profiled(
                 &frame,
                 inputs.map,

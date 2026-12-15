@@ -173,7 +173,7 @@ pub fn layers_moved(was: [usize; 6], now: [usize; 6]) -> Vec<&'static str> {
     layered::Layered::moved(was, now)
 }
 
-pub type MissionMemo = Recent<(replay_data::BranchId, replay_data::Hour, u32, bool), MissionIcons>;
+pub type MissionMemo = Recent<(replay_data::BranchId, replay_data::Hour, u32, bool, bool), MissionIcons>;
 
 pub struct CounterAssets(CounterArt);
 
@@ -1219,6 +1219,7 @@ pub struct Need {
     pub air_missions: bool,
     pub by_key: bool,
     pub shown: Shown,
+    pub hovers: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1319,6 +1320,7 @@ impl Need {
         air_missions: true,
         by_key: false,
         shown: Shown::EVERY,
+        hovers: true,
     };
 
     pub fn routes(&self, left_out: Kinds) -> Routes {
@@ -1560,9 +1562,10 @@ pub fn hour_tables_profiled(
             Ok::<_, io::Error>((native, order, base_icons))
         })?;
     let icons_shown = need.shown.naval_missions;
+    let want_hovers = need.hovers;
     let missions = spans.measure("overlay.tables.counters.missions", |spans| {
         mission_memo.get_or_insert_without_waiting(
-            (frame.branch, frame.hour, vision.ours(), icons_shown),
+            (frame.branch, frame.hour, vision.ours(), icons_shown, want_hovers),
             || {
                 spans.measure("overlay.tables.counters.missions.build", |spans| {
                     let (forces, mut icons) =
@@ -1610,18 +1613,23 @@ pub fn hour_tables_profiled(
                                     )
                                 })
                                 .map_err(Clone::clone);
-                            naval_mission_inputs::decorate_profiled(&mut icons, spans, || {
-                                naval_mission_inputs::Hour::read(
-                                    frame,
-                                    content,
-                                    &content.mission_content,
-                                    &native,
-                                    (links, country_ids),
-                                    forces,
-                                    (mission_topology, moves),
-                                    vision.ours(),
-                                )
-                            });
+                            naval_mission_inputs::decorate_profiled_with_hovers(
+                                &mut icons,
+                                spans,
+                                want_hovers,
+                                || {
+                                    naval_mission_inputs::Hour::read(
+                                        frame,
+                                        content,
+                                        &content.mission_content,
+                                        &native,
+                                        (links, country_ids),
+                                        forces,
+                                        (mission_topology, moves),
+                                        vision.ours(),
+                                    )
+                                },
+                            );
                         }
                     } else if matches!(
                         &*frame.tables[replay_data::rows::TableId::NavalMissionLedgers.index()],

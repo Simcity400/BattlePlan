@@ -424,7 +424,7 @@ impl<'r> Batch<'r> {
         }
         if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (prof_t0, prof_t1, prof_t2, prof_t3) {
             let total = t0.elapsed().as_secs_f64() * 1000.0;
-            if total >= 20.0 {
+            if total >= 12.0 {
                 eprintln!(
                     "[PROF batch] {:.1}ms (loc={:.1} warm={:.1} mat={:.1} ans={:.1}) asks={} needs={} later={}",
                     total,
@@ -978,7 +978,7 @@ impl<'r> Ctx<'r> {
             }
             if let Some(t0) = lane_t0 {
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 5.0
+                if ms >= 0.8
                     && let Some(&first_at) = order[range.clone()].first()
                 {
                     let n = &needs[first_at];
@@ -1016,10 +1016,10 @@ impl<'r> Ctx<'r> {
         }
         if let Some(t0) = mat_t0 {
             let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if total_ms >= 20.0 {
+            if total_ms >= 10.0 {
                 let mut lanes_ms = slow_lanes.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
                 lanes_ms.sort_by(|a, b| b.2.total_cmp(&a.2));
-                lanes_ms.truncate(5);
+                lanes_ms.truncate(8);
                 eprintln!("[PROF batch-mat] {:.1}ms lanes={} top={:?}", total_ms, s.lanes.len(), lanes_ms);
             }
         }

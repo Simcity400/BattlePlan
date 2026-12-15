@@ -839,7 +839,7 @@ impl Mirror {
     pub(crate) fn fill(&mut self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], hour: Hour, names: &mut Names) {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         self.fill_standing(&alive.standing, sampled, names);
-        let _ = self.fill_cells(kinds, alive, columns, hour, NamesAccess::Mut(names));
+        let _ = self.fill_cells(kinds, alive, columns, hour, NamesAccess::Mut(names), None);
     }
 
     pub(crate) fn can_patch_readonly(&self, alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], prev_hour: Hour) -> bool {
@@ -1050,13 +1050,14 @@ impl Mirror {
         })
     }
 
-    pub(crate) fn fill_readonly(
+    pub(crate) fn fill_readonly_with_prev(
         &mut self,
         kinds: &[Kind],
         alive: &AliveAt<'_>,
         columns: &[ColumnAt<'_>],
         hour: Hour,
         names: &Names,
+        prev: Option<&Mirror>,
     ) -> PendingFill {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         let pending_standing = match &alive.standing {
@@ -1087,7 +1088,7 @@ impl Mirror {
                 }
             }
         };
-        let text_slots = self.fill_cells(kinds, alive, columns, hour, NamesAccess::ReadOnly(names));
+        let text_slots = self.fill_cells(kinds, alive, columns, hour, NamesAccess::ReadOnly(names), prev);
         PendingFill {
             standing: pending_standing,
             text_slots,
@@ -1129,6 +1130,7 @@ impl Mirror {
         columns: &[ColumnAt<'_>],
         hour: Hour,
         mut names_access: NamesAccess<'_>,
+        prev: Option<&Mirror>,
     ) -> Vec<(usize, Vec<u32>)> {
         (self.gap, self.head, self.rows_from) = (false, Some(hour), Some(hour));
         let slots = alive.keys.ordinals();
@@ -1181,12 +1183,20 @@ impl Mirror {
             if text {
                 let mut needs_intern: Vec<u32> = Vec::new();
                 if let Some(RawPlane::Bytes(raw)) = answer.values.raw_plane() {
-                    let Column { cells, missing, unrecorded, .. } = &mut *column;
+                    let Column { index: col_index, cells, missing, unrecorded, .. } = &mut *column;
+                    let col_index = *col_index;
                     match &mut names_access {
                         NamesAccess::ReadOnly(guard) => {
                             let empty_id = guard.find(&[]);
                             let mut any_text = false;
                             if let Cells::W4(dst) = &mut *cells {
+                                let prev_w4: Option<&[u32]> = prev
+                                    .and_then(|p| p.columns.get(col_pos))
+                                    .filter(|pc| pc.index == col_index)
+                                    .and_then(|pc| match &pc.cells {
+                                        Cells::W4(v) => Some(v.as_slice()),
+                                        _ => None,
+                                    });
                                 for slot in live.ones() {
                                     let at = slot as usize;
                                     match raw.state(at) {
@@ -1199,6 +1209,10 @@ impl Mirror {
                                                 dst[at] = id;
                                             } else if at < prev_len && guard.get(dst[at]) == Some(bytes) {
                                                 // Previous slot already holds the exact interned id.
+                                            } else if let Some(&prev_id) = prev_w4.and_then(|p| p.get(at))
+                                                && guard.get(prev_id) == Some(bytes)
+                                            {
+                                                dst[at] = prev_id;
                                             } else if let Some(id) = guard.find(bytes) {
                                                 dst[at] = id;
                                             } else {

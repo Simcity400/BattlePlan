@@ -4571,7 +4571,7 @@ impl Viewer {
         let result = engine_executable::executable_tables::scope(tables, || {
             self.draw_map(ctx, room, lay, state, document, view_id)
         });
-        if self.dashboard_map || !self.drew_frame {
+        if (self.dashboard_map || !self.drew_frame) && self.exported.is_none() {
             self.ask_live(document);
         }
         if !self.drew_frame {
@@ -7533,8 +7533,17 @@ impl Viewer {
         laps.lap("render");
         if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
             let total = laps.total();
-            if total >= 18.0 {
-                eprintln!("[PROF map-laps] {:.1}ms h={:.0} {}", total, camera.height, laps.line());
+            if total >= 14.0 {
+                eprintln!(
+                    "[PROF map-laps] {:.1}ms h={:.0} {} rl=[{:.1}/{:.1}/{:.1}/{:.1}]",
+                    total,
+                    camera.height,
+                    laps.line(),
+                    animate,
+                    overlay_upload,
+                    encode,
+                    submit,
+                );
             }
         }
         if profiling() {
@@ -7772,7 +7781,7 @@ impl Viewer {
             hud,
         };
         let mut frame = Frame { drag_box: box_stroke, over: Some(over), corner: self.corner, ..Frame::empty(rect, self.overlay_style) };
-        if !self.dashboard_map {
+        if !self.dashboard_map && self.exported.is_none() {
             self.ask_live(document);
         }
         let overlay_fresh = match &now {

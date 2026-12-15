@@ -415,25 +415,56 @@ fn declared_for(shown: Shown, by_key: bool, left_radar: bool, operatives: bool, 
     }
     if shown.naval_missions {
         tables.extend(NAVAL_LOOKUPS.iter().copied());
+        // Naval combat markers rendered from the naval markers layer and naval mission
+        // inputs always read these tables whenever naval missions are shown.
+        tables.extend([
+            TableId::NavalCombatDetails,
+            TableId::NavalCombatShips,
+            TableId::NavalCombatParticipants,
+            TableId::NavalMissionTaskForces,
+            TableId::LexicalTokens,
+        ]);
     }
-    if shown.bases && !left_out.has(Kinds::BASES) {
+    if shown.units || shown.bases || shown.naval_missions {
+        tables.extend([
+            TableId::OrdersGroupCounterInputs,
+            TableId::LeaderPortraitPaths,
+            TableId::LandCombats,
+        ]);
+    }
+    if shown.bases {
+        // BaseIcons::read_profiled and BaseTables::rest run whenever shown.bases is true,
+        // even when left_out.has(Kinds::BASES).
         tables.extend(AIR_LOOKUPS.iter().copied());
+        tables.extend(AIR_DEFERRED_BY_KEY.iter().copied());
+        tables.extend([
+            TableId::FacilityMapFlags,
+            TableId::ProvinceBuildings,
+            TableId::StateCores,
+            TableId::LexicalTokens,
+        ]);
     }
     if left_radar {
         tables.retain(|&table| table != TableId::RadarCoverage);
     }
     if by_key {
-        tables.retain(|table| !ALWAYS_DEFERRED_BY_KEY.contains(table));
+        tables.retain(|table| {
+            !ALWAYS_DEFERRED_BY_KEY.contains(table)
+                || (shown.bases && matches!(table, TableId::ProvinceBuildings | TableId::StateCores | TableId::LexicalTokens))
+                || (shown.naval_missions && *table == TableId::LexicalTokens)
+        });
         if !shown.naval_missions && !shown.units {
             tables.retain(|table| !NAVAL_DEFERRED_BY_KEY.contains(table));
         }
-        if !shown.bases || left_out.has(Kinds::BASES) {
+        if !shown.bases {
             tables.retain(|table| !AIR_DEFERRED_BY_KEY.contains(table));
         }
         if !shown.land_combats && !shown.units && !shown.bases && !shown.naval_missions {
             tables.retain(|&table| table != TableId::LandCombats);
         }
     }
+    tables.sort_unstable_by_key(|table| table.index());
+    tables.dedup();
     tables
 }
 
@@ -448,8 +479,8 @@ pub struct Ask {
 }
 
 impl Ask {
-    fn need(&self, defines: &viewer_counter_kit::CounterDefines) -> Need {
-        Need { air_missions: false, by_key: self.camera.free().is_none(), shown: self.shown(defines) }
+    fn need(&self, defines: &viewer_counter_kit::CounterDefines, hovers: bool) -> Need {
+        Need { air_missions: false, by_key: self.camera.free().is_none(), shown: self.shown(defines), hovers }
     }
 
     pub fn shown(&self, defines: &viewer_counter_kit::CounterDefines) -> Shown {
@@ -1164,7 +1195,7 @@ impl Overlay {
         let initial_learned = overlay_learned();
         let initial_wide = false;
         let (initial_shown, initial_by_key) = self.ask.as_ref().map_or((Shown::EVERY, false), |ask| {
-            let need = ask.need(&self.content.counters.defines);
+            let need = ask.need(&self.content.counters.defines, has_interactive_target(&ask.view));
             (need.shown, need.by_key)
         });
         let initial_tooltips = false;
@@ -1173,7 +1204,7 @@ impl Overlay {
         initial_declared.sort_unstable_by_key(|table| table.index());
         initial_declared.dedup();
         let initial_modifier_narrow = initial_by_key && !initial_learned.contains(&TableId::ModifierDefinitions);
-        let initial_naval_tf_narrow = !initial_learned.contains(&TableId::NavalMissionTaskForces);
+        let initial_naval_tf_narrow = !initial_shown.naval_missions && !initial_learned.contains(&TableId::NavalMissionTaskForces);
         let initial_needs: Vec<RowNeed> = initial_declared
             .iter()
             .copied()
@@ -1486,13 +1517,13 @@ impl Maker {
 
     fn make(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Hour, Option<LayOutcome>), Gave> {
         let _stage = viewer_runtime::load_record::stage("overlay.make");
-        let need = want.ask.need(&self.content.counters.defines);
+        let interactive = has_interactive_target(&want.ask.view);
+        let need = want.ask.need(&self.content.counters.defines, interactive);
         let published_kinds = want.published.kinds();
         let effective_left_out = Kinds::ALL
             .into_iter()
             .filter(|&kind| self.left_out.has(kind) || (want.draws.has(kind) && published_kinds.has(kind)))
             .fold(Kinds::default(), Kinds::with);
-        let interactive = has_interactive_target(&want.ask.view);
         self.declare(need.shown, need.by_key, want.left.radar, want.ask.view.operatives, effective_left_out, interactive);
         let prof_ov = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
         let t_ov0 = prof_ov.then(Instant::now);
@@ -1511,7 +1542,7 @@ impl Maker {
             engaged: want.engaged.as_deref().is_some_and(|index| index.covers(rows.branch, rows.hour)),
             left_out: effective_left_out,
             labels: want.labels,
-            need: want.ask.need(&self.content.counters.defines),
+            need,
             raids: want.lay_ins.raids.as_ref().map(|icons| Arc::as_ptr(&**icons) as usize),
             raid_admission: want.raid_admission,
         };
@@ -1734,7 +1765,8 @@ impl Maker {
             let modifier_narrow = by_key
                 && !self.learned.contains(&TableId::ModifierDefinitions)
                 && !self.hover_learned.contains(&TableId::ModifierDefinitions);
-            let naval_tf_narrow = !self.learned.contains(&TableId::NavalMissionTaskForces)
+            let naval_tf_narrow = !shown.naval_missions
+                && !self.learned.contains(&TableId::NavalMissionTaskForces)
                 && !self.hover_learned.contains(&TableId::NavalMissionTaskForces);
             let needs: Vec<RowNeed> = tables
                 .iter()
@@ -1761,7 +1793,9 @@ impl Maker {
     fn make_tables(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, tabled: &Tabled, loading: &mut Vec<String>) -> TablesBuilt {
         let at = crate::document::Hour::new(&self.content, rows, 0.0).with_air_rosters(Some(Arc::clone(&want.ask.rosters)));
         let raids = want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)).unwrap_or_default();
-        let mut spans = viewer_runtime::profiling::BuilderSpans::new(replay_frame::cpu::enabled());
+        let prof_spans = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let t_mt = prof_spans.then(Instant::now);
+        let mut spans = viewer_runtime::profiling::BuilderSpans::new(replay_frame::cpu::enabled() || prof_spans);
         let engaged = want.engaged.as_deref();
         let (made, missed) = replay_frame::frame::discovering(|| {
             at.hour_tables_at_head(&want.perspective, Arc::clone(&want.vision), raids, want.raid_admission, engaged, tabled.left_out, want.left, tabled.labels, tabled.need, &mut spans)
@@ -1786,7 +1820,17 @@ impl Maker {
                 TablesBuilt::Refused
             }
         };
-        for part in spans.into_records() {
+        let records = spans.into_records();
+        if let Some(t) = t_mt {
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if ms >= 4.0 {
+                let mut top: Vec<(&'static str, f64)> = records.iter().filter(|r| r.ms >= 0.4).map(|r| (r.name, (r.ms * 10.0).round() / 10.0)).collect();
+                top.sort_by(|a, b| b.1.total_cmp(&a.1));
+                top.truncate(10);
+                eprintln!("[PROF overlay-tables-spans] {:.1}ms h={} top={:?}", ms, rows.hour, top);
+            }
+        }
+        for part in records {
             viewer_runtime::redraws::note(part.name, (part.ms * 1000.0) as u64);
         }
         built

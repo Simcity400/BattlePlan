@@ -1250,17 +1250,26 @@ impl Mirrors {
     }
 
     pub(crate) fn take_for_fill_with(&mut self, table: usize, can_patch: impl FnOnce(&Mirror) -> bool) -> Option<Box<Mirror>> {
+        self.take_for_fill_with_prev(table, can_patch).map(|(mirror, _)| mirror)
+    }
+
+    pub(crate) fn take_for_fill_with_prev(
+        &mut self,
+        table: usize,
+        can_patch: impl FnOnce(&Mirror) -> bool,
+    ) -> Option<(Box<Mirror>, Option<Arc<Mirror>>)> {
         self.tables
             .get_mut(table)
             .and_then(Option::take)
-            .map(|prev| {
-                Box::new(Arc::try_unwrap(prev).unwrap_or_else(|shared| {
+            .map(|prev| match Arc::try_unwrap(prev) {
+                Ok(owned) => (Box::new(owned), None),
+                Err(shared) => {
                     if can_patch(&shared) {
-                        shared.clone_for_patch()
+                        (Box::new(shared.clone_for_patch()), None)
                     } else {
-                        shared.empty_like()
+                        (Box::new(shared.empty_like()), Some(shared))
                     }
-                }))
+                }
             })
     }
 
