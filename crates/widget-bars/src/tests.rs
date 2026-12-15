@@ -691,7 +691,7 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     assert!(texts(&l.visible[0]).contains(&"132".to_owned()), "the row ends with its total: {:?}", texts(&l.visible[0]));
     assert!(texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "a wide segment shows its share");
     let tip = crate::tooltip(&shares, &l, &BarTarget::Row(RowKey::from("big"))).unwrap();
-    let other = tip.rows.iter().find(|r| r.label == "Other").expect("Other is one part in the hover");
+    let other = tip.lines().into_iter().find(|r| r.label == "Other").expect("Other is one part in the hover");
     assert!(matches!(&other.value, TipValue::Figure(f) if f.starts_with("3 (")), "a share the narrow segment does not print stays beside its count: {other:?}");
     let reach = |l: &BarsLayout, i: usize| bar_rects(&l.visible[i]).iter().map(|r| r.from.x1).fold(0.0, f32::max);
     assert_eq!((reach(&l, 0), reach(&l, 1)), (1.0, 1.0), "as shares every bar fills the track");
