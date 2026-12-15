@@ -2532,7 +2532,7 @@ where
             }
         }
         Some(WindowSide::Without(why)) => {
-            let reason = said(&Arc::from(why));
+            let reason = said(&Arc::from(why.as_str()));
             if model.open_marker_gap().is_some_and(|g| g.reason == &*reason) {
                 Ok(())
             } else {

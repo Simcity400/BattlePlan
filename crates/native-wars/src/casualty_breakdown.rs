@@ -441,7 +441,7 @@ pub struct CasualtyBreakdownFold {
     owners_ready: bool,
     owner_lives: HashMap<Identity, BTreeSet<u128>>,
     owner_emitted: HashMap<Identity, (BTreeSet<RowId>, HashSet<RowKey>)>,
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     seen: u64,
     told: Scalars,
     keyed: Keyed,
@@ -512,7 +512,7 @@ impl CasualtyBreakdownFold {
     fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
         let why: &widget_data::missing::Missing = &why.into();
         self.dark = true;
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.clear();
@@ -522,7 +522,7 @@ impl CasualtyBreakdownFold {
         self.owner_emitted.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
-        self.refused = Some(why.to_string());
+        self.refused = Some(why.clone());
     }
 
     fn update_totals(&mut self, at: &Hour<'_>, reload: bool) -> (bool, BTreeSet<Identity>) {

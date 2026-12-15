@@ -176,7 +176,7 @@ pub struct WarContributions {
     factors: Result<Factors, String>,
     participation: [usize; 12],
     history: [usize; 4],
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     told: Scalars,
 }
 
@@ -226,12 +226,12 @@ impl WarContributions {
 
     fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
         let why: &widget_data::missing::Missing = &why.into();
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.populate(Population::default());
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
-        self.refused = Some(why.to_string());
+        self.refused = Some(why.clone());
     }
 
     fn inputs(&self, at: &Hour<'_>) -> Result<Inputs, widget_data::missing::Missing> {

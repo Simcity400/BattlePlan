@@ -484,11 +484,10 @@ impl Counting {
         }
     }
 
-    fn darken(&mut self, why: String) -> Arc<str> {
-        let why: Arc<str> = Arc::from(why);
+    fn darken(&mut self, why: widget_data::missing::Missing) -> widget_data::missing::Missing {
         self.last.clear();
         self.last_ctx.clear();
-        self.last_all = Some(Arc::clone(&why));
+        self.last_all = Some(Arc::from(why.as_str()));
         self.invalidate_tally();
         why
     }
@@ -768,7 +767,7 @@ impl Counting {
         changed
     }
 
-    pub fn hour(&mut self, at: &Hour<'_>) -> Result<(&Tally, bool), Arc<str>> {
+    pub fn hour(&mut self, at: &Hour<'_>) -> Result<(&Tally, bool), widget_data::missing::Missing> {
         self.last_hour = Some(at.hour);
         let rebuilding = std::mem::take(&mut self.rebuilding);
         if at.fresh {
@@ -794,13 +793,13 @@ impl Counting {
             self.tally_dirty = true;
         }
         if let Some(why) = self.holding.refused() {
-            let why = why.to_owned();
-            return Err(self.darken(why.to_string()));
+            let why = why.clone();
+            return Err(self.darken(why));
         }
         for input in [TOTALS, COUNTRIES, COVERAGE] {
             let read = at.input(input);
             if !read.complete() {
-                return Err(self.darken(read.refusal().to_string()));
+                return Err(self.darken(read.refusal()));
             }
         }
         let all = self.observe(&at.input(COVERAGE), at.hour);
@@ -1059,7 +1058,7 @@ impl Stream for Months {
         match self.counting.hour(at).map(|(_, changed)| changed) {
             Err(why) => {
                 self.was_dark = true;
-                self.out.dark(Dark::Blind(why));
+                self.out.dark(Dark::Blind(Arc::from(why.as_str())));
             }
             Ok(changed) => {
                 self.out.lit();

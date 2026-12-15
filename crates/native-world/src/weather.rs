@@ -211,10 +211,10 @@ impl Fold for RegionalWeather {
         self.series.begin(at.hour);
         let regions = at.input(0);
         if !regions.complete() {
-            let why: Arc<str> = Arc::from(regions.refusal());
+            let why = regions.refusal();
             self.shown.clear();
-            self.shown.refuse(Some(widget_data::missing::Missing::from(&why)));
-            self.series.dark(Dark::Blind(why));
+            self.series.dark(Dark::Blind(Arc::from(why.as_str())));
+            self.shown.refuse(Some(why));
             self.refused = true;
             return;
         }

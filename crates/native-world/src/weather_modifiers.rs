@@ -208,10 +208,10 @@ impl Fold for RegionModifiers {
         self.series.begin(at.hour);
         let regions = at.input(0);
         if !regions.complete() {
-            let why: Arc<str> = Arc::from(regions.refusal());
+            let why = regions.refusal();
             self.shown.clear();
-            self.shown.refuse(Some(widget_data::missing::Missing::from(&why)));
-            self.series.dark(Dark::Blind(why));
+            self.series.dark(Dark::Blind(Arc::from(why.as_str())));
+            self.shown.refuse(Some(why));
             self.refused = true;
             return;
         }
@@ -333,7 +333,7 @@ impl Fold for ModifierNames {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(widget_data::missing::Missing::from(definitions.refused("Weather modifier names are"))));
+                self.shown.refuse(Some(definitions.refused("Weather modifier names are")));
             }
             return;
         }

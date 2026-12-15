@@ -158,8 +158,8 @@ impl Fold for AdvisorModifiers {
         let why = self
             .book
             .refusal()
-            .map(str::to_owned)
-            .or_else(|| ((!roles.complete()).then(|| roles.refused("Advisor roles are"))).map(String::from));
+            .cloned()
+            .or_else(|| (!roles.complete()).then(|| roles.refused("Advisor roles are")));
         if let Some(why) = why {
             if !self.refused || restated || roles.moved {
                 self.refuse(&why);

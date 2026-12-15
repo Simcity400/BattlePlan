@@ -187,7 +187,7 @@ impl Construction {
         }
     }
 
-    fn refuse_read(&mut self, why: &str) {
+    fn refuse_read(&mut self, why: widget_data::missing::Missing) {
         self.missed.insert(STALE, ());
         self.refuse(why);
     }
@@ -370,12 +370,12 @@ impl Fold for Construction {
         let holders = at.holders();
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
-            return self.refuse_read(&why);
+            return self.refuse_read(why);
         }
         let spend = at.input(SPEND);
         if !spend.complete() {
             let why = spend.refusal();
-            return self.refuse_read(&why);
+            return self.refuse_read(why);
         }
         let rebuild_all = self.refused
             || std::mem::take(&mut self.reread)

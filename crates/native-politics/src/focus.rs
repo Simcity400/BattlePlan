@@ -126,7 +126,7 @@ pub struct Focuses {
     stale: bool,
     from_import: bool,
     rebuilding: bool,
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     seen: u64,
     told: Scalars,
     keyed: Keyed,
@@ -332,7 +332,7 @@ impl Focuses {
     }
 
     fn scalars(&self) -> Vec<u8> {
-        handover::bytes(|w| w.opt(&self.refused, |w, why| w.str(why)))
+        handover::bytes(|w| dataset::put_missing(w, self.refused.as_ref()))
     }
 
     fn unseen(&mut self) {
@@ -360,7 +360,7 @@ impl Focuses {
                 track.contiguous = false;
             }
         }
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.clear();
@@ -368,7 +368,7 @@ impl Focuses {
         self.emitted_done.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
-        self.refused = Some(why.to_string());
+        self.refused = Some(why.clone());
     }
 
     fn details(&mut self, token: &str, continuous: bool, tag: Option<&str>) -> FocusLook {
@@ -772,7 +772,7 @@ impl Fold for Focuses {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the national focuses' loose fields are not one record".to_owned());
         };
-        self.refused = handover::read("national focuses' fields", bytes, |r| r.opt(|r| Ok(r.str()?.to_string())))?;
+        self.refused = handover::read("national focuses' fields", bytes, dataset::take_missing)?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         for (slot, ordinal) in self.shown.ids() {
@@ -812,7 +812,7 @@ impl Fold for Focuses {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the national focuses' loose fields are not one record".to_owned());
         };
-        self.refused = handover::read("national focuses' fields", bytes, |r| r.opt(|r| Ok(r.str()?.to_string())))?;
+        self.refused = handover::read("national focuses' fields", bytes, dataset::take_missing)?;
         self.told.import();
         self.dated.import_by_key(DATED, records, dated_of)?;
         self.track.import_by_key(TRACK, records, track_of)?;

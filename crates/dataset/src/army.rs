@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use widget_data::missing::Missing;
 use std::sync::Arc;
 
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
@@ -403,7 +404,7 @@ pub struct Army {
     held: usize,
     cost: usize,
     refused: bool,
-    mix_refused: Option<Arc<str>>,
+    mix_refused: Option<Missing>,
     equipment_refused: Option<Arc<str>>,
     unplaced: Option<(u32, Option<Reason>)>,
     incomplete: BTreeMap<u32, Arc<str>>,
@@ -412,7 +413,7 @@ pub struct Army {
     group_labels: HashMap<u64, (String, String)>,
     group_fields: [usize; 3],
     group_name: usize,
-    groups_refused: Option<Arc<str>>,
+    groups_refused: Option<Missing>,
 }
 
 const FIGURES: usize = 4;
@@ -743,7 +744,7 @@ impl Army {
         let pieces = match self.measure {
             Split::Without(why) => Err(Arc::from(why)),
             Split::Groups(measure) => match &self.groups_refused {
-                Some(why) => Err(Arc::clone(why)),
+                Some(why) => Err(Arc::from(why.as_str())),
                 None => {
                     let held: Vec<(u64, Option<i64>)> = self.group_totals.get(&slot).into_iter().flatten().map(|(&group, values)| (group, values[measure])).collect();
                     let mut pieces: BTreeMap<String, Option<i128>> = BTreeMap::new();
@@ -887,8 +888,8 @@ impl Army {
         let split_refused = match self.measure {
             Split::Without(why) => Some(Arc::from(why)),
             Split::Equipment => self.equipment_refused.clone(),
-            Split::Groups(_) => self.groups_refused.clone(),
-            Split::Line | Split::Support => self.mix_refused.clone(),
+            Split::Groups(_) => self.groups_refused.as_ref().map(|why| Arc::from(why.as_str())),
+            Split::Line | Split::Support => self.mix_refused.as_ref().map(|why| Arc::from(why.as_str())),
         };
         let breakdown = match (split_refused, self.pieces.is_empty()) {
             (Some(why), _) => Some(reason(&why)),
@@ -1197,14 +1198,14 @@ impl Fold for Army {
                 shape = true;
                 all = true;
             }
-            let groups_refused = (!group_rows.complete()).then(|| Arc::from(group_rows.refusal()));
+            let groups_refused = (!group_rows.complete()).then(|| group_rows.refusal());
             if groups_refused != self.groups_refused {
                 self.groups_refused = groups_refused;
                 all = true;
                 shape = true;
             }
         }
-        let mix_refused = (!mix.complete()).then(|| Arc::from(mix.refusal()));
+        let mix_refused = (!mix.complete()).then(|| mix.refusal());
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             all = true;

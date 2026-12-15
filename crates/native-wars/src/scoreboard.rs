@@ -277,7 +277,7 @@ fn measures() -> [Measure; 10] {
 pub struct Scoreboard {
     shown: Shown<u32>,
     measures: [Measure; 10],
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     seen: u64,
     bank: Banked<u32, 2>,
     uncounted: Uncounted,
@@ -306,18 +306,18 @@ fn value_of(r: &mut Reader<'_>) -> Result<Option<i64>, CodecError> {
 impl Scoreboard {
     fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
         let why: &widget_data::missing::Missing = &why.into();
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
-        self.refused = Some(why.to_string());
+        self.refused = Some(why.clone());
     }
 
     fn scalars(&self) -> Vec<u8> {
         handover::bytes(|w| {
-            w.opt(&self.refused, |w, why| w.str(why));
+            dataset::put_missing(w, self.refused.as_ref());
             for measure in &self.measures {
                 w.opt(&measure.refusal, |w, why| w.str(why));
             }
@@ -444,7 +444,7 @@ impl Fold for Scoreboard {
             return Err("the scoreboard's loose fields are not one record".to_owned());
         };
         let (refused, refusals) = handover::read("scoreboard's fields", bytes, |r| {
-            let refused = r.opt(|r| Ok(r.str()?.to_string()))?;
+            let refused = dataset::take_missing(r)?;
             let mut refusals: [Option<String>; MEASURES.len()] = Default::default();
             for refusal in &mut refusals {
                 *refusal = r.opt(|r| Ok(r.str()?.to_string()))?;

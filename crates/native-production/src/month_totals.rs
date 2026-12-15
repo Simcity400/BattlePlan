@@ -341,7 +341,7 @@ impl Fold for MonthTotals {
         match self.counting.hour(at) {
             Err(why) => {
                 self.refused = true;
-                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+                self.shown.refuse(Some(why));
             }
             Ok((_, changed)) => {
                 self.refused = false;
