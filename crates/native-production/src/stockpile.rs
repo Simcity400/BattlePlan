@@ -214,20 +214,9 @@ impl Stockpile {
             let targets: Vec<&[u8]> = archetypes.iter().map(String::as_bytes).collect();
             let literal_col = self.fields.literal;
             let mut found: Vec<u32> = lexical
-                .rows()
+                .find_text_icase_keys(literal_col, &targets)
                 .into_iter()
-                .filter_map(|(row, token)| {
-                    let bytes = lexical.text(literal_col, row)?;
-                    let c_bytes = match bytes.iter().position(|&b| b == 0) {
-                        Some(z) => &bytes[..z],
-                        None => bytes,
-                    };
-                    targets
-                        .iter()
-                        .any(|t| c_bytes.len() == t.len() && c_bytes.eq_ignore_ascii_case(t))
-                        .then(|| u32::try_from(token).ok())
-                        .flatten()
-                })
+                .filter_map(|token| u32::try_from(token).ok())
                 .collect();
             found.sort_unstable();
             return found;

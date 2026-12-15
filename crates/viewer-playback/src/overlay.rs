@@ -1406,6 +1406,9 @@ impl Maker {
         let was_wide = overlay_weather_wide();
         remember_overlay_learned(missed, already_weather);
         let now_wide = overlay_weather_wide();
+        if now_wide != was_wide && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+            eprintln!("[PROF overlay-weather-wide] missed={missed:?} shown={:?} by_key={}", self.shown, self.by_key);
+        }
         let before = self.learned.len();
         self.learned.extend(missed.iter().copied());
         self.learned.sort_unstable_by_key(|table| table.index());

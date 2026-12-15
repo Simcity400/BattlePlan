@@ -324,10 +324,7 @@ impl Work {
             crate::layers::Change::Whole => None,
             crate::layers::Change::Marked(marked) => Some(marked),
         };
-        let whole = (self.fresh || marked.is_none()).then(|| {
-            let bytes = self.fold.province_bytes();
-            (bytes.keys().copied().collect(), bytes.values().copied().collect())
-        });
+        let whole = (self.fresh || marked.is_none()).then(|| self.fold.province_bytes_vecs());
         self.fresh = false;
         let bytes = match marked.filter(|_| whole.is_none()) {
             None => Vec::new(),
@@ -424,12 +421,15 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: viewer_runtime::landed:
     while let Ok(job) = jobs.recv() {
         let mut queue: VecDeque<Job> = std::iter::once(job).chain(jobs.try_iter()).collect();
         while let Some(job) = queue.pop_front() {
+            let mut old_work: Option<Work> = None;
             let product = match job {
                 Job::Reset { epoch: next, tables, status_only, kinds, columns, choice, stamp, answers } => {
                     epoch = next;
-                    let work = work.insert(Work::new(*tables, status_only, kinds, columns, choice));
-                    (work.stamp, work.answered) = (stamp, answers);
-                    work.make(&content, epoch)
+                    let mut next_work = Work::new(*tables, status_only, kinds, columns, choice);
+                    (next_work.stamp, next_work.answered) = (stamp, answers);
+                    let product = next_work.make(&content, epoch);
+                    old_work = work.replace(next_work);
+                    product
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
                     let Some(work) = &mut work else { continue };
@@ -446,6 +446,7 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: viewer_runtime::landed:
             if made.send(product).is_err() {
                 return;
             }
+            drop(old_work);
         }
     }
 }

@@ -524,10 +524,20 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let max_all_least = if all_flagged && cx.names {
         let refs: Vec<&str> = heads.iter().map(|(name, _)| name.as_str()).collect();
         let least = widget_core::ctx::unique_ends(refs.iter().copied());
-        refs.iter()
+        let sample_limit = (cx.styles.frame.label_sample_count as usize).max(16);
+        let mut candidates: Vec<(&str, usize)> = refs
+            .iter()
             .zip(least)
-            .filter(|&(&name, _)| !name.is_empty())
-            .map(|(&name, end)| cx.least_width(name, end, st.name_font))
+            .filter_map(|(&name, end)| (!name.is_empty()).then_some((name, end)))
+            .collect();
+        if candidates.len() > sample_limit {
+            candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            candidates.dedup();
+            candidates.truncate(sample_limit);
+        }
+        candidates
+            .into_iter()
+            .map(|(name, end)| cx.least_width(name, end, st.name_font))
             .fold(0.0f32, f32::max)
     } else {
         0.0

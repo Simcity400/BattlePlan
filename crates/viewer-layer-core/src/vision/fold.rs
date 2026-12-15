@@ -428,8 +428,14 @@ impl Fold {
         self.errors.values().next().copied()
     }
 
-    pub(super) fn province_bytes(&self) -> BTreeMap<u32, u8> {
-        self.present.iter().map(|&id| (id, self.bytes.get(id as usize).copied().unwrap_or(0))).collect()
+    pub(super) fn province_bytes_vecs(&self) -> (Vec<u32>, Vec<u8>) {
+        let mut ids = Vec::with_capacity(self.present.len());
+        let mut vals = Vec::with_capacity(self.present.len());
+        for &id in &self.present {
+            ids.push(id);
+            vals.push(self.bytes.get(id as usize).copied().unwrap_or(0));
+        }
+        (ids, vals)
     }
 
     pub(super) fn sight(&self) -> BTreeMap<u64, u32> {
@@ -649,12 +655,50 @@ impl Fold {
             self.present = present;
         }
         let present = self.present.clone();
-        self.source_dirty.reserve(present.len() + 4096);
-        self.source_marked.reserve(present.len() + 4096);
-        self.sources.reserve(present.len() + 4096);
+        self.source_dirty.reserve(4096);
+        self.source_marked.reserve(4096);
+        self.sources.reserve(4096);
+        let global = reads.global;
+        let content = reads.content;
+        let fog_relations = global.fog_relations.as_ref().ok();
+        let mut allied_cache: FastMap<u32, bool> = FastMap::default();
         for &id in &present {
-            self.mark_source(Source::Controlled(id));
-            self.mark_province(id, frame);
+            let row = reads.province_row(id);
+            let (raw, state) = row.unwrap_or((0, 0));
+            let owned = if row.is_some() { reads.owned(raw) } else { Ok(None) };
+            let slot = owned.ok().flatten();
+            let at_id = id as usize;
+            self.controller_of[at_id] = slot;
+            if let Some(new) = slot {
+                self.controlled.entry(new).or_default().insert(id);
+            }
+            let next_state = if row.is_some() { state } else { 0 };
+            self.state_of[at_id] = next_state;
+            if next_state != 0 {
+                self.states.entry(next_state).or_default().insert(id);
+            }
+            let allied = slot.is_some_and(|s| {
+                *allied_cache.entry(s).or_insert_with(|| {
+                    fog_relations.is_some_and(|rel| {
+                        (s == global.ours && global.viewer.is_some())
+                            || (s != global.ours && rel.allied_for_fog(s, global.ours) && global.natives.get(&s).is_some_and(|n| !n.is_empty()))
+                    })
+                })
+            });
+            if allied {
+                self.mark_source(Source::Controlled(id));
+            } else {
+                let mut errors = Vec::new();
+                if row.is_some() && content.neighbors(id).is_none() {
+                    errors.push(((INPUTS, at(group::TOPOLOGY, u128::from(id))), "visibility province topology"));
+                }
+                if let Err(reason) = owned {
+                    errors.push(((INPUTS, at(group::CONTROLLED, u128::from(id))), reason));
+                }
+                if !errors.is_empty() {
+                    self.set_errors(Owner::Source(Source::Controlled(id)), errors);
+                }
+            }
         }
         for key in keys(TableId::States) {
             self.mark_source(Source::Occupied(key as u32));
@@ -1092,7 +1136,7 @@ impl Fold {
             let held = &mut self.terms[at];
             if bulk {
                 held.push(Term { order, action });
-                if !self.held.get(at).copied().unwrap_or(false) {
+                if held.len() == 1 {
                     self.mark_province(province, frame);
                 }
             } else {

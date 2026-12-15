@@ -2899,6 +2899,21 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             self.doing.set(Doing::IDLE);
             ok = self.applied.is_none_or(|hour| self.exact_for_request(hour));
+            if !ok && prof_t0.is_some() && self.makers_home() {
+                let unready: Vec<&'static str> = (0..self.layers.len())
+                    .filter(|&at| self.reads[at].is_ok() && (!self.ready[at] || self.applied.is_some_and(|h| !self.layers[at].made_at(h))))
+                    .map(|at| self.names[at])
+                    .collect();
+                eprintln!(
+                    "[PROF makers-unready] applied={:?} composing={} superseded={} short={} epoch_eq={} unready={:?}",
+                    self.applied,
+                    self.composing,
+                    self.superseded,
+                    self.short.len(),
+                    self.epoch == self.clock.epoch(),
+                    unready,
+                );
+            }
             if ok || self.superseded || self.composing || self.epoch != self.clock.epoch() || self.makers_home() {
                 break;
             }

@@ -1197,6 +1197,7 @@ impl Source for File {
         epochs.extend(held.recent.iter().filter(|entry| year_of(dir.start.first, entry.first) == year).cloned());
         epochs.sort_by_key(|entry| entry.first);
         epochs.dedup_by_key(|entry| entry.first);
+        epochs.shrink_to_fit();
         Ok(YearPage { epochs })
     }
 

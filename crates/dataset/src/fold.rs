@@ -485,6 +485,11 @@ impl<'a> In<'a> {
         self.src.text(column, slot)
     }
 
+    pub fn find_text_icase_keys(&self, column: usize, targets: &[&[u8]]) -> Vec<u128> {
+        self.declared(column);
+        self.src.find_text_icase_keys(column, targets)
+    }
+
     fn kind(&self, column: usize, wanted: impl Fn(Kind) -> bool, what: &str) {
         self.declared(column);
         let table = self.src.table();

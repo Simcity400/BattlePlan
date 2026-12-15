@@ -307,6 +307,47 @@ impl SharedDesignCache {
         made
     }
 
+    fn ensure_designers_and_owners(&self, facts: &Arc<Result<HourFacts, String>>, creators: &[u32], pairs: &[(u32, u32)]) {
+        let Ok(icon_facts) = facts.as_ref() else { return };
+        let (miss_creators, miss_pairs) = {
+            let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.matches_facts(facts) {
+                let mc: Vec<u32> = creators.iter().copied().filter(|c| !guard.designer_cache.contains_key(c)).collect();
+                let mp: Vec<(u32, u32)> = pairs.iter().copied().filter(|p| !guard.owner_cache.contains_key(p)).collect();
+                (mc, mp)
+            } else {
+                (creators.to_vec(), pairs.to_vec())
+            }
+        };
+        if miss_creators.is_empty() && miss_pairs.is_empty() {
+            return;
+        }
+        let built_d: Vec<(u32, Result<Option<IconDesigner>, String>, NameKey)> = miss_creators
+            .into_iter()
+            .map(|c| {
+                let d = variant_icons::designer(icon_facts, c);
+                let dk = designer_key(&d);
+                (c, d, dk)
+            })
+            .collect();
+        let built_o: Vec<((u32, u32), Result<Option<IconOwner>, String>, NameKey)> = miss_pairs
+            .into_iter()
+            .map(|(c, o)| {
+                let ov = variant_icons::owner_of(icon_facts, c, o);
+                let ok = owner_key(&ov);
+                ((c, o), ov, ok)
+            })
+            .collect();
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.ensure_facts(facts);
+        for (c, d, dk) in built_d {
+            guard.designer_cache.entry(c).or_insert((d, dk));
+        }
+        for (pair, ov, ok) in built_o {
+            guard.owner_cache.entry(pair).or_insert((ov, ok));
+        }
+    }
+
     fn designer_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32) -> Result<Option<IconDesigner>, String> {
         {
             let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1211,18 +1252,21 @@ impl Designs {
             if self.facts.is_ok() {
                 let mut creators = HashSet::with_hasher(FastHash);
                 let mut pairs = HashSet::with_hasher(FastHash);
+                let mut creator_list = Vec::new();
+                let mut pair_list = Vec::new();
                 for &(_, slot_opt) in &missing_slots {
                     if let Some(slot) = slot_opt {
                         let creator = defs.number(self.variant[1], slot).unwrap_or(0) as u32;
                         let origin = defs.number(self.variant[2], slot).unwrap_or(0) as u32;
                         if creators.insert(creator) {
-                            let _ = cache.designer_for(&self.facts, creator);
+                            creator_list.push(creator);
                         }
                         if pairs.insert((creator, origin)) {
-                            let _ = cache.owner_for(&self.facts, creator, origin);
+                            pair_list.push((creator, origin));
                         }
                     }
                 }
+                cache.ensure_designers_and_owners(&self.facts, &creator_list, &pair_list);
                 let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                 has_fast = guard.matches_names(&self.names) && !guard.fast_resolved.is_empty();
                 if guard.matches_facts(&self.facts) {

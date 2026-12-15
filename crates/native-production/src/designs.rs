@@ -486,12 +486,12 @@ impl EquipmentDesigns {
             let org_cols = &self.org_cols;
             let hour = at.hour;
             let designs_mut = &mut self.designs;
-            let (orgs_out, resolved_designs) = std::thread::scope(|scope| {
+            let ((orgs_out, orgs_ms), (resolved_designs, batch_ms)) = std::thread::scope(|scope| {
                 let org_handle = scope.spawn(|| {
-                    if unique_orgs.is_empty() {
-                        return Vec::new();
-                    }
-                    if unique_orgs.len() >= 4 {
+                    let t_o = prof_t0.map(|_| std::time::Instant::now());
+                    let out = if unique_orgs.is_empty() {
+                        Vec::new()
+                    } else if unique_orgs.len() >= 4 {
                         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4).min(unique_orgs.len());
                         let chunk = unique_orgs.len().div_ceil(threads);
                         let parts: Vec<Vec<(u64, (TextValue, Option<Art>, bool))>> = std::thread::scope(|inner| {
@@ -523,18 +523,20 @@ impl EquipmentDesigns {
                                 (id, (found.name, found.art, found.scripted))
                             })
                             .collect()
-                    }
+                    };
+                    (out, t_o.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
                 });
+                let t_b = prof_t0.map(|_| std::time::Instant::now());
                 let resolved_designs = designs_mut.design_batch_with_slots(at, holders, &variant_slots);
-                let orgs_out = org_handle.join().unwrap_or_default();
-                (orgs_out, resolved_designs)
+                let batch_ms = t_b.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                let orgs_res = org_handle.join().unwrap_or_default();
+                (orgs_res, (resolved_designs, batch_ms))
             });
             org_cache.reserve(orgs_out.len());
             for (id, entry) in orgs_out {
                 org_cache.insert(id, entry);
             }
-            let prof_after_orgs = prof_t0.map(|_| std::time::Instant::now());
-            let prof_after_batch = prof_after_orgs;
+            let prof_after_batch = prof_t0.map(|_| std::time::Instant::now());
             let names_ref = &self.names;
             let equip_col = self.equipment_col;
             let obsolete_col = self.obsolete_col;
@@ -646,14 +648,14 @@ impl EquipmentDesigns {
                 (all_rows, all_scripted)
             });
             self.scripted_variants.extend(scripted_chunks);
-            if let (Some(t1), Some(t_org), Some(t_bat)) = (prof_t1, prof_after_orgs, prof_after_batch) {
+            if let (Some(t1), Some(t_bat)) = (prof_t1, prof_after_batch) {
                 let build_ms = t1.elapsed().as_secs_f64() * 1000.0;
                 if build_ms >= 15.0 {
                     eprintln!(
                         "[PROF designs-build] {:.1}ms (orgs={:.1} batch={:.1} rows={:.1}) n={} h={}",
                         build_ms,
-                        t_org.duration_since(t1).as_secs_f64() * 1000.0,
-                        t_bat.duration_since(t_org).as_secs_f64() * 1000.0,
+                        orgs_ms,
+                        batch_ms,
                         t_bat.elapsed().as_secs_f64() * 1000.0,
                         ordered.len(),
                         at.hour,

@@ -21,6 +21,21 @@ pub trait DirectTable: Sync {
     fn recorded(&self, column: usize, slot: u32) -> bool;
     fn text(&self, column: usize, slot: u32) -> Option<&[u8]>;
     fn list(&self, column: usize, slot: u32) -> Option<&[u8]>;
+    fn find_text_icase_keys(&self, column: usize, targets: &[&[u8]]) -> Vec<u128> {
+        let mut out = Vec::new();
+        for (slot, key) in self.rows() {
+            if let Some(bytes) = self.text(column, slot) {
+                let c_bytes = match bytes.iter().position(|&b| b == 0) {
+                    Some(z) => &bytes[..z],
+                    None => bytes,
+                };
+                if targets.iter().any(|t| c_bytes.len() == t.len() && c_bytes.eq_ignore_ascii_case(t)) {
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -206,6 +221,30 @@ impl<'a> Source<'a> {
         match self {
             Self::Store { .. } => self.view().expect("store view").list(column, slot),
             Self::Direct(d) => d.list(column, slot),
+        }
+    }
+
+    pub(crate) fn find_text_icase_keys(self, column: usize, targets: &[&[u8]]) -> Vec<u128> {
+        match self {
+            Self::Store { .. } => {
+                let view = self.view().expect("store view");
+                let mut out = Vec::new();
+                for slot in view.rows() {
+                    if let Some(bytes) = view.text(column, slot).and_then(|id| view.string(id)) {
+                        let c_bytes = match bytes.iter().position(|&b| b == 0) {
+                            Some(z) => &bytes[..z],
+                            None => bytes,
+                        };
+                        if targets.iter().any(|t| c_bytes.len() == t.len() && c_bytes.eq_ignore_ascii_case(t))
+                            && let Some(key) = view.key(slot)
+                        {
+                            out.push(key);
+                        }
+                    }
+                }
+                out
+            }
+            Self::Direct(d) => d.find_text_icase_keys(column, targets),
         }
     }
 }

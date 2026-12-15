@@ -380,17 +380,33 @@ impl Evaluating {
             cycle if cycle.ours() == ours && cycle.branch() == frame.branch => cycle,
             _ => Cycle::new(frame.branch, ours),
         };
+        let mut t_begin_ms = 0.0f64;
+        let mut t_step_ms = 0.0f64;
+        let mut t_icons_ms = 0.0f64;
         let icons = learning(missed, || {
+            let tb = prof_raids.then(Instant::now);
             if let Err(reason) = cycle.begin(assets, &layer.sweep) {
                 cycle = Cycle::restarted(frame.branch, ours, reason);
                 let _ = cycle.begin(assets, &layer.sweep);
             }
+            if let Some(t) = tb {
+                t_begin_ms = t.elapsed().as_secs_f64() * 1000.0;
+            }
+            let ts = prof_raids.then(Instant::now);
             if job.whole {
                 cycle.step_all(&layer.sweep);
             } else {
                 cycle.step(&layer.sweep);
             }
-            layer.icons(&cycle, &mut chain.icons)
+            if let Some(t) = ts {
+                t_step_ms = t.elapsed().as_secs_f64() * 1000.0;
+            }
+            let ti = prof_raids.then(Instant::now);
+            let res = layer.icons(&cycle, &mut chain.icons);
+            if let Some(t) = ti {
+                t_icons_ms = t.elapsed().as_secs_f64() * 1000.0;
+            }
+            res
         });
         let t_r4 = prof_raids.then(Instant::now);
         let notes = learning(missed, || raid_notes(frame, ours));
@@ -398,12 +414,14 @@ impl Evaluating {
             let tot = t0.elapsed().as_secs_f64() * 1000.0;
             if tot >= 5.0 {
                 eprintln!(
-                    "[PROF raids-eval] {:.1}ms (world={:.1} paths={:.1} layer={:.1} cycle_icons={:.1} notes={:.1}) h={} whole={}",
+                    "[PROF raids-eval] {:.1}ms (world={:.1} paths={:.1} layer={:.1} begin={:.1} step={:.1} icons={:.1} notes={:.1}) h={} whole={}",
                     tot,
                     t1.duration_since(t0).as_secs_f64() * 1000.0,
                     t2.duration_since(t1).as_secs_f64() * 1000.0,
                     t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    t4.duration_since(t3).as_secs_f64() * 1000.0,
+                    t_begin_ms,
+                    t_step_ms,
+                    t_icons_ms,
                     t4.elapsed().as_secs_f64() * 1000.0,
                     frame.hour,
                     job.whole,
