@@ -1928,6 +1928,182 @@ pub fn design_of_key_cached(names: &Arc<Names>, definitions: &Definitions, key: 
     DesignQuery::of_key(key).map(|query| design_of_cached(names, definitions, &query))
 }
 
+pub fn warm_design_keys(names: &Arc<Names>, definitions: &Definitions, keys: &[NameKey]) {
+    if keys.is_empty() {
+        return;
+    }
+    let cache = definitions.design_cache();
+    let mut queries: Vec<DesignQuery> = Vec::with_capacity(keys.len());
+    let mut seen_q: HashSet<DesignQuery, FastHash> = HashSet::with_hasher(FastHash);
+    {
+        let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let names_ok = guard.matches_names(names);
+        for key in keys {
+            if let Some(q) = DesignQuery::of_key(key)
+                && !(names_ok && guard.resolved.contains_key(&q))
+                && seen_q.insert(q.clone())
+            {
+                queries.push(q);
+            }
+        }
+    }
+    if queries.is_empty() {
+        return;
+    }
+    let mut name_map: FastMap<NameQuery, TextValue> = HashMap::with_hasher(FastHash);
+    let mut cat_map: FastMap<String, Result<Option<Category>, String>> = HashMap::with_hasher(FastHash);
+    let mut icon_map: FastMap<VariantIconQuery, Result<Option<Picture>, String>> = HashMap::with_hasher(FastHash);
+    let mut need_names: Vec<NameQuery> = Vec::new();
+    let mut seen_names: HashSet<&NameQuery, FastHash> = HashSet::with_hasher(FastHash);
+    let mut need_cats: Vec<String> = Vec::new();
+    let mut seen_cats: HashSet<&str, FastHash> = HashSet::with_hasher(FastHash);
+    let mut need_icons: Vec<VariantIconQuery> = Vec::new();
+    let mut seen_icons: HashSet<&VariantIconQuery, FastHash> = HashSet::with_hasher(FastHash);
+    {
+        let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let names_ok = guard.matches_names(names);
+        for query in &queries {
+            if let DesignQuery::Read { name, picture } = query {
+                if seen_names.insert(name) {
+                    if names_ok
+                        && let Some(hit) = guard.name_cache.get(name)
+                    {
+                        name_map.insert(name.clone(), hit.clone());
+                    } else {
+                        need_names.push(name.clone());
+                    }
+                }
+                match picture {
+                    Picked::Asked(icon_q) => {
+                        if seen_icons.insert(icon_q.as_ref()) {
+                            if names_ok
+                                && let Some(hit) = guard.icon_cache.get(icon_q.as_ref())
+                            {
+                                icon_map.insert(icon_q.as_ref().clone(), hit.clone());
+                            } else {
+                                need_icons.push(icon_q.as_ref().clone());
+                            }
+                        }
+                        if !icon_q.capital && seen_cats.insert(icon_q.equipment.as_str()) {
+                            let key = (icon_q.equipment.clone(), false);
+                            if let Some(hit) = guard.category_cache.get(&key) {
+                                cat_map.insert(key.0, hit.clone());
+                            } else {
+                                need_cats.push(key.0);
+                            }
+                        }
+                    }
+                    Picked::Unpictured { equipment, capital, .. } if !*capital => {
+                        if seen_cats.insert(equipment.as_str()) {
+                            let key = (equipment.clone(), false);
+                            if let Some(hit) = guard.category_cache.get(&key) {
+                                cat_map.insert(key.0, hit.clone());
+                            } else {
+                                need_cats.push(key.0);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    use rayon::prelude::*;
+    let (made_names, (made_cats, made_icons)) = rayon::join(
+        || need_names.into_par_iter().map(|q| { let v = q.text(names); (q, v) }).collect::<Vec<_>>(),
+        || {
+            rayon::join(
+                || need_cats.into_par_iter().map(|equip| { let v = category_of(definitions, &equip, false); (equip, v) }).collect::<Vec<_>>(),
+                || need_icons.into_par_iter().map(|q| { let v = definitions.variant_icon(&q); (q, v) }).collect::<Vec<_>>(),
+            )
+        },
+    );
+    let mut extra_names = Vec::with_capacity(made_names.len());
+    for (k, v) in made_names {
+        extra_names.push((k.clone(), v.clone()));
+        name_map.insert(k, v);
+    }
+    let mut extra_cats = Vec::with_capacity(made_cats.len());
+    for (k, v) in made_cats {
+        extra_cats.push((k.clone(), v.clone()));
+        cat_map.insert(k, v);
+    }
+    let mut extra_icons = Vec::with_capacity(made_icons.len());
+    for (k, v) in made_icons {
+        extra_icons.push((k.clone(), v.clone()));
+        icon_map.insert(k, v);
+    }
+    let built: Vec<(DesignQuery, Arc<ResolvedDesign>)> = queries
+        .into_iter()
+        .map(|query| {
+            let design = match &query {
+                DesignQuery::Missing(why) => Design::missing(why),
+                DesignQuery::Read { name: name_query, picture: picked } => {
+                    let name = name_map.get(name_query).cloned().unwrap_or_else(|| name_query.text(names));
+                    let short = shown_text(&name).unwrap_or("Equipment").to_owned();
+                    let (picture, entry) = match picked {
+                        Picked::Asked(q) => {
+                            let pic = icon_map.get(q.as_ref()).cloned().unwrap_or_else(|| definitions.variant_icon(q));
+                            (pic.map(|p| p.ok_or_else(|| no_picture(&q.equipment))), &q.entry)
+                        }
+                        Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
+                    };
+                    let category = match picked {
+                        Picked::Asked(q) => {
+                            if q.capital {
+                                Ok(Some(Category::CapitalShips))
+                            } else {
+                                cat_map.get(&q.equipment).cloned().unwrap_or_else(|| category_of(definitions, &q.equipment, false))
+                            }
+                        }
+                        Picked::Unpictured { equipment, capital, .. } => {
+                            if *capital {
+                                Ok(Some(Category::CapitalShips))
+                            } else {
+                                cat_map.get(equipment).cloned().unwrap_or_else(|| category_of(definitions, equipment, false))
+                            }
+                        }
+                        Picked::Unasked { why, .. } => Err(why.clone()),
+                    };
+                    let art = match picture {
+                        Ok(Ok(Picture::Sprite(name))) => art::equipment(EquipmentIcon::Sprite(&name), short),
+                        Ok(Ok(Picture::Path(path))) => art::equipment(EquipmentIcon::Path(&path), short),
+                        Ok(Err(none)) => art::equipment(EquipmentIcon::Unresolved(&none), short),
+                        Err(why) => match entry {
+                            RecordedIcon::Sprite(name) if usable(name) => art::equipment(EquipmentIcon::Sprite(name), short),
+                            RecordedIcon::Path(path) if usable(path) => art::equipment(EquipmentIcon::Path(path), short),
+                            _ => art::equipment(EquipmentIcon::Unresolved(&why), short),
+                        },
+                    };
+                    Design { name, art, category }
+                }
+            };
+            (query, Arc::new(ResolvedDesign::without_key(design)))
+        })
+        .collect();
+    let mut guard = cache.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.ensure_names(names);
+    for (k, v) in extra_cats {
+        guard.category_cache.entry((k, false)).or_insert(v);
+    }
+    for (k, v) in extra_icons {
+        if guard.icon_cache.len() < SHARED_RESOLVED_LIMIT {
+            guard.icon_cache.entry(k).or_insert(v);
+        }
+    }
+    for (k, v) in extra_names {
+        if guard.name_cache.len() < SHARED_RESOLVED_LIMIT {
+            guard.name_cache.entry(k).or_insert(v);
+        }
+    }
+    for (query, entry) in built {
+        if guard.resolved.len() >= SHARED_RESOLVED_LIMIT {
+            guard.resolved.clear();
+        }
+        guard.resolved.entry(query).or_insert(entry);
+    }
+}
+
 pub fn design_and_equipment_of_key(names: &Arc<Names>, definitions: &Definitions, key: &NameKey) -> Option<(Design, TextValue)> {
     let query = DesignQuery::of_key(key)?;
     let equipment = match &query {

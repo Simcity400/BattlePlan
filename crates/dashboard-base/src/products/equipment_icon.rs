@@ -379,7 +379,6 @@ fn load_enablers(
 ) -> Result<Enablers, String> {
     let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
     let layers = &content.layers;
-    let _loading = layers.loading();
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("tech_enablers/v1");
     hasher.update_fixed(&layers.recorded_cache_digest());
@@ -411,7 +410,6 @@ fn load_enablers(
             })
         })
         .map_err(|error| format!("technology equipment enablers are unreadable: {error}"));
-    drop(_loading);
     if !layers.is_loading() {
         layers.release_caches();
     }
@@ -539,20 +537,24 @@ impl IconContent {
         let layers = Arc::new(content.layers.clone());
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
         let mut warnings = Vec::new();
-        let (pools_res, ()) = std::thread::scope(|scope| {
+        let tables = engine_executable::executable_tables::current();
+        let (pools_res, enablers_res, ()) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_sprites = spawn(scope, || {
                 let _ = base_definitions.sprite_declared("GFX_equipment_unknown");
             });
+            let t_enablers = spawn(scope, || {
+                engine_executable::executable_tables::scope(tables, || load_enablers(&content, &language))
+            });
             let pools = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)
                 .and_then(|names| equipment_graphics::Content::load(&layers, &names));
-            (pools, join(t_sprites))
+            (pools, join(t_enablers), join(t_sprites))
         });
         let pools = pools_res?;
         if let Some(t0) = prof_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             if ms >= 15.0 {
-                eprintln!("[PROF equip-icon] {:.1}ms (pools+sprites parallel)", ms);
+                eprintln!("[PROF equip-icon] {:.1}ms (pools+sprites+enablers parallel)", ms);
             }
         }
         let dlc = layers.dlc_names()?;
@@ -561,11 +563,13 @@ impl IconContent {
             layers: Arc::clone(&layers),
             default_map: Box::new(default_map),
         };
+        let enablers_cell = std::sync::OnceLock::new();
+        let _ = enablers_cell.set(enablers_res);
         let enablers = LazyEnablers::Deferred {
-            cell: std::sync::OnceLock::new(),
+            cell: enablers_cell,
             content,
             language,
-            tables: engine_executable::executable_tables::current(),
+            tables,
         };
         Ok(Self {
             catalogue: None,

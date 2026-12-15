@@ -1950,7 +1950,19 @@ impl FormedRead {
                         }
                     }
                 }
-                if !sample_indices.is_empty() && sample_indices.len() * 2 <= ordered.len() {
+                if ctx.cache_mode == RawCacheMode::ProductionLines && !sample_indices.is_empty() {
+                    let mut design_keys: Vec<NameKey> = Vec::with_capacity(sample_indices.len());
+                    for &idx in &sample_indices {
+                        if let Some(raw) = ordered[idx].4.as_deref()
+                            && let Ok(decoded) = NameKey::of(raw)
+                            && let [design, _mio] = decoded.list()
+                        {
+                            design_keys.push(design.clone());
+                        }
+                    }
+                    dataset::designs::warm_design_keys(&ctx.facts.names, &ctx.facts.definitions, &design_keys);
+                }
+                if !sample_indices.is_empty() && (ctx.cache_mode == RawCacheMode::ProductionLines || sample_indices.len() * 2 <= ordered.len()) {
                     let ordered_ref = &ordered;
                     let warm_chunk = sample_indices.len().div_ceil(12).max(16);
                     let warm_chunks: Vec<Vec<usize>> = sample_indices.chunks(warm_chunk).map(|c| c.to_vec()).collect();

@@ -689,6 +689,44 @@ impl<'r> Ctx<'r> {
             }
             unique_queries.sort_unstable();
             unique_queries.dedup();
+            // Pre-decode unique (run_id, column, year) pages ONCE in parallel before resolving
+            // per-hour entries so multi-hour queries in the same year never redundantly decode
+            // the same YearPage on multiple threads.
+            let mut unique_pages: Vec<(RunId, ColumnId, u32)> = Vec::new();
+            {
+                let view = self.inner.cache().read();
+                for &(run_id, table_id, column, hour) in &unique_queries {
+                    if let Ok((run, table)) = self.table(run_id, table_id)
+                        && table.years > 0
+                    {
+                        let cap = run.year_of(hour).min(table.years - 1);
+                        if let Some(year) = self.inner.source.latest_year_at(run_id, column, cap)
+                            && view.get(&Item::Page { run: run_id, column, year }).is_none()
+                        {
+                            unique_pages.push((run_id, column, year));
+                        }
+                    }
+                }
+            }
+            if !unique_pages.is_empty() {
+                unique_pages.sort_unstable();
+                unique_pages.dedup();
+                let decoded_pages: Vec<(Item, Held, u64)> = self.inner.threads.run(|| {
+                    unique_pages
+                        .par_iter()
+                        .with_max_len(2)
+                        .filter_map(|&(run_id, column, year)| {
+                            self.admit().ok()?;
+                            let decoded = self.inner.decode_page(run_id, column, year).ok()?;
+                            let bytes = decoded.held() as u64;
+                            Some((Item::Page { run: run_id, column, year }, Held::Page(decoded), bytes))
+                        })
+                        .collect()
+                });
+                if !decoded_pages.is_empty() {
+                    self.inner.cache().insert_many(decoded_pages);
+                }
+            }
             let (resolved_entries, all_new_pages): (
                 Vec<((RunId, TableId, ColumnId, Hour), Result<EntryRef, Refusal>)>,
                 Vec<(Item, Held, u64)>,

@@ -281,7 +281,9 @@ impl LogForm {
         cells: &[Cell<'static>],
         asked: i32,
         include_children: bool,
+        raw_guard: Option<&dataset::keyed::RawResolved<'_>>,
         raw_cache: &mut HashMap<Box<[u8]>, Option<Arc<[widget_data::model::Cell]>>, crate::chain::FastHash>,
+        pending: &mut Vec<(Box<[u8]>, Option<Arc<[widget_data::model::Cell]>>)>,
     ) -> Result<Occurrence, Refusal> {
         let Some((naming, columns, covered)) = &self.named else {
             return self.occurrence(row, cells, asked, include_children);
@@ -323,15 +325,19 @@ impl LogForm {
             match self.raw_key(cells) {
                 None => None,
                 Some(raw) => {
-                    if let Some(hit) = raw_cache.get(raw) {
+                    if let Some(hit) = raw_guard.and_then(|g| g.get(raw)) {
+                        hit.cloned()
+                    } else if let Some(hit) = raw_cache.get(raw) {
                         hit.clone()
                     } else {
                         let name_key = NameKey::of(raw).map_err(|why| damaged(self.name, format!("a name key that does not read: {why:?}")))?;
-                        let resolved = self.facts.resolved.cells(naming.dataset, &name_key, || match (resolver.resolve)(&self.facts, key_str, Some(&name_key), asked) {
-                            Some(Named::Cells(found)) => Some(found),
+                        let resolved: Option<Arc<[widget_data::model::Cell]>> = match (resolver.resolve)(&self.facts, key_str, Some(&name_key), asked) {
+                            Some(Named::Cells(found)) => Some(Arc::from(found)),
                             _ => None,
-                        });
-                        raw_cache.insert(Box::from(raw), resolved.clone());
+                        };
+                        let boxed: Box<[u8]> = Box::from(raw);
+                        raw_cache.insert(boxed.clone(), resolved.clone());
+                        pending.push((boxed, resolved.clone()));
                         resolved
                     }
                 }
@@ -1151,13 +1157,26 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                             let mut ranswers = rbatch.run(None);
                             slots.into_iter().map(|slot| ranswers.take(slot)).collect::<Result<_, _>>()?
                         };
+                        let raw_shard = form
+                            .named
+                            .as_ref()
+                            .filter(|(naming, _, _)| naming.resolver.is_some_and(|r| r.pure) && naming.shallow.is_none() && naming.country.is_none())
+                            .map(|(naming, _, _)| form.facts.resolved.raw_shard(naming.dataset));
+                        let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
                         let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                        let mut pending = Vec::new();
                         for ((_, _, items), held) in coalesced.iter().zip(&refreshed) {
                             for (local_idx, &(pos, _)) in items.iter().enumerate() {
                                 let Some((row, cells)) = held.row(local_idx) else { continue };
-                                let occurrence = form.occurrence_cached(row, cells, hour, false, &mut raw_cache)?;
+                                let occurrence = form.occurrence_cached(row, cells, hour, false, raw_guard.as_ref(), &mut raw_cache, &mut pending)?;
                                 found[pos].3 = occurrence;
                             }
+                        }
+                        drop(raw_guard);
+                        if let Some(shard) = &raw_shard
+                            && !pending.is_empty()
+                        {
+                            shard.insert_batch(pending);
                         }
                     }
                 }
@@ -1450,24 +1469,55 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                             }
                             total = pos;
                             let read_ref = &read;
-                            let parts = reader.spread(slices, |(base_pos, run, piece_idx, start, end)| -> Result<Vec<(u64, RunId, u64, Occurrence)>, Refusal> {
+                            let raw_shard = form
+                                .named
+                                .as_ref()
+                                .filter(|(naming, _, _)| {
+                                    naming.resolver.is_some_and(|r| r.pure)
+                                        && (include_children || naming.shallow.is_none())
+                                        && naming.country.is_none()
+                                })
+                                .map(|(naming, _, _)| form.facts.resolved.raw_shard(naming.dataset));
+                            let shard_ref = raw_shard.as_ref();
+                            let parts = reader.spread(slices, |(base_pos, run, piece_idx, start, end)| -> Result<(Vec<(u64, RunId, u64, Occurrence)>, Vec<(Box<[u8]>, Option<Arc<[widget_data::model::Cell]>>)>), Refusal> {
                                 let held = &read_ref[piece_idx];
+                                let raw_guard = shard_ref.map(dataset::keyed::RawShard::read);
                                 let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                                let mut pending = Vec::new();
                                 let mut local = Vec::with_capacity(end - start);
                                 for at in start..end {
                                     let row = &held.rows[at];
                                     let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                                     if !form.hidden(cells)? {
-                                        local.push((base_pos + (at - start) as u64, run, row.row, form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?));
+                                        local.push((base_pos + (at - start) as u64, run, row.row, form.occurrence_cached(row, cells, hour, include_children, raw_guard.as_ref(), &mut raw_cache, &mut pending)?));
                                     }
                                 }
-                                Ok(local)
+                                Ok((local, pending))
                             });
+                            let mut all_pending = Vec::new();
                             for part in parts {
-                                found.extend(part?);
+                                let (local, pending) = part?;
+                                found.extend(local);
+                                all_pending.extend(pending);
+                            }
+                            if let Some(shard) = &raw_shard
+                                && !all_pending.is_empty()
+                            {
+                                shard.insert_batch(all_pending);
                             }
                         } else {
+                            let raw_shard = form
+                                .named
+                                .as_ref()
+                                .filter(|(naming, _, _)| {
+                                    naming.resolver.is_some_and(|r| r.pure)
+                                        && (include_children || naming.shallow.is_none())
+                                        && naming.country.is_none()
+                                })
+                                .map(|(naming, _, _)| form.facts.resolved.raw_shard(naming.dataset));
+                            let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
                             let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                            let mut pending = Vec::new();
                             for (piece, held) in added.iter().zip(&read) {
                                 if held.rows.len() as u64 != piece.rows.end - piece.rows.start {
                                     return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), piece.rows.end - piece.rows.start)));
@@ -1481,10 +1531,16 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                                         }
                                     }
                                     if !form.hidden(cells)? {
-                                        found.push((total, piece.stretch.run, row.row, form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?));
+                                        found.push((total, piece.stretch.run, row.row, form.occurrence_cached(row, cells, hour, include_children, raw_guard.as_ref(), &mut raw_cache, &mut pending)?));
                                     }
                                     total += 1;
                                 }
+                            }
+                            drop(raw_guard);
+                            if let Some(shard) = &raw_shard
+                                && !pending.is_empty()
+                            {
+                                shard.insert_batch(pending);
                             }
                         }
                         let lo = total.saturating_sub(u64::from(ask.limit));
@@ -1547,7 +1603,18 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                                 slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
                             };
                             let mut refreshed_entries: Vec<(usize, (u64, RunId, u64, Occurrence))> = Vec::with_capacity(to_refresh.len());
+                            let raw_shard = form
+                                .named
+                                .as_ref()
+                                .filter(|(naming, _, _)| {
+                                    naming.resolver.is_some_and(|r| r.pure)
+                                        && (include_children || naming.shallow.is_none())
+                                        && naming.country.is_none()
+                                })
+                                .map(|(naming, _, _)| form.facts.resolved.raw_shard(naming.dataset));
+                            let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
                             let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                            let mut pending = Vec::new();
                             for ((_, ids, positions), held) in by_stretch.iter().zip(&refreshed) {
                                 let mut row_idx = 0usize;
                                 for (&row_id, &pos) in ids.iter().zip(positions) {
@@ -1556,7 +1623,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                                     }
                                     let Some((row, cells)) = held.row(row_idx).filter(|(r, _)| r.row == row_id) else { continue };
                                     row_idx += 1;
-                                    let mut occurrence = form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?;
+                                    let mut occurrence = form.occurrence_cached(row, cells, hour, include_children, raw_guard.as_ref(), &mut raw_cache, &mut pending)?;
                                     if let Some(numbering) = &form.numbering
                                         && let Some(prev_num) = found[pos].3.cells.get(numbering.at)
                                         && let Some(slot) = occurrence.cells.get_mut(numbering.at)
@@ -1565,6 +1632,12 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                                     }
                                     refreshed_entries.push((pos, (found[pos].0, found[pos].1, found[pos].2, occurrence)));
                                 }
+                            }
+                            drop(raw_guard);
+                            if let Some(shard) = &raw_shard
+                                && !pending.is_empty()
+                            {
+                                shard.insert_batch(pending);
                             }
                             if include_children && !refreshed_entries.is_empty() {
                                 let mut just_entries: Vec<(u64, RunId, u64, Occurrence)> = refreshed_entries.iter().map(|(_, e)| e.clone()).collect();
@@ -1733,7 +1806,66 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
                 prof_read_ms += tr.elapsed().as_secs_f64() * 1000.0;
             }
             let td = prof.then(std::time::Instant::now);
+            let pure_naming = form
+                .named
+                .as_ref()
+                .filter(|(naming, _, _)| {
+                    naming.resolver.is_some_and(|r| r.pure)
+                        && (include_children || naming.shallow.is_none())
+                        && naming.country.is_none()
+                })
+                .map(|(naming, _, _)| *naming);
+            let raw_shard = pure_naming.map(|naming| form.facts.resolved.raw_shard(naming.dataset));
             if total_wanted > 128 {
+                if let (Some(naming), Some(shard)) = (pure_naming, &raw_shard) {
+                    let resolver = naming.resolver.expect("pure resolver checked");
+                    let mut seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
+                        std::collections::HashSet::with_hasher(crate::chain::FastHash);
+                    let mut missing_raw: Vec<Box<[u8]>> = Vec::new();
+                    {
+                        let guard = shard.read();
+                        for (_, held) in &read {
+                            for at in 0..held.rows.len() {
+                                if let Some((_, cells)) = held.row(at)
+                                    && let Some(raw) = form.raw_key(cells)
+                                    && seen.insert(raw)
+                                    && guard.get(raw).is_none()
+                                {
+                                    missing_raw.push(Box::from(raw));
+                                }
+                            }
+                        }
+                    }
+                    if !missing_raw.is_empty() {
+                        let warm_chunk = missing_raw.len().div_ceil(12).max(16);
+                        let mut warm_chunks: Vec<Vec<Box<[u8]>>> = Vec::new();
+                        let mut iter = missing_raw.into_iter();
+                        loop {
+                            let chunk: Vec<Box<[u8]>> = iter.by_ref().take(warm_chunk).collect();
+                            if chunk.is_empty() {
+                                break;
+                            }
+                            warm_chunks.push(chunk);
+                        }
+                        let warmed = reader.spread(warm_chunks, |chunk| -> Result<Vec<(Box<[u8]>, Option<Arc<[widget_data::model::Cell]>>)>, Refusal> {
+                            let mut out = Vec::with_capacity(chunk.len());
+                            for raw in chunk {
+                                let name_key = NameKey::of(&raw).map_err(|why| damaged(form.name, format!("a name key that does not read: {why:?}")))?;
+                                let resolved: Option<Arc<[widget_data::model::Cell]>> = match (resolver.resolve)(&form.facts, "", Some(&name_key), hour) {
+                                    Some(Named::Cells(found)) => Some(Arc::from(found)),
+                                    _ => None,
+                                };
+                                out.push((raw, resolved));
+                            }
+                            Ok(out)
+                        });
+                        let mut all_warmed = Vec::new();
+                        for part in warmed {
+                            all_warmed.extend(part?);
+                        }
+                        shard.insert_batch(all_warmed);
+                    }
+                }
                 let wave_rows: usize = read.iter().map(|(_, h)| h.rows.len()).sum();
                 let slice_len = wave_rows.div_ceil(12).max(128);
                 let mut slices: Vec<(u64, RunId, usize, usize, usize)> = Vec::new();
@@ -1747,31 +1879,50 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
                     }
                 }
                 let read_ref = &read;
-                let parts = reader.spread(slices, |(base_pos, run, item_idx, start, end)| -> Result<Vec<(u64, RunId, u64, Occurrence)>, Refusal> {
+                let shard_ref = raw_shard.as_ref();
+                let parts = reader.spread(slices, |(base_pos, run, item_idx, start, end)| -> Result<(Vec<(u64, RunId, u64, Occurrence)>, Vec<(Box<[u8]>, Option<Arc<[widget_data::model::Cell]>>)>), Refusal> {
                     let held = &read_ref[item_idx].1;
+                    let raw_guard = shard_ref.map(dataset::keyed::RawShard::read);
                     let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                    let mut pending = Vec::new();
                     let mut local = Vec::with_capacity(end - start);
                     for at in start..end {
                         let row = &held.rows[at];
                         let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                         if !form.hidden(cells)? {
-                            local.push((base_pos + (at - start) as u64, run, row.row, form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?));
+                            local.push((base_pos + (at - start) as u64, run, row.row, form.occurrence_cached(row, cells, hour, include_children, raw_guard.as_ref(), &mut raw_cache, &mut pending)?));
                         }
                     }
-                    Ok(local)
+                    Ok((local, pending))
                 });
+                let mut all_pending = Vec::new();
                 for part in parts {
-                    found.extend(part?);
+                    let (local, pending) = part?;
+                    found.extend(local);
+                    all_pending.extend(pending);
+                }
+                if let Some(shard) = &raw_shard
+                    && !all_pending.is_empty()
+                {
+                    shard.insert_batch(all_pending);
                 }
             } else {
+                let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
                 let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                let mut pending = Vec::new();
                 for (&(_, _, base_pos), (run, held)) in wave.iter().zip(read) {
                     for (at, row) in held.rows.iter().enumerate() {
                         let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                         if !form.hidden(cells)? {
-                            found.push((base_pos + at as u64, run, row.row, form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?));
+                            found.push((base_pos + at as u64, run, row.row, form.occurrence_cached(row, cells, hour, include_children, raw_guard.as_ref(), &mut raw_cache, &mut pending)?));
                         }
                     }
+                }
+                drop(raw_guard);
+                if let Some(shard) = &raw_shard
+                    && !pending.is_empty()
+                {
+                    shard.insert_batch(pending);
                 }
             }
             if let Some(td) = td {
