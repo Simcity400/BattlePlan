@@ -791,9 +791,9 @@ proptest! {
             let now = crate::lanes::facts::at_hour(&m, &runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
             let gap = crate::lanes::facts::gap_at(&m, m.hour).is_some();
             if now.is_none() && !gap {
-                prop_assert_eq!(v.printed, crate::lanes::facts::IDLE, "no reading at the playhead is no activity, never Not recorded");
+                prop_assert_eq!((v.printed.as_str(), v.spoken.as_str()), ("", crate::lanes::facts::IDLE), "no reading at the playhead leaves the value empty and is spoken as no activity, never Not recorded");
             } else if let Some(t) = now.as_ref().filter(|_| !gap) {
-                prop_assert!(v.printed == t.printed(&m.spec.0.hidden).0 || v.printed == crate::lanes::facts::IDLE);
+                prop_assert!(v.printed == t.printed(&m.spec.0.hidden).0 || v.printed.is_empty());
             }
         }
     }
