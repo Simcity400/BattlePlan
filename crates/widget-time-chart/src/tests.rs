@@ -2326,30 +2326,14 @@ proptest! {
 
     #[test]
     fn kept_history_and_groups_draw_the_same_scene_as_a_full_rebuild(script in arb_script(), edits in arb_edits(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 140.0f32..520.0, seed in any::<u64>()) {
-        let kit = Kit::shared();
-        let steps = script_steps(script, &edits, with_next, (w, h));
-        let check = widget_core::testing::KeptKit::<TimeChart> {
-            cx: kit.cx(),
-            frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
-            subject: widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false },
-            fractions: &[0.0, 0.5, 1.0],
-            layout: &summary,
-            targets: &chart_targets,
-            acted: &widget_core::testing::acts_through_intents,
-            refused: shared_refused_set(),
-            seed,
-        };
-        let result = widget_core::testing::kept_matches_full(&check, &steps);
+        let result = kept_case(script, &edits, with_next, (w, h), seed);
         prop_assert!(result.is_ok(), "{:?}", result);
     }
 }
 
-#[test]
-fn a_seam_an_hour_and_a_second_seam_keep_the_scene_a_full_rebuild_draws() {
-    let kit = Kit::new();
-    let script = Script { form: 0, step: false, days: None, keys: vec!["L0".into()], born: 1, readings: vec![(H1936, "L0".into(), Value::Zero)], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 2048, origin: H1936, legend: None, end_labels: true };
-    let edits = [(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::GapEnd, Vec::new()), (Edit::Seam(vec![None; 4]), Vec::new())];
-    let steps = script_steps(script, &edits, false, (200.0, 140.0));
+fn kept_case(script: Script, edits: &[(Edit, Vec<PokeSpec>)], with_next: bool, size: (f32, f32), seed: u64) -> Result<Vec<widget_core::testing::Report>, String> {
+    let kit = Kit::shared();
+    let steps = script_steps(script, edits, with_next, size);
     let check = widget_core::testing::KeptKit::<TimeChart> {
         cx: kit.cx(),
         frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
@@ -2358,10 +2342,42 @@ fn a_seam_an_hour_and_a_second_seam_keep_the_scene_a_full_rebuild_draws() {
         layout: &summary,
         targets: &chart_targets,
         acted: &widget_core::testing::acts_through_intents,
-        refused: &refused_set(),
-        seed: 486_032_457_058_417,
+        refused: shared_refused_set(),
+        seed,
     };
-    widget_core::testing::kept_matches_full(&check, &steps).unwrap();
+    widget_core::testing::kept_matches_full(&check, &steps)
+}
+
+#[test]
+fn a_seam_an_hour_and_a_second_seam_keep_the_scene_a_full_rebuild_draws() {
+    let script = Script { form: 0, step: false, days: None, keys: vec!["L0".into()], born: 1, readings: vec![(H1936, "L0".into(), Value::Zero)], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 2048, origin: H1936, legend: None, end_labels: true };
+    let edits = [(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::GapEnd, Vec::new()), (Edit::Seam(vec![None; 4]), Vec::new())];
+    kept_case(script, &edits, false, (200.0, 140.0), 486_032_457_058_417).unwrap();
+}
+
+#[test]
+fn a_kept_panel_comes_to_rest_at_its_end_labels() {
+    let keys = |n: usize| (0..n).map(|i| format!("L{i}")).collect::<Vec<_>>();
+    let script = Script { form: 0, step: false, days: None, keys: keys(3), born: 3, readings: vec![(H1936, "L1".into(), Value::Zero)], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 34, origin: H1936, legend: None, end_labels: true };
+    let edits = [(Edit::Seam(vec![Some(G::V(2454)), None, Some(G::V(1103)), None]), Vec::new()), (Edit::Late(None), Vec::new()), (Edit::Theme, Vec::new()), (Edit::Step(1, vec![Some(G::Missing), Some(G::Missing), None, None]), Vec::new())];
+    let result = kept_case(script, &edits, false, (272.075_62, 140.0), 5_768_927_001_944_334_570);
+    assert!(result.is_ok(), "a rest after a theme change asks for no further rebuild: {result:?}");
+    let script = Script { form: 0, step: false, days: None, keys: keys(2), born: 2, readings: Vec::new(), gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 24, origin: H1936, legend: None, end_labels: true };
+    let none = || Edit::Step(1, vec![None; 4]);
+    let edits = [
+        (Edit::Seam(vec![None; 4]), Vec::new()),
+        (Edit::Late(Some(G::V(-2))), Vec::new()),
+        (none(), Vec::new()),
+        (none(), Vec::new()),
+        (Edit::Input, Vec::new()),
+        (Edit::Legend, Vec::new()),
+        (none(), vec![PokeSpec::Move(0.642_821, 0.657_948_6)]),
+        (Edit::DropMarker(0), Vec::new()),
+        (Edit::Nothing, Vec::new()),
+        (Edit::Seam(vec![Some(G::Missing), None, None, None]), Vec::new()),
+    ];
+    let result = kept_case(script, &edits, false, (200.0, 159.000_34), 716_475_317_841_979_413);
+    assert!(result.is_ok(), "after a resize, one settle brings the end labels to rest: {result:?}");
 }
 
 #[test]
@@ -3793,22 +3809,9 @@ fn a_held_stack_or_share_column_draws_the_composition_recorded_at_its_end_hour()
 
 #[test]
 fn a_dropped_gap_redraws_the_kept_stacked_columns_it_darkened() {
-    let kit = Kit::new();
     let script = Script { form: 1, step: false, days: None, keys: vec!["L0".to_owned()], born: 1, readings: Vec::new(), gaps: Vec::new(), markers: Vec::new(), hour: 60_759_384, origin: 60_759_360, legend: None, end_labels: true };
     let edits = vec![(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::Late(Some(G::V(-2))), Vec::new()), (Edit::GapBegin, Vec::new()), (Edit::DropGap, Vec::new())];
-    let steps = script_steps(script, &edits, false, (200.0, 140.0));
-    let check = widget_core::testing::KeptKit::<TimeChart> {
-        cx: kit.cx(),
-        frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
-        subject: widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false },
-        fractions: &[0.0, 0.5, 1.0],
-        layout: &summary,
-        targets: &chart_targets,
-        acted: &widget_core::testing::acts_through_intents,
-        refused: &refused_set(),
-        seed: 244_622_588_812_829_177,
-    };
-    let result = widget_core::testing::kept_matches_full(&check, &steps);
+    let result = kept_case(script, &edits, false, (200.0, 140.0), 244_622_588_812_829_177);
     assert!(result.is_ok(), "{result:?}");
 }
 
