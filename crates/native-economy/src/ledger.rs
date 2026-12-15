@@ -93,8 +93,7 @@ pub const DELIVERY: &str = "Delivered";
 pub const PAYMENT: &str = "Payment";
 pub const UNAVAILABLE: &str = "Unavailable";
 pub const TERMS: &str = "Terms";
-pub const NO_PRICE: &str = "The contract's terms hold no agreed price for this design";
-pub const PRICES_UNREAD: &str = "The contract's agreed prices were not recorded";
+pub const NO_PRICE: &str = "The recording holds no agreed price for this design in the contract's terms";
 pub const COPIED_TERMS: &str = "The terms copied as the request ended hold no agreed price";
 pub const START_UNSEEN: &str = "The contract began before its first recorded event";
 pub const NO_CONTRACT: &str = "The contract of this event was not recorded";
@@ -720,7 +719,7 @@ impl Ledger {
         let pool = terms.opaque::<SharedMarketPool>(self.fields.equipment, slot)?.ok()?;
         let prices = match terms.opaque::<SharedMarketPool>(self.fields.prices, slot) {
             Some(Ok(prices)) => Ok(prices.items.iter().map(|item| (item.variant, item.amount_raw)).collect()),
-            Some(Err(_)) | None => Err(PRICES_UNREAD),
+            Some(Err(_)) | None => Err(NO_PRICE),
         };
         Some((pool.items.iter().filter(|item| item.variant != 0).map(|item| (item.variant, item.amount_raw)).collect(), prices))
     }
@@ -732,7 +731,7 @@ impl Ledger {
         let mut named = None;
         let mut seen: Vec<u64> = Vec::new();
         let mut children = Vec::new();
-        let (contracted, prices) = read.map_or((None, Err(PRICES_UNREAD)), |(items, prices)| (Some(items), prices));
+        let (contracted, prices) = read.map_or((None, Err(NO_PRICE)), |(items, prices)| (Some(items), prices));
         for &(variant, amount) in contracted.iter().flatten() {
             let design = self.design(at, holders, variant);
             children.push(terms_child(at.hour, design.clone(), amount, price_of(&prices, variant)));
