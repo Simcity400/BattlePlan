@@ -11,7 +11,7 @@ use engine_native_memory::{
 use engine_native::ccountry::{self, Ahead};
 use crate::{cstrategic_resource, cstrategic_resource_pool};
 
-const POOLS: [usize; 9] = [
+pub const POOLS: [usize; 9] = [
     PRODUCED_POOL,
     ADJUSTMENT_POOL,
     IMPORTED_POOL,

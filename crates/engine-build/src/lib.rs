@@ -12,6 +12,15 @@ pub const PINNED_BUILD: Build = BUILD_1_19_5;
 pub const CURRENT_BUILD: Build = BUILD_1_20_2_1;
 pub const POSTERN_1_20_2: [Build; 2] = [BUILD_1_20_2, BUILD_1_20_2_1];
 
+pub const NATIVE_1_20_2: Build = Build {
+    version: "1.20.2.0",
+    exe_size: 72_663_240,
+    exe_sha256: [
+        0x3c, 0x0b, 0x4f, 0x5c, 0x3f, 0xe7, 0x64, 0xe1, 0xd2, 0xfa, 0x7b, 0x9e, 0xa2, 0x04, 0x00, 0x63,
+        0x79, 0xda, 0x5f, 0x26, 0x8e, 0xd7, 0xe4, 0x2d, 0x76, 0xc5, 0x33, 0x7b, 0x2d, 0xb4, 0x93, 0x4b,
+    ],
+};
+
 pub const BUILD_1_19_4_2: Build = Build {
     version: "1.19.4.2",
     exe_size: 56_535_160,
@@ -87,7 +96,7 @@ impl ExecutableIdentity {
     }
 
     pub fn recognised(&self) -> bool {
-        CURRENT_BUILD.matches(self) || PINNED_BUILD.matches(self)
+        CURRENT_BUILD.matches(self) || PINNED_BUILD.matches(self) || NATIVE_1_20_2.matches(self)
     }
 
     pub fn warning(&self, version: Option<&str>) -> Option<String> {
@@ -184,7 +193,7 @@ mod tests {
 
     #[test]
     fn current_and_reference_builds_require_the_exact_executable() {
-        for build in [BUILD_1_19_5, BUILD_1_20_2_1] {
+        for build in [BUILD_1_19_5, BUILD_1_20_2_1, NATIVE_1_20_2] {
             let mut identity = ExecutableIdentity {
                 size: build.exe_size,
                 sha256: build.exe_sha256,
@@ -211,7 +220,7 @@ mod tests {
             identity.sha256[0] ^= 1;
             assert!(!identity.postern_1_20_2());
         }
-        for build in [BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1] {
+        for build in [BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1, NATIVE_1_20_2] {
             assert!(!ExecutableIdentity { size: build.exe_size, sha256: build.exe_sha256 }.postern_1_20_2());
         }
     }

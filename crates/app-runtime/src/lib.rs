@@ -11,6 +11,10 @@ pub mod instance;
 pub mod measure;
 pub mod overlay_window;
 pub mod passes;
+#[cfg(target_os = "linux")]
+mod native_recorder;
+#[cfg(target_os = "linux")]
+pub mod proton;
 #[cfg(windows)]
 pub mod recorder_launch;
 #[cfg(target_os = "linux")]

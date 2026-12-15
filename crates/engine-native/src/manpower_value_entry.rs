@@ -11,7 +11,7 @@ pub fn visit(
     base: usize,
     container: usize,
     capacity: usize,
-    mut entry: impl FnMut(u32, u32, i32) -> Result<(), &'static str>,
+    entry: impl FnMut(u32, u32, i32) -> Result<(), &'static str>,
 ) -> Result<u32, &'static str> {
     let expected = engine_sites::at(base, carmy_manpower_values::VTABLE_RVA)
         .ok_or("assigned manpower container vtable mismatch")?;
@@ -22,6 +22,15 @@ pub fn visit(
         .checked_add(carmy_manpower_values::DATA)
         .and_then(|p| Array::read(memory, p, STRIDE))
         .ok_or("assigned manpower array invalid")?;
+    visit_array(memory, array, capacity, entry)
+}
+
+pub fn visit_array(
+    memory: &impl Memory,
+    array: Array,
+    capacity: usize,
+    mut entry: impl FnMut(u32, u32, i32) -> Result<(), &'static str>,
+) -> Result<u32, &'static str> {
     let copied = (array.count as usize).min(capacity) as u32;
     for ordinal in 0..copied {
         let value = array

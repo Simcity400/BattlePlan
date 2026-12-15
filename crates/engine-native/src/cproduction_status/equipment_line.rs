@@ -146,23 +146,22 @@ fn max_factories(
     if kind == KIND_MILITARY {
         return defines.get(memory, base, 0);
     }
-    let flags = u64::from_le_bytes(flags);
-    defines.get(
-        memory,
-        base,
-        if flags & cequipment_variant::CONVOY_CLASSIFIER_MASK != 0 {
-            1
-        } else if flags & cequipment_variant::FLOATING_HARBOR_CLASSIFIER_MASK != 0 {
-            2
-        } else if flags & cequipment_variant::CAPITAL_SHIP_CLASSIFIER_MASK != 0 {
-            4
-        } else {
-            3
-        },
-    )
+    defines.get(memory, base, naval_limit(u64::from_le_bytes(flags), 1, 2, 3, 4))
 }
 
-fn efficiency_sum(memory: &impl Memory, header: [u8; 16], count: i32) -> Result<u64, &'static str> {
+pub fn naval_limit<T>(flags: u64, convoy: T, harbor: T, default: T, capital: T) -> T {
+    if flags & cequipment_variant::CONVOY_CLASSIFIER_MASK != 0 {
+        convoy
+    } else if flags & cequipment_variant::FLOATING_HARBOR_CLASSIFIER_MASK != 0 {
+        harbor
+    } else if flags & cequipment_variant::CAPITAL_SHIP_CLASSIFIER_MASK != 0 {
+        capital
+    } else {
+        default
+    }
+}
+
+pub fn efficiency_sum(memory: &impl Memory, header: [u8; 16], count: i32) -> Result<u64, &'static str> {
     let count = u32::try_from(count).unwrap_or(0);
     if count == 0 {
         return Ok(0);

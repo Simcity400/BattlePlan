@@ -3662,7 +3662,8 @@ fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
     }
     let out = command.output().unwrap();
     let said = said(&out);
-    assert!(!out.status.success() && said.contains("did not appear within 5 frames"), "the windowed until stops at its limit by name: {said}");
+    assert_eq!(out.status.code(), Some(1), "the window must close cleanly after reporting the script failure: {said}");
+    assert!(said.contains("did not appear within 5 frames"), "the windowed until stops at its limit by name: {said}");
 }
 
 #[test]

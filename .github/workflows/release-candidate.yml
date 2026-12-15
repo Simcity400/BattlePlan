@@ -363,8 +363,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  linux:
-    name: Linux packages
+  linux-build:
+    name: Linux x64 app and CLI
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -388,22 +388,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Rust, packing tools, and pinned runtime inputs
+      - name: Install Rust and build tools
         run: |
-          mkdir -p "$RUNNER_TEMP/inputs"
           rustup toolchain install &
           pid_rust=$!
-          (
-            url=$(python -c "import sys; sys.path.insert(0, 'tools'); import ci; print(ci.LINUX_SHADER_COMPILER[0])")
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.tar.gz" "$url"
-            release=$(python -c "import json; print(json.load(open('packaging/linux/appimage/shipped.json'))['runtime']['release'])")
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/runtime-x86_64" \
-              "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
-          ) &
-          pid_fetch=$!
-          tools/linux-setup.sh --pack
+          tools/linux-setup.sh --build
           wait "$pid_rust"
-          wait "$pid_fetch"
 
       - name: Restore Cargo cache
         id: cargo-cache
@@ -456,6 +446,64 @@ jobs:
             target
           key: release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
 
+      - name: Keep the Linux executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-bin-${{ github.run_id }}
+          path: ${{ runner.temp }}/bin/battleplan
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  linux:
+    name: Linux packages
+    needs: [version, linux-build, windows-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PROFILE: ${{ needs.version.outputs.profile }}
+      FEED: ${{ needs.version.outputs.feed }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install packing tools and fetch pinned inputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/inputs"
+          tools/linux-setup.sh --pack &
+          pid_setup=$!
+          url=$(python -c "import sys; sys.path.insert(0, 'tools'); import ci; print(ci.LINUX_SHADER_COMPILER[0])")
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.tar.gz" "$url"
+          release=$(python -c "import json; print(json.load(open('packaging/linux/appimage/shipped.json'))['runtime']['release'])")
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/runtime-x86_64" \
+            "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
+          wait "$pid_setup"
+
+      - name: Take the Linux executable
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-bin-${{ github.run_id }}
+          path: ${{ runner.temp }}/bin
+
+      - name: Take the matching Windows binaries for Proton
+        uses: actions/download-artifact@v8
+        with:
+          pattern: win-bin-*-${{ github.run_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/prebuilt
+
       - name: Pack the Debian package and the AppImage
         env:
           MAINTAINER: ${{ vars.BATTLEPLAN_DEB_MAINTAINER }}
@@ -465,9 +513,10 @@ jobs:
             echo "::error::The Debian package names its maintainer from the BATTLEPLAN_DEB_MAINTAINER variable (\"NAME <EMAIL>\"), which is not set."
             exit 1
           fi
+          chmod +x "$RUNNER_TEMP/bin/battleplan"
           date=$(git log -1 --format=%ct HEAD)
           common=(--version "$VERSION" --profile "$PROFILE" --feed "$FEED" --dxc-archive "$RUNNER_TEMP/inputs/dxc.tar.gz"
-                  --app "$RUNNER_TEMP/bin/battleplan" --commit "$COMMIT" --source-date "$date")
+                  --app "$RUNNER_TEMP/bin/battleplan" --prebuilt-dir "$RUNNER_TEMP/prebuilt" --commit "$COMMIT" --source-date "$date")
           python tools/package_release.py pack --platform linux-deb-amd64 "${common[@]}" --out "$RUNNER_TEMP/deb" \
             --maintainer "$MAINTAINER" --homepage "https://github.com/$REPOSITORY" &
           pid_deb=$!

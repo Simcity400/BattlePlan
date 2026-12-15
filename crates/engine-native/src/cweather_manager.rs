@@ -18,7 +18,10 @@ use crate::{
 use engine_sites::Rva;
 
 mod display_grid;
-pub use display_grid::{DisplayGrid, display_grid_size, read_display_grid};
+pub use display_grid::{
+    DISPLAY_REFRESHED, DisplayGrid, QUEUE_MOVED, REBUILD_QUEUED, display_grid_size, read_display_grid,
+    read_display_grid_at_map,
+};
 
 pub const VTABLE_RVA: Rva = Rva(0x029f_4138);
 pub const PROVINCES: usize = 0x10;

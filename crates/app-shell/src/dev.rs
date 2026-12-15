@@ -52,7 +52,8 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         if !request.flag("confirm") {
             return print(&Reply::failed(app_runtime::agent::confirm_refusal(request.command, &request)), name);
         }
-        let Some(out) = passed.iter().position(|arg| arg == "--out").and_then(|at| passed.get(at + 1)).map(PathBuf::from) else {
+        let Some(out) = passed.iter().position(|arg| arg == "--out").and_then(|at| passed.get(at + 1))
+            .filter(|path| !path.is_empty() && !path.starts_with("--")).map(PathBuf::from) else {
             return print(&Reply::failed(Failure::usage("dev.outRequired", "Standalone recording writes only into --out, so --out is required.").hint("battleplan-cli dev record --out DIR --confirm")), name);
         };
         if let Some(campaign) = app_runtime::agent::tray_recording() {
@@ -96,7 +97,6 @@ fn run(tool: &str, passed: Vec<String>, name: &str) -> ExitCode {
     }
 }
 
-#[cfg(windows)]
 fn failed(why: String, name: &str) -> ExitCode {
     print(&Reply::failed(Failure::failed("dev.failed", why).details(serde_json::json!({ "exitCode": 1 }))), name)
 }
@@ -111,7 +111,27 @@ fn leave_interrupts_to_the_recorder() {
     unsafe { SetConsoleCtrlHandler(Some(wait_for_recorder), 1) };
 }
 
-#[cfg(not(windows))]
-fn run(_tool: &str, _passed: Vec<String>, name: &str) -> ExitCode {
-    print(&Reply::failed(Failure::unavailable("dev.windowsOnly", "The recorder's tools read the running game, which runs on Windows.")), name)
+#[cfg(target_os = "linux")]
+fn run(tool: &str, passed: Vec<String>, name: &str) -> ExitCode {
+    let args: Vec<OsString> = passed.into_iter().map(OsString::from).collect();
+    let result = match tool {
+        "features" => {
+            println!("features: {}", replay_journal::FEATURES.join(", "));
+            Ok(())
+        }
+        "inspect" => recorder_replay::commands::inspect(&args, || {
+            "battleplan-cli dev inspect <campaign.battleplan> [--characters <substring> --hour <n> --branch <id>]".into()
+        }),
+        "commands" => recorder_replay::commands::player_commands(args),
+        "metrics" => recorder_metrics::metrics::command(args),
+        "sizes" => recorder_sizes::sizes::command(args),
+        "record" | "detach" | "refresh" | "finalize" => {
+            return print(&app_runtime::proton::dev(tool, &args).unwrap_or_else(Reply::failed), name);
+        }
+        _ => return print(&Reply::failed(Failure::unavailable("dev.windowsOnly", format!("{name} needs the Windows developer build."))), name),
+    };
+    match result {
+        Ok(()) => print(&Reply::ok(serde_json::json!({ "exitCode": 0 })), name),
+        Err(why) => failed(why, name),
+    }
 }

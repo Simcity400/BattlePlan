@@ -9,6 +9,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{CursorGrabMode, Window as Winit, WindowId};
 
 use crate::shell::{FrameInput, FullScreen, Gpu, Shell, Turn, Window};
@@ -1208,7 +1209,7 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
 }
 
 pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Step>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
-    let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
+    let mut event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
     let close = Arc::new(crate::update_host::CloseCoordinator::interactive());
     if let Some(arrivals) = &arrivals {
@@ -1217,7 +1218,7 @@ pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::Prep
         arrivals.refuse_when(move || leaving.committed());
     }
     let mut main = Main { build: Some(build), prepared_gpu: Some(prepared_gpu), wake, script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals };
-    let ran = event_loop.run_app(&mut main).map_err(|error| error.to_string());
+    let ran = event_loop.run_app_on_demand(&mut main).map_err(|error| error.to_string());
     if let Some(arrivals) = &main.arrivals {
         arrivals.close();
         for arrival in arrivals.take() {

@@ -17,6 +17,30 @@ pub const PARTICIPANTS: usize = 0xf0;
 pub const RESULT_FLAG_A: usize = 0x10c;
 pub const RESULT_FLAG_B: usize = 0x10d;
 
+pub struct Layout {
+    pub naval: Option<usize>,
+    pub land: Option<usize>,
+    pub border: Option<usize>,
+    pub province: Option<usize>,
+    pub group: Option<usize>,
+    pub member: Option<usize>,
+    pub side: cnaval_combatant::SideLayout,
+}
+
+impl Layout {
+    fn windows(base: usize) -> Self {
+        Self {
+            naval: engine_sites::at(base, VTABLE_RVA),
+            land: engine_sites::at(base, cland_combat::VTABLE_RVA),
+            border: engine_sites::at(base, cland_border_war_combat::VTABLE_RVA),
+            province: engine_sites::at(base, cprovince::VTABLE_RVA),
+            group: engine_sites::at(base, cfex_group::VTABLE_RVA),
+            member: engine_sites::at(base, crate::cfex_member::VTABLE_RVA),
+            side: cnaval_combatant::SideLayout::windows(base),
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
     pub id: u64,
@@ -70,9 +94,21 @@ pub fn walk_timed(
     groups: &mut Vec<usize>,
     now: impl FnMut(usize) -> u64,
 ) -> TimedCapture {
+    walk_located(memory, &Layout::windows(base), game_state, combats, participants, groups, now)
+}
+
+pub fn walk_located(
+    memory: &impl Memory,
+    layout: &Layout,
+    game_state: usize,
+    combats: &mut Vec<Row>,
+    participants: &mut Vec<cnaval_combatant::Row>,
+    groups: &mut Vec<usize>,
+    now: impl FnMut(usize) -> u64,
+) -> TimedCapture {
     walk_timed_buffer(
         memory,
-        base,
+        layout,
         game_state,
         engine_native_memory::walk::Buffer::Growing(combats),
         engine_native_memory::walk::Buffer::Growing(participants),
@@ -89,7 +125,7 @@ fn storage_demand_advisory(memory: &impl Memory, base: usize, game_state: usize)
     let mut groups = Vec::new();
     walk_timed_buffer(
         memory,
-        base,
+        &Layout::windows(base),
         game_state,
         engine_native_memory::walk::Buffer::Count,
         engine_native_memory::walk::Buffer::Count,
@@ -101,7 +137,7 @@ fn storage_demand_advisory(memory: &impl Memory, base: usize, game_state: usize)
 
 fn walk_timed_buffer(
     memory: &impl Memory,
-    base: usize,
+    layout: &Layout,
     game_state: usize,
     mut combats: engine_native_memory::walk::Buffer<'_, Row>,
     mut participants: engine_native_memory::walk::Buffer<'_, cnaval_combatant::Row>,
@@ -119,12 +155,12 @@ fn walk_timed_buffer(
         let registry = Array::read(memory, registry, 8)
             .ok_or("naval combat registry unreadable or invalid")?;
         combats.ensure(registry.count as usize)?;
-        let body_vtable = engine_sites::at(base, VTABLE_RVA)
+        let body_vtable = layout.naval
             .ok_or("naval combat vtable overflow")?;
         let land_vtables = [
-            engine_sites::at(base, cland_combat::VTABLE_RVA)
+            layout.land
                 .ok_or("land combat vtable overflow")? as u64,
-            engine_sites::at(base, cland_border_war_combat::VTABLE_RVA)
+            layout.border
                 .ok_or("border combat vtable overflow")? as u64,
         ];
         let mut combat_len = 0;
@@ -159,8 +195,8 @@ fn walk_timed_buffer(
             }
             let has_combat_capacity = combat_len < combats.len();
             let read_combat = combat_error.is_none() && has_combat_capacity;
-            let attacker = cnaval_combatant::side(memory, base, attacker, body, read_combat)?;
-            let defender = cnaval_combatant::side(memory, base, defender, body, read_combat)?;
+            let attacker = cnaval_combatant::read_side(memory, layout.side, attacker, body, read_combat)?;
+            let defender = cnaval_combatant::read_side(memory, layout.side, defender, body, read_combat)?;
             if combat_error.is_none() && !has_combat_capacity {
                 combat_unread = combat_unread
                     .checked_add(1)
@@ -172,7 +208,7 @@ fn walk_timed_buffer(
                     let province_pointer = usize::try_from(field::<u64>(memory, body, PROVINCE)?)
                         .map_err(|_| "naval province pointer overflow")?;
                     if field::<u64>(memory, province_pointer, 0)?
-                        != engine_sites::at(base, cprovince::VTABLE_RVA)
+                        != layout.province
                             .ok_or("naval province vtable overflow")?
                             as u64
                     {
@@ -222,7 +258,7 @@ fn walk_timed_buffer(
                 let member_start = now(1);
                 let result = members(
                     memory,
-                    base,
+                    layout,
                     handle,
                     [attacker, defender],
                     &mut participants,
@@ -271,7 +307,7 @@ fn walk_timed_buffer(
 )]
 fn members(
     memory: &impl Memory,
-    base: usize,
+    layout: &Layout,
     combat: u64,
     sides: [Side; 2],
     output: &mut engine_native_memory::walk::Buffer<'_, cnaval_combatant::Row>,
@@ -280,12 +316,12 @@ fn members(
     groups: &mut engine_native_memory::walk::Buffer<'_, usize>,
     required_group_capacity: &mut usize,
 ) -> Result<(), &'static str> {
-    let group_vtable = engine_sites::at(base, cfex_group::VTABLE_RVA)
+    let group_vtable = layout.group
         .ok_or("naval group vtable overflow")?;
     let mut group_len = 0_usize;
     let mut seen = GroupSet::default();
     for (side_index, side) in sides.into_iter().enumerate() {
-        let roots = cnaval_combatant::groups(memory, side)?;
+        let roots = cnaval_combatant::read_groups(memory, side, layout.side.groups)?;
         let capacity = (roots.count as usize)
             .checked_mul(2)
             .ok_or("naval group capacity overflow")?;
@@ -362,7 +398,7 @@ fn members(
                 *unread = unread.checked_add(1).ok_or("naval member count overflow")?;
                 continue;
             }
-            output[*len] = cnaval_combatant::member(memory, base, member, group, combat, side)?;
+            output[*len] = cnaval_combatant::read_member(memory, layout.member, member, group, combat, side)?;
             *len += 1;
         }
     }

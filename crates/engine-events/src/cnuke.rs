@@ -204,13 +204,16 @@ fn serial_type(value: u32) -> bool {
     value == engine_sites::fixed(engine_sites::FixedToken::NukeSerialType) || value == engine_sites::fixed(engine_sites::FixedToken::NullDefinition)
 }
 
-fn decode_row(
+pub fn decode_row(
     entry: &[u8],
     vtable: u64,
     owner: usize,
     country: u32,
     nuke_type: u32,
 ) -> Result<Row, &'static str> {
+    if entry.len() != STRIDE {
+        return Err("nuke entry length mismatch");
+    }
     if u64::from_le_bytes(entry[..8].try_into().unwrap()) != vtable {
         return Err("nuke vtable mismatch");
     }

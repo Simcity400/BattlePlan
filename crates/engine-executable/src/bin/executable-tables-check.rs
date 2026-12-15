@@ -23,7 +23,9 @@ fn main() -> std::io::Result<()> {
     }
     let mut withheld = false;
     for folder in folders {
-        let bytes = std::fs::read(folder.join("hoi4.exe"))?;
+        let executable = engine_executable::GameExecutable::find(&folder)
+            .ok_or_else(|| std::io::Error::other(format!("No HOI4 executable in {}", folder.display())))?;
+        let bytes = std::fs::read(executable.into_path())?;
         let identity = ExecutableIdentity::of(&bytes);
         let started = Instant::now();
         let tables = executable_tables::decode(identity, bytes, &folder);

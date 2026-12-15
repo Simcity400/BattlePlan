@@ -13,6 +13,29 @@ pub struct FoldingTable {
 }
 
 impl FoldingTable {
+    pub(super) fn decode_native(file: &[u8]) -> io::Result<Self> {
+        // The x86-64 ELF stores the pairs in .rodata in insertion order.
+        let bytes = file.get(0x3a3bcd4..0x3a3c2a4)
+            .ok_or_else(|| invalid("native diacritic folding table is truncated"))?;
+        super::verify_digest(
+            "native diacritic folding table",
+            bytes,
+            "77b0661289e0a84df950cd6753e1d8af8ece59bb7717c73b73b89a6910001e9d",
+        )?;
+        Self::from_native_pairs(bytes)
+    }
+
+    fn from_native_pairs(bytes: &[u8]) -> io::Result<Self> {
+        let (pairs, tail) = bytes.as_chunks::<8>();
+        if !tail.is_empty() {
+            return Err(invalid("incomplete native character pair"));
+        }
+        Self::from_pairs(pairs.iter().map(|pair| {
+            let (point, letter) = pair.split_at(4);
+            (u32::from_le_bytes(point.try_into().unwrap()), u32::from_le_bytes(letter.try_into().unwrap()))
+        }))
+    }
+
     pub fn decode(image: &PeImage) -> io::Result<Self> {
         let mut runs = Vec::new();
         for &(start, end) in image.executable_ranges() {
@@ -211,6 +234,9 @@ mod tests {
     #[test]
     fn pairs_keep_the_game_insertion_rule_and_refuse_what_the_game_would_not_fold_to() {
         let table = FoldingTable::from_pairs([(0xe9, 0x65), (0xe9, 0x45), (0x10ffff, 0x7e)]).unwrap();
+        let bytes = [0xe9_u32, 0x65, 0xe9, 0x45, 0x10ffff, 0x7e].map(u32::to_le_bytes);
+        assert_eq!(FoldingTable::from_native_pairs(bytes.as_flattened()).unwrap(), table);
+        assert!(FoldingTable::from_native_pairs(&bytes.as_flattened()[..23]).is_err());
         assert_eq!(
             table.letters,
             BTreeMap::from([(0xe9, b'e'), (0x10ffff, b'~')])

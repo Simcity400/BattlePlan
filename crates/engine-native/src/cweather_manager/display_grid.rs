@@ -1,12 +1,20 @@
 
 use super::*;
 
+pub const DISPLAY_REFRESHED: &str = "weather display refreshed during boundary copy";
+pub const REBUILD_QUEUED: &str = "weather display whole-grid rebuild queued";
+pub const QUEUE_MOVED: &str = "weather display work queue moved during its read";
+
 pub fn display_grid_size(memory: &impl Memory, base: usize) -> Result<[u32; 2], &'static str> {
     let map = engine_sites::at(base, engine_native_parts::cmap::SINGLETON_RVA)
         .and_then(|address| read::<u64>(memory, address))
         .and_then(|pointer| usize::try_from(pointer).ok())
         .filter(|&pointer| pointer != 0)
         .ok_or("weather display map absent or unreadable")?;
+    grid_size_at_map(memory, map)
+}
+
+fn grid_size_at_map(memory: &impl Memory, map: usize) -> Result<[u32; 2], &'static str> {
     let address = map
         .checked_add(engine_native_parts::cmap::WIDTH)
         .ok_or("weather display dimensions overflow")?;
@@ -82,7 +90,7 @@ impl DisplayGrid {
         }
         require_boundary_unqueued(memory, self.manager, self.size)?;
         if read_display_identity(memory, self.manager)? != self.refresh_identity {
-            return Err("weather display refreshed during boundary copy");
+            return Err(DISPLAY_REFRESHED);
         }
         Ok(())
     }
@@ -124,10 +132,10 @@ fn require_boundary_unqueued(
         .and_then(|address| read(memory, address))
         .ok_or("weather display work queue unreadable")?;
     if storage()? != held {
-        return Err("weather display work queue moved during its read");
+        return Err(QUEUE_MOVED);
     }
     if usize::try_from(entry) == Ok(corner) {
-        return Err("weather display whole-grid rebuild queued");
+        return Err(REBUILD_QUEUED);
     }
     Ok(())
 }
@@ -137,7 +145,22 @@ pub fn read_display_grid(
     base: usize,
     manager: usize,
 ) -> Result<DisplayGrid, &'static str> {
-    let size = display_grid_size(memory, base)?;
+    read_grid(memory, display_grid_size(memory, base)?, manager)
+}
+
+pub fn read_display_grid_at_map(
+    memory: &impl Memory,
+    map: usize,
+    manager: usize,
+) -> Result<DisplayGrid, &'static str> {
+    read_grid(memory, grid_size_at_map(memory, map)?, manager)
+}
+
+fn read_grid(
+    memory: &impl Memory,
+    size: [u32; 2],
+    manager: usize,
+) -> Result<DisplayGrid, &'static str> {
     let extent = (size[0] as usize)
         .checked_mul(size[1] as usize)
         .ok_or("weather display grid extent overflow")?;
