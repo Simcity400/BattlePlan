@@ -587,7 +587,7 @@ pub struct TableLayout {
     pub stacked: bool,
     pub top: Option<u32>,
     pub chosen: Option<u32>,
-    pub page: bool,
+    pub opened: Option<Arc<BTreeMap<RowKey, bool>>>,
 }
 
 impl Placed {
@@ -609,10 +609,9 @@ impl Placed {
 impl TableLayout {
     pub fn is_open(&self, model: &TableModel, row: usize, open: &BTreeMap<RowKey, bool>) -> bool {
         let info = model.rows.info(row);
-        match self.page {
-            true => info.branch && open.get(model.rows.key(row)).copied().unwrap_or(true),
-            false => order::is_open(&model.rows, row, open),
-        }
+        let key = model.rows.key(row);
+        let fallback = || self.opened.as_ref().map_or(info.open, |opened| opened.get(key).copied().unwrap_or(info.open));
+        info.branch && open.get(key).copied().unwrap_or_else(fallback)
     }
 
     pub fn titled(&self) -> f32 {
@@ -955,13 +954,18 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let page_of = |body: Rect| widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
     let page = page_of(body);
     let families = Families::of(model);
-    let whole_fits = |m: &TableModel, body: Rect| state.choices.opened && (m.len() + 1) as f32 * row_height(m, &state.choices, st) <= body.height();
+    let whole_fits = |m: &TableModel, body: Rect| {
+        let base = row_height(m, &state.choices, st);
+        let rows: f32 = (0..m.len()).map(|r| if m.rows.info(r).parent.is_some() { st.child_row_height } else { base }).sum();
+        state.choices.opened && st.column_head_height.max(st.subject_head_height) + rows <= body.height()
+    };
     let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>, every: bool| -> BTreeMap<RowKey, bool> {
         let adds = families.adding(m);
         let folds = (0..m.len()).filter(|&r| matches!(m.rows.info(r).fold, Some(widget_models::table::Fold::More(_)))).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(false)));
         (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(every || adds[r]))).chain(folds).collect()
     };
-    let opened_now = (page || state.choices.opened).then(|| opened(model, &families, &state.open, whole_fits(model, body)));
+    let defaults = (page || state.choices.opened).then(|| Arc::new(opened(model, &families, &BTreeMap::new(), whole_fits(model, body))));
+    let opened_now = defaults.as_ref().map(|defaults| defaults.iter().map(|(key, &open)| (key.clone(), state.open.get(key).copied().unwrap_or(open))).collect::<BTreeMap<RowKey, bool>>());
     let opened_before = before.as_ref().filter(|b| page_of(b.body) || b.state.choices.opened).map(|b| opened(b.model, &Families::of(b.model), &b.state.open, whole_fits(b.model, b.body)));
     let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { opened_now.as_ref().unwrap_or(&state.open) };
     let order = match (&before, old.as_mut()) {
@@ -1389,7 +1393,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         stacked,
         top: top_n,
         chosen,
-        page,
+        opened: defaults,
     }
 }
 

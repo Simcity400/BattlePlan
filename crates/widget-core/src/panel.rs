@@ -531,6 +531,7 @@ impl<F: Family> Panel<F> {
 
     pub fn set_plate(&mut self, plate: Option<crate::natural::Plate>) {
         if self.plate != plate {
+            F::expanded(&mut self.state, self.frame.expand == Some(crate::Expand::Restore) || self.frame.pane || plate.is_some());
             self.plate = plate;
             self.detailed = None;
             self.dirty = true;
@@ -721,7 +722,7 @@ impl<F: Family> Panel<F> {
         if let Some(chip) = frame.time.filter(|chip| !matches!(chip.unwrapped(), TimeChip::Held { .. })) {
             self.steady = Some(chip.unwrapped());
         }
-        if F::expanded(&mut self.state, frame.expand == Some(crate::Expand::Restore) || frame.pane) {
+        if F::expanded(&mut self.state, frame.expand == Some(crate::Expand::Restore) || frame.pane || self.plate.is_some()) {
             self.dirty = true;
         }
         if self.frame != frame {

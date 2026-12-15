@@ -2074,6 +2074,15 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
     assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, 200.0))), 2, "expanded, every group opens when the whole table fits, even in a pane shorter than a page");
     assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, 40.0))), 1, "and keeps it shut when its rows would not all fit");
+    let pane = draw(&kit, &same, None, &opened, body(700.0, 200.0));
+    let toggle = TableTarget::Toggle(RowKey::from("g"));
+    let over = || Some(widget_core::Hit { target: toggle.clone(), rect: Rect::default(), local: Point::default() });
+    let (s, _) = TableFamily::reduce(&same, &pane.layout, &opened, &Input::Press { at, over: over(), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&same, &pane.layout, &s, &Input::Release { at, over: over(), button: Button::Primary }, &cx);
+    assert_eq!(rows(&draw(&kit, &same, None, &s, body(700.0, 200.0))), 1, "one click on its chevron closes a group the pane opened");
+    let st = &kit.styles.table;
+    let exact = st.column_head_height.max(st.subject_head_height) + st.row_height.get(scene_style::Density::Normal) + st.child_row_height;
+    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, exact - 1.0))), 1, "the fit counts the head and the child's own row height, so a pane a point short keeps the group shut");
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Equipment").id();
     let width = t.figure("width", "Needed", Format::Integer).id();
