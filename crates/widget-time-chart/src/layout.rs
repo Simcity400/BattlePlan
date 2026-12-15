@@ -754,24 +754,28 @@ fn ties(labels: Vec<EndLabel>, held: &[RowKey], widest: f32, steady: impl Fn(&Ro
         let n = members.len() as f32;
         let anchor = Tween::new(members.iter().map(|m| m.anchor.from).sum::<f32>() / n, members.iter().map(|m| m.anchor.to).sum::<f32>() / n);
         let face = members.iter().position(|m| m.strong != calm).unwrap_or(0);
-        let (strong, value, value_ink) = (members[face].strong, members[face].value.clone(), members[face].value_ink);
+        let (strong, value_w) = (members[face].strong, members[face].value.width);
         let opacity = members.iter().map(|m| m.opacity).fold(0.0, f32::max);
         let calm_value = members.iter().find(|m| m.strong == calm).map_or_else(|| cx.shape(&members[0].drawn, value_font(calm), None).width, |m| m.value.width);
         let joined = members.iter().map(|m| m.full_name.as_str()).collect::<Vec<_>>().join(" \u{b7} ");
         let sample = if members[0].sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
         let merged = if members[0].art.is_some() {
-            members.iter().all(|m| m.name.is_none()).then(|| (None, st.end_label_art * n + sample + value.width))
+            members.iter().all(|m| m.name.is_none()).then(|| (None, st.end_label_art * n + sample + value_w))
         } else {
             let calm_name = cx.shape(&joined, name_font(calm), None);
             let fits = swatch_w * n + sample + calm_name.width + st.end_label_inner_gap + calm_value <= widest;
             let name = if strong == calm { calm_name } else { cx.shape(&joined, name_font(strong), None) };
-            let width = swatch_w * n + sample + name.width + st.end_label_inner_gap + value.width;
+            let width = swatch_w * n + sample + name.width + st.end_label_inner_gap + value_w;
             fits.then_some((Some(name), width))
         };
         match merged {
             Some((name, width)) => {
-                let rest = members.split_off(1);
+                let mut rest = members.split_off(1);
                 let mut one = members.remove(0);
+                if let Some(lit) = face.checked_sub(1).map(|i| &mut rest[i]) {
+                    one.strong = lit.strong;
+                    one.value = std::mem::take(&mut lit.value);
+                }
                 for m in rest {
                     match m.art {
                         Some(flag) => one.flags.push(flag),
@@ -785,9 +789,6 @@ fn ties(labels: Vec<EndLabel>, held: &[RowKey], widest: f32, steady: impl Fn(&Ro
                 one.full_name = joined;
                 one.width = width;
                 one.anchor = anchor;
-                one.strong = strong;
-                one.value = value;
-                one.value_ink = value_ink;
                 one.opacity = opacity;
                 out.push(one);
             }
@@ -1258,7 +1259,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let keep = if labels.len() + missing.len() <= room { labels.len() } else if series_legend { room } else { room.saturating_sub(1) };
     if labels.len() > keep {
         let mut order: Vec<_> = labels.iter().enumerate().map(|(i, label)| {
-            let selected = (lit(state) == Some(&label.key), followed(model, &label.key));
+            let selected = (lit(state).is_some_and(|k| *k == label.key || label.with.contains(k)), followed(model, &label.key));
             let size = valued(label.reading.clone(), Scale::Linear).map_or(f32::NEG_INFINITY, |(_, v)| v.abs());
             (i, selected, size)
         }).collect();
