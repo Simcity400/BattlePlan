@@ -225,7 +225,12 @@ class Slots(unittest.TestCase):
             mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
             mock.patch.object(Path, "cwd", return_value=ROOT),
         ):
-            self.assertEqual(cargo.settings(shared), {"cap": 4, "boat": False})
+            self.assertEqual(cargo.settings(shared), {"cap": 4, "boat": False, "boat_heavy": 5, "boat_light": 10})
+            cargo.main(["config", "boat", "heavy", "3"])
+            cargo.main(["config", "boat", "light", "7"])
+            self.assertEqual(cargo.settings(shared), {"cap": 4, "boat": False, "boat_heavy": 3, "boat_light": 7})
+            with self.assertRaises(SystemExit):
+                cargo.main(["config", "boat", "heavy", "0"])
             cargo.main(["config", "cap", "4"])
             cargo.main(["config", "boat", "off"])
             with (

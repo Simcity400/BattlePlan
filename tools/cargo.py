@@ -23,11 +23,16 @@ def gate(root):
         yield
 
 
+DEFAULT_SETTINGS = {"cap": 4, "boat": False, "boat_heavy": 5, "boat_light": 10}
+USAGE = "usage: cargo.py config [cap COUNT | boat on|off | boat heavy COUNT | boat light COUNT | install | uninstall]"
+
+
 def settings(root):
     try:
-        return json.loads((root / "settings.json").read_text(encoding="utf-8"))
+        saved = json.loads((root / "settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"cap": 4, "boat": False}
+        saved = {}
+    return {**DEFAULT_SETTINGS, **saved}
 
 
 def live(root, prefix):
@@ -297,15 +302,19 @@ def main(args):
                 target.unlink(missing_ok=True)
                 print(f"Removed global Cargo scheduler at {target}")
                 return 0
-            if args[1:2] == ["cap"] and len(args) == 3 and args[2].isdecimal() and int(args[2]) > 0:
+            count = args[-1].isdecimal() and int(args[-1]) > 0
+            if args[1:2] == ["cap"] and len(args) == 3 and count:
                 config["cap"] = int(args[2])
             elif args[1:] in (["boat", "on"], ["boat", "off"]):
                 config["boat"] = args[2] == "on"
+            elif args[1:2] == ["boat"] and args[2:3] in (["heavy"], ["light"]) and len(args) == 4 and count:
+                config["boat_" + args[2]] = int(args[3])
             elif len(args) != 1:
-                sys.exit("usage: cargo.py config [cap COUNT | boat on|off | install | uninstall]")
+                sys.exit(USAGE)
             if len(args) != 1:
                 write_json(root / "settings.json", config)
-            print(f"Local Cargo cap {config['cap']}, Boat {'on' if config['boat'] else 'off'}")
+            print(f"Local Cargo cap {config['cap']}, Boat {'on' if config['boat'] else 'off'}, "
+                  f"up to {config['boat_heavy']} heavy and {config['boat_light']} light Boat machines")
         return 0
     installed = load_installed(root)
     if installed is not None:
