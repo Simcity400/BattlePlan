@@ -707,6 +707,9 @@ mod tests {
         }
         let dark = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
         assert_eq!(Paint::Recorded(pale).resolve(&dark), pale, "a colour already legible on its surface is drawn as recorded");
+        let raw = Tokens::resolve(&Theme::built_in(Mode::Dark).clone().with_raw_recorded(true), Scale::ONE);
+        assert_ne!(Paint::Recorded(grey).resolve(&dark), grey, "adjusted, a dark grey is lifted on the dark theme");
+        assert_eq!(Paint::Recorded(grey).resolve(&raw), grey, "raw, every recorded colour is drawn exactly as the game recorded it");
     }
 
     #[test]

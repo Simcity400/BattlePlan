@@ -281,6 +281,7 @@ pub fn frame(kind: CardKind, playing: bool) -> FrameContent {
     };
     FrameContent {
         icon: Some(icon.art()),
+        icon_ink: None,
         title: title.into(),
         summary: Some(summary.into()),
         country: None,

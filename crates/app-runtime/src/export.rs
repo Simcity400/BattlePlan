@@ -129,7 +129,9 @@ pub struct Inputs {
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
     pub map: dashboard_core::protocol::ResolvedMapSettings,
-    pub backdrop: Option<scene_render::BackdropImage>,
+    pub backdrop: crate::style::PageGround,
+    pub data: Option<PathBuf>,
+    pub icons: BTreeMap<String, app_state::settings::IconStyle>,
 }
 
 pub fn backend(settings: &Settings) -> (BackendChoice, Option<PathBuf>) {
@@ -159,7 +161,8 @@ pub struct Chosen<'a> {
     pub profile: ValidationProfile,
     pub folders: app_state::settings::Folders,
     pub map: dashboard_core::protocol::ResolvedMapSettings,
-    pub backdrop: Option<&'a crate::theme_file::Pixels>,
+    pub backdrop: &'a [crate::theme_file::Pixels],
+    pub data: Option<&'a std::path::Path>,
 }
 
 impl Inputs {
@@ -205,7 +208,9 @@ impl Inputs {
             game: chosen.folders.game.clone(),
             user: chosen.folders.user.clone(),
             map: chosen.map.clone(),
-            backdrop: crate::style::backdrop_image(&app_state::look::chosen(chosen.settings), chosen.mode, chosen.backdrop),
+            backdrop: crate::style::PageGround::of(&app_state::look::main_ground(&app_state::look::chosen(chosen.settings)), chosen.backdrop),
+            data: chosen.data.map(std::path::Path::to_path_buf),
+            icons: chosen.settings.widget_icons.clone(),
         })
     }
 }
@@ -317,6 +322,22 @@ impl Source {
     }
 }
 
+pub(crate) fn with_icons(presentations: &mut BTreeMap<PlacementId, dashboard_engine::Presentation>, placements: &[Placement], icons: &BTreeMap<String, app_state::settings::IconStyle>) {
+    for placement in placements {
+        let (Some(style), Some(presentation)) = (icons.get(&placement.view.kind), presentations.get_mut(&placement.id)) else { continue };
+        match &style.icon {
+            Some(app_state::settings::Icon::Named(name)) => {
+                if let Some(icon) = widget_core::icons::Icon::from_name(name) {
+                    presentation.icon = Some(icon.art());
+                }
+            }
+            Some(app_state::settings::Icon::Image(name)) => presentation.icon = Some(crate::art::stored(name, &placement.view.kind)),
+            None => {}
+        }
+        presentation.icon_ink = style.colour.as_deref().and_then(|colour| app_state::look::parse_colour(colour).ok()).map(Into::into);
+    }
+}
+
 pub(crate) fn presented<'a>(
     catalogue: &Catalogue,
     placements: &[Placement],
@@ -362,6 +383,7 @@ pub(crate) fn presented<'a>(
                 title: catalogue.named_title(placement).map(std::borrow::Cow::into_owned),
                 short: crate::catalogue::short_title(&display_title).map(str::to_owned).filter(|_| placement.title.is_none()),
                 icon: Some(crate::catalogue::icon(&placement.view).art()),
+                icon_ink: None,
                 country,
                 views: crate::catalogue::switch(&placement.view, &display_title),
                 measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None)),
@@ -470,6 +492,7 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
         pending: false,
     };
     let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, placements, |placement| placement.reads.other_role(inputs.role).is_none().then_some(&source), false);
+    with_icons(&mut presentations, placements, &inputs.icons);
     let header = widget_core::Exported { title: config.header.title, country: config.header.country };
     let drill = match (&job.target, &job.framed.drill) {
         (Target::Widget(..), Some(drill)) if drill.drawn.is_none() => drill.path.clone(),
@@ -1004,6 +1027,7 @@ struct Page {
     styles: FamilyStyles,
     art: Art,
     loader: Option<Arc<dyn Loader>>,
+    data: Option<(PathBuf, u32)>,
     live: Arc<Live>,
     header: app_state::export::Header,
 }
@@ -1012,9 +1036,9 @@ pub fn withheld(header: &app_state::export::Header) -> Vec<&'static str> {
     [(!header.path).then_some(widget_core::frame::FOOT_PATH), (!header.total).then_some(widget_core::frame::FOOT_TOTAL)].into_iter().flatten().collect()
 }
 
-pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens, backdrop: Option<scene_render::BackdropImage>) -> Result<Renderer, String> {
+pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens, (backdrop, scale): (&crate::style::PageGround, f32)) -> Result<Renderer, String> {
     let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(text)).map_err(|error| crate::shell::unstarted(&error))?;
-    renderer.set_backdrop(crate::style::backdrop(tokens, backdrop));
+    renderer.set_backdrop(backdrop.spec(tokens, scale));
     renderer.set_faces(&tokens.lens);
     renderer.set_tier(GlassTier::Full);
     crate::shell::load_ramps(&mut renderer, tokens);
@@ -1025,11 +1049,12 @@ impl Page {
     fn new(run: &Run<'_>, content: &Content, rects: &BTreeMap<PlacementId, Rect>, scale: f32) -> Result<Self, String> {
         let native = run.reader.native();
         let live = native.live(run.recipe.inputs.job.branch)?;
+        let factor = scale;
         let scale = Scale::new(scale).map_err(|_| "The export's scale is not usable")?;
         let tokens = Tokens::resolve(&run.recipe.inputs.theme, scale);
         let styles = tokens.styles();
         let device = run.device;
-        let mut renderer = page_renderer(device, &run.text, &tokens, run.recipe.inputs.backdrop.clone())?;
+        let mut renderer = page_renderer(device, &run.text, &tokens, (&run.recipe.inputs.backdrop, factor))?;
         let mut page = ExactPage::of(content, rects, &mut renderer)?;
         let inputs = &run.recipe.inputs;
         let countries = FrameCountries::new(&inputs.catalogue, content, rects, run.reader.countries(content.branch).ok(), inputs.follow.clone(), inputs.player, || run.reader.groups(content.branch));
@@ -1060,7 +1085,7 @@ impl Page {
                 tiles.push(map::Surface::tile(run, key, body, &tokens, &styles)?);
             }
         }
-        Ok(Page { page, tiles, countries, renderer, tokens, styles, art, loader: run.art.clone(), live, header })
+        Ok(Page { page, tiles, countries, renderer, tokens, styles, art, loader: run.art.clone(), data: run.recipe.inputs.data.clone().map(|data| (data, device.device.limits().max_texture_dimension_2d)), live, header })
     }
 
     fn ask(&mut self, questions: Vec<Question>, generation: u64, control: &Control) -> Result<(), Stopped> {
@@ -1081,9 +1106,12 @@ impl Page {
         self.art.register(&mut self.renderer, queue);
         let any = !handles.is_empty() || self.art.placeholders != before;
         for (handle, size) in handles {
-            let result = match &self.loader {
-                Some(loader) => crate::art::dispatch(&**loader, &handle, size),
-                None => Err(dashboard_base::flags::Unavailable::new(crate::art::NO_GAME_FOLDER)),
+            let result = match (&self.data, crate::art::stored_name(&handle)) {
+                (Some((data, largest)), Some(_)) => crate::art::load(None, (data, *largest), &handle, size),
+                _ => match &self.loader {
+                    Some(loader) => crate::art::dispatch(&**loader, &handle, size),
+                    None => Err(dashboard_base::flags::Unavailable::new(crate::art::NO_GAME_FOLDER)),
+                },
             };
             let token = self.art.token();
             self.art.reply(ArtDone::Loaded { token, handle, size, result, cpu_ns: 0 }, &mut self.renderer, queue);
@@ -1247,7 +1275,7 @@ pub(crate) struct PreviewKey {
     game: Option<PathBuf>,
     user: Option<PathBuf>,
     map_settings: dashboard_core::protocol::ResolvedMapSettings,
-    backdrop: Option<(String, [u32; 2], usize, u32)>,
+    backdrop: (bool, Option<(String, [u32; 2], usize, u32, u32)>),
 }
 
 impl PreviewKey {
@@ -1300,7 +1328,7 @@ impl PreviewKey {
             game: inputs.game.clone(),
             user: inputs.user.clone(),
             map_settings: inputs.map.clone(),
-            backdrop: inputs.backdrop.as_ref().map(|b| (b.name.clone(), b.size, b.rgba.as_ptr() as usize, b.veil.to_bits())),
+            backdrop: (inputs.backdrop.lit, inputs.backdrop.image.as_ref().map(|b| (b.name.clone(), b.size, b.rgba.as_ptr() as usize, b.dim.to_bits(), b.blur.to_bits()))),
         }
     }
 }
@@ -1869,7 +1897,7 @@ pub struct SessionProfile {
     pub mode: Mode,
     pub grid: GridMetrics,
     pub map: dashboard_core::protocol::ResolvedMapSettings,
-    pub backdrop: Option<crate::theme_file::Pixels>,
+    pub backdrop: Vec<crate::theme_file::Pixels>,
     pub cache: PathBuf,
     pub protection: crate::publish::Protection,
 }
@@ -1893,7 +1921,7 @@ impl SessionProfile {
         let mode = crate::style::theme_mode(&settings, true);
         let protection = crate::publish::Protection::of(Vec::new(), &settings.folders, &app_state::settings::Folders::default());
         let notes = crate::io::read(&documents.notes)?.unwrap_or_default();
-        Ok(Self { pages, notes, header: None, settings, mode, grid: grid(), map, backdrop: None, cache, protection })
+        Ok(Self { pages, notes, header: None, settings, mode, grid: grid(), map, backdrop: Vec::new(), cache, protection })
     }
 }
 
@@ -1962,7 +1990,8 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
         profile: ValidationProfile::Cli,
         folders: settings.folders.clone(),
         map,
-        backdrop: backdrop.as_ref(),
+        backdrop: &backdrop,
+        data: Some(&cache),
     };
     let inputs = Inputs::of(&job, &chosen)?;
     let recipe_fps = match args.media {
@@ -1982,11 +2011,11 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     published.set(protection);
     active()?;
     let device = setup.device().map_err(|why| Unfinished::new(Fault::Gpu, why))?;
-    let theme = app_state::look::chosen(&settings);
-    let unshown = match &theme.style.backdrop {
-        app_state::settings::Backdrop::Image(name) if recipe.inputs.backdrop.is_none() => match crate::theme_file::backdrop_image(&cache, name, device.device.limits().max_texture_dimension_2d) {
+    let ground = app_state::look::main_ground(&app_state::look::chosen(&settings));
+    let unshown = match &ground.backdrop {
+        app_state::settings::Backdrop::Image(name) if recipe.inputs.backdrop.image.is_none() => match crate::theme_file::backdrop_image(&cache, name, device.device.limits().max_texture_dimension_2d) {
             Ok(pixels) => {
-                recipe.inputs.backdrop = crate::style::backdrop_image(&theme, mode, Some(&pixels));
+                recipe.inputs.backdrop = crate::style::PageGround::of(&ground, std::slice::from_ref(&pixels));
                 None
             }
             Err(why) => Some(why),
@@ -2057,7 +2086,7 @@ mod layout_tests {
             notes: &Default::default(),
             pages: &pages, settings: &settings, mode: Mode::Dark, follow: Follow::Country("ZZA".into(), 7), player: Some(1), role: Some(Role(2)),
             grid: grid(), overwrite: Overwrite::CreateOnly, profile: ValidationProfile::Cli, folders: settings.folders.clone(),
-            map: crate::map_settings::resolve(&Default::default(), &settings.map.choices), backdrop: None,
+            map: crate::map_settings::resolve(&Default::default(), &settings.map.choices), backdrop: &[], data: None,
         };
         let extent = playback_clock::Extent { first: 0, last: 99 };
         let mut job = Job {

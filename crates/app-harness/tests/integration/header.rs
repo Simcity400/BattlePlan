@@ -92,6 +92,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
+                icon_ink: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag.clone()), count: None, shown: None, pinned: false }),
                 views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], ids: Vec::new(), current: 0 }),
@@ -119,6 +120,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
+                icon_ink: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag.clone()), count: None, shown: None, pinned: false }),
                 views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], ids: Vec::new(), current: 0 }),
@@ -146,6 +148,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Scoreboard".into(),
                 icon: Some(Icon::Table.art()),
+                icon_ink: None,
                 summary: Some("12 countries".into()),
                 country: Some(CountryChip { label: "All Countries".into(), art: Some(Icon::Globe.art()), count: None, shown: None, pinned: false }),
                 views: None,
@@ -173,6 +176,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Scoreboard".into(),
                 icon: Some(Icon::Table.art()),
+                icon_ink: None,
                 summary: Some("12 countries".into()),
                 country: Some(CountryChip { label: "All Countries".into(), art: Some(Icon::Globe.art()), count: None, shown: None, pinned: false }),
                 views: None,
@@ -200,6 +204,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Political Power Spending".into(),
                 icon: Some(Icon::Sunburst.art()),
+                icon_ink: None,
                 summary: None,
                 country: None,
                 views: Some(ViewSwitch {
@@ -233,6 +238,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Political Power Spending".into(),
                 icon: Some(Icon::Sunburst.art()),
+                icon_ink: None,
                 summary: None,
                 country: None,
                 views: Some(ViewSwitch {
@@ -266,6 +272,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Faction Pooled Strength".into(),
                 icon: Some(Icon::ChartBars.art()),
+                icon_ink: None,
                 summary: None,
                 country: None,
                 views: None,
@@ -293,6 +300,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Faction Pooled Strength".into(),
                 icon: Some(Icon::ChartBars.art()),
+                icon_ink: None,
                 summary: None,
                 country: None,
                 views: None,
@@ -320,6 +328,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Air Superiority".into(),
                 icon: Some(Icon::Plane.art()),
+                icon_ink: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia +2".into(), art: Some(flag.clone()), count: None, shown: None, pinned: false }),
                 views: None,
@@ -347,6 +356,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Air Superiority".into(),
                 icon: Some(Icon::Plane.art()),
+                icon_ink: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia +2".into(), art: Some(flag.clone()), count: None, shown: None, pinned: false }),
                 views: None,
@@ -374,6 +384,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
+                icon_ink: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag.clone()), count: None, shown: None, pinned: false }),
                 views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], ids: Vec::new(), current: 0 }),
@@ -401,6 +412,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
+                icon_ink: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag.clone()), count: None, shown: None, pinned: false }),
                 views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], ids: Vec::new(), current: 0 }),
@@ -428,6 +440,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
+                icon_ink: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag), count: None, shown: None, pinned: false }),
                 views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], ids: Vec::new(), current: 0 }),

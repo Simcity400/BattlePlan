@@ -356,6 +356,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
         short: presentation.short.clone().filter(|_| presentation.title.is_none()),
         icon: presentation.icon.clone(),
+        icon_ink: presentation.icon_ink,
         summary: None,
         country: presentation.country.clone(),
         views: presentation.views.clone().filter(|_| exported.is_none()),

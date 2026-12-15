@@ -32,6 +32,7 @@ fn content() -> FrameContent {
     FrameContent {
         title: "Army size".into(),
         icon: Some(Art::new("icon:army", "A")),
+        icon_ink: None,
         summary: Some("Ranked by divisions".into()),
         country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None, shown: None, pinned: false }),
         views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], ids: Vec::new(), current: 0 }),
