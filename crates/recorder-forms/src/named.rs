@@ -115,6 +115,7 @@ const SERVICE: &str = "This recording does not hold this entry's title, picture 
 const UNPLACED: &str = "This recording does not hold this ace's country";
 const EQUIPMENT_PART: &str = "This recording does not hold this equipment's or cause's name";
 const PEACE: &str = "This recording does not hold the names of this peace settlement's countries and states";
+const REMOVED_GOAL: &str = "This recording does not hold the names of this war goal's kind and targets";
 const FEED: &str = "This recording does not hold this event's date, item or details";
 const SPENT: &str = "This recording does not hold this spending's category, kind or item";
 const BUILT: &str = "This recording does not hold this spending's source, purpose or item";
@@ -309,6 +310,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("land.service-record", None, SERVICE), Some("title"), &["art", "title", "place"], native_land::service_record::named),
     resolved(naming("land.losses-month-totals", None, MONTH_PART), Some(dataset::NAME.key), &[dataset::NAME.key], native_land::losses_month_totals::named),
     resolved(naming("land.equipment-losses-months", None, MONTH_PART), Some(dataset::NAME.key), &[dataset::NAME.key], native_land::losses_month_totals::named),
+    resolved(naming("diplomacy.war-goal-removals", None, REMOVED_GOAL), Some("kind"), &["kind", "place"], native_diplomacy::war_goals::named),
     with_children(
         resolved(naming("diplomacy.peace-log", None, PEACE), Some("winner"), &["winner", "winner-art", "loser", "loser-art", "terms"], native_diplomacy::peace_log::named),
         native_diplomacy::peace_log::child_columns,
