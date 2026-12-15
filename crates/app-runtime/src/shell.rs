@@ -4084,9 +4084,7 @@ impl Shell {
 
     pub(crate) fn hover_lines(&self) -> Option<(widget_core::Tooltip, Vec<widget_core::TipRow>)> {
         let (tip, ..) = self.tooltips().into_iter().next()?;
-        let c = &self.styles.chrome;
-        let mut lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
-        lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
+        let lines = self.chrome.card_lines(&tip);
         Some((tip, lines))
     }
 

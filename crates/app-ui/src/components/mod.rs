@@ -1282,6 +1282,12 @@ fn row_card_origin(c: &ChromeStyle, x: f32, anchor: egui::Rect, body: egui::Rect
     egui::pos2(x, y)
 }
 
+pub fn card_lines(c: &ChromeStyle, tip: &Tooltip) -> Vec<widget_core::TipRow> {
+    let mut lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
+    lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
+    lines
+}
+
 pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect, within: egui::Rect, pointer: Option<egui::Pos2>) {
     if any_popover_open(ctx) {
         return;
@@ -1294,8 +1300,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let (title, sub, hour_line) = tip.heading();
     let title = if tip.title_seen { String::new() } else { title };
     let outside = !tip.inside;
-    let mut lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
-    lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
+    let lines = card_lines(c, tip);
     let pictures = tip.art.iter().chain(&tip.pair_art).filter(|_| !tip.title_seen);
     let count = pictures.clone().count();
     let bare = lines.is_empty() && count == 0 && tip.keys.is_none() && sub.is_none() && hour_line.is_none();

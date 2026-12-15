@@ -970,6 +970,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         crate::components::picker::header_flag_size(&self.ctx, &self.kit)
     }
 
+    fn card_lines(&self, tip: &widget_core::Tooltip) -> Vec<widget_core::TipRow> {
+        crate::components::card_lines(&self.kit.c, tip)
+    }
+
     fn any_popover_open(&self) -> bool {
         crate::components::any_popover_open(&self.ctx)
     }
