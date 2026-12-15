@@ -122,14 +122,38 @@ impl Census {
     fn settle(&mut self, store: &Store) -> Counted {
         let mut out = Counted::default();
         if std::mem::take(&mut self.recount) {
-            self.native_slots = store.countries.iter().filter_map(|(key, country)| Some((key as u32, country.slot?))).collect();
-            self.natives = self.native_slots.iter().map(|(&native, &slot)| (slot, native)).collect();
+            self.native_slots.clear();
+            for (key, country) in store.countries.iter() {
+                if let Some(slot) = country.slot {
+                    self.native_slots.insert(key as u32, slot);
+                }
+            }
+            self.natives.clear();
+            self.natives.extend(self.native_slots.iter().map(|(&native, &slot)| (slot, native)));
             self.country_natives.clear();
-            self.by_country.clear();
+            for keys in self.by_country.values_mut() {
+                keys.clear();
+            }
             self.entries.clear();
             self.subtype_zero.clear();
             self.errors = [0; 2];
-            self.touched = store.nodes.iter().map(|(key, _)| key).collect();
+            self.touched.clear();
+            if store.countries.meta.held {
+                let node_count = store.nodes.len();
+                if self.entries.capacity() < node_count {
+                    self.entries.reserve(node_count - self.entries.len());
+                }
+                for (key, node) in store.nodes.iter() {
+                    let native = (key >> 32) as u32;
+                    let country = self.native_slots.get(&native).copied().unwrap_or(u32::MAX);
+                    let entry = Entry { country, province: node.province, kind: node.kind, vertex: (key as u32) & SupplyNodeRow::VERTEX != 0 };
+                    self.count(entry, true, &mut out);
+                    self.entries.insert(key, entry);
+                    self.by_country.entry(native).or_default().insert(key);
+                }
+            }
+            self.by_country.retain(|_, keys| !keys.is_empty());
+            return out;
         } else {
             for native in std::mem::take(&mut self.country_natives) {
                 if let Some(slot) = self.native_slots.remove(&native) {
@@ -255,7 +279,7 @@ impl Maker {
         self.weighted.clear();
         self.weights.clear();
         self.store.refresh_from_tables(tables, standing, columns, whole, tokens);
-        self.census = Census { recount: true, ..Census::default() };
+        self.census.recount = true;
         self.cache.clear();
         *self.queried.borrow_mut() = Queried::default();
         (self.structural, self.reweigh) = (true, false);

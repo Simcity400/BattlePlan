@@ -203,15 +203,88 @@ impl Meta {
 }
 
 #[derive(Debug)]
+enum SlotMap {
+    Dense(Vec<Option<u128>>),
+    Sparse(FastMap<u32, u128>),
+}
+
+impl Default for SlotMap {
+    fn default() -> Self {
+        Self::Sparse(FastMap::default())
+    }
+}
+
+impl SlotMap {
+    fn get(&self, slot: u32) -> Option<u128> {
+        match self {
+            Self::Dense(slots) => slots.get(slot as usize).copied().flatten(),
+            Self::Sparse(slots) => slots.get(&slot).copied(),
+        }
+    }
+
+    fn insert(&mut self, slot: u32, key: u128) {
+        match self {
+            Self::Dense(slots) => {
+                let at = slot as usize;
+                if at >= slots.len() {
+                    slots.resize(at + 1, None);
+                }
+                slots[at] = Some(key);
+            }
+            Self::Sparse(slots) => {
+                slots.insert(slot, key);
+            }
+        }
+    }
+
+    fn remove(&mut self, slot: u32) {
+        match self {
+            Self::Dense(slots) => {
+                if let Some(entry) = slots.get_mut(slot as usize) {
+                    *entry = None;
+                }
+            }
+            Self::Sparse(slots) => {
+                slots.remove(&slot);
+            }
+        }
+    }
+
+    fn clear_sparse(&mut self) {
+        match self {
+            Self::Sparse(slots) => slots.clear(),
+            Self::Dense(_) => *self = Self::Sparse(FastMap::default()),
+        }
+    }
+
+    fn clear_dense(&mut self, len: usize) {
+        match self {
+            Self::Dense(slots) => {
+                slots.clear();
+                slots.resize(len, None);
+            }
+            Self::Sparse(_) => *self = Self::Dense(vec![None; len]),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Dense(slots) => slots.capacity() * std::mem::size_of::<Option<u128>>(),
+            Self::Sparse(slots) => slots.capacity() * 24,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Rows<V> {
     pub(super) meta: Meta,
     by_key: FastMap<u128, (u32, V)>,
-    by_slot: FastMap<u32, u128>,
+    by_slot: SlotMap,
 }
 
 impl<V> Default for Rows<V> {
     fn default() -> Self {
-        Self { meta: Meta::default(), by_key: FastMap::default(), by_slot: FastMap::default() }
+        Self { meta: Meta::default(), by_key: FastMap::default(), by_slot: SlotMap::default() }
     }
 }
 
@@ -228,12 +301,15 @@ impl<V: Clone + PartialEq> Rows<V> {
         self.by_key.iter().map(|(&key, (_, value))| (key, value))
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
     fn fill_direct(&mut self, hint: usize, iter: impl Iterator<Item = (u32, u128, V)>) {
         self.by_key.clear();
-        self.by_slot.clear();
+        self.by_slot.clear_dense(hint);
         if self.by_key.capacity() < hint {
             self.by_key.reserve(hint - self.by_key.len());
-            self.by_slot.reserve(hint - self.by_slot.len());
         }
         for (slot, key, value) in iter {
             self.by_key.insert(key, (slot, value));
@@ -245,10 +321,10 @@ impl<V: Clone + PartialEq> Rows<V> {
         let mut before: HashMap<u128, Option<V>> = HashMap::new();
         for (slot, copy) in copies {
             let incoming = copy.as_ref().map(|&(key, _)| key);
-            if let Some(&key) = self.by_slot.get(&slot)
+            if let Some(key) = self.by_slot.get(slot)
                 && Some(key) != incoming
             {
-                self.by_slot.remove(&slot);
+                self.by_slot.remove(slot);
                 if self.by_key.get(&key).is_some_and(|&(held, _)| held == slot) {
                     let (_, old) = self.by_key.remove(&key).expect("held above");
                     before.entry(key).or_insert(Some(old));
@@ -258,9 +334,9 @@ impl<V: Clone + PartialEq> Rows<V> {
             let old = self.by_key.remove(&key);
             if let Some((held, _)) = &old
                 && *held != slot
-                && self.by_slot.get(held) == Some(&key)
+                && self.by_slot.get(*held) == Some(key)
             {
-                self.by_slot.remove(held);
+                self.by_slot.remove(*held);
             }
             let value = merge(old.as_ref().map(|(_, value)| value), copy);
             before.entry(key).or_insert(old.map(|(_, value)| value));
@@ -271,7 +347,7 @@ impl<V: Clone + PartialEq> Rows<V> {
     }
 
     fn bytes(&self, each: usize) -> usize {
-        self.by_key.capacity() * (each + 24) + self.by_slot.capacity() * 24
+        self.by_key.capacity() * (each + 24) + self.by_slot.bytes()
     }
 }
 
@@ -358,7 +434,7 @@ impl Store {
                     }));
                 } else {
                     self.$field.by_key.clear();
-                    self.$field.by_slot.clear();
+                    self.$field.by_slot.clear_sparse();
                 }
             };
         }
@@ -395,7 +471,7 @@ impl Store {
         load!(edges, TableId::RailEdges, |_t, _slot, _key| ());
         load!(cooldowns, TableId::RailCooldowns, |t, slot, _key| t.number(columns.cooldown, slot).value().unwrap_or(0));
         self.tokens.by_key.clear();
-        self.tokens.by_slot.clear();
+        self.tokens.by_slot.clear_sparse();
         for (slot, key, slice) in tokens {
             self.tokens.by_key.insert(key, (slot, slice));
             self.tokens.by_slot.insert(slot, key);

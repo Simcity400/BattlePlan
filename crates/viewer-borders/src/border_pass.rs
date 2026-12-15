@@ -615,16 +615,35 @@ impl ClassPlan {
         let Some(mesh) = meshes.meshes.get(BorderClass::Province.bucket()) else { return };
         let targets = [BorderClass::Province, BorderClass::State, BorderClass::Country];
         let build_chunk = |chunk: usize| -> (usize, [Vec<u16>; 3], [Vec<u16>; 3]) {
-            let mut fines: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-            let mut coarses: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-            for &draw_idx in draws.get(chunk).map_or(&[][..], Vec::as_slice) {
+            let chunk_draws = draws.get(chunk).map_or(&[][..], Vec::as_slice);
+            let mut fine_caps = [0usize; 3];
+            let mut coarse_caps = [0usize; 3];
+            let mut slots: Vec<(u32, u8)> = Vec::with_capacity(chunk_draws.len());
+            for &draw_idx in chunk_draws {
                 let slot = match class(draw_idx as usize) {
-                    Some(BorderClass::Province) => 0,
-                    Some(BorderClass::State) => 1,
-                    Some(BorderClass::Country) => 2,
+                    Some(BorderClass::Province) => 0u8,
+                    Some(BorderClass::State) => 1u8,
+                    Some(BorderClass::Country) => 2u8,
                     _ => continue,
                 };
-                draw_indices(&mesh.draws[draw_idx as usize], &mut fines[slot], &mut coarses[slot]);
+                let draw = &mesh.draws[draw_idx as usize];
+                fine_caps[slot as usize] += (draw.vertex_count / 2).saturating_sub(1) as usize * 6;
+                coarse_caps[slot as usize] += (draw.coarse_vertex_count / 2).saturating_sub(1) as usize * 6;
+                slots.push((draw_idx, slot));
+            }
+            let mut fines: [Vec<u16>; 3] = [
+                Vec::with_capacity(fine_caps[0] + coarse_caps[0]),
+                Vec::with_capacity(fine_caps[1] + coarse_caps[1]),
+                Vec::with_capacity(fine_caps[2] + coarse_caps[2]),
+            ];
+            let mut coarses: [Vec<u16>; 3] = [
+                Vec::with_capacity(coarse_caps[0]),
+                Vec::with_capacity(coarse_caps[1]),
+                Vec::with_capacity(coarse_caps[2]),
+            ];
+            for (draw_idx, slot) in slots {
+                let s = slot as usize;
+                draw_indices(&mesh.draws[draw_idx as usize], &mut fines[s], &mut coarses[s]);
             }
             (chunk, fines, coarses)
         };

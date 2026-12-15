@@ -270,11 +270,8 @@ impl Fold {
             self.unknown = vec![1; cells];
             self.factors = vec![None; volumes];
             self.cell_dirty.resize(cells);
-            for cell in 0..cells as u32 {
-                if !self.content.on_boundary[cell as usize] {
-                    self.cell_dirty.mark(cell);
-                }
-            }
+            self.all_cells_dirty = true;
+            self.cell_dirty.clear();
             for volume in 0..volumes as u32 {
                 self.volume_dirty.mark(volume, self.frame);
             }
@@ -420,21 +417,22 @@ impl Fold {
         let rows = held(table);
         let complete = table.is_some_and(Table::complete);
         if self.provinces.len() != provinces {
+            let cells = self.content.cells.cells();
+            let volumes = self.content.winter.records.len();
+            self.provinces = vec![None; provinces];
+            self.texels = vec![[0; 4]; cells];
+            self.unknown = vec![1; cells];
+            self.factors = vec![None; volumes];
+            self.cell_dirty.resize(cells);
+            self.cell_dirty.clear();
+            self.all_cells_dirty = true;
+            for volume in 0..volumes as u32 {
+                self.volume_dirty.mark(volume, self.frame);
+            }
+            self.built = None;
             self.usable = rows.is_some();
             self.complete = complete;
-            self.mark_all();
-            if let Some(rows) = rows {
-                let largest = self.content.cells.largest();
-                for slot in rows.rows() {
-                    if let Some(key) = rows.key(slot) {
-                        let id = key as u32;
-                        if id > largest {
-                            self.province_dirty.mark(id, self.frame);
-                        }
-                    }
-                }
-            }
-            return;
+            self.changed_rest = true;
         }
         // Single linear pass over the new WeatherProvinces table, diffing directly
         // against `self.provinces` without 13,000 `rows.slot()` hash lookups.
@@ -444,11 +442,8 @@ impl Fold {
             self.complete = complete;
             self.changed_rest = true;
             if flipped {
-                for cell in 0..self.content.cells.cells() as u32 {
-                    if !self.content.on_boundary[cell as usize] {
-                        self.cell_dirty.mark(cell);
-                    }
-                }
+                self.all_cells_dirty = true;
+                self.cell_dirty.clear();
             }
         }
         self.province_dirty.clear();
@@ -530,11 +525,8 @@ impl Fold {
             self.changed_rest = true;
             self.mark_all();
             if flipped {
-                for cell in 0..self.content.cells.cells() as u32 {
-                    if !self.content.on_boundary[cell as usize] {
-                        self.cell_dirty.mark(cell);
-                    }
-                }
+                self.all_cells_dirty = true;
+                self.cell_dirty.clear();
             }
         }
         let mut dirty = std::mem::take(&mut self.province_dirty);

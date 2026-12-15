@@ -2879,6 +2879,11 @@ impl Viewer {
         Some((on.reader().revision(), on.line(branch).map(|line| line.id)))
     }
 
+    pub(crate) fn export_check(&mut self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
+        let side = self.playhead_map.as_mut().filter(|side| side.failure().is_none())?;
+        Some(side.export_check(ask))
+    }
+
     pub(crate) fn export_side(&mut self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
         let side = self.playhead_map.as_mut().filter(|side| side.failure().is_none())?;
         Some(side.export(ask))

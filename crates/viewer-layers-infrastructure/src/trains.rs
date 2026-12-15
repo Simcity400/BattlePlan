@@ -209,13 +209,14 @@ const STANDING: [TableId; 2] = [TableId::ProvinceSupply, TableId::NavalBases];
 struct RestartInput {
     tables: Tables,
     net: Tables,
+    network: Option<RailNetwork>,
     standing: [Option<Standing>; STANDING.len()],
     statuses: HashMap<usize, Option<Status>>,
     tokens: Vec<(u32, u128, Option<Vec<u8>>)>,
 }
 
 impl RestartInput {
-    fn from_mirrors(mirrors: &Mirrors, columns: &Columns) -> Self {
+    fn from_mirrors(mirrors: &Mirrors, columns: &Columns, network: Option<RailNetwork>) -> Self {
         let mut tokens = Vec::new();
         if let (Some(variants), Some(lex)) = (mirrors.get(TableId::VariantDefinitions), mirrors.get(TableId::LexicalTokens)) {
             let mut seen: HashSet<u32> = HashSet::with_capacity(256);
@@ -237,6 +238,7 @@ impl RestartInput {
         Self {
             tables: Tables::from_mirrors(mirrors, &shapes(columns)),
             net: Tables::from_mirrors(mirrors, &network_shapes(columns)),
+            network,
             standing: STANDING.map(|table| mirrors.get(table).map(Standing::of)),
             statuses: WHOLE.iter().chain(&READ).map(|&table| (table.index(), class(mirrors.get(table).and_then(Mirror::status)))).collect(),
             tokens,
@@ -276,9 +278,9 @@ fn native_of(tables: &Tables, columns: &Columns, ours: Option<u32>) -> Option<u3
 }
 
 impl Work {
-    fn new(content: &Arc<dyn Yard>, mirrors: &Mirrors, columns: Columns, ours: Option<u32>) -> Self {
-        let input = RestartInput::from_mirrors(mirrors, &columns);
-        let network = network_of(&input.net, &columns);
+    fn new(content: &Arc<dyn Yard>, mirrors: &Mirrors, columns: Columns, ours: Option<u32>, network: Option<RailNetwork>) -> Self {
+        let input = RestartInput::from_mirrors(mirrors, &columns, network);
+        let network = input.network.unwrap_or_else(|| network_of(&input.net, &columns));
         let whole = native_of(&input.tables, &columns, ours);
         let maker = Box::new(Maker::new(Arc::clone(content), &columns, ours, &input.tables, &input.standing, whole, input.tokens));
         let mut work = Self {
@@ -304,7 +306,16 @@ impl Work {
         self.ours = ours;
         self.tables = input.tables;
         self.net = input.net;
-        self.net_stale = true;
+        match input.network {
+            Some(network) => {
+                self.network = network;
+                self.net_stale = false;
+            }
+            None => {
+                self.network = network_of(&self.net, &self.columns);
+                self.net_stale = false;
+            }
+        }
         self.standing = input.standing;
         self.statuses = input.statuses;
         self.read_whole(false);
@@ -894,13 +905,14 @@ impl Layer for Trains {
             return Ok(());
         }
         let head = mirrors.get(TableId::Countries).and_then(Mirror::head);
+        let mut rail_network = upstream.get::<Rails>().filter(|r| r.shown()).map(|r| r.network().clone());
         if self.worker.is_some() {
-            let input = Box::new(RestartInput::from_mirrors(mirrors, &self.columns()));
+            let input = Box::new(RestartInput::from_mirrors(mirrors, &self.columns(), rail_network.take()));
             self.fed.compose(head);
             self.send(Job::Restart { epoch: self.epoch, input, ours: self.ours, stamp: None, carry: false });
         }
         if self.worker.is_none() {
-            let work = Work::new(&self.content, mirrors, self.columns(), self.ours);
+            let work = Work::new(&self.content, mirrors, self.columns(), self.ours, rail_network);
             let (jobs, receive) = mpsc::channel();
             let (send, made) = landed::channel();
             let due = self.fed.due();
@@ -949,7 +961,7 @@ impl Layer for Trains {
         }
         self.epoch += 1;
         self.fed.void();
-        let input = Box::new(RestartInput::from_mirrors(mirrors, &self.columns()));
+        let input = Box::new(RestartInput::from_mirrors(mirrors, &self.columns(), None));
         let stamp = self.fed.applied_hour();
         self.send(Job::Restart { epoch: self.epoch, input, ours: self.ours, stamp, carry: true });
     }

@@ -903,7 +903,11 @@ impl Map {
                 held.viewer.exported = None;
                 t_frame_ms = t_f.elapsed().as_secs_f64() * 1000.0;
                 painted_now = true;
-                match held.viewer.export_side(ask) {
+                let after_paint = match held.viewer.export_check(ask) {
+                    ready @ Some(Exported::Ready(_)) => ready,
+                    _ => held.viewer.export_side(ask),
+                };
+                match after_paint {
                     None => return picture(),
                     Some(Exported::Ready(stamp)) => stamp,
                     Some(Exported::Waiting(outstanding)) => {

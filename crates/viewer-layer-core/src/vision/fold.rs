@@ -707,7 +707,7 @@ impl Fold {
                 self.state_of.truncate(cap);
             }
         }
-        let present = self.present.clone();
+        let present_len = self.present.len();
         self.source_dirty.reserve(4096);
         self.source_marked.reserve(4096);
         self.sources.reserve(4096);
@@ -723,7 +723,8 @@ impl Fold {
                 })
             })
         };
-        for &id in &present {
+        for i in 0..present_len {
+            let id = self.present[i];
             let row = reads.province_row(id);
             let (raw, state) = row.unwrap_or((0, 0));
             let owned = if row.is_some() { reads.owned(raw) } else { Ok(None) };
@@ -742,14 +743,15 @@ impl Fold {
             if allied {
                 self.mark_source(Source::Controlled(id));
             } else {
-                let mut errors = Vec::new();
-                if row.is_some() && content.neighbors(id).is_none() {
-                    errors.push(((INPUTS, at(group::TOPOLOGY, u128::from(id))), "visibility province topology"));
-                }
-                if let Err(reason) = owned {
-                    errors.push(((INPUTS, at(group::CONTROLLED, u128::from(id))), reason));
-                }
-                if !errors.is_empty() {
+                let bad_topo = row.is_some() && content.neighbors(id).is_none();
+                if bad_topo || owned.is_err() {
+                    let mut errors = Vec::with_capacity(2);
+                    if bad_topo {
+                        errors.push(((INPUTS, at(group::TOPOLOGY, u128::from(id))), "visibility province topology"));
+                    }
+                    if let Err(reason) = owned {
+                        errors.push(((INPUTS, at(group::CONTROLLED, u128::from(id))), reason));
+                    }
                     self.set_errors(Owner::Source(Source::Controlled(id)), errors);
                 }
             }
@@ -868,15 +870,22 @@ impl Fold {
         self.set_errors(Owner::Tables, errors);
     }
 
-    fn walked(global: &Global, country: u32) -> Vec<(Order, u32)> {
-        let Ok(relations) = &global.fog_relations else { return Vec::new() };
+    fn for_each_walked(global: &Global, country: u32, mut f: impl FnMut(Order, u32)) {
+        let Ok(relations) = &global.fog_relations else { return };
         if country == global.ours {
-            return global.viewer.map(|native| (Order { foreign: false, slot: country, native, ..Order::default() }, native)).into_iter().collect();
+            if let Some(native) = global.viewer {
+                f(Order { foreign: false, slot: country, native, ..Order::default() }, native);
+            }
+            return;
         }
         if !relations.allied_for_fog(country, global.ours) {
-            return Vec::new();
+            return;
         }
-        global.natives.get(&country).into_iter().flatten().map(|&native| (Order { foreign: true, slot: country, native, ..Order::default() }, native)).collect()
+        if let Some(natives) = global.natives.get(&country) {
+            for &native in natives {
+                f(Order { foreign: true, slot: country, native, ..Order::default() }, native);
+            }
+        }
     }
 
     fn reveal(content: &Content, province: u32, base: i32, order: Order, out: &mut Vec<(u32, Order, Action)>) {
@@ -892,10 +901,18 @@ impl Fold {
         }
     }
 
-    fn generate(&mut self, source: Source, reads: &Reads<'_>, frame: u64, bulk: bool) -> (Vec<(u32, Order, Action)>, Vec<(ErrorKey, &'static str)>) {
+    fn generate(
+        &mut self,
+        source: Source,
+        reads: &Reads<'_>,
+        frame: u64,
+        bulk: bool,
+        terms: &mut Vec<(u32, Order, Action)>,
+        errors: &mut Vec<(ErrorKey, &'static str)>,
+    ) {
         let (content, global, columns, mirrors) = (reads.content, reads.global, reads.columns, reads.mirrors);
-        let mut terms = Vec::new();
-        let mut errors = Vec::new();
+        terms.clear();
+        errors.clear();
         match source {
             Source::Controlled(id) => {
                 if bulk {
@@ -904,8 +921,10 @@ impl Fold {
                     if slot.is_some() && content.neighbors(id).is_none() {
                         errors.push(((INPUTS, at(group::TOPOLOGY, u128::from(id))), "visibility province topology"));
                     }
-                    for (order, _) in slot.map(|slot| Self::walked(global, slot)).unwrap_or_default() {
-                        Self::reveal(content, id, 150, Order { phase: PHASE_CONTROLLED, a: u64::from(id), ..order }, &mut terms);
+                    if let Some(slot) = slot {
+                        Self::for_each_walked(global, slot, |order, _| {
+                            Self::reveal(content, id, 150, Order { phase: PHASE_CONTROLLED, a: u64::from(id), ..order }, terms);
+                        });
                     }
                 } else {
                     let row = reads.province_row(id);
@@ -965,8 +984,10 @@ impl Fold {
                             self.mark_source(Source::Occupied(next_state));
                         }
                     }
-                    for (order, _) in slot.map(|slot| Self::walked(global, slot)).unwrap_or_default() {
-                        Self::reveal(content, id, 150, Order { phase: PHASE_CONTROLLED, a: u64::from(id), ..order }, &mut terms);
+                    if let Some(slot) = slot {
+                        Self::for_each_walked(global, slot, |order, _| {
+                            Self::reveal(content, id, 150, Order { phase: PHASE_CONTROLLED, a: u64::from(id), ..order }, terms);
+                        });
                     }
                 }
             }
@@ -986,13 +1007,14 @@ impl Fold {
                         Err(reason) => errors.push(((INPUTS, at(group::OCCUPIED, u128::from(state))), reason)),
                         Ok(Some(country)) => {
                             let network = complete(mirrors, TableId::StateVisibility).and_then(|networks| networks.slot(u128::from(state)));
-                            if network.is_some() {
-                                let provinces: Vec<u32> = self.states.get(&state).into_iter().flatten().copied().collect();
-                                for (order, native) in Self::walked(global, country) {
-                                    for &province in &provinces {
+                            if network.is_some()
+                                && let Some(provinces) = self.states.get(&state)
+                            {
+                                Self::for_each_walked(global, country, |order, native| {
+                                    for &province in provinces {
                                         terms.push((province, Order { phase: PHASE_OCCUPIED, a: u64::from(state), b: u64::from(province), ..order }, Action::Network { raw_country: native, state }));
                                     }
-                                }
+                                });
                             }
                         }
                         Ok(None) => {}
@@ -1010,9 +1032,9 @@ impl Fold {
                             let skip = rows.number(columns.reveal_skip, slot).value().unwrap_or(0);
                             let province = rows.number(columns.division_province, slot).value().unwrap_or(0);
                             if skip == 0 && province != 0 {
-                                for (order, _) in Self::walked(global, country) {
-                                    Self::reveal(content, province, 250, Order { phase: PHASE_DIVISIONS, a: division, ..order }, &mut terms);
-                                }
+                                Self::for_each_walked(global, country, |order, _| {
+                                    Self::reveal(content, province, 250, Order { phase: PHASE_DIVISIONS, a: division, ..order }, terms);
+                                });
                             }
                         }
                         Ok(None) => {}
@@ -1049,14 +1071,14 @@ impl Fold {
                 if let Some((fleet, province)) = fleet.filter(|&(_, province)| province != 0) {
                     let owner = complete(mirrors, TableId::Fleets).and_then(|rows| rows.slot(u128::from(fleet)).and_then(|slot| rows.number(columns.fleet_owner, slot).value()));
                     if let Some(Ok(Some(country))) = owner.map(|raw| reads.owned(raw)) {
-                        for (order, _) in Self::walked(global, country) {
+                        Self::for_each_walked(global, country, |order, _| {
                             let order = Order { phase: PHASE_TASKS, a: fleet, b: task, ..order };
                             if !reads.present(province) {
                                 errors.push(((WALK, order), "visibility source province"));
                             } else {
-                                Self::neighbors(content, province, 250, order, &mut terms);
+                                Self::neighbors(content, province, 250, order, terms);
                             }
-                        }
+                        });
                     }
                 }
             }
@@ -1068,18 +1090,17 @@ impl Fold {
                     match reads.owned(raw) {
                         Err(reason) => errors.push(((INPUTS, at(group::RADAR, key)), reason)),
                         Ok(Some(country)) => {
-                            let provinces: Vec<u32> = u32s(rows, columns.radar_provinces, slot).collect();
-                            for (order, native) in Self::walked(global, country) {
-                                for (index, &province) in provinces.iter().enumerate() {
+                            Self::for_each_walked(global, country, |order, native| {
+                                for (index, province) in u32s(rows, columns.radar_provinces, slot).enumerate() {
                                     terms.push((province, Order { phase: PHASE_RADAR, a: u64::from(key as u32), b: key as u64 >> 32, sub: index as u32, ..order }, Action::Radar { raw_country: native }));
                                 }
-                            }
+                            });
                         }
                         Ok(None) => {}
                     }
                 }
             }
-            Source::Areas | Source::Stationed => self.theatres(source, reads, &mut terms, &mut errors),
+            Source::Areas | Source::Stationed => self.theatres(source, reads, terms, errors),
             Source::Hosts => {
                 self.host_slots.clear();
                 if let Some(rows) = complete(mirrors, TableId::VolunteerHosts) {
@@ -1094,10 +1115,12 @@ impl Fold {
                                     Err(reason) => errors.push(((WALK, order), reason)),
                                     Ok(host) => {
                                         self.host_slots.insert(host);
-                                        if global.viewer.is_some() && global.fog_relations.is_ok() {
-                                            let provinces: Vec<u32> = self.controlled.get(&host).into_iter().flatten().copied().collect();
-                                            for province in provinces {
-                                                Self::reveal(content, province, 150, Order { sub: province * 64, ..order }, &mut terms);
+                                        if global.viewer.is_some()
+                                            && global.fog_relations.is_ok()
+                                            && let Some(provinces) = self.controlled.get(&host)
+                                        {
+                                            for &province in provinces {
+                                                Self::reveal(content, province, 150, Order { sub: province * 64, ..order }, terms);
                                             }
                                         }
                                     }
@@ -1109,7 +1132,6 @@ impl Fold {
                 }
             }
         }
-        (terms, errors)
     }
 
     fn theatres(&mut self, source: Source, reads: &Reads<'_>, terms: &mut Vec<(u32, Order, Action)>, errors: &mut Vec<(ErrorKey, &'static str)>) {
@@ -1222,8 +1244,16 @@ impl Fold {
         }
     }
 
-    fn regenerate(&mut self, source: Source, reads: &Reads<'_>, frame: u64, bulk: bool) {
-        let (terms, errors) = self.generate(source, reads, frame, bulk);
+    fn regenerate(
+        &mut self,
+        source: Source,
+        reads: &Reads<'_>,
+        frame: u64,
+        bulk: bool,
+        terms: &mut Vec<(u32, Order, Action)>,
+        errors: &mut Vec<(ErrorKey, &'static str)>,
+    ) {
+        self.generate(source, reads, frame, bulk, terms, errors);
         if !bulk {
             for (province, order) in self.sources.remove(&source).unwrap_or_default() {
                 if let Some(held) = self.terms.get_mut(province as usize)
@@ -1234,31 +1264,32 @@ impl Fold {
                 self.mark_province(province, frame);
             }
         }
-        let mut placed = Vec::with_capacity(terms.len());
-        for (province, order, action) in terms {
-            let at = province as usize;
-            if at >= self.terms.len() {
-                self.terms.resize_with(at + 1, Vec::new);
-                self.bytes.resize(at + 1, 0);
-            }
-            let held = &mut self.terms[at];
-            if bulk {
-                held.push(Term { order, action });
-                if held.len() == 1 {
+        if !terms.is_empty() {
+            let mut placed = Vec::with_capacity(terms.len());
+            for &(province, order, action) in terms.iter() {
+                let at = province as usize;
+                if at >= self.terms.len() {
+                    self.terms.resize_with(at + 1, Vec::new);
+                    self.bytes.resize(at + 1, 0);
+                }
+                let held = &mut self.terms[at];
+                if bulk {
+                    held.push(Term { order, action });
+                    if held.len() == 1 {
+                        self.mark_province(province, frame);
+                    }
+                } else {
+                    let index = held.binary_search_by(|term| term.order.cmp(&order)).unwrap_or_else(|index| index);
+                    held.insert(index, Term { order, action });
                     self.mark_province(province, frame);
                 }
-            } else {
-                let index = held.binary_search_by(|term| term.order.cmp(&order)).unwrap_or_else(|index| index);
-                held.insert(index, Term { order, action });
-                self.mark_province(province, frame);
+                placed.push((province, order));
             }
-            placed.push((province, order));
-        }
-        if !placed.is_empty() {
             self.sources.insert(source, placed);
         }
         if !bulk || !errors.is_empty() {
-            self.set_errors(Owner::Source(source), errors);
+            let owned = if errors.is_empty() { Vec::new() } else { errors.clone() };
+            self.set_errors(Owner::Source(source), owned);
         }
     }
 
@@ -1434,19 +1465,19 @@ impl Fold {
         let provinces_mirror = mirrors.get(TableId::Provinces);
         let (prov_present, prov_controller, prov_state) = if bulk || self.source_dirty.len() + self.province_dirty.len() >= 256 {
             if let Some(rows) = provinces_mirror {
-                let mut max_id = 0usize;
-                for slot in rows.rows() {
-                    if let Some(key) = rows.key(slot) {
-                        max_id = max_id.max(key as usize);
-                    }
-                }
-                let len = max_id + 1;
-                let mut present = vec![false; len];
-                let mut ctrl = vec![None; len];
-                let mut state = vec![0u32; len];
+                let cap = rows.slots().max(16_384);
+                let mut present = vec![false; cap];
+                let mut ctrl = vec![None; cap];
+                let mut state = vec![0u32; cap];
                 for slot in rows.rows() {
                     if let Some(key) = rows.key(slot) {
                         let id = key as usize;
+                        if id >= present.len() {
+                            let next = id + 1;
+                            present.resize(next, false);
+                            ctrl.resize(next, None);
+                            state.resize(next, 0);
+                        }
                         present[id] = true;
                         ctrl[id] = rows.number(columns.controller, slot).value();
                         state[id] = rows.number(columns.province_state, slot).value().unwrap_or(0);
@@ -1487,13 +1518,15 @@ impl Fold {
             self.source_marked.clear();
         }
         let mut done = 0;
+        let mut terms_buf = Vec::with_capacity(16);
+        let mut errors_buf = Vec::new();
         while done < self.source_dirty.len() {
             let source = self.source_dirty[done];
             if !bulk {
                 self.source_marked.remove(&source);
             }
             done += 1;
-            self.regenerate(source, &reads, frame, bulk);
+            self.regenerate(source, &reads, frame, bulk, &mut terms_buf, &mut errors_buf);
         }
         self.source_dirty.drain(..done);
         if bulk {

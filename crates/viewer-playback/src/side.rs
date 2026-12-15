@@ -639,6 +639,32 @@ impl SideThread {
         }
     }
 
+    fn sync_export_products(products: &mut Products, side: &MapSide) {
+        products.on_screen = side.on_screen();
+        products.composing = side.composing();
+        products.applied = side.applied();
+        if let Some(overlay) = side.overlay() {
+            products.overlay_generation = Some(overlay.generation());
+            products.overlay_hour = overlay.hour();
+        }
+        if let Some(mode) = side.mode_on_screen() {
+            products.mode = Some(mode.clone());
+        }
+    }
+
+    pub fn export_check(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
+        let held = lock(&self.shared.held);
+        let result = held.side.export_check(ask);
+        if matches!(
+            result,
+            viewer_layer_core::playhead_host::fixed_turn::Exported::Ready(_)
+                | viewer_layer_core::playhead_host::fixed_turn::Exported::Waiting(_)
+        ) {
+            Self::sync_export_products(&mut self.products, &held.side);
+        }
+        result
+    }
+
     pub fn export(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
         let mut held = lock(&self.shared.held);
         // Clear any stale interactive ask so the background side thread cannot wake up
@@ -651,16 +677,7 @@ impl SideThread {
             viewer_layer_core::playhead_host::fixed_turn::Exported::Ready(_)
                 | viewer_layer_core::playhead_host::fixed_turn::Exported::Waiting(_)
         ) {
-            self.products.on_screen = held.side.on_screen();
-            self.products.composing = held.side.composing();
-            self.products.applied = held.side.applied();
-            if let Some(overlay) = held.side.overlay() {
-                self.products.overlay_generation = Some(overlay.generation());
-                self.products.overlay_hour = overlay.hour();
-            }
-            if let Some(mode) = held.side.mode_on_screen() {
-                self.products.mode = Some(mode.clone());
-            }
+            Self::sync_export_products(&mut self.products, &held.side);
         }
         result
     }

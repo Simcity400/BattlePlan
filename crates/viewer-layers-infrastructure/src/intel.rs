@@ -64,13 +64,20 @@ impl Intel {
         self.upload_cells.clear();
         self.drawn = drawn;
         self.bytes = (0..content.provinces as u32).map(byte).collect();
-        self.texels = vec![0; content.cells.cells()];
+        let cells = content.cells.cells();
+        self.texels.clear();
+        self.texels.resize(cells, 0);
         self.fogged = 0;
         self.cells.clear();
-        for cell in 0..self.texels.len() as u32 {
-            self.cells.mark(cell, self.frame);
+        if drawn {
+            for cell in 0..cells {
+                let value = content.cells.cell_byte(cell, |province| self.bytes.get(province as usize).copied().unwrap_or(u8::MAX));
+                if value > 0 {
+                    self.texels[cell] = value;
+                    self.fogged += 1;
+                }
+            }
         }
-        self.settle_cells(content);
     }
 
     fn mark_province(&mut self, content: &Content, province: u32) {
@@ -158,7 +165,59 @@ impl Layer for Intel {
     fn compose_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let (Ok(content), Some(vision)) = (&self.content, upstream.get::<Vision>()) else { return Ok(()) };
         let content = Arc::clone(content);
-        self.whole(&content, vision.fog_drawn(), |province| vision.intel_byte(province));
+        let drawn = vision.fog_drawn();
+        if self.shown.is_some()
+            && self.texels.len() == content.cells.cells()
+            && self.bytes.len() == content.provinces
+        {
+            if drawn == self.drawn {
+                if !drawn {
+                    for province in 0..content.provinces as u32 {
+                        self.bytes[province as usize] = vision.intel_byte(province);
+                    }
+                    self.cells.clear();
+                    return Ok(());
+                }
+                self.cells.clear();
+                for province in 0..content.provinces as u32 {
+                    let byte = vision.intel_byte(province);
+                    if self.bytes[province as usize] != byte {
+                        self.bytes[province as usize] = byte;
+                        for &cell in content.cells.province_cells(province) {
+                            self.cells.mark(cell as u32, self.frame);
+                        }
+                    }
+                }
+                self.settle_cells(&content);
+                return Ok(());
+            }
+            self.drawn = drawn;
+            self.cells.clear();
+            for province in 0..content.provinces as u32 {
+                self.bytes[province as usize] = vision.intel_byte(province);
+            }
+            if !drawn {
+                for (cell, held) in self.texels.iter_mut().enumerate() {
+                    if *held != 0 {
+                        *held = 0;
+                        self.upload_cells.push(cell as u32);
+                    }
+                }
+                self.fogged = 0;
+            } else {
+                self.fogged = 0;
+                for (cell, held) in self.texels.iter_mut().enumerate() {
+                    let byte = content.cells.cell_byte(cell, |province| self.bytes.get(province as usize).copied().unwrap_or(u8::MAX));
+                    self.fogged += usize::from(byte > 0);
+                    if *held != byte {
+                        *held = byte;
+                        self.upload_cells.push(cell as u32);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        self.whole(&content, drawn, |province| vision.intel_byte(province));
         Ok(())
     }
 
