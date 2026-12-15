@@ -72,6 +72,7 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::VariantBonusSnapshots,
     TableId::ResearchTechnologies,
     TableId::TechnologyDefinitions,
+    TableId::CountryEquipmentModules,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -984,7 +985,7 @@ fn fingerprint_frame(data: &EquipmentDesignData, visuals: &impl std::hash::Hash)
 
 pub const SUBJECT: &str = "design:";
 
-const EDITING_CONTROLS: [&str; 26] = [
+const EDITING_CONTROLS: [&str; 22] = [
     "experience_bg",
     "experience",
     "refit_cost",
@@ -1007,11 +1008,43 @@ const EDITING_CONTROLS: [&str; 26] = [
     "bin_button",
     "show_all_button",
     "best_match_button",
-    "btn_inc",
-    "btn_dec",
-    "increase_level",
-    "decrease_level",
 ];
+
+const STEPPERS: [(&str, &str); 2] = [("btn_dec", "btn_inc"), ("decrease_level", "increase_level")];
+
+fn stepper_links(
+    root: &Element,
+    container: &str,
+    steps: Option<&(Option<String>, Result<String, String>)>,
+    instance: Option<&mut Instance>,
+    tooltips: &mut BTreeMap<String, GameWindowTooltip>,
+    views: Option<&mut BTreeMap<String, String>>,
+) {
+    let mut instance = instance;
+    let mut views = views;
+    for (down_name, up_name) in STEPPERS {
+        for (name, target) in [(down_name, steps.and_then(|(down, _)| down.clone()).ok_or(None)), (up_name, steps.map_or(Err(None), |(_, up)| up.clone().map_err(Some)))] {
+            let Some(element) = find_direct(root, &format!("{container}/{name}")) else { continue };
+            match target {
+                Ok(view) => {
+                    if let Some(views) = views.as_deref_mut() {
+                        views.insert(element.path.clone(), view);
+                    }
+                }
+                Err(why) => {
+                    if let Some(instance) = instance.as_deref_mut()
+                        && let Ok(bound) = instance.control(root, element)
+                    {
+                        bound.enabled = Some(false);
+                    }
+                    if let Some(why) = why {
+                        tooltips.insert(element.path.clone(), GameWindowTooltip { title: String::new(), body: None, detail: None, missing: vec![why] });
+                    }
+                }
+            }
+        }
+    }
+}
 
 pub struct Designer;
 
@@ -1193,8 +1226,19 @@ fn made(
         mio_lookup,
     });
     let edit = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?;
-    if kind.is_modular() {
-        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), edit, ..Editing::default() };
+    {
+        let recorded_levels: BTreeMap<String, u8> = match &data.upgrades {
+            RecordedUpgrades::Available { entries, .. } => entries.iter().filter_map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level))).collect(),
+            RecordedUpgrades::Unavailable { .. } => BTreeMap::new(),
+        };
+        if let RecordedUpgrades::Available { entries, .. } = &mut data.upgrades {
+            for (key, level) in entries.iter_mut() {
+                if let Some(edited) = edit.levels.get(&key.to_ascii_lowercase()) {
+                    *level = Some(*edited);
+                }
+            }
+        }
+        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), recorded_levels, edit, ..Editing::default() };
         let inputs = EditInputs {
             frame: &frame,
             definition,
@@ -1217,6 +1261,22 @@ fn made(
         }
         if data.editing.edit.pick.is_some() {
             data.editing.unlocked = Some(unlocked_modules(&inputs));
+        }
+        if let RecordedUpgrades::Available { entries, .. } = &data.upgrades
+            && !entries.is_empty()
+        {
+            let researched = researched_technologies(&frame, definition);
+            for (key, level) in entries {
+                let Some(level) = *level else { continue };
+                let lower = key.to_ascii_lowercase();
+                let recorded = data.editing.recorded_levels.get(&lower).copied();
+                let down = (level > 0).then(|| data.editing.edit.leveled(&lower, level - 1, recorded).view());
+                let up = match level.checked_add(1).ok_or_else(|| "The upgrade is at its highest level".to_owned()).and_then(|next| edit::reachable(equipment_db.upgrade_design(key), next, &researched).map(|()| next)) {
+                    Ok(next) => Ok(data.editing.edit.leveled(&lower, next, recorded).view()),
+                    Err(why) => Err(why),
+                };
+                data.editing.steps.insert(lower, (down, up));
+            }
         }
     }
     if let Some(group_key) = data.naming_group.as_deref() {
@@ -2215,25 +2275,16 @@ fn loc_opt(localisation: &Localisation, key: &str) -> Option<String> {
 }
 
 pub fn resolve_tank_role_and_frame(
-    _archetype_key: &str,
+    archetype_key: &str,
     category: u64,
     localisation: &Localisation,
 ) -> Option<(String, Option<i32>)> {
-    if category == 0 {
-        return None;
-    }
-    let names = category_names(category).ok()?;
-    let mut fallback_cat: Option<String> = None;
-    for name in &names {
-        let designer_key = format!("tank_designer_{name}");
-        if let Some(label) = loc_opt(localisation, &designer_key) {
-            return Some((label, None));
-        }
-        if let Some(label) = loc_opt(localisation, name) {
-            fallback_cat.get_or_insert(label);
-        }
-    }
-    fallback_cat.map(|label| (label, None))
+    let names = category_names(category).ok().unwrap_or_default();
+    names
+        .iter()
+        .find_map(|name| loc_opt(localisation, &format!("tank_designer_{name}")))
+        .or_else(|| loc_opt(localisation, &format!("tank_designer_{archetype_key}")))
+        .map(|label| (label, None))
 }
 
 pub fn resolve_plane_role(category: u64, localisation: &Localisation) -> Option<String> {
@@ -2728,6 +2779,7 @@ fn configure_main_window(
                 } => {
                     if let Some((upgrade_key, maybe_level)) = entries.get(slot_idx) {
                         let label = loc_or(localisation, upgrade_key);
+                        stepper_links(root, &container_name, data.editing.steps.get(&upgrade_key.to_ascii_lowercase()), Some(&mut *instance), tooltips, None);
                         set_text_by_name(
                             instance,
                             root,
@@ -2933,6 +2985,12 @@ fn compose_sub_windows(
             (data, equipment_db, picking),
             plan,
         )?;
+        if let RecordedUpgrades::Available { entries, .. } = &data.upgrades {
+            for (slot_idx, (key, _)) in entries.iter().enumerate() {
+                let container = format!("equipment_modules/equipment_upgrade_{slot_idx}");
+                stepper_links(root, &container, data.editing.steps.get(&key.to_ascii_lowercase()), None, &mut BTreeMap::new(), Some(&mut plan.view_links));
+            }
+        }
         picking.compose(plan, main_layout, root, guis, resources, localisation)?;
 
         let stat_root = guis.template(b"stat_entry").ok_or_else(|| {
@@ -3013,9 +3071,14 @@ fn compose_sub_windows(
                 &mut sub_tooltips,
             );
         })?;
+        let mut views = BTreeMap::new();
+        for child in sub_root.children.iter().filter(|child| child.kind == Kind::Container) {
+            let name = element_name(child);
+            stepper_links(sub_root, name, data.editing.steps.get(&name.to_ascii_lowercase()), None, &mut BTreeMap::new(), Some(&mut views));
+        }
         plan.sub_windows.push(ComposedSubWindow {
             labels: Default::default(),
-            views: Default::default(),
+            views,
             before_part: holder.before,
             parts: holder.place([0, 0], &sub_layout),
             regions: holder.place_regions([0, 0], &sub_layout.regions),
@@ -3464,6 +3527,7 @@ fn configure_upgrade_view(
                 let name_lower = child_name.to_ascii_lowercase();
                 if let Some((upgrade_key, maybe_level)) = upgrade_map.get(&name_lower) {
                     let label = loc_or(localisation, upgrade_key);
+                    stepper_links(sub_root, child_name, data.editing.steps.get(&name_lower), Some(&mut *instance), tooltips, None);
                     set_text_by_name(
                         instance,
                         sub_root,
@@ -3718,6 +3782,8 @@ fn compose_stat_grid(
 struct Editing {
     edit: edit::Edit,
     recorded: BTreeMap<String, String>,
+    recorded_levels: BTreeMap<String, u8>,
+    steps: BTreeMap<String, (Option<String>, Result<String, String>)>,
     unlocked: Option<Result<Vec<String>, String>>,
     refused: Option<String>,
 }
@@ -3769,9 +3835,41 @@ fn country_links(frame: &DecodedFrame, link: u32) -> Result<Vec<u32>, String> {
     Ok(links.iter().filter(|row| row.canonical_slot == slot).map(|row| row.id).collect())
 }
 
+fn researched_technologies(frame: &DecodedFrame, definition: &VariantDefinitionRow) -> Result<std::collections::BTreeSet<String>, String> {
+    let links = country_links(frame, definition.creator_link)?;
+    let researched: Vec<i32> = frame
+        .complete::<tables::ResearchTechnologies>()
+        .map_err(|error| format!("Researched technologies are not recorded at this hour: {error}"))?
+        .iter()
+        .filter(|row| row.researched != 0 && links.contains(&row.country))
+        .map(|row| row.database_index)
+        .collect();
+    let definitions = frame.complete::<tables::TechnologyDefinitions>().map_err(|error| format!("Technology definitions are not recorded at this hour: {error}"))?;
+    Ok(definitions
+        .iter()
+        .filter(|row| researched.contains(&row.database_index))
+        .map(|row| String::from_utf8_lossy(c_string(&row.id)).to_ascii_lowercase())
+        .collect())
+}
+
 fn unlocked_modules(inputs: &EditInputs<'_>) -> Result<Vec<String>, String> {
     let EditInputs { frame, definition, lexical, layers, .. } = *inputs;
     let links = country_links(frame, definition.creator_link)?;
+    for &link in &links {
+        match frame.unlocked_modules(link) {
+            replay_frame::equipment_modules::UnlockedModules::Recorded(row) => {
+                return row
+                    .unlocked
+                    .iter()
+                    .map(|&token| spell(lexical, token).map(|name| name.to_ascii_lowercase()).ok_or_else(|| format!("An unlocked module (token {token}) has no recorded spelling")))
+                    .collect();
+            }
+            replay_frame::equipment_modules::UnlockedModules::NotRecorded(replay_frame::equipment_modules::Missing::Unread(why)) => {
+                return Err(format!("The country's unlocked modules were not read at this hour: {why}"));
+            }
+            replay_frame::equipment_modules::UnlockedModules::NotRecorded(_) => {}
+        }
+    }
     let researched: Vec<i32> = frame
         .complete::<tables::ResearchTechnologies>()
         .map_err(|error| format!("Researched technologies are not recorded at this hour: {error}"))?

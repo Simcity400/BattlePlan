@@ -10,6 +10,8 @@ pub struct Edit {
     pub fit: BTreeMap<String, Option<String>>,
     #[serde(default, rename = "p", skip_serializing_if = "Option::is_none")]
     pub pick: Option<Pick>,
+    #[serde(default, rename = "l", skip_serializing_if = "BTreeMap::is_empty")]
+    pub levels: BTreeMap<String, u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,7 +35,17 @@ impl Edit {
     }
 
     pub fn edited(&self) -> bool {
-        !self.fit.is_empty()
+        !self.fit.is_empty() || !self.levels.is_empty()
+    }
+
+    pub fn leveled(&self, upgrade: &str, level: u8, recorded: Option<u8>) -> Self {
+        let mut levels = self.levels.clone();
+        if Some(level) == recorded {
+            levels.remove(upgrade);
+        } else {
+            levels.insert(upgrade.to_owned(), level);
+        }
+        Self { levels, pick: None, ..self.clone() }
     }
 
     pub fn module<'a>(&'a self, slot: &str, recorded: Option<&'a str>) -> Option<&'a str> {
@@ -63,7 +75,7 @@ impl Edit {
         } else {
             fit.insert(slot.to_owned(), module.map(str::to_owned));
         }
-        Self { fit, pick: None }
+        Self { fit, pick: None, levels: self.levels.clone() }
     }
 }
 
@@ -128,6 +140,24 @@ pub fn listing(database: &Database, rule: &ModuleSlot, unlocked: &[String], curr
         None => entries.extend(groups.iter().map(|(name, _)| Entry::Category(name.clone()))),
     }
     Listing { entries, categories: groups.len() }
+}
+
+pub fn reachable(design: Option<&content_reader_key_names::equipment::UpgradeDesign>, level: u8, researched: &Result<BTreeSet<String>, String>) -> Result<(), String> {
+    let design = design.ok_or("The upgrade is not in the recorded content")?;
+    if design.max_level.is_some_and(|max| level > max) || design.max_level.is_none() {
+        return Err(format!("The upgrade goes no higher than level {}", design.max_level.unwrap_or(0)));
+    }
+    for (needed_from, techs) in &design.level_requirements {
+        if *needed_from > level {
+            continue;
+        }
+        let techs = techs.as_ref().map_err(Clone::clone)?;
+        let researched = researched.as_ref().map_err(Clone::clone)?;
+        if let Some(missing) = techs.iter().map(|tech| String::from_utf8_lossy(tech).into_owned()).find(|tech| !researched.contains(tech)) {
+            return Err(format!("Level {needed_from} needs the technology {missing}"));
+        }
+    }
+    Ok(())
 }
 
 pub fn experience(rules: &ModuleXpRules, database: &Database, target: Option<&str>, parent: Option<&str>) -> Result<i64, String> {
@@ -405,4 +435,35 @@ mod tests {
         let required = ModuleSlot { required: true, ..rule };
         assert!(!listing(&database, &required, &unlocked, Some("tank_flamethrower"), None).entries.contains(&Entry::Remove), "a required slot cannot be emptied");
     }
+
+    #[test]
+    fn a_designs_resources_take_the_archetypes_overridden_by_its_own_then_add_modules_and_keep_the_largest() {
+        let (database, _) = content_reader_key_names::equipment::fixture::load(&[
+            ("common/units/equipment/modules/m.txt", "equipment_modules = {
+                bb_armor = { category = ship_armor build_cost_resources = { steel = 1 } add_stats = { armor_value = 10 } }
+                fire_control = { category = ship_fire_control build_cost_resources = { chromium = 0.5 tungsten = 1 rubber = 2 } }
+            }"),
+            ("common/units/equipment/hull.txt", "equipments = {
+                heavy_hull = { is_archetype = yes type = capital_ship resources = { steel = 3 } armor_value = 5 build_cost_ic = 100 }
+                heavy_hull_1 = { archetype = heavy_hull resources = { chromium = 1 } }
+                heavy_hull_2 = { archetype = heavy_hull resources = { steel = 3 chromium = 1 } }
+            }"),
+        ]);
+        let compose_for = |name: &str, modules: &[&str]| {
+            let equipment = database.named(name).unwrap();
+            let modules: Vec<String> = modules.iter().map(|module| (*module).to_owned()).collect();
+            compose(&Parts { database: &database, equipment, bonuses: &[], organisation: &[], upgrades: &[], modules: &modules, plane: false, thrust_agility: None, max_resources: 3 }).unwrap()
+        };
+        let sorted = |mut resources: Vec<(String, i64)>| {
+            resources.sort();
+            resources
+        };
+        assert_eq!(sorted(compose_for("heavy_hull_1", &["bb_armor"]).resources), [("chromium".into(), 100_000), ("steel".into(), 400_000)], "the archetype's steel stays beside the design's own chromium, and the armour adds its steel");
+        assert_eq!(sorted(compose_for("heavy_hull_2", &["bb_armor"]).resources), [("chromium".into(), 100_000), ("steel".into(), 400_000)], "the design's own steel replaces the archetype's rather than adding to it");
+        let capped = compose_for("heavy_hull_1", &["bb_armor", "fire_control"]);
+        assert_eq!(sorted(capped.resources), [("chromium".into(), 100_000), ("rubber".into(), 200_000), ("steel".into(), 400_000)], "the smallest (tungsten) is dropped to keep three, and chromium 1.5 is cut to a whole unit");
+        let index = content_reader_script::equipment_stats::stat_index(b"armor_value").unwrap();
+        assert_eq!(capped.stats[index], 15 * 100_000, "a module's stats add to the hull's");
+    }
 }
+

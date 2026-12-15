@@ -18,6 +18,8 @@ pub struct UpgradeDesign {
     pub currency: UpgradeCurrency,
     pub linear: Option<[Amount; 2]>,
     pub resource_thresholds: Vec<(u8, ResourcePool)>,
+    pub max_level: Option<u8>,
+    pub level_requirements: Vec<(u8, Result<Vec<Vec<u8>>, String>)>,
 }
 impl UpgradeDesign {
     pub(super) fn read(fields: &[Item]) -> Self {
@@ -55,6 +57,26 @@ impl UpgradeDesign {
                             .resource_thresholds
                             .insert(index, (number as u8, pool)),
                     }
+                }
+            } else if field.keyword_is("max_level") {
+                result.max_level = field.value.scalar().map(content_reader_parser::fixed5::decimal_i32).and_then(|level| u8::try_from(level).ok());
+            } else if field.keyword_is("level_requirements") {
+                result.level_requirements.clear();
+                for level in field.value.items().unwrap_or_default() {
+                    let number = content_reader_parser::fixed5::decimal_i32(level.key.as_deref().unwrap_or_default());
+                    let Ok(number) = u8::try_from(number) else { continue };
+                    let items = level.value.items().unwrap_or_default();
+                    let techs = items
+                        .iter()
+                        .map(|item| {
+                            if item.keyword_is("has_tech") {
+                                Ok(token(item))
+                            } else {
+                                Err(format!("level {number} needs {}", String::from_utf8_lossy(item.key.as_deref().unwrap_or_default())))
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>();
+                    result.level_requirements.push((number, techs));
                 }
             } else if field.keyword_is("linear_cost") {
                 let costs = result.linear.get_or_insert([Ok(0), Ok(0)]);

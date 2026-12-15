@@ -507,6 +507,8 @@ fn roles_resources_and_missing_inputs_never_guess() {
     content_reader_script::test_game::enter();
     let loc = localisation(&[
         ("tank_designer_anti_tank", "Synthetic role AT"),
+        ("tank_designer_light_tank_chassis", "Synthetic Light Tank"),
+        ("armor", "Armor technology"),
         ("plane_designer_cas", "Synthetic role CAS"),
         ("custom_ore", "Custom Ore"),
     ]);
@@ -515,6 +517,11 @@ fn roles_resources_and_missing_inputs_never_guess() {
     assert_eq!(
         resolve_tank_role_and_frame("medium_tank_chassis", td_mask, &loc),
         Some(("Synthetic role AT".to_owned(), None))
+    );
+    assert_eq!(
+        resolve_tank_role_and_frame("light_tank_chassis", category_mask("armor").unwrap(), &loc),
+        Some(("Synthetic Light Tank".to_owned(), None)),
+        "a tank with no special role is named for its chassis, never for its technology category"
     );
     assert_eq!(
         resolve_tank_role_and_frame("custom_mod_mech_chassis", category_mask("armor").unwrap(), &loc),

@@ -990,7 +990,7 @@ pub fn hour_text(hour: i32) -> String {
 pub fn tooltip_line(region: &GameWindowRegion) -> Option<String> {
     let tip = region.tooltip.as_ref()?;
     let parts: Vec<&str> = [Some(tip.title.as_str()), tip.body.as_deref(), tip.detail.as_deref()].into_iter().flatten().filter(|part| !part.trim().is_empty()).collect();
-    (!parts.is_empty()).then(|| parts.join(" — "))
+    (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
 pub fn region_name(region: &GameWindowRegion, title: &str) -> String {
