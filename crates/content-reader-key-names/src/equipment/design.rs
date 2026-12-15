@@ -1533,7 +1533,7 @@ mod tests {
             "a multiplier counts against the sum of every additive part; a zero line is dropped; a stat where more is better runs largest first; equal names merge into the first; a name whose hash bucket is taken goes before the bucket's first, as the game's name table keeps them"
         );
         assert_eq!(
-            lines(ranked_sources(0, false, named)),
+            lines(ranked_sources(0, false, named.clone())),
             ["Engine 661000", "Reliability 160000", "Gun 500000", "Spirit 422000", "Team 633000", "Tank 1000000"],
             "a stat where less is better runs smallest first"
         );
