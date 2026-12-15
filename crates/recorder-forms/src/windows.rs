@@ -819,8 +819,8 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
             let amended_table = TableId::Form(amended);
             let mut any_held = false;
             let mut any_missing = false;
-            for stretch in line.stretches.iter() {
-                if stretch.last <= prev.hour || stretch.first > hour {
+            for (index, stretch) in line.stretches.iter().enumerate() {
+                if line.read_within(index, prev.hour + 1, hour).is_none() {
                     continue;
                 }
                 if reader.run_holds(stretch.run, amended_table) {
