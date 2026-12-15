@@ -335,7 +335,7 @@ mod tests {
         mixed.regiments = grid(5, 5, &[(0, 0, 7), (0, 1, 20), (0, 2, 8)]);
         let removed = Edit::default().picked((LINE, 0, 2), None).layout_with(&mixed, regroup);
         assert_eq!(tokens(&removed, 0), [7, 20, 0, 0, 0], "a removal is not normalised, as the game's removal does not rebuild the column");
-        let mut headquarters = recorded.regiments.clone();
+        let mut headquarters = recorded.regiments;
         normalize(&mut headquarters, true, group);
         assert_eq!((0..5).map(|row| cell(&headquarters, 0, row).map_or(0, |cell| cell.token)).collect::<Vec<_>>(), [7, 7, 7, 0, 0], "an army headquarters' column holds copies of its first battalion");
     }
