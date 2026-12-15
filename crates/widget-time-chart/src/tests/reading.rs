@@ -332,3 +332,21 @@ fn an_hour_hover_gives_each_drawn_points_facts_and_the_hover_only_lines_at_that_
     assert_eq!(rows.last(), Some(&("Uncapped sum".to_owned(), TipValue::Figure("33".into()), false)), "{rows:?}");
     assert_eq!(TimeChartDelta::from_bytes(&m.diff(&next).to_bytes()).unwrap(), m.diff(&next), "the facts' delta round-trips");
 }
+
+#[test]
+fn an_hour_hover_gives_a_lines_facts_from_the_exact_read_when_the_window_is_summarised() {
+    let kit = Kit::new();
+    let line = |facts: bool| {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Produced", Format::Integer);
+        b.line("A", who("Arvenia", 0)).readings([(H1936, known(10)), (H1936 + 50, known(20))]);
+        if facts {
+            b.line_fact("A", "Zq-3", Format::Integer, [(H1936, known(4)), (H1936 + 50, known(6))]);
+        }
+        b.build().unwrap().into_model()
+    };
+    let (summarised, exact) = (line(false), line(true));
+    let state = ChartState { hover: Some(H1936 + 60), ..ChartState::default() }.read(H1936 + 60, Ok(exact));
+    let d = draw(&kit, &summarised, None, &state, 700.0, 300.0);
+    let rows = facts_of(&crate::tooltip(&summarised, &d.layout, &ChartTarget::Hour(H1936 + 60)).unwrap().rows);
+    assert!(rows.contains(&("Zq-3".to_owned(), TipValue::Figure("6".into()), true)), "a line's facts come from the exact read of the hovered hour, which a summarised window no longer holds: {rows:?}");
+}
