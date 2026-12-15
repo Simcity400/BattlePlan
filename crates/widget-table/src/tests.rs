@@ -1681,7 +1681,7 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
     tree.rebuild(&cx, Fades::NONE);
     let l = tree.layout().unwrap();
     let shown: Vec<&str> = l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).map(|q| q.key.as_str()).collect();
-    assert_eq!(shown, ["decisions", "decisions/war", "laws"], "in its centred column the body is still a page, so a group whose children add a fact opens and one that only repeats stays shut: {:?}", l.body);
+    assert_eq!(shown, ["decisions", "decisions/war", "laws", "laws/army"], "expanded in its centred column, a tree whose every row fits opens every group, the one whose child only repeats it included: {:?}", l.body);
 
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").pinned().id();
