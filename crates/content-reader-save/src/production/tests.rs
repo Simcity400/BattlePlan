@@ -70,15 +70,18 @@ fn equipment_rosters_keep_saved_order_repeats_and_absence() {
             equipment={id=4294967295 type=70}
             equipment={id=0 type=70}
             equipment={id=4294967295 type=70}
-        } foreign_lease_equipments={ equipment={id=0 type=70} }}}}"#,
+        } foreign_lease_equipments={ equipment={id=0 type=70} }
+        enable_equipment_modules={ tank_flamethrower ship_torpedo_sub_4 }}}}"#,
     );
     assert_eq!(
         saved.available_variants,
         Some(vec![0xffff_ffff_0000_0046, 70, 0xffff_ffff_0000_0046])
     );
     assert_eq!(saved.foreign_lease_variants, [70]);
+    assert_eq!(saved.project_modules, [b"tank_flamethrower".to_vec(), b"ship_torpedo_sub_4".to_vec()]);
     let absent = production(b"countries={GER={production={}}}");
     assert_eq!(absent.available_variants, None);
+    assert!(absent.project_modules.is_empty());
     assert!(absent.foreign_lease_variants.is_empty());
     assert_eq!(absent.dirty, None);
     assert_eq!(
