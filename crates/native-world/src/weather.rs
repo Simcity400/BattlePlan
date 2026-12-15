@@ -361,7 +361,7 @@ fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, view
     Ok(out)
 }
 
-fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, views::Blocked> {
+pub(crate) fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, views::Blocked> {
     let picked = picked(options);
     let defaults = if picked.is_empty() { home(options, beside)? } else { Vec::new() };
     Ok(lanes::arrange(&lanes::manual(options), &picked, defaults).iter().filter_map(|key| key.parse::<u64>().ok()).collect())

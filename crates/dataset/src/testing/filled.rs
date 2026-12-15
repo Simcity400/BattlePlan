@@ -3,13 +3,14 @@ use std::sync::Arc;
 use replay_data::rows::{
     AirTheatreGroupRow, AirTheatreMemberRow, AirWingRow, BombingTotalRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, OrdersGroupRow, BuildingBombingDamageCause, ConvoyClientRow, CountryDeployedManpowerRow, CountryMarketRow, CountryStabilityInputRow, DivisionHistoryRow, DivisionRow, DockyardRepairRateRow, MarketEquipment, MarketPool,
     MarketPriceLevel, MilitaryAidRow, NavalLossTotalRow, OperativeMembershipRow, PeaceSettlementRow, Recorded, RegionalConvoyEfficiencyRow, ResourceOriginRow, RowCodec, SettledPeaceAction, SettledPeaceSubject,
-    SettledPeaceTransfer, StabilityPartKeyRow, StabilityPartRow, TableId, TableRows, TradeRouteRow,
+    SettledPeaceTransfer, StabilityPartKeyRow, StabilityPartRow, TableId, TableRows, TradeRouteRow, ProvinceTemperature, TemperatureContentRow, TemperatureFacts, WeatherProvinceRow,
 };
+use replay_data::temperature::{Content, Province};
 
 use super::scripted::{Moment, moment};
 use super::{FIRST_DAY, object};
 
-pub const SCRIPTED: [TableId; 20] = [
+pub const SCRIPTED: [TableId; 22] = [
     TableId::MilitaryAid,
     TableId::BombingTotals,
     TableId::NavalLossTotals,
@@ -30,6 +31,8 @@ pub const SCRIPTED: [TableId; 20] = [
     TableId::CombatLogMonths,
     TableId::AirTheatreGroups,
     TableId::AirTheatreMembers,
+    TableId::WeatherProvinces,
+    TableId::TemperatureContent,
 ];
 
 pub const ADDED: [TableId; 4] = [TableId::PeaceSettlements, TableId::Divisions, TableId::DivisionHistory, TableId::AirWings];
@@ -98,6 +101,8 @@ pub fn rows(table: TableId, seed: u64, hour: i32) -> TableRows {
         TableId::CombatLogMonths => TableRows::CombatLogMonths(months(&at(14))),
         TableId::AirTheatreGroups => TableRows::AirTheatreGroups(theatre_groups(&at(15))),
         TableId::AirTheatreMembers => TableRows::AirTheatreMembers(theatre_members(&at(15))),
+        TableId::WeatherProvinces => TableRows::WeatherProvinces(weather_provinces(&at(16))),
+        TableId::TemperatureContent => TableRows::TemperatureContent(vec![temperature_content()]),
         _ => TableRows::empty(table),
     }
 }
@@ -520,4 +525,18 @@ fn theatre_members(at: &Moment) -> Vec<AirTheatreMemberRow> {
 fn wings(at: &Moment) -> Vec<AirWingRow> {
     let wing = |at_slot: u8, region: Option<u32>| AirWingRow { id: WINGS + u64::from(at_slot), owner: object(at_slot), mission_region: region, planes: 10, mission_mask: 1, ..AirWingRow::default() };
     vec![wing(0, Some(11 + u32::from(at.phase >= 10))), wing(1, (!within(at, 2, 4)).then_some(12)), wing(2, Some(13))]
+}
+
+const WEATHER_REGIONS: [Option<u32>; 4] = [None, Some(10), Some(10), Some(20)];
+
+fn weather_provinces(at: &Moment) -> Vec<WeatherProvinceRow> {
+    (0u32..)
+        .zip(WEATHER_REGIONS)
+        .map(|(id, _)| WeatherProvinceRow { id, temperature: ProvinceTemperature::historical(i64::from(id) * 300_000 - 400_000 + i64::from(at.phase) * 25_000), ..Default::default() })
+        .collect()
+}
+
+fn temperature_content() -> TemperatureContentRow {
+    let provinces = WEATHER_REGIONS.into_iter().map(|region| Province { active: true, neighbours: Vec::new(), region, terrain: Ok(None) }).collect();
+    TemperatureContentRow { slot: 0, content: Recorded::Value(TemperatureFacts::of(&Content { provinces, ..Content::default() })) }
 }

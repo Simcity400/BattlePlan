@@ -50,6 +50,10 @@ impl<'a> Source<'a> {
         &self.input.columns
     }
 
+    pub(crate) fn sampled(self) -> Option<i32> {
+        self.store.table_state(self.input.index).and_then(TableState::sampled_at)
+    }
+
     pub(crate) fn witnessed(self) -> &'a [u32] {
         &self.input.witnessed
     }

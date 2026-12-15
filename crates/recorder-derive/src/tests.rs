@@ -356,7 +356,7 @@ fn campaign_hour(store: &mut Store, hour: i32) {
             (1..=5)
                 .map(|id: i64| {
                     let points = 300_000 - 1_000 * (from(4) + from(5) + from(18)) * i64::from(id == 2);
-                    let cells = [("roster_owner", country(id)), ("expeditionary_owner", 0), ("template", 7), ("hit_points", points)];
+                    let cells = [("roster_owner", country(id)), ("expeditionary_owner", 0), ("template", 7), ("hit_points", points), ("orders_group", 0)];
                     (id as u128, cells.map(|(name, value)| (column::<DivisionRow>(name), value)).to_vec())
                 })
                 .collect(),

@@ -8,7 +8,7 @@ use replay_columnar::{
 use replay_data::{
     format::FormatVersion,
     military_aid,
-    rows::{DivisionLandInputsRow, DivisionRow, DivisionTemplateIconRow, RowCodec, TableId},
+    rows::{DivisionLandInputsRow, DivisionRow, DivisionTemplateIconRow, OrdersGroupRow, RowCodec, TableId},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -19,8 +19,10 @@ fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
-const DIVISION_COLUMNS: u64 = 1 << 0 | 1 << 2 | 1 << 4 | 1 << 5;
-const DIVISION_READ: &[usize] = &[0, 2, 4, 5];
+const DIVISION_COLUMNS: u64 = 1 << 0 | 1 << 2 | 1 << 4 | 1 << 5 | 1 << 7;
+const DIVISION_READ: &[usize] = &[0, 2, 4, 5, 7];
+const ORDERS_COLUMNS: u64 = 1 << 1 | 1 << 6;
+const ORDERS_READ: &[usize] = &[1, 6];
 
 const READS: &[Read] = &[
     Read {
@@ -53,6 +55,12 @@ const READS: &[Read] = &[
         watch: Watch::Changed,
         required: false,
     },
+    Read {
+        table: TableId::OrdersGroups,
+        columns: Columns::These(ORDERS_READ),
+        watch: Watch::Changed,
+        required: false,
+    },
 ];
 
 const SIDES: usize = 2;
@@ -62,6 +70,16 @@ struct Division {
     raw: [u32; SIDES],
     template: u64,
     hit_points: Option<i64>,
+    orders: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GroupSide {
+    divisions: i64,
+    hit_points: i128,
+    bad_hit_points: i64,
+    manpower: i128,
+    bad_manpower: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -114,6 +132,9 @@ pub struct Army {
     held_totals: HashSet<u32>,
     held_mix: HashMap<(u32, usize), HashSet<u32>>,
     mix_dirty: HashSet<(u32, usize)>,
+    army_groups: Option<HashMap<u64, u64>>,
+    groups: HashMap<(u32, usize), HashMap<u64, GroupSide>>,
+    held_groups: HashMap<(u32, usize), HashSet<u64>>,
 }
 
 fn written(hour: &Hour<'_>, table: TableId, columns: &'static [usize]) -> Vec<u32> {
@@ -136,6 +157,7 @@ fn division(row: &DivisionRow) -> Division {
         raw: [military_aid::owner(row), row.roster_owner],
         template: row.template,
         hit_points: (finite && row.hit_points >= 0).then_some(row.hit_points),
+        orders: row.orders_group,
     }
 }
 
@@ -174,8 +196,13 @@ impl Army {
         Ok(fields)
     }
 
+    fn army_group(&self, orders: u64) -> u64 {
+        self.army_groups.as_ref().and_then(|groups| groups.get(&orders).copied()).unwrap_or(0)
+    }
+
     fn count(&mut self, id: u64, division: &Division, sign: i64, dirty: &mut HashSet<u32>) {
         let manpower = self.manpower.as_ref().and_then(|held| held.get(&id).copied());
+        let army_group = self.army_group(division.orders);
         let composition = self
             .templates
             .as_ref()
@@ -187,6 +214,22 @@ impl Army {
                 continue;
             };
             dirty.insert(slot);
+            if self.army_groups.is_some() {
+                let groups = self.groups.entry((slot, at)).or_default();
+                let group = groups.entry(army_group).or_default();
+                group.divisions += sign;
+                match division.hit_points {
+                    Some(points) => group.hit_points += i128::from(sign) * i128::from(points),
+                    None => group.bad_hit_points += sign,
+                }
+                match manpower {
+                    Some(amount) => group.manpower += i128::from(sign) * i128::from(amount),
+                    None => group.bad_manpower += sign,
+                }
+                if *group == GroupSide::default() {
+                    groups.remove(&army_group);
+                }
+            }
             let side = self.sides.entry((slot, at)).or_default();
             side.divisions += sign;
             match division.hit_points {
@@ -230,6 +273,23 @@ impl Army {
                 self.countries.insert(canonical);
             }
         }
+        self.army_groups = hour
+            .complete(TableId::OrdersGroups)
+            .then(|| -> io::Result<HashMap<u64, u64>> {
+                let table = hour.table(TableId::OrdersGroups);
+                let mut orders: HashMap<u64, (bool, u64)> = HashMap::with_capacity(table.live().count());
+                for slot in table.rows() {
+                    let row: OrdersGroupRow = row(hour, TableId::OrdersGroups, slot, ORDERS_COLUMNS)?;
+                    orders.insert(row.handle, (row.is_army_group != 0, row.parent));
+                }
+                let is_group = |handle: u64| orders.get(&handle).is_some_and(|&(group, _)| group);
+                Ok(orders
+                    .iter()
+                    .map(|(&handle, &(group, parent))| (handle, if group { handle } else if is_group(parent) { parent } else { 0 }))
+                    .collect())
+            })
+            .transpose()?;
+        self.groups.clear();
         self.divisions.clear();
         for slot in hour.table(TableId::Divisions).rows() {
             let row: DivisionRow = row(hour, TableId::Divisions, slot, DIVISION_COLUMNS)?;
@@ -270,6 +330,12 @@ impl Army {
         self.held_totals.clear();
         let totals = out.table(TableId::ArmyTotals);
         self.held_totals.extend(totals.rows().filter_map(|slot| totals.key(slot)).map(|key| key as u32));
+        self.held_groups.clear();
+        let groups = out.table(TableId::ArmyGroupTotals);
+        for key in groups.rows().filter_map(|slot| groups.key(slot)) {
+            let (slot, side, group) = ((key >> 72) as u32, ((key >> 64) & 0xff) as usize, key as u64);
+            self.held_groups.entry((slot, side)).or_default().insert(group);
+        }
         self.held_mix.clear();
         let mix = out.table(TableId::ArmyMix);
         for key in mix.rows().filter_map(|slot| mix.key(slot)) {
@@ -337,6 +403,8 @@ impl Army {
             || hour.changes(TableId::DivisionTemplateIcons).whole
             || hour.complete(TableId::DivisionLandInputs) != self.manpower.is_some()
             || hour.complete(TableId::DivisionTemplateIcons) != self.templates.is_some()
+            || hour.complete(TableId::OrdersGroups) != self.army_groups.is_some()
+            || hour.changed(TableId::OrdersGroups)
         {
             return Ok(false);
         }
@@ -380,9 +448,10 @@ impl Army {
             if before == after {
                 return false;
             }
-            if before.raw != after.raw || before.template != after.template {
+            if before.raw != after.raw || before.template != after.template || before.orders != after.orders {
                 return true;
             }
+            let army_group = self.army_group(after.orders);
             for (at, &raw) in before.raw.iter().enumerate() {
                 let Some(slot) = (raw != 0).then(|| self.links.get(&raw).copied()).flatten() else { continue };
                 let side = self.sides.entry((slot, at)).or_default();
@@ -393,6 +462,18 @@ impl Army {
                 match after.hit_points {
                     Some(points) => side.hit_points += i128::from(points),
                     None => side.bad_hit_points += 1,
+                }
+                if self.army_groups.is_some()
+                    && let Some(group) = self.groups.get_mut(&(slot, at)).and_then(|groups| groups.get_mut(&army_group))
+                {
+                    match before.hit_points {
+                        Some(points) => group.hit_points -= i128::from(points),
+                        None => group.bad_hit_points -= 1,
+                    }
+                    match after.hit_points {
+                        Some(points) => group.hit_points += i128::from(points),
+                        None => group.bad_hit_points += 1,
+                    }
                 }
                 dirty.insert(slot);
             }
@@ -464,11 +545,16 @@ impl Army {
                     for token in self.held_mix.remove(&(slot, at)).unwrap_or_default() {
                         out.delete(TableId::ArmyMix, mix_key(slot, at, token));
                     }
+                    self.groups.remove(&(slot, at));
+                    for group in self.held_groups.remove(&(slot, at)).unwrap_or_default() {
+                        out.delete(TableId::ArmyGroupTotals, group_key(slot, at, group));
+                    }
                 }
                 continue;
             }
             out.set(TableId::ArmyTotals, u128::from(slot), self.totals(slot));
             self.held_totals.insert(slot);
+            self.write_groups(slot, out);
             for at in 0..SIDES {
                 if !all_mix && !mix_dirty.contains(&(slot, at)) {
                     continue;
@@ -494,6 +580,42 @@ impl Army {
     }
 }
 
+impl Army {
+    fn group_cells(&self, group: &GroupSide, at: usize) -> Vec<Value> {
+        if self.unresolved[at] != 0 {
+            return vec![Value::Unrecorded; 3];
+        }
+        let exact = |value: i128| i64::try_from(value).map_or(Value::Unrecorded, Value::I64);
+        vec![
+            Value::I64(group.divisions),
+            if group.bad_hit_points == 0 { exact(group.hit_points) } else { Value::Unrecorded },
+            if self.manpower.is_some() && group.bad_manpower == 0 { exact(group.manpower) } else { Value::Unrecorded },
+        ]
+    }
+
+    fn write_groups(&mut self, slot: u32, out: &mut Rows) {
+        for at in 0..SIDES {
+            let now: Vec<(u64, Vec<Value>)> = match (&self.army_groups, self.groups.get(&(slot, at))) {
+                (Some(_), Some(groups)) => groups.iter().map(|(&group, side)| (group, self.group_cells(side, at))).collect(),
+                _ => Vec::new(),
+            };
+            let held = self.held_groups.entry((slot, at)).or_default();
+            for group in held.iter().copied().filter(|group| !now.iter().any(|(kept, _)| kept == group)).collect::<Vec<_>>() {
+                out.delete(TableId::ArmyGroupTotals, group_key(slot, at, group));
+                held.remove(&group);
+            }
+            for (group, cells) in now {
+                out.set(TableId::ArmyGroupTotals, group_key(slot, at, group), cells);
+                held.insert(group);
+            }
+        }
+    }
+}
+
+fn group_key(slot: u32, side: usize, group: u64) -> u128 {
+    (u128::from(slot) << 72) | ((side as u128) << 64) | u128::from(group)
+}
+
 fn mix_key(slot: u32, side: usize, token: u32) -> u128 {
     (u128::from(slot) << 40) | ((side as u128) << 32) | u128::from(token)
 }
@@ -511,11 +633,11 @@ impl Writer for Army {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn tables(&self) -> &'static [Output] {
-        &[Output::State(TableId::ArmyTotals), Output::State(TableId::ArmyMix)]
+        &[Output::State(TableId::ArmyTotals), Output::State(TableId::ArmyMix), Output::State(TableId::ArmyGroupTotals)]
     }
 
     fn reads(&self) -> &'static [Read] {
@@ -573,7 +695,7 @@ mod tests {
     }
 
     fn division(owner: u32, host: u32, hit_points: Option<i64>) -> Division {
-        Division { raw: [owner, host], template: 7, hit_points }
+        Division { raw: [owner, host], template: 7, hit_points, orders: 0 }
     }
 
     #[test]
@@ -610,6 +732,23 @@ mod tests {
         assert_eq!(army.totals(3)[2], Value::I64(0), "host divisions stay known");
         army.templates = None;
         assert_eq!(army.totals(2)[5], Value::Unrecorded);
+    }
+
+    #[test]
+    fn a_division_counts_for_its_army_group_on_each_side() {
+        let mut army = army();
+        army.army_groups = Some([(50, 90), (90, 90), (60, 0)].into());
+        army.manpower.as_mut().unwrap().extend([(1, 1000), (2, 500)]);
+        let mut dirty = HashSet::new();
+        army.count(1, &Division { orders: 50, ..division(10, 20, Some(300_000)) }, 1, &mut dirty);
+        army.count(2, &Division { orders: 90, ..division(10, 10, Some(100_000)) }, 1, &mut dirty);
+        army.count(3, &Division { orders: 60, ..division(10, 10, None) }, 1, &mut dirty);
+        let owner = &army.groups[&(1, 0)];
+        assert_eq!(army.group_cells(&owner[&90], 0), vec![Value::I64(2), Value::I64(400_000), Value::I64(1500)], "a division of an army in the group and one under the group itself");
+        assert_eq!(army.group_cells(&owner[&0], 0), vec![Value::I64(1), Value::Unrecorded, Value::Unrecorded], "an army outside any army group, with an unreadable division");
+        assert_eq!(army.group_cells(&army.groups[&(2, 1)][&90], 1), vec![Value::I64(1), Value::I64(300_000), Value::I64(1000)], "the hosting country's side");
+        army.count(1, &Division { orders: 50, ..division(10, 20, Some(300_000)) }, -1, &mut dirty);
+        assert!(!army.groups[&(2, 1)].contains_key(&90), "a group with no division left is gone");
     }
 
     #[test]

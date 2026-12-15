@@ -1,10 +1,12 @@
 
+use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::{ResolveOptions, facts::{Pack, PackSource}, playback};
 use content_reader_defines::defines;
 use content_reader_key_names::unit_leader::needs::SubUnitNeeds;
 use content_reader_province_area::province_area::ProvinceAreas;
 use content_reader_regions::regions as strategic_regions;
 use replay_data::identity::Identity;
+use replay_data::temperature::Content as TemperatureContent;
 use std::{
     fmt,
     fs::File,
@@ -19,6 +21,7 @@ pub enum Definition {
     Define(Define),
     SubUnitNeeds,
     StrategicRegions,
+    Temperature,
 }
 
 impl fmt::Display for Definition {
@@ -28,6 +31,7 @@ impl fmt::Display for Definition {
             Self::Define(define) => write!(formatter, "define {}.{}", define.section, define.name),
             Self::SubUnitNeeds => formatter.write_str("sub-unit equipment needs"),
             Self::StrategicRegions => formatter.write_str("strategic regions"),
+            Self::Temperature => formatter.write_str("weather temperature content"),
         }
     }
 }
@@ -83,6 +87,7 @@ pub struct Definitions {
     defines_absent: String,
     needs: Result<SubUnitNeeds, String>,
     regions: Result<ProvinceRegions, String>,
+    temperature: Result<Arc<TemperatureContent>, String>,
 }
 
 const UNDECLARED: &str = "no registered writer declares it";
@@ -95,7 +100,8 @@ impl Definitions {
             defines: Vec::new(),
             defines_absent: reason.clone(),
             needs: Err(reason.clone()),
-            regions: Err(reason),
+            regions: Err(reason.clone()),
+            temperature: Err(reason),
         }
     }
 
@@ -128,6 +134,11 @@ impl Definitions {
         self
     }
 
+    pub fn with_temperature(mut self, temperature: Result<Arc<TemperatureContent>, String>) -> Self {
+        self.temperature = temperature;
+        self
+    }
+
     pub fn areas(&self) -> Result<&[i64], &str> {
         self.areas.as_deref().map_err(String::as_str)
     }
@@ -147,12 +158,17 @@ impl Definitions {
         self.regions.as_ref().map_err(String::as_str)
     }
 
+    pub fn temperature(&self) -> Result<&TemperatureContent, &str> {
+        self.temperature.as_deref().map_err(String::as_str)
+    }
+
     pub fn reason(&self, definition: &Definition) -> Option<&str> {
         match definition {
             Definition::ProvinceAreas => self.areas().err(),
             Definition::Define(define) => self.define(define.section, define.name).err(),
             Definition::SubUnitNeeds => self.needs().err(),
             Definition::StrategicRegions => self.regions().err(),
+            Definition::Temperature => self.temperature().err(),
         }
     }
 
@@ -163,7 +179,11 @@ impl Definitions {
             needs.needs.iter().map(|(key, need)| 72 + key.len() + need.iter().map(|(archetype, _)| 32 + archetype.len()).sum::<usize>()).sum::<usize>()
                 + needs.dropped.iter().map(String::len).sum::<usize>()
         });
-        areas + defines + needs + self.regions.as_ref().map_or(0, ProvinceRegions::bytes)
+        let temperature = self.temperature.as_ref().map_or(0, |content| {
+            content.provinces.iter().map(|province| 48 + province.neighbours.capacity() * 4).sum::<usize>()
+                + content.periods.values().map(|periods| 48 + periods.as_ref().map_or(0, |periods| periods.capacity() * 24)).sum::<usize>()
+        });
+        areas + defines + needs + temperature + self.regions.as_ref().map_or(0, ProvinceRegions::bytes)
     }
 }
 
@@ -205,7 +225,15 @@ impl PackSource for Stored {
 
 pub type Reader = fn(&Facts, &Identity, &[Definition]) -> Definitions;
 
+pub type TemperatureReader = fn(&ResolvedLayers) -> Result<TemperatureContent, String>;
+
+const NO_TEMPERATURE_READER: &str = "this build reads no weather content";
+
 pub fn read(facts: &Facts, identity: &Identity, wanted: &[Definition]) -> Definitions {
+    read_with(facts, identity, wanted, |_| Err(NO_TEMPERATURE_READER.to_owned()))
+}
+
+pub fn read_with(facts: &Facts, identity: &Identity, wanted: &[Definition], temperature: TemperatureReader) -> Definitions {
     let opened = match Pack::open(Arc::clone(&facts.source), 0, facts.length) {
         Ok(opened) => Arc::new(opened.keeping(16)),
         Err(error) => return Definitions::absent(format!("the recording's game facts cannot be read: {error}")),
@@ -249,6 +277,9 @@ pub fn read(facts: &Facts, identity: &Identity, wanted: &[Definition]) -> Defini
         if wanted.contains(&Definition::SubUnitNeeds) {
             out.needs = guarded(|| content_reader_key_names::equipment_facts::sub_unit_needs(&opened));
         }
+        if wanted.contains(&Definition::Temperature) {
+            out.temperature = guarded(|| temperature(layers).map(Arc::new).map_err(|error| format!("the weather temperature content cannot be read from the recording's game facts: {error}")));
+        }
         if wanted.contains(&Definition::StrategicRegions) {
             out.regions = guarded(|| {
                 strategic_regions::read(layers)
@@ -289,12 +320,13 @@ mod tests {
 
     #[test]
     fn an_unreadable_pack_withholds_every_kind_by_name() {
-        let read = read(&Facts::held(Arc::new(b"not a pack".to_vec())), &identity(), &[Definition::ProvinceAreas, Definition::SubUnitNeeds, Definition::StrategicRegions]);
+        let read = read(&Facts::held(Arc::new(b"not a pack".to_vec())), &identity(), &[Definition::ProvinceAreas, Definition::SubUnitNeeds, Definition::StrategicRegions, Definition::Temperature]);
         let reason = read.areas().unwrap_err();
         assert!(reason.contains("game facts cannot be read"), "{reason}");
         assert_eq!(read.define("NMilitary", "LOW_SUPPLY"), Err(reason));
         assert_eq!(read.needs().unwrap_err(), reason);
         assert_eq!(read.regions().unwrap_err(), reason);
+        assert_eq!(read.temperature().unwrap_err(), reason);
     }
 
     #[test]
@@ -306,6 +338,7 @@ mod tests {
         assert_eq!(held.reason(&Definition::Define(low)), None);
         assert_eq!(held.reason(&Definition::ProvinceAreas), Some(UNDECLARED));
         assert_eq!(held.reason(&Definition::StrategicRegions), Some(UNDECLARED));
+        assert_eq!(held.reason(&Definition::Temperature), Some(UNDECLARED));
     }
 
     #[test]

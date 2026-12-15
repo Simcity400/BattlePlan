@@ -425,7 +425,7 @@ fn owned(rect: Rect) -> Placement {
     Placement { key: key(view, &options), view, options, rect }
 }
 
-const ARMY_SOURCE: &str = "land.army?count=host&parts=none";
+const ARMY_SOURCE: &str = "land.army?count=host&parts=group-manpower";
 const NAMES_SOURCE: &str = "world.countries";
 
 fn sources(page: &Page) -> Vec<String> {

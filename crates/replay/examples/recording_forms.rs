@@ -49,6 +49,7 @@ fn dump_schema(path: &PathBuf) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    recording_facts::definitions::read_weather_with(|layers| content_reader_weather::weather::temperature::read(layers).map_err(|error| error.to_string()));
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("dump-schema") => {

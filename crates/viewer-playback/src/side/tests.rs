@@ -713,7 +713,7 @@ fn cancelled_compose_followed_by_late_replacement_read_recovers_without_new_requ
     use viewer_layer_core::{
         layers::{Carried, Inputs, Settling},
         playhead_host::{OrdersPolicy, at_hour::HourTables, feed::ReaderClock, mirror::Mirrors},
-        test_support::dual::{Rng, plain, plain_campaign, state_tables},
+        test_support::dual::{plain, plain_campaign, state_tables},
     };
 
     struct SwitchableClock(AtomicBool);
@@ -773,9 +773,8 @@ fn cancelled_compose_followed_by_late_replacement_read_recovers_without_new_requ
         }
     }
 
-    let mut rng = Rng::new(91);
-    let mut tables: Vec<TableId> = state_tables().into_iter().filter(|&table| plain(table)).collect();
-    let table = tables.swap_remove(rng.below(tables.len() as u64) as usize);
+    let table = TableId::DesignOrganisationLiveness;
+    assert!(plain(table) && state_tables().contains(&table), "a plain state table");
     let campaign = plain_campaign(92, &[table], 160);
     let clock_gate = Arc::new(SwitchableClock(AtomicBool::new(false)));
     let (reader, line) = campaign.clocked(Arc::clone(&clock_gate) as Arc<dyn recording::Clock>);

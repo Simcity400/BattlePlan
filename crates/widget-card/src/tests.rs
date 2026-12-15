@@ -1592,6 +1592,15 @@ fn embedded_meter_agrees_with_standalone_at_note_threshold() {
     assert_eq!(seam(&cx, &kit, &row, 461.5), Ok(()));
 }
 
+#[test]
+fn embedded_meter_agrees_with_standalone_when_note_and_sub_are_the_same_partial_text() {
+    let kit = Kit::new();
+    let cx = kit.cx().with_art(&NoSprites);
+    let partly = || TextValue::Partial { text: Text::new("Partly").unwrap(), reason: reason("cut short by a recording gap"), bound: Bound::Partial };
+    let row = MeterRowGen { name: text("AaÀÀA À"), art: None, value: Value::Zero, max: known(1), ticks: Vec::new(), note: Some(partly()), sub: Some(partly()) };
+    assert_eq!(seam(&cx, &kit, &row, 400.0), Ok(()));
+}
+
 fn arb_meter_row() -> impl Strategy<Value = MeterRowGen> {
     let max = prop_oneof![6 => (1i64..300).prop_map(known), 1 => Just(unread()), 1 => Just(Value::Zero), 1 => (1i64..300).prop_map(partial), 1 => (1i64..300).prop_map(at_least)];
     (arb_text(), prop::option::of(prop_oneof![Just("ARV"), Just("BEL")]), arb_value(), max, prop::collection::vec(arb_value(), 0..3), prop::option::of(arb_text()), prop::option::of(arb_text()))

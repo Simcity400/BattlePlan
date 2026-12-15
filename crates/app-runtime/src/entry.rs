@@ -218,14 +218,20 @@ pub fn is_agent_command(first: &std::ffi::OsStr) -> bool {
     matches!(first, "export-video" | "help" | crate::agent::host::COMMAND) || app_agent::registry::COMMANDS.iter().any(|command| command.words()[0] == first)
 }
 
+pub fn read_weather() {
+    recording_facts::definitions::read_weather_with(|layers| content_reader_weather::weather::temperature::read(layers).map_err(|error| error.to_string()));
+}
+
 pub fn cli() -> ExitCode {
     engine_heap::return_freed_memory_promptly();
+    read_weather();
     dashboard_base::stamps::start();
     platform::meter::anchor();
     ExitCode::from(crate::agent::cli(std::env::args_os().skip(1).collect()))
 }
 
 pub fn main() -> ExitCode {
+    read_weather();
     dashboard_base::stamps::start();
     platform::meter::anchor();
     let mut raw = std::env::args_os().skip(1).peekable();

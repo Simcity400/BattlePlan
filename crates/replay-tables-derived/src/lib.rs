@@ -4,6 +4,7 @@ replay_rows::row_ops! {
     TagHolders => TagHolderRow,
     ArmyTotals => ArmyTotalRow,
     ArmyMix => ArmyMixRow,
+    ArmyGroupTotals => ArmyGroupTotalRow,
     CountryStability => CountryStabilityRow,
     TerritoryTotals => TerritoryTotalRow,
     TagNames => TagNameRow,

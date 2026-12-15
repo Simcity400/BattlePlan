@@ -194,6 +194,12 @@ impl Family for HeatLanes {
     fn resting(model: &LanesModel, layout: &LanesLayout, _: &LanesState) -> Option<LaneTarget> {
         layout.visible.iter().map(|lane| LaneTarget::Lane(lane.key.clone())).find(|target| tooltip(model, layout, target).is_some())
     }
+
+    fn details(model: &LanesModel, layout: &LanesLayout, state: &LanesState, shown: Option<&LaneTarget>, least: usize) -> Option<Tooltip> {
+        let read = |target: &LaneTarget| tooltip(model, layout, target).filter(|tip| widget_core::details::docks(tip, least));
+        let under = layout.hover.and(Self::pointed(model, state, layout)).filter(|target| matches!(target, LaneTarget::Run(..) | LaneTarget::Hole(..) | LaneTarget::Lane(_)));
+        under.and_then(|target| tooltip(model, layout, &target)).or_else(|| shown.and_then(read)).or_else(|| Self::resting(model, layout, state).as_ref().and_then(read))
+    }
 }
 
 fn reading_at(model: &LanesModel, layout: &LanesLayout, lane: &RowKey, hour: i32, label: &str, score: Option<&Score>) -> TipRow {
@@ -210,7 +216,7 @@ fn reading_at(model: &LanesModel, layout: &LanesLayout, lane: &RowKey, hour: i32
     if tile.hidden(&model.spec.0.hidden) {
         return TipRow::new(label, TipValue::Text(widget_core::legend_toggle::HIDDEN.to_owned()));
     }
-    let mut row = tile.reading(label, &layout.legend, &model.spec.0.hidden);
+    let mut row = tile.reading(label, &layout.legend, &model.spec.0.hidden, model.spec.0.scale.unit.as_deref());
     row.value = scored(row.value, score);
     row
 }
@@ -290,7 +296,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
     let mut rows = match target {
         LaneTarget::Run(_, start) => {
             let run = layout.index.starting(model, lane, *start)?;
-            let mut rows = facts::tile(model, &run.tile).tips(label, &layout.legend);
+            let mut rows = facts::tile(model, &run.tile).tips(label, &layout.legend, model.spec.0.scale.unit.as_deref());
             rows.push(facts::when(run.start, run.last(model.hour)));
             rows
         }

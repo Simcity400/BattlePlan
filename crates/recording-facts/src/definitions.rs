@@ -335,6 +335,17 @@ pub struct Decoded {
     province_regions: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_states: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_terrains: Loaded<BTreeMap<u32, Result<String, String>>>,
+    temperature: Loaded<Arc<replay_data::temperature::Content>>,
+}
+
+pub type WeatherReader = fn(&content_reader_layers::ResolvedLayers) -> Result<replay_data::temperature::Content, String>;
+
+static WEATHER_READER: std::sync::OnceLock<WeatherReader> = std::sync::OnceLock::new();
+
+const NO_WEATHER_READER: &str = "this program reads no weather content";
+
+pub fn read_weather_with(reader: WeatherReader) {
+    let _ = WEATHER_READER.set(reader);
 }
 
 impl Decoded {
@@ -376,6 +387,7 @@ impl Decoded {
             || self.province_regions.get().is_some()
             || self.province_states.get().is_some()
             || self.province_terrains.get().is_some()
+            || self.temperature.get().is_some()
     }
 
     pub fn agency_upgrades(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
@@ -1087,6 +1099,11 @@ impl Decoded {
             scripted(from, || content_reader_politics::faction_goals::cached(&layers))?
         })
         .cloned()
+    }
+
+    pub fn temperature_content(&self, from: &dyn Holder) -> Result<Arc<replay_data::temperature::Content>, String> {
+        let reader = *WEATHER_READER.get().ok_or(NO_WEATHER_READER)?;
+        self.read(from, &self.temperature, "weather and province layout", |layers| reader(layers).map(Arc::new).map_err(std::io::Error::other)).map(Arc::clone)
     }
 
     fn regions(&self, from: &dyn Holder) -> Result<&StrategicRegions, String> {
@@ -1828,6 +1845,10 @@ mod source {
 
         fn state(&self, id: u32) -> Result<Option<State>, String> {
             self.decoded().state(&*self.content, id)
+        }
+
+        fn temperature_content(&self) -> Result<std::sync::Arc<replay_data::temperature::Content>, String> {
+            self.decoded().temperature_content(&*self.content)
         }
 
         fn building(&self, token: &str) -> Result<Option<Building>, String> {

@@ -39,6 +39,7 @@ pub(super) struct DesignGroup {
     tokens: Vec<u32>,
     grants: Vec<unit_bonuses::Grant>,
     grant_stats: Vec<unit_bonuses::Stat>,
+    module_needs: Vec<subunit_designs::ModuleNeed>,
 }
 
 impl DesignGroup {
@@ -67,6 +68,9 @@ impl DesignGroup {
         } else {
             Vec::new()
         };
+        let module_needs = allocation::copy_vec(
+            &source.module_needs[first.module_needs.start..last.module_needs.start + last.module_needs.len],
+        )?;
         for row in &mut rows {
             row.stats.start -= first.stats.start;
             row.requirements.start -= first.requirements.start;
@@ -74,8 +78,9 @@ impl DesignGroup {
             row.essentials.start -= first.essentials.start;
             row.categories.start -= first.essentials.start;
             row.battalion_mults.start -= first.battalion_mults.start;
+            row.module_needs.start -= first.module_needs.start;
         }
-        allocation::shared(Self { rows, values, requirements, tokens, grants, grant_stats })
+        allocation::shared(Self { rows, values, requirements, tokens, grants, grant_stats, module_needs })
     }
 
     pub(super) fn view(&self) -> subunit_designs::HeldDesigns<'_> {
@@ -86,6 +91,7 @@ impl DesignGroup {
             tokens: &self.tokens,
             grants: &self.grants,
             grant_stats: &self.grant_stats,
+            module_needs: &self.module_needs,
         }
     }
 
@@ -97,6 +103,7 @@ impl DesignGroup {
             + self.tokens.capacity() * size_of::<u32>()
             + self.grants.capacity() * size_of::<unit_bonuses::Grant>()
             + self.grant_stats.capacity() * size_of::<unit_bonuses::Stat>()
+            + self.module_needs.capacity() * size_of::<subunit_designs::ModuleNeed>()
     }
 }
 
@@ -412,6 +419,7 @@ pub(super) fn capture_designs(
                 tokens: &frame.design_tokens.first[..walk.written.tokens],
                 grants: &frame.design_grants.first[..walk.written.grants],
                 grant_stats: &frame.design_grant_stats.first[..walk.written.grant_stats],
+                module_needs: &frame.design_module_needs.first[..walk.written.module_needs],
             });
             let mut groups = allocation::vec(visits.len() + 1)?;
             groups.push(capture(globals)?);

@@ -8,6 +8,7 @@ replay_rows::row_ops! {
     SunkShips => SunkShipsRow,
     WeatherRegions => WeatherRegionRow,
     WeatherProvinces => WeatherProvinceRow,
+    TemperatureContent => TemperatureContentRow,
     NavalSupremacy => NavalSupremacyRow,
     NavalRegionAccess => NavalRegionAccessRow,
     NavalMineLevels => NavalMineLevelRow,

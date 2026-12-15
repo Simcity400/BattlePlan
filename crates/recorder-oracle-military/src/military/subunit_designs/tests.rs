@@ -12,7 +12,7 @@ fn tokens() -> TokenNames<'static> {
 }
 
 fn design(scope: u32, token: u32) -> SubunitDesignRow {
-    SubunitDesignRow { scope, token, design: SubunitDesign { stats: vec![0; 78], ..SubunitDesign::default() } }
+    SubunitDesignRow { scope, token, design: SubunitDesign { stats: vec![0; 78], ..SubunitDesign::default() }, listing: Default::default() }
 }
 
 fn run(rows: Vec<SubunitDesignRow>, hour: i32) -> Report {

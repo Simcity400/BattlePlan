@@ -27,6 +27,7 @@ pub mod export {
 mod widgets;
 
 pub fn install() {
+    app_runtime::entry::read_weather();
     widget_frame::install();
     widgets::install();
     app_details_ui::install();

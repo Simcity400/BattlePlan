@@ -19,6 +19,7 @@ app-update.workspace = true
 blake3.workspace = true
 catalogue.workspace = true
 content-reader-layers.workspace = true
+content-reader-weather.workspace = true
 dashboard-base.workspace = true
 dashboard-core.workspace = true
 dashboard-effects.workspace = true

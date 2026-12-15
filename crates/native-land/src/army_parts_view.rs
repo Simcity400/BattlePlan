@@ -1,5 +1,4 @@
-use views::army_size::{COUNT_FOR, MEASURES, READ, has_parts, measured};
-pub use views::army_size::no_breakdown;
+use views::army_size::{COUNT_FOR, MEASURES, READ, measured};
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
@@ -19,8 +18,7 @@ const PARTS: Parts = Parts { names: Names::Family(&dataset::catalogue::ARMY), fo
 fn breakdown(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     let measured = measured(options);
     let look = Look { measure: measured.label, format: measured.format, decimals: measured.decimals, step: true, absent: dataset::army::ABSENT };
-    let lines = Lines::parts(options, beside, &PARTS).unit(measured.unit);
-    (look, if has_parts(options) { lines } else { lines.nothing_because(views::army_size::NO_BREAKDOWN, &no_breakdown(measured.label)).offering(views::army_size::broken_down()) })
+    (look, Lines::parts(options, beside, &PARTS).unit(measured.unit))
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {

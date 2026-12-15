@@ -8,4 +8,6 @@ use std::io;
 
 mod naval_weather;
 pub use naval_weather::*;
+mod temperature_content;
+pub use temperature_content::*;
 pub mod temperature;

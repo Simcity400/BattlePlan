@@ -1034,6 +1034,10 @@ recorded {
 ProductionLineConversions = 529 => ProductionLineConversion(ProductionLineConversionRow),
 SubunitDesigns = 530 => SubunitDesign(SubunitDesignRow),
 }
+derived {
+ArmyGroupTotals = 531 => ArmyGroupTotal(ArmyGroupTotalRow),
+TemperatureContent = 532 => TemperatureContent(TemperatureContentRow),
+}
 }
 
 impl TableId {

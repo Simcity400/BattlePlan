@@ -47,6 +47,7 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RampKey {
     pub ramp: Ramp,
+    pub reversed: bool,
     pub low: (String, Look),
     pub high: (String, Look),
 }
@@ -120,8 +121,8 @@ pub fn compact_text(v: &Value, format: &Format) -> (String, Look) {
 
 pub fn ramp_key(span: &Span, format: &Format, ends: Option<(&str, &str)>) -> RampKey {
     match ends {
-        Some((low, high)) => RampKey { ramp: span.ramp, low: (low.to_owned(), Look::Figure), high: (high.to_owned(), Look::Figure) },
-        None => RampKey { ramp: span.ramp, low: compact_text(&span.low, format), high: compact_text(&span.high, format) },
+        Some((low, high)) => RampKey { ramp: span.ramp, reversed: span.reversed, low: (low.to_owned(), Look::Figure), high: (high.to_owned(), Look::Figure) },
+        None => RampKey { ramp: span.ramp, reversed: span.reversed, low: compact_text(&span.low, format), high: compact_text(&span.high, format) },
     }
 }
 
@@ -166,7 +167,7 @@ impl Legend {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
-    Ramp { rect: Rect, ramp: Ramp, radius: f32 },
+    Ramp { rect: Rect, ramp: Ramp, reversed: bool, radius: f32 },
     Swatch { rect: Rect, look: Sample },
     Text { origin: Point, text: ShapedText, ink: Color },
     Strike { from: (f32, f32), y: f32, ink: Color },
@@ -362,7 +363,7 @@ impl Pen<'_, '_> {
                 x += l.swatch_gap;
                 let bw = ramp_bar_width(k.ramp, self.step, self.cx);
                 let middle = band.0 + f32::midpoint(band.1, 0.0);
-                self.marks.push(Mark::Ramp { rect: Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), bw, l.swatch), ramp: k.ramp, radius: self.radius });
+                self.marks.push(Mark::Ramp { rect: Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), bw, l.swatch), ramp: k.ramp, reversed: k.reversed, radius: self.radius });
                 x += bw + l.swatch_gap;
                 self.text(x, band, &high_label(k, unit), right - x, self.ink)
             }
@@ -474,9 +475,12 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
     for (i, m) in marks.iter().enumerate() {
         let k = key.child(i);
         match m {
-            Mark::Ramp { rect, ramp: Ramp::Status, radius: r } => status_bar(out, k, *rect, *r, cx),
-            Mark::Ramp { rect, ramp, radius: r } => {
-                let steps = cx.tokens.ramp(kind_of(*ramp)).steps();
+            Mark::Ramp { rect, ramp: Ramp::Status, radius: r, .. } => status_bar(out, k, *rect, *r, cx),
+            Mark::Ramp { rect, ramp, reversed, radius: r } => {
+                let mut steps = cx.tokens.ramp(kind_of(*ramp)).steps().to_vec();
+                if *reversed {
+                    steps.reverse();
+                }
                 let segs = steps.len().saturating_sub(1);
                 if segs == 0 {
                     continue;

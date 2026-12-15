@@ -7,7 +7,7 @@ use dataset::level::{Held, Population};
 use dataset::stream::{Decoder, Kind};
 use dataset::keyed::NameKey;
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recording::{AliveAt, Answers, At, Batch, CarriedView, Cell, ColumnAt, ColumnId, Field, Generation, Keys, LogAt, Reader, Refusal, Revision, RunId, Scalar, Slot, Standing, StringId, TableId};
+use recording::{AliveAt, Answers, At, Batch, CarriedView, Cell, ColumnAt, ColumnId, Field, Generation, Keys, LogAt, Reader, Refusal, Revision, RunId, SampledAt, Scalar, Slot, Standing, StringId, TableId};
 use recording_format::{FormKind, Key};
 use recording_format::forms::{total_number, total_status};
 use replay_columnar::manifest::Status;
@@ -93,7 +93,7 @@ pub enum Assembled {
 }
 
 pub(crate) enum TableAsk<'r> {
-    Table { alive: Slot<AliveAt<'r>>, slots: Slot<ColumnAt<'r>>, columns: Vec<Slot<ColumnAt<'r>>> },
+    Table { alive: Slot<AliveAt<'r>>, slots: Slot<ColumnAt<'r>>, columns: Vec<Slot<ColumnAt<'r>>>, sampled: Slot<SampledAt> },
     Log(Slot<LogAt>),
 }
 
@@ -101,6 +101,7 @@ pub(crate) struct Rowed<'r> {
     alive: AliveAt<'r>,
     slots: Option<ColumnAt<'r>>,
     columns: Vec<ColumnAt<'r>>,
+    sampled: Option<i32>,
 }
 
 impl Rowed<'_> {
@@ -136,6 +137,7 @@ pub(crate) fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(Recorded
                     alive: batch.alive(at, id, Keys::All),
                     slots: batch.column(at, ColumnId { table: id, field: Field::Slot }, Keys::All),
                     columns: columns.iter().map(|&column| batch.column(at, ColumnId { table: id, field: Field::Value(column as u16) }, Keys::All)).collect(),
+                    sampled: batch.sampled(at, id),
                 },
             }
         })
@@ -146,7 +148,8 @@ pub(crate) fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Re
     asks.into_iter()
         .map(|ask| {
             let read = match ask {
-                TableAsk::Table { alive, slots, columns } => {
+                TableAsk::Table { alive, slots, columns, sampled } => {
+                    let sampled = answers.take(sampled).ok().and_then(|sampled| sampled.last);
                     let alive = answers.take(alive);
                     let slots = match answers.take(slots) {
                         Ok(slots) => Ok(Some(slots)),
@@ -154,7 +157,7 @@ pub(crate) fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Re
                         Err(refusal) => Err(refusal),
                     };
                     let columns: Vec<Result<ColumnAt<'r>, Refusal>> = columns.into_iter().map(|slot| answers.take(slot)).collect();
-                    alive.and_then(|alive| Ok(Read::Table(Box::new(Rowed { alive, slots: slots?, columns: columns.into_iter().collect::<Result<Vec<_>, _>>()? }))))
+                    alive.and_then(|alive| Ok(Read::Table(Box::new(Rowed { alive, slots: slots?, columns: columns.into_iter().collect::<Result<Vec<_>, _>>()?, sampled }))))
                 }
                 TableAsk::Log(slot) => answers.take(slot).map(Read::Log),
             };
@@ -245,6 +248,13 @@ fn put_changed(store: &mut Store, index: usize, column: usize, kind: Stored, slo
         return Ok(());
     }
     put(store, index, column, kind, slot, cell, work)
+}
+
+fn sampled_of(read: &Took<'_>) -> Option<i32> {
+    match read {
+        Ok(Read::Table(rowed)) => rowed.sampled,
+        _ => None,
+    }
 }
 
 fn status_of(store: &mut Store, read: &Took<'_>) -> io::Result<Status> {
@@ -562,7 +572,7 @@ fn step_store(
         match step {
             Move::Status => {
                 let status = status_of(store, read)?;
-                store.status(index, status, true, None, false)?;
+                store.status(index, status, true, sampled_of(read), false)?;
             }
             Move::Place => {
                 fill(store, index, declared, read, &mut all_slots[at], false, work)?;
@@ -571,7 +581,7 @@ fn step_store(
             }
             Move::Delta { touched, cells, seed } => {
                 let status = status_of(store, read)?;
-                store.status(index, status, true, None, false)?;
+                store.status(index, status, true, sampled_of(read), false)?;
                 let Ok(Read::Table(rowed)) = read else { return Err(io::Error::new(io::ErrorKind::InvalidData, "a stepped table read no rows")) };
                 let Rowed { alive, columns, .. } = &**rowed;
                 let slots = &mut all_slots[at];
@@ -1061,7 +1071,7 @@ pub(crate) struct Filled {
 
 pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut Vec<u32>, whole: bool, work: &mut Work) -> io::Result<Filled> {
     let status = status_of(store, read)?;
-    store.status(index, status, true, None, false)?;
+    store.status(index, status, true, sampled_of(read), false)?;
     let Ok(read) = read else { return Ok(Filled { rows: false, exact: true }) };
     if !matches!(status, Status::Complete | Status::Truncated { .. }) {
         return Ok(Filled { rows: false, exact: true });

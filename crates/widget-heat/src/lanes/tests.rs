@@ -75,7 +75,7 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activi
     assert_eq!(gap.rows[0].label, widget_core::missing::RECORDING_GAP);
     assert!(matches!(&gap.rows[0].value, TipValue::Text(t) if !t.contains("paused")), "the gap names its dates, not its cause: {:?}", gap.rows);
     let ro = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("10"))).unwrap();
-    assert!(matches!(&ro.rows[0].value, TipValue::Partial { figure, .. } if figure == "40"), "{:?}", ro.rows);
+    assert!(matches!(&ro.rows[0].value, TipValue::Partial { figure, .. } if figure == "40 %"), "{:?}", ro.rows);
     assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Exact));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
     assert_eq!(other.rows[0].value, TipValue::Text(crate::lanes::facts::IDLE.into()), "an hour no run covers reads as no activity");
@@ -936,7 +936,7 @@ fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
     let readout_plain = |p: &Panel<HeatLanes>| {
         let tip = p.tooltip().ok_or("no tooltip")?;
         match &tip.rows[0].value {
-            TipValue::Partial { figure, .. } if figure == "40" => Ok(()),
+            TipValue::Partial { figure, .. } if figure == "40 %" => Ok(()),
             other => Err(format!("{other:?}")),
         }
     };
@@ -1475,7 +1475,7 @@ fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and
     assert!(matches!(&drilled[..], [Intent::Drill(into)] if &*into.title == "English Channel Air Superiority" && into.ids == [Arc::from("10")]), "a click on a lane drills into its region: {drilled:?}");
     let hover = (s + 10, d.layout.geo.x(s + 10));
     let card = crate::lanes::family::tooltip(&top, &crate::LanesLayout { hover: Some(hover), ..d.layout }, &LaneTarget::Lane(RowKey::from("10"))).unwrap();
-    assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
+    assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 % · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
 
     let m = scored(140, true);
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));
@@ -1598,5 +1598,49 @@ fn a_lane_name_column_grows_to_its_longest_name_before_the_plot_shrinks_below_it
         let least = kit.styles.frame.time_plot_least;
         assert!(cut.is_empty() || plot <= least + 1.0, "at {w} px a name is cut ({cut:?}) while the plot keeps {plot} pt, more than its least {least}");
         assert!(plot >= least - 1.0 || d.layout.geo.stacked, "at {w} px the plot keeps its least width: {plot}");
+    }
+}
+
+#[test]
+fn a_reading_the_shown_decimals_would_cut_to_a_bound_prints_its_exact_figure_in_the_hover() {
+    let format = widget_core::Format::Number(widget_core::NumberFormat::new(1).signed());
+    let tiny = widget_core::fact::printed(&Value::known(Fixed::new(-4_000, 5).unwrap()), &format);
+    assert!(tiny.unabbreviated.contains('<'), "one decimal cuts it to a bound: {}", tiny.unabbreviated);
+    assert_eq!(crate::lanes::facts::exact_where_cut(&tiny).unabbreviated, format!("{}0.04", widget_core::format::MINUS));
+    let plain = widget_core::fact::printed(&Value::known(Fixed::new(-122_831, 5).unwrap()), &format);
+    assert_eq!(crate::lanes::facts::exact_where_cut(&plain).unabbreviated, plain.unabbreviated, "a reading the shown decimals hold keeps its shown form");
+}
+
+#[test]
+fn the_hover_card_leads_with_the_lane_under_the_pointer_floating_or_docked() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let least = kit.styles.details.pane_least_lines_count as usize;
+    let s = jan_1936();
+    for readings in [[70, 40, 55, 20], [70, 70, 40, 70]] {
+        let mut b = LanesBuilder::new(s + 140, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
+        for ((k, n), v) in [("1", "Northern France"), ("2", "Belarus"), ("3", "Novgorod"), ("4", "Karelia")].into_iter().zip(readings) {
+            b.lane(k, LaneHead::named(n));
+            b.run(k, s, None, level(known(v)));
+        }
+        let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (1100.0, 300.0));
+        p.set_body(widget_core::Body::Picture);
+        p.set_model(b.build().unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &widget_core::Clock::still(0.0));
+        let l = p.layout().unwrap();
+        let lane = l.placed(&RowKey::from("3")).unwrap();
+        let tile = lane.done.first().or(lane.live.first()).unwrap().rect.to;
+        let at = Point::new(tile.centre().x, tile.centre().y + lane.top + l.geo.rows_top - l.scroll);
+        let _ = p.pointer_move(&cx, at);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &widget_core::Clock::still(0.0));
+        let floating = p.tooltip().expect("a hover card");
+        let held = LaneTarget::Lane(RowKey::from("1"));
+        let docked = HeatLanes::details(p.model().unwrap(), p.layout().unwrap(), p.state(), Some(&held), least).expect("a docked card");
+        for (how, tip) in [("floating", floating), ("docked over a card held from the first lane", docked)] {
+            assert_eq!((tip.rows[0].label.as_str(), tip.rows[0].strong), ("Novgorod", true), "{readings:?} {how}: the lane under the pointer leads the card, marked as the hovered lane: {:?}", tip.rows);
+            assert_eq!(tip.rows[0].value, TipValue::Figure(format!("{} %", readings[2])), "and its figure carries the view's unit");
+        }
     }
 }

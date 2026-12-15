@@ -35,6 +35,7 @@ pub const COUNTED_LABEL: &str = "Composition Count";
 pub const PROGRESS_LABEL: &str = "refit progress";
 pub const LINE_TARGET_LABEL: &str = "Last Recorded Target";
 pub const COST_LABEL: &str = "Refit Cost";
+pub const COST_READ_LABEL: &str = "Cost Read";
 pub const DOCKYARDS_LABEL: &str = "Dockyard Allocation";
 pub const PORT_PREFIX: &str = "Repair Port";
 pub const ASSIGNED_LABEL: &str = "Assigned Dockyards";
@@ -48,6 +49,13 @@ fn heading(label: impl Into<String>) -> TipRow {
 
 fn indented(label: impl Into<String>, value: TipValue) -> TipRow {
     TipRow { indent: true, ..TipRow::new(label, value) }
+}
+
+fn read_hour(value: &Value) -> TipValue {
+    match value.measured().and_then(|hour| i32::try_from(hour.trunc()).ok()) {
+        Some(hour) => TipValue::Text(widget_data::date::format_date_time(hour)),
+        None => shown(value, Format::Date, None),
+    }
 }
 
 fn shown(value: &Value, format: Format, unit: Option<&str>) -> TipValue {
@@ -172,6 +180,7 @@ pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, St
                 rows.push(indented(format!("{} {PROGRESS_LABEL}", name(table, ship)), fixed(&value_at(table, ship, m::PROGRESS), "IC")));
                 rows.push(indented(LINE_TARGET_LABEL, text(text_at(table, ship, m::DESIGN).as_ref())));
                 rows.push(indented(COST_LABEL, fixed(&value_at(table, ship, m::COST), "IC")));
+                rows.push(indented(COST_READ_LABEL, read_hour(&value_at(table, ship, m::COST_READ))));
                 rows.push(indented(DOCKYARDS_LABEL, shown(&value_at(table, ship, m::USED), Format::Integer, Some("dockyards"))));
             }
         }
@@ -302,6 +311,7 @@ mod tests {
             row(&format!("Zed Dauntless {PROGRESS_LABEL}"), format!("{} IC", exact(read.refit_progress[0].progress_raw))),
             row(LINE_TARGET_LABEL, "Zed Refit"),
             row(COST_LABEL, format!("{} IC", exact(line.cost_raw))),
+            row(COST_READ_LABEL, widget_data::date::format_date_time(navy_read_at(TableId::ProductionLines, hour))),
             row(DOCKYARDS_LABEL, format!("{} dockyards", whole(i64::from(line.active_factories)))),
             row("Detached Group", ""),
             row(SHIPS_LABEL, format!("{} ships", whole(ships(t2)))),
