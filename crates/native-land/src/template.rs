@@ -44,7 +44,11 @@ pub fn literal(lexical: &In<'_>, column: usize, token: u32) -> Result<String, St
     if !lexical.complete() {
         return Err(lexical.refusal().to_string());
     }
-    let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(column, slot)).map(|bytes| bytes.split(|&b| b == 0).next().unwrap_or_default()).filter(|bytes| !bytes.is_empty());
+    spelled(lexical.find(u128::from(token)).and_then(|slot| lexical.text(column, slot)))
+}
+
+pub fn spelled(literal: Option<&[u8]>) -> Result<String, String> {
+    let literal = literal.map(|bytes| bytes.split(|&b| b == 0).next().unwrap_or_default()).filter(|bytes| !bytes.is_empty());
     let literal = literal.ok_or_else(|| "A name this template uses was not recorded".to_owned())?;
     std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "A name this template uses could not be read from the recording".to_owned())
 }

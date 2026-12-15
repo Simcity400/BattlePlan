@@ -1219,6 +1219,27 @@ impl ComposedPlan {
         bounds
     }
 
+    pub fn scroll_steps(&mut self, path: &str, rect: [f32; 4], range: usize, page: usize) -> usize {
+        let top = range as f32;
+        let position = self.scroll.get(path).copied().filter(|position| position.is_finite()).unwrap_or(0.0).clamp(0.0, top).round();
+        if range > 0 {
+            self.extra_regions.push(GameWindowRegion {
+                label: None,
+                path: path.to_owned(),
+                rect,
+                clip: None,
+                disabled: false,
+                close: false,
+                passthrough: true,
+                view: None,
+                tooltip: None,
+                alpha_mask: None,
+                scroll: Some(GameWindowScroll { list: path.to_owned(), vertical: true, position, range: top, step: 1.0, page: page.max(1) as f32, control: GameWindowScrollControl::List }),
+            });
+        }
+        position as usize
+    }
+
     pub fn list_uniform_rows(
         &mut self,
         list: &Element,

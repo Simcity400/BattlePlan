@@ -28,6 +28,7 @@ pub type Read = fn(&Reading<'_>, &AtomicBool) -> Result<Facts, GameWindowError>;
 pub struct Reading<'a> {
     pub asked: &'a Asked,
     pub frames: Option<&'a Arc<Frames>>,
+    pub definitions: Option<&'a Arc<dataset::definitions::Definitions>>,
 }
 
 pub struct Kind {
@@ -56,7 +57,8 @@ fn template_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts,
     let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
     let row = native_land::template_view::TemplateShown::of(&reading.asked.subject).ok_or_else(|| GameWindowError::refused(NO_TEMPLATE))?;
     let shown = games::division_designer::Shown { template: row.template, hour: row.hour, stats: row.stats };
-    Ok(Facts::new(reading.asked.clone(), None, games::division_designer::Read { frames: games::facts::Reads(Arc::clone(frames)), shown }, Vec::new()))
+    let definitions = games::division_designer::Defs(reading.definitions.cloned());
+    Ok(Facts::new(reading.asked.clone(), None, games::division_designer::Read { frames: games::facts::Reads(Arc::clone(frames)), shown, definitions }, Vec::new()))
 }
 
 fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
@@ -1059,6 +1061,7 @@ pub struct Inputs {
     pub cache: PathBuf,
     pub service: Arc<Service>,
     pub art: Arc<Mutex<Option<(ArtKey, Arc<Art>)>>>,
+    pub definitions: Option<Arc<dataset::definitions::Definitions>>,
 }
 
 fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> {
@@ -1090,7 +1093,7 @@ pub fn run(job: &Job, inputs: &Inputs, kind: &Kind) -> Result<Arc<Composition>, 
         return Err(GameWindowError::Cancelled);
     }
     let art = resolve_art(job, inputs)?;
-    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref() };
+    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref(), definitions: inputs.definitions.as_ref() };
     let facts = (kind.read)(&reading, &job.cancel)?;
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
@@ -1222,7 +1225,7 @@ mod tests {
             assert!(kind(endpoint).is_some() && crate::details::spec(endpoint).is_some(), "{endpoint} is registered");
         }
         let asked = Asked { kind: DESIGNER.to_owned(), subject: "design:7".to_owned(), recording: "campaign".to_owned(), revision: "rev-1".to_owned(), branch: 1, hour: 10 };
-        let reading = Reading { asked: &asked, frames: None };
+        let reading = Reading { asked: &asked, frames: None, definitions: None };
         for endpoint in [DESIGNER, ORGANISATION, DIVISION] {
             let read = (kind(endpoint).unwrap().read)(&reading, &AtomicBool::new(false));
             assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");
@@ -1240,7 +1243,7 @@ mod tests {
             seen: Vec::new(),
         };
         let asked_row = Asked { kind: EVENT.to_owned(), subject: row.subject(), ..asked.clone() };
-        let facts = (kind(EVENT).unwrap().read)(&Reading { asked: &asked_row, frames: None }, &AtomicBool::new(false)).expect("an event window draws its row's own content without the reader");
+        let facts = (kind(EVENT).unwrap().read)(&Reading { asked: &asked_row, frames: None, definitions: None }, &AtomicBool::new(false)).expect("an event window draws its row's own content without the reader");
         let shown = facts.get::<games::event_window::Shown>().expect("the event window's facts");
         assert_eq!((shown.offered, &shown.title, &shown.description, &shown.picture, &shown.options), (row.offered, &row.title, &row.description, &row.picture, &row.options), "the row's content, missing parts and chosen option arrive unchanged");
         assert!(Held::new("design:7".to_owned(), 10).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
