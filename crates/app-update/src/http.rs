@@ -32,7 +32,7 @@ impl Client {
         Self { agent }
     }
 
-    pub(crate) fn feed(&self, url: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn feed(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
         let response = self
             .agent
             .get(url)
@@ -43,12 +43,15 @@ impl Client {
             .call()
             .map_err(|error| format!("it couldn’t be reached: {error}"))?;
         let status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(None);
+        }
         if !status.is_success() {
             return Err(format!("it answered HTTP {status}"));
         }
         let mut body = response.into_body();
         let held = Body::new("its answer", body.content_length(), MAX_FEED_BYTES)?;
-        held.fill(&mut body.as_reader(), |error| format!("its answer was cut off: {error}"), |_, _| {})
+        held.fill(&mut body.as_reader(), |error| format!("its answer was cut off: {error}"), |_, _| {}).map(Some)
     }
 
     pub(crate) fn package(&self, release: &Release, progress: impl FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {

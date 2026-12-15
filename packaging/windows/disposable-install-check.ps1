@@ -8,12 +8,12 @@ Verifies against windows-package-manifest.json:
 1. Optional missing VC++ x64 runtime refusal (-ExpectMissingVcRuntime): confirms setup stops before touching
    install files, Start Menu shortcuts or registry keys.
 2. Fresh silent install: verifies exact W1-W8 and W11 files in %LOCALAPPDATA%\Programs\BattlePlan (path, size, SHA-256),
-   exact W9-W10 Start Menu shortcuts, zero Desktop shortcut, With Windows Run value absent, and owned HKCU
+   zero Start menu or desktop shortcuts, With Windows Run value absent, and owned HKCU
    Uninstall, ProgID, OpenWithProgids, Capabilities and RegisteredApplications keys.
 3. Start a headless session through the installed CLI, then repeat setup and verify it stops the session.
 4. Clean silent uninstall: seeds user-data sentinels in %APPDATA%\BattlePlan and %LOCALAPPDATA%\BattlePlan,
-   runs uninstall.exe /S, confirms W1-W11 and owned registry keys are removed, install directory is removed,
-   and all seeded user data survives untouched.
+   runs uninstall.exe /S, confirms the installed files and owned registry keys are removed, install directory is removed,
+   and caches are removed while settings and recordings survive.
 #>
 [CmdletBinding()]
 param(
@@ -81,8 +81,9 @@ $expectedShortcuts = @()
 foreach ($entry in $manifestObj.entries) {
     if ($entry.location -eq 'install_dir') {
         $expectedFiles[$entry.path] = $entry
-    } elseif ($entry.location -eq 'start_menu_programs') {
-        $expectedShortcuts += $entry
+    } elseif ($entry.type -eq 'shortcut') {
+        $folder = if ($entry.location -eq 'desktop') { $desktop } else { $startMenu }
+        $expectedShortcuts += Join-Path $folder $entry.path
     }
 }
 
@@ -104,16 +105,9 @@ foreach ($file in $actualFiles) {
     }
 }
 
-foreach ($sc in $expectedShortcuts) {
-    $scPath = Join-Path $startMenu $sc.path
-    Assert-Condition (Test-Path -LiteralPath $scPath) "Missing Start Menu shortcut: $scPath"
-    $target = Get-ShortcutTarget -ShortcutPath $scPath
-    $expectedTarget = Join-Path $installDir $sc.target
-    Assert-Condition ($target -ieq $expectedTarget) "Shortcut $($sc.path) points to $target, expected $expectedTarget"
+foreach ($scPath in $expectedShortcuts) {
+    Assert-Condition (-not (Test-Path -LiteralPath $scPath)) "Unexpected shortcut on a fresh silent install: $scPath"
 }
-
-$desktopLinks = @(Get-ChildItem -LiteralPath $desktop -Filter 'BattlePlan*.lnk' -ErrorAction SilentlyContinue)
-Assert-Condition ($desktopLinks.Count -eq 0) "Fresh install must create zero desktop shortcuts, found: $($desktopLinks.Name -join ', ')"
 
 $runProps = Get-ItemProperty -LiteralPath $runKey -ErrorAction SilentlyContinue
 Assert-Condition ($null -eq $runProps -or $null -eq $runProps.'BattlePlan Recorder') "Fresh install must leave Start with Windows Run value absent"
@@ -131,33 +125,51 @@ Assert-Condition (Test-Path -LiteralPath $capKey) "Missing Capabilities key $cap
 $regApps = Get-ItemProperty -LiteralPath $regAppsKey
 Assert-Condition ($regApps.BattlePlan -eq 'Software\BattlePlan\Capabilities') "Missing RegisteredApplications BattlePlan entry"
 
-$localSentinel = Join-Path $env:LOCALAPPDATA 'BattlePlan\sentinel-recording.txt'
-$roamingSentinel = Join-Path $env:APPDATA 'BattlePlan\sentinel-settings.txt'
-New-Item -ItemType Directory -Force -Path (Split-Path $localSentinel) | Out-Null
-New-Item -ItemType Directory -Force -Path (Split-Path $roamingSentinel) | Out-Null
-Set-Content -LiteralPath $localSentinel -Value 'preserve-local'
-Set-Content -LiteralPath $roamingSentinel -Value 'preserve-roaming'
-
 $cli = Join-Path $installDir 'battleplan-cli.exe'
+$menuApp = Join-Path $startMenu ($manifestObj.entries | Where-Object id -eq W9).path
+$desktopRecorder = Join-Path $desktop ($manifestObj.entries | Where-Object id -eq W13).path
+$links = @{ $menuApp = 'battleplan.exe'; $desktopRecorder = 'battleplan-recorder.exe' }
+$shell = New-Object -ComObject WScript.Shell
+foreach ($path in $links.Keys) {
+    $shortcut = $shell.CreateShortcut($path)
+    $shortcut.TargetPath = Join-Path $installDir $links[$path]
+    $shortcut.Save()
+}
 $started = & $cli session start setup-test --idle 5 | ConvertFrom-Json
 Assert-Condition ($LASTEXITCODE -eq 0 -and $started.ok) "The installed CLI failed to start a session"
 $listed = & $cli session list setup-test | ConvertFrom-Json
 Assert-Condition ($listed.result.sessions[0].state -eq 'running') "The session did not survive the CLI exiting"
 $upgrade = Start-Process -FilePath $Installer -ArgumentList '/S /P' -WindowStyle Hidden -Wait -PassThru
 Assert-Condition ($upgrade.ExitCode -eq 0) "Upgrade with a running session failed with exit $($upgrade.ExitCode)"
+foreach ($scPath in $expectedShortcuts) {
+    if ($links.ContainsKey($scPath)) {
+        Assert-Condition (Test-Path -LiteralPath $scPath) "Upgrade lost shortcut: $scPath"
+        Assert-Condition ((Get-ShortcutTarget $scPath) -ieq (Join-Path $installDir $links[$scPath])) "Wrong shortcut target: $scPath"
+    } else {
+        Assert-Condition (-not (Test-Path -LiteralPath $scPath)) "Upgrade added an unrequested shortcut: $scPath"
+    }
+}
 Assert-Condition ([Environment]::GetEnvironmentVariable('Path', 'User') -ceq $installedPath) "Upgrade changed the user PATH"
 $listed = & $cli session list setup-test | ConvertFrom-Json
 Assert-Condition ($listed.result.sessions[0].state -eq 'gone') "Setup must close the session and keep its output"
 
+$localData = Join-Path $env:LOCALAPPDATA 'BattlePlan'
+$localSentinel = Join-Path $localData 'captures\campaign.battleplan'
+$roamingSentinel = Join-Path $env:APPDATA 'BattlePlan\settings.json'
+New-Item -ItemType Directory -Force -Path (Split-Path $localSentinel) | Out-Null
+New-Item -ItemType Directory -Force -Path (Split-Path $roamingSentinel) | Out-Null
+Set-Content -LiteralPath $localSentinel -Value 'preserve-local'
+Set-Content -LiteralPath $roamingSentinel -Value '{"version":1,"document":{}}'
+$index = Join-Path $localData 'library-index.json'
+Set-Content -LiteralPath $index -Value '{}'
 $uninstaller = Join-Path $installDir 'uninstall.exe'
 $uninstProc = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
 Assert-Condition ($uninstProc.ExitCode -eq 0) "Silent uninstall failed with exit $($uninstProc.ExitCode)"
 Assert-Condition ([string][Environment]::GetEnvironmentVariable('Path', 'User') -ceq $originalPath) "Uninstall did not restore the original user PATH"
 
 Assert-Condition (-not (Test-Path -LiteralPath $installDir)) "Install directory still exists after clean uninstall"
-foreach ($sc in $expectedShortcuts) {
-    $scPath = Join-Path $startMenu $sc.path
-    Assert-Condition (-not (Test-Path -LiteralPath $scPath)) "Start Menu shortcut survived uninstall: $scPath"
+foreach ($scPath in $expectedShortcuts) {
+    Assert-Condition (-not (Test-Path -LiteralPath $scPath)) "Shortcut survived uninstall: $scPath"
 }
 Assert-Condition (-not (Test-Path -LiteralPath $uninstKey)) "Uninstall registry key survived uninstall"
 Assert-Condition (-not (Test-Path -LiteralPath $progIdKey)) "ProgID registry key survived uninstall"
@@ -167,13 +179,15 @@ $regAppsAfter = Get-ItemProperty -LiteralPath $regAppsKey -ErrorAction SilentlyC
 Assert-Condition ($null -eq $regAppsAfter -or $null -eq $regAppsAfter.BattlePlan) "RegisteredApplications BattlePlan survived uninstall"
 
 Assert-Condition ((Get-Content -LiteralPath $localSentinel -Raw).Trim() -eq 'preserve-local') "Local user data sentinel did not survive uninstall"
-Assert-Condition ((Get-Content -LiteralPath $roamingSentinel -Raw).Trim() -eq 'preserve-roaming') "Roaming user data sentinel did not survive uninstall"
+Assert-Condition ((Get-Content -LiteralPath $roamingSentinel -Raw).Trim() -eq '{"version":1,"document":{}}') "Silent uninstall cleared user settings"
+Assert-Condition (-not (Test-Path -LiteralPath $index)) "Library cache survived uninstall"
 
 foreach ($sentinel in @($localSentinel, $roamingSentinel)) {
     Remove-Item -LiteralPath $sentinel -ErrorAction Stop
-    $profileDir = Split-Path $sentinel
+}
+foreach ($profileDir in @((Split-Path $localSentinel), $localData, (Split-Path $roamingSentinel))) {
     if (-not (Get-ChildItem -LiteralPath $profileDir -Force)) {
         Remove-Item -LiteralPath $profileDir -ErrorAction Stop
     }
 }
-Write-Output "PASS: fresh install (W1-W10, zero desktop shortcut, Run absent, owned HKCU keys) and clean uninstall (user data preserved) verified."
+Write-Output "PASS: fresh install, shortcut choices preserved on upgrade, and clean uninstall with user data preserved."

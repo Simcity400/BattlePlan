@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "platform": "windows-x86_64",
   "installer_pattern": "battleplan-{version}-x64-setup.exe",
   "install_root": "%LOCALAPPDATA%\\Programs\\BattlePlan",
@@ -199,6 +199,26 @@
       "pe": true,
       "expected_machine": "x86_64",
       "subsystem": "cui"
+    },
+    {
+      "id": "W12",
+      "path": "BattlePlan ({label}).lnk",
+      "location": "desktop",
+      "type": "shortcut",
+      "origin": "nsis_generated",
+      "target": "battleplan.exe",
+      "startable": false,
+      "pe": false
+    },
+    {
+      "id": "W13",
+      "path": "BattlePlan Recorder ({label}).lnk",
+      "location": "desktop",
+      "type": "shortcut",
+      "origin": "nsis_generated",
+      "target": "battleplan-recorder.exe",
+      "startable": false,
+      "pe": false
     }
   ],
   "notices": {

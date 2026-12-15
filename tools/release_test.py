@@ -272,6 +272,7 @@ class Resolve(unittest.TestCase):
                         read_feed=mock.Mock(return_value={"commit": "a" * 40, "version": "1.4.3-nightly.20261121.900"}),
                         run=mock.Mock(return_value=mock.Mock(returncode=1)),
                         ci_state=mock.Mock(return_value=None), nightly_going=mock.Mock(return_value=None),
+                         newest_release=mock.Mock(return_value=None),
                         newest_green=mock.Mock(return_value="b" * 40), whole_run_state=mock.Mock(return_value=None),
                         feed_uploaded=mock.Mock(return_value="2000-01-01T00:00:00Z"),
                         find_candidate=mock.Mock(return_value=(None, "no candidate candidate-nightly-b was built")),
@@ -703,10 +704,13 @@ class Publishing(package_release_test.Fixture):
         return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
 
     def test_every_package_is_signed_published_and_read_back_before_either_feed_moves(self):
+        release.git.return_value = ('pub const CURRENT_BUILD: Build = BUILD_TEST;\n'
+                                    'pub const BUILD_TEST: Build = Build {\n    version: "1.20.2.0",\n};')
         self.assertEqual(self.publish(), 0)
         tag = f"v{package_release_test.VERSION}"
         published = self.store.releases[tag]["assets"]
         names = [record["asset"]["name"] for record in json.loads((self.root / "candidate" / "candidate.json").read_text())["packages"].values()]
+        names[1] = "battleplan_0.2.0.nightly.20261202.5_amd64.deb"
         self.assertEqual(sorted(published), sorted([*names, *(f"{name}.sig" for name in names), "SHA256SUMS", "notes.json"]))
         self.assertEqual([event[0] for event in self.store.events], ["create", "create", "upload", "upload"])
         self.assertEqual([event[2] for event in self.store.events[2:]], ["latest.json", "latest-linux.json"])
@@ -728,6 +732,9 @@ class Publishing(package_release_test.Fixture):
         sums = published["SHA256SUMS"].read_text().splitlines()
         self.assertEqual(sorted(line.split("  ")[1] for line in sums), sorted(names))
         body = self.store.releases[tag]["body"]
+        self.assertTrue(body.startswith("**Nightly** · HOI4 1.20.2.0"))
+        for name in names:
+            self.assertIn(f"](https://github.com/{self.REPO}/releases/download/{tag}/{name})", body)
         self.assertIn(f"Signed installer SHA-256: {hashlib.sha256(published[names[0]].read_bytes()).hexdigest()}.", body)
         self.assertIn(f"minisign -Vm {names[2]} -x {names[2]}.minisig -p battleplan.pub", body)
         self.assertIn(f"`dpkg-deb -f {names[1]} Version Architecture` must print `0.2.0~nightly.20261202.5` and `amd64`", body)
@@ -741,6 +748,7 @@ class Publishing(package_release_test.Fixture):
         [(tag, draft)] = self.store.releases.items()
         self.assertTrue(draft["draft"] and tag.startswith(f"dry-run-{package_release_test.VERSION}-"), tag)
         names = [record["asset"]["name"] for record in json.loads((self.root / "candidate" / "candidate.json").read_text())["packages"].values()]
+        names[1] = "battleplan_0.2.0.nightly.20261202.5_amd64.deb"
         self.assertEqual(sorted(draft["assets"]), sorted([*names, *(f"{name}.sig" for name in names), "SHA256SUMS", "notes.json", "latest.json", "latest-linux.json"]))
         feed = json.loads(draft["assets"]["latest.json"].read_text(encoding="utf-8"))
         installer = feed["platforms"]["windows-x86_64"]
@@ -809,10 +817,19 @@ class Publishing(package_release_test.Fixture):
         self.assertEqual((due["commit"], due["version"], due["candidate_run"], due["build"], due["publish"]),
                          (commit, version, "7", "false", "true"))
         self.assertEqual(resolve(commit), due)
+        assets = self.store.releases[f"v{version}"]["assets"]
+        sums = assets["SHA256SUMS"]
+        deb = next(name for name in assets if name.endswith(".deb"))
+        sums.write_text(sums.read_text().replace(deb, deb.replace(".nightly.", "~nightly.")))
         stale = self.root / "latest-linux.json"
         stale.write_text(json.dumps({"version": "0.2.0-nightly.20261201.4", "commit": "b" * 40}))
         with mock.patch.dict(self.store.releases["nightly"]["assets"], {"latest-linux.json": stale}):
             self.assertEqual(resolve(), due)
+        with mock.patch.dict(self.store.releases["nightly"]["assets"], {"latest.json": stale}):
+            self.assertEqual(resolve(), due, "a failed first upload left Windows behind and Linux absent")
+            self.assertEqual(resolve(commit), due, "a named retry must take the original signed build")
+        with mock.patch.dict(self.store.releases["nightly"]["assets"], clear=True):
+            self.assertEqual(resolve(), due, "an interrupted first release may have no feeds yet")
         with self.assertRaisesRegex(release.Refused, "not the .* that was resolved"):
             self.publish("0.2.0-nightly.20261203.5")
         self.assertEqual(self.publish(due["version"]), 0)
@@ -822,6 +839,23 @@ class Publishing(package_release_test.Fixture):
             feed = self.store.read_feed(self.REPO, "nightly", name)
             self.assertEqual((feed["commit"], feed["version"]), (commit, version))
         self.assertEqual(resolve()["due"], "false")
+
+    def test_a_matching_version_cannot_hide_an_incorrect_download_or_signature(self):
+        self.publish()
+        feeds = self.store.releases["nightly"]["assets"]
+        self.store.events.clear()
+        for name, platform, field in (("latest.json", "windows-x86_64", "signature"),
+                                      ("latest-linux.json", "deb-amd64", "url"),
+                                      ("latest-linux.json", "appimage-x86_64", "sha256")):
+            with self.subTest(field=field):
+                original = feeds[name].read_text()
+                changed = json.loads(original)
+                changed["platforms"][platform][field] = "wrong"
+                feeds[name].write_text(json.dumps(changed))
+                with self.assertRaisesRegex(release.Refused, name):
+                    self.publish()
+                feeds[name].write_text(original)
+        self.assertEqual(self.store.events, [])
 
     def test_a_published_package_that_changed_is_refused_when_the_release_is_taken_up(self):
         self.store.fail_once.add("latest-linux.json")

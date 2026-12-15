@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 pub enum AppEvent {
     Status(Box<Snapshot>),
+    ShowSaved(String),
     Recordings,
     Settings,
     Tray,

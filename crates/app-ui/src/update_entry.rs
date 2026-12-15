@@ -62,6 +62,7 @@ pub fn restart_name(version: &str, offer: Offer) -> String {
 pub fn of(state: &Updating) -> Pill {
     match state {
         Updating::Disabled { why } => Pill { tip: Some(why.clone()), ..Pill::new(Glyph::Check, "Updates Unavailable", None) },
+        Updating::NoStableRelease => Pill { tip: Some("No stable release available".into()), ..Pill::new(Glyph::Check, CHECK, Some(Step::Check)) },
         Updating::Idle | Updating::UpToDate { .. } | Updating::CheckFailed { .. } => Pill::new(Glyph::Check, CHECK, Some(Step::Check)),
         Updating::Checking { .. } => Pill::new(Glyph::Checking, CHECKING, None),
         Updating::Available { version, offer } => Pill::new(Glyph::Available, download_name(version, *offer), Some(Step::Download)),
@@ -79,6 +80,7 @@ pub fn about(state: &Updating) -> Option<(String, Option<AppEvent>)> {
     Some(match state {
         Updating::Disabled { .. } => return None,
         Updating::Idle | Updating::CheckFailed { .. } => (CHECK.to_owned(), check),
+        Updating::NoStableRelease => ("No Stable Release".to_owned(), check),
         Updating::UpToDate { .. } => ("Up To Date".to_owned(), check),
         Updating::Checking { .. } => ("Checking".to_owned(), None),
         Updating::Available { .. } | Updating::DownloadFailed { .. } => ("Download".to_owned(), Some(event(Step::Download))),

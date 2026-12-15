@@ -129,6 +129,31 @@ impl Text<'_> {
         lines
     }
 
+    pub fn path_lines<'a>(&self, path: &'a str, role: TypeRole, room: f32) -> Vec<&'a str> {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut end = 0;
+        for part in path.split_inclusive(['/', '\\']) {
+            let next = end + part.len();
+            if start < end && self.width(&path[start..next], role) > room {
+                lines.push(&path[start..end]);
+                start = end;
+            }
+            if self.width(part, role) > room {
+                for (offset, ch) in part.char_indices() {
+                    let at = end + offset;
+                    if at > start && self.width(&path[start..at + ch.len_utf8()], role) > room {
+                        lines.push(&path[start..at]);
+                        start = at;
+                    }
+                }
+            }
+            end = next;
+        }
+        lines.push(&path[start..]);
+        lines
+    }
+
     fn mono(&self, text: &str, wrap: bool, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
         let style = &self.tokens.diagnostics;
         let measure = |line: &str| self.measure.width(line, style).ceil();
@@ -148,6 +173,7 @@ impl Text<'_> {
         let line = self.line_height(role);
         let room = match available.width {
             AvailableSpace::Definite(w) => w,
+            AvailableSpace::MinContent if lines == Lines::Path => 0.0,
             AvailableSpace::MinContent if matches!(lines, Lines::Wrap(_)) => text.split_whitespace().map(|word| self.width(word, role)).fold(0.0, f32::max),
             AvailableSpace::MaxContent if matches!(lines, Lines::Wrap(_)) && wrap_at > 0.0 => full.min(wrap_at),
             AvailableSpace::MinContent | AvailableSpace::MaxContent => full,
@@ -155,6 +181,7 @@ impl Text<'_> {
         let width = known.width.unwrap_or_else(|| full.min(room.max(0.0)));
         let height = match lines {
             Lines::One => line,
+            Lines::Path => self.path_lines(text, role, width.max(1.0)).len() as f32 * line,
             Lines::Wrap(most) => self.wrap(text, role, width.max(1.0), most.max(1)).len().max(1) as f32 * line,
         };
         Size { width, height: known.height.unwrap_or(height) }

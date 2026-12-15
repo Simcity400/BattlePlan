@@ -317,7 +317,11 @@ impl<'u> Menu<'u> {
     }
 
     pub fn lines(&mut self, text: &str, role: TypeRole, ink: ColourRole, most: usize) {
-        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(most), dim: self.quiet > 0 });
+        self.multiline(text, role, ink, Lines::Wrap(most));
+    }
+
+    pub fn multiline(&mut self, text: &str, role: TypeRole, ink: ColourRole, lines: Lines) {
+        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines, dim: self.quiet > 0 });
         self.speak(at, text);
     }
 

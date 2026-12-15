@@ -67,6 +67,7 @@ pub(crate) struct Release {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OfferError {
+    NoStableRelease,
     Feed(String),
     Incompatible { version: String, min_native: String },
 }

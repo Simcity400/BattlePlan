@@ -36,6 +36,7 @@ pub enum Act {
     Record,
     Open(Option<String>),
     ShowFiles,
+    UserFolder,
     Folder,
     Settings(SettingsPatch),
     Campaign(String, Option<bool>, Option<NextLoad>),
@@ -82,11 +83,12 @@ pub enum Save {
     Patch(SettingsPatch),
     Campaign(String, Option<bool>, Option<NextLoad>),
     SaveFolder,
+    UserFolder,
 }
 
 impl Save {
     pub fn picks(&self) -> bool {
-        matches!(self, Save::SaveFolder)
+        matches!(self, Save::SaveFolder | Save::UserFolder)
     }
 
     fn again(&self) -> Act {
@@ -94,6 +96,7 @@ impl Save {
             Save::Patch(patch) => Act::Settings(*patch),
             Save::Campaign(campaign, record, next) => Act::Campaign(campaign.clone(), *record, *next),
             Save::SaveFolder => Act::SaveFolder,
+            Save::UserFolder => Act::UserFolder,
         }
     }
 
@@ -184,6 +187,10 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
                 Save::Campaign(campaign, record, next) => commands::set_campaign_choice(host, campaign, *record, *next).map(Some),
                 Save::SaveFolder => match pick {
                     Some(pick) => commands::choose_recordings_folder(host, pick),
+                    None => Ok(None),
+                },
+                Save::UserFolder => match pick {
+                    Some(pick) => commands::choose_user_folder(host, pick),
                     None => Ok(None),
                 },
             };
@@ -599,6 +606,7 @@ impl Model {
             }
             Act::Open(path) => self.plain(Plain::Open(path)),
             Act::ShowFiles => self.plain(Plain::ShowFiles),
+            Act::UserFolder => self.save(Save::UserFolder),
             Act::Folder => self.plain(Plain::Folder),
             Act::Reveal(path) => {
                 self.row_menu = None;

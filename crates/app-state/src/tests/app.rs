@@ -231,8 +231,12 @@ fn choosing_another_history_reopens_the_clock_and_keeps_the_hour_when_it_can() {
     let mut app = start();
     let role = open(&mut app, 0);
     app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    let (recording, current) = app.campaigns().shown().unwrap();
+    assert_eq!(app.history_destination(current), None);
+    let destination = app.history_destination(recording.branch(0).unwrap());
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     let sample = app.sample().unwrap();
+    assert_eq!(destination, Some(sample.hour()));
     assert_eq!((sample.branch, sample.hour()), (0, 0), "hour 130 is outside branch 0, so the clock starts it at its first hour");
     app.step(AppEvent::Playback(PlaybackEvent::Seek(40)));
     assert_eq!(app.step(AppEvent::Playback(PlaybackEvent::Seek(130))), Outcome::refuse(crate::playback::OUTSIDE_BRANCH));
@@ -1079,8 +1083,17 @@ fn folder_check(effects: &[AppEffect]) -> Option<(Token, crate::settings::Folder
 
 #[test]
 fn a_folder_setting_is_taken_only_after_its_check_and_a_refused_one_is_named_and_not_saved() {
+    use crate::map::{MapEffect, MapEvent, MapSurface};
     use crate::settings::Folders;
     let (mut app, _) = started(PathSyntax::Unix, Folders::default());
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let create = |effects: &[AppEffect]| effects.iter().find_map(|effect| match effect {
+        AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token),
+        _ => None,
+    });
+    let token = create(&opened).expect("opening the map");
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::NotCreated { token, why: "Game folder unavailable".into() }));
     let mut next = app.settings().value().clone();
     next.folders.user = Some(PathBuf::from("/data/parent"));
     let effects = app.step(AppEvent::Settings(next.clone())).effects();
@@ -1102,7 +1115,14 @@ fn a_folder_setting_is_taken_only_after_its_check_and_a_refused_one_is_named_and
     let stepped = app.step(AppEvent::Settings(next)).effects();
     let effects = checked(&mut app, stepped);
     assert_eq!(app.settings().value().folders.recordings, Some(PathBuf::from("/recordings")));
+    assert!(!app.notices().shown().iter().any(|notice| notice.text == why), "a successful folder check clears the last refusal");
     assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Settings(SaveEffect::Write { .. }))) && effects.iter().any(|effect| matches!(effect, AppEffect::Library(LibraryEffect::List { .. }))), "an accepted folder is saved and used: {effects:?}");
+    assert_eq!(app.map().kind(), "failed");
+    let mut next = app.settings().value().clone();
+    next.folders.game = Some("/games/hearts".into());
+    next.folders.user = Some("/docs/hearts".into());
+    let stepped = app.step(AppEvent::Settings(next)).effects();
+    assert!(create(&checked(&mut app, stepped)).is_some(), "the corrected paths reopen the failed map");
 }
 
 #[test]

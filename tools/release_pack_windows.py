@@ -873,7 +873,7 @@ def pack_windows(
                     break
 
     manifest = {
-        "schema_version": 1,
+        "schema_version": spec["schema_version"],
         "platform": spec["platform"],
         "version": version,
         "vi_version": vi_version,

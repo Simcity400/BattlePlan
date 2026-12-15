@@ -252,6 +252,14 @@ impl Sheeted<'_> {
     fn text(&self, b: &mut SceneBuilder, key: Key, text: &str, role: TypeRole, lines: Lines, rect: Rect, colour: Color) {
         match lines {
             Lines::One => self.line(b, key, text, role, rect, colour),
+            Lines::Path => {
+                let measure = super::layout::Text { tokens: self.p.cx.tokens, measure: &self.p.cx.text };
+                let height = self.p.cx.tokens.type_scale.get(role).line_height;
+                for (at, part) in measure.path_lines(text, role, rect.width() + self.p.s).into_iter().enumerate() {
+                    let top = rect.y0 + at as f32 * height;
+                    self.line(b, key.child(("line", at)), part, role, Rect::new(rect.x0, top, rect.x1, top + height), colour);
+                }
+            }
             Lines::Wrap(most) => {
                 let height = self.p.cx.tokens.type_scale.get(role).line_height;
                 let wrapped = if most == 1 { vec![self.p.cx.fit_label(text, role, rect.width() + self.p.s)] } else { self.p.cx.wrap_clamped(text, role, rect.width() + self.p.s, most) };

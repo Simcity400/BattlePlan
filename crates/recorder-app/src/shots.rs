@@ -345,7 +345,14 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     scenes.push(("13a-save-retrying", panel_of(retrying)));
     scenes.push(("14-popup-hours-not-recorded", with_problem(recording(), words::dropped_hours(2, 2, "queue full at hour 59001232"))));
     scenes.push(("15-popup-stopped-early", with_problem(Snapshot { phase: Phase::Unsaved, spool_bytes: Some(1069 * MB), ..recording() }, words::stopped_early("collector detached: the game closed its pipe"))));
-    scenes.push(("16-popup-folder-unwritable", with_problem(recording(), words::trouble(Trouble::NotStarted, r"Recordings folder D:\BattlePlan Recordings: Access is denied. (os error 5)"))));
+    let idle = Snapshot { phase: Phase::NotRecording, automatic: true, ..Snapshot::default() };
+    scenes.push(("16-popup-folder-unwritable", with_problem(idle.clone(), words::trouble(Trouble::NotStarted, r"Recordings folder D:\BattlePlan Recordings: Access is denied. (os error 5)"))));
+    scenes.push(("16a-user-folder", with_problem(idle, words::trouble(Trouble::UserFolder, "Paradox user directory unavailable"))));
+    let mut recovered = model(Snapshot { automatic: true, ..Snapshot::default() });
+    let mut rows = listing();
+    rows.unsaved[0].status = Row::Recovered;
+    recovered.recordings = Some(rows);
+    scenes.push(("16b-recover", panel_of(recovered)));
     scenes.push(("17-popup-disk-full", with_problem(recording(), words::trouble(Trouble::Stopped, "spool write: There is not enough space on the disk. (os error 112)"))));
     scenes.push(("18-popup-another-recorder", with_problem(Snapshot { automatic: true, ..Snapshot::default() }, words::trouble(Trouble::AnotherRecorder, "the collector is already loaded in process 4120"))));
     scenes.push(("19-popup-nothing-recorded", with_problem(Snapshot { automatic: true, ..Snapshot::default() }, words::trouble(Trouble::UnknownBuild, "withheld: the game build is unrecognised"))));

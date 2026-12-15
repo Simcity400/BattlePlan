@@ -39,7 +39,6 @@ pub const NO_RECORDINGS_YET: &str = "No Recordings Yet";
 pub const FALLING_BEHIND: &str = "Falling Behind";
 pub const FALLING_BEHIND_REASON: &str = "The newest hours aren\u{2019}t written yet. Nothing is lost unless this keeps growing. Slow the game to let it catch up.";
 pub const UNRECOGNISED_BUILD: &str = "Unrecognised Game Build";
-pub const UNRECOGNISED_BUILD_REASON: &str = "Recording goes on. A BattlePlan update may verify this build.";
 
 pub fn saved_in(folder: &str) -> String {
     format!("Recordings are saved in {}.", folder_name(folder))
@@ -84,7 +83,8 @@ pub fn game_clock_text(hour: Option<i32>) -> Option<String> {
 
 pub fn span_text(first: Option<i32>, last: Option<i32>) -> Option<String> {
     match (first.and_then(game_date), last.and_then(game_date)) {
-        (Some(start), Some(end)) => Some(format!("{} \u{2013} {} {}", start.year, short_month(end.month), end.year)),
+        (Some(start), Some(end)) if start.year == end.year && start.month == end.month => Some(format!("{} {}", short_month(start.month), start.year)),
+        (Some(start), Some(end)) => Some(format!("{} {} \u{2013} {} {}", short_month(start.month), start.year, short_month(end.month), end.year)),
         _ => date_text(last),
     }
 }
@@ -132,10 +132,10 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
         Notice::failed(FOLDER_UNWRITABLE).fix(Fix::ChooseFolder)
     } else {
         match trouble {
-            Trouble::UnknownBuild => Notice::failed(NOTHING_RECORDED).reason("This game build isn\u{2019}t recognised. A BattlePlan update may add it.").fix(Fix::OpenSettings),
+            Trouble::UnknownBuild => Notice::failed(NOTHING_RECORDED).reason(UNRECOGNISED_BUILD).fix(Fix::CheckForUpdates),
             Trouble::AnotherRecorder => Notice::failed(ANOTHER_RECORDER).reason("Close the other recorder to record here."),
-            Trouble::Unfinished => Notice::failed(NOT_SAVED).reason("The captured data was kept.").fix(Fix::ShowFiles),
-            Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::OpenBattlePlan),
+            Trouble::Unfinished => Notice::failed(NOT_SAVED).fix(Fix::ShowFiles),
+            Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::BrowseUser),
             Trouble::Stopped => Notice::failed(STOPPED_EARLY).problem(Problem::StoppedEarly).fix(Fix::ShowFiles),
             Trouble::NotStarted => Notice::failed(NOT_CONNECTED).problem(Problem::NotConnected).fix(Fix::Again),
         }
@@ -602,7 +602,11 @@ pub fn version(state: Option<&UpdateState>, pending: bool) -> Version {
     if let Some(version) = &state.available_version {
         return Version { status: format!("{version} Available"), busy: false, quantity: None, button: Some("Download"), restarts: false, enabled, blocked: None };
     }
-    let status = if state.status == Status::UpToDate { "Up To Date" } else { "Not Checked" };
+    let status = match state.status {
+        Status::NoStableRelease => "No Stable Release",
+        Status::UpToDate => "Up To Date",
+        _ => "Not Checked",
+    };
     Version { status: status.into(), busy: false, quantity: None, button: Some("Check"), restarts: false, enabled, blocked: None }
 }
 
@@ -812,7 +816,8 @@ pub(crate) mod tests {
         assert_eq!((unknown.when, unknown.size), (None, None));
         assert_eq!(card(&Snapshot { stopping: true, ..recording() }, None, None).unwrap().action, None);
         assert_eq!(span_text(None, Some(hour(1943, 6, 12))).as_deref(), Some("12 Jun 1943"));
-        assert_eq!(span_text(Some(hour(1936, 1, 1)), Some(hour(1943, 6, 12))).as_deref(), Some("1936 \u{2013} Jun 1943"));
+        assert_eq!(span_text(Some(hour(1936, 1, 1)), Some(hour(1943, 6, 12))).as_deref(), Some("Jan 1936 \u{2013} Jun 1943"));
+        assert_eq!(span_text(Some(hour(1943, 6, 1)), Some(hour(1943, 6, 12))).as_deref(), Some("Jun 1943"));
         assert_eq!(span_text(None, None), None);
         assert_eq!(date_text(Some(HOUR_EPOCH - 1)), None, "an hour before the calendar starts is no date");
         assert_eq!(omitted(Some(&OmittedLoads { loads: 1, hours: 0, reason: None })), None, "a load that lost no hours isn\u{2019}t a gap");
@@ -843,7 +848,8 @@ pub(crate) mod tests {
         assert_eq!(named(Trouble::NotStarted, "the collector did not attach"), (NOT_CONNECTED.to_owned(), Some(Fix::Again)));
         assert_eq!(named(Trouble::AnotherRecorder, "claimed").0, ANOTHER_RECORDER);
         assert_eq!(named(Trouble::UnknownBuild, "withheld").0, NOTHING_RECORDED);
-        assert_eq!(named(Trouble::Unfinished, "spool retained").0, NOT_SAVED);
+        assert_eq!(named(Trouble::Unfinished, "spool retained"), (NOT_SAVED.to_owned(), Some(Fix::ShowFiles)));
+        assert_eq!(named(Trouble::UserFolder, "missing").1, Some(Fix::BrowseUser));
         assert_eq!(named(Trouble::Stopped, "collector crashed").0, STOPPED_EARLY);
         for title in [STOPPED_EARLY, NOT_SAVED, HOURS_NOT_RECORDED, LOADS_NOT_RECORDED, FOLDER_UNWRITABLE, DISK_FULL, NOT_CONNECTED, ANOTHER_RECORDER, NOTHING_RECORDED, NAME_NOT_APPLIED, FOLDERS_UNREADABLE] {
             assert!(title_case(title), "{title}");
@@ -858,8 +864,8 @@ pub(crate) mod tests {
         let unread = omitted(Some(&OmittedLoads { loads: 2, hours: 46, reason: Some(OmissionReason::Settings) })).unwrap();
         assert_eq!(unread.fix, Some(Fix::OpenSettings), "settings that couldn\u{2019}t be read send the user to Settings");
         let unknown = trouble(Trouble::UnknownBuild, "withheld");
-        assert_eq!(unknown.fix, Some(Fix::OpenSettings), "an unrecognised build points to the version and its updates");
-        assert!(unknown.reason.as_deref().is_some_and(|reason| reason.contains("update")), "{:?}", unknown.reason);
+        assert_eq!(unknown.fix, Some(Fix::CheckForUpdates));
+        assert_eq!(unknown.reason.as_deref(), Some(UNRECOGNISED_BUILD));
         assert!(FALLING_BEHIND_REASON.contains("written") && FALLING_BEHIND_REASON.contains("Slow the game"), "falling behind says what it means for the recording and what to do");
         assert!(title_case(RECORDING_WITH_GAPS) && title_case(LAST_SESSION) && title_case(NO_RECORDINGS_YET));
     }
@@ -929,6 +935,7 @@ pub(crate) mod tests {
             (row.status, row.quantity, row.button, row.enabled)
         };
         assert_eq!(shown(state(Status::UpToDate, None, None)), ("Up To Date".into(), None, Some("Check"), true));
+        assert_eq!(shown(state(Status::NoStableRelease, None, None)), ("No Stable Release".into(), None, Some("Check"), true));
         assert_eq!(shown(state(Status::Checking, None, None)), ("Checking".into(), None, Some("Check"), false));
         assert_eq!(shown(state(Status::Available, Some("0.1.418"), None)), ("0.1.418 Available".into(), None, Some("Download"), true));
         assert_eq!(shown(state(Status::Downloading, Some("0.1.418"), None)), ("Downloading".into(), Some("42%".into()), Some("Download"), false));

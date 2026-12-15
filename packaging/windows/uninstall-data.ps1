@@ -1,0 +1,109 @@
+param(
+    [Parameter(Mandatory)][string]$Local,
+    [Parameter(Mandatory)][string]$Roaming,
+    [Parameter(Mandatory)][ValidateSet('0', '1')][string]$RemoveSettings
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Test-MapCache([IO.FileInfo]$File) {
+    $stream = $File.OpenRead()
+    try {
+        $header = New-Object byte[] 8
+        return $stream.Read($header, 0, 8) -eq 8 -and
+            [Text.Encoding]::ASCII.GetString($header, 0, 7) -ceq 'BPCACHE' -and $header[7] -in 1, 2
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
+    if (-not $Folder.Exists -or ($Folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        return
+    }
+    $filter = if ($Rules.Filter) { $Rules.Filter } else { '*' }
+    foreach ($item in $Folder.GetFileSystemInfos($filter)) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            continue
+        }
+        if ($item -is [IO.DirectoryInfo]) {
+            foreach ($name in $Rules.Children.Keys) {
+                if ($item.Name -match "^($name)$") {
+                    Clear-Folder $item $Rules.Children[$name]
+                    break
+                }
+            }
+            continue
+        }
+        $owned = $Rules.Files -and $item.Name -match "^($($Rules.Files))$"
+        if ($Rules.Settings -and $item.Name -match "^($($Rules.Settings))\.json(\.\d+\.\d+\.tmp)?$") {
+            $owned = $RemoveSettings -eq '1' -or $item.Extension -eq '.tmp'
+        }
+        if ($owned -or ($Rules.MapEntries -and $item.Extension -eq '.bin' -and (Test-MapCache $item))) {
+            $item.Delete()
+        }
+    }
+    if (-not $Folder.EnumerateFileSystemInfos().GetEnumerator().MoveNext()) {
+        $Folder.Delete()
+    }
+}
+
+$contentFiles = 'content-hashes-v1\.json|content-hashes-v2\.bin(\.\d+\.\d+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|\d+-\d+\.tmp)'
+$contentFolders = @{
+    'fact-chunks' = @{ Files = '[a-f0-9]{64}(\.\d+\.tmp)?' }
+    'map-cache' = @{ Children = @{
+        '[\w-]+' = @{ Files = '\.tmp\.\d+\.\d+'; MapEntries = $true }
+    } }
+}
+$desktopFiles = 'instance\.lock|library-index\.json|gpu-startup\.json|scene-pipeline-cache\.bin|(library-index|gpu-startup|scene-pipeline-cache)\.tmp\.\d+'
+$desktopFolders = @{
+    'viewer' = @{ Files = $contentFiles; Children = $contentFolders }
+    'artwork' = @{ Files = '[a-f0-9]{32}\.png(\.\d+-\d+\.part)?' }
+    'shader-cache' = @{ Children = @{
+        'v[12]' = @{ Files = '[a-f0-9]{64}\.bin|\.tmp\.\d+\.\d+' }
+    } }
+}
+
+Clear-Folder (Join-Path $Local 'BattlePlan') @{
+    Files = "$desktopFiles|folders\.json\.lock|map-settings\.lock|reopen-after-update\.json(\.\d+\.\d+\.tmp)?"
+    Settings = 'folders|map-settings|updates|recorder'
+    Children = $desktopFolders + @{
+        'recorder' = @{
+            Files = "$contentFiles|settings\.json\.lock|session-facts-[a-f0-9]{16}\.bin(\.tmp)?"
+            Settings = 'settings'
+            Children = $contentFolders
+        }
+        'agent' = @{ Children = @{
+            'cache' = @{ Files = $desktopFiles; Children = $desktopFolders }
+        } }
+        'update-stage' = @{
+            Files = 'stage\.lock'
+            Children = @{ 'run-\d+-\d+' = @{ Files = 'battleplan-[a-z0-9.-]+-setup\.exe' } }
+        }
+        'captures' = @{ Filter = 'recording-names.lock'; Files = 'recording-names\.lock' }
+    }
+}
+Clear-Folder (Join-Path $Roaming 'BattlePlan') @{
+    Files = '(instance|settings|pages|campaign-notes|content|export|video)\.lock'
+    Settings = 'settings|pages|campaign-notes|content|export|video'
+    Children = @{ 'export-stages' = @{ Files = 'job-\d+-\d+\.stage' } }
+}
+
+if ($RemoveSettings -eq '1') {
+    $levelDb = @{ Files = 'CURRENT|LOCK|LOG(\.old)?|MANIFEST-\d+|\d+\.(ldb|sst|log|dbtmp)' }
+    $backdrops = @{ Children = @{
+        '\d+' = @{ Children = @{ '[a-f0-9]{2}' = @{ Files = '[a-f0-9]+' } } }
+    } }
+    $stores = @{
+        'Local Storage' = @{ Children = @{ 'leveldb' = $levelDb } }
+        'IndexedDB' = @{ Children = @{
+            'https?_tauri\.localhost_0\.indexeddb\.leveldb' = $levelDb
+            'https?_tauri\.localhost_0\.indexeddb\.blob' = $backdrops
+        } }
+    }
+    foreach ($app in 'local.battleplan.replay', 'local.battleplan.recorder') {
+        Clear-Folder (Join-Path $Local $app) @{
+            Children = @{ 'EBWebView' = @{ Children = @{ 'Default' = @{ Children = $stores } } } }
+        }
+    }
+}

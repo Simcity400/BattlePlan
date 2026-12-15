@@ -131,7 +131,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         map_loading,
         page_note: None,
         map_pane_cut: None,
-        updating: None,
+        upgrades: BTreeMap::new(),
         map_tile: None,
         grid_height: 0.0,
         grid_inset: 0.0,

@@ -126,6 +126,7 @@ impl SharedKnown {
 
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
+    pub interactive: bool,
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
     pub library: Option<PathBuf>,
@@ -585,9 +586,10 @@ pub enum Done {
     Groups { role: Role, reader: std::sync::Weak<io::Reader>, branch: u64, result: crate::groups::Held },
     Watching { folder: PathBuf, result: Result<Option<crate::watch::Watcher>, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
+    InvalidGame,
     Fonts(Option<Arc<scene_text::Catalogue>>),
     LastResortFonts,
-    PickedRecording(Option<PathBuf>),
+    PickedRecording { path: Option<PathBuf>, replace_failed: Option<(Role, PathBuf)> },
     #[cfg(windows)]
     RecorderPanel(Result<(), String>),
     Detected(crate::detect::Detected),
@@ -741,7 +743,7 @@ struct OpeningProgress {
     token: Token,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     rx: std::sync::mpsc::Receiver<replay::campaign::recorded::UpdateProgress>,
-    latest: Option<app_base::ui_types::UpdatingRecording>,
+    latest: Option<app_base::ui_types::SaveUpgrade>,
 }
 
 fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<RefreshSignal> {
@@ -771,7 +773,8 @@ struct AnalyticsRefresh {
     from_revision: String,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     rx: std::sync::mpsc::Receiver<RefreshSignal>,
-    latest: app_base::ui_types::UpdatingRecording,
+    upgrade: app_base::ui_types::SaveUpgrade,
+    waiting: bool,
     work: RefreshWork,
 }
 
@@ -1315,6 +1318,29 @@ fn pixels(rect: egui::Rect, pixels_per_point: f32) -> scene_marks::Rect {
     scene_marks::Rect::new(r.min.x.round(), r.min.y.round(), r.max.x.round(), r.max.y.round())
 }
 
+#[cfg(test)]
+#[test]
+fn auto_detection_fills_only_unset_locations_before_opening_the_first_replay() {
+    let mut chosen = app_state::settings::Folders { game: Some("custom".into()), recordings: Some("archive".into()), ..Default::default() };
+    let found = crate::detect::Detected { game: Some("steam".into()), user: Some("documents".into()) };
+    let mut known = SharedKnown::default();
+    apply_detected(&mut chosen, found, &mut known);
+    assert_eq!(chosen.game.as_deref(), Some(Path::new("custom")));
+    assert_eq!(chosen.user.as_deref(), Some(Path::new("documents")));
+    assert_eq!(known.detected_user, chosen.user);
+    assert_eq!(chosen.recordings.as_deref(), Some(Path::new("archive")));
+}
+
+fn apply_detected(chosen: &mut app_state::settings::Folders, found: crate::detect::Detected, known: &mut SharedKnown) {
+    if chosen.game.is_none() {
+        chosen.game = found.game;
+    }
+    if chosen.user.is_none() {
+        known.detected_user.clone_from(&found.user);
+        chosen.user = found.user;
+    }
+}
+
 fn safe_detected(found: crate::detect::Detected, roots: &[PathBuf], session: &app_state::settings::Folders) -> crate::detect::Detected {
     let safe = |path: PathBuf, pick: fn(&mut app_state::settings::Folders, PathBuf)| {
         let mut check = app_state::settings::Folders::default();
@@ -1354,7 +1380,6 @@ pub struct PreparedShell {
     updates: crate::update_host::UpdateHost,
     shared_known: SharedKnown,
     shared_notice: Option<String>,
-    auto_detected: crate::detect::Detected,
     resumed_location: Option<Location>,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_session: Option<crate::dev_session::DevSession>,
@@ -1404,7 +1429,7 @@ impl Shell {
         let session_folders = app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() };
         let shared_read = folders.shared.read();
         let mut settings_restored: Restored<app_state::settings::Settings> = restored(&documents.settings);
-        let (shared_known, shared_notice) = match &shared_read {
+        let (mut shared_known, shared_notice) = match &shared_read {
             Ok(read) => {
                 for warning in &read.warnings {
                     eprintln!("battleplan: {warning}");
@@ -1420,30 +1445,32 @@ impl Shell {
                 saved.folders.recordings.clone_from(&shared_folders.recordings);
             }
             Restored::Missing => {
-                let mut fresh = app_state::settings::Settings::default();
+                let mut fresh = app_state::settings::Settings { review_folders: overrides.interactive, ..Default::default() };
                 fresh.folders.user.clone_from(&shared_folders.user);
                 fresh.folders.recordings.clone_from(&shared_folders.recordings);
                 settings_restored = Restored::Read(fresh);
             }
             Restored::Unreadable(_) => {}
         }
+        if !folders.explicit_data && let Restored::Read(saved) = &mut settings_restored {
+            let chosen = &mut saved.folders;
+            if session_folders.game.is_none() && chosen.game.as_deref().is_some_and(|game| !crate::detect::game_installed(game)) {
+                chosen.game = None;
+            }
+            let need_game = chosen.game.is_none() && session_folders.game.is_none();
+            let need_user = chosen.user.is_none() && session_folders.user.is_none();
+            if need_game || need_user {
+                let mut found = dashboard_base::stamps::span("startup: detect folders", || safe_detected(crate::detect::detect_folders(documents.settings.parent()), &folders.roots, &session_folders));
+                found.game = found.game.filter(|_| need_game);
+                found.user = found.user.filter(|_| need_user);
+                apply_detected(chosen, found, &mut shared_known);
+            }
+        }
         let saved_folders = match &settings_restored {
             Restored::Read(saved) => saved.folders.without(&overrides.set_aside),
             Restored::Missing | Restored::Unreadable(_) => app_state::settings::Folders::default(),
         };
         let effective_folders = session_folders.over(&saved_folders);
-        let auto_detected = if !folders.explicit_data
-            && matches!(&settings_restored, Restored::Missing | Restored::Read(_))
-            && (effective_folders.game.is_none() || effective_folders.user.is_none())
-        {
-            let found = dashboard_base::stamps::span("startup: detect folders", || safe_detected(crate::detect::detect_folders(documents.settings.parent()), &folders.roots, &session_folders));
-            crate::detect::Detected {
-                game: found.game.filter(|_| effective_folders.game.is_none()),
-                user: found.user.filter(|_| effective_folders.user.is_none()),
-            }
-        } else {
-            crate::detect::Detected::default()
-        };
         let held = match overrides.dev_session.as_deref().map(crate::dev_session::read).transpose() {
             Ok(held) => held.flatten(),
             Err(why) => {
@@ -1452,8 +1479,7 @@ impl Shell {
             }
         };
         let resumed = held.filter(|_| overrides.launch.is_none()).and_then(|held| Some((held.launch()?, held)));
-        let content_ready = (effective_folders.game.is_some() || auto_detected.game.is_some())
-            && (effective_folders.user.is_some() || auto_detected.user.is_some());
+        let content_ready = effective_folders.game.is_some() && effective_folders.user.is_some();
         let start = Start {
             catalogue: dashboard_base::stamps::span("startup: catalogue", crate::catalogue::build),
             pages: restored(&documents.layouts),
@@ -1523,8 +1549,8 @@ impl Shell {
                     let role_used = role == shown_role || placements.iter().any(|p| app.role_for(p.reads) == role);
                     let mut art_folders = (role == shown_role)
                         .then(|| {
-                            let game = effective_folders.game.clone().or_else(|| auto_detected.game.clone())?;
-                            let user = effective_folders.user.clone().or_else(|| auto_detected.user.clone())?;
+                            let game = effective_folders.game.clone()?;
+                            let user = effective_folders.user.clone()?;
                             let guard = io::Guard(
                                 crate::publish::Protection::of(vec![path.clone()], &app.in_use(), app.session())
                                     .asking(app.asked_folders(), app.session(), &folders.roots),
@@ -1599,7 +1625,6 @@ impl Shell {
             updates,
             shared_known,
             shared_notice,
-            auto_detected,
             resumed_location,
             dev,
             dev_session,
@@ -1636,7 +1661,6 @@ impl Shell {
             updates,
             shared_known,
             shared_notice,
-            auto_detected,
             resumed_location,
             dev,
             dev_session,
@@ -1937,17 +1961,6 @@ impl Shell {
         shell.drain(queue);
         if let Some(location) = resumed_location {
             shell.act(AppEvent::Go(location));
-        }
-        if !auto_detected.is_empty() {
-            let mut next = shell.app.settings().value().clone();
-            if next.folders.game.is_none() {
-                next.folders.game = auto_detected.game;
-            }
-            if next.folders.user.is_none() {
-                shell.shared_known.detected_user.clone_from(&auto_detected.user);
-                next.folders.user = auto_detected.user;
-            }
-            shell.act(AppEvent::Settings(next));
         }
         if let Some(text) = shared_notice {
             shell.post(About::Fact(SHARED_FOLDERS.into()), text, Dismissal::ByUser);
@@ -3203,13 +3216,8 @@ impl Shell {
             map_refused: self.map.refused.as_deref(),
             map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
             map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-            page_note: self.analytics_page_note().or_else(|| {
-                self.dashboard
-                    .page_note()
-                    .filter(|_| self.app.page() == app_state::app::Location::Analytics)
-                    .map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() })
-            }),
-            updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
+            page_note: self.page_note(),
+            upgrades: self.save_upgrades(),
             map_tile: match self.app.map_place() {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                 _ => None,
@@ -3416,13 +3424,32 @@ impl Shell {
                     let name = format!("{}.json", theme.name);
                     self.pool.run(move || Done::Chosen { job: crate::io::pick_save(crate::settings_page::EXPORT_THEME, &name).map(|to| app_state::files::Job::ExportTheme { theme, to }) }, |why| panicked("file picker", why, Done::Chosen { job: None }));
                 }
-                Act::PickRecording => self.pool.run(|| Done::PickedRecording(crate::io::pick_file(crate::chrome::OPEN_RECORDING, replay_files::recording_files::EXTENSION)), |why| panicked("file picker", why, Done::PickedRecording(None))),
+                Act::UpdateAndReopen(role) => {
+                    use app_state::update::{Offer, Updating};
+                    let (Updating::Downloaded { version, offer: Offer::Update }
+                        | Updating::InstallFailed { version, offer: Offer::Update, .. }) = self.app.update().state() else { continue };
+                    let Some(app_state::session::Campaign::Failed { path, why, .. }) = self.app.campaigns().slot(role).map(app_state::session::Slot::state) else { continue };
+                    if why == app_base::chrome_host::NEWER_FORMAT {
+                        let request = (version.clone(), path.clone());
+                        self.act(AppEvent::Leave(app_state::leaving::Leave::Restart));
+                        if matches!(self.app.leaving(), app_state::leaving::Leaving::Asking { .. }) {
+                            self.updates.reopen = Some(request);
+                        }
+                    }
+                }
+                Act::PickRecording { replace_failed } => {
+                    let replace_failed = replace_failed.and_then(|role| Some((role, self.app.campaigns().slot(role)?.path()?.clone())));
+                    self.pool.run(
+                        move || Done::PickedRecording {
+                            path: crate::io::pick_file(crate::chrome::OPEN_RECORDING, replay_files::recording_files::EXTENSION),
+                            replace_failed,
+                        },
+                        |why| panicked("file picker", why, Done::PickedRecording { path: None, replace_failed: None }),
+                    );
+                }
                 #[cfg(windows)]
                 Act::OpenRecorder => self.pool.run(|| Done::RecorderPanel(crate::recorder_launch::open_panel()), |why| Done::RecorderPanel(Err(why))),
-                Act::PickFolder(folder) => {
-                    let start = folder.get(self.app.settings().value()).cloned();
-                    self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
-                }
+                Act::PickFolder(folder) => self.pick_folder(folder),
                 Act::PickEncoder => self.pool.run(move || Done::EncoderPicked(crate::io::pick_program(crate::settings_page::FFMPEG_PATH)), |why| panicked("file picker", why, Done::EncoderPicked(None))),
                 Act::DetectFolders => {
                     let config_dir = self.folders.documents.settings.parent().map(Path::to_path_buf);
@@ -3476,13 +3503,8 @@ impl Shell {
                 map_refused: self.map.refused.as_deref(),
                 map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
                 map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-                page_note: self.analytics_page_note().or_else(|| {
-                    self.dashboard
-                        .page_note()
-                        .filter(|_| self.app.page() == app_state::app::Location::Analytics)
-                        .map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() })
-                }),
-                updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
+                page_note: self.page_note(),
+                upgrades: self.save_upgrades(),
                 map_tile: match self.app.map_place() {
                     Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                     _ => None,
@@ -3598,16 +3620,7 @@ impl Shell {
         let preloaded = self.prewarmed_art.take().filter(|(warm_set, ..)| *warm_set == set);
         if let Some(set) = self.art.show(Some(set)) {
             let token = self.art.token();
-            if set.game.is_none() || set.user.is_none() {
-                let queue = self.gpu.queue().clone();
-                if let Some(why) = self.art.reply(
-                    crate::art::Done::Read { token, result: Err(crate::art::NO_GAME_FOLDER.to_owned()), cpu_ns: 0 },
-                    &mut self.renderer,
-                    &queue,
-                ) {
-                    self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
-                }
-            } else if let Some((_, result, cpu_ns)) = preloaded {
+            if let Some((_, result, cpu_ns)) = preloaded {
                 let queue = self.gpu.queue().clone();
                 if let Some(why) = self.art.reply(crate::art::Done::Read { token, result, cpu_ns }, &mut self.renderer, &queue) {
                     self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
@@ -3619,7 +3632,8 @@ impl Shell {
                     let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                         (_, _, Some(why)) => Err(why),
                         (Some(game), Some(user), None) => Ok(held.native().scoped(|| crate::art::read_native(held.native().recorded(), game, user, &cache))),
-                        (_, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
+                        (None, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
+                        (_, None, None) => Err(crate::art::NO_USER_FOLDER.to_owned()),
                     };
                     Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
                 }, move |why| Done::Art(crate::art::Done::Read { token, result: Err(why), cpu_ns: 0 }));
@@ -3920,7 +3934,7 @@ impl Shell {
         let mut flag = match &shown_art {
             None => None,
             Some(Some(art)) => self.chrome_texture(art, header_size),
-            Some(None) if self.art.loader().is_none() => Some(Err(crate::art::NO_GAME_FOLDER.to_owned())),
+            Some(None) if self.art.loader().is_none() => self.art.trouble().map(Err),
             Some(None) => Some(Err(crate::header::NO_FLAG.to_owned())),
         };
         let chosen_flag = self.app.campaigns().shown().and_then(|(recording, _)| self.app.edits().flag(&recording.id)).map(str::to_owned);
@@ -3963,7 +3977,11 @@ impl Shell {
                     let (art, failed) = (Arc::clone(art), Arc::clone(art));
                     self.pool.run(move || Done::HeaderShield { source, size, result: loader.shield(&art).map(|image| crate::shield_flag::fit(image, size)).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderShield { source, art: failed, size, result: Err(why) });
                 }
-                None if self.art.without_folders() => self.header_shield_done(source, Arc::clone(art), size, Err(crate::art::NO_GAME_FOLDER.to_owned())),
+                None if self.art.without_folders() => {
+                    if let Some(why) = self.art.trouble() {
+                        self.header_shield_done(source, Arc::clone(art), size, Err(why));
+                    }
+                }
                 None => self.header_shield.clear(),
             }
         }
@@ -3989,7 +4007,7 @@ impl Shell {
             held.used = frame;
             return held.shown.as_ref().map(|result| result.as_ref().map(egui::TextureHandle::id).map_err(Clone::clone));
         }
-        let Some(loader) = self.art.loader() else { return Some(Err(crate::art::NO_GAME_FOLDER.to_owned())) };
+        let Some(loader) = self.art.loader() else { return self.art.trouble().map(Err) };
         self.chrome_art.insert(key, ChromeArt { shown: None, used: frame });
         let (art, failed) = (Arc::clone(art), Arc::clone(art));
         self.pool.run(move || Done::ChromeArt { source, size, result: crate::art::dispatch(&*loader, &art, size).map_err(|unavailable| unavailable.reason), art }, move |why| Done::ChromeArt { source, art: failed, size, result: Err(why) });
@@ -4054,7 +4072,23 @@ impl Shell {
         Some(crate::arrange::RowChoices { placement, options, groups, countries, hour, within })
     }
 
+    fn pick_folder(&mut self, folder: crate::settings_page::Folder) {
+        let start = folder.get(self.app.settings().value()).cloned();
+        self.pool.run(move || {
+            let game = folder == crate::settings_page::Folder::Game;
+            let title = if game { dashboard_core::config::MISSING_GAME } else { folder.label() };
+            let path = crate::io::pick_folder(title, start.as_deref());
+            if game && path.as_deref().is_some_and(|path| !crate::detect::game_installed(path)) {
+                return Done::InvalidGame;
+            }
+            Done::Picked { folder, path }
+        }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
+    }
+
     fn act(&mut self, event: AppEvent) {
+        if matches!(event, AppEvent::Leave(_) | AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)) {
+            self.updates.reopen = None;
+        }
         if self.trace
             && let AppEvent::Pages(pages) = &event
         {
@@ -5092,7 +5126,6 @@ impl Shell {
                 crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns())
             };
             let turn = if reduced { (0.0, 0.0) } else { (self.measures.page_turn, self.measures.page_turn_hold) };
-            self.dashboard.set_bar_occupied(self.analytics_page_note().is_some());
             let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, turn, reduced, budget, &mut self.renderer);
             if let Err(why) = updated {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
@@ -5811,6 +5844,7 @@ impl Shell {
         for act in out.acts {
             match act {
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::PopOut, MapEvent::Retry)),
+                Act::PickFolder(folder) => self.pick_folder(folder),
                 Act::App(event) => self.act(*event),
                 Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
                 Act::Window(ask) => self.popout_window_asks.push(ask),
@@ -8136,29 +8170,28 @@ impl Shell {
         !self.analytics_refreshes.is_empty()
     }
 
-    fn analytics_page_note(&self) -> Option<app_base::chrome_host::PageNote> {
-        let role = self.app.campaigns().shown_role()?;
-        let entry = self.analytics_refreshes.get(&role)?;
-        if self.app.page() == app_state::app::Location::Analytics && self.dashboard.updating_tiles(role) == 1 {
-            return None;
-        }
-        Some(app_base::chrome_host::PageNote {
-            title: widget_core::body::UPDATING_ANALYTICS.to_owned(),
-            value: (!entry.latest.quantity.is_empty()).then(|| entry.latest.quantity.clone()),
-            progress: entry.latest.progress,
-        })
+    fn page_note(&self) -> Option<app_base::chrome_host::PageNote> {
+        self.dashboard
+            .page_note()
+            .filter(|_| self.app.page() == app_state::app::Location::Analytics)
+            .map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() })
+    }
+
+    fn save_upgrades(&self) -> BTreeMap<Role, app_base::ui_types::SaveUpgrade> {
+        self.analytics_refreshes.iter().map(|(&role, entry)| (role, entry.upgrade))
+            .chain(self.opening.iter().filter_map(|(&role, entry)| Some((role, entry.latest?))))
+            .collect()
     }
 
     fn analytics_updating_for(&self, role: Role) -> Option<(Option<String>, String)> {
         let entry = self.analytics_refreshes.get(&role)?;
-        let progress = (!entry.latest.quantity.is_empty()).then(|| entry.latest.quantity.clone());
-        let reason = if entry.latest.waiting {
+        let reason = if entry.waiting {
             app_details::native::ANALYTICS_WAITING
         } else {
             app_details::native::ANALYTICS_UPDATING
         }
         .to_owned();
-        Some((progress, reason))
+        Some((None, reason))
     }
 
     fn sync_dashboard_analytics_updating(&mut self, shown_role: Role) {
@@ -8212,13 +8245,8 @@ impl Shell {
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
         });
-        let latest = app_base::ui_types::UpdatingRecording {
-            quantity: String::new(),
-            hover: Some(if waiting { app_details::native::ANALYTICS_WAITING } else { app_details::native::ANALYTICS_UPDATING }.to_owned()),
-            progress: None,
-            waiting,
-        };
-        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, rx, latest, work: RefreshWork::Queued(pending) });
+        let upgrade = app_base::ui_types::SaveUpgrade { progress: None };
+        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, rx, upgrade, waiting, work: RefreshWork::Queued(pending) });
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
@@ -8954,12 +8982,7 @@ impl Shell {
                 latest = Some(update);
             }
             if let Some(update) = latest {
-                entry.latest = Some(app_base::ui_types::UpdatingRecording {
-                    quantity: update.quantity(),
-                    hover: update.hover_stale_names(),
-                    progress: update.fraction(),
-                    waiting: false,
-                });
+                entry.latest = Some(app_base::ui_types::SaveUpgrade { progress: update.fraction() });
                 self.redraw = true;
             }
         }
@@ -8970,21 +8993,13 @@ impl Shell {
             while let Some(signal) = next_refresh_signal(&entry.rx) {
                 match signal {
                     RefreshSignal::Waiting => {
-                        entry.latest = app_base::ui_types::UpdatingRecording {
-                            quantity: String::new(),
-                            hover: Some(app_details::native::ANALYTICS_WAITING.to_owned()),
-                            progress: None,
-                            waiting: true,
-                        };
+                        entry.upgrade.progress = None;
+                        entry.waiting = true;
                         changed = true;
                     }
                     RefreshSignal::Progress(update) => {
-                        entry.latest = app_base::ui_types::UpdatingRecording {
-                            quantity: update.quantity(),
-                            hover: update.hover_stale_names(),
-                            progress: update.fraction(),
-                            waiting: false,
-                        };
+                        entry.upgrade.progress = update.fraction();
+                        entry.waiting = false;
                         changed = true;
                     }
                     RefreshSignal::Done(result) => {
@@ -9198,11 +9213,16 @@ impl Shell {
             }
             Done::Chosen { job: Some(job) } => self.act(AppEvent::Files(FilesEvent::Start(job))),
             Done::Chosen { job: None } => {}
-            Done::PickedRecording(Some(path)) => {
+            Done::PickedRecording { path: Some(path), replace_failed } => {
                 self.chrome.dismiss_archive();
                 self.act(AppEvent::Open(path));
+                if let Some((role, old)) = replace_failed
+                    && matches!(self.app.campaigns().slot(role).map(|slot| slot.state()), Some(Campaign::Failed { path, .. }) if path == &old)
+                {
+                    self.act(AppEvent::Campaign(role, CampaignEvent::Close));
+                }
             }
-            Done::PickedRecording(None) => {}
+            Done::PickedRecording { path: None, .. } => {}
             #[cfg(windows)]
             Done::RecorderPanel(Ok(())) => self.act(AppEvent::Notice(NoticeEvent::End(About::Fact(crate::recorder_launch::RECORDER.into())))),
             #[cfg(windows)]
@@ -9254,7 +9274,14 @@ impl Shell {
                 self.dashboard.arrived(generation, deliveries);
             }
             Done::Skipped { generation, requests, .. } => self.dashboard.skipped(generation, &requests),
+            Done::InvalidGame => self.post(About::Fact(app_state::app::FOLDER_REFUSED.into()), dashboard_core::config::MISSING_GAME.into(), Dismissal::ByUser),
             Done::Picked { folder, path: Some(path) } => {
+                if folder == crate::settings_page::Folder::Game {
+                    let refused = About::Fact(app_state::app::FOLDER_REFUSED.into());
+                    if self.app.notices().about(&refused).is_some_and(|notice| notice.text == dashboard_core::config::MISSING_GAME) {
+                        queue.push_back(AppEvent::Notice(NoticeEvent::Dismiss(refused)));
+                    }
+                }
                 let next = folder.with(self.app.settings().value(), Some(path));
                 self.step(AppEvent::Settings(next), &mut queue);
             }
@@ -9279,21 +9306,17 @@ impl Shell {
                     self.post(About::Fact(DETECT.into()), FOLDERS_NOT_FOUND.into(), Dismissal::ByUser);
                 } else {
                     let mut next = self.app.settings().value().clone();
-                    let mut changed = false;
-                    if let Some(game) = safe.game
-                        && next.folders.game.as_ref() != Some(&game)
-                    {
-                        next.folders.game = Some(game);
-                        changed = true;
+                    let rescan = next.folders.game.is_some() && next.folders.user.is_some();
+                    if (rescan || next.folders.game.is_none()) && safe.game.is_some() {
+                        next.folders.game = safe.game;
                     }
-                    if let Some(user) = safe.user
-                        && next.folders.user.as_ref() != Some(&user)
-                    {
-                        next.folders.user = Some(user);
-                        changed = true;
+                    if (rescan || next.folders.user.is_none()) && safe.user.is_some() {
+                        next.folders.user = safe.user;
                     }
-                    if changed {
+                    if next.folders != self.app.settings().value().folders {
                         self.step(AppEvent::Settings(next), &mut queue);
+                    } else if !rescan {
+                        self.post(About::Fact(DETECT.into()), FOLDERS_NOT_FOUND.into(), Dismissal::ByUser);
                     }
                 }
             }
@@ -10332,7 +10355,8 @@ mod tests {
                 from_revision: recording.revision,
                 cancel: Arc::clone(&cancel),
                 rx,
-                latest: app_base::ui_types::UpdatingRecording { quantity: String::new(), hover: None, progress: None, waiting: false },
+                upgrade: app_base::ui_types::SaveUpgrade { progress: None },
+                waiting: false,
                 work: super::RefreshWork::Running(handle),
             },
         );

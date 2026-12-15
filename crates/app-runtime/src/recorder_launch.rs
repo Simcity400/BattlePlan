@@ -21,7 +21,7 @@ pub enum Decision {
 }
 
 pub fn decide(folders: &platform::Folders, recorder: &Path, instance: &str) -> Decision {
-    if !RecorderSettings::load_in(folders).map_or(true, |settings| settings.start_with_replay) {
+    if !RecorderSettings::load_in(folders).is_ok_and(|settings| settings.start_with_replay) {
         Decision::Off
     } else if !recorder.is_file() {
         Decision::Absent
@@ -127,12 +127,13 @@ mod tests {
         let recorder = install.join(RECORDER);
         let folders = platform::Folders::under(&root.0.join("profile"), &root.0.join("profile"));
         let instance = format!("Local\\BattlePlan.Test.{}.Recorder", std::process::id());
-        assert_eq!(decide(&folders, &recorder, &instance), Decision::Absent, "no recorder beside the replay, as in a development build: nothing starts");
+        assert_eq!(decide(&folders, &recorder, &instance), Decision::Off, "a new viewer has not opted into starting Recorder");
         std::fs::write(&recorder, b"stand-in").unwrap();
-        assert_eq!(decide(&folders, &recorder, &instance), Decision::Start, "With BattlePlan is on by default");
+        assert_eq!(decide(&folders, &recorder, &instance), Decision::Off);
         let _ = RecorderSettings::update_in(&folders, |settings| settings.start_with_replay = false).unwrap();
         assert_eq!(decide(&folders, &recorder, &instance), Decision::Off, "the profile's own setting turns it off");
         let _ = RecorderSettings::update_in(&folders, |settings| settings.start_with_replay = true).unwrap();
+        assert_eq!(decide(&folders, &install.join("absent.exe"), &instance), Decision::Absent);
         let name: Vec<u16> = instance.encode_utf16().chain([0]).collect();
         // SAFETY: the name is NUL-terminated; the mutex is closed below.
         let held = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };

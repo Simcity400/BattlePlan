@@ -1098,7 +1098,7 @@ impl Page {
                 (Some((data, largest)), Some(_)) => crate::art::load(None, (data, *largest), &handle, size),
                 _ => match &self.loader {
                     Some(loader) => crate::art::dispatch(&**loader, &handle, size),
-                    None => Err(dashboard_base::flags::Unavailable::new(crate::art::NO_GAME_FOLDER)),
+                    None => Err(dashboard_base::flags::Unavailable::new(self.art.trouble().unwrap_or_else(|| crate::header::NO_FLAG.to_owned()))),
                 },
             };
             let token = self.art.token();

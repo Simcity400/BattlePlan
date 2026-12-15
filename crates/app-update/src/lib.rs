@@ -151,6 +151,7 @@ pub enum Status {
     Disabled,
     Idle,
     Checking,
+    NoStableRelease,
     UpToDate,
     Available,
     Downloading,
@@ -518,7 +519,13 @@ impl Updates {
         saved.map_err(feed::OfferError::Feed)?;
         let url = feed_url(self.releases_base.as_deref(), channel, self.allow_loopback_http).map_err(feed::OfferError::Feed)?;
         let package = self.package.as_ref().map_err(|why| feed::OfferError::Feed(why.clone()))?;
-        let body = self.client.feed(&url).map_err(feed::OfferError::Feed)?;
+        let Some(body) = self.client.feed(&url).map_err(feed::OfferError::Feed)? else {
+            return Err(if switching && channel == Channel::Stable {
+                feed::OfferError::NoStableRelease
+            } else {
+                feed::OfferError::Feed("it answered HTTP 404 Not Found".into())
+            });
+        };
         feed::parse_offer(&body, package, &self.current, switching, self.allow_loopback_http)
     }
 
@@ -564,9 +571,9 @@ impl Updates {
                     inner.state.message = None;
                     inner.update = Some(update);
                 }
-                Ok(None) => {
+                Ok(None) | Err(feed::OfferError::NoStableRelease) => {
                     Self::forget_offer(inner);
-                    inner.state.status = Status::UpToDate;
+                    inner.state.status = if result.is_ok() { Status::UpToDate } else { Status::NoStableRelease };
                     inner.state.error_context = None;
                     inner.state.message = None;
                 }
@@ -1125,10 +1132,15 @@ mod tests {
         let (listener, base) = bind();
         let platform = platform(&profile, &base, "0.1.1", &sign);
         let manifest = format!(r#"{{"version":"0.1.1","platforms":{{{}}}}}"#, platform.entry).into_bytes();
-        let server = serve_on(listener.try_clone().unwrap(), HashMap::from([(feed_path.clone(), manifest), (platform.route.clone(), platform.payload.clone())]), 2);
         let (installed, _scratch) = (platform.installed, platform._scratch);
         let other = build(base.clone(), platform.package.clone(), idle_target());
         let native = build(base, platform.package, platform.target);
+        let missing = serve_on(listener.try_clone().unwrap(), HashMap::new(), 1);
+        let waiting = native.check().expect("the stable channel can be empty before its first release");
+        assert_eq!(waiting.status, Status::NoStableRelease);
+        assert_eq!((waiting.channel, waiting.available_version, waiting.error_context), (Channel::Stable, None, None));
+        missing.join().unwrap();
+        let server = serve_on(listener.try_clone().unwrap(), HashMap::from([(feed_path.clone(), manifest), (platform.route.clone(), platform.payload.clone())]), 2);
         let offered = native.check().unwrap();
         assert_eq!(offered.channel, Channel::Stable, "the shared updates.json channel carried over");
         assert_eq!(offered.available_version.as_deref(), Some("0.1.1"));

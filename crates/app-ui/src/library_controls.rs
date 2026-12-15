@@ -22,6 +22,7 @@ pub use app_base::library_ops::{FLAGS, NAME_REFUSED, NOT_A_CAMPAIGN, NOT_A_RECOR
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowAction {
     Recover(Failure),
+    Remove,
     Pin(bool),
     Rename,
     ChangeFlag,
@@ -32,10 +33,8 @@ pub enum RowAction {
 impl RowAction {
     fn item(self) -> MenuItem<'static> {
         match self {
-            RowAction::Recover(failure) => {
-                let (label, event) = crate::chrome::open_recovery(failure == Failure::Gone);
-                MenuItem::new(label).icon(if event == CampaignEvent::Retry { Icon::Refresh } else { Icon::Close })
-            }
+            RowAction::Recover(failure) => MenuItem::new(failure.label()).icon(failure.icon()),
+            RowAction::Remove => MenuItem::new(crate::chrome::REMOVE_FROM_LIST).icon(Icon::Close),
             RowAction::Pin(pin) => MenuItem::new(if pin { "Pin Campaign" } else { "Unpin Campaign" }).icon(Icon::Pin),
             RowAction::Rename => MenuItem::new(RENAME).icon(Icon::Edit).key(Some(app_state::keys::RENAME_KEY)),
             RowAction::ChangeFlag => MenuItem::new(CHANGE_FLAG).icon(Icon::Flag),
@@ -49,6 +48,59 @@ impl RowAction {
 pub enum Failure {
     Unreadable,
     Gone,
+    Choose,
+    Check,
+    Download,
+    Reopen,
+    Updates,
+}
+
+impl Failure {
+    pub fn of(app: &App, why: &str, gone: bool) -> Self {
+        use app_base::chrome_host::{DEVELOPMENT_BUILD, NEWER_FORMAT, NOT_A_RECORDING as INVALID, WRONG_FILE_TYPE};
+        use app_state::update::{Offer, Updating};
+        match why {
+            _ if gone => Self::Gone,
+            INVALID | WRONG_FILE_TYPE | DEVELOPMENT_BUILD => Self::Choose,
+            NEWER_FORMAT => match app.update().state() {
+                Updating::Idle | Updating::NoStableRelease | Updating::CheckFailed { .. } | Updating::UpToDate { .. } => Self::Check,
+                Updating::Available { offer: Offer::Update, .. } | Updating::DownloadFailed { offer: Offer::Update, .. } => Self::Download,
+                Updating::Downloaded { offer: Offer::Update, .. } | Updating::InstallFailed { offer: Offer::Update, .. } => Self::Reopen,
+                _ => Self::Updates,
+            },
+            _ => Self::Unreadable,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unreadable => crate::chrome::TRY_AGAIN,
+            Self::Gone => "Locate file…",
+            Self::Choose => "Choose a replay…",
+            Self::Check => crate::update_entry::CHECK,
+            Self::Download => "Download update",
+            Self::Reopen => "Update and reopen",
+            Self::Updates => "View updates",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::Gone | Self::Choose => Icon::Folder,
+            Self::Unreadable | Self::Check | Self::Download | Self::Reopen | Self::Updates => Icon::Refresh,
+        }
+    }
+
+    pub fn act(self, role: Role) -> Act {
+        match self {
+            Self::Unreadable => Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)),
+            Self::Gone | Self::Choose => Act::PickRecording { replace_failed: Some(role) },
+            Self::Check => Act::app(AppEvent::Update(app_state::update::UpdateEvent::Check)),
+            Self::Download => Act::app(AppEvent::Update(app_state::update::UpdateEvent::Download)),
+            Self::Reopen => Act::UpdateAndReopen(role),
+            Self::Updates => Act::app(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::About))),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +121,9 @@ pub fn actions(row: &Row, busy: bool) -> Vec<RowAction> {
     let mut out = Vec::new();
     if let (Some(failure), Some(_)) = (row.failed, row.role) {
         out.push(RowAction::Recover(failure));
+        if failure == Failure::Gone {
+            out.push(RowAction::Remove);
+        }
     }
     if let Some(pinned) = row.pinned {
         out.push(RowAction::Pin(!pinned));
@@ -179,7 +234,7 @@ pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::head
         let out = kit_ui::context_menu(ctx, kit, menu_id(), AnchorRect::of(anchor), CAMPAIGN_ACTIONS, &items);
         if let Some(action) = out.chosen.and_then(|at| offered.get(at).copied()) {
             match (action, row.role, row.recording.clone()) {
-                (RowAction::Recover(failure), Some(role), _) => acts.push(Act::app(AppEvent::Campaign(role, crate::chrome::open_recovery(failure == Failure::Gone).1))),
+                (RowAction::Recover(failure), Some(role), _) => acts.push(failure.act(role)),
                 (RowAction::Pin(pin), _, Some(recording)) => acts.push(Act::app(AppEvent::Note(app_state::session::NoteEdit::Pin(recording, row.path, pin)))),
                 (RowAction::Rename, ..) => begin_rename(ctx, &row),
                 (RowAction::ChangeFlag, _, Some(_)) => {
@@ -187,7 +242,7 @@ pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::head
                     kit_ui::popover_open(ctx, flag_popover_id(), None);
                 }
                 (RowAction::ShownFlag, _, Some(recording)) => acts.push(Act::app(AppEvent::Edits(EditsEvent::Do(Job::Flag { recording, tag: None })))),
-                (RowAction::Unload, Some(role), _) => acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Close))),
+                (RowAction::Remove | RowAction::Unload, Some(role), _) => acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Close))),
                 _ => {}
             }
         }
@@ -272,12 +327,10 @@ mod tests {
         assert_eq!(actions(&Row { shown: true, ..open.clone() }, false), [Rename, ChangeFlag, Unload]);
         assert_eq!(actions(&Row { shown: true, flagged: true, ..open }, false), [Rename, ChangeFlag, ShownFlag, Unload], "the shown country's flag is offered only while a flag is chosen");
         assert_eq!(actions(&Row { role: Some(Role(1)), failed: Some(Failure::Unreadable), ..row() }, false), [Recover(Failure::Unreadable), Rename], "a campaign that failed to open can be tried again");
-        assert_eq!(actions(&Row { role: Some(Role(1)), failed: Some(Failure::Gone), ..row() }, false), [Recover(Failure::Gone)], "a file that is not there any more can only leave the list, never be tried again or renamed");
-        for failure in [Failure::Unreadable, Failure::Gone] {
-            let (label, event) = crate::chrome::open_recovery(failure == Failure::Gone);
-            let (shown, recover) = crate::chrome::open_failure("why", failure == Failure::Gone);
-            assert_eq!((shown.action, &recover), (Some(label), &event), "the row and its menu offer one remedy from one source");
-            assert_eq!(Recover(failure).item().label, label);
+        assert_eq!(actions(&Row { role: Some(Role(1)), failed: Some(Failure::Gone), ..row() }, false), [Recover(Failure::Gone), Remove]);
+        for failure in [Failure::Unreadable, Failure::Gone, Failure::Choose, Failure::Check, Failure::Download, Failure::Reopen, Failure::Updates] {
+            let shown = crate::chrome::open_failure("why", failure);
+            assert_eq!(shown.action, Some(Recover(failure).item().label));
         }
         assert_eq!(actions(&Row { role: Some(Role(1)), opening: true, ..row() }, false), [], "nothing is renamed while it opens");
     }

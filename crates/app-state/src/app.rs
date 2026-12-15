@@ -331,7 +331,7 @@ impl App {
         };
         let on = pages.place();
         let mut app = App {
-            location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
+            location: Location::Map,
             campaigns: Campaigns::default(),
             library: Library::default(),
             edits: Edits::default(),
@@ -382,10 +382,13 @@ impl App {
             effects.extend(app.library.step(LibraryEvent::SetFolder(folder)).effects().into_iter().map(AppEffect::Library));
         }
         let last = app.notes.value().last.clone();
+        if !start.content_ready && (start.launch.is_some() || last.is_some()) {
+            app.location = Location::Analytics;
+        }
         match (start.launch, last) {
             (Some(launch), _) => effects.extend(app.step(AppEvent::Launch(Box::new(launch))).effects()),
             (None, Some(last)) => {
-                if !matches!(last.location, Location::Settings(_)) {
+                if start.content_ready && !matches!(last.location, Location::Settings(_)) {
                     app.location = last.location;
                 }
                 effects.extend(app.step(AppEvent::Load(last.path)).effects());
@@ -1004,6 +1007,12 @@ impl App {
                 outcome.map(|effect| AppEffect::Campaign(role, effect))
             }
             AppEvent::Open(path) => {
+                if self.location == Location::Map && self.campaigns.shown().is_none() {
+                    let folders = self.folders();
+                    if folders.game.is_none() || folders.user.is_none() {
+                        self.location = Location::Analytics;
+                    }
+                }
                 let (role, loaded) = self.campaigns.load(path);
                 let shown = self.campaigns.show(role);
                 match (loaded, shown) {
@@ -1367,10 +1376,12 @@ impl App {
             }
             AppEvent::FoldersChecked { token, refused } => {
                 let Some((_, folders)) = self.asked.take_if(|(asked, _)| *asked == token) else { return Outcome::Ignored(Ignored::Stale) };
+                let about = crate::notice::About::Fact(FOLDER_REFUSED.into());
                 if let Some(why) = refused {
-                    self.notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(FOLDER_REFUSED.into()), text: why, dismissal: crate::notice::Dismissal::ByUser }));
+                    self.notices.step(NoticeEvent::Raise(Notice { about, text: why, dismissal: crate::notice::Dismissal::ByUser }));
                     return Outcome::none();
                 }
+                self.notices.step(NoticeEvent::Dismiss(about));
                 let mut next = self.settings.value().clone();
                 let before = next.folders.clone();
                 let chosen = |aside: &mut Option<PathBuf>, was: &Option<PathBuf>, now: &Option<PathBuf>| {
@@ -1499,12 +1510,25 @@ impl App {
         }
     }
 
-    pub fn compare(&self) -> Option<Compare> {
-        let read = self.pages.placements().iter().filter_map(|placement| match placement.reads {
+    fn compared_roles(&self) -> BTreeSet<Role> {
+        self.pages.placements().iter().filter_map(|placement| match placement.reads {
             Reads::Role(role) => Some(role),
             Reads::Shown => None,
-        });
-        self.comparing(read.collect::<BTreeSet<Role>>())
+        }).collect()
+    }
+
+    pub fn compare(&self) -> Option<Compare> {
+        self.comparing(self.compared_roles())
+    }
+
+    pub fn history_destination(&self, branch: &crate::session::Branch) -> Option<i32> {
+        let hour = self.sample()?.hour();
+        if (branch.extent.first..=branch.extent.last).contains(&hour) {
+            return None;
+        }
+        let shown = self.campaigns.shown_role()?;
+        let axis = self.compare_with(shown, branch, self.compared_roles()).axis();
+        (!(axis.first..=axis.last).contains(&hour)).then_some(branch.extent.first)
     }
 
     pub fn read_by(&self, reads: Reads) -> Option<(&crate::session::Branch, Option<i32>)> {
@@ -1516,9 +1540,13 @@ impl App {
 
     fn comparing(&self, roles: impl IntoIterator<Item = Role>) -> Option<Compare> {
         let (shown, (_, branch)) = (self.campaigns.shown_role()?, self.campaigns.shown()?);
+        Some(self.compare_with(shown, branch, roles))
+    }
+
+    fn compare_with(&self, shown: Role, branch: &crate::session::Branch, roles: impl IntoIterator<Item = Role>) -> Compare {
         let alignment = self.pages.document().page(self.pages.shown()).map(|page| page.layout().alignment.clone()).unwrap_or_default();
         let compared: Vec<(Role, &crate::session::Branch)> = roles.into_iter().filter_map(|role| self.campaigns.slot(role).and_then(Slot::shown).map(|(_, branch)| (role, branch))).collect();
-        Some(Compare::new(&alignment, (shown, branch), compared))
+        Compare::new(&alignment, (shown, branch), compared)
     }
 
     fn carried(&self, id: PlacementId, change: Change) -> Change {
@@ -2031,10 +2059,17 @@ impl App {
 
     fn follow_settings(&mut self, before: &Settings, effects: &mut Vec<AppEffect>) {
         let now = self.settings.value().clone();
-        let recordings = self.folders().recordings;
-        if recordings != self.session.over(&before.folders.without(&self.set_aside)).recordings {
-            let event = recordings.map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
+        let folders = self.folders();
+        let previous = self.session.over(&before.folders.without(&self.set_aside));
+        if folders.recordings != previous.recordings {
+            let event = folders.recordings.map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
             effects.extend(self.library.step(event).effects().into_iter().map(AppEffect::Library));
+        }
+        if (folders.game != previous.game || folders.user != previous.user)
+            && matches!(self.map.state(), crate::map::MapView::Failed { .. })
+        {
+            let key = self.map_key();
+            effects.extend(self.map.step(MapEvent::Retry).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
         }
         if now.channel != before.channel {
             effects.extend(self.update.step(UpdateEvent::ChannelChanged).effects().into_iter().map(AppEffect::Update));
