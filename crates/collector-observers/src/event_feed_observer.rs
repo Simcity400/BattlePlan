@@ -2043,6 +2043,24 @@ impl StagingTest {
             .unwrap()
             .unwrap();
     }
+    pub(crate) fn seal(&self, hour: i32) -> crate::event_feed_history::Prepared {
+        let mut snapshot = Snapshot::new(0);
+        self._owner
+            .worker(Role::BoundarySeal, |store| {
+                store.seal(
+                    &mut snapshot,
+                    crate::event_feed_history::OwnerBoundary {
+                        generation: 1,
+                        read_hour: hour,
+                        coverage: replay_data::event_feed_rows::EventFeedCoverage::Complete,
+                        failure: None,
+                    },
+                )
+            })
+            .unwrap()
+            .unwrap();
+        snapshot.prepare_pack().unwrap()
+    }
     pub(crate) fn failure(&self) -> (Option<&'static str>, u64) {
         let store = unsafe { &*self._owner.store.get() };
         (store.failure_for_test(), store.rejected_for_test())

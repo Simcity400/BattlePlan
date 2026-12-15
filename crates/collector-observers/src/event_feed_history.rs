@@ -1580,6 +1580,7 @@ impl Store {
             && let Some(reason) = self.failure.take()
         {
             if self.failure_revision > self.sealed_revision {
+                self.revoke_retained_baselines();
                 self.closing = Some((reason, self.entries.len()));
             } else {
                 self.first_interval = true;
