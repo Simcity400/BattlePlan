@@ -565,7 +565,6 @@ fn read_sum(model: &TimeChartModel, read: &TimeChartModel, said: &[(&RowKey, Sai
 fn with_share(row: TipRow, share: &str) -> TipRow {
     let value = match row.value {
         TipValue::Figure(figure) => TipValue::Figure(format!("{share} \u{b7} {figure}")),
-        TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("{share} \u{b7} {figure}"), reason, bound },
         other => other,
     };
     TipRow { value, ..row }
@@ -577,8 +576,6 @@ fn fact_rows(model: &TimeChartModel, line: &str, hour: i32, indent: bool) -> imp
 
 pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recorded.";
 pub const PART_UNREAD: &str = "A part of this layer is not recorded at this hour.";
-pub const UNHELD_AT_HOUR: &str = "Nothing of this part is held at this hour.";
-pub const PART_RANGED: &str = "This layer adds parts known here only as ranges; its value waits for the hour's exact readings.";
 
 fn part_rows(model: &TimeChartModel, paints: &crate::paints::Paints, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
     let parts: Vec<&RowKey> = model.parts_of(key).filter(|part| !matches!(model.answer(part, hour), None | Some(Answer::Absent { .. }))).collect();
@@ -601,7 +598,7 @@ fn part_rows(model: &TimeChartModel, paints: &crate::paints::Paints, key: &RowKe
                 (Some(v), _) if v == Fixed::ZERO => return None,
                 (Some(v), _) => TipRow::of(name, &formatted(&Value::known(v), model)),
                 (None, [one]) if one.range => TipRow::of(name, &one.text),
-                (None, _) if said.iter().any(|s| s.range) => TipRow::new(name, TipValue::Pending(widget_core::value::Reason::from(PART_RANGED))),
+                (None, _) if said.iter().any(|s| s.range) => TipRow::new(name, TipValue::Pending),
                 (None, _) => TipRow::of(name, &formatted(&Value::NotRecorded(widget_core::value::Reason::new(PART_UNREAD).expect("fixed reason")), model)),
             };
             Some(TipRow { indent: true, hour: at, ..row.swatch(paint) })
@@ -610,7 +607,6 @@ fn part_rows(model: &TimeChartModel, paints: &crate::paints::Paints, key: &RowKe
 }
 
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
-pub const OUTSIDE: &str = "Not a country in this time.";
 pub const MARKERS: &str = "Events";
 
 fn month_row(model: &TimeChartModel, label: impl Into<String>, value: &Value, short: Option<&'static str>) -> TipRow {
@@ -651,7 +647,7 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     let annual = m.columns == months::Columns::Years && !s.folded();
     let cols = &m.cols[s.cols.0..=s.cols.1];
     if cols.iter().all(|c| c.outside) {
-        let rows = model.keys().map(|key| TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable(widget_core::value::Reason::from(OUTSIDE))).swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned())).collect();
+        let rows = model.keys().map(|key| TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable).swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned())).collect();
         return Some(Tooltip::new(title, None, rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)));
     }
     if annual {
@@ -720,7 +716,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         .enumerate()
         .map(|(i, (key, s))| {
             let row = match shares.as_ref().and_then(|(parts, _)| parts[i].as_deref()) {
-                _ if unheld(key) => TipRow::new(s.name.drawn.clone(), TipValue::NotApplicable(widget_core::value::Reason::from(UNHELD_AT_HOUR))),
+                _ if unheld(key) => TipRow::new(s.name.drawn.clone(), TipValue::NotApplicable),
                 Some(share) => with_share(s.row(), share),
                 None => s.row(),
             };

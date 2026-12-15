@@ -70,6 +70,10 @@ pub fn text_of(t: &TextValue) -> Formatted {
     format_text(t, &FormatOptions::default())
 }
 
+fn in_part(t: &TextValue) -> bool {
+    matches!(t, TextValue::Partial { .. })
+}
+
 pub fn date_of(v: &Value) -> Formatted {
     let Some(text) = v.measured().and_then(|f| i32::try_from(f.trunc()).ok()).and_then(|h| widget_data::Text::new(format_date_time(h)).ok()) else {
         return widget_data::fact::printed(v, &Format::Integer);
@@ -106,6 +110,7 @@ pub struct Item<'a> {
     signed: bool,
     count: Option<u32>,
     word: Option<&'a str>,
+    in_part: bool,
     text: OnceCell<Formatted>,
 }
 
@@ -128,7 +133,7 @@ fn counted(mut f: Formatted, count: u32) -> Formatted {
 
 impl<'a> Item<'a> {
     fn new(field: Field, label: impl Into<Cow<'a, str>>, of: Of<'a>) -> Self {
-        Item { field, label: label.into(), of, signed: false, count: None, word: None, text: OnceCell::new() }
+        Item { field, label: label.into(), of, signed: false, count: None, word: None, in_part: false, text: OnceCell::new() }
     }
 
     fn worded(mut self, word: Option<&'a str>) -> Self {
@@ -145,7 +150,7 @@ impl<'a> Item<'a> {
     }
 
     fn word(field: Field, label: impl Into<Cow<'a, str>>, word: &str) -> Self {
-        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None })
+        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned() })
     }
 
     pub fn value(&self) -> Option<&Value> {
@@ -166,6 +171,20 @@ impl<'a> Item<'a> {
         match &self.of {
             Of::Rate(s) => s.fraction(),
             _ => None,
+        }
+    }
+
+    fn read_in_part(mut self, on: bool) -> Self {
+        self.in_part = on;
+        self
+    }
+
+    pub fn partial(&self) -> bool {
+        self.in_part
+            || match &self.of {
+            Of::Figure(f) => matches!(f.value(), Value::Partial { .. }),
+            Of::Rate(s) => matches!(s.value(), Value::Partial { .. }),
+            Of::Ready(_) => false,
         }
     }
 
@@ -267,8 +286,7 @@ pub const DIFFERENCE: &str = "Difference";
 fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
     match (TipValue::of(value.text()), TipValue::of(of.text())) {
         (TipValue::Figure(a), TipValue::Figure(b)) => Some(TipValue::Figure(format!("{a} of {b}"))),
-        (TipValue::Partial { figure, reason, bound }, TipValue::Figure(b)) => Some(TipValue::Partial { figure: format!("{figure} of {b}"), reason, bound }),
-        (none @ TipValue::NotApplicable(_), TipValue::Figure(_)) => Some(none),
+        (none @ TipValue::NotApplicable, TipValue::Figure(_)) => Some(none),
         _ => None,
     }
 }
@@ -276,7 +294,6 @@ fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
 fn under(row: TipRow) -> TipRow {
     let value = match row.value {
         TipValue::Figure(b) => TipValue::Figure(format!("of {b}")),
-        TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("of {figure}"), reason, bound },
         other => other,
     };
     TipRow { label: String::new(), value, indent: true, ..row }
@@ -290,7 +307,7 @@ fn list_text(items: &[Item<'_>], partial: Option<&Reason>, word: Option<&str>) -
     if let Some(r) = partial {
         widget_data::missing::met_reason(r, None);
     }
-    Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None }
+    Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken }
 }
 
 pub fn inapplicable(look: &super::model::Look) -> &str {
@@ -319,8 +336,8 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
         _ if heading => Shape::Blank,
         TableCell::Blank if look.kind == Kind::Mark => {
             let unmarked = match look.inapplicable.as_deref() {
-                Some(word) => Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None },
-                None => Formatted { look: Look::NotApplicable, drawn: String::new(), unabbreviated: String::new(), exact: String::new(), spoken: String::new(), reason: Some(Reason::new(NO_MARK).expect("a fixed reason")) },
+                Some(word) => Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned() },
+                None => Formatted { look: Look::NotApplicable, drawn: String::new(), unabbreviated: String::new(), exact: String::new(), spoken: String::new() },
             };
             Shape::Text { value: Item::ready(Field::Value, label, unmarked), note: None, who: None, status: None }
         }
@@ -349,14 +366,14 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
                 band: f.band,
             }))
         }
-        TableCell::Text(t, note) => Shape::Text { value: Item::ready(Field::Value, label, text_of(t)).worded(word), note: note.as_ref().map(|n| Item::word(Field::Note, "", n.as_str())), who: None, status: None },
+        TableCell::Text(t, note) => Shape::Text { value: Item::ready(Field::Value, label, text_of(t)).worded(word).read_in_part(in_part(t)), note: note.as_ref().map(|n| Item::word(Field::Note, "", n.as_str())), who: None, status: None },
         TableCell::Who(w) => {
             art.extend(w.art.as_ref().and_then(unseen).map(|n| (Field::Art(0), n)));
-            Shape::Text { value: Item::ready(Field::Value, label, name_of(&w.name)), note: w.note.as_ref().map(|n| Item::word(Field::Note, "", n.as_str())), who: Some(w), status: None }
+            Shape::Text { value: Item::ready(Field::Value, label, name_of(&w.name)).read_in_part(in_part(&w.name)), note: w.note.as_ref().map(|n| Item::word(Field::Note, "", n.as_str())), who: Some(w), status: None }
         }
-        TableCell::Status(s) => Shape::Text { value: Item::ready(Field::Value, label, text_of(&s.word)).worded(word), note: None, who: None, status: Some(s) },
+        TableCell::Status(s) => Shape::Text { value: Item::ready(Field::Value, label, text_of(&s.word)).worded(word).read_in_part(in_part(&s.word)), note: None, who: None, status: Some(s) },
         TableCell::Flags(FlagList::Listed(list, partial)) => {
-            let items: Vec<Item<'a>> = list.iter().enumerate().map(|(k, w)| Item::ready(Field::Item(k as u32), label, name_of(&w.name))).collect();
+            let items: Vec<Item<'a>> = list.iter().enumerate().map(|(k, w)| Item::ready(Field::Item(k as u32), label, name_of(&w.name)).read_in_part(in_part(&w.name))).collect();
             for (k, w) in list.iter().enumerate() {
                 let name = match &w.art {
                     Some(a) => unseen(a),
@@ -382,7 +399,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
             Shape::List(Listed { list: Item::ready(Field::Value, label, list_text(&items, partial.as_ref(), word)), items, arts: list.iter().map(|i| Some(&i.art)).collect(), icons: true })
         }
         TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => Shape::Absent(Item::figure(Field::Value, label, v, format).worded(word)),
-        TableCell::Hour(v) => Shape::Date(Item::ready(Field::Value, if label.is_empty() { DATE } else { label }, date_of(v)).worded(word), v),
+        TableCell::Hour(v) => Shape::Date(Item::ready(Field::Value, if label.is_empty() { DATE } else { label }, date_of(v)).worded(word).read_in_part(matches!(v, Value::Partial { .. })), v),
         TableCell::WinRate(w) => Shape::WinRate {
             won: Item::figure(Field::Won, WON, &w.won, format),
             lost: Item::figure(Field::Lost, LOST, &w.lost, format),
@@ -531,7 +548,7 @@ impl CellFacts<'_> {
 
     pub fn tip_rows(&self, focus: bool, title: &str, whole: bool) -> Vec<TipRow> {
         let tone = |r: TipRow| if focus { r.strong() } else { r };
-        let said = |i: &Item<'_>| !whole || i.text().reason.is_some() || i.text().look.is_missing();
+        let said = |i: &Item<'_>| !whole || i.partial() || i.text().look.is_missing();
         let row = |i: &Item<'_>| said(i).then(|| i.row());
         let note = |i: &Item<'_>| said(i).then(|| TipRow { indent: i.label.is_empty(), ..i.row() });
         let mut rows = Vec::new();
@@ -582,7 +599,7 @@ impl CellFacts<'_> {
 
 pub fn rank_row(rank: u32, unranked: Option<&str>) -> Option<TipRow> {
     match (rank, unranked) {
-        (_, Some(why)) => Some(TipRow::new(RANK, TipValue::NotApplicable(Reason::from(why)))),
+        (_, Some(_)) => Some(TipRow::new(RANK, TipValue::NotApplicable)),
         (0, None) => None,
         (n, None) => Some(TipRow::new(RANK, TipValue::Figure(n.to_string()))),
     }

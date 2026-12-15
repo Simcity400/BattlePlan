@@ -76,7 +76,7 @@ mod tests {
             assert!(check(&bad, &cell, &defs).is_err(), "{bad}");
         }
         let envelope = json!({ "$ref": "#/$defs/Envelope" });
-        assert!(check(&json!({ "schemaVersion": 1, "ok": false, "command": "x", "error": { "code": "a", "class": "usage", "message": "m" } }), &envelope, &defs).is_ok());
-        assert!(check(&json!({ "schemaVersion": 1, "ok": false, "command": "x", "error": { "code": "a", "class": "oops", "message": "m" } }), &envelope, &defs).is_err(), "error classes are closed");
+        assert!(check(&json!({ "schemaVersion": 2, "ok": false, "command": "x", "error": { "code": "a", "class": "usage", "message": "m" } }), &envelope, &defs).is_ok());
+        assert!(check(&json!({ "schemaVersion": 2, "ok": false, "command": "x", "error": { "code": "a", "class": "oops", "message": "m" } }), &envelope, &defs).is_err(), "error classes are closed");
     }
 }

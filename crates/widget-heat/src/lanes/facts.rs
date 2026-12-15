@@ -20,7 +20,7 @@ pub const UNCOVERED: &str = "Not recorded at this hour";
 pub use crate::legend::IDLE;
 
 pub fn idle_tip() -> widget_core::tooltip::TipValue {
-    widget_core::tooltip::TipValue::NotApplicable(widget_core::value::Reason::from("no run covers this hour"))
+    widget_core::tooltip::TipValue::NotApplicable
 }
 pub const NOW: &str = "Now";
 pub const OTHERS: &str = "Others";
@@ -141,12 +141,11 @@ impl TileFacts<'_> {
             Said::Parts(parts, _) => {
                 let Some((part, _)) = self.lead(hidden) else {
                     let missing = parts.iter().find(|p| p.visible(hidden));
-                    return TipRow::new(label, missing.map_or_else(|| TipValue::NotRecorded(UNCOVERED.into()), |p| TipValue::of(p.share.text())));
+                    return TipRow::new(label, missing.map_or_else(|| TipValue::NotRecorded, |p| TipValue::of(p.share.text())));
                 };
                 let named = |figure: String| format!("{} {figure}", part.label);
                 let value = match TipValue::of(part.share.text()) {
                     TipValue::Figure(figure) => TipValue::Text(named(figure)),
-                    TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: named(figure), reason, bound },
                     other => other,
                 };
                 let mut row = TipRow::new(label, value);

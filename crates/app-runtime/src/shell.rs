@@ -4082,6 +4082,12 @@ impl Shell {
         egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
     }
 
+    pub(crate) fn hover_lines(&self) -> Option<(widget_core::Tooltip, Vec<(String, String)>)> {
+        let (tip, ..) = self.tooltips().into_iter().next()?;
+        let lines = self.chrome.card_printed(&tip);
+        Some((tip, lines))
+    }
+
     fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)> {
         self.dashboard
             .tooltips()
@@ -6523,6 +6529,8 @@ impl Shell {
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
             self.pool.run(
                 move || {
+                    let _unheld = reader.unheld.enter();
+                    let _within = widget_core::missing::within(title);
                     let (handle, facts, links) = crate::details::reader::run(&job, || reader.native().live(branch));
                     Done::ReaderWindow { id, ticket, handle, facts, links }
                 },

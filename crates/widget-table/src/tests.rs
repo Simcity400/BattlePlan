@@ -929,7 +929,7 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("", ""), "a reading that does not apply is blank, never an app word, on a parent row that holds readings of its own too");
     assert!(d.layout.placed.iter().flat_map(texts).all(|t| t != "\u{2014}"), "and no cell draws the dash of a reading not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Cell(RowKey::from("a"), std::sync::Arc::from("terms"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Terms" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "A white peace has no terms")), "its hover keeps the reason: {tip:?}");
+    assert!(tip.rows.iter().any(|r| r.label == "Terms" && matches!(&r.value, TipValue::NotApplicable)) && tip.rows.iter().all(|r| !r.value.printed().0.contains("white peace")), "its hover says the column's word, never the reason: {tip:?}");
     let conference = d.layout.placed(&RowKey::from("b")).unwrap();
     assert_eq!(cell_of(conference, column("Company")).spoken, "", "a mark column's cell with no mark is blank");
     assert_eq!(cell_of(conference, column("Priority")).spoken, "Default", "and a mark column that names its word says it, and is not hidden though no row has a mark");
@@ -948,7 +948,7 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     assert!(!foot.text().contains("Not Recorded") && !foot.text().contains(unheld), "the foot never says a column is missing: {foot:?}");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).expect("a row with hidden columns has a card");
     assert!(!tip.rows.iter().any(|r| r.label == "Soft Attack"), "a row's hover leaves a folded column to Widget Settings, which already says it: {:?}", tip.rows);
-    assert!(tip.rows.iter().any(|r| r.label == "Cooldown" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "Not on cooldown")), "and a hidden column's that does not apply: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Cooldown" && matches!(&r.value, TipValue::NotApplicable) && !r.value.printed().0.contains(" is ")), "and a hidden column's that does not apply: {:?}", tip.rows);
     assert!(!tip.rows.iter().any(|r| r.label == "Target"), "a column whose word for not applying is empty says nothing on hover either, folded or not: {:?}", tip.rows);
     let reading = TableFamily::drawn(&m, &d.layout);
     let said = |fact: &str| reading.iter().find(|x| &*x.subject == "b" && x.fact == fact).map(|x| x.shown);

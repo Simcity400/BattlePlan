@@ -172,7 +172,6 @@ pub struct Formatted {
     pub unabbreviated: String,
     pub exact: String,
     pub spoken: String,
-    pub reason: Option<Reason>,
 }
 
 impl Formatted {
@@ -1008,28 +1007,27 @@ fn met(reason: &Reason, options: &FormatOptions<'_>) {
     }
 }
 
-fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted {
+fn missing(look: Look, drawn: &str, spoken: &str) -> Formatted {
     Formatted {
         look,
         drawn: drawn.to_owned(),
         unabbreviated: drawn.to_owned(),
         exact: drawn.to_owned(),
         spoken: spoken.to_owned(),
-        reason: Some(reason.clone()),
     }
 }
 
 fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
     met(reason, options);
-    missing(Look::NotRecorded, BLANK_VALUE, BLANK_VALUE, reason)
+    missing(Look::NotRecorded, BLANK_VALUE, BLANK_VALUE)
 }
 
-fn not_applicable(reason: &Reason) -> Formatted {
-    missing(Look::NotApplicable, BLANK_VALUE, BLANK_VALUE, reason)
+fn not_applicable(_: &Reason) -> Formatted {
+    missing(Look::NotApplicable, BLANK_VALUE, BLANK_VALUE)
 }
 
-fn pending(reason: &Reason) -> Formatted {
-    missing(Look::Pending, BUSY, PENDING_SPOKEN, reason)
+fn pending() -> Formatted {
+    missing(Look::Pending, BUSY, PENDING_SPOKEN)
 }
 
 fn figure(look: Look, (drawn, unabbreviated): (String, String), exact: String, partial: Option<(&Reason, &FormatOptions<'_>)>) -> Formatted {
@@ -1042,7 +1040,6 @@ fn figure(look: Look, (drawn, unabbreviated): (String, String), exact: String, p
         unabbreviated,
         spoken: exact.clone(),
         exact,
-        reason: partial.map(|(reason, _)| reason.clone()),
     }
 }
 
@@ -1079,7 +1076,7 @@ pub fn format_value(
         }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
-        Value::Pending(reason) => pending(reason),
+        Value::Pending(_) => pending(),
     })
 }
 
@@ -1127,7 +1124,7 @@ pub fn format_share_value(
         }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
-        Value::Pending(reason) => pending(reason),
+        Value::Pending(_) => pending(),
     })
 }
 
@@ -1147,13 +1144,13 @@ pub fn format_text(value: &TextValue, options: &FormatOptions<'_>) -> Formatted 
         ),
         TextValue::NotRecorded(reason) => not_recorded(reason, options),
         TextValue::NotApplicable(reason) => not_applicable(reason),
-        TextValue::Pending(reason) => pending(reason),
+        TextValue::Pending(_) => pending(),
     }
 }
 
 pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
     match tag.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason },
+        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned() },
         _ => name,
     }
 }

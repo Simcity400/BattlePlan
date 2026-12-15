@@ -348,7 +348,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 if let Some(per) = spec.per_unit.as_deref() {
                     let avg = match facts::ratio(&s.value, units, spec.unit.as_deref()) {
                         Some(text) => TipValue::Figure(text),
-                        None => TipValue::NotRecorded(widget_core::value::Reason::from("no average for this part")),
+                        None => TipValue::NotRecorded,
                     };
                     rows.push(TipRow::new(per, avg));
                 }
@@ -371,8 +371,8 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 let tree = Tree::of(&model.rows);
                 while let Some(k) = level::sole(model, &tree, at) {
                     at = k;
-                    if let Some(widget_core::TextValue::NotRecorded(why)) = level::name_of(&model.rows, k) {
-                        rows.push(TipRow::new(BREAKDOWN, TipValue::NotRecorded(why.clone())));
+                    if let Some(widget_core::TextValue::NotRecorded(_)) = level::name_of(&model.rows, k) {
+                        rows.push(TipRow::new(BREAKDOWN, TipValue::NotRecorded));
                         break;
                     }
                 }

@@ -35,7 +35,7 @@ fn the_program_reads_a_recorded_table_as_json_and_csv() {
     let first = cli(&["data", "read", &recording, "world.factories", "--hour", "30"]);
     assert!(first.status.success(), "{:?}: {}", first.status, text(&first.stdout));
     let json = envelope(&first);
-    assert_eq!((json["schemaVersion"].as_u64(), json["ok"].as_bool(), json["command"].as_str()), (Some(1), Some(true), Some("data read")));
+    assert_eq!((json["schemaVersion"].as_u64(), json["ok"].as_bool(), json["command"].as_str()), (Some(u64::from(app_agent::SCHEMA_VERSION)), Some(true), Some("data read")));
     let result = &json["result"];
     let built = result["columns"].as_array().unwrap().iter().position(|column| column["key"] == "military.built").expect("military.built is a column") + 2;
     let rows = result["readings"][0]["rows"].as_array().expect("a reading at the hour asked");
