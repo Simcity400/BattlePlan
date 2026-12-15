@@ -227,12 +227,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let mut b = BarsBuilder::shares(hour, "Mines", mines_format(), &part_specs);
     b.unit("Mines");
     if entries.is_empty() {
-        let why = match labels.names_of(chosen_tags).filter(|_| filtered) {
-            Some(names) => names,
-            None if filtered => CHOSEN_COUNTRIES.to_owned(),
-            None => EVERY_COUNTRY.to_owned(),
-        };
-        b.empty_because(NO_MINEFIELDS, &why);
+        b.empty(NO_MINEFIELDS);
     }
     if unranked && !by_name {
         b.unranked(UNRANKED_WHY);
@@ -381,12 +376,12 @@ mod tests {
         assert_eq!(picked.rows.cell(0, whole_col), &Cell::Value(Value::Zero), "an idle chosen region holds a known zero");
         assert_eq!(picked.rows.cell(0, picked.rows.column(col::READOUT).unwrap()), &Cell::Text(TextValue::Known(Text::new("0 mines").unwrap())));
 
-        let said = |model: &Valid<BarsModel>| model.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string)));
+        let said = |model: &Valid<BarsModel>| model.spec.0.empty.as_ref().map(|e| e.label().to_owned());
         let none_laid = project(&options, &State::new(Table::new(table_columns(&[1, 2]))), &Population::default(), &beside, 10).unwrap();
-        assert_eq!(said(&none_laid), Some((NO_MINEFIELDS.to_owned(), Some(EVERY_COUNTRY.to_owned()))), "a complete reading with no mines names what there is none of and its scope, and nothing of the hour: a stamped model holds for every hour");
+        assert_eq!(said(&none_laid), Some(NO_MINEFIELDS.to_owned()), "a complete reading with no mines says what there is none of");
         let unchosen_opts = MINEFIELDS.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KQC")]))]).unwrap();
         let unchosen = project(&unchosen_opts, &state, &Population::default(), &beside, 10).unwrap();
-        assert_eq!((unchosen.rows.len(), said(&unchosen)), (0, Some((NO_MINEFIELDS.to_owned(), Some(CHOSEN_COUNTRIES.to_owned())))), "mines outside the chosen countries are out of scope, and the scope says so");
+        assert_eq!((unchosen.rows.len(), said(&unchosen)), (0, Some(NO_MINEFIELDS.to_owned())), "mines outside the chosen countries are out of scope");
         assert_eq!(said(&model), None, "a view with mines has no empty state");
 
         let empty_beside = Beside::NONE;

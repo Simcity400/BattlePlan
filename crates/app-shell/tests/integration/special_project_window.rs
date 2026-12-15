@@ -23,7 +23,7 @@ fn shown_text(value: &TipValue) -> String {
     match value {
         TipValue::Text(text) | TipValue::Figure(text) => text.clone(),
         TipValue::Partial { figure, .. } => figure.clone(),
-        _ => widget_core::missing::DASH.to_owned(),
+        _ => widget_core::missing::BLANK_VALUE.to_owned(),
     }
 }
 
@@ -100,8 +100,8 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(facts.title, name, "the title is the dashboard's project name");
     let cell = |column: &str| state.table.cell(row, state.table.column(column).unwrap()).clone();
     let text_cell = |column: &str| match cell(column) {
-        widget_core::model::Cell::Text(text) => text.text().map_or_else(|| widget_core::missing::DASH.to_owned(), |text| text.as_str().to_owned()),
-        _ => widget_core::missing::DASH.to_owned(),
+        widget_core::model::Cell::Text(text) => text.text().map_or_else(|| widget_core::missing::BLANK_VALUE.to_owned(), |text| text.as_str().to_owned()),
+        _ => widget_core::missing::BLANK_VALUE.to_owned(),
     };
     assert_eq!(one(&facts, projects::STATE), text_cell(native_research::projects::COL_STATE));
     assert_eq!(one(&facts, projects::SCIENTIST), text_cell(native_research::projects::COL_SCIENTIST));
@@ -123,7 +123,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(shown_text(&facts.rows[earliest].value), "Lens Choice · Wide Lens");
     let output = &facts.rows[current + 1..earlier];
     assert!(
-        output.iter().any(|row| row.label == "Political power +1.0") && output.iter().all(|row| row.label != projects::WITHHELD && row.label != projects::OUTPUT),
+        output.iter().any(|row| row.label == "Political power +1.0") && output.iter().all(|row| row.label != projects::OUTPUT),
         "the iteration's output is its chosen option's recorded effect, read at the iteration's own hour, where the project's slice read proves the choice: {output:?}"
     );
     let refused = &facts.rows[earliest + 1];

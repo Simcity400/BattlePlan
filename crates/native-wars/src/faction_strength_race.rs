@@ -14,7 +14,6 @@ use crate::factions::FACTION_NAMES;
 const NO_FACTIONS: &str = "This view reads faction names (wars.faction-names), and it was not read";
 const NO_VALUE: &str = "Not recorded for this faction at this hour";
 const UNSUMMED: &str = "The factions' figures are too large to add together.";
-pub const AREA_NOTE: &str = "Map area exaggerates territory near the poles.";
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
@@ -81,9 +80,6 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let shown = chosen(options);
     let mut b = BarsBuilder::race(hour, shown.label, Format::Integer);
     b.unit(shown.unit).sorted(Direction::Descending).ranked();
-    if shown.field.is_some_and(|field| field.ends_with("_area")) {
-        b.info(AREA_NOTE);
-    }
     let mut drawn: Vec<Value> = Vec::with_capacity(table.len());
     for row in table.rows() {
         let Some(faction_id) = row.cells[key_col].int().map(|k| k as u64) else { continue };
@@ -193,7 +189,7 @@ mod tests {
             let labeled = label_state(&state, &beside);
             project(&RACE.options(given).unwrap(), &labeled, &dataset::rows::population(&labeled), &beside, 10).unwrap().spec.0.info.clone()
         };
-        assert_eq!(territory("area").as_deref(), Some(AREA_NOTE), "map area carries its note under the bars");
+        assert_eq!(territory("area"), None, "map area carries no note under the bars");
         assert_eq!(territory("states"), None);
     }
 }

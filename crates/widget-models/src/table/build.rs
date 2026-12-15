@@ -185,11 +185,6 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
-    pub fn hint(mut self, hint: &str) -> Self {
-        self.look().hint = Some(hint.into());
-        self
-    }
-
     pub fn tone(mut self, tone: Tone) -> Self {
         self.look().tone = tone;
         self
@@ -710,6 +705,9 @@ impl TableBuilder {
     }
 
     pub fn gap(&mut self, first: i32, last: i32, kind: widget_data::model::Darkness, reason: Reason) -> &mut Self {
+        if !kind.is_gap() {
+            return self;
+        }
         let mut gaps = self.spec.gaps.to_vec();
         gaps.push(super::model::Gap { first, last, kind, reason });
         self.spec.gaps = gaps.into();
@@ -736,18 +734,18 @@ impl TableBuilder {
         self
     }
 
-    pub fn empty(&mut self, message: &str, why: Option<&str>) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), why: why.map(Into::into), unavailable: false, unfiltered: None });
+    pub fn empty(&mut self, message: &str) -> &mut Self {
+        self.spec.empty = Some(Empty { message: message.into(), unavailable: false, unfiltered: None });
         self
     }
 
-    pub fn empty_matching(&mut self, matching: &str, unfiltered: &str, why: Option<&str>) -> &mut Self {
-        self.spec.empty = Some(Empty { message: matching.into(), why: why.map(Into::into), unavailable: false, unfiltered: Some(unfiltered.into()) });
+    pub fn empty_matching(&mut self, matching: &str, unfiltered: &str) -> &mut Self {
+        self.spec.empty = Some(Empty { message: matching.into(), unavailable: false, unfiltered: Some(unfiltered.into()) });
         self
     }
 
     pub fn unavailable(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), why: None, unavailable: true, unfiltered: None });
+        self.spec.empty = Some(Empty { message: message.into(), unavailable: true, unfiltered: None });
         self
     }
 
@@ -758,11 +756,6 @@ impl TableBuilder {
 
     pub fn end_note(&mut self, note: &str) -> &mut Self {
         self.spec.end_note = Some(note.into());
-        self
-    }
-
-    pub fn end_why(&mut self, why: &str) -> &mut Self {
-        self.spec.end_why = Some(why.into());
         self
     }
 

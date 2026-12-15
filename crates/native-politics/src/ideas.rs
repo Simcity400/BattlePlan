@@ -193,7 +193,6 @@ pub const CAT_SEATS_AT: usize = 5;
 pub const CAT_ORDER_AT: usize = 6;
 pub const CAT_NOTE_AT: usize = 7;
 
-const UNNAMED_CATEGORY: &str = "Unnamed Idea Category";
 
 pub fn idea_of(token: &str) -> u32 {
     crate::parties::part_of(token.as_bytes())
@@ -2088,7 +2087,7 @@ impl Fold for IdeaCategoriesFold {
                 let mut row_id: u32 = 0;
                 let mut cat_order: i64 = 0;
                 for cat in cats.categories.iter().filter(|c| c.politics_tab && !c.hidden && !c.slots.is_empty()) {
-                    let named = self.names.grouping(&cat.token, UNNAMED_CATEGORY, "idea category");
+                    let named = self.names.grouping(&cat.token, None);
                     let cells = vec![
                         Cell::Text(named.name),
                         Cell::Empty,

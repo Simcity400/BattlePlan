@@ -27,45 +27,26 @@ pub struct Lit {
 
 pub struct Nothing<'a> {
     pub said: Option<&'a str>,
-    pub why: Option<&'a crate::body::Why>,
     pub pick: Option<&'a crate::body::Pick>,
     pub ranked: bool,
 }
 
 impl<'a> Nothing<'a> {
     pub fn of(empty: Option<&'a crate::body::Empty>, ranked: bool) -> Self {
-        Nothing { said: empty.map(crate::body::Empty::label), why: empty.and_then(crate::body::Empty::why), pick: empty.and_then(crate::body::Empty::pick), ranked }
-    }
-}
-
-pub fn with_day(why: Option<&crate::body::Why>, hour: i32) -> String {
-    let day = crate::date::format_day(hour);
-    match why {
-        Some(why) => why.on(&day),
-        None => day,
-    }
-}
-
-pub fn dated(body: &Body, text: StateText, hour: Option<i32>, page: bool) -> StateText {
-    let telling = matches!(body, Body::Empty { .. } | Body::Blocked { .. } | Body::NotApplicable { .. } | Body::Choose { .. } | Body::NotRecorded { span: None, .. });
-    match hour.filter(|_| page && telling && text.title.is_some()) {
-        Some(hour) => StateText { why: Some(with_day(body.why().filter(|_| text.why.is_some()), hour)), ..text },
-        None => text,
+        Nothing { said: empty.map(crate::body::Empty::label), pick: empty.and_then(crate::body::Empty::pick), ranked }
     }
 }
 
 pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<'_>, body: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     out.clock(hour);
     let message = said.said.unwrap_or(if said.ranked { NOTHING_RANKED } else { NOTHING_SHOWN });
-    let page = crate::natural::page(&cx.styles.frame, (body.width(), body.height()));
-    let why = if page { Some(with_day(said.why, hour)) } else { said.why.map(ToString::to_string) };
     let actions: Vec<Action> = said.pick.cloned().map(Action::Pick).into_iter().collect();
     let mut content = std::hash::DefaultHasher::new();
     let finish = |h: &std::hash::DefaultHasher| std::hash::Hasher::finish(h);
-    (family, message, &why, &actions, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
+    (family, message, &actions, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
     out.group(Key::of((family, "nothing")), Stamp::of(finish(&content)), |out| {
-        let state = Body::Empty { reason: crate::body::EmptyReason::Nothing { message: Some(message.to_owned()), why: why.clone().map(crate::body::Why::dated) } };
-        let text = StateText { title: Some(message.to_owned()), why, actions, ..StateText::default() };
+        let state = Body::Empty { reason: crate::body::EmptyReason::Nothing { message: Some(message.to_owned()) } };
+        let text = StateText { title: Some(message.to_owned()), actions, ..StateText::default() };
         marks(&state, &text, body, cx, out);
     });
 }
@@ -232,7 +213,6 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let title_ink = if strong { f.state_title_ink } else { f.state_quiet_title_ink };
     let titles: Vec<ShapedText> = text.title.as_deref().map(|t| cx.wrap(t, title_role, width)).unwrap_or_default();
     let details: Vec<ShapedText> = text.detail.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
-    let whys: Vec<ShapedText> = text.why.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
     let small = metrics::button(kit, Density::Regular, ButtonSize::Small);
     let (btn_pad, btn_gap, btn_h) = (small.pad_x, kit.button_gap, small.height);
     let buttons: Vec<(ShapedText, f32)> = text
@@ -249,10 +229,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let disc = if failed { f.state_icon_disc + gap_line + gap_line } else if loading { f.busy_dot_size + gap_line } else { 0.0 };
     let lines = titles.len() as f32 * title_line + details.len() as f32 * line + if details.is_empty() || titles.is_empty() { 0.0 } else { gap_line };
     let actions = if buttons.is_empty() { 0.0 } else { cx.space(SpaceRole::Md) + btn_h };
-    let said = disc + lines + actions;
-    let why_h = whys.len() as f32 * line + if titles.is_empty() && details.is_empty() { 0.0 } else { gap_line };
-    let whys = if whys.is_empty() || said + why_h > rect.height() - pad - pad { Vec::new() } else { whys };
-    let total = said + if whys.is_empty() { 0.0 } else { why_h };
+    let total = disc + lines + actions;
     let mut y = (rect.centre().y - f32::midpoint(total, 0.0)).round().max(rect.y0);
     let cxm = rect.centre().x;
 
@@ -272,7 +249,6 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
         y += f.busy_dot_size + gap_line;
     }
     let mut spoken = Vec::new();
-    let block_top = y;
     for (i, t) in titles.iter().enumerate() {
         let at = Point::new((cxm - f32::midpoint(t.width, 0.0)).round(), baseline(y, title_line, t));
         out.b.text(Key::of(("state", "title", i)), at, t, cx.ink(title_ink));
@@ -280,24 +256,13 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     }
     spoken.extend(text.title.clone());
     spoken.extend(text.detail.clone());
-    let quiet = [("detail", &details, !titles.is_empty()), ("why", &whys, !titles.is_empty() || !details.is_empty())];
-    for (name, lines, after) in quiet {
-        if after && !lines.is_empty() {
-            y += gap_line;
-        }
-        for (i, t) in lines.iter().enumerate() {
-            let x = (cxm - f32::midpoint(t.width, 0.0)).round();
-            out.b.text(Key::of(("state", name, i)), Point::new(x, baseline(y, line, t)), t, cx.ink(f.state_detail_ink));
-            y += line;
-        }
+    if !titles.is_empty() && !details.is_empty() {
+        y += gap_line;
     }
-    if let Some(why) = text.why.as_deref() {
-        spoken.push(why.to_owned());
-    }
-    if let Some(why) = text.why.as_deref().filter(|why| whys.is_empty() && text.detail.as_deref() != Some(*why)) {
-        let widest = titles.iter().chain(&details).map(|t| t.width).fold(0.0, f32::max);
-        let said = Rect::new(cxm - f32::midpoint(widest, 0.0), block_top, cxm + f32::midpoint(widest, 0.0), y.max(block_top + line));
-        out.hit_note(Arc::from(why), said.centred(said.width().max(f.hit_target), said.height().max(f.hit_target)));
+    for (i, t) in details.iter().enumerate() {
+        let x = (cxm - f32::midpoint(t.width, 0.0)).round();
+        out.b.text(Key::of(("state", "detail", i)), Point::new(x, baseline(y, line, t)), t, cx.ink(f.state_detail_ink));
+        y += line;
     }
     let role = if text.alert { Role::Alert } else { Role::Status };
     if !spoken.is_empty() {
@@ -333,31 +298,4 @@ fn failure_icon<T: Hash + Clone>(d: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     let c = d.centre();
     let t = cx.shape("!", TypeRole::Title, None);
     out.b.text(key.child("mark"), Point::new((c.x - f32::midpoint(t.width, 0.0)).round(), baseline(d.y0, d.height(), &t)), &t, ink);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::body::{Ask, Block, Why};
-
-    fn subject() -> crate::body::Subject {
-        crate::body::Subject { subject: "wars".into(), things: "wars".into(), loading_label: None, pinned: false }
-    }
-
-    #[test]
-    fn a_page_sized_state_sentence_names_the_date_it_is_shown_at_once() {
-        let hour = 52_000;
-        let day = crate::date::format_day(hour);
-        let no_war = Body::Blocked { block: Block::NotHere, ask: Ask::titled("No War").because(Why::sentence("United Kingdom has fought in no war up to this hour")) };
-        let text = no_war.text(&subject());
-        assert_eq!(text.why.as_deref(), Some("United Kingdom has fought in no war up to this hour."), "a sentence alone ends with its full stop");
-        assert_eq!(dated(&no_war, text.clone(), Some(hour), true).why, Some(format!("United Kingdom has fought in no war up to this hour \u{b7} {day}")), "an expanded state sentence ends with the date it holds at, in place of its stop");
-        assert_eq!(dated(&no_war, text.clone(), Some(hour), false).why, text.why, "a tile keeps its sentence as it was");
-        assert_eq!(dated(&no_war, text.clone(), None, true).why, text.why, "with no hour known it says nothing of one");
-        assert_eq!(with_day(Some(&Why::dated(format!("Every Country \u{b7} {day}"))), hour), format!("Every Country \u{b7} {day}"), "a scope its view dated at the hour shown keeps the date once");
-        assert_eq!(with_day(Some(&Why::phrase(format!("Ended {day}."))), hour), format!("Ended {day}. \u{b7} {day}"), "what a reason says is never read: only its type says it is dated or ends a sentence");
-        assert_eq!(with_day(None, hour), day, "a state with no sentence takes the date alone");
-        let failed = Body::Failed { failure: crate::body::Failure { reason: Some("Disk".into()), detail: String::new() }, retry: crate::body::Retry::Render };
-        assert_eq!(dated(&failed, failed.text(&subject()), Some(hour), true).why, failed.text(&subject()).why, "a failure is not dated");
-    }
 }

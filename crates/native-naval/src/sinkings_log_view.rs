@@ -58,7 +58,7 @@ fn who_at(labels: &Labels, cell: &Cell, at_hour: i32) -> Option<Who> {
     }
 }
 
-pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn sinkings_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -103,8 +103,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
     t.counted(page.total, "Sunk", "Sunk");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, COUNTRY.name, beside, page, str::to_owned, crate::mines_view::EVERY_COUNTRY);
-        t.empty(EMPTY, why.as_deref());
+        t.empty(EMPTY);
     }
     t.build().map_err(views::not_built)
 }
@@ -197,7 +196,7 @@ mod tests {
         let options = SHIPS_SUNK.options([]).unwrap();
         let model = sinkings_table(&options, &page, &beside, 10).unwrap();
         assert_eq!(model.rows().len(), 1);
-        assert_eq!(model.spec().gaps.len(), 1);
+        assert!(model.spec().gaps.is_empty(), "a stretch the reads missed is not a gap in the recording");
         assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "1 Sunk"));
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_models::table::exact_text(&model, 0, countries_col);

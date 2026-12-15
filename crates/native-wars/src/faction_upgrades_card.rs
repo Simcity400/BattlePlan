@@ -153,7 +153,7 @@ fn status_reason(state: &State, key: &str, name_col: usize) -> Option<TextValue>
 fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         views::Followed::Row(faction) => faction,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        views::Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
@@ -548,6 +548,6 @@ mod tests {
         assert!(m61.rows.position(&RowKey::from("__rules-unread")).is_some(), "unread rules shows named list row");
         assert!(m61.rows.position(&RowKey::from(format!("{fk}/doctrine#0").as_str())).is_some(), "upgrades still show when rules are unread");
 
-        assert_eq!(build(15, "U02").unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::no_faction()), "a country in no faction is said as a fact, not as missing data, with the faction chooser");
+        assert_eq!(build(15, "U02").unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION), "a country in no faction is said as a fact, not as missing data, with the faction chooser");
     }
 }

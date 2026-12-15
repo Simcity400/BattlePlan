@@ -144,7 +144,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     for mode in ["built", "available", "damaged"] {
         let damaged = if mode == "damaged" { "Damaged " } else { "" };
         assert_eq!(label(&renamed[0], &format!("military.{mode}")), format!("{damaged}Foundry \u{b7} Works"), "every building the recorded content counts in the group names it");
-        assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_data::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
+        assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_data::missing::BLANK_VALUE, "no recorded building counts as naval, so its label is not recorded");
         assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), format!("{damaged}Works \u{b7} zz_unnamed_mill"), "a building the recording's localisation has no entry for shows its key, as the game does");
     }
     let unnamed = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::default()), ..facts.clone() }, &[], 1);
@@ -154,7 +154,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     assert_eq!(cell(&renamed[0], "AAA#7", "military.built"), &known(4), "the group keys and their counts stay");
     let unopened = drive(&held, &crate::factories::DATASET, &Facts::default(), &[], 1);
     for group in crate::factories::FACTORY_GROUPS {
-        assert_eq!(label(&unopened[0], &format!("{group}.built")), widget_data::missing::DASH, "{group}: without recorded definitions no English default stands in");
+        assert_eq!(label(&unopened[0], &format!("{group}.built")), widget_data::missing::BLANK_VALUE, "{group}: without recorded definitions no English default stands in");
     }
 }
 
@@ -989,7 +989,7 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
     assert!(states[5].missing.as_deref() == Some("no session at this hour") && states[5].table.is_empty(), "a gap clears the table and says why");
     assert_eq!((keys(&states[6]), states[6].missing.is_none()), (vec!["AAA#3", "BBB#1"], true));
     assert!(states[3].missing.as_ref().is_some_and(|why| !why.in_part()), "holders not read at all refuse the hour whole");
-    assert!(states[7].missing.as_ref().is_some_and(widget_data::missing::Missing::in_part) && states[7].table.is_empty(), "holders read only in part refuse the hour in part, so its body says Part Not Recorded: {:?}", states[7].missing);
+    assert!(states[7].missing.as_ref().is_some_and(widget_data::missing::Missing::in_part) && states[7].table.is_empty(), "holders read only in part refuse the hour in part, so the diagnostics and agent reads can say so: {:?}", states[7].missing);
 }
 
 fn army_facts() -> Facts {

@@ -425,9 +425,9 @@ fn a_session_that_read_its_parents_last_hour_again_takes_up_the_parents_events_o
 }
 
 #[test]
-fn equipment_the_recording_does_not_name_takes_a_named_fallback_never_a_dash() {
+fn equipment_the_recording_does_not_name_is_blank_never_invented() {
     let mut cells = vec![Cell::Empty; ledger::ART.max(ledger::EQUIPMENT) + 1];
     cells[ledger::EQUIPMENT] = Cell::Text(widget_data::TextValue::NotRecorded(widget_data::Reason::new("The equipment was not recorded").unwrap()));
     let who = crate::ledger_view::equipment_who(&cells);
-    assert!(matches!(&who.name, widget_data::TextValue::Partial { text, .. } if text.as_str() == widget_data::missing::NAME_NOT_RECORDED), "a row's card is titled by the named state, not a dash or an invented name: {:?}", who.name);
+    assert!(matches!(&who.name, widget_data::TextValue::NotRecorded(_)), "a row's name the recording lacks stays missing, so it is blank, never an invented name: {:?}", who.name);
 }

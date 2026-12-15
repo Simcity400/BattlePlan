@@ -15,7 +15,7 @@ use widget_models::timeline::{Since, TimelineBuilder, TimelineDelta, TimelineMod
 pub const ALL_CATEGORIES: &str = "All Categories";
 
 use crate::ideas::{
-    CAT_NAME_AT, CAT_NOTE_AT, CAT_ORDER_AT, CAT_PARENT_AT, CAT_SEATS_AT, CAT_SLOT_AT, CAT_SLOT_NAME_AT, CATEGORIES, IDEAS, KIND_AT, NAME_AT, NAMES, NAMES_ART_AT, NAMES_CATEGORY_KEY_AT, NAMES_SLOT_KEY_AT,
+    CAT_NAME_AT, CAT_ORDER_AT, CAT_PARENT_AT, CAT_SEATS_AT, CAT_SLOT_AT, CAT_SLOT_NAME_AT, CATEGORIES, IDEAS, KIND_AT, NAME_AT, NAMES, NAMES_ART_AT, NAMES_CATEGORY_KEY_AT, NAMES_SLOT_KEY_AT,
     advisor_character_id, is_spirit, run_idea, run_slot,
 };
 
@@ -241,23 +241,6 @@ fn clipped(runs: &[Run], stints: &[(u64, i32, i32)], first: i32, hour: i32) -> V
     held
 }
 
-fn unheld(stints: &[(u64, i32, i32)], first: i32, hour: i32, tag: &str) -> Vec<Gap> {
-    let mut covered: Vec<(i32, i32)> = stints.iter().map(|&(_, a, z)| (a.max(first), z.min(hour))).filter(|(a, z)| a <= z).collect();
-    covered.sort_unstable();
-    let mut gaps = Vec::new();
-    let mut from = first;
-    for (a, z) in covered {
-        if a > from {
-            gaps.push(Gap { first: from, last: Some(a - 1), kind: Darkness::Gap, reason: reason(&format!("{tag} held no slot in these hours")) });
-        }
-        from = from.max(z.saturating_add(1));
-    }
-    if from <= hour {
-        gaps.push(Gap { first: from, last: None, kind: Darkness::Gap, reason: reason(&format!("{tag} held no slot in these hours")) });
-    }
-    gaps
-}
-
 fn merged(mut gaps: Vec<Gap>, first: i32) -> Vec<Gap> {
     gaps.retain(|g| g.last.is_none_or(|l| l >= first));
     gaps.sort_by_key(|g| g.first.max(first));
@@ -289,7 +272,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
     let stints = tenancy.stints(country, first, hour);
     let (runs, gaps) = replay(slice, hour);
     let names = Names::of(beside);
-    let merged_gaps = merged(gaps.into_iter().chain(unheld(&stints, first, hour, tag)).collect(), first);
+    let merged_gaps = merged(gaps, first);
     let dark_now = merged_gaps.iter().any(|g| g.first <= hour && g.last.is_none_or(|l| l >= hour));
     let mut b = TimelineBuilder::new(hour, first);
     if let Some(hours) = views::chart::trailing(options) {
@@ -302,23 +285,17 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
     match shown {
         Shown::Spirits => {
             let show_ended = options.choice(ENDED.name) != "hidden";
-            let had_any = !held.is_empty();
             let count = spirit_lanes(&mut b, &names, tag, held, show_ended, options.toggle(ICONS.name));
             if count == 0 {
                 let label = Text::new(NO_SPIRITS).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
-                let name = views::series::Labels::of(beside).tag_name(tag);
-                match (had_any, name) {
-                    (true, Some(name)) => b.empty_because(label, &format!("{name} has no national spirit in force at this date")),
-                    (false, Some(name)) => b.empty_because(label, &format!("This recording does not hold a national spirit of {name}")),
-                    (_, None) => b.empty(label),
-                };
+                b.empty(label);
             }
         }
         Shown::Slotted => {
             let picks = views::choices::any(options, beside, &CATEGORIES_OPTION)?;
             let mut count = 0;
-            for (key, name, note) in categories(&picks) {
-                count += slot_lanes(&mut b, &names, tag, (picks.state, &key, name, note), &held, dark_now, options.toggle(ICONS.name));
+            for (key, name) in categories(&picks) {
+                count += slot_lanes(&mut b, &names, tag, (picks.state, &key, name), &held, dark_now, options.toggle(ICONS.name));
             }
             if count == 0 {
                 b.empty(Text::new(NO_IDEAS).map_err(|e| e.to_string()).map_err(views::not_recorded)?);
@@ -411,9 +388,9 @@ fn order_of(cell: Option<&Cell>) -> i64 {
     }
 }
 
-fn categories(picks: &views::choices::Picks<'_>) -> Vec<(String, TextValue, Option<TextValue>)> {
+fn categories(picks: &views::choices::Picks<'_>) -> Vec<(String, TextValue)> {
     let table = &picks.state.table;
-    let mut out: Vec<(i64, usize, String, TextValue, Option<TextValue>)> = picks
+    let mut out: Vec<(i64, usize, String, TextValue)> = picks
         .rows
         .iter()
         .filter_map(|&at| {
@@ -422,12 +399,11 @@ fn categories(picks: &views::choices::Picks<'_>) -> Vec<(String, TextValue, Opti
                 Some(Cell::Text(text)) => text.clone(),
                 _ => return None,
             };
-            let note = row.cells.get(CAT_NOTE_AT).and_then(Cell::text).cloned();
-            Some((order_of(row.cells.get(CAT_ORDER_AT)), at, row.key.as_str().to_owned(), name, note))
+            Some((order_of(row.cells.get(CAT_ORDER_AT)), at, row.key.as_str().to_owned(), name))
         })
         .collect();
     out.sort_by_key(|(order, at, ..)| (*order, *at));
-    out.into_iter().map(|(_, _, key, name, note)| (key, name, note)).collect()
+    out.into_iter().map(|(_, _, key, name)| (key, name)).collect()
 }
 
 fn category_slots(state: &State, category: &str) -> Vec<CategorySlot> {
@@ -461,16 +437,13 @@ fn category_slots(state: &State, category: &str) -> Vec<CategorySlot> {
     slots
 }
 
-fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, (state, category, label, note): (&State, &str, TextValue, Option<TextValue>), held: &[Held], dark_now: bool, icons: bool) -> usize {
+fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, (state, category, label): (&State, &str, TextValue), held: &[Held], dark_now: bool, icons: bool) -> usize {
     let slots = category_slots(state, category);
     if slots.is_empty() {
         return 0;
     }
     let group = format!("category:{category}");
-    let heading = b.group(&group, label).opens(true);
-    if let Some(note) = note {
-        heading.note(note);
-    }
+    b.group(&group, label).opens(true);
     let mut by_slot: BTreeMap<String, Vec<Held>> = BTreeMap::new();
     for h in held {
         let Some(slot_key) = names.key_text(tag, h.idea, h.character, NAMES_SLOT_KEY_AT) else { continue };

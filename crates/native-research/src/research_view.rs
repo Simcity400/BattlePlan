@@ -593,7 +593,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                     .tone(tone)
                     .since(if piece.first && run.held_before { Since::HeldBefore } else { Since::Seen })
                     .until(if piece.last && run.unseen { Until::Unseen } else { Until::Seen })
-                    .fact(STATUS, known(status));
+                    .fact(STATUS, if status == OUTCOME_NOT_RECORDED { TextValue::NotRecorded(reason(status)) } else { known(status) });
                 if let Some(art) = &art {
                     entry = entry.icon(art.clone());
                 }

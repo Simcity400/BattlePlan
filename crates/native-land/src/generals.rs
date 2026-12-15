@@ -228,7 +228,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             r.country(&owner);
         }
     }
-    b.empty("No Commanders", None);
+    b.empty("No Commanders");
     b.build().map_err(views::not_built)
 }
 

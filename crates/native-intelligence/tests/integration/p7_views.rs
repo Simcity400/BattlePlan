@@ -179,7 +179,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
         assert!(matches!(side(key, "trailing"), Some(Cell::Text(TextValue::NotApplicable(why))) if why.as_str() == "No Agency"), "{key} has no agency to count operatives for");
     }
     let said = |row: &str| widget_models::heat::matrix_facts::row(&model, model.rows.position(&RowKey::from(row)).unwrap());
-    assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), ("No Agency".to_owned(), 1), "a country with no agency has no operatives to count: its row says so, never that its operatives were not recorded");
+    assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), (String::new(), 1), "a country with no agency has no operatives to count: its row is blank, never a word or that its operatives were not recorded");
     assert_eq!(said("KRR#0").speech(), "Active 3 of 5", "a spy still counts its active operatives");
     assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Active"), "the margin counts every active operative, home and abroad, so it is never read as the cells' sum");
     assert_eq!(model.spec.0.axes.as_ref().map(|a| (&*a.rows, &*a.columns)), Some(("Agency", "Target")), "the matrix says which way it reads");
@@ -200,7 +200,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
         widget_models::heat::cell_tips(&model, i, column).into_iter().map(|r| (r.label, r.value)).collect::<Vec<_>>()
     };
     assert_eq!(tip("KRR#0", "MNN#1"), [("Names".to_owned(), TipValue::Text("Ash Vole, Pale Lynx".to_owned()))], "a pair's hover names its operatives");
-    assert!(matches!(tip("KRR#0", "PQQ#2").as_slice(), [(label, TipValue::Partial { figure, .. })] if label == "Names" && figure == "\u{2014}"), "a name that is not recorded is a dash: {:?}", tip("KRR#0", "PQQ#2"));
+    assert!(matches!(tip("KRR#0", "PQQ#2").as_slice(), [(label, value)] if label == "Names" && value.printed().0.is_empty()), "a name that is not recorded is blank: {:?}", tip("KRR#0", "PQQ#2"));
     assert!(tip("PQQ#2", "KRR#0").is_empty() && tip("MNN#1", "KRR#0").is_empty(), "an empty pair carries no facts; its card says None Between Them");
 
     let top2 = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();

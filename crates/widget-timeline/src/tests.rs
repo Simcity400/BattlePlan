@@ -299,7 +299,7 @@ fn gapped(hour: i32, since: Since, until: Until) -> TimelineModel {
 }
 
 #[test]
-fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
+fn hours_read_in_part_are_no_gap_and_draw_and_say_nothing() {
     let kit = Kit::new();
     let why = "The ideas were read in part in the hour of a load.";
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
@@ -307,13 +307,12 @@ fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
     b.lane("slot", text("Economy law"));
     b.run("slot", "a", FIRST, Some(FIRST + 200 * DAY)).label(text("Civilian Economy"));
     let m = b.build().unwrap().into_model();
+    assert!(m.spec.0.gaps.iter().all(|g| !g.kind.is_gap()), "an hour read in part is no gap, though the model keeps it for stepping");
     let d = draw(&kit, &m, 640.0, 200.0);
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
-    assert!(p.cache[0].speech.contains(widget_core::missing::PART_NOT_RECORDED) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
-    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::PART_NOT_RECORDED && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
+    assert!(!p.cache[0].speech.contains(why) && !p.cache[0].speech.contains("Not Recorded"), "{}", p.cache[0].speech);
     let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &[], &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
-    assert_eq!(keys, [widget_core::missing::PART_NOT_RECORDED], "the key names what the hatching is");
+    assert!(keys.is_empty(), "and nothing is hatched or keyed");
 }
 
 #[test]
@@ -332,13 +331,13 @@ fn a_run_across_a_recording_gap_is_plain_and_the_gap_is_hatched_across_all_lanes
     assert_eq!(pieces.last().map(|r| r.y1), Some(d.layout.geo.axis.y0), "down to the axis below the lanes: {pieces:?}");
     assert!(pieces.windows(2).all(|w| w[0].y1 == w[1].y0 && w[0].x0 == w[1].x0 && w[0].x1 == w[1].x1), "in pieces that meet exactly: {pieces:?}");
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
-    assert!(p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP) && !p.cache[0].speech.contains("not read"), "{}", p.cache[0].speech);
+    assert!(p.cache[0].speech.contains(widget_core::body::STATE_NOT_RECORDED) && !p.cache[0].speech.contains("not read"), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::RECORDING_GAP && matches!(&r.value, TipValue::Text(range) if !range.contains("not read"))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == widget_core::body::STATE_NOT_RECORDED && matches!(&r.value, TipValue::Text(range) if !range.contains("not read"))), "{:?}", tip.rows);
 }
 
 #[test]
-fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_keeps_its_gap_edge_and_typed_reason() {
+fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_keeps_its_gap_edge() {
     let kit = Kit::new();
     let m = gapped(FIRST + 400 * DAY, Since::HeldBefore, Until::Unseen);
     let f = crate::facts::run(&m, m.runs.row(&run_key("slot", "a")).unwrap()).unwrap();
@@ -351,7 +350,7 @@ fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_k
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
     assert!(!tip.rows.iter().any(|r| r.label == crate::facts::STARTED), "an exact start is said once, in the card's dates: {:?}", tip.rows);
     assert_eq!(tip.sub, Some(widget_core::date::format_date_range(FIRST, FIRST + 200 * DAY)));
-    assert!(tip.rows.iter().any(|r| r.label == crate::facts::ENDED && matches!(&r.value, TipValue::Partial { reason, .. } if reason == crate::facts::ENDED_UNSEEN)), "the unseen end keeps its typed reason: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == crate::facts::ENDED && matches!(&r.value, TipValue::Figure(_))) && tip.rows.iter().all(|r| !r.value.printed().0.contains(crate::facts::ENDED_UNSEEN)), "the unseen end shows its date and never its reason: {:?}", tip.rows);
 }
 
 #[test]
@@ -365,7 +364,7 @@ fn a_lane_name_that_is_not_recorded_is_drawn_and_said_as_missing() {
     assert_eq!(shown_as(&d.layout, "x", "name"), Some(Shown::Missing));
     assert_eq!(shown_as(&d.layout, "y", "name"), Some(Shown::Exact));
     let x = d.layout.placed(&RowKey::from("x")).unwrap();
-    assert!(x.spoken.2.contains(widget_core::missing::NOT_RECORDED) && !x.spoken.2.contains("not read"), "{}", x.spoken.2);
+    assert!(x.spoken.2.contains(widget_core::missing::BLANK_VALUE) && !x.spoken.2.contains("not read"), "{}", x.spoken.2);
     assert!(!x.head.iter().any(|mk| matches!(mk, Mark::Hatch { .. })), "a missing name draws a dash, not a hatch");
 }
 
@@ -603,7 +602,7 @@ fn gap_hours_have_no_run_target() {
     assert!(intents.is_empty(), "a gap has no action: {intents:?}");
     assert!(matches!(p.state().list.hover, Some(TimelineTarget::Gap(_, h)) if h == FIRST + 4), "the gap hour is the gap target, not the run: {:?}", p.state().list.hover);
     assert_eq!(p.tooltip(), None, "a click hides the card until the pointer reaches another target");
-    let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
+    let gap = TipRow::new(widget_core::body::STATE_NOT_RECORDED, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
     assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span, never its reason");
     let before = Point::new(f32::midpoint(p.layout().unwrap().x(FIRST + 1), p.layout().unwrap().x(FIRST + 2)), y);
     let _ = p.pointer_move(&cx, before);
@@ -638,7 +637,7 @@ fn clicking_a_recording_gap_between_runs_never_seeks() {
         assert!(intents.is_empty(), "a click on the hatched gap at {at:?} has no action: {intents:?}");
         assert_eq!(p.state().list.hover, Some(TimelineTarget::Gap(RowKey::from("l"), FIRST + 4)), "the gap is under {at:?}");
         let _ = p.pointer_leave(&cx);
-        let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
+        let gap = TipRow::new(widget_core::body::STATE_NOT_RECORDED, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
         assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span at {at:?}, never its reason");
         assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Text(t) if t.contains(paused))));
     }
@@ -990,7 +989,7 @@ fn a_runs_facts_follow_its_dates_in_the_hover_and_the_speech_with_one_column_per
     let a = tip("a");
     let labels: Vec<&str> = a.rows.iter().map(|r| r.label.as_str()).collect();
     assert_eq!((a.hour, a.sub.clone()), (None, Some(widget_core::date::format_date_range(FIRST + 100 * DAY, FIRST + 200 * DAY))), "the card heads with the dates the run held, never the replay hour");
-    assert_eq!(labels, [crate::facts::LANE, crate::facts::DURATION, "Tag", "Annexed by", widget_core::missing::RECORDING_GAP], "one row says how long it ran, and the facts follow before the gap: {:?}", a.rows);
+    assert_eq!(labels, [crate::facts::LANE, crate::facts::DURATION, "Tag", "Annexed by", widget_core::body::STATE_NOT_RECORDED], "one row says how long it ran, and the facts follow before the gap: {:?}", a.rows);
     assert_eq!(a.rows[1].value, TipValue::Text("3 Months".to_owned()), "a hundred days and one hour read as months");
     assert_eq!(tip("b").sub, Some(format!("{} {}", crate::facts::SINCE, widget_core::date::format_day(FIRST + 300 * DAY))), "an ongoing run heads with since when");
     assert_eq!(a.rows[2].value, TipValue::Text("ARV".to_owned()));
@@ -1863,7 +1862,7 @@ proptest! {
                 prop_assert!(!matches!(got, Some(Target::Body(TimelineTarget::Run(..)))), "{:?} inside the gap {:?}", got, gap);
                 if let Some(Target::Body(t @ TimelineTarget::Gap(..))) = got {
                     let tip = crate::tooltip(&m, l, &t).unwrap();
-                    prop_assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::RECORDING_GAP && matches!(r.value, TipValue::Text(_))), "{:?}", tip.rows);
+                    prop_assert!(tip.rows.iter().any(|r| r.label == widget_core::body::STATE_NOT_RECORDED && matches!(r.value, TipValue::Text(_))), "{:?}", tip.rows);
                 }
             }
         }
@@ -2045,8 +2044,7 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
     let lane_name = "Ruritanian Timber & Guild Merchants";
     let very_long = "Extraordinarily Long Special Project Engineering Directorate Name";
     let mut b = TimelineBuilder::new(FIRST + 400, FIRST);
-    let note = "The game has no name for this kind of grouping; its key is ZQ_GROUPING";
-    b.group("grp", text(group_name)).opens(true).note(text(note));
+    b.group("grp", text(group_name)).opens(true);
     b.lane("child", text(lane_name)).within("grp");
     b.run("child", "r1", FIRST, Some(FIRST + 200)).label(text(lane_name));
     b.lane("long", text(very_long)).within("grp");
@@ -2064,9 +2062,6 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
         })
         .expect("group header drawn");
     assert_eq!(grp_text, group_name, "run-less group header should span past label column without clipping");
-    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("grp"))).unwrap();
-    assert_eq!(tip.note.as_deref(), Some(note), "a heading's note is said on its hover");
-    assert!(grp.spoken.2.contains(note), "and to a screen reader: {}", grp.spoken.2);
     assert!(d.layout.geo.label.1 - d.layout.geo.label.0 > 180.0, "label column should expand into available room");
 
     let long_row = d.layout.placed.iter().find(|p| p.key == RowKey::from("long")).unwrap();

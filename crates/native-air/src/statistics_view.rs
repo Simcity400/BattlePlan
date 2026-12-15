@@ -158,11 +158,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
     let format = Format::Number(NumberFormat::new(2));
     let mut b = BarsBuilder::butterfly(hour, left_header, right_header, format);
     b.name_header(REGION_HEAD);
-    let viewer_name = views::series::Labels::of(beside).who(u64::from(viewer.slot)).0.text().map(|name| name.as_str().to_owned());
-    match viewer_name.filter(|_| chosen.is_empty() && population.refused.is_none()) {
-        Some(name) => b.empty_because(NO_AIR_ACTIVITY, &name),
-        None => b.empty(NO_AIR_ACTIVITY),
-    };
+    b.empty(NO_AIR_ACTIVITY);
     if options.toggle(RATIO.name) {
         b.ratio(RatioTone::Neutral, views::chart::RATIO_DECIMALS);
     }

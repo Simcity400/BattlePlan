@@ -832,8 +832,8 @@ mod tests {
         let marked_lines = lines_project(&LINES.options([]).unwrap(), &slice, &marked_beside, 9).unwrap();
         let title = marked_lines.markers.column("title").unwrap();
         let markers: Vec<_> = marked_lines.markers.rows().map(|row| row.cells[title].text().unwrap().text().unwrap().as_str()).collect();
-        assert_eq!(markers, ["Earlier claim (\u{2014})", "Border clash (+5%)"], "markers use only amounts witnessed by the event's creation hour, even after revision and departure");
-        assert_eq!(marked_lines.marker_gap_spans().len(), 1);
+        assert_eq!(markers, ["Earlier claim", "Border clash (+5%)"], "markers use only amounts witnessed by the event's creation hour, even after revision and departure");
+        assert!(marked_lines.marker_gap_spans().is_empty(), "markers the threat reads miss are not a gap in the recording");
 
         let no_markers = LINES.options([("markers".to_owned(), OptionValue::Toggle(false))]).unwrap();
         let plain_lines = lines_project(&no_markers, &slice, &marked_beside, 9).unwrap();

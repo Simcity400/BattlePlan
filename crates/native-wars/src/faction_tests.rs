@@ -420,7 +420,7 @@ fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
     let locked = manpower_at(&manpower.options(country(&tag(4))).unwrap(), state, &population, &beside, 10).unwrap();
     assert_eq!(locked.rows.len(), 0);
     assert_eq!(locked.spec.0.empty.as_ref().map(|empty| empty.label()), Some("Manpower Pool Locked"));
-    assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::no_faction()), "no faction is a known absence, with the faction chooser beside it");
+    assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION), "no faction is a known absence, with the faction chooser beside it");
     let pooled = resources_at(&resources.options(country(&tag(0))).unwrap(), state, &population, &beside, 10).unwrap();
     assert_eq!(pooled.rows.len(), 3, "every pooled resource of the faction");
     assert_eq!(pooled.rows.rows().first().map(|row| row.key.as_str()), Some(pool_row(EMBER, "resource#1").as_str()), "the largest amount first");

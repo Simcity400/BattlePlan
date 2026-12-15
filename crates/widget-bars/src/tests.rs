@@ -162,7 +162,7 @@ fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country
     use widget_core::frame::{COUNTRIES, Count, Phrase};
     let mut footed = (*kept).clone();
     let cut = Count { cut: widget_core::frame::Cut::Of, ..Count::new(74, Some(10), COUNTRIES, true) };
-    footed.spec.0.foot = vec![widget_models::bars::top_by(10, "Losses"), widget_models::bars::chosen_by("Kills"), Phrase::ranked(None, "Aircraft"), Phrase::said("Every Theatre"), Phrase::Count(cut), Phrase::ShareOf("Ships".into()), Phrase::NotRecorded, Phrase::PartNotRecorded];
+    footed.spec.0.foot = vec![widget_models::bars::top_by(10, "Losses"), widget_models::bars::chosen_by("Kills"), Phrase::ranked(None, "Aircraft"), Phrase::said("Every Theatre"), Phrase::Count(cut), Phrase::ShareOf("Ships".into())];
     assert_eq!(BarsModel::from_bytes(&footed.to_bytes()).unwrap(), footed, "a foot's phrases round-trip, each kept as what it is");
     let parts = [PartSpec::new("dd", "Destroyer", Paint::Series(0)), PartSpec::new("ss", "Submarine", Paint::Series(1))];
     let mut b = BarsBuilder::shares(1, "Ships", Format::Integer, &parts);
@@ -318,7 +318,7 @@ fn a_butterfly_ratio_divides_right_by_left_and_prints_in_the_row_ink_whichever_s
     assert_eq!(Ratio::of(&known(4), &Value::Zero).text(2), "0.00", "a zero dealt is a figure in the same places");
     assert_eq!(Ratio::of(&known(1), &known(4_000)).text(2), "4,000", "a ratio past a thousand drops its places, as every rational figure does");
     assert_eq!(Ratio::of(&Value::Zero, &known(3)), Ratio::Undivided, "nothing on the left to divide by");
-    assert_eq!(Ratio::of(&Value::Zero, &known(3)).text(2), widget_core::format::NOT_APPLICABLE_LABEL, "a ratio with nothing to divide by does not apply and says so, never the dash of a side not recorded");
+    assert_eq!(Ratio::of(&Value::Zero, &known(3)).text(2), "", "a ratio with nothing to divide by does not apply and is blank");
     let at_least = |n: i64| Value::partial(Fixed::integer(i128::from(n)), reason("Air losses in hours the recording missed are not counted"), Bound::AtLeast);
     let bounded = Ratio::of(&at_least(34), &at_least(439));
     assert_eq!(bounded.text(2), "12.91", "a ratio of two known amounts is a figure even where they are lower bounds; the foot says the figures are");
@@ -348,7 +348,7 @@ fn a_butterfly_ratio_divides_right_by_left_and_prints_in_the_row_ink_whichever_s
     let l = layout_of(&kit, &toned, None, 640.0, 200.0);
     assert_eq!(ink_of(&l, "up", "2.50"), Some(cx.ink(st.primary_ink)), "a ratio carries no sign, so it is never toned, even where a higher one is better");
     assert_eq!(ink_of(&l, "down", "0.40"), Some(cx.ink(st.primary_ink)));
-    assert!(ink_of(&l, "none", widget_core::format::NOT_APPLICABLE_LABEL).is_some(), "a zero left has nothing to divide by and prints None, never the dash of a side not recorded");
+    assert!(ink_of(&l, "none", "\u{2014}").is_none() && texts(&l, "none").last().is_some_and(String::is_empty), "a zero left has nothing to divide by and prints nothing: {:?}", texts(&l, "none"));
     assert_eq!(l.heads.last().map(|h| h.head), Some(Some(Head::Ratio)));
     assert_eq!(crate::ratio::named("Own Losses", "Enemy Losses"), "Enemy \u{f7} Own", "a ratio is named by the words that tell its sides apart, right over left");
     let tip = crate::tooltip(&toned, &l, &BarTarget::Side(RowKey::from("up"), Side::Right)).unwrap();
@@ -470,17 +470,14 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
 }
 
 #[test]
-fn a_shown_lower_bound_is_said_once_in_the_foot_and_never_on_a_row() {
+fn a_foot_never_says_what_is_missing_and_draws_no_dot() {
     let kit = Kit::new();
     let cx = kit.cx();
     let gaps = "Bombing in hours the recording missed is not counted";
     let bound = |v: i64| Value::partial(Fixed::integer(i128::from(v)), reason(gaps), Bound::AtLeast);
-    let butterfly = |second: Value, top: Option<u32>| {
+    let butterfly = |second: Value| {
         let mut b = BarsBuilder::butterfly(1, "Damage Suffered", "Damage Inflicted", Format::Integer);
         b.name_header("Country").ordered_by(Head::Right).foot([widget_models::bars::top_by(10, "Damage Inflicted")]);
-        if let Some(n) = top {
-            b.top(n);
-        }
         b.sides_row("CZE", who("Protektorat", 0), known(3), known(84));
         b.sides_row("ENG", who("United Kingdom", 1), second, known(2));
         b.build().unwrap()
@@ -492,33 +489,15 @@ fn a_shown_lower_bound_is_said_once_in_the_foot_and_never_on_a_row() {
         p
     };
     let foot = |p: &widget_core::Panel<Bars>| p.semantics().into_iter().find(|n| n.key == scene_marks::Key::of(("frame", "scope", "said"))).map(|n| (n.name, n.value.map(|v| v.printed)));
-    let mut bounded = drawn(butterfly(bound(84), None), (700.0, 240.0));
-    assert_eq!(foot(&bounded), Some(("Top 10 By Damage Inflicted \u{b7} Part Not Recorded".to_owned(), Some(gaps.to_owned()))), "a shown lower bound is said once in the foot, with its reason on the foot's note");
-    assert!(bounded.semantics().iter().all(|n| !n.name.contains('\u{2265}') && !n.name.contains("Part Not Recorded") || n.key == scene_marks::Key::of(("frame", "scope", "said"))), "the rows stay clean");
-    let stated = foot(&bounded);
-    bounded.set_footers(false);
-    bounded.rebuild(&cx, Fades::NONE);
-    assert_eq!(foot(&bounded), stated, "the header keeps both the warning and its reason available");
-    let (dot, _) = bounded.scene().painted_bounds(scene_marks::Key::of(("frame", "scope", "dot"))).unwrap();
-    let label = bounded.semantics().into_iter().find(|n| n.key == scene_marks::Key::of(("frame", "scope", "said"))).unwrap();
-    for area in [label.bounds, dot] {
-        bounded.pointer_move(&cx, area.centre());
-        assert!(bounded.tooltip().and_then(|tip| tip.note).is_some_and(|note| note.contains(gaps)));
+    for second in [bound(84), Value::NotRecorded(reason("This country is in no war at this hour")), known(84)] {
+        for size in [(700.0, 240.0), (180.0, 240.0)] {
+            let p = drawn(butterfly(second.clone()), size);
+            assert_eq!(foot(&p).map(|(name, note)| (name.starts_with("Top 10"), note)), Some((true, None)), "the foot says its own scope and no note: {second:?}");
+            let painted = p.scene().painted();
+            assert!(!painted.iter().any(|m| m.key == scene_marks::Key::of(("frame", "scope", "dot")) || m.key == scene_marks::Key::of(("frame", "scope", "key"))), "no dot and no key: {second:?}");
+            assert!(p.semantics().iter().all(|n| !n.name.contains("Not Recorded") && !n.name.contains(gaps)), "nothing on the widget says why: {second:?}");
+        }
     }
-    assert_eq!(foot(&drawn(butterfly(known(84), None), (700.0, 240.0))), Some(("Top 10 By Damage Inflicted".to_owned(), None)), "a foot whose figures are all whole says nothing more");
-    assert_eq!(foot(&drawn(butterfly(bound(84), Some(1)), (700.0, 240.0))).map(|(name, _)| name), Some("Top 10 By Damage Inflicted".to_owned()), "a lower bound the top leaves out is not shown, so not said");
-    let narrow = drawn(butterfly(bound(84), None), (180.0, 240.0));
-    assert_eq!(foot(&narrow).map(|(name, _)| name), Some("Top 10 By Damage Inflicted \u{b7} Part Not Recorded".to_owned()), "a narrow foot still speaks the words");
-    let dot = narrow.scene().painted().iter().any(|m| m.key == scene_marks::Key::of(("frame", "scope", "dot")));
-    assert!(dot, "and marks them with the Total's dot where they do not fit");
-
-    let unread = "This country is in no war at this hour";
-    let dashed = drawn(butterfly(Value::NotRecorded(reason(unread)), None), (700.0, 240.0));
-    assert_eq!(foot(&dashed), Some(("Top 10 By Damage Inflicted \u{b7} \u{2014} Not Recorded".to_owned(), Some(unread.to_owned()))), "a dash on a row is keyed in the same tile's foot, with its reason on the foot's note");
-    let narrow = drawn(butterfly(Value::NotRecorded(reason(unread)), None), (180.0, 240.0));
-    let key = narrow.scene().painted().iter().any(|m| m.key == scene_marks::Key::of(("frame", "scope", "key")));
-    assert!(key, "a narrow foot cuts its own words before the key");
-    assert_eq!(foot(&drawn(butterfly(Value::NotApplicable(reason(unread)), None), (700.0, 240.0))).map(|(name, _)| name), Some("Top 10 By Damage Inflicted".to_owned()), "a reading that does not apply is no dash, so nothing is keyed");
 }
 
 #[test]
@@ -605,14 +584,15 @@ fn both_sides_of_a_two_sided_tooltip_keep_partial_values_and_reasons_and_no_extr
     assert_eq!(
         got,
         vec![
-            TipValue::Partial { figure: "17.2".into(), reason: "Left coverage missing".into(), bound: Bound::Partial },
-            TipValue::Partial { figure: "31.8".into(), reason: "Right coverage missing".into(), bound: Bound::Partial },
+            TipValue::Figure("17.2".into()),
+            TipValue::Figure("31.8".into()),
         ],
         "each side prints as the widget does, at the measure's own decimals, and adds no further digits"
     );
     let lines: Vec<(String, String)> = tip.lines().into_iter().map(|row| (row.label, row.value.printed().0)).collect();
     let sides = format!("{}, {}", tip.rows[0].label, tip.rows[1].label);
-    assert_eq!(lines, [(widget_core::tooltip::State::Partial.words().to_owned(), sides)], "the row prints both sides whole, so the card says only their shared state, once, and no reason sentence");
+    let _ = sides;
+    assert!(lines.is_empty(), "the row prints both sides whole, so the card adds nothing, and no state or reason: {lines:?}");
 }
 
 fn share_model(parts_b: Value) -> Valid<BarsModel> {
@@ -942,8 +922,8 @@ fn row_names_carry_their_value_state_into_print_and_speech() {
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 500.0, 200.0));
     let p = &d.layout.visible[0];
-    assert!(texts(&d.layout, "X").contains(&"\u{2014}".to_owned()), "a name the recording cannot give is a dash");
-    assert_eq!(p.spoken.name, "Not recorded");
+    assert!(!texts(&d.layout, "X").contains(&"\u{2014}".to_owned()), "a name the recording cannot give is blank");
+    assert_eq!(p.spoken.name, widget_core::missing::BLANK_VALUE);
     let missing = kit.cx().ink(ColourRole::Missing);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { colour, .. } if *colour == missing)), "an unnamed row's bar is grey, not a guessed colour");
 }
@@ -1094,7 +1074,7 @@ fn tooltips_keep_the_typed_partial_state_without_extra_digits() {
     let m = b.build().unwrap();
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { figure, .. } if figure == "292.3")), "a partial figure keeps its typed state at the measure's decimals: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure("292.3".into())), "a partial figure is its plain figure at the measure's decimals: {:?}", tip.rows);
     let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
     let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts);
     b.share_row("r", who("Region", 1), Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), [(Arc::from("a"), known(40)), (Arc::from("b"), known(60))]);
@@ -1128,7 +1108,7 @@ fn an_unformattable_value_is_a_dash_not_a_bare_figure() {
     let p = &l.visible[0];
     assert_ne!(p.spoken.printed, "1.2");
     assert!(!texts(&l, "r").contains(&"1.2".to_owned()), "{:?}", texts(&l, "r"));
-    assert!(texts(&l, "r").contains(&"\u{2014}".to_owned()) && !p.spoken.spoken.contains("cannot be printed"), "{}", p.spoken.spoken);
+    assert!(!texts(&l, "r").contains(&"\u{2014}".to_owned()) && !p.spoken.spoken.contains("cannot be printed"), "{}", p.spoken.spoken);
 }
 
 #[test]
@@ -1845,8 +1825,7 @@ fn the_unread_rest_follows_the_segments_between_readings() {
     let grey = kit.cx().ink(ColourRole::Missing);
     let rest = l.visible[0].marks.iter().find_map(|m| if let Mark::Hatched { rect, hatch, .. } = m { (hatch.line == grey).then_some(*rect) } else { None }).expect("a hatched rest");
     assert!((rest.from.x0 - 40.0).abs() < 0.5 && (rest.to.x0 - 80.0).abs() < 0.5, "{rest:?}");
-    let keyed = l.legend.as_ref().is_some_and(|(_, entries)| entries.iter().any(|e| e.hatched && e.label == crate::layout::NOT_RECORDED && e.id.is_none()));
-    assert!(keyed, "the missing-data hatch is keyed once in the legend, as Not Recorded, and toggles nothing");
+    assert!(l.legend.as_ref().is_none_or(|(_, entries)| entries.iter().all(|e| !e.hatched)), "the missing-data hatch is not keyed in the legend");
 }
 
 #[test]
@@ -2276,7 +2255,7 @@ fn parts_that_exceed_their_whole_withhold_the_composition_and_keep_the_counts() 
         assert!(!p.spoken.spoken.contains("more than the whole"), "the reason is never spoken: {}", p.spoken.spoken);
         let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).unwrap();
         assert!(tip.rows.iter().any(|r| r.label == "Alpha" && r.value == TipValue::Figure(a.to_string())), "{:?}", tip.rows);
-        assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(x) if x.contains("more than the whole"))), "{:?}", tip.rows);
+        assert!(tip.rows.iter().all(|r| !r.value.printed().0.contains("more than the whole")), "nor shown on the card: {:?}", tip.rows);
     }
 }
 
@@ -2634,7 +2613,7 @@ fn a_withheld_ranking_draws_no_dash_and_the_list_says_nothing_about_why() {
     assert!(!d.layout.geo.ranked && !texts(&d.layout, "a").contains(&"\u{2014}".to_owned()), "a ranking withheld for every row reserves no rank column and draws no dash");
     assert!(d.scene.semantics().iter().all(|n| !n.name.contains("not recorded") && !n.name.contains("incomplete")), "nothing says why");
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("a"))).unwrap();
-    assert!(tip.rows.iter().all(|r| r.label != "Rank"), "a ranking withheld for the whole set is no fact of the row: its card says nothing of rank rather than Not Recorded on every row: {:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| r.label != "Rank"), "a withheld rank has no row in the hover: {:?}", tip.rows);
     let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
     b.row("a", who("Alpha", 1), known(10));
     b.row("c", who("Gamma", 3), Value::NotApplicable(reason("no army")));
@@ -2657,7 +2636,7 @@ fn a_missing_breakdown_draws_the_missing_mark_beside_its_known_whole() {
     let p = &l.visible[0];
     assert!(!p.spoken.spoken.contains("composition table is unavailable"), "the reason is never spoken: {}", p.spoken.spoken);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("GER"))).unwrap();
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotRecorded(x) if x.contains("unavailable"))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| !r.value.is_missing()), "a missing breakdown adds no row to the hover: {:?}", tip.rows);
 }
 
 #[test]
@@ -2673,9 +2652,7 @@ fn a_partly_known_caption_is_plain_and_keeps_its_reason_in_the_data() {
     assert!(Bars::drawn(&m, &d.layout).iter().any(|x| x.fact == "caption" && x.shown == Shown::Exact), "the caption is drawn plain");
     assert!(d.scene.semantics().iter().any(|n| n.role == Role::List && n.name.contains("German Reich") && !n.name.contains("older hour")), "the list speaks it without its reason");
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("civ"))).unwrap();
-    assert!(tip.note.as_deref().is_none_or(|n| !n.contains("older hour")), "{:?}", tip.note);
-    assert_eq!(tip.shown_note(), None, "a caption drawn whole above the bars is not said again on a row's card");
-    assert!(!tip.adds(), "so a row whose figure and name are drawn whole has no card, only its band: {tip:?}");
+    assert!(tip.rows.iter().all(|r| !r.label.contains("older hour")), "{:?}", tip.rows);
 }
 
 #[test]
@@ -2948,7 +2925,7 @@ fn b4_row_text_keeps_its_typed_state_in_the_tooltip_and_draws_plain() {
     assert!(!said("A").contains("2 days unread"), "{}", said("A"));
     assert!(!said("B").contains("Readout unread"), "{}", said("B"));
     let tip = tip_of(&m, "A", BarTarget::Row(RowKey::from("A")));
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { reason, .. } if reason == "2 days unread")), "{:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| !r.value.printed().0.contains("2 days unread")), "the hover never gives the reason: {:?}", tip.rows);
     let mut b = BarsBuilder::net(1, "Net", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer);
     b.row("oil", who("Oil", 7), known(-13)).in_out(known(11), known(24)).caption(TextValue::from_option(Some("Short a day"), reason("no caption")));
     let m = b.build().unwrap();
@@ -3039,8 +3016,8 @@ fn b5_a_partial_state_draws_as_the_exact_one_and_a_missing_state_never_does() {
         ("name missing", named(text("Region")), named(TextValue::NotRecorded(reason("Not recorded")))),
     ];
     let same: Vec<&str> = cases.iter().filter(|(_, exact, other)| row_drawing(exact, "r") == row_drawing(other, "r")).map(|(n, ..)| *n).collect();
-    let plain: Vec<&str> = cases.iter().map(|(n, ..)| *n).filter(|n| n.contains("partial") || n.contains("at least")).collect();
-    assert_eq!(same, plain, "a partial figure draws exactly as the exact one; a missing one never does");
+    let plain: Vec<&str> = cases.iter().map(|(n, ..)| *n).filter(|n| n.contains("partial")).collect();
+    assert_eq!(same, plain, "a partial figure draws exactly as the exact one; a lower bound draws its plus, and a missing one never draws as exact");
 }
 
 #[test]
@@ -3280,8 +3257,7 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "empty top race states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "empty bars omits empty list chrome: {nodes:?}");
     let page = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 1600.0, 800.0)).scene.semantics();
-    let dated = format!("No Country Above Zero {}", widget_core::date::format_day(m.hour));
-    assert!(page.iter().any(|n| n.role == Role::Status && n.name == dated), "an expanded empty body says the date it is empty at: {page:?}");
+    assert!(page.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "an expanded empty body says the same, with no date line: {page:?}");
 
     let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);
     custom.empty("No threat contributions yet at this date.");
@@ -3707,7 +3683,7 @@ fn a_ranking_withheld_for_every_row_draws_no_column_of_dashes_and_a_readout_name
     assert!(!l.geo.ranked && l.geo.media_x == l.geo.left, "no rank column is reserved when no row can be ranked");
     let cue = |row: &str, way: &str| d.scene.extent(scene_marks::Key::of(("bars", way, row)).child("mark"));
     assert!(["a", "b"].iter().all(|row| cue(row, "up").is_none() && cue(row, "down").is_none()), "with no rank column, no rank-change cue is drawn over the flag or name");
-    assert!(l.visible.iter().all(|p| !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if glyph_string(text) == widget_core::missing::DASH))), "no column of dashes");
+    assert!(l.visible.iter().all(|p| !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if glyph_string(text) == widget_core::missing::BLANK_VALUE))), "no column of dashes");
     assert_eq!(shown_as(&m, l, "a", "rank"), Some(Shown::Withheld), "the withheld rank is still in the reading");
     assert!(l.geo.show_readout, "the readout is shown at 700 px");
     assert!(d.scene.semantics().iter().any(|n| n.role == Role::Label && n.name == "Launched \u{b7} Succeeded"), "the readout column says which figure is which");

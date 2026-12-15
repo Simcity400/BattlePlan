@@ -96,7 +96,8 @@ fn hull(table: &Table, row: usize) -> TipValue {
         _ => None,
     };
     match (figure(m::HULL), figure(m::MAXIMUM)) {
-        (Some(hull), maximum) => TipValue::Figure(format!("{hull} / {} HP", maximum.as_deref().unwrap_or(crate::missing::DASH))),
+        (Some(hull), Some(maximum)) => TipValue::Figure(format!("{hull} / {maximum} HP")),
+        (Some(hull), None) => TipValue::Figure(format!("{hull} HP")),
         (None, _) => TipValue::NotRecorded(why(NO_ROW)),
     }
 }
@@ -112,7 +113,7 @@ fn collection(table: &Table, country: usize, key: &str, label: &str, rows: &mut 
 }
 
 fn name(table: &Table, row: usize) -> String {
-    label_text(text_at(table, row, dataset::NAME.key).as_ref(), crate::missing::DASH)
+    label_text(text_at(table, row, dataset::NAME.key).as_ref(), crate::missing::BLANK_VALUE)
 }
 
 pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, String> {
@@ -163,14 +164,14 @@ pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, St
                 }
             }
             for detachment in under(task, m::DETACHMENT) {
-                let position = int_at(table, detachment, m::POSITION).map_or_else(|| crate::missing::DASH.to_owned(), |n| n.to_string());
+                let position = int_at(table, detachment, m::POSITION).map_or_else(|| crate::missing::BLANK_VALUE.to_owned(), |n| n.to_string());
                 rows.push(indented(format!("{DETACHMENT_LABEL} {position}"), TipValue::Text(name(table, detachment))));
             }
             for (kind, label) in [(m::INTENDED, INTENDED_LABEL), (m::COUNTED, COUNTED_LABEL)] {
                 for entry in under(task, kind) {
                     let figure = |key: &str| match count(&value_at(table, entry, key)) {
                         TipValue::Figure(figure) => figure,
-                        _ => crate::missing::DASH.to_owned(),
+                        _ => crate::missing::BLANK_VALUE.to_owned(),
                     };
                     let value = format!("{} (role preference {}; design preference {})", figure(m::SHIPS), figure(m::ROLE), figure(m::PREFERENCE));
                     rows.push(indented(format!("{label}: {}", name(table, entry)), TipValue::Figure(value)));
@@ -192,7 +193,7 @@ pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, St
             rows.push(indented(ASSIGNED_LABEL, count(&value_at(table, port, m::USED))));
             let queued: Vec<usize> = under(port, m::QUEUED).collect();
             for &ship in &queued {
-                let position = int_at(table, ship, m::POSITION).map_or_else(|| crate::missing::DASH.to_owned(), |n| n.to_string());
+                let position = int_at(table, ship, m::POSITION).map_or_else(|| crate::missing::BLANK_VALUE.to_owned(), |n| n.to_string());
                 rows.push(indented(format!("{position}. {}", name(table, ship)), hull(table, ship)));
             }
             if !queued.is_empty() {
@@ -256,8 +257,8 @@ mod tests {
 
     fn expected(slot: u32, hour: i32) -> Vec<(String, String)> {
         let read = navy_inputs(hour);
-        let dash = crate::missing::DASH;
-        let unread = widget_data::tooltip::State::NotRecorded.words();
+        let dash = crate::missing::BLANK_VALUE;
+        let unread = crate::missing::BLANK_VALUE;
         let [t1, t2, t3] = NAVY_TASK_FORCES;
         let ships = |task: u64| read.ships.iter().filter(|ship| ship.task_force == task).count() as i64;
         if slot == 8 {
@@ -325,7 +326,7 @@ mod tests {
             row(PRIORITY_LABEL, "Normal priority"),
             row(ASSIGNED_LABEL, whole(i64::from(read.repairs[0].allocated_dockyards))),
             row("1. Zed Mender", format!("{} / {} HP", exact(mender.strength), exact(maximum))),
-            row(ETA_LABEL, widget_data::tooltip::State::NotRecorded.words()),
+            row(ETA_LABEL, crate::missing::BLANK_VALUE),
         ]);
         out
     }
@@ -378,7 +379,7 @@ mod tests {
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
             assert_eq!(handle.counts().batches, 1, "{}: one batch at the hour for the first picture: a stateless chain form needs no hour before", job.subject);
-            assert_ne!(facts.rows[0].label, crate::missing::NOT_RECORDED, "{}: the window reads its country: {:?}", job.subject, values(&facts));
+            assert_ne!(facts.rows[0].label, crate::missing::BLANK_VALUE, "{}: the window reads its country: {:?}", job.subject, values(&facts));
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }

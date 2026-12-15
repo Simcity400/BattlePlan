@@ -53,10 +53,8 @@ const LOOK: TableLook = TableLook {
     absent: "This lend-lease agreement was not recorded at this hour",
     missing: "The dataset holds no lend-lease agreements",
     empty: "No Active Lend-Lease Agreements",
-    hints: &[],
     noun: Some(("Agreement", "Agreements")),
     words: &[],
-    why: Some("No country gives lend-lease to another at this date"),
 };
 
 const SCHEDULE: &str = "schedule";
@@ -95,8 +93,7 @@ fn scheduled(state: &State) -> Result<State, String> {
 fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let direction = options.choice(DIRECTION.name);
     let shown = kept(state, options, beside, parties(direction));
-    let filtered_away = shown.table.is_empty() && !state.table.is_empty();
-    let look = TableLook { empty: empty_title(direction), why: LOOK.why.filter(|_| !filtered_away), ..LOOK };
+    let look = TableLook { empty: empty_title(direction), ..LOOK };
     table(&look, options, &scheduled(&shown).map_err(views::not_recorded)?, population, beside, hour)
 }
 

@@ -60,7 +60,6 @@ pub struct LaneFacts<'a> {
     pub sub_icon: Option<&'a Art>,
     pub sub_days: [Option<i32>; 2],
     pub sub_name: Option<&'a TextValue>,
-    pub note: Option<&'a TextValue>,
     pub pair: Option<&'a TextValue>,
     pub outcome: Option<&'a TextValue>,
     pub flag: Option<&'a Art>,
@@ -94,7 +93,6 @@ pub fn lane(t: &Table, i: usize) -> LaneFacts<'_> {
         sub_icon: art_at(row, L::SubIcon),
         sub_days: [L::SubFrom, L::SubTo].map(|l| row.cells.get(l.at()).and_then(Cell::int).and_then(|h| i32::try_from(h).ok())),
         sub_name: text_at(row, L::SubName),
-        note: text_at(row, L::Note).filter(|n| matches!(n, TextValue::Known(_))),
         pair: text_at(row, L::Pair),
         outcome: text_at(row, L::Outcome),
         flag: art_at(row, L::Flag),
@@ -131,14 +129,9 @@ impl LaneFacts<'_> {
         let mut out = vec![self.identity()];
         out.extend(self.sub.map(|s| said(s, DETAIL).spoken));
         out.extend(self.outcome.map(|o| said(o, OUTCOME).spoken));
-        out.extend(self.note().map(str::to_owned));
         out.extend(open.map(|o| if o { "expanded".to_owned() } else { "collapsed".to_owned() }));
         out.retain(|s| !s.is_empty());
         out.join(", ")
-    }
-
-    pub fn note(&self) -> Option<&str> {
-        self.note.and_then(TextValue::text).map(|t| t.as_str())
     }
 
     pub fn names_day(&self, hour: i32) -> bool {
@@ -177,7 +170,7 @@ impl GapFacts<'_> {
     }
 
     fn said(&self) -> String {
-        if self.kind.gives_reason() { format!("{}. {}", self.range(), self.reason.as_str()) } else { self.range() }
+        self.range()
     }
 
     pub fn speech(&self) -> String {
@@ -195,7 +188,7 @@ pub fn gap(g: &Gap, hour: i32) -> GapFacts<'_> {
 }
 
 pub fn gaps_over(spec: &TimelineSpec, hour: i32, from: i32, to: i32) -> impl Iterator<Item = GapFacts<'_>> {
-    spec.gaps.iter().map(move |g| gap(g, hour)).filter(move |g| g.first <= to && g.last >= from)
+    spec.gaps.iter().filter(|g| g.kind.is_gap()).map(move |g| gap(g, hour)).filter(move |g| g.first <= to && g.last >= from)
 }
 
 pub fn tweens(m: &TimelineModel, next: &TimelineModel) -> bool {

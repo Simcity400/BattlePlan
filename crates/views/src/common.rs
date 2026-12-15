@@ -34,7 +34,7 @@ pub const SCOPE: OptionSpec = OptionSpec {
 pub const SCOPED_COUNTRY: OptionSpec = OptionSpec { kind: COUNTRY.kind.shown_when(When::equal(SCOPE.name, SELECTED)), ..COUNTRY };
 pub const SCOPED_COUNTRIES: OptionSpec = OptionSpec { label: "Chosen Countries", kind: COUNTRIES.kind.shown_when(When::equal(SCOPE.name, CHOSEN)), ..COUNTRIES };
 
-pub const SHARED_TAG: &str = "More than one country holds this tag at this hour";
+pub const SHARED_TAG: &str = "More than one country holds this tag at this hour.";
 pub const COUNTRY_ABSENT: &str = "Country Not Present";
 
 pub fn banked_days(value: Option<&Value>) -> TextValue {
@@ -54,7 +54,7 @@ pub fn choose_country() -> crate::Blocked {
 
 pub fn shared_tag() -> crate::Blocked {
     use widget_data::body::{Action, Ask, Blocked};
-    Blocked::Choose(Ask::control(Action::ChooseCountry).because(widget_data::body::Why::sentence(SHARED_TAG)))
+    Blocked::Choose(Ask::control(Action::ChooseCountry))
 }
 
 pub const LEVEL_GONE: &str = "Level Not Found";
@@ -65,8 +65,7 @@ pub fn leave(label: &str) -> widget_data::body::Action {
 
 pub fn drill_gone(label: &str) -> crate::Blocked {
     use widget_data::body::{Ask, Blocked};
-    let why = if label.is_empty() { "This level is not in this recording".to_owned() } else { format!("{label} is not in this recording") };
-    Blocked::Gone(Ask::titled(LEVEL_GONE).because(widget_data::body::Why::sentence(&why)).offering(leave(label)))
+    Blocked::Gone(Ask::titled(LEVEL_GONE).offering(leave(label)))
 }
 
 pub fn chosen_slot(options: &Options, beside: &Beside<'_>) -> Result<(u64, widget_data::TextValue), crate::Blocked> {
@@ -88,8 +87,8 @@ pub fn chosen_slot(options: &Options, beside: &Beside<'_>) -> Result<(u64, widge
 }
 
 pub fn country_absent() -> crate::Blocked {
-    use widget_data::body::{ABSENT_WORDS, Action, Ask, Blocked, Why};
-    Blocked::NotHere(Ask::titled(COUNTRY_ABSENT).because(Why::sentence(ABSENT_WORDS)).offering(Action::ChooseCountry))
+    use widget_data::body::{Action, Ask, Blocked};
+    Blocked::NotHere(Ask::titled(COUNTRY_ABSENT).offering(Action::ChooseCountry))
 }
 
 pub fn scope<'o>(options: &'o Options, choose: &'static str) -> Result<CountryScope<'o>, crate::Blocked> {

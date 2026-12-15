@@ -4931,7 +4931,6 @@ impl Shell {
                 let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
                 presentation.expand = Some(expand);
                 presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
-                presentation.expand_note = (cut == Some(*id)).then(|| self.map.pane_cut_note()).flatten();
                 presentation.room = room.filter(|(placement, _)| placement == id).map(|(_, rows)| rows);
                 if cut == Some(*id) {
                     presentation.counted = self.map.pane_cut_foot();
@@ -8135,19 +8134,9 @@ impl Shell {
         if self.app.page() == app_state::app::Location::Analytics && self.dashboard.updating_tiles(role) == 1 {
             return None;
         }
-        let reason = if entry.latest.waiting {
-            app_details::native::ANALYTICS_WAITING
-        } else {
-            app_details::native::ANALYTICS_UPDATING
-        };
-        let value = if entry.latest.quantity.is_empty() {
-            reason.to_owned()
-        } else {
-            format!("{}\n{reason}", entry.latest.quantity)
-        };
         Some(app_base::chrome_host::PageNote {
             title: widget_core::body::UPDATING_ANALYTICS.to_owned(),
-            value: Some(value),
+            value: (!entry.latest.quantity.is_empty()).then(|| entry.latest.quantity.clone()),
             progress: entry.latest.progress,
         })
     }

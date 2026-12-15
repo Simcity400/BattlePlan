@@ -563,10 +563,6 @@ impl MatrixBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, message: &str, why: impl Into<widget_data::body::Why>) -> &mut Self {
-        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
-        self
-    }
 
     pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
         self.spec.empty = Some(empty);

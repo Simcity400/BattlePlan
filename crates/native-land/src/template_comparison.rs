@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn stats_the_recording_lacks_fold_into_not_recorded_bands_and_never_read_zero() {
+    fn stats_the_recording_lacks_draw_no_row_and_never_read_zero() {
         let model = project();
         let cost = figure(&model, "stat:production-cost", "101");
         assert!(matches!(cost.value, Value::NotRecorded(_)) && cost.band.map(|band| band.part) == Some(BandPart::Single), "a cost with an undesigned equipment type is a band of one");
@@ -269,7 +269,6 @@ mod tests {
         assert_eq!(dynamic, [Some(BandPart::First), Some(BandPart::Last)], "a dynamic template's combat stats fold into one column band");
         assert!(matches!(figure(&model, "stat:speed", "303").value, Value::NotRecorded(_)));
         assert!(figure(&model, "stat:manpower", "303").band.is_none(), "its recorded manpower is still compared");
-        assert!(model.rows().position(&RowKey::new("stat:fuel-usage")).is_none(), "a stat no template records is never a row of zeros");
-        assert_eq!(model.spec().end_note.as_deref(), Some("4 Templates \u{b7} 1 Not At This Date \u{b7} Fuel Usage Not Recorded"), "it is said once, in the foot");
+        assert!(model.rows().position(&RowKey::new("band:fuel-usage")).is_none() && model.rows().position(&RowKey::new("stat:fuel-usage")).is_none(), "a stat no template records has no row at all, never a row of zeros or a band naming it");
     }
 }

@@ -8,7 +8,7 @@ use scene_marks::Rect;
 use widget_core::fact::Shown;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Bound, Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Value};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Value};
 use widget_models::upgrades::{Branch, Held, Upgrade, UpgradesDelta, UpgradesModel};
 
 pub use layout::{Size, UpgradesLayout, UpgradesState, UpgradesTarget, latest, working};
@@ -130,7 +130,7 @@ fn date(value: &Value) -> TipValue {
     };
     let day = widget_core::date::format_day(hour);
     match value {
-        Value::Partial { reason, .. } => TipValue::Partial { figure: format!("By {day}"), reason: reason.clone(), bound: Bound::Partial },
+        Value::Partial { .. } => TipValue::Figure(day),
         _ => TipValue::Figure(day),
     }
 }
@@ -190,9 +190,6 @@ fn upgrade_tip(model: &UpgradesModel, branch: &Branch, upgrade: &Upgrade, anchor
     if created {
         rows.extend(work_rows(upgrade));
     }
-    if let Some(why) = &model.tree.0.lead.work {
-        rows.push(TipRow { divider: !rows.is_empty(), ..TipRow::new(marks::WORK_NOT_RECORDED, TipValue::NotRecorded(why.clone())) });
-    }
     Tooltip::new(words(&upgrade.name), Some(model.hour), rows, anchor).art(upgrade.art.clone()).sub(Some(sub(branch, upgrade, created))).shown_at(model.hour)
 }
 
@@ -214,9 +211,6 @@ pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarge
                 let (held, of) = marks::all_totals(branches);
                 let held = marks::count(&held);
                 rows.push(TipRow::new(UPGRADES, if held.look.is_missing() { TipValue::of(&held) } else { TipValue::Figure(format!("{} / {}", held.drawn, marks::count(&of).drawn)) }).about(widget_core::tooltip::Of::field(marks::FACT_UPGRADES)));
-            }
-            if let Some(why) = lead.work.as_ref().filter(|_| l.size != Size::Wide) {
-                rows.push(TipRow::new(marks::WORK_NOT_RECORDED, TipValue::NotRecorded(why.clone())));
             }
             let tip = Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))).shown_at(model.hour);
             Some(tip.beyond(&l.lead_text.said))

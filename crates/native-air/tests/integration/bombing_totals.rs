@@ -258,13 +258,13 @@ fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_rati
         }
         let state = State::new(table);
         let model = project(&followed, &state, &dataset::rows::population(&state), &Beside::NONE, 0).unwrap();
-        (bar_keys(&model).len(), model.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string))))
+        (bar_keys(&model).len(), model.spec.0.empty.clone().map(|e| e.label().to_owned()))
     };
-    assert_eq!(nothing(Value::Zero), (0, Some(("No Country Above Zero".to_owned(), None))), "with no country holding a place, the followed one included, the top says so rather than listing a lone zero");
+    assert_eq!(nothing(Value::Zero), (0, Some("No Country Above Zero".to_owned())), "with no country holding a place, the followed one included, the top says so rather than listing a lone zero");
     assert_eq!(
         nothing(Value::partial(Fixed::ZERO, dataset::rows::reason(native_air::bombing::MISSED_HOURS), Bound::AtLeast)),
-        (0, Some(("Nothing Seen".to_owned(), Some(native_air::bombing::MISSED_HOURS.to_owned())))),
-        "when every total is at least nothing the top says what is known, with the reason, never that no country is above zero"
+        (0, Some("No Country Above Zero".to_owned())),
+        "when every total is at least nothing the top says its empty state, and never a reason"
     );
 
     let h3 = &by_hour[&3];

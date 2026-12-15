@@ -18,11 +18,11 @@ use crate::matrix::facts::{self, CellFacts, Census, Said, Tally};
 use crate::matrix::family::HeatMatrix;
 use crate::matrix::model::{MCell, MatrixModel, Part, col};
 
-const DASH: &str = "\u{2014}";
+const BLANK_VALUE: &str = "";
 pub const PAIR: &str = "pair";
 
 fn is_dash(w: &str) -> bool {
-    w == DASH
+    w == BLANK_VALUE
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -667,9 +667,6 @@ fn legend_of(model: &MatrixModel, census: &Census, series: &Dealt<Arc<str>>, cx:
     if census.none {
         entries.push(Entry::key(facts::NONE, Sample::Fill(cx.ink(st.blank_ground))));
     }
-    if census.seen.not_applicable {
-        entries.push(Entry::key(facts::NOT_APPLICABLE, Sample::Outline(cx.ink(st.empty_mark))));
-    }
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
     let unit = ramp.as_ref().and(spec.scale.unit.as_deref()).map(str::to_owned);
     Legend { states: legend::states(&census.seen, false), ramp, unit, entries, states_last: false, open: false }
@@ -732,7 +729,7 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>
     let max_w = fits(rect.width() - cell_padding(frame.geo.narrow_figures, cx));
     let (Said::Figure(f), CellLook::Ramp { t }) = (&cf.said, look) else { return None };
     let format = &frame.model.spec.0.scale.format;
-    let shared = frame.form.filter(|_| compact && !(frame.geo.narrow_figures && *format == widget_core::Format::Integer)).zip(f.value().measured()).and_then(|(form, n)| widget_core::format::format_shared(n, format, &form).ok());
+    let shared = frame.form.filter(|_| compact && !(frame.geo.narrow_figures && *format == widget_core::Format::Integer)).zip(f.value().measured().filter(|_| !matches!(f.value(), widget_core::Value::Partial { bound: widget_core::Bound::AtLeast, .. }))).and_then(|(form, n)| widget_core::format::format_shared(n, format, &form).ok());
     let text = shared.unwrap_or_else(|| cell_figure(f.value(), format, compact, frame.geo.narrow_figures, cx));
     let font = if rect.height() >= st.cell_font_min_height && cx.text.width(&text, &cx.ty(st.cell_font)) <= max_w {
         st.cell_font

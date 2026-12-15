@@ -393,7 +393,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
         other => panic!("expected destroyed status: {other:?}"),
     }
     assert!(model.rows().info(0).tips.iter().any(|t| &*t.label == "Last Seen"));
-    assert_eq!(model.spec().gaps.len(), 2);
+    assert_eq!(model.spec().gaps.len(), 1, "only the gap in the recording is drawn; a stretch the reads missed is not");
 
     let opt_awards = pick_701("awards");
     let page_awards = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_awards), sift: Default::default() });

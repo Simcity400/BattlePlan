@@ -29,22 +29,17 @@ pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind:
 pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
 
 pub const NO_WAR: &str = "The player's country has fought in no war up to this hour, and only its wars are recorded";
-const THE_PLAYERS: &str = "the player's country";
 
 pub fn no_war() -> widget_data::body::Why {
     widget_data::body::Why::sentence(NO_WAR)
-}
-
-pub fn outside_recorded(player: Option<&str>) -> widget_data::body::Why {
-    widget_data::body::Why::sentence(&format!("Only the wars {} has fought are recorded", player.unwrap_or(THE_PLAYERS)))
 }
 
 pub fn player_name(slot: Option<u32>, labels: &views::series::Labels) -> Option<String> {
     labels.who(u64::from(slot?)).0.text().map(|name| name.as_str().to_owned())
 }
 
-pub fn unrecorded_here(player: Option<&str>) -> views::Blocked {
-    let ask = widget_data::body::Ask::titled(widget_data::body::STATE_NOT_RECORDED).because(outside_recorded(player));
+pub fn unrecorded_here() -> views::Blocked {
+    let ask = widget_data::body::Ask::titled(widget_data::missing::BLANK_VALUE);
     views::Blocked::NotHere(ask.offering(widget_data::body::Action::Choose(WAR_CHOICES.choose)))
 }
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";
@@ -236,8 +231,7 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
             };
             if candidates.is_empty() {
                 if viewpoint_tag.is_some() && !wars.is_empty() {
-                    let player = read_meta(beside).values().find_map(|meta| meta.viewpoint);
-                    return Err(unrecorded_here(player_name(player, &views::series::Labels::of(beside)).as_deref()));
+                    return Err(unrecorded_here());
                 }
                 return Ok(views::Followed::Absent(no_war()));
             }
@@ -247,8 +241,8 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
                 last: grouped.as_of,
                 id: rank(id),
             }))
-            .ok_or_else(|| views::choices::not_here(&WAR_OPTION, no_war()))?;
-            let id = candidates.into_iter().find(|(id, _)| rank(id) == main.id).map(|(id, _)| id.clone()).ok_or_else(|| views::choices::not_here(&WAR_OPTION, no_war()))?;
+            .ok_or_else(|| views::choices::not_here(&WAR_OPTION))?;
+            let id = candidates.into_iter().find(|(id, _)| rank(id) == main.id).map(|(id, _)| id.clone()).ok_or_else(|| views::choices::not_here(&WAR_OPTION))?;
             (id, None)
         }
     };

@@ -266,8 +266,8 @@ mod tests {
             let pop = dataset::rows::population(&labeled);
             main_at(&MAIN.options(Vec::new()).unwrap(), &labeled, &pop, &beside, views::stamp::UNSTAMPED).unwrap()
         };
-        let said = nobody.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string)));
-        assert_eq!(said, Some(("No Reserve Manpower".to_owned(), Some("Every Country".to_owned()))), "a top no holder places in names its measure, with the scope on its quiet line; a stamped model is drawn at many hours, so it names no date");
+        let said = nobody.spec.0.empty.as_ref().map(|e| e.label().to_owned());
+        assert_eq!(said, Some("No Reserve Manpower".to_owned()), "a top no holder places in names its measure, with the scope on its quiet line; a stamped model is drawn at many hours, so it names no date");
         assert!(main_at_hour(81).is_err(), "blind hour refuses");
 
         let Program::TimeChart(stepping) = BREAKDOWN.program else { panic!("breakdown is TimeChart") };

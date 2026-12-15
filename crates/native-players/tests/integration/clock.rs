@@ -267,14 +267,14 @@ fn every_pause_and_speed_change_is_listed_with_its_real_time_and_the_player_who_
         let population = Population { refused: refused.map(|why| dataset::rows::reason(&why)), ..Population::default() };
         let model = clock_changes::clock_table(&options, quiet, &population, &Beside::NONE, 17).unwrap();
         let said = model.spec().empty.clone().unwrap();
-        (said.message.to_string(), said.why.map(|w| w.to_string()))
+        said.message.to_string()
     };
-    assert_eq!(empty(None), (clock_changes::EMPTY.to_owned(), None), "seven fully recorded days with no change say so, and nothing more");
+    assert_eq!(empty(None), clock_changes::EMPTY.to_owned(), "seven fully recorded days with no change say so");
     let speedless = clock_log::coverage(clock_log::Trouble::Speedless, [5, 6, 7].into_iter());
-    assert_eq!(empty(Some(speedless.clone())), (clock_changes::NO_PAUSES.to_owned(), Some(clock_changes::SPEED_UNKEPT.to_owned())), "where only game speed went unrecorded, the pauses are known and said, with one short line that does not move as the hour does");
+    assert_eq!(empty(Some(speedless.clone())), clock_changes::NO_PAUSES.to_owned(), "where only game speed went unrecorded, the pauses are known and said");
     assert!(speedless.starts_with(clock_log::SPEED_UNRECORDED) && speedless.contains(&widget_data::date::format_hour_span(5, 7)), "{speedless}");
     let missed = clock_log::coverage(clock_log::Trouble::Missed, [5, 9].into_iter());
-    assert_eq!(empty(Some(missed.clone())), ("Nothing Seen".to_owned(), Some(missed)), "where pause and speed went unrecorded, no change is asserted");
+    assert_eq!(empty(Some(missed)), clock_changes::EMPTY.to_owned(), "an empty table says only that it is empty");
 
     let mut earlier = dataset_fixtures::command_packet::test_support::earlier_control();
     let dataset_fixtures::ControlRecord::PlayerCommands { packet, .. } = &mut earlier else { unreachable!() };
@@ -283,7 +283,7 @@ fn every_pause_and_speed_change_is_listed_with_its_real_time_and_the_player_who_
     let changes = states(&partial, Registration::Chain(&clock_log::DATASET), &clock_log::CLOCK_CHANGES.instance(clock_log::CLOCK_CHANGES.defaults()));
     let warning = changes[&100].population.refused.as_ref().unwrap().as_str();
     assert!(warning.contains(clock_log::SPEED_UNRECORDED), "{warning}");
-    assert_eq!(empty(Some(warning.to_owned())).0, "Nothing Seen", "incomplete pause coverage cannot establish that no pauses occurred: {warning}");
+    assert_eq!(empty(Some(warning.to_owned())), clock_changes::EMPTY.to_owned(), "and says nothing about coverage: {warning}");
 }
 
 #[test]

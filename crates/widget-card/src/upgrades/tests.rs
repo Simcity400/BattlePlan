@@ -114,8 +114,8 @@ fn the_agency_card_and_its_dock_repeat_nothing_the_lead_prints_whole() {
     };
     let short = model("MI6");
     let wide: (f32, Option<&str>, Vec<&str>) = (1300.0, None, Vec::new());
-    let standard = (400.0, None, vec!["Upgrade In Progress"]);
-    let compact = (300.0, Some("United Kingdom"), vec!["Counter Intelligence", "Upgrade In Progress"]);
+    let standard = (400.0, None, Vec::new());
+    let compact = (300.0, Some("United Kingdom"), vec!["Counter Intelligence"]);
     for (width, sub, adds) in [wide, standard, compact] {
         let layout = Upgrades::layout(&short, None, &Default::default(), Rect::from_size(0.0, 0.0, width, 400.0), &cx);
         let card = tooltip(&short, &layout, &UpgradesTarget::Lead).expect("the lead has a card");

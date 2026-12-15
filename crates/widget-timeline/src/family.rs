@@ -277,7 +277,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             Some(Tooltip::new(lane.title(), None, Vec::new(), anchor).sub(Some(facts::blank_said(status, (from, to), model.hour))).pictures(art, lane.pair_flag))
         }
         TimelineTarget::Gap(_, first) => {
-            let g = model.spec.0.gaps.iter().find(|g| g.first == *first).map(|g| facts::gap(g, model.hour))?;
+            let g = model.spec.0.gaps.iter().find(|g| g.kind.is_gap() && g.first == *first).map(|g| facts::gap(g, model.hour))?;
             let anchor = Rect::new(l.x(g.first).max(l.geo.plot.0), band.y0, l.x(g.last.saturating_add(1)).min(l.geo.plot.1).max(l.x(g.first)), band.y1);
             Some(Tooltip::new(lane.title(), None, vec![g.tip()], anchor).pictures(art, lane.pair_flag))
         }
@@ -333,7 +333,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             let placed = l.placed(key);
             let dated = |start: i32| placed.and_then(|p| drawn_whole(p).1).is_some() && lane.names_day(start) && last.is_none_or(|last| lane.names_day(last));
             let span = first.filter(|&start| (runs.len() > 1 || last.is_some()) && !dated(start)).map(|start| facts::span_said(start, last));
-            let tip = Tooltip::new(title, None, rows, band).sub(span).pictures(art, lane.pair_flag).note(lane.note().map(str::to_owned));
+            let tip = Tooltip::new(title, None, rows, band).sub(span).pictures(art, lane.pair_flag);
             Some(match l.placed(key) {
                 Some(p) => tip.beyond(&lane_seen(p)),
                 None => tip,

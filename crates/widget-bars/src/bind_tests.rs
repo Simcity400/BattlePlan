@@ -166,7 +166,7 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
     let followed = Bind { top: Some(3), followed: Some(RowKey::from("KQA#2")), ..Bind::race("received") };
     let empty = |t: &Table| {
         let m = project(&followed, t, 1).unwrap();
-        (keys(&m).len(), m.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string))))
+        (keys(&m).len(), m.spec.0.empty.clone().map(|e| e.label().to_owned()))
     };
     let received = |value: Cell| {
         let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("received", "Received")]);
@@ -175,8 +175,8 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
         }
         t
     };
-    assert_eq!(empty(&received(known(0))), (0, Some(("No Country Above Zero".to_owned(), None))), "with no row holding a place, the followed one included, the top says so instead of a lone zero");
-    assert_eq!(empty(&received(at_least(0))), (0, Some(("Nothing Seen".to_owned(), Some("2 days unread".to_owned())))), "a top of lower bounds of zero says what is known and why");
+    assert_eq!(empty(&received(known(0))), (0, Some("No Country Above Zero".to_owned())), "with no row holding a place, the followed one included, the top says so instead of a lone zero");
+    assert_eq!(empty(&received(at_least(0))), (0, Some("No Country Above Zero".to_owned())), "a top of lower bounds of zero says the empty state, with no reason");
 }
 
 fn army_read() -> Table {

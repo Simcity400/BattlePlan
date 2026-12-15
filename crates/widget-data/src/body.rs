@@ -1,33 +1,24 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::date::{format_date_time, format_hour_span};
-use crate::missing::{Missing, RECORDING_GAP};
+use crate::date::format_date_time;
+use crate::missing::{BLANK_VALUE, Missing};
 
 pub const WAITING_BADGE_DELAY_MS: u64 = 400;
 pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
 
 pub const OUTSIDE_MESSAGE: &str = "Outside Recording";
 pub const NOTHING_SHOWN: &str = "No Data At This Date";
-pub const HISTORY_NOT_RECORDED: &str = "History Not Recorded";
 pub const STATE_NOT_RECORDED: &str = scene_marks::NOT_RECORDED;
 pub const ANALYTICS_NOT_UP_TO_DATE: &str = "Analytics Not Up To Date";
 pub const UPDATING_ANALYTICS: &str = "Updating Analytics";
 pub const NO_GROUP_MEMBERS: &str = "No Group Members";
 pub const NO_GROUP_MEMBERS_YET: &str = "No Group Members Yet";
 pub const NOTHING_RANKED: &str = "No Country Above Zero";
-pub const NOTHING_SEEN: &str = "Nothing Seen";
 pub const ABSENT_WORDS: &str = "This country does not exist at this date";
 
-pub fn nothing<'a, T: crate::value::Scalar + 'a>(own: &str, shown: impl IntoIterator<Item = &'a crate::Value<T>>) -> Empty {
-    let open = shown.into_iter().find_map(|v| match v {
-        crate::Value::Partial { reason, .. } => Some(reason),
-        _ => None,
-    });
-    match open {
-        Some(why) => Empty::because(NOTHING_SEEN, Why::phrase(why.as_str())),
-        None => Empty::new(own),
-    }
+pub fn nothing<'a, T: crate::value::Scalar + 'a>(own: &str, _shown: impl IntoIterator<Item = &'a crate::Value<T>>) -> Empty {
+    Empty::new(own)
 }
 
 const STOP: &str = ".";
@@ -37,7 +28,6 @@ pub enum End {
     #[default]
     Open,
     Stop,
-    Dated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -55,10 +45,6 @@ impl Why {
         Why { said: Arc::from(format!("{words}{STOP}")), end: End::Stop }
     }
 
-    pub fn dated(words: impl Into<Arc<str>>) -> Why {
-        Why { said: words.into(), end: End::Dated }
-    }
-
     pub fn as_str(&self) -> &str {
         &self.said
     }
@@ -70,14 +56,7 @@ impl Why {
     fn words(&self) -> &str {
         match self.end {
             End::Stop => &self.said[..self.said.len() - STOP.len()],
-            End::Open | End::Dated => &self.said,
-        }
-    }
-
-    pub fn on(&self, day: &str) -> String {
-        match self.end {
-            End::Open | End::Stop => format!("{} \u{b7} {day}", self.words()),
-            End::Dated => self.said.to_string(),
+            End::Open => &self.said,
         }
     }
 
@@ -85,7 +64,6 @@ impl Why {
         w.u8(match self.end {
             End::Open => 0,
             End::Stop => 1,
-            End::Dated => 2,
         });
         w.str(self.words());
     }
@@ -96,7 +74,6 @@ impl Why {
         match end {
             0 => Ok(Why::phrase(words)),
             1 => Ok(Why::sentence(&words)),
-            2 => Ok(Why::dated(words)),
             tag => Err(crate::model::CodecError::BadTag(tag)),
         }
     }
@@ -222,7 +199,6 @@ pub enum EmptyReason {
     },
     Nothing {
         message: Option<String>,
-        why: Option<Why>,
     },
     NoMembers(NoMembers),
 }
@@ -293,21 +269,16 @@ pub enum Block {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Ask {
     pub title: Option<Arc<str>>,
-    pub why: Option<Why>,
     pub control: Option<Action>,
 }
 
 impl Ask {
     pub fn titled(title: &str) -> Ask {
-        Ask { title: Some(Arc::from(title)), why: None, control: None }
+        Ask { title: Some(Arc::from(title)), control: None }
     }
 
     pub fn control(control: Action) -> Ask {
-        Ask { title: None, why: None, control: Some(control) }
-    }
-
-    pub fn because(self, why: impl Into<Why>) -> Ask {
-        Ask { why: Some(why.into()), ..self }
+        Ask { title: None, control: Some(control) }
     }
 
     pub fn offering(self, control: Action) -> Ask {
@@ -362,7 +333,7 @@ impl fmt::Display for Blocked {
         match self.ask() {
             None => f.write_str(self.recorded_reason().map_or("", |reason| &**reason)),
             Some((_, ask)) => {
-                let said: Vec<&str> = [ask.title.as_deref(), ask.why.as_deref(), ask.control.as_ref().map(Action::label)].into_iter().flatten().collect();
+                let said: Vec<&str> = [ask.title.as_deref(), ask.control.as_ref().map(Action::label)].into_iter().flatten().collect();
                 f.write_str(&said.join(" · "))
             }
         }
@@ -372,17 +343,12 @@ impl fmt::Display for Blocked {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Empty {
     pub label: Arc<str>,
-    pub why: Option<Why>,
     pub pick: Option<Pick>,
 }
 
 impl Empty {
     pub fn new(label: &str) -> Empty {
-        Empty { label: Arc::from(label), why: None, pick: None }
-    }
-
-    pub fn because(label: &str, why: impl Into<Why>) -> Empty {
-        Empty { label: Arc::from(label), why: Some(why.into()), pick: None }
+        Empty { label: Arc::from(label), pick: None }
     }
 
     pub fn offering(self, pick: Option<Pick>) -> Empty {
@@ -393,22 +359,17 @@ impl Empty {
         &self.label
     }
 
-    pub fn why(&self) -> Option<&Why> {
-        self.why.as_ref()
-    }
-
     pub fn pick(&self) -> Option<&Pick> {
         self.pick.as_ref()
     }
 
     pub fn encode(&self, w: &mut crate::model::Writer) {
         w.str(&self.label);
-        w.opt(&self.why, |w, why| why.encode(w));
         w.opt(&self.pick, |w, pick| pick.encode(w));
     }
 
     pub fn decode(r: &mut crate::model::Reader<'_>) -> Result<Empty, crate::model::CodecError> {
-        Ok(Empty { label: r.str()?, why: r.opt(Why::decode)?, pick: r.opt(Pick::decode)? })
+        Ok(Empty { label: r.str()?, pick: r.opt(Pick::decode)? })
     }
 }
 
@@ -759,16 +720,6 @@ impl Body {
             Body::Unavailable { message } => Some(message),
             Body::NotOverTime { detail } | Body::NotShown { detail } => Some(detail),
             Body::NotRecorded { reason, .. } => reason.as_deref(),
-            Body::Blocked { ask, .. } => ask.why.as_deref(),
-            _ => None,
-        }
-    }
-
-    pub fn why(&self) -> Option<&Why> {
-        match self {
-            Body::Empty { reason: EmptyReason::Nothing { why, .. } } => why.as_ref(),
-            Body::Blocked { ask, .. } => ask.why.as_ref(),
-            Body::NotRecorded { reason, .. } => reason.as_ref().map(Missing::why),
             _ => None,
         }
     }
@@ -840,7 +791,6 @@ impl DecisionInput {
                 ReplyKind::Empty => Reply::Empty {
                     reason: EmptyReason::Nothing {
                         message: None,
-                        why: None,
                     },
                 },
                 ReplyKind::NotRecorded => Reply::NotRecorded {
@@ -1018,7 +968,6 @@ impl Action {
 pub struct StateText {
     pub title: Option<String>,
     pub detail: Option<String>,
-    pub why: Option<String>,
     pub actions: Vec<Action>,
     pub alert: bool,
 }
@@ -1029,7 +978,7 @@ impl StateText {
             return None;
         }
         let title = self.title.as_deref()?;
-        Some([Some(title), self.detail.as_deref(), self.why.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" "))
+        Some([Some(title), self.detail.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" "))
     }
 }
 
@@ -1056,25 +1005,15 @@ fn time_actions(subject: &Subject) -> Vec<Action> {
 }
 
 fn data_missing(subject: &Subject, missing: Option<&Missing>, cause: Option<&Cause>) -> StateText {
-    let missing = missing.filter(|m| !m.trim().is_empty());
-    if let Some(missing) = missing {
+    if let Some(missing) = missing.filter(|m| !m.trim().is_empty()) {
         crate::missing::met_as(&subject.subject, missing, cause, None);
     }
-    StateText {
-        title: Some(if missing.is_some_and(Missing::in_part) { crate::missing::PART_NOT_RECORDED } else { STATE_NOT_RECORDED }.to_owned()),
-        why: missing.map(ToString::to_string),
-        actions: time_actions(subject),
-        ..StateText::default()
-    }
+    StateText { title: Some(BLANK_VALUE.to_owned()), actions: time_actions(subject), ..StateText::default() }
 }
 
 fn not_recorded_text(reason: &Option<Missing>, span: &Option<Span>, subject: &Subject) -> StateText {
     match span {
-        Some(span) => StateText {
-            title: Some(format!("{RECORDING_GAP} \u{b7} {}", format_hour_span(span.first, span.last))),
-            actions: time_actions(subject),
-            ..StateText::default()
-        },
+        Some(_) => StateText { title: Some(STATE_NOT_RECORDED.to_owned()), actions: time_actions(subject), ..StateText::default() },
         None => data_missing(subject, reason.as_ref(), None),
     }
 }
@@ -1101,7 +1040,6 @@ fn failed_text(failure: &Failure, retry: Retry, subject: &Subject) -> StateText 
     StateText {
         title: Some(title),
         detail,
-        why: None,
         actions,
         alert: true,
     }
@@ -1130,26 +1068,18 @@ impl Body {
                 title: Some(message.clone()),
                 ..StateText::default()
             },
-            Body::NotOverTime { detail } => StateText {
-                title: Some(HISTORY_NOT_RECORDED.to_owned()),
-                actions: vec![Action::Details { technical: detail.clone() }],
+            Body::NotOverTime { .. } | Body::NotShown { .. } => StateText {
+                title: Some(BLANK_VALUE.to_owned()),
                 ..StateText::default()
             },
-            Body::NotShown { detail } => StateText {
-                title: Some(STATE_NOT_RECORDED.to_owned()),
-                actions: vec![Action::Details { technical: detail.clone() }],
-                ..StateText::default()
-            },
-            Body::NotUpToDate { reason } => StateText {
+            Body::NotUpToDate { .. } => StateText {
                 title: Some(ANALYTICS_NOT_UP_TO_DATE.to_owned()),
-                why: Some(reason.clone()),
                 ..StateText::default()
             },
             Body::UpdatingAnalytics { quiet: true, .. } => StateText::default(),
-            Body::UpdatingAnalytics { progress, reason, quiet: false } => StateText {
+            Body::UpdatingAnalytics { progress, quiet: false, .. } => StateText {
                 title: Some(UPDATING_ANALYTICS.to_owned()),
                 detail: progress.clone(),
-                why: Some(reason.clone()),
                 ..StateText::default()
             },
             Body::Refused { refusal } => data_missing(subject, Some(&refusal.reason), refusal.cause.as_ref()),
@@ -1159,13 +1089,12 @@ impl Body {
                     title: Some(message.clone()),
                     ..StateText::default()
                 },
-                EmptyReason::Nothing { message, why } => StateText {
+                EmptyReason::Nothing { message, .. } => StateText {
                     title: Some(
                         message
                             .clone()
                             .unwrap_or_else(|| format!("No {} Yet", titled(&subject.things))),
                     ),
-                    why: why.as_ref().map(ToString::to_string),
                     ..StateText::default()
                 },
                 EmptyReason::NoMembers(scope) => StateText {
@@ -1187,7 +1116,6 @@ impl Body {
             },
             Body::Blocked { ask, .. } => StateText {
                 title: ask.title.as_deref().map(str::to_owned),
-                why: ask.why.as_deref().map(str::to_owned),
                 actions: ask.control.clone().into_iter().collect(),
                 ..StateText::default()
             },

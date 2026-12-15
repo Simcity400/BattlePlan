@@ -30,7 +30,6 @@ pub const AIRCRAFT_LISTED: usize = 3;
 pub const EVERY_COUNTRY: &str = "Every Country";
 const AIRCRAFT_SPLIT: &str = " \u{b7} ";
 const NO_AIRCRAFT: &str = "None";
-const AIRCRAFT_UNRECORDED: &str = "Aircraft not recorded";
 
 pub fn aircraft_list(planes: &[TextValue]) -> TextValue {
     if planes.is_empty() {
@@ -56,13 +55,13 @@ pub fn aircraft_list(planes: &[TextValue]) -> TextValue {
         }
     }
     if kinds.is_empty() {
-        return TextValue::NotRecorded(missing.cloned().unwrap_or_else(|| dataset::rows::label(AIRCRAFT_UNRECORDED)));
+        return TextValue::NotRecorded(missing.cloned().unwrap_or_else(|| reason(ABSENT)));
     }
     let mut said: Vec<String> = kinds.iter().take(AIRCRAFT_LISTED).map(|&(name, n)| if n > 1 { format!("{name} \u{d7}{n}") } else { name.to_owned() }).collect();
     if kinds.len() > AIRCRAFT_LISTED {
         said.push(format!("+{} More", kinds.len() - AIRCRAFT_LISTED));
     }
-    let Ok(listed) = Text::new(said.join(AIRCRAFT_SPLIT)) else { return TextValue::NotRecorded(dataset::rows::label(AIRCRAFT_UNRECORDED)) };
+    let Ok(listed) = Text::new(said.join(AIRCRAFT_SPLIT)) else { return TextValue::NotRecorded(reason(ABSENT)) };
     match missing.or(partial) {
         Some(why) => TextValue::Partial { text: listed, reason: why.clone(), bound: widget_data::Bound::Partial },
         None => TextValue::Known(listed),
@@ -87,7 +86,7 @@ fn tag_of(t: &Table, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-pub fn aces_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killed, killer] = [
@@ -174,12 +173,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
             r.country(owner);
         }
     }
-    let why = match chosen {
-        [] => Some(EVERY_COUNTRY.to_owned()),
-        tags => views::series::Labels::of(beside).names_of(tags),
-    }
-    .filter(|_| withheld(population).is_none());
-    b.empty("No Air Aces", why.as_deref());
+    b.empty("No Air Aces");
     b.build().map_err(views::not_built)
 }
 

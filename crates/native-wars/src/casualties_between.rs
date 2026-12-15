@@ -226,7 +226,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     if chosen_tags.is_empty() {
         if everyone.is_empty() {
             let mut b = MatrixBuilder::new(hour, scale());
-            b.empty_because(NO_OPPONENT, NONE_YET);
+            b.empty(NO_OPPONENT);
             return b.build().map_err(views::not_built);
         }
         let limit = options.count(TOP.name).map(|chosen| options.room().map_or(chosen, |rows| chosen.max(rows)));
@@ -361,10 +361,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         .collect();
     if opponents.is_empty() {
         let mut b = BarsBuilder::butterfly(hour, TAKEN_SIDE, DEALT_SIDE, Format::Integer);
-        match read.owners.get(&subject).and_then(|owner| owner.name.text()) {
-            Some(name) => b.empty_because(NO_OPPONENT, &format!("{} has taken and dealt no war casualties yet", name.as_str())),
-            None => b.empty(NO_OPPONENT),
-        };
+        b.empty(NO_OPPONENT);
         return b.build().map_err(views::not_built);
     }
     let side = |from: u64, to: u64| read.pairs.get(&(from, to)).cloned().unwrap_or_else(|| Value::NotApplicable(label(NOT_AT_WAR)));

@@ -7,9 +7,6 @@ use crate::model::{Answer, TimeChartModel};
 
 pub const SO_FAR: &str = "So Far";
 
-pub fn from_text(hour: i32) -> String {
-    widget_core::date::game_date(hour).map_or_else(String::new, |d| format!("From {} {}", d.day, widget_core::date::short_month(d.month)))
-}
 pub const IN: &str = "In";
 pub const YEAR: &str = "y:";
 pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
@@ -139,7 +136,6 @@ pub struct MonthsPlace {
     pub colours: Vec<(Color, f32)>,
     pub labels: Stamp,
     pub so_far: Option<SoFar>,
-    pub from_note: Option<SoFar>,
     pub totals: Vec<SoFar>,
     pub rows: u8,
 }
@@ -195,11 +191,6 @@ impl MonthsPlace {
 }
 
 pub const UNREAD_KEY: &str = widget_core::body::STATE_NOT_RECORDED;
-pub const UNREAD_NOTE: &str = "Hatching marks months the recording did not read. A hatched span has no height; a bar under hatching is at least its figure.";
-
-pub fn unread_ink(cx: &Ctx<'_>) -> Color {
-    cx.ink(cx.styles.missing.hatch_line)
-}
 
 pub fn unread_entry(cx: &Ctx<'_>) -> widget_core::paint::LegendEntry {
     widget_core::paint::LegendEntry { pattern: widget_core::paint::Pattern::Hatched, ..widget_core::paint::LegendEntry::new(UNREAD_KEY, cx.ink(cx.styles.legend.missing_swatch_mark)) }
@@ -215,10 +206,6 @@ pub fn title(col: &MonthCol, columns: Columns) -> String {
         Columns::Years if month == 1 => year.to_string(),
         Columns::Years => format!("{year}, From {}", month_name(month)),
         Columns::Months | Columns::Year(_) => format!("{} {year}", month_name(month)),
-    };
-    let name = match col.from {
-        Some(from) => format!("{name} \u{b7} {}", from_text(from)),
-        None => name,
     };
     if col.open { format!("{name} \u{b7} {SO_FAR}") } else { name }
 }
@@ -552,14 +539,9 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
         let shaped = before_so_far.as_ref().map_or_else(|| cx.shape(SO_FAR, st.month_so_far_font, None), |b| b.shaped.clone());
         SoFar { text: SO_FAR.to_owned(), shaped, centre: f32::midpoint(s.x0, s.x1), value }
     });
-    let from_note = slots.iter().find(|s| cols[s.cols.0].from.is_some() && cols[s.cols.0].drawn() && !cols[s.cols.0].open && s.x1 - s.x0 >= st.month_so_far_min).map(|s| {
-        let col = &cols[s.cols.0];
-        let text = col.from.map(from_text).unwrap_or_default();
-        SoFar { shaped: cx.shape(&text, st.month_so_far_font, None), text, centre: f32::midpoint(s.x0, s.x1), value: col.extent().1 }
-    });
     let now_said: Vec<Vec<(String, f32, u8)>> = slots.iter().map(said).collect();
     let labels = if before_said == now_said { before_labels } else { Stamp::fresh() };
-    MonthsPlace { columns, cols, months, slots, colours, labels, so_far, from_note, totals, rows }
+    MonthsPlace { columns, cols, months, slots, colours, labels, so_far, totals, rows }
 }
 
 fn year_totals(model: &TimeChartModel, columns: Columns, cols: &[MonthCol], slots: &[MonthSlot], before: &[SoFar], cx: &Ctx<'_>) -> Vec<SoFar> {

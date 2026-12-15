@@ -295,7 +295,7 @@ impl Facts<'_> {
         let m = self.max.text();
         let max_drawn = set(&self.max);
         let spoken = if m.look.is_missing() { v.spoken.clone() } else { format!("{} of {}", v.spoken, m.spoken) };
-        Printed { drawn: format!("{} / {max_drawn}", set(&self.value)), spoken, shown }
+        Printed { drawn: widget_data::missing::slashed(&set(&self.value), &max_drawn), spoken, shown }
     }
 
     pub fn fill_text(&self) -> Option<Formatted> {

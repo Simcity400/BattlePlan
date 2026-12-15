@@ -489,7 +489,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
                 Cell::Int(h) => i32::try_from(*h).ok().map_or(0.0, |h| cx.text.width(&crate::facts::DateFact::Hour(h).short().drawn, &date_style)),
                 Cell::Text(tv) => {
                     let f = text_of(tv, "Date");
-                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) + draw::partial_reserve(&f, cx) }
+                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) }
                 }
                 _ => 0.0,
             },
@@ -510,7 +510,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
                 Cell::Int(h) => i32::try_from(*h).ok().map_or(0.0, |h| cx.text.width(&format_day(h), &date_style)),
                 Cell::Text(tv) => {
                     let f = text_of(tv, "Date");
-                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) + draw::partial_reserve(&f, cx) }
+                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) }
                 }
                 _ => 0.0,
             },
@@ -527,7 +527,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
             |&i| {
                 cell(t, i, cols.figure).text().map_or(0.0, |_| {
                     let Some(f) = crate::facts::figure_shown(t, &cols, i, heads.get(i).cloned().flatten().is_some()) else { return 0.0 };
-                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) + draw::partial_reserve(&f, cx) }
+                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) }
                 })
             },
         )
@@ -544,7 +544,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
             |&i| {
                 cell(t, i, cols.state).text().map_or(0.0, |tv| {
                     let f = text_of(tv, "State");
-                    lead + cx.text.width(&f.drawn, &state_style) + draw::partial_reserve(&f, cx)
+                    lead + cx.text.width(&f.drawn, &state_style)
                 })
             },
         )
@@ -655,7 +655,7 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let beside = right - block_w - st.profile_gap - badge.map_or(0.0, |_| badge_size.0 + st.profile_gap);
     let named = profiled.as_ref().map_or(0.0, |p| {
         let name = text_of(p.name, "Name");
-        cx.text.width(&name.drawn, &cx.ty(st.profile_font)) + draw::partial_reserve(&name, cx)
+        cx.text.width(&name.drawn, &cx.ty(st.profile_font))
     });
     let narrow = narrow_profile(body, cx) || beside - (left + st.portrait_w + st.profile_gap) < named;
     let (pw, ph) = match size {

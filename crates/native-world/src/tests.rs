@@ -501,7 +501,7 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let pop = dataset::rows::population(&zeros);
     let sides = [views::Side::Read(Arc::new(baked_countries[&10].clone())), views::Side::Read(Arc::new(types[&10].clone()))];
     let none = race(&view.options(top()).unwrap(), &zeros, &pop, &views::Beside::new(view.beside(), &sides), 10).unwrap();
-    assert_eq!((none.rows.len(), none.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().cloned()))), (0, Some(("No Nuclear Weapons".to_owned(), Some(widget_data::body::Why::dated(format!("Every Country \u{b7} {}", widget_data::date::format_day(10))))))), "a race no country holds a place names what it counts, and its quiet line gives the scope and date, typed as dated so an expanded state never adds the date again");
+    assert_eq!((none.rows.len(), none.spec.0.empty.as_ref().map(|e| e.label().to_owned())), (0, Some("No Nuclear Weapons".to_owned())), "a race no country holds a place names what it counts, and nothing more");
 }
 
 fn part_of(state: &State, part: Option<&str>) -> Option<(String, Cell, Cell)> {
@@ -1524,7 +1524,6 @@ fn game_score_race_and_table_rank_by_every_domain_split_total_and_exclude_zero_u
     for key in ["total", "army", "navy", "air", "industry", "land"] {
         let look = &ind_model.spec().looks[ind_model.column(key).unwrap()];
         assert_eq!(look.unit.as_deref(), None);
-        assert!(look.hint.is_some(), "{key} column carries a hint");
         assert!(look.bars, "{key} column shows play bars");
     }
 }
@@ -1702,11 +1701,6 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
     for (raw, by, zeroed) in cases {
         let sides = [views::Side::Read(multipliers(raw))];
         let rank = [("rankBy".to_owned(), OptionValue::Choice(Arc::from(by)))];
-        let multiplier = match (by, raw[0]) {
-            ("total", 0) => "This campaign multiplies the total score by 0".to_owned(),
-            ("total", _) => "This campaign multiplies army, navy and air scores by 0".to_owned(),
-            (part, _) => format!("This campaign multiplies {part} scores by 0"),
-        };
         let said = |empty: Option<&widget_data::body::Empty>, zeroed: Option<(&str, Option<&str>)>| {
             let label = empty.map(|e| e.label().to_owned());
             assert!(label.as_deref().is_none_or(|l| !l.contains("No Current") && !l.contains("Not Recorded")), "a known zero never reads as missing: {label:?}");
@@ -1715,7 +1709,6 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
                 Some((words, offer)) => {
                     let empty = empty.unwrap_or_else(|| panic!("ranked by {by} under {raw:?} every score is 0 and the view says so"));
                     assert_eq!(empty.label(), words, "the state states the fact");
-                    assert_eq!(empty.why().map(|why| why.as_str()), Some(multiplier.as_str()), "and its one short reason names the recorded multiplier in the player's words");
                     let pick = empty.pick().map(|p| (p.option.as_ref(), match &p.set { widget_data::body::Set::Choice(choice) => choice.as_ref(), _ => "" }));
                     assert_eq!(pick, offer.map(|o| ("rankBy", o)), "it offers ranking by the part the game does score, and nothing when none is");
                 }
@@ -1764,18 +1757,15 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
         }
         match zeroed {
             None => {
-                assert_eq!((rows.spec().empty.as_ref(), rows.spec().end_note.as_deref(), rows.spec().end_why.as_deref()), (None, None, None), "a live score keeps the ordinary state and foot");
+                assert_eq!((rows.spec().empty.as_ref(), rows.spec().end_note.as_deref()), (None, None), "a live score keeps the ordinary state and foot");
                 assert_eq!(sorted.as_deref(), Some(by), "and its chosen ranking");
             }
             Some((words, offer)) => {
                 let ranked = offer.map(|o| format!("Ranked By {}", measure(o).trim_end_matches(" Score")).replace("By Total", "By Total Score"));
                 assert_eq!(rows.spec().end_note.as_deref(), Some(ranked.as_deref().unwrap_or(words)), "the foot says what the table is ranked by while the chosen score is 0, or that every score is 0");
-                assert!(rows.spec().end_why.as_deref().is_some_and(|w| w.starts_with(&multiplier)), "and its note says why: {:?}", rows.spec().end_why);
-                let empty = rows.spec().empty.as_ref().map(|e| (e.message.to_string(), e.why.as_deref().is_some_and(|w| w.starts_with(&multiplier))));
-                assert_eq!(empty, Some((words.to_owned(), true)), "and so does the body if a top count leaves no row above 0");
+                let empty = rows.spec().empty.as_ref().map(|e| e.message.to_string());
+                assert_eq!(empty, Some(words.to_owned()), "and so does the body if a top count leaves no row above 0");
                 assert_eq!(sorted.as_deref(), Some(offer.unwrap_or(by)), "tied zeros are ordered by the part the game does score");
-                let hint = rows.look(rows.column(by).unwrap()).hint.as_deref().map(str::to_owned);
-                assert!(hint.is_some_and(|h| h.contains(&multiplier)), "the zeroed column's head says why it is 0");
                 let ranks = if offer.is_some() { widget_models::table::Ranks::On } else { widget_models::table::Ranks::Off };
                 assert_eq!(rows.spec().ranks, ranks, "a table ranked by the live score numbers its ranks; tied zeros are not ranked");
             }

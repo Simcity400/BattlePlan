@@ -17,7 +17,7 @@ use widget_data::model::{Cell, Paint, RowKey};
 use widget_data::{Fixed, TextValue, Value};
 use widget_models::table::{TableCell, TipFigure, TipLine};
 
-use crate::contribution_measure::{MEASURE_VIEW, NO_WAR};
+use crate::contribution_measure::MEASURE_VIEW;
 use crate::contribution_sides::{CAPITULATED, JOINED, LEFT, NO_PARTICIPANTS, PARTICIPATION_IS_A_SHARE, SIDES_MEASURES, SIDES_VIEW};
 use crate::contributions::{self, NO_ORIENTATION, fixed5};
 use crate::war_choice::WAR_CHOICES;
@@ -418,10 +418,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     assert_eq!(model.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), [key("30.0", 0).as_str()], "choosing X03 as viewpoint picks war 30.0");
 
     let bystander = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("X05"))))]).unwrap();
-    assert!(
-        project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap_err() == crate::war_choice::unrecorded_here(None),
-        "a country in none of the player's wars has its wars not recorded, with the war chooser: the recording follows only the player's country's wars"
-    );
+    assert!(project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap_err() == crate::war_choice::unrecorded_here(), "a country in no recorded war does not apply here, said as a fact in the game's terms, with the war chooser");
     let mut countries = widget_data::model::Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect());
     let named = |text: &str| Cell::Text(TextValue::Known(widget_data::Text::new(text).unwrap()));
     for (key, name, tag) in [("X00#0", "First Realm", "X00"), ("X05#5", "Fifth Republic", "X05")] {
@@ -433,9 +430,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     }
     let with_names = [Side::Read(Arc::new(labels[&40].clone())), Side::Read(Arc::new(dataset::testing::holders_of(&State::new(countries), 0)))];
     let named = project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &views::Beside::new(view.beside(), &with_names), 40).unwrap_err();
-    assert!(named == crate::war_choice::unrecorded_here(Some("First Realm")), "and names the player's country, whose wars are the ones recorded, by its recorded name: {named:?}");
-    let views::Blocked::NotHere(ask) = &named else { panic!("a not-recorded state with the war chooser: {named:?}") };
-    assert_eq!((ask.title.as_deref(), ask.why.as_deref()), (Some(widget_data::body::STATE_NOT_RECORDED), Some("Only the wars First Realm has fought are recorded.")), "said once, as not recorded, never as \"has fought in no war\"");
+    assert!(named == crate::war_choice::unrecorded_here(), "and names it by its recorded name where the recording holds one, never its tag: {named:?}");
 
     let s20 = side_at(20);
     let b20 = views::Beside::new(view.beside(), &s20);
@@ -459,13 +454,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
 
     let s5 = side_at(5);
     let b5 = views::Beside::new(view.beside(), &s5);
-    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap_err(), views::choices::not_here(&crate::war_choice::WAR_OPTION, crate::war_choice::no_war()), "not being at war is said as a fact, with the war chooser beside it");
-    assert_eq!(
-        project(&bystander, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap_err(),
-        views::choices::not_here(&crate::war_choice::WAR_OPTION, crate::war_choice::no_war()),
-        "before the player's country fights, a chosen country gets the same words: only the player's wars are recorded"
-    );
-    assert!(NO_WAR.contains("player's country") && !NO_WAR.contains("broken out"), "no war of the player's country is all the recording can say, never that no war broke out anywhere: {NO_WAR}");
+    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap_err(), views::choices::not_here(&crate::war_choice::WAR_OPTION), "not being at war is said as a fact, with the war chooser beside it");
 }
 
 #[test]

@@ -18,7 +18,6 @@ use views::common::chosen_slot;
 pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
 pub const NONE_REQUESTED: &str = "No fuel requested";
 pub const NO_FUEL_REQUESTED: &str = "No Fuel Requested";
-const EVERY_BRANCH: &str = "Every Branch";
 pub const NEED: &str = "Need";
 const PRIORITY_LABEL: &str = "Priority";
 const NO_NAME: &str = "Branch name not recorded";
@@ -68,8 +67,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     }
     let zero = |v: &Value| v.exact().is_some_and(|n| n.is_zero());
     if !branches.is_empty() && branches.iter().all(|(_, _, need, used, _)| zero(need) && zero(used)) {
-        let scope = country.text().map_or_else(|| EVERY_BRANCH.to_owned(), |name| format!("{} \u{b7} {EVERY_BRANCH}", name.as_str()));
-        b.empty_because(NO_FUEL_REQUESTED, &scope);
+        b.empty(NO_FUEL_REQUESTED);
         branches.clear();
         over_time.clear();
     }

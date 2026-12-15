@@ -49,7 +49,7 @@ fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
     assert!(matches!(race.options([("colour".to_owned(), OptionValue::Toggle(true))]), Err(ViewError::Option(_))));
 }
 
-const RENAMED: [(&str, &str); 4] = [("military", "Foundry \u{b7} Works"), ("naval", widget_data::missing::DASH), ("civilian", "Mill"), ("all", "Factories")];
+const RENAMED: [(&str, &str); 4] = [("military", "Foundry \u{b7} Works"), ("naval", widget_data::missing::BLANK_VALUE), ("civilian", "Mill"), ("all", "Factories")];
 
 fn part_labels(model: &widget_models::bars::BarsModel) -> Vec<String> {
     model.rows.columns().iter().filter(|c| c.key.starts_with(widget_models::bars::col::PART)).map(|c| c.label.to_string()).collect()
@@ -196,7 +196,7 @@ fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
     assert_eq!(ranks, [Some(1), Some(2), Some(3)]);
     let parts = parts_of(&split);
     assert_eq!(parts.len(), 4);
-    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_data::missing::DASH, "Mill", "Received"], "split bars name each part by the recorded label, with the factories received as a part of their own");
+    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_data::missing::BLANK_VALUE, "Mill", "Received"], "split bars name each part by the recorded label, with the factories received as a part of their own");
     assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(31)), "each part is sized by its own amount: a type less what it received");
     assert_eq!(cell_of(&split, "BBB", &parts[3]).measured(), Some(Fixed::integer(3)), "the Received part is every type's received factories");
 }
@@ -243,7 +243,7 @@ fn one_negative_factory_count_withholds_only_that_countrys_breakdown() {
     state.table.set(bbb, naval, Cell::Value(Value::known(Fixed::integer(-2))));
     let mix = bound("factories", "mix", Vec::new(), &state);
     let parts = parts_of(&mix);
-    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_data::missing::DASH, "Mill", "Received"], "the mix names each part by the recorded label");
+    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_data::missing::BLANK_VALUE, "Mill", "Received"], "the mix names each part by the recorded label");
     assert_eq!(cell_of(&mix, "AAA", &parts[1]).measured(), Some(Fixed::integer(22)), "other countries keep their breakdown");
     assert_eq!(cell_of(&mix, "CCC", &parts[0]).measured(), Some(Fixed::integer(21)));
     assert_eq!(cell_of(&mix, "BBB", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(122)), "the country's own total stays as recorded");
@@ -574,7 +574,7 @@ fn stepped_and_projected(source: &mut Hours, first: i32, from: i32, to: i32, shi
 }
 
 fn gaps_of(model: &widget_models::time_chart::TimeChartModel) -> Vec<(i32, Option<i32>, String)> {
-    model.gap_spans().into_iter().map(|g| (g.first, g.last, g.reason)).collect()
+    model.dark_spans().into_iter().map(|g| (g.first, g.last, g.reason)).collect()
 }
 
 fn partly_held(model: &widget_models::time_chart::TimeChartModel, key: &str, hour: i32) -> bool {
@@ -911,7 +911,7 @@ fn a_gap_then_a_blindness_with_the_same_text_are_two_bands() {
             out.set(7, Stored::Value(3));
         }
     });
-    let kinds = |model: &widget_models::time_chart::TimeChartModel| model.gap_spans().into_iter().map(|g| (g.first, g.last, g.kind)).collect::<Vec<_>>();
+    let kinds = |model: &widget_models::time_chart::TimeChartModel| model.dark_spans().into_iter().map(|g| (g.first, g.last, g.kind)).collect::<Vec<_>>();
     for shift in [0, 4] {
         let (stepped, projected) = stepped_and_projected(&mut source, 0, 41, 55, shift);
         let want = vec![(40, Some(42), Darkness::Gap), (43, Some(49), Darkness::Blind)];
@@ -1196,7 +1196,7 @@ fn chart_step_costs(bands: i32) -> (u64, u64) {
     let lit = played.extend(&mut source, open + 2);
     let at = played.slice(open + 2);
     let plain = allocated_by(|| crate::series::step(&look, &lines, &at, &mut model, &lit, open + 2).unwrap());
-    assert_eq!(model.gap_spans().len(), usize::try_from(bands).unwrap() + 1, "the chart holds every band");
+    assert_eq!(model.dark_spans().len(), usize::try_from(bands).unwrap() + 1, "the chart holds every band");
     (closes, plain)
 }
 
@@ -1576,18 +1576,16 @@ fn a_breakdown_shows_the_chosen_countrys_parts_and_children_and_names_a_split_no
     assert_eq!((model.spec.0.whole.clone(), model.spec.0.title.as_ref(), model.spec.0.label.as_ref(), model.spec.0.unit.as_deref()), (Value::known(Fixed::from(10)), "Spending", "Used", Some("IC")), "the whole is the owner's own row");
     assert!(model.spec.0.labels, "labels on by default");
     let land = t.position(&RowKey::from("land")).expect("the land part");
-    let note = t.cell(land, t.column(widget_models::breakdown::col::NOTE).unwrap());
-    assert!(matches!(note, Cell::Text(text) if text.text().is_some_and(|t| t.as_str().contains("not recorded"))), "a part whose split is not recorded says so: {note:?}");
+    let _ = land;
     let beta = program(&with(Some("BBB")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(matches!(beta.spec.0.whole, Value::NotRecorded(_)) && beta.rows.is_empty(), "a whole not recorded stays missing, never zero");
     let gamma = program(&with(Some("CCC")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
-    let unsplit = gamma.rows.position(&RowKey::from("~unsplit")).expect("a known whole with no parts holds one part that is not recorded");
-    assert!(matches!(gamma.rows.cell(unsplit, gamma.rows.column(widget_models::breakdown::col::VALUE).unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == "Gamma's split was not read"));
+    assert!(gamma.rows.position(&RowKey::from("~unsplit")).is_none(), "a known whole with no parts draws no part for what is missing");
     let off = program(&RING_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA")))), ("labels".to_owned(), OptionValue::Toggle(false))]).unwrap(), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(!off.spec.0.labels);
-    let empty = |tag: &str| program(&with(Some(tag)), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap().spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string)));
-    assert_eq!(empty("DDD"), Some((crate::breakdown::NOTHING.to_owned(), None)), "a whole recorded as zero says the view's own words for nothing");
-    assert_eq!(empty("EEE"), Some(("Nothing Seen".to_owned(), Some("Spending in hours the recording missed is not counted".to_owned()))), "a lower bound of zero says what is known, with its reason, never that nothing happened");
+    let empty = |tag: &str| program(&with(Some(tag)), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap().spec.0.empty.clone().map(|e| e.label().to_owned());
+    assert_eq!(empty("DDD"), Some(crate::breakdown::NOTHING.to_owned()), "a whole recorded as zero says the view's own words for nothing");
+    assert_eq!(empty("EEE"), Some(crate::breakdown::NOTHING.to_owned()), "and so does a lower bound of zero, with no reason");
 }
 
 #[test]
@@ -1627,7 +1625,6 @@ fn breakdown_keeps_every_level_titles_and_world_parts() {
         assert_eq!(model.rows.len(), 5, "every level is kept: the widget drills, nothing is cut");
         let leaf = child_key(&child_key(&child_key("land", "tank"), "new"), "mark1");
         let at = model.rows.position(&RowKey::from(leaf.as_str())).expect("the fourth level");
-        assert!(matches!(model.rows.cell(at, model.rows.column(col::NOTE).unwrap()), Cell::Text(t) if t.text().is_some_and(|s| s.as_str() == "leaf note")));
         assert!(matches!(model.rows.cell(at, model.rows.column(col::TITLE).unwrap()), Cell::Text(t) if t.text().is_some_and(|s| s.as_str() == "3:mark1")), "titles reach every level");
     }
     let world = make(vec![
@@ -2232,7 +2229,7 @@ fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hou
 const BELOW: &str = "Some of these losses have no recorded country, so this is the least it lost";
 
 #[test]
-fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_said_plain_never_as_a_break_or_an_exact_value() {
+fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_never_as_a_break_or_an_exact_value() {
     use widget_models::time_chart::Answer;
     let mut source = series_hours(0, 63, |hour, out| {
         out.lit();
@@ -2263,8 +2260,8 @@ fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_said_plain_never_as_a_bre
                 Some(Answer::At { value: value @ Value::Partial { bound: widget_data::Bound::AtLeast, .. }, .. }) => {
                     assert_eq!(value.measured(), Some(Fixed::from(18)), "shift {shift} hour {hour}: the bound's figure");
                     let printed = widget_data::fact::printed(&value, &widget_data::Format::Integer);
-                    assert_eq!(printed.spoken, "18", "shift {shift} hour {hour}: the spoken text is the plain figure");
-                    assert!(matches!(widget_data::tooltip::TipValue::of(&printed), widget_data::tooltip::TipValue::Partial { ref reason, .. } if reason.as_str() == BELOW), "shift {shift} hour {hour}: the tooltip keeps the bound and its reason typed");
+                    assert_eq!((printed.drawn.as_str(), printed.spoken.as_str()), ("18+", "18 or more"), "shift {shift} hour {hour}: the bound is drawn with its plus and said in words");
+                    assert_eq!(widget_data::tooltip::TipValue::of(&printed), widget_data::tooltip::TipValue::Figure("18+".to_owned()), "shift {shift} hour {hour}: the tooltip shows the bound, never its reason");
                 }
                 other => panic!("shift {shift} hour {hour}: a lower bound is read as at least, never exact nor missing: {other:?}"),
             }
@@ -2888,7 +2885,7 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
     assert!(matches!(crate::series::log_window(&beside_refused, &LOG_DESC, 30), crate::series::LogWindow::Without(_)));
     let gap_set = crate::series::without_marker_gap(0, 30, "Markers were withheld");
     let refused_model = crate::series::chart_marked(&look, &lines2, &played.slice(30), 30, &gap_set).unwrap();
-    assert_eq!(refused_model.marker_gap_spans().len(), 1);
+    assert!(refused_model.marker_gap_spans().is_empty(), "withheld markers are not a gap in the recording, so the lane draws none");
 }
 
 #[test]

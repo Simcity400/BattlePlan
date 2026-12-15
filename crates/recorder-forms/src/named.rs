@@ -5,7 +5,7 @@ use dataset::{CellKind, Descriptor, Facts, Identities, Identity};
 use widget_data::TextValue;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 
-pub const UNRESOLVED: &str = widget_data::missing::NAME_NOT_HELD;
+pub const UNRESOLVED: &str = "This recording does not hold this name";
 const COUNTRY_UNNAMED: &str = "This recording does not hold this country's name at that hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

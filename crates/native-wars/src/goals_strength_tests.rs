@@ -58,7 +58,7 @@ fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress()
     assert_eq!(model.spec().sort, Some((u16::try_from(state_col).unwrap(), widget_data::Direction::Ascending)), "goals in progress first");
     assert_eq!(program(&view.options(country(&tag(4))).unwrap(), &state, &population, &beside, 10).unwrap().len(), 1);
     let alone = program(&view.options(country(&tag(8))).unwrap(), &state, &population, &beside, 10).unwrap_err();
-    assert_eq!(alone, views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::no_faction()), "no faction is a known absence, with the faction chooser beside it");
+    assert_eq!(alone, views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION), "no faction is a known absence, with the faction chooser beside it");
     assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "the view asks for a country first");
 }
 
