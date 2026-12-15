@@ -22,7 +22,7 @@ pub struct Role {
     pub allowed: bool,
 }
 
-fn special_mask() -> u64 {
+pub(super) fn special_mask() -> u64 {
     SPECIAL.iter().filter_map(|name| category_mask(name)).fold(0, |all, mask| all | mask)
 }
 

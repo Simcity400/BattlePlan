@@ -1,10 +1,11 @@
 use super::edit::{self, Entry};
 use super::{EquipmentDesignData, add_sprite, element_name, resolve_fitted_module_sprite, resolve_empty_slot_sprite};
-use crate::compose::{find_direct, hide_by_name, set_sprite_by_name, set_text_by_name};
+use crate::compose::{find_direct, hide_by_name, set_frame_by_name, set_sprite_by_name, set_text_by_name};
 use crate::{ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, GameWindowTooltip, layout_window};
 use content_reader_gui::gui::native::{self, Element, Fields};
 use content_reader_key_names::equipment::{Database, Equipment, ModuleSlot, ModuleXpRules};
 use content_reader_localisation::localisation::Localisation;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use viewer_native_gui::native_gui::{Assets, Layout, Resources};
 
@@ -26,6 +27,12 @@ pub(super) struct Picking<'a> {
     pub equipment: Option<&'a Equipment>,
     pub database: &'a Database,
     pub xp: Option<&'a ModuleXpRules>,
+    pub role_icons: Option<edit::RoleIcons>,
+}
+
+struct RoleText {
+    allowed: String,
+    forbidden: String,
 }
 
 impl Picking<'_> {
@@ -33,9 +40,25 @@ impl Picking<'_> {
         let editing = &self.data.editing;
         let pick = editing.edit.pick.as_ref()?;
         let rule = slot_rule(self.equipment, &pick.slot)?;
-        let unlocked = editing.unlocked.as_ref()?.as_ref().ok()?;
+        let offered: Cow<'_, [String]> = if editing.unlocked_only { Cow::Borrowed(editing.unlocked.as_ref()?.as_ref().ok()?.as_slice()) } else { Cow::Owned(edit::every_module(self.database, rule)) };
         let current = editing.edit.module(&pick.slot, editing.recorded.get(&pick.slot).map(String::as_str));
-        Some((pick.slot.clone(), edit::listing(self.database, rule, unlocked, current, pick.category.as_deref())))
+        Some((pick.slot.clone(), edit::listing(self.database, rule, &offered, current, pick.category.as_deref())))
+    }
+
+    fn current(&self) -> Vec<(&str, Option<&str>)> {
+        let editing = &self.data.editing;
+        self.data.module_slots.iter().map(|(slot, _)| (slot.as_str(), editing.edit.module(slot, editing.recorded.get(slot).map(String::as_str)))).collect()
+    }
+
+    fn fitting(&self) -> Option<edit::Fitting<'_>> {
+        Some(edit::Fitting { database: self.database, equipment: self.equipment?, slots: self.current() })
+    }
+
+    fn role_text(&self, module: &str) -> Option<RoleText> {
+        let icons = self.role_icons.as_ref()?;
+        let design = self.database.module_design(module)?;
+        let fitted = self.current().into_iter().filter_map(|(_, held)| self.database.module_design(held?));
+        Some(RoleText { allowed: icons.allowed(design), forbidden: icons.forbidden(design, fitted) })
     }
 
     pub fn module_sprite(&self, module: &str, has: impl Fn(&str) -> bool) -> String {
@@ -59,7 +82,13 @@ impl Picking<'_> {
             match entry {
                 Entry::Remove => {}
                 Entry::Category(category) => add_sprite(extra, &Self::category_sprite(category, has)),
-                Entry::Module(module) => add_sprite(extra, &self.module_sprite(module, has)),
+                Entry::Module(module) => {
+                    add_sprite(extra, &self.module_sprite(module, has));
+                    if let Some(text) = self.role_text(module) {
+                        extra.add_text(&text.allowed);
+                        extra.add_text(&text.forbidden);
+                    }
+                }
             }
         }
         if let Some(pick) = &self.data.editing.edit.pick {
@@ -155,7 +184,7 @@ impl Picking<'_> {
         let editing = &self.data.editing;
         let Some(pick) = &editing.edit.pick else { return Ok(()) };
         if let Some(back) = find_direct(root, BACK) {
-            let back_to = match (&pick.category, self.listing().map(|(_, listing)| listing.categories)) {
+            let back_to = match (&pick.category, self.listing().map(|(_, listing)| listing.groups.len())) {
                 (Some(_), Some(categories)) if categories > 1 => editing.edit.browsing(None),
                 _ => editing.edit.closed(),
             };
@@ -166,7 +195,7 @@ impl Picking<'_> {
             plan.cover(main_layout, &window.path);
         }
         let (slot, listing) = match (&editing.unlocked, self.listing()) {
-            (Some(Err(why)), _) => {
+            (Some(Err(why)), _) if editing.unlocked_only => {
                 plan.warnings.push(format!("The modules this country has unlocked are not known: {why}"));
                 return Ok(());
             }
@@ -189,6 +218,8 @@ impl Picking<'_> {
         let first = (plan.scroll_position(SELECTOR).round().max(0.0) as usize).min(range);
         let has = |name: &str| resources.sprite_info(name.as_bytes()).is_some();
         let recorded = editing.recorded.get(&slot).map(String::as_str);
+        let current = editing.edit.module(&slot, recorded);
+        let fitting = self.fitting();
         let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);
         for (index, entry) in listing.entries.iter().enumerate() {
             let row = index / columns;
@@ -201,8 +232,30 @@ impl Picking<'_> {
                 Entry::Category(category) => (category_root, editing.edit.browsing(Some(category)), None, edit::category_name(localisation, category)),
                 Entry::Module(module) => (module_root, editing.edit.fitting(&slot, Some(module), recorded), Some(self.tooltip(localisation, &slot, module)), edit::short_name(localisation, &self.data.tag, module)),
             };
+            let preview = match entry {
+                Entry::Remove => Some(None),
+                Entry::Module(module) => Some(Some(module.as_str())),
+                Entry::Category(_) => None,
+            }
+            .filter(|module| *module != current)
+            .map(|module| editing.edit.hovering(&slot, module).view());
+            let validity = fitting.as_ref().and_then(|fitting| match entry {
+                Entry::Remove => None,
+                Entry::Module(module) => fitting.validity(&slot, Some(module)),
+                Entry::Category(category) => {
+                    let members = listing.groups.iter().find(|(name, _)| name == category).map_or(&[][..], |(_, members)| members.as_slice());
+                    fitting.fixed_by_any(&slot, members.iter().map(String::as_str)).then_some(edit::Validity::Fixes)
+                }
+            });
+            let role_text = match entry {
+                Entry::Module(module) => self.role_text(module),
+                Entry::Remove | Entry::Category(_) => None,
+            };
             let layout = layout_window(template, resources, viewport, |instance| {
-                hide_by_name(instance, template, "validity_icon");
+                match validity {
+                    Some(validity) => set_frame_by_name(instance, template, "validity_icon", validity.frame()),
+                    None => hide_by_name(instance, template, "validity_icon"),
+                }
                 match entry {
                     Entry::Remove => {
                         set_sprite_by_name(instance, template, "equipment_icon", REMOVE_SPRITE);
@@ -247,27 +300,25 @@ impl Picking<'_> {
                                 previous = Some(own);
                             }
                         }
-                        set_text_by_name(instance, template, "allow_role_text", String::new());
-                        set_text_by_name(instance, template, "forbid_role_text", String::new());
+                        let (allowed, forbidden) = role_text.map_or_else(Default::default, |text| (text.allowed, text.forbidden));
+                        set_text_by_name(instance, template, "allow_role_text", allowed);
+                        set_text_by_name(instance, template, "forbid_role_text", forbidden);
                     }
                 }
             })?;
-            let mut overrides = BTreeMap::new();
-            let mut views = BTreeMap::new();
-            let mut labels = BTreeMap::new();
-            let target = template.path_named("background").map_or_else(|| template.path.clone(), |background| background.path.clone());
-            for path in [&target, &template.path] {
-                views.insert(path.clone(), view.view());
-                labels.insert(path.clone(), label.clone());
-            }
-            if let Some(tooltip) = tooltip {
-                overrides.insert(target, tooltip.clone());
-                overrides.insert(template.path.clone(), tooltip);
+            let background = template.path_named("background").map(|background| background.path.as_str());
+            let target = [background, Some(template.path.as_str())].into_iter().flatten().find(|path| layout.regions.iter().any(|region| region.path == *path)).or(background).unwrap_or(template.path.as_str()).to_owned();
+            let views = BTreeMap::from([(target.clone(), view.view())]);
+            let labels = BTreeMap::from([(target.clone(), label)]);
+            let overrides: BTreeMap<String, GameWindowTooltip> = tooltip.map(|tooltip| (target.clone(), tooltip)).into_iter().collect();
+            let path_prefix = format!("module:{index}/");
+            if let Some(preview) = preview {
+                plan.previews.insert(format!("{path_prefix}{target}"), preview);
             }
             let mut regions = holder.place_regions(place, &layout.regions);
-            if regions.is_empty() {
+            if !regions.iter().any(|region| region.path == target) {
                 regions.push(viewer_native_gui::native_gui::Region {
-                    path: template.path.clone(),
+                    path: target.clone(),
                     owner: None,
                     background_index: None,
                     scroll: None,
@@ -286,7 +337,7 @@ impl Picking<'_> {
                 regions,
                 diagnostics: layout.diagnostics,
                 root_window: element_name(template).to_owned(),
-                path_prefix: format!("module:{index}/"),
+                path_prefix,
                 close_paths: Vec::new(),
                 tooltip_overrides: overrides,
             });
@@ -303,6 +354,7 @@ impl Picking<'_> {
                 close: false,
                 passthrough: true,
                 view: None,
+                preview: None,
                 tooltip: None,
                 alpha_mask: None,
                 scroll: Some(GameWindowScroll { list: SELECTOR.to_owned(), vertical: true, position: first as f32, range: range as f32, step: 1.0, page: visible_rows as f32, control: GameWindowScrollControl::List }),

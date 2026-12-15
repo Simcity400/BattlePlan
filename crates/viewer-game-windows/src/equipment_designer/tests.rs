@@ -198,6 +198,18 @@ fn stat_columns_distinguish_recorded_values_from_not_recorded_rows() {
     assert_eq!(tank.base[0].value.as_deref(), Some("35.0 km/h"));
     assert_eq!(tank.base[1].value.as_deref(), Some("85.0%"));
 
+    let mut hovered = values;
+    hovered[VariantStatsRow::MAXIMUM_SPEED] = Some(4_000_000);
+    hovered[VariantStatsRow::FUEL_CONSUMPTION] = Some(800_050);
+    let mut preview = build_stat_columns(DesignerKind::Tank, &RecordedStats::Available { values: hovered, residuals: no_residuals() }, None, None, None);
+    mark_changes(&mut preview.base, &tank.base);
+    mark_changes(&mut preview.misc, &tank.misc);
+    assert!(preview.base[0].value.as_deref().is_some_and(|value| value.starts_with(&format!("40.0 km/h{ICON}"))), "a previewed change carries the game's arrow: {:?}", preview.base[0].value);
+    assert_eq!(preview.base[1].value, tank.base[1].value, "an unchanged stat has none");
+    assert_eq!(preview.misc[1].value.as_deref(), Some("8.00"), "nor does a change of a thousandth or less");
+    assert_eq!([change_icon(true, 101), change_icon(true, -101), change_icon(false, -101), change_icon(false, 101)], [Some("increase_texticon"), Some("decrease_texticon"), Some("increase_reversed_texticon"), Some("decrease_reversed_texticon")], "the game's icons for a rise and a fall, reversed where less is better");
+    assert_eq!([change_icon(true, 100), change_icon(false, -100)], [None, None]);
+
     let classic_naval = build_stat_columns(
         DesignerKind::Upgrade(UpgradeDomain::Naval),
         &recorded,
@@ -494,12 +506,83 @@ fn compose_module_slots_refuses_when_mod_slots_exceed_window_markers() {
         slot_root,
         &resources,
         &Localisation::default(),
-        (&data, &db, &picker::Picking { data: &data, equipment: None, database: &db, xp: None }),
+        (&data, &db, &picker::Picking { data: &data, equipment: None, database: &db, xp: None, role_icons: None }),
         &mut plan,
     )
     .unwrap_err();
     assert!(matches!(err, GameWindowError::Refused(_)));
     assert!(err.to_string().contains("exceeding"));
+}
+
+#[test]
+fn a_picker_entry_acts_from_one_region_and_previews_its_module_while_hovered() {
+    let (db, _) = content_reader_key_names::equipment::fixture::load(&[
+        ("common/units/equipment/modules/m.txt", "equipment_modules = {
+            light_cannon = { category = tank_small_main_armament }
+            heavy_cannon = { category = tank_small_main_armament }
+        }"),
+        ("common/units/equipment/t.txt", "equipments = {
+            light_tank_chassis = { is_archetype = yes type = armor module_slots = { main_armament_slot = { required = no allowed_module_categories = { tank_small_main_armament } } } }
+            light_tank_chassis_1 = { archetype = light_tank_chassis module_slots = inherit }
+        }"),
+    ]);
+    let equipment = db.named("light_tank_chassis_1").unwrap();
+    let guis = crate::load_native_guis_from_bytes(
+        "picker.gui",
+        br#"guiTypes = {
+            containerWindowType = {
+                name = "designer"
+                size = { width = 400 height = 300 }
+                containerWindowType = {
+                    name = "module_selector_window"
+                    size = { width = 300 height = 200 }
+                    gridBoxType = {
+                        name = "gb_modules"
+                        position = { x = 0 y = 0 }
+                        size = { width = 300 height = 200 }
+                        slotsize = { width = 150 height = 40 }
+                        max_slots_horizontal = 2
+                        add_horizontal = yes
+                    }
+                }
+            }
+            containerWindowType = {
+                name = "equipment_module_entry"
+                size = { width = 150 height = 40 }
+                iconType = { name = "background" spriteType = "GFX_even" }
+                instantTextBoxType = { name = "name" font = "Main_14" maxWidth = 100 maxHeight = 20 }
+            }
+            containerWindowType = {
+                name = "equipment_module_category_entry"
+                size = { width = 150 height = 40 }
+                iconType = { name = "background" spriteType = "GFX_even" }
+            }
+        }"#,
+    )
+    .unwrap();
+    let root = guis.template("designer").unwrap();
+    let resources = viewer_native_gui::test_support::gui::fixture();
+    let layout = layout_window(root, &resources, [400, 300], |_| {}).unwrap();
+    let definition = VariantDefinitionRow::default();
+    let mut data = extract_design_data(inputs(DesignerKind::Tank, equipment, &db, &definition));
+    data.editing = Editing { edit: edit::Edit::default().opening("main_armament_slot"), unlocked_only: false, ..Editing::default() };
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &db, xp: None, role_icons: None };
+    let mut plan = ComposedPlan::default();
+    picking.compose(&mut plan, &layout, root, &guis, &resources, &Localisation::default()).unwrap();
+    assert_eq!(plan.sub_windows.len(), 2, "free choice lists both modules though the country unlocked neither");
+    for (index, entry) in plan.sub_windows.iter().enumerate() {
+        assert_eq!(entry.views.len(), 1, "entry {index} acts from one region, so keyboard focus stops on it once: {:?}", entry.views.keys().collect::<Vec<_>>());
+        let target = entry.views.keys().next().unwrap();
+        assert!(target.ends_with("background"), "the entry acts from its background: {target}");
+        assert_eq!(entry.regions.iter().filter(|region| region.path == *target).count(), 1, "the acting region is drawn once");
+        assert_eq!(entry.labels.keys().collect::<Vec<_>>(), [target], "and is named once");
+        assert_eq!(entry.tooltip_overrides.keys().collect::<Vec<_>>(), [target], "and has its hover once");
+        let preview = plan.previews.get(&format!("{}{target}", entry.path_prefix)).expect("a module entry previews its module while hovered");
+        let hovered = edit::Edit::read(Some(preview.as_str())).unwrap();
+        assert_eq!(hovered.hover.as_ref().map(|hover| hover.slot.as_str()), Some("main_armament_slot"));
+        let (base, _) = hovered.without_hover();
+        assert_eq!(base, data.editing.edit, "the preview keeps the edit and the open picker, adding only the hovered module");
+    }
 }
 
 #[test]
@@ -965,7 +1048,7 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_only_
                 instance,
                 MainWindowContext {
                     dropdown: &roles::Dropdown { data, roles: Vec::new() },
-                    picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None },
+                    picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, role_icons: None },
                     data,
                     resource_db: &resource_db,
                     equipment_icon: &ResolvedEquipmentIcon::NoneExpected,
@@ -1046,7 +1129,7 @@ fn the_upgrade_designer_shows_an_assigned_design_company_and_no_empty_slot_witho
                 &resources,
                 &loc,
                 instance,
-                MainWindowContext { dropdown: &roles::Dropdown { data, roles: Vec::new() }, picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None }, data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
+                MainWindowContext { dropdown: &roles::Dropdown { data, roles: Vec::new() }, picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, role_icons: None }, data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
                 &mut tooltips,
             );
         })
@@ -1146,6 +1229,8 @@ fn stat_rows_follow_the_declared_grid_show_a_missing_key_by_name_and_refuse_a_re
     let loc = localisation(&[("STAT_SYNTHETIC_A", "Alpha")]);
     let lines = ["STAT_SYNTHETIC_A", "STAT_SYNTHETIC_B", "STAT_SYNTHETIC_C"].map(|key| StatLine {
         label_key: key,
+        stat: None,
+        raw: Some(100_000),
         value: Some("1".to_owned()),
         detail: None,
     });

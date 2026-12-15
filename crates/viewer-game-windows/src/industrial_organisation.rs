@@ -2563,6 +2563,7 @@ fn push_tree_scroll_regions(
             close: false,
             passthrough: true,
             view: None,
+            preview: None,
             tooltip: None,
             alpha_mask: None,
             scroll: Some(GameWindowScroll {
@@ -2622,6 +2623,7 @@ fn push_tree_scroll_regions(
             close: false,
             passthrough: false,
             view: None,
+            preview: None,
             tooltip: None,
             alpha_mask: None,
             scroll: Some(GameWindowScroll {

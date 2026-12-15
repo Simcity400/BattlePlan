@@ -186,6 +186,10 @@ pub fn covers(region: &GameWindowRegion, at: [f32; 2]) -> bool {
     decode_base64(&mask.bits_base64).get(index >> 3).is_some_and(|byte| byte >> (index & 7) & 1 == 1)
 }
 
+fn hovered(regions: &[GameWindowRegion], at: Option<[f32; 2]>) -> Option<usize> {
+    at.and_then(|at| region_at(regions, at, false)).filter(|index| regions.get(*index).is_some_and(|region| region.tooltip.is_some() || region.preview.is_some()))
+}
+
 pub fn region_at(regions: &[GameWindowRegion], at: [f32; 2], wheel: bool) -> Option<usize> {
     let lists = wheel.then(|| regions.iter().rposition(|region| region.scroll.as_ref().is_some_and(|scroll| scroll.control == GameWindowScrollControl::List) && covers(region, at))).flatten();
     lists.or_else(|| regions.iter().rposition(|region| !region.passthrough && covers(region, at)))
@@ -265,6 +269,7 @@ pub struct Held {
     pub keys: bool,
     pub hover: Option<usize>,
     pointer: Option<[f32; 2]>,
+    preview: Option<String>,
     thumb: Option<Thumb>,
     widget: Option<WidgetId>,
     front: Option<WidgetId>,
@@ -298,6 +303,7 @@ impl Held {
             keys: false,
             hover: None,
             pointer: None,
+            preview: None,
             thumb: None,
             widget: None,
             front: None,
@@ -389,8 +395,25 @@ impl Held {
             return false;
         }
         self.view.sub_view = Some(view.to_owned());
+        self.preview = None;
         self.changed();
         true
+    }
+
+    fn asked_view(&self) -> Option<String> {
+        self.preview.clone().or_else(|| self.view.sub_view.clone())
+    }
+
+    fn follow_preview(&mut self) {
+        let focused = match self.focus {
+            Some(Hit::Region(at)) if self.keys => Some(at),
+            _ => None,
+        };
+        let wanted = self.hover.or(focused).and_then(|at| self.regions().get(at)).and_then(|region| region.preview.clone());
+        if wanted != self.preview {
+            self.preview = wanted;
+            self.changed();
+        }
     }
 
     pub fn press(&mut self, hit: Hit, at: Option<[f32; 2]>) -> Press {
@@ -460,10 +483,11 @@ impl Held {
     }
 
     pub fn hover_at(&mut self, at: Option<[f32; 2]>) -> bool {
-        let next = at.and_then(|at| region_at(self.regions(), at, false)).filter(|index| self.regions().get(*index).is_some_and(|region| region.tooltip.is_some()));
+        self.pointer = at;
+        let next = hovered(self.regions(), at);
         let changed = next != self.hover;
         self.hover = next;
-        self.pointer = at;
+        self.follow_preview();
         changed
     }
 
@@ -551,6 +575,7 @@ impl Held {
         };
         self.focus = next.map(|at| order[at]);
         self.drawn = None;
+        self.follow_preview();
         self.focus.is_some()
     }
 
@@ -763,7 +788,7 @@ impl Games {
                     branch,
                     hour,
                 },
-                view: View { scale, ..held.view.clone() },
+                view: View { scale, sub_view: held.asked_view(), ..held.view.clone() },
                 epoch,
                 cancel,
                 frames: held.frames.clone(),
@@ -795,8 +820,9 @@ impl Games {
                 }
                 let (panel, tip_panel) = held.shown.take().map_or((None, None), |shown| (shown.panel, shown.tip_panel));
                 held.note = None;
-                held.hover = None;
+                held.hover = hovered(&composition.regions, held.pointer);
                 held.shown = Some(Shown { composition, epoch: reply.epoch, hour: reply.hour, scale: reply.scale, panel, tip_panel, tip: None });
+                held.follow_preview();
             }
             Err(GameWindowError::Waiting(_)) => {
                 held.shown = None;
@@ -1234,7 +1260,7 @@ mod tests {
     use viewer::game_windows::{GameWindowTooltip, RegionAlphaMask};
 
     fn region(path: &str, rect: [f32; 4]) -> GameWindowRegion {
-        GameWindowRegion { label: None, path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: None, alpha_mask: None, scroll: None }
+        GameWindowRegion { label: None, path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, preview: None, tooltip: None, alpha_mask: None, scroll: None }
     }
 
     fn list(path: &str, control: GameWindowScrollControl, position: f32) -> GameWindowScroll {
@@ -1276,6 +1302,12 @@ mod tests {
         assert_eq!(region_at(&regions, [15.0, 15.0], false), Some(0), "a click reaches the row, not the list it sits in");
         assert_eq!(region_at(&regions, [15.0, 15.0], true), Some(1), "a wheel scrolls the list under the pointer");
         assert_eq!(region_at(&regions, [150.0, 5.0], true), None, "a list beside another is never scrolled by it");
+        assert_eq!(hovered(&regions, Some([15.0, 15.0])), Some(0), "a region with hover text is hovered");
+        assert_eq!(hovered(&regions, Some([205.0, 5.0])), None, "one with neither hover text nor a preview is not");
+        let mut entry = region("root.entry", [300.0, 0.0, 10.0, 10.0]);
+        entry.view = Some("fitted".to_owned());
+        entry.preview = Some("previewed".to_owned());
+        assert_eq!(hovered(&[entry], Some([305.0, 5.0])), Some(0), "a picker entry that previews its choice is hovered though it has no hover text");
     }
 
     #[test]
@@ -1413,6 +1445,11 @@ mod tests {
         assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::BLANK_VALUE), "a reply for a replaced tab is rejected");
         assert_eq!(games.get(id).unwrap().wanted(1.0), Some((2, 10, 1.0)), "and the newest view is asked for");
         assert_eq!(unheld.len(), 1, "a rejected reply names nothing: {:?}", unheld.groups());
+        let held = games.get_mut(id).unwrap();
+        held.preview = Some("previewed".to_owned());
+        assert_eq!(held.asked_view().as_deref(), Some("previewed"), "while a picker entry is hovered its preview is asked for");
+        assert!(held.show_view("fitted"));
+        assert_eq!(held.asked_view().as_deref(), Some("fitted"), "a click asks for the view it leads to and ends the preview");
     }
 
     #[test]
