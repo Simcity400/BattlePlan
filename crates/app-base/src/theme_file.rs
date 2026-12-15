@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::pool::off_frame;
 use crate::publish::{Published, publish};
 
-pub const NOT_A_THEME: &str = "This isn’t a BattlePlan or VS Code theme: a BattlePlan theme has a dark or a light variant, each with canvas, accent and glow as #rrggbb colours";
+pub const NOT_A_THEME: &str = "This isn’t a BattlePlan theme: a BattlePlan theme has a dark or a light variant, each with canvas, accent and glow as #rrggbb colours";
 pub const NOT_A_PNG: &str = "This file isn’t a PNG image BattlePlan can read";
 pub const IMAGES: &str = "images";
 pub const THEME_BYTES: u64 = 512 << 10;
@@ -342,62 +342,6 @@ pub fn jsonc(text: &str) -> String {
     out
 }
 
-fn vs_colour(value: Option<&serde_json::Value>, under: Option<scene_style::Srgb8>) -> Option<scene_style::Srgb8> {
-    let text = value?.as_str()?.trim().strip_prefix('#')?;
-    let digits: Vec<u8> = text.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;
-    let (rgb, alpha) = match digits.len() {
-        3 | 4 => (std::array::from_fn::<u8, 3, _>(|at| digits[at] * 17), digits.get(3).map_or(255, |a| a * 17)),
-        6 | 8 => (std::array::from_fn::<u8, 3, _>(|at| digits[at * 2] * 16 + digits[at * 2 + 1]), if digits.len() == 8 { digits[6] * 16 + digits[7] } else { 255 }),
-        _ => return None,
-    };
-    let colour = scene_style::Srgb8::new(rgb[0], rgb[1], rgb[2]);
-    match (alpha, under) {
-        (255, _) => Some(colour),
-        (_, Some(under)) => Some(under.mixed(colour, f32::from(alpha) / 255.0)),
-        (_, None) => None,
-    }
-}
-
-fn from_vs_code(value: &serde_json::Value, stem: &str) -> Result<Theme, String> {
-    let colours = value.get("colors").and_then(serde_json::Value::as_object).ok_or(NOT_A_THEME)?;
-    let pick = |keys: &[&str], under| keys.iter().find_map(|key| vs_colour(colours.get(*key), under));
-    let canvas = pick(&["editor.background", "sideBar.background", "panel.background"], None).ok_or("This VS Code theme sets no editor background, so it can’t be converted")?;
-    let kind = value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default().to_lowercase();
-    let half = if kind.contains("light") {
-        Half::Light
-    } else if kind.contains("dark") || kind == "hc" {
-        Half::Dark
-    } else if scene_style::contrast_ratio(canvas, scene_style::Srgb8::new(0, 0, 0)) > scene_style::contrast_ratio(canvas, scene_style::Srgb8::new(u8::MAX, u8::MAX, u8::MAX)) {
-        Half::Light
-    } else {
-        Half::Dark
-    };
-    let reference = app_state::look::built_in_theme(app_state::look::reference());
-    let mut values = reference.half(half).cloned().ok_or(NOT_A_THEME)?;
-    let accent = pick(&["button.background", "focusBorder", "activityBarBadge.background", "textLink.foreground", "progressBar.background"], Some(canvas));
-    let glow = pick(&["textLink.foreground", "terminal.ansiCyan", "terminal.ansiMagenta"], Some(canvas)).or(accent);
-    let hex = |colour: scene_style::Srgb8| app_state::look::colour_text(scene_style::Colour::opaque(colour));
-    values.canvas = hex(canvas);
-    values.colours.clear();
-    values.series.clear();
-    let name = value.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|name| !name.is_empty()).unwrap_or(stem).to_owned();
-    let empty = Theme { id: String::new(), name, dark: None, light: None, style: reference.style };
-    let (kept_accent, kept_glow) = (values.accent.clone(), values.glow.clone());
-    let tries = [(accent, glow), (accent, accent), (glow, glow), (None, None)];
-    let mut refused = None;
-    for (accent, glow) in tries {
-        let mut tried = values.clone();
-        tried.accent = accent.map_or_else(|| kept_accent.clone(), hex);
-        tried.glow = glow.map_or_else(|| kept_glow.clone(), hex);
-        let theme = empty.with_half(half, Some(tried));
-        match checked(&theme) {
-            Ok(()) => return Ok(theme),
-            Err(why) => refused = refused.or(Some(why)),
-        }
-    }
-    Err(refused.unwrap_or_else(|| NOT_A_THEME.to_owned()))
-}
-
 fn digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
@@ -412,10 +356,7 @@ pub fn read_text(bytes: &[u8], stem: &str) -> Result<Theme, String> {
     }
     let text = std::str::from_utf8(bytes).map_err(|_| format!("{NOT_A_THEME} (it isn’t text)"))?;
     let value: serde_json::Value = serde_json::from_str(text).or_else(|_| serde_json::from_str(&jsonc(text))).map_err(|error| format!("{NOT_A_THEME} ({error})"))?;
-    let vs_code = value.get("colors").and_then(serde_json::Value::as_object).is_some_and(|colours| colours.keys().any(|key| key.contains('.')));
-    let mut theme = if vs_code {
-        from_vs_code(&value, stem)?
-    } else if value.get("format").is_some() {
+    let mut theme = if value.get("format").is_some() {
         from_file(serde_json::from_value(value).map_err(|error| format!("{NOT_A_THEME} ({error})"))?)?
     } else {
         from_old(serde_json::from_value(value).map_err(|error| format!("{NOT_A_THEME} ({error})"))?, stem.to_owned())
@@ -619,25 +560,12 @@ mod tests {
     }
 
     #[test]
-    fn a_vs_code_theme_with_comments_converts_to_one_variant_from_its_background_accent_and_link() {
-        let vs_code = r##"{
-            // A light theme, as VS Code writes them
-            "name": "Morning",
-            "type": "light",
-            "colors": {
-                "editor.background": "#fafafa",
-                "button.background": "#2f6fdd80", /* half see-through, over the background */
-                "textLink.foreground": "#bd4b00",
-            },
-            "tokenColors": [],
-        }"##;
-        let read = read_text(vs_code.as_bytes(), "morning").unwrap();
-        assert_eq!((read.name.as_str(), read.dark.is_none()), ("Morning", true), "the theme's own type picks the one variant");
-        let light = read.light.as_deref().unwrap();
-        assert_eq!((light.canvas.as_str(), light.glow.as_str()), ("#fafafa", "#bd4b00"));
-        assert_eq!(light.accent, "#bd4b00", "a translucent accent laid over the background reads too faintly for BattlePlan's marks, so the link colour stands in for it");
-        let unreadable = r##"{"colors": {"editor.foreground": "#ffffff"}}"##;
-        assert!(read_text(unreadable.as_bytes(), "x").unwrap_err().contains("no editor background"));
+    fn a_theme_file_with_comments_and_trailing_commas_reads_and_an_oversized_one_is_refused() {
+        let both = app_state::look::built_in_theme(app_state::look::built_in("cobalt").unwrap());
+        let written = text(&both).unwrap();
+        let body = written.trim_end().strip_suffix('}').unwrap().trim_end();
+        let commented = format!("// exported from BattlePlan\n{body}, /* a trailing comma */\n}}");
+        assert_eq!(Theme { id: both.id.clone(), ..read_text(commented.as_bytes(), "file").unwrap() }, both);
         assert_eq!(jsonc("{\"a\": \"//not a comment\", /* x */ \"b\": [1,],}").replace(' ', ""), "{\"a\":\"//notacomment\",\"b\":[1]}");
         assert_eq!(read_text(&vec![b' '; (THEME_BYTES + 1) as usize], "big").unwrap_err(), TOO_LARGE);
     }
