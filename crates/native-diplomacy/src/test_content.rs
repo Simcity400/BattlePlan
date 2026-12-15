@@ -68,3 +68,42 @@ pub fn names(entries: &[(&'static str, &'static str)]) -> Arc<Names> {
 pub fn states(entries: &[(u32, &'static str)]) -> Arc<Definitions> {
     Arc::new(Definitions::with_source(Arc::new(StateDefs(entries.iter().copied().collect()))))
 }
+
+pub struct TierDefs(pub &'static [&'static str]);
+
+impl DefinitionSource for TierDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> {
+        Ok(None)
+    }
+    fn autonomy_tiers(&self) -> Result<Arc<[String]>, String> {
+        Ok(self.0.iter().map(|tier| (*tier).to_owned()).collect())
+    }
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"diplomacy-tier-defs/v1");
+    }
+}
+
+pub fn tiers(defined: &'static [&'static str]) -> Arc<Definitions> {
+    Arc::new(Definitions::with_source(Arc::new(TierDefs(defined))))
+}
