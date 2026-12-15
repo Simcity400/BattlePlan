@@ -508,7 +508,7 @@ fn a_designs_progress_counts_its_certified_total_as_the_contract_does() {
     assert!(tips.iter().any(|(label, text)| label == "Korr pattern rifle Mk 2" && text == "4 / 5 \u{b7} 12.5 CIC"), "a contract open when recording began counts the design's certified total, not only the delivery read, beside its price: {tips:?}");
     assert!(tips.iter().any(|(_, text)| text == "0 / 3"), "and the design nothing was delivered of yet, with no price where the terms hold none: {tips:?}");
 
-    let mut twins = page.clone();
+    let mut twins = page;
     let sale = &mut twins.rows[0].occurrence;
     let mut twin = sale.children.iter().find(|child| named(&child.cells[ledger::STATUS]) == Some(ledger::TERMS)).expect("a Terms row").clone();
     twin.cells[ledger::DESIGN] = Cell::Value(Value::known(Fixed::from(7_777)));
