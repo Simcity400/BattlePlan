@@ -15158,6 +15158,7 @@ dependencies = [
  "game-base",
  "game-model",
  "getrandom 0.4.3",
+ "native-land",
  "once_cell",
  "png",
  "pollster",

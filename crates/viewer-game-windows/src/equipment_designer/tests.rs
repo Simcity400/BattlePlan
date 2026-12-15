@@ -494,7 +494,7 @@ fn compose_module_slots_refuses_when_mod_slots_exceed_window_markers() {
         slot_root,
         &resources,
         &Localisation::default(),
-        (&data, &db),
+        (&data, &db, &picker::Picking { data: &data, equipment: None, database: &db, xp: None }),
         &mut plan,
     )
     .unwrap_err();
@@ -507,6 +507,8 @@ fn roles_resources_and_missing_inputs_never_guess() {
     content_reader_script::test_game::enter();
     let loc = localisation(&[
         ("tank_designer_anti_tank", "Synthetic role AT"),
+        ("tank_designer_light_tank_chassis", "Synthetic Light Tank"),
+        ("armor", "Armor technology"),
         ("plane_designer_cas", "Synthetic role CAS"),
         ("custom_ore", "Custom Ore"),
     ]);
@@ -515,6 +517,11 @@ fn roles_resources_and_missing_inputs_never_guess() {
     assert_eq!(
         resolve_tank_role_and_frame("medium_tank_chassis", td_mask, &loc),
         Some(("Synthetic role AT".to_owned(), None))
+    );
+    assert_eq!(
+        resolve_tank_role_and_frame("light_tank_chassis", category_mask("armor").unwrap(), &loc),
+        Some(("Synthetic Light Tank".to_owned(), None)),
+        "a tank with no special role is named for its chassis, never for its technology category"
     );
     assert_eq!(
         resolve_tank_role_and_frame("custom_mod_mech_chassis", category_mask("armor").unwrap(), &loc),
@@ -906,7 +913,7 @@ fn hidden(layout: &Layout, name: &str) -> bool {
 }
 
 #[test]
-fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_editing_control_is_drawn() {
+fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_only_the_design_steps_are_drawn() {
     content_reader_script::test_game::enter();
     let db = test_database();
     let tank = db.named("light_tank_chassis_1").unwrap();
@@ -957,6 +964,8 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_ed
                 &loc,
                 instance,
                 MainWindowContext {
+                    dropdown: &roles::Dropdown { data, roles: Vec::new() },
+                    picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None },
                     data,
                     resource_db: &resource_db,
                     equipment_icon: &ResolvedEquipmentIcon::NoneExpected,
@@ -974,8 +983,11 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_ed
     assert_eq!(unknown.auto_upgraded, None);
     let layout = lay_out(&unknown);
     assert!(hidden(&layout, "auto_upgraded_checkbox_button"));
-    for control in ["save_button", "btn_inc", "btn_dec", "experience_bg", "experience", "refit_cost"] {
-        assert!(hidden(&layout, control), "{control} edits a design, which a replay never does, so it is not drawn");
+    for control in ["save_button", "experience_bg", "experience", "refit_cost"] {
+        assert!(hidden(&layout, control), "{control} would change the game rather than the design, so it is not drawn");
+    }
+    for control in ["btn_inc", "btn_dec"] {
+        assert!(!hidden(&layout, control), "{control} steps an upgrade in the window, as the game's does");
     }
     assert!(hidden(&layout, "design_team_button"), "a design with no design company draws no empty slot inviting one to be assigned");
     let mut plan = ComposedPlan::default();
@@ -1034,7 +1046,7 @@ fn the_upgrade_designer_shows_an_assigned_design_company_and_no_empty_slot_witho
                 &resources,
                 &loc,
                 instance,
-                MainWindowContext { data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
+                MainWindowContext { dropdown: &roles::Dropdown { data, roles: Vec::new() }, picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None }, data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
                 &mut tooltips,
             );
         })

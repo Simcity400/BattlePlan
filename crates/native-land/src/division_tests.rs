@@ -346,6 +346,10 @@ impl DefinitionSource for LandDefs {
         }))
     }
 
+    fn equipment_rank(&self, query: &definitions::EquipmentRankQuery<'_>) -> Result<Option<definitions::EquipmentRank>, String> {
+        Ok((query.equipment == "zq_rifle_1").then(|| definitions::EquipmentRank { depth: 1, modular: false, failures: Vec::new() }))
+    }
+
     fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
         Ok(match token {
             "zq_rifle_1" | "zq_rifle_kit" => Some("zq_rifle_kit".to_owned()),
@@ -779,4 +783,109 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     let instance = instance(&crate::training::TRAINING_QUEUE);
     let campaign = training_campaign();
     dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
+}
+
+fn designed_campaign(rows: &DesignedRows) -> Campaign {
+    let rows = rows.clone();
+    let recording = recording(1, move |s, _| {
+        holders!(s);
+        snapshot(s, TableId::SubunitDesigns, &rows.designs);
+        snapshot(s, TableId::VariantDefinitions, &rows.variants);
+        snapshot(s, TableId::VariantStats, &rows.lanes);
+        snapshot::<replay_data::rows::VariantUpgradeRow>(s, TableId::VariantUpgrades, &[]);
+        snapshot::<replay_data::rows::VariantModuleRow>(s, TableId::VariantModules, &[]);
+        snapshot(s, TableId::AvailableEquipmentVariants, &rows.rosters);
+        snapshot(s, TableId::SimulationFeatures, &[replay_data::rows::SimulationFeatureRow::default()]);
+        snapshot(s, TableId::LexicalTokens, &rows.lexical);
+        snapshot(s, TableId::DivisionTemplates, &[DivisionTemplateRow { template: 500, owner: KRR, name: b"Zed Rifles".to_vec(), ..Default::default() }]);
+        snapshot(s, TableId::DivisionTemplateIcons, std::slice::from_ref(&rows.icon));
+        snapshot::<DivisionEquipmentCountRow>(s, TableId::DivisionEquipmentCounts, &[]);
+        snapshot::<DivisionEquipmentTemplateRow>(s, TableId::DivisionEquipmentByTemplate, &[]);
+    });
+    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LandDefs))), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[derive(Clone)]
+struct DesignedRows {
+    designs: Vec<replay_data::rows::SubunitDesignRow>,
+    variants: Vec<VariantDefinitionRow>,
+    lanes: Vec<replay_data::rows::VariantStatsRow>,
+    rosters: Vec<replay_data::rows::AvailableEquipmentVariantRow>,
+    lexical: Vec<LexicalTokenRow>,
+    links: Vec<replay_data::rows::CountryLinkRow>,
+    icon: DivisionTemplateIconRow,
+}
+
+fn designed_rows() -> DesignedRows {
+    use replay_data::rows::{ArchetypeWeight, AvailableEquipmentVariantRow, CountryLinkRow, LocalSubunitRequirement, SubunitDesign, SubunitDesignRow, TemplateCell, TemplateGrid, TemplateLayout, UnitBonusGrant, UnitBonusStat, VariantDesignState, VariantStatsRow};
+    use crate::template_stats::division::stat;
+    const KIT: u32 = 30;
+    const LINE: u32 = 40;
+    let block = |own: &[(usize, i64)]| {
+        let mut stats = vec![0; VariantStatsRow::BASE_STAT_COUNT];
+        for &(index, value) in own {
+            stats[index] = value;
+        }
+        stats
+    };
+    let needs = |amount| (vec![LocalSubunitRequirement { archetype_token: KIT, amount_raw: amount }], vec![ArchetypeWeight { archetype_token: KIT, weight_raw: 100_000 }]);
+    let (requirements, fill_weights) = needs(10_000_000);
+    let infantry = SubunitDesign { stats: block(&[(stat::MAXIMUM_ORGANISATION, 6_000_000), (0x04, 20_000)]), combat_width: 200_000, group: 21, affects_speed: 1, requirements, fill_weights, categories: vec![LINE], ..SubunitDesign::default() };
+    let (requirements, fill_weights) = needs(1_000_000);
+    let grant = UnitBonusGrant { category_token: LINE, add: 1, display_as_percentage: 0, stats: vec![UnitBonusStat { selector: stat::MAXIMUM_ORGANISATION as u32, value_raw: 500_000 }] };
+    let engineers = SubunitDesign { stats: block(&[(stat::MAXIMUM_ORGANISATION, 2_000_000)]), group: 20, types: 1, requirements, fill_weights, battalion_mults: vec![grant], ..SubunitDesign::default() };
+    let design = |token, design| SubunitDesignRow { scope: SubunitDesignRow::GLOBAL, token, design, listing: Recorded::NotRecorded };
+    let handle = design_handle(1);
+    let stat_cache = [(0x04_u32, 300_000), (0x01, 2_000_000)].map(|(index, value)| replay_data::rows::VariantStatEntry { index, value }).to_vec();
+    let variant = VariantDefinitionRow { id: handle, equipment_token: 31, archetype_token: KIT, creator_link: KRR, design: Recorded::Value(VariantDesignState { stat_cache, ..VariantDesignState::default() }), ..Default::default() };
+    let lane = VariantStatsRow { variant: handle, values: [Some(0), Some(0), Some(0), Some(0), Some(400_000), Some(90_000), Some(0), Some(0), Some(0), Some(50_000)], ..Default::default() };
+    let roster = |roster_kind| AvailableEquipmentVariantRow { country: KRR, roster_kind, ordinal: 0, variant: handle };
+    let cell = |token| TemplateCell { token, local: 0, occupied: token != 0 };
+    let layout = TemplateLayout {
+        regiments: TemplateGrid { columns: 2, rows: 2, cells: vec![cell(7), cell(7), cell(7), cell(0)] },
+        support: TemplateGrid { columns: 1, rows: 2, cells: vec![cell(8), cell(0)] },
+        regimental_support: TemplateGrid::default(),
+    };
+    let subunits = crate::template_stats::grouped(&layout);
+    let icon = DivisionTemplateIconRow { subunits, country: KRR as i32, layout: Recorded::Value(Some(Arc::new(layout))), ..icon(500, TemplateGrids { regiments: vec![unit(7, 3)], regimental_support: vec![], support: vec![unit(8, 1)] }, Some(settings(1, 1, 0))) };
+    DesignedRows {
+        designs: vec![design(7, infantry), design(8, engineers)],
+        variants: vec![variant],
+        lanes: vec![lane],
+        rosters: vec![roster(0), roster(2)],
+        lexical: vec![literal(7, "zq_inf"), literal(8, "zq_eng"), literal(20, "support"), literal(21, "zq_line"), literal(KIT, "zq_rifle_kit"), literal(31, "zq_rifle_1")],
+        links: vec![CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }, CountryLinkRow { id: SECOND_LINK, canonical_slot: 0 }],
+        icon,
+    }
+}
+
+#[test]
+fn a_template_read_from_the_frame_has_the_designer_stats_the_dashboard_gives_it_and_an_edit_changes_them() {
+    use crate::template_stats::{Framed, Rows, Template, grouped};
+    use replay_data::rows::{SimulationFeatureRow, TemplateSubunit};
+    let fixture = designed_rows();
+    let by_hour = states(&designed_campaign(&fixture), &crate::templates::DATASET);
+    let features = [SimulationFeatureRow::default()];
+    let rows = Rows { designs: &fixture.designs, variants: &fixture.variants, lanes: &fixture.lanes, upgrades: &[], modules: &[], rosters: &fixture.rosters, features: &features, lexical: &fixture.lexical, links: &fixture.links };
+    let mut framed = Framed::new(Arc::new(Definitions::with_source(Arc::new(LandDefs))), rows);
+    let Recorded::Value(Some(layout)) = &fixture.icon.layout else { unreachable!() };
+    assert_eq!(grouped(layout), [TemplateSubunit { token: 7, local: 0, count: 3 }, TemplateSubunit { token: 8, local: 0, count: 1 }], "a layout groups its sub-units in the order the game first meets them, battalions before support");
+    let unedited = framed.figures(&Template { subunits: &fixture.icon.subunits, scope: KRR, owner: KRR, excluded: &[], own: &[] }).expect("the recorded template computes");
+    for (key, cell) in crate::template_stats::COLUMNS.iter().map(|spec| spec.key).zip(unedited.cells()) {
+        assert_eq!(value(&cell), value(self::cell(&by_hour[&1], "500", key)), "{key}: the window's own calculation of the recorded template is the table's");
+    }
+    assert!(matches!(value(self::cell(&by_hour[&1], "500", "soft-attack")), Value::Known(_)), "the fixture equips its battalions");
+    assert_eq!(unedited.width, 600_000, "three battalions of width two");
+    let added = [TemplateSubunit { token: 7, local: 0, count: 4 }, TemplateSubunit { token: 8, local: 0, count: 1 }];
+    let edited = framed.figures(&Template { subunits: &added, scope: KRR, owner: KRR, excluded: &[], own: &[] }).expect("an edited layout computes");
+    assert_eq!(edited.width, 800_000);
+    let attack = |figures: &crate::template_stats::Figures| figures.raw("soft-attack").and_then(Result::ok).unwrap();
+    assert_eq!(attack(&edited) - attack(&unedited), 360_000, "a fourth battalion adds its rifles' 3 soft attack at one plus its own 0.2");
+    let shown = edited.shown();
+    assert_eq!(shown.iter().find(|(key, _)| key == "soft-attack").map(|(_, value)| value.clone()), Some(Ok("17.4".to_owned())), "shown with the table's own format");
+    assert!(edited.changed(&unedited).contains(&("soft-attack", "17.4".to_owned(), "+3.6".to_owned())), "the change a pick makes reads as the game's signed difference: {:?}", edited.changed(&unedited));
+    assert!(unedited.changed(&unedited).is_empty(), "no change, no difference");
+    let unknown = [TemplateSubunit { token: 9, local: 0, count: 1 }];
+    assert!(framed.figures(&Template { subunits: &unknown, scope: KRR, owner: KRR, excluded: &[], own: &[] }).is_err_and(|why| why.contains("stat block")), "a sub-unit the recording holds no stat block of is refused by name");
 }

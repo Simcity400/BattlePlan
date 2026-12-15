@@ -5,7 +5,9 @@ use dataset::definitions::{Definitions, EquipmentRankQuery};
 use dataset::fold::{self, Hour, In, Input};
 use dataset::rows::reason;
 use dataset::{CellKind, ColumnSpec};
-use replay_data::rows::{Recorded, SubunitDesign, SubunitDesignRow, TableId, TemplateSubunit, VariantDesignState, VariantStatsRow};
+use replay_data::rows::{
+    AvailableEquipmentVariantRow, CountryLinkRow, LexicalTokenRow, Recorded, SimulationFeatureRow, SubunitDesign, SubunitDesignRow, TableId, TemplateLayout, TemplateSubunit, VariantDefinitionRow, VariantDesignState, VariantModuleRow, VariantStatsRow, VariantUpgradeRow,
+};
 use widget_data::format::{NumberFormat, Percent};
 use widget_data::model::Cell;
 use widget_data::{Fixed, Format, Value};
@@ -108,7 +110,7 @@ const CALCULATED: [(usize, &str); 15] = [
     (division::stat::BUILD_COST_IC, "STAT_COMMON_BUILD_COST_IC"),
 ];
 
-pub(crate) fn stat_labels() -> impl Iterator<Item = (usize, &'static str)> {
+pub fn stat_labels() -> impl Iterator<Item = (usize, &'static str)> {
     STATS_SHOWN.iter().map(|stat| (stat.index, stat.label_key)).chain(CALCULATED)
 }
 
@@ -250,6 +252,234 @@ pub(super) fn refused(why: &str) -> Vec<Cell> {
     vec![Cell::Value(Value::NotRecorded(reason(why))); COLUMNS.len()]
 }
 
+trait Source {
+    fn design(&self, key: (u32, u32)) -> Option<Result<SubunitDesign, ()>>;
+    fn variant(&self, handle: u64) -> Option<Variant>;
+    fn literal(&self, token: u32) -> Result<String, String>;
+    fn canonical(&self, tag: u32) -> u32;
+}
+
+struct Fold<'s, 'a> {
+    designer: &'s Designer,
+    inputs: &'s Inputs<'a>,
+}
+
+impl Source for Fold<'_, '_> {
+    fn design(&self, key: (u32, u32)) -> Option<Result<SubunitDesign, ()>> {
+        let designs = &self.inputs.designs;
+        let slot = designs.find((u128::from(key.0) << 32) | u128::from(key.1))?;
+        designs.opaque::<SubunitDesign>(self.designer.design, slot).map(|read| read.map_err(|_| ()))
+    }
+
+    fn variant(&self, handle: u64) -> Option<Variant> {
+        let (variants, lanes) = (&self.inputs.variants, &self.inputs.lanes);
+        let slot = variants.find(u128::from(handle))?;
+        let number = |column: usize| variants.number(self.designer.variant[column], slot).unwrap_or(0) as u32;
+        let state = variants.opaque::<Recorded<VariantDesignState>>(self.designer.variant[3], slot);
+        let lane = lanes.find(u128::from(handle)).map(|lane| std::array::from_fn(|column| lanes.number(self.designer.lanes[column], lane)));
+        Some(Variant { archetype: number(1), equipment: number(0), creator: number(2), stats: variant_stats(state.as_ref().map(|read| read.as_ref().map_err(|_| ())), lane) })
+    }
+
+    fn literal(&self, token: u32) -> Result<String, String> {
+        crate::template::literal(&self.inputs.lexical, self.designer.literal, token)
+    }
+
+    fn canonical(&self, tag: u32) -> u32 {
+        let links = &self.inputs.links;
+        links.find(u128::from(tag)).and_then(|row| links.number(self.designer.link, row)).map_or(u32::MAX, |slot| slot as u32)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Rows<'a> {
+    pub designs: &'a [SubunitDesignRow],
+    pub variants: &'a [VariantDefinitionRow],
+    pub lanes: &'a [VariantStatsRow],
+    pub upgrades: &'a [VariantUpgradeRow],
+    pub modules: &'a [VariantModuleRow],
+    pub rosters: &'a [AvailableEquipmentVariantRow],
+    pub features: &'a [SimulationFeatureRow],
+    pub lexical: &'a [LexicalTokenRow],
+    pub links: &'a [CountryLinkRow],
+}
+
+impl Rows<'_> {
+    pub fn design_row(&self, scope: u32, token: u32) -> Option<&SubunitDesignRow> {
+        self.designs.binary_search_by_key(&(scope, token), |row| (row.scope, row.token)).ok().map(|at| &self.designs[at])
+    }
+}
+
+impl Source for Rows<'_> {
+    fn design(&self, key: (u32, u32)) -> Option<Result<SubunitDesign, ()>> {
+        self.design_row(key.0, key.1).map(|row| Ok(row.design.clone()))
+    }
+
+    fn variant(&self, handle: u64) -> Option<Variant> {
+        let row = &self.variants[self.variants.binary_search_by_key(&handle, |row| row.id).ok()?];
+        let lane = self.lanes.binary_search_by_key(&handle, |row| row.variant).ok().map(|at| self.lanes[at].values);
+        Some(Variant { archetype: row.archetype_token, equipment: row.equipment_token, creator: row.creator_link, stats: variant_stats(Some(Ok(&row.design)), lane) })
+    }
+
+    fn literal(&self, token: u32) -> Result<String, String> {
+        crate::template::spelled(self.lexical.binary_search_by_key(&token, |row| row.token).ok().map(|at| self.lexical[at].literal.as_slice()))
+    }
+
+    fn canonical(&self, tag: u32) -> u32 {
+        self.links.binary_search_by_key(&tag, |row| row.id).map_or(u32::MAX, |at| self.links[at].canonical_slot)
+    }
+}
+
+fn variant_stats(state: Option<Result<&Recorded<VariantDesignState>, ()>>, lane: Option<[Option<i64>; 10]>) -> Result<Box<[i64; STATS]>, String> {
+    let mut stats = Box::new([0_i64; STATS]);
+    match state {
+        Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => {
+            for entry in &state.stat_cache {
+                if let Some(value) = stats.get_mut(entry.index as usize) {
+                    *value = entry.value;
+                }
+            }
+        }
+        Some(Ok(Recorded::Value(_))) => return Err(widget_data::missing::made_before(DESIGNER_STATS)),
+        Some(Err(())) => return Err("This design could not be read from the recording".to_owned()),
+        _ => return Err("The stats of a design the template uses were not recorded at this hour".to_owned()),
+    }
+    let lane = lane.ok_or("A design this template uses has no recorded stats")?;
+    for (value, &index) in lane.iter().zip(&VariantStatsRow::LANE_STATS) {
+        stats[index as usize] = value.ok_or("The capture withheld a stat of a design the template uses")?;
+    }
+    Ok(stats)
+}
+
+pub struct Template<'t> {
+    pub subunits: &'t [TemplateSubunit],
+    pub scope: u32,
+    pub owner: u32,
+    pub excluded: &'t [u64],
+    pub own: &'t [u32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Figures {
+    stats: Box<[i64; STATS]>,
+    cost: Result<i64, String>,
+    pub width: i64,
+}
+
+impl Figures {
+    pub fn raw(&self, key: &str) -> Option<Result<i64, String>> {
+        let at = COLUMNS.iter().position(|spec| spec.key == key)?;
+        let index = STATS_SHOWN[at].index;
+        Some(if index == division::stat::BUILD_COST_IC { self.cost.clone() } else { Ok(self.stats[index]) })
+    }
+
+    pub fn cells(&self) -> Vec<Cell> {
+        COLUMNS.iter().map(|spec| Cell::Value(self.raw(spec.key).map_or_else(|| Value::NotRecorded(reason(NO_DESIGNS)), |raw| raw.map_or_else(|why| Value::NotRecorded(reason(&why)), fixed)))).collect()
+    }
+
+    pub fn shown(&self) -> Vec<(String, Result<String, String>)> {
+        shown(&self.cells())
+    }
+
+    pub fn changed(&self, before: &Figures) -> Vec<(&'static str, String, String)> {
+        formats()
+            .filter_map(|(key, format)| {
+                let (Some(Ok(now)), Some(Ok(was))) = (self.raw(key), before.raw(key)) else { return None };
+                let difference = now.wrapping_sub(was);
+                if difference == 0 {
+                    return None;
+                }
+                let shown = |raw: i64| Fixed::from_i64(raw, 5).ok().and_then(|fixed| widget_data::format::format_shown(fixed, &format).ok());
+                let magnitude = shown(difference.wrapping_abs())?;
+                let sign = if difference > 0 { '+' } else { '-' };
+                Some((key, shown(now)?, format!("{sign}{magnitude}")))
+            })
+            .collect()
+    }
+}
+
+pub fn printed(value: &Value, format: &Format, otherwise: &str) -> Result<String, String> {
+    match value.measured() {
+        Some(fixed) => widget_data::format::format_shown(fixed, format).map_err(|why| why.to_string()),
+        None => Err(value.reason().map_or_else(|| otherwise.to_owned(), |why| why.as_str().to_owned())),
+    }
+}
+
+pub fn shown(cells: &[Cell]) -> Vec<(String, Result<String, String>)> {
+    formats()
+        .zip(cells)
+        .map(|((key, format), cell)| {
+            let value = match cell {
+                Cell::Value(value) => printed(value, &format, NO_DESIGNS),
+                _ => Err(NO_DESIGNS.to_owned()),
+            };
+            (key.to_owned(), value)
+        })
+        .collect()
+}
+
+pub fn grouped(layout: &TemplateLayout) -> Vec<TemplateSubunit> {
+    let mut grouped: Vec<TemplateSubunit> = Vec::new();
+    for cell in [&layout.regiments, &layout.support, &layout.regimental_support].into_iter().flat_map(|grid| &grid.cells) {
+        if !cell.occupied || cell.token == 0 {
+            continue;
+        }
+        match grouped.iter_mut().find(|unit| unit.token == cell.token && unit.local == cell.local) {
+            Some(unit) => unit.count = unit.count.wrapping_add(1),
+            None => grouped.push(TemplateSubunit { token: cell.token, local: cell.local, count: 1 }),
+        }
+    }
+    grouped
+}
+
+pub struct Framed<'a> {
+    designer: Designer,
+    rows: Rows<'a>,
+}
+
+impl<'a> Framed<'a> {
+    pub fn new(definitions: Arc<Definitions>, rows: Rows<'a>) -> Self {
+        let mut designer = Designer::new(definitions);
+        designer.ready = Some(designer.ready_from(
+            rows.features.first().map(|row| row.dlc_mask),
+            rows.upgrades.iter().map(|row| (row.variant, row.level)),
+            rows.modules.iter().map(|row| (row.variant, (row.slot, row.definition_token, row.definition_active != 0))),
+            rows.rosters.iter().map(|row| (row.country, row.roster_kind, row.ordinal, row.variant)),
+            rows.designs.iter().map(|row| (row.scope, row.token)),
+        ));
+        Self { designer, rows }
+    }
+
+    pub fn rows(&self) -> &Rows<'a> {
+        &self.rows
+    }
+
+    pub fn support_category(&self) -> Result<u64, String> {
+        match &self.designer.ready {
+            Some(Ok(ready)) => Ok(ready.support_category),
+            Some(Err(why)) => Err(why.clone()),
+            None => Err(NO_DESIGNS.to_owned()),
+        }
+    }
+
+    pub fn literal(&self, token: u32) -> Result<String, String> {
+        self.rows.literal(token)
+    }
+
+    pub fn figures(&mut self, template: &Template<'_>) -> Result<Figures, String> {
+        let mut ready = match self.designer.ready.take() {
+            Some(Ok(ready)) => ready,
+            Some(Err(why)) => {
+                self.designer.ready = Some(Err(why.clone()));
+                return Err(why);
+            }
+            None => return Err(NO_DESIGNS.to_owned()),
+        };
+        let figures = self.designer.calculate(&mut ready, &self.rows, template);
+        self.designer.ready = Some(Ok(ready));
+        figures
+    }
+}
+
 impl Designer {
     pub fn new(definitions: Arc<Definitions>) -> Self {
         Self {
@@ -276,6 +506,28 @@ impl Designer {
         if let Some(why) = inputs.incomplete() {
             return Err(why);
         }
+        let features = &inputs.features;
+        let number = |input: &In<'_>, column: usize, slot: u32| input.number(column, slot).unwrap_or(0);
+        self.ready_from(
+            features.rows().first().and_then(|&(slot, _)| features.number(self.feature, slot)).map(|mask| mask as u32),
+            inputs.upgrades.rows().into_iter().map(|(slot, key)| ((key >> 32) as u64, number(&inputs.upgrades, self.upgrade, slot) as u8)),
+            inputs.modules.rows().into_iter().map(|(slot, key)| {
+                let module = |column: usize| number(&inputs.modules, self.module[column], slot);
+                ((key >> 32) as u64, (module(0) as u32, module(1) as u32, module(2) != 0))
+            }),
+            inputs.rosters.rows().into_iter().map(|(slot, key)| ((key >> 34) as u32, ((key >> 32) & 3) as u8, key as u32, number(&inputs.rosters, self.roster, slot) as u64)),
+            inputs.designs.rows().into_iter().map(|(_, key)| ((key >> 32) as u32, key as u32)),
+        )
+    }
+
+    fn ready_from(
+        &self,
+        dlc_mask: Option<u32>,
+        upgrade_rows: impl Iterator<Item = (u64, u8)>,
+        module_rows: impl Iterator<Item = (u64, (u32, u32, bool))>,
+        roster_rows: impl Iterator<Item = (u32, u8, u32, u64)>,
+        clone_rows: impl Iterator<Item = (u32, u32)>,
+    ) -> Result<Ready, String> {
         for (index, expected) in stat_labels() {
             let found = self.definitions.equipment_stat(index as u32)?.map(|stat| stat.label_key);
             if found.as_deref() != Some(expected) {
@@ -297,34 +549,30 @@ impl Designer {
             max_casualty_trickleback: define("MAX_CASUALTY_TRICKLEBACK")?,
         };
         let support_category = self.definitions.unit_category_mask(SUPPORT_CATEGORY)?.ok_or("The recording's unit categories name no support category")?;
-        let features = &inputs.features;
-        let dlc_mask = features.rows().first().and_then(|&(slot, _)| features.number(self.feature, slot)).ok_or("The recording holds no DLC feature mask at this hour")? as u32;
+        let dlc_mask = dlc_mask.ok_or("The recording holds no DLC feature mask at this hour")?;
         let mut upgrades: HashMap<u64, i32> = HashMap::new();
-        for (slot, key) in inputs.upgrades.rows() {
-            let level = inputs.upgrades.number(self.upgrade, slot).unwrap_or(0) as u8;
-            let sum = upgrades.entry((key >> 32) as u64).or_default();
+        for (variant, level) in upgrade_rows {
+            let sum = upgrades.entry(variant).or_default();
             *sum = sum.wrapping_add(i32::from(level));
         }
         let mut modules: HashMap<u64, Vec<(u32, u32, bool)>> = HashMap::new();
-        for (slot, key) in inputs.modules.rows() {
-            let number = |column: usize| inputs.modules.number(self.module[column], slot).unwrap_or(0);
-            modules.entry((key >> 32) as u64).or_default().push((number(0) as u32, number(1) as u32, number(2) != 0));
+        for (variant, module) in module_rows {
+            modules.entry(variant).or_default().push(module);
         }
         let mut rosters: HashMap<u32, Vec<(u32, u64)>> = HashMap::new();
         let mut best: HashMap<u32, Vec<(u32, u64)>> = HashMap::new();
-        for (slot, key) in inputs.rosters.rows() {
-            let list = match ((key >> 32) & 3) as u8 {
+        for (country, kind, ordinal, variant) in roster_rows {
+            let list = match kind {
                 PRIMARY_ROSTER => &mut rosters,
                 BEST_ROSTER => &mut best,
                 _ => continue,
             };
-            let variant = inputs.rosters.number(self.roster, slot).unwrap_or(0) as u64;
-            list.entry((key >> 34) as u32).or_default().push((key as u32, variant));
+            list.entry(country).or_default().push((ordinal, variant));
         }
         for roster in rosters.values_mut().chain(best.values_mut()) {
             roster.sort_unstable();
         }
-        Ok(Ready { defines, stat_count, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), clones: clones::Holders::of(inputs.designs.rows().into_iter().map(|(_, key)| ((key >> 32) as u32, key as u32))) })
+        Ok(Ready { defines, stat_count, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), clones: clones::Holders::of(clone_rows) })
     }
 
     pub fn refresh(&mut self, inputs: &Inputs<'_>) {
@@ -343,22 +591,21 @@ impl Designer {
             }
             None => return refused(NO_DESIGNS),
         };
-        let cells = match self.calculate(&mut ready, inputs, icons, row, owner) {
-            Ok((stats, cost)) => STATS_SHOWN
-                .iter()
-                .map(|stat| match &cost {
-                    Err(why) if stat.index == division::stat::BUILD_COST_IC => Cell::Value(Value::NotRecorded(reason(why))),
-                    Ok(cost) if stat.index == division::stat::BUILD_COST_IC => Cell::Value(fixed(*cost)),
-                    _ => Cell::Value(fixed(stats[stat.index])),
-                })
-                .collect(),
+        let cells = match self.template_of(icons, row) {
+            Ok((subunits, scope, excluded)) => {
+                let template = Template { subunits: &subunits, scope, owner, excluded: &excluded, own: &[] };
+                match self.calculate(&mut ready, &Fold { designer: self, inputs }, &template) {
+                    Ok(figures) => figures.cells(),
+                    Err(why) => refused(&why),
+                }
+            }
             Err(why) => refused(&why),
         };
         self.ready = Some(Ok(ready));
         cells
     }
 
-    fn calculate(&self, ready: &mut Ready, inputs: &Inputs<'_>, icons: &In<'_>, row: u32, owner: u32) -> Result<([i64; STATS], Result<i64, String>), String> {
+    fn template_of(&self, icons: &In<'_>, row: u32) -> Result<(Vec<TemplateSubunit>, u32, Vec<u64>), String> {
         let subunits = match icons.opaque::<Vec<TemplateSubunit>>(self.icon[0], row) {
             Some(Ok(subunits)) => subunits,
             Some(Err(_)) => return Err("The template's sub-units could not be read from the recording".to_owned()),
@@ -370,18 +617,23 @@ impl Designer {
             Some(Err(_)) => return Err("The template's excluded designs could not be read from the recording".to_owned()),
             None => Vec::new(),
         };
+        Ok((subunits, scope, excluded))
+    }
+
+    fn calculate(&self, ready: &mut Ready, source: &impl Source, template: &Template<'_>) -> Result<Figures, String> {
+        let Template { subunits, scope, owner, excluded, own } = *template;
         let mut designs = Vec::with_capacity(subunits.len());
-        for subunit in &subunits {
+        for subunit in subunits {
             let key = if subunit.local != 0 {
-                if !ready.clones.attributed(scope, subunit.token) {
+                if !own.contains(&subunit.token) && !ready.clones.attributed(scope, subunit.token) {
                     return Err(clones::UNATTRIBUTED.to_owned());
                 }
                 (scope, subunit.token)
             } else {
                 (SubunitDesignRow::GLOBAL, subunit.token)
             };
-            let design = self.design(ready, inputs, key)?;
-            let support_group = self.support_group(ready, inputs, design.group)?;
+            let design = self.design(ready, source, key)?;
+            let support_group = self.support_group(ready, source, design.group)?;
             let support = design.types & ready.support_category != 0;
             designs.push((design, subunit.count, support_group, support));
         }
@@ -394,10 +646,10 @@ impl Designer {
             if !seen.insert(archetype) {
                 continue;
             }
-            if let Some(variant) = self.pick(ready, inputs, owner, archetype, &excluded)? {
+            if let Some(variant) = self.pick(ready, source, owner, archetype, excluded)? {
                 picked.insert(archetype, variant);
             }
-            match self.best_pick(ready, inputs, owner, archetype) {
+            match self.best_pick(ready, source, owner, archetype) {
                 Ok(Some(variant)) => {
                     best.insert(archetype, variant);
                 }
@@ -415,8 +667,8 @@ impl Designer {
             |archetype| picked.get(&archetype).and_then(|variant| variant.stats.as_ref().ok().map(|stats| Equipment { stats, archetype: variant.archetype })),
             &ready.defines,
         );
-        let no_fill = |NoFillWeight(archetype)| format!("The recording holds no fill weight for equipment type {}", self.spell(inputs, archetype));
-        let stats = result.map_err(no_fill)?.stats;
+        let no_fill = |NoFillWeight(archetype)| format!("The recording holds no fill weight for equipment type {}", spell(source, archetype));
+        let division = result.map_err(no_fill)?;
         let cost = priced.and_then(|()| {
             if let Some(why) = best.values().find_map(|variant| variant.stats.as_ref().err()) {
                 return Err(why.clone());
@@ -428,21 +680,16 @@ impl Designer {
             );
             Ok(estimate.map_err(no_fill)?.stats[division::stat::BUILD_COST_IC])
         });
-        Ok((stats, cost))
+        Ok(Figures { stats: Box::new(division.stats), cost, width: division.combat_width })
     }
 
-    fn spell(&self, inputs: &Inputs<'_>, token: u32) -> String {
-        crate::template::literal(&inputs.lexical, self.literal, token).unwrap_or_else(|_| format!("token {token}"))
-    }
-
-    fn design(&self, ready: &mut Ready, inputs: &Inputs<'_>, key: (u32, u32)) -> Result<Arc<SubunitDesign>, String> {
+    fn design(&self, ready: &mut Ready, source: &impl Source, key: (u32, u32)) -> Result<Arc<SubunitDesign>, String> {
         ready
             .designs
             .entry(key)
             .or_insert_with(|| {
-                let found = inputs.designs.find((u128::from(key.0) << 32) | u128::from(key.1));
                 let local = if key.0 == SubunitDesignRow::GLOBAL { "global" } else { "country's own" };
-                match found.and_then(|slot| inputs.designs.opaque::<SubunitDesign>(self.design, slot)) {
+                match source.design(key) {
                     Some(Ok(design)) => {
                         design.check_stats().map_err(|error| error.to_string())?;
                         if design.stats.len() != ready.stat_count {
@@ -450,66 +697,43 @@ impl Designer {
                         }
                         Ok(Arc::new(design))
                     }
-                    Some(Err(_)) => Err("A sub-unit's stats could not be read from the recording".to_owned()),
-                    None => Err(format!("The recording holds no {local} stat block for sub-unit {}", self.spell(inputs, key.1))),
+                    Some(Err(())) => Err("A sub-unit's stats could not be read from the recording".to_owned()),
+                    None => Err(format!("The recording holds no {local} stat block for sub-unit {}", spell(source, key.1))),
                 }
             })
             .clone()
     }
 
-    fn support_group(&self, ready: &mut Ready, inputs: &Inputs<'_>, group: u32) -> Result<bool, String> {
+    fn support_group(&self, ready: &mut Ready, source: &impl Source, group: u32) -> Result<bool, String> {
         if let Some(&known) = ready.groups.get(&group) {
             return Ok(known);
         }
-        let support = group != 0 && crate::template::literal(&inputs.lexical, self.literal, group)? == SUPPORT_GROUP;
+        let support = group != 0 && source.literal(group)? == SUPPORT_GROUP;
         ready.groups.insert(group, support);
         Ok(support)
     }
 
-    fn variant(&self, ready: &mut Ready, inputs: &Inputs<'_>, handle: u64) -> Option<Arc<Variant>> {
+    fn variant(&self, ready: &mut Ready, source: &impl Source, handle: u64) -> Option<Arc<Variant>> {
         if let Some(variant) = ready.variants.get(&handle) {
             return Some(Arc::clone(variant));
         }
-        let (variants, lanes) = (&inputs.variants, &inputs.lanes);
-        let slot = variants.find(u128::from(handle))?;
-        let number = |column: usize| variants.number(self.variant[column], slot).unwrap_or(0) as u32;
-        let stats = (|| {
-            let mut stats = Box::new([0_i64; STATS]);
-            match variants.opaque::<Recorded<VariantDesignState>>(self.variant[3], slot) {
-                Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => {
-                    for entry in &state.stat_cache {
-                        if let Some(value) = stats.get_mut(entry.index as usize) {
-                            *value = entry.value;
-                        }
-                    }
-                }
-                Some(Ok(Recorded::Value(_))) => return Err(widget_data::missing::made_before(DESIGNER_STATS)),
-                Some(Err(_)) => return Err("This design could not be read from the recording".to_owned()),
-                _ => return Err("The stats of a design the template uses were not recorded at this hour".to_owned()),
-            }
-            let lane = lanes.find(u128::from(handle)).ok_or("A design this template uses has no recorded stats")?;
-            for (column, &index) in VariantStatsRow::LANE_STATS.iter().enumerate() {
-                stats[index as usize] = lanes.number(self.lanes[column], lane).ok_or("The capture withheld a stat of a design the template uses")?;
-            }
-            Ok(stats)
-        })();
-        let variant = Arc::new(Variant { archetype: number(1), equipment: number(0), creator: number(2), stats });
+        let variant = Arc::new(source.variant(handle)?);
         ready.variants.insert(handle, Arc::clone(&variant));
         Some(variant)
     }
 
-    fn candidate(&self, ready: &mut Ready, inputs: &Inputs<'_>, handle: u64, variant: &Variant) -> Result<Candidate, String> {
+    fn candidate(&self, ready: &mut Ready, source: &impl Source, handle: u64, variant: &Variant) -> Result<Candidate, String> {
         if let Some(known) = ready.ranks.get(&handle) {
             return known.clone();
         }
         let ranked = (|| {
-            let equipment = crate::template::literal(&inputs.lexical, self.literal, variant.equipment)?;
+            let equipment = source.literal(variant.equipment)?;
             let spelled: Vec<(String, String, bool)> = ready
                 .modules
                 .get(&handle)
                 .into_iter()
                 .flatten()
-                .map(|&(slot, module, active)| Ok((crate::template::literal(&inputs.lexical, self.literal, slot)?, if module == 0 { String::new() } else { crate::template::literal(&inputs.lexical, self.literal, module)? }, active)))
+                .map(|&(slot, module, active)| Ok((source.literal(slot)?, if module == 0 { String::new() } else { source.literal(module)? }, active)))
                 .collect::<Result<_, String>>()?;
             let modules: Vec<(&str, &str, bool)> = spelled.iter().map(|(slot, module, active)| (slot.as_str(), module.as_str(), *active)).collect();
             let rank = self
@@ -523,53 +747,50 @@ impl Designer {
         ranked
     }
 
-    fn best_pick(&self, ready: &mut Ready, inputs: &Inputs<'_>, owner: u32, archetype: u32) -> Result<Option<Arc<Variant>>, String> {
+    fn candidates(&self, ready: &mut Ready, source: &impl Source, roster: Vec<(u32, u64)>, archetype: u32, unrecorded: &str) -> Result<Vec<Candidate>, String> {
+        let mut candidates = Vec::new();
+        for (_, handle) in roster {
+            let Some(variant) = self.variant(ready, source, handle) else {
+                return Err(unrecorded.to_owned());
+            };
+            if variant.archetype == archetype {
+                candidates.push(self.candidate(ready, source, handle, &variant)?);
+            }
+        }
+        Ok(candidates)
+    }
+
+    fn best_pick(&self, ready: &mut Ready, source: &impl Source, owner: u32, archetype: u32) -> Result<Option<Arc<Variant>>, String> {
         if let Some(known) = ready.best_picks.get(&(owner, archetype)) {
             return Ok(known.and_then(|handle| ready.variants.get(&handle).cloned()));
         }
         let roster = ready.best.get(&owner).cloned().unwrap_or_default();
-        let mut candidates = Vec::new();
-        for (_, handle) in roster {
-            let Some(variant) = self.variant(ready, inputs, handle) else {
-                return Err("The owner's best equipment names a design that was not recorded".to_owned());
-            };
-            if variant.archetype == archetype {
-                candidates.push(self.candidate(ready, inputs, handle, &variant)?);
-            }
-        }
-        let links = &inputs.links;
-        let canonical = |tag: u32| links.find(u128::from(tag)).and_then(|row| links.number(self.link, row)).map_or(u32::MAX, |slot| slot as u32);
+        let candidates = self.candidates(ready, source, roster, archetype, "The owner's best equipment names a design that was not recorded")?;
         let shown: Vec<&Candidate> = candidates.iter().collect();
-        let chosen = pick::best(owner, &shown, &canonical).map(|candidate| candidate.variant);
+        let chosen = pick::best(owner, &shown, &|tag| source.canonical(tag)).map(|candidate| candidate.variant);
         ready.best_picks.insert((owner, archetype), chosen);
         Ok(chosen.and_then(|handle| ready.variants.get(&handle).cloned()))
     }
 
-    fn pick(&self, ready: &mut Ready, inputs: &Inputs<'_>, owner: u32, archetype: u32, excluded: &[u64]) -> Result<Option<Arc<Variant>>, String> {
+    fn pick(&self, ready: &mut Ready, source: &impl Source, owner: u32, archetype: u32, excluded: &[u64]) -> Result<Option<Arc<Variant>>, String> {
         if excluded.is_empty()
             && let Some(known) = ready.picks.get(&(owner, archetype))
         {
             return Ok(known.and_then(|handle| ready.variants.get(&handle).cloned()));
         }
         let roster = ready.rosters.get(&owner).cloned().unwrap_or_default();
-        let mut candidates = Vec::new();
-        for (_, handle) in roster {
-            let Some(variant) = self.variant(ready, inputs, handle) else {
-                return Err("The owner's equipment names a design that was not recorded".to_owned());
-            };
-            if variant.archetype == archetype {
-                candidates.push(self.candidate(ready, inputs, handle, &variant)?);
-            }
-        }
-        let links = &inputs.links;
-        let canonical = |tag: u32| links.find(u128::from(tag)).and_then(|row| links.number(self.link, row)).map_or(u32::MAX, |slot| slot as u32);
+        let candidates = self.candidates(ready, source, roster, archetype, "The owner's equipment names a design that was not recorded")?;
         let shown: Vec<&Candidate> = candidates.iter().collect();
-        let chosen = pick::pick(owner, &shown, excluded, &canonical).map(|candidate| candidate.variant);
+        let chosen = pick::pick(owner, &shown, excluded, &|tag| source.canonical(tag)).map(|candidate| candidate.variant);
         if excluded.is_empty() {
             ready.picks.insert((owner, archetype), chosen);
         }
         Ok(chosen.and_then(|handle| ready.variants.get(&handle).cloned()))
     }
+}
+
+fn spell(source: &impl Source, token: u32) -> String {
+    source.literal(token).unwrap_or_else(|_| format!("token {token}"))
 }
 
 #[cfg(test)]

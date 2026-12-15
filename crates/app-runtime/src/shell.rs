@@ -9907,7 +9907,8 @@ impl Shell {
                 let result = guard.check(&cache).map_err(GameWindowError::refused).and_then(|()| {
                     let native = reader.native();
                     let reading = native.on_reader().map_err(GameWindowError::refused)?;
-                    let inputs = Inputs { reading, game: game_dir, user: user_dir, cache, service, art };
+                    let definitions = native.facts(job.asked.branch).ok().map(|facts| Arc::clone(&facts.definitions));
+                    let inputs = Inputs { reading, game: game_dir, user: user_dir, cache, service, art, definitions };
                     native.scoped(|| game::run(&job, &inputs, kind))
                 });
                 Done::GameComposed(Reply { id, epoch, hour, scale, result })
