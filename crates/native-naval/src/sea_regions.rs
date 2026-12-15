@@ -133,7 +133,7 @@ impl Fold for SeaRegions {
             if !self.stale || !self.shown.is_missing() || table.moved {
                 self.forget();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(table.refused("Sea regions are"))));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(table.refused("Sea regions are"))));
             }
             return;
         }
@@ -158,7 +158,7 @@ impl Fold for SeaRegions {
     fn gap(&mut self, why: &str) {
         self.forget();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

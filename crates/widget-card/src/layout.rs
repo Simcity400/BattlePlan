@@ -23,6 +23,7 @@ pub enum CardTarget {
 pub struct CardState {
     pub list: ListState<CardTarget>,
     pub folded: Vec<RowKey>,
+    pub every: bool,
 }
 
 impl CardState {
@@ -118,6 +119,7 @@ pub struct Geo {
     pub subs: bool,
     pub place: bool,
     pub date_w: f32,
+    pub date_short: bool,
     pub figure_w: f32,
     pub state_w: f32,
     pub meter_w: f32,
@@ -130,11 +132,14 @@ pub struct Geo {
     pub item_meter_figure: f32,
     pub tile_names: FlagSet,
     pub meter_names: FlagSet,
+    pub notes: bool,
+    pub cue: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Measured {
     date: f32,
+    short: f32,
     figure: f32,
     state: f32,
 }
@@ -176,7 +181,10 @@ impl Geo {
         };
         let state_w = take(spec.state && measured.state > 0.0, measured.state.min(st.state_width));
         let date_w = take(spec.date && measured.date > 0.0, measured.date.clamp(st.date_width, st.date_max_width));
-        let figure_w = take(has.0 && size > Size::Compressed && measured.figure > 0.0, measured.figure.min(st.figure_width));
+        let date_short = date_w <= 0.0 && spec.date && measured.short > 0.0;
+        let date_w = if date_short { take(true, measured.short) } else { date_w };
+        let date_short = date_short && date_w > 0.0;
+        let figure_w = take(has.0 && size > Size::Tiny && measured.figure > 0.0, measured.figure.min(st.figure_width));
         let stacked = size < Size::Wide;
         let meter_w = if has.1 && !stacked { take(true, st.item_meter_width + st.gap + figures.1) } else { 0.0 };
         let gutter = (x0, if spec.gutter { (x0 + st.gutter_width).min(x1) } else { x0 });
@@ -190,9 +198,10 @@ impl Geo {
             item_height,
             flag,
             art,
-            subs: size > Size::Compressed,
+            subs: size > Size::Tiny,
             place: spec.place && size > Size::Compressed,
             date_w,
+            date_short,
             figure_w,
             state_w,
             meter_w,
@@ -205,6 +214,8 @@ impl Geo {
             item_meter_figure: figures.1,
             tile_names: FlagSet::Named,
             meter_names: FlagSet::Named,
+            notes: false,
+            cue: 0.0,
         }
     }
 
@@ -240,9 +251,12 @@ pub struct Placed {
     pub hovered: bool,
     pub folded: bool,
     pub ruled: bool,
+    pub head: Option<Arc<str>>,
+    pub undated: bool,
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
+    pub said: widget_core::tooltip::Seen,
     pub date: Option<i32>,
     pub ids: Ids,
     pub stamp: Stamp,
@@ -279,13 +293,13 @@ pub struct CardLayout {
     pub head: Head,
     pub head_top: f32,
     pub tops: Vec<Slot>,
+    pub bands: Vec<f32>,
     pub viewport: f32,
     pub window: f32,
     pub extent: f32,
     pub scroll: f32,
     pub visible: Vec<Placed>,
     pub folding: bool,
-    pub arrived: Vec<Key>,
     pub natural: widget_core::natural::Natural,
 }
 
@@ -384,8 +398,8 @@ impl Rows<CardTarget> for RowsOf<'_> {
     }
 
     fn band(&self, y: f32) -> (f32, f32) {
-        let tops = &self.layout.tops;
-        widget_core::list::band_of(tops.len(), |i| tops[i].top, self.layout.extent, y)
+        let bands = &self.layout.bands;
+        widget_core::list::band_of(bands.len(), |i| bands[i], self.layout.extent, y)
     }
 }
 
@@ -417,7 +431,41 @@ fn plain_item(t: &Table, cols: &Cols, i: usize) -> bool {
     kind(t, cols, i) == RowKind::Item && look(t, cols, i) == ItemLook::Row
 }
 
-fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_>) -> Measured {
+fn shared_dates(t: &Table, cols: &Cols, figure_heads: &[Option<Arc<str>>]) -> (Vec<Option<Arc<str>>>, Vec<bool>, Vec<bool>) {
+    let mut heads = vec![None; t.len()];
+    let (mut undated, mut unfigured) = (vec![false; t.len()], vec![false; t.len()]);
+    let shared = |said: &[Option<String>]| match said {
+        [Some(first), rest @ ..] if !rest.is_empty() && rest.iter().all(|other| other.as_ref() == Some(first)) => Some(first.clone()),
+        _ => None,
+    };
+    let mut start = 0;
+    while start < t.len() {
+        let end = (start + 1..t.len()).find(|&j| kind(t, cols, j) == RowKind::Section).unwrap_or(t.len());
+        if kind(t, cols, start) == RowKind::Section {
+            let items: Vec<usize> = (start + 1..end).filter(|&j| kind(t, cols, j) == RowKind::Item).collect();
+            let day = cols.date.and_then(|date| {
+                let days: Vec<Option<String>> = items.iter().map(|&j| t.cell(j, date).int().and_then(|h| i32::try_from(h).ok()).map(format_day)).collect();
+                shared(&days).map(|day| format!("{} {day}", t.columns()[date].label))
+            });
+            let figure = figure_heads.get(start).cloned().flatten().zip(cols.figure).and_then(|(_, _)| {
+                let said: Vec<Option<String>> = items.iter().map(|&j| crate::facts::figure_shown(t, cols, j, false).map(|f| f.drawn)).collect();
+                shared(&said)
+            });
+            if let Some(day) = &day {
+                items.iter().for_each(|&j| undated[j] = true);
+                heads[start] = Some(Arc::from(day.as_str()));
+            }
+            if let Some(figure) = figure {
+                items.iter().for_each(|&j| unfigured[j] = true);
+                heads[start] = Some(Arc::from(figure.as_str()));
+            }
+        }
+        start = end;
+    }
+    (heads, undated, unfigured)
+}
+
+fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], undated: &[bool], has_figure: bool, cx: &Ctx<'_>) -> Measured {
     let t = &model.rows;
     let st = &cx.styles.card;
     let spec = &model.spec.0;
@@ -426,10 +474,32 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
     if items.is_empty() {
         return Measured::default();
     }
-    let date = if spec.date {
-        let date_style = cx.ty(st.date_font);
+    let date_style = cx.ty(st.date_font);
+    let dated: Vec<usize> = items.iter().copied().filter(|&i| !undated.get(i).copied().unwrap_or(false)).collect();
+    let short = if spec.date {
         sample_widest_with(
-            &items,
+            &dated,
+            sample,
+            |&i| match cell(t, i, cols.date) {
+                Cell::Int(_) => 1,
+                Cell::Text(tv) => words(tv).map_or(1, str::len),
+                _ => 0,
+            },
+            |&i| match cell(t, i, cols.date) {
+                Cell::Int(h) => i32::try_from(*h).ok().map_or(0.0, |h| cx.text.width(&crate::facts::DateFact::Hour(h).short().drawn, &date_style)),
+                Cell::Text(tv) => {
+                    let f = text_of(tv, "Date");
+                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) }
+                }
+                _ => 0.0,
+            },
+        )
+    } else {
+        0.0
+    };
+    let date = if spec.date {
+        sample_widest_with(
+            &dated,
             sample,
             |&i| match cell(t, i, cols.date) {
                 Cell::Int(_) => 1,
@@ -440,7 +510,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
                 Cell::Int(h) => i32::try_from(*h).ok().map_or(0.0, |h| cx.text.width(&format_day(h), &date_style)),
                 Cell::Text(tv) => {
                     let f = text_of(tv, "Date");
-                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) + draw::partial_reserve(&f, cx) }
+                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) }
                 }
                 _ => 0.0,
             },
@@ -455,9 +525,9 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
             sample,
             |&i| cell(t, i, cols.figure).text().map_or(0, |tv| words(tv).map_or(1, str::len)),
             |&i| {
-                cell(t, i, cols.figure).text().map_or(0.0, |tv| {
-                    let f = text_of(tv, "Figure");
-                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) + draw::partial_reserve(&f, cx) }
+                cell(t, i, cols.figure).text().map_or(0.0, |_| {
+                    let Some(f) = crate::facts::figure_shown(t, &cols, i, heads.get(i).cloned().flatten().is_some()) else { return 0.0 };
+                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) }
                 })
             },
         )
@@ -474,32 +544,33 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
             |&i| {
                 cell(t, i, cols.state).text().map_or(0.0, |tv| {
                     let f = text_of(tv, "State");
-                    lead + cx.text.width(&f.drawn, &state_style) + draw::partial_reserve(&f, cx)
+                    lead + cx.text.width(&f.drawn, &state_style)
                 })
             },
         )
     } else {
         0.0
     };
-    Measured { date, figure, state }
+    Measured { date, short, figure, state }
 }
 
 fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
-    let (t, spec) = (&model.rows, &model.spec.0);
+    let t = &model.rows;
     let has_sub = geo.subs && (!matches!(cell(t, i, cols.sub), Cell::Empty) || !matches!(cell(t, i, cols.sub_art), Cell::Empty) || (geo.place && !matches!(cell(t, i, cols.place), Cell::Empty)));
     let has_meter = meter_at(Some(model), meter_key(t, cols, i)).is_some();
-    let font = if spec.strong { st.title_strong_font } else { st.title_font };
     let width = draw::title_width(geo, has_meter, cx);
-    let wrapped = cell(t, i, cols.title).text().is_some_and(|tv| draw::wrapped_title_lines(&text_of(tv, "Name"), font, width, cx).is_some());
+    let wrapped = geo.size > Size::Compressed && cell(t, i, cols.title).text().is_some_and(|tv| draw::wrapped_title_lines(&text_of(tv, "Name"), st.title_font, width, cx).is_some());
     let base = if has_meter && geo.stacked { st.item_stacked_height } else { geo.item_height };
     let lift = if has_meter && geo.stacked { st.title_up + st.title_up } else { 0.0 };
-    match (wrapped, has_sub) {
+    let head = match (wrapped, has_sub) {
         (true, true) => base.max(st.item_wrapped_sub_height + lift),
         (true, false) => base.max(st.item_wrapped_height + lift),
         (false, true) => base.max(st.item_height),
         (false, false) => base,
-    }
+    };
+    let note = cell(t, i, cols.tip).text().filter(|_| geo.notes).map_or(0.0, |tv| draw::note_height(&text_of(tv, "Description"), width, cx));
+    head + note
 }
 
 fn lead_height(geo: &Geo, cx: &Ctx<'_>) -> f32 {
@@ -584,7 +655,7 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let beside = right - block_w - st.profile_gap - badge.map_or(0.0, |_| badge_size.0 + st.profile_gap);
     let named = profiled.as_ref().map_or(0.0, |p| {
         let name = text_of(p.name, "Name");
-        cx.text.width(&name.drawn, &cx.ty(st.profile_font)) + draw::partial_reserve(&name, cx)
+        cx.text.width(&name.drawn, &cx.ty(st.profile_font))
     });
     let narrow = narrow_profile(body, cx) || beside - (left + st.portrait_w + st.profile_gap) < named;
     let (pw, ph) = match size {
@@ -657,6 +728,9 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
         let n = spec.heroes.len();
         let avail = (right - x0).max(0.0);
         let per = if n == 0 { 1 } else { ((avail / st.hero_min_width).floor() as usize).clamp(1, n) };
+        let rows = st.hero_rows_count as usize;
+        let split = model.rows.is_empty() && n >= st.hero_split_least_count as usize && n.is_multiple_of(rows) && per >= n / rows && body.height() - st.pad_top >= st.hero_height * rows as f32;
+        let per = if split { n / rows } else { per };
         let column = avail / per as f32;
         let lines = n.div_ceil(per);
         let height = if n == 0 && flag.is_none() { 0.0 } else { (lines.max(1) as f32 * st.hero_height).max(st.flag_top + st.flag_h) };
@@ -727,13 +801,14 @@ fn tile_names(model: &CardModel, cols: &Cols, geo: &Geo, tops: &[Slot], meters: 
 
 fn meter_names(model: &CardModel, cols: &Cols, geo: &Geo, tops: &[Slot], meters: &Meters<'_>, cx: &Ctx<'_>) -> FlagSet {
     let t = &model.rows;
-    FlagSet::all((0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Meter).all(|i| match compose(t, cols, i, meters) {
+    let named = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Meter).filter_map(|i| match compose(t, cols, i, meters) {
         RowFacts::Meter(r) => {
             let columns = draw::meter_columns(&r.meter, &model.meters.spec.0, geo, tops[i].height, cx);
-            crate::meter::row::flagged_name(&r.meter).is_none_or(|n| crate::meter::row::name_fits(n, columns.name, cx))
+            crate::meter::row::flagged_name(&r.meter).map(|n| crate::meter::row::name_room(n, columns.name, cx))
         }
-        _ => true,
-    }))
+        _ => None,
+    });
+    crate::meter::row::names_fit(named, cx)
 }
 
 fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f32, cx: &Ctx<'_>) -> (Vec<Slot>, f32) {
@@ -742,6 +817,7 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
     let mut tops = Vec::with_capacity(t.len());
     let mut y = start;
     let mut folded = false;
+    let sole = sole_section(model, cols);
     let per = geo.tile_columns(cx);
     let mut tile: Option<(usize, f32)> = None;
     let column = (geo.x1 - geo.x0) / per as f32;
@@ -754,9 +830,10 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
         let row_kind = kind(t, cols, i);
         if row_kind == RowKind::Section {
             close(&mut tile, &mut y);
-            folded = state.is_folded(&t.rows()[i].key);
-            tops.push(Slot { top: y, height: st.section_height, x0: geo.x0, x1: geo.x1 });
-            y += st.section_height;
+            folded = sole.is_none() && !state.every && state.is_folded(&t.rows()[i].key);
+            let height = if sole == Some(i) { 0.0 } else { st.section_height };
+            tops.push(Slot { top: y, height, x0: geo.x0, x1: geo.x1 });
+            y += height;
             continue;
         }
         if folded {
@@ -792,11 +869,42 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
     (tops, y)
 }
 
+pub fn sole_section(model: &CardModel, cols: &Cols) -> Option<usize> {
+    let t = &model.rows;
+    let headless = model.spec.0.heroes.is_empty() && crate::facts::flag_of(&model.head).is_none() && profile_of(&model.head).is_none();
+    let mut sections = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Section);
+    let first = sections.next().filter(|&i| i == 0 && headless)?;
+    sections.next().is_none().then_some(first)
+}
+
+fn two_column_width(model: &CardModel, cols: &Cols, body: Rect, cx: &Ctx<'_>) -> Option<f32> {
+    let st = &cx.styles.card;
+    let t = &model.rows;
+    let inner = body.width() - st.pad_x - st.pad_x;
+    let sections = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Section).count();
+    let plain = (0..t.len()).all(|i| matches!(kind(t, cols, i), RowKind::Section | RowKind::Item));
+    (plain && sections > 1 && inner >= st.two_column_min + st.two_column_min + st.column_gap).then(|| f32::midpoint(inner - st.column_gap, 0.0).floor().min(st.row_max_width))
+}
+
+fn into_columns(tops: &mut [Slot], t: &Table, cols: &Cols, end: f32, shift: f32) -> f32 {
+    let sections: Vec<usize> = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Section).collect();
+    let Some(&first) = sections.first() else { return end };
+    let start = tops[first].top;
+    let taller = |at: usize| (tops[at].top - start).max(end - tops[at].top);
+    let Some(split) = sections[1..].iter().copied().min_by(|&a, &b| taller(a).total_cmp(&taller(b))) else { return end };
+    let (lift, right) = (tops[split].top - start, end - tops[split].top);
+    for slot in &mut tops[split..] {
+        slot.top -= lift;
+        slot.x0 += shift;
+        slot.x1 += shift;
+    }
+    start + lift.max(right)
+}
+
 fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Card>>) -> CardLayout {
     let st = &cx.styles.card;
     let t = &model.rows;
     let folding = previous.as_ref().is_some_and(|p| p.state.folded != state.folded);
-    let read_on = previous.as_ref().filter(|p| p.model.hour != model.hour).map(|p| p.model);
     let prior = previous
         .filter(|p| p.body == body && p.model.spec == model.spec && p.model.rows.columns() == t.columns() && p.model.meters.rows.columns() == model.meters.rows.columns() && p.model.meters.spec == model.meters.spec)
         .map(|p| Prior { model: p.model, next: p.next, geo: p.layout.geo, rows: p.layout.visible, head: p.layout.head });
@@ -806,13 +914,23 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let head_top = st.pad_top;
     let has_item = |c: Option<usize>| c.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && !matches!(t.cell(i, c), Cell::Empty)));
     let has_figure = has_item(cols.figure);
-    let measured = measure_columns(model, &cols, has_figure, cx);
-    let base_geo = Geo::of(&model.spec.0, body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx);
+    let heads = crate::facts::figure_heads(t, &cols);
+    let (dated_heads, undated, unfigured) = shared_dates(t, &cols, &heads);
+    let measured = measure_columns(model, &cols, &heads, &undated, has_figure, cx);
+    let column = two_column_width(model, &cols, body, cx);
+    let geo_body = column.map_or(body, |w| Rect::new(body.x0, body.y0, body.x0 + st.pad_x + w + st.pad_x, body.y1));
+    let acting = cols.detail.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && t.cell(i, c).text().and_then(|v| v.text()).is_some_and(|d| cx.offers(d.as_str()))));
+    let cue = if acting { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let base_geo = Geo { notes: state.every, cue, ..Geo::of(&model.spec.0, geo_body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx) };
     let start = head_top + head.height;
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
+    let end = column.map_or(end, |w| into_columns(&mut tops, t, &cols, end, w + st.column_gap));
     let viewport = body.height().max(0.0);
-    let natural = widget_core::natural::Natural::tall(end + st.pad_bottom);
-    let extent = {
+    let lanes = column.map_or(st.row_max_width, |w| w + st.column_gap + w);
+    let natural = widget_core::natural::Natural::size(st.pad_x + lanes + st.pad_x, end + st.pad_bottom);
+    let extent = if column.is_some() {
+        end + st.pad_bottom
+    } else {
         let fixed = usize::from(!tops.is_empty() && look(t, &cols, 0) == ItemLook::Lead);
         let list = &mut tops[fixed..];
         let mut spans: Vec<(f32, f32)> = list.iter().map(|s| (s.top, s.height)).collect();
@@ -823,8 +941,10 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         }
         extent
     };
+    let mut bands: Vec<f32> = tops.iter().map(|s| s.top).collect();
+    bands.sort_by(f32::total_cmp);
     let (scroll, window) = {
-        let track = widget_core::Track::new(extent, viewport, |y| widget_core::list::band_of(tops.len(), |i| tops[i].top, extent, y));
+        let track = widget_core::Track::new(extent, viewport, |y| widget_core::list::band_of(bands.len(), |i| bands[i], extent, y));
         let scroll = track.clamp(state.list.scroll.at());
         (scroll, track.window(scroll))
     };
@@ -850,7 +970,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         let key = &t.rows()[i].key;
         let slot = tops[i];
         let row_kind = kind(t, &cols, i);
-        let folded = row_kind == RowKind::Section && state.is_folded(key);
+        let folded = row_kind == RowKind::Section && !state.every && state.is_folded(key);
         let ruled = row_kind == RowKind::Section && (i > 0 || head.height > 0.0);
         let focused = state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Row(k)) if k == key);
         let hovered = matches!(&state.list.hover, Some(CardTarget::Row(k)) if k == key);
@@ -861,7 +981,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             let was = at(&pm.rows, p.index, key)?;
             let pk = meter_key(&pm.rows, &cols, was.1);
             let meter_same = pk == mk && unchanged(meter_at(Some(model), mk), meter_at(Some(pm), pk), None) && unchanged(meter_at(next, mk), meter_at(pn, pk), None);
-            let context = meter_same && p.slot.height == slot.height && p.slot.x0 == slot.x0 && p.slot.x1 == slot.x1 && p.kind == row_kind && p.focused == focused && p.hovered == hovered && p.folded == folded && p.ruled == ruled;
+            let context = meter_same && p.slot.height == slot.height && p.slot.x0 == slot.x0 && p.slot.x1 == slot.x1 && p.kind == row_kind && p.focused == focused && p.hovered == hovered && p.folded == folded && p.ruled == ruled && p.head == dated_heads[i].clone().or_else(|| heads[i].clone()) && p.undated == (undated[i] || unfigured[i]);
             (row_stamp((t, i), Some((was, p.stamp)), None, context) == p.stamp).then_some(j)
         });
         if let Some(j) = reused {
@@ -876,13 +996,20 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             let j = nm.model.rows.position(k)?;
             Some(crate::meter::compose(&nm.model.rows, nm.cols, &nm.model.spec.0, j))
         });
-        let row = draw::row(f, later.as_ref(), (&model.spec.0, &model.meters.spec.0), &geo, (slot, folded, ruled), cx);
+        if let RowFacts::Item(item) = f {
+            if undated[i] {
+                item.date = None;
+            }
+            if unfigured[i] {
+                item.figure = None;
+            }
+        }
+        let row = draw::row(f, later.as_ref(), (&model.spec.0, &model.meters.spec.0), &geo, (slot, folded, ruled, heads[i].as_deref(), dated_heads[i].as_deref()), cx);
         let date = match f {
             RowFacts::Item(item) => item.date.and_then(|d| d.hour()),
             _ => None,
         };
-        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
+        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, head: dated_heads[i].clone().or_else(|| heads[i].clone()), undated: undated[i] || unfigured[i], marks: row.marks, spoken: row.spoken, unshown: row.unshown, said: row.said, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
-    let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
-    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, window, extent, scroll, visible, folding, arrived, natural }
+    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, bands, viewport, window, extent, scroll, visible, folding, natural }
 }

@@ -42,7 +42,7 @@ fn measured_int(t: &Table, row: usize, column: usize) -> Option<i128> {
     t.cell(row, column).value().and_then(Value::measured).map(|f| f.trunc())
 }
 
-pub fn transfers_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn transfers_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
     }
@@ -63,13 +63,14 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
     let transfers: u128 = (0..t.len()).filter_map(|row| measured_int(t, row, gained_col)).filter(|&v| v > 0).map(|v| v as u128).sum();
 
     let signed = Format::Number(NumberFormat::new(0).signed());
+    const NET_HEAD: &str = "Net States";
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
     let country_id = b.who("country", "Country").pinned().priority(0).id();
     let gained_id = b.figure(GAINED.key, GAINED.label, Format::Integer).priority(2).bars().absent(absent.clone()).id();
     let lost_id = b.figure(LOST.key, LOST.label, Format::Integer).priority(3).bars().absent(absent.clone()).id();
-    let net_id = b.figure_as(NET.key, NET.label, signed.clone(), Kind::TwoWay).priority(1).widest(&["+9,999"]).absent(absent.clone()).id();
-    let vp_id = b.figure(VICTORY_POINTS.key, VICTORY_POINTS.label, signed).priority(4).unit("VP").widest(&["+9,999"]).absent(absent.clone()).id();
+    let net_id = b.figure_as(NET.key, NET_HEAD, signed.clone(), Kind::TwoWay).short(NET.label).priority(1).widest(&["+9,999"]).absent(absent.clone()).id();
+    let vp_id = b.figure(VICTORY_POINTS.key, "VP", signed).priority(4).widest(&["+9,999"]).absent(absent.clone()).id();
     b.bars(BarsMode::All);
 
     if partial {
@@ -90,7 +91,10 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
         b.top(top);
     }
     if let Some(follow) = followed {
-        b.follow(follow);
+        b.follow(match dataset::rows::holder(t, follow) {
+            Ok(Some(at)) => t.rows()[at].key.as_str(),
+            _ => follow,
+        });
     }
     b.emphasis(options.emphasis());
 
@@ -140,14 +144,9 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
 
     if rows.is_empty() {
         if partial {
-            b.empty(EMPTY_PARTIAL, Some(PARTIAL));
+            b.empty(EMPTY_PARTIAL);
         } else {
-            let why = match chosen {
-                [] => Some("No state has changed hands".to_owned()),
-                tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No state has passed to or from {names}")),
-            }
-            .filter(|_| population.refused.is_none());
-            b.empty(EMPTY, why.as_deref());
+            b.empty(EMPTY);
         }
     }
 

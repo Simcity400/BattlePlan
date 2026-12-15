@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use dataset::chart_read::{self, Read};
 use dataset::closed::{CHUNK_BUCKETS, ClosedBuckets, ClosedChunk};
-use dataset::fold::refusal_of;
 use dataset::level::{Bucket, Held, RECORDED, Sum, bucket_of, bucket_start};
 use dataset::live::GAP;
 use dataset::stream::Dark;
@@ -285,6 +284,7 @@ pub fn shape(span: Span, scope: &Scope, hour: i32) -> (i32, i32, u32) {
 pub enum Kind {
     Read(u32),
     Dark(Dark),
+    Blind(Status),
 }
 
 #[derive(Clone, Debug)]
@@ -295,7 +295,7 @@ pub struct Piece {
 }
 
 fn blind(status: Status) -> Kind {
-    Kind::Dark(Dark::Blind(Arc::from(refusal_of(status))))
+    Kind::Blind(status)
 }
 
 pub fn pieces_of(standings: &recording::Standings) -> Vec<Piece> {

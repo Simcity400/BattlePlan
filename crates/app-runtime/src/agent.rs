@@ -1,5 +1,6 @@
 pub mod host;
 pub mod ops;
+pub mod widgets;
 pub mod window;
 
 use std::collections::BTreeMap;
@@ -119,8 +120,9 @@ fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot)
         "session list" => session_list(request),
         "session stop" => session_stop(request),
         "record status" | "record start" | "record stop" => return record(request),
-        name if name.starts_with("dev ") => return dev_child(request),
-        name if name.starts_with("app ") => match ctx.local.as_deref_mut() {
+        "dev widgets" => return widgets::run(request, ctx),
+        name if name.starts_with("dev ") && command.runs != Runs::App => return dev_child(request),
+        name if name.starts_with("app ") || command.runs == Runs::App => match ctx.local.as_deref_mut() {
             Some(app) => return app.run(request, ctx.cancel),
             None => Err(Failure::internal("an app command reached a process without an app")),
         },
@@ -963,7 +965,7 @@ fn remote_session(id: &str, start: bool, ctx: &Ctx<'_>, warnings: &mut Vec<Warni
         return Err(Failure::unavailable("session.unknown", format!("No session {id} is running.")).hint(format!("Running: {}. `{CLI_NAME} session start {id}` starts it.", if running.is_empty() { "none".to_owned() } else { running.join(", ") })).details(json!({ "running": running })));
     }
     let request = Request::new(registry::find("session start").expect("registered"), Default::default());
-    launch_session(&agent, id, &request, ctx.started)
+    launch_session(&agent, id, &request, ctx.started, &[])
 }
 
 fn remote(request: &Request, id: &str, ctx: &Ctx<'_>) -> Reply {
@@ -1021,7 +1023,7 @@ fn session_transition(agent: &Path, id: &str) -> Result<std::fs::File, Failure> 
     Ok(lock)
 }
 
-fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&StartedSessions>) -> Result<sessions::Record, Failure> {
+fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&StartedSessions>, extra: &[OsString]) -> Result<sessions::Record, Failure> {
     let folder = sessions::folder(agent, id);
     let failed = |error: std::io::Error| Failure::failed("session.failedToStart", format!("{}: {error}", folder.display()));
     let Some(held) = sessions::hold(&folder).map_err(failed)? else {
@@ -1055,6 +1057,7 @@ fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&St
             command.arg("--profile-user").arg(user);
         }
     }
+    command.args(extra);
     let run = held.prepare().map_err(failed)?;
     let current = sessions::run_folder(&folder, run);
     let log = std::fs::File::create_new(current.join(sessions::LOG)).map_err(failed)?;
@@ -1126,7 +1129,7 @@ fn session_start(request: &Request, ctx: &Ctx<'_>) -> Result<Value, Failure> {
     }
     let agent = sessions::agent_dir()?;
     let _transition = session_transition(&agent, id)?;
-    let record = launch_session(&agent, id, request, ctx.started)?;
+    let record = launch_session(&agent, id, request, ctx.started, &[])?;
     Ok(record_json(&agent, &record))
 }
 
@@ -1354,11 +1357,6 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
     if argv.first().is_some_and(|first| first == host::COMMAND) {
         return host::main(argv[1..].to_vec());
     }
-    if argv.first().is_some_and(|first| first == "dev") {
-        let reply = Reply::failed(Failure::usage("command.unknown", "Developer commands run in battleplan-cli, not battleplan.").hint("battleplan-cli dev --help"));
-        print(&reply.envelope("dev"), false);
-        return reply.exit();
-    }
     if argv.first().is_some_and(|first| std::path::Path::new(first).extension().is_some_and(|extension| extension == "battleplan")) {
         let reply = Reply::failed(Failure::usage("command.unknown", "battleplan-cli runs commands; it doesn't open a window.").hint("Open a window with battleplan.exe FILE, or drive the app with `battleplan-cli app open FILE`."));
         print(&reply.envelope("battleplan-cli"), false);
@@ -1386,6 +1384,11 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
         Ok(Asked::Help { command: Some(command), json: true }) => {
             print(&Reply::ok(request::document(&build_id(), &[command])).envelope("schema"), false);
             return 0;
+        }
+        Ok(Asked::Run(request)) if request.command.args.iter().any(|arg| arg.kind == registry::Kind::Rest) => {
+            let reply = Reply::failed(Failure::usage("command.unknown", "The recorder's developer tools run in battleplan-cli, not battleplan.").hint("battleplan-cli dev --help"));
+            print(&reply.envelope(request.command.name), false);
+            return reply.exit();
         }
         Ok(Asked::Run(request)) => request,
         Err((command, failure)) => {
@@ -1521,7 +1524,7 @@ mod tests {
         let _host = sessions::hold(&folder).unwrap().unwrap();
         let log = folder.join(sessions::LOG);
         std::fs::write(&log, "preparing").unwrap();
-        let failed = launch_session(&agent.0, "loading", &request(&["session", "start", "loading"]), None).unwrap_err();
+        let failed = launch_session(&agent.0, "loading", &request(&["session", "start", "loading"]), None, &[]).unwrap_err();
         assert_eq!(failed.code, "session.exists");
         assert_eq!(std::fs::read_to_string(log).unwrap(), "preparing");
     }

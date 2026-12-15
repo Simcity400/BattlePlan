@@ -449,7 +449,7 @@ fn core_reason(status: OperandStatus<'_>, table: replay_data::rows::TableId) -> 
     match status {
         OperandStatus::Complete | OperandStatus::WrongLayout => None,
         OperandStatus::Truncated(missing) | OperandStatus::TruncatedWrongLayout(missing) => {
-            Some(format!("{what}: read only in part ({missing} rows missing)"))
+            Some(crate::scope::partly_recorded(&what, missing))
         }
         OperandStatus::Unavailable(reason) => Some(format!("{what}: not available: {reason}")),
         OperandStatus::NotRecorded(mode) => {

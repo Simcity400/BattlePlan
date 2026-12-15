@@ -137,6 +137,10 @@ impl Uncounted {
         lost || stale
     }
 
+    pub fn paused_at_a_taken_up_load(&self, hour: i32) -> bool {
+        self.seam.get(&0).is_some_and(|&(last, first, handed)| first == hour && Seam { last, first, handed }.load_hour_taken_up())
+    }
+
     pub fn missed(&mut self, hour: i32) -> bool {
         let cause = match self.seam.get(&0).map(|&(last, first, handed)| Seam { last, first, handed }) {
             Some(seam) if seam.first == hour && seam.load_hour_taken_up() => Cause::Paused,
@@ -258,8 +262,8 @@ fn sentence(out: &mut String, cause: Cause, count: u32, first: i32, last: i32) {
         (Cause::Load, _) => write!(out, "Anything in the hours of {count_text} loads {when}, or done while the game was paused at them, was not recorded"),
         (Cause::NotRecorded, 1) => write!(out, "An hour on {from} was not recorded, so anything in it is not counted"),
         (Cause::NotRecorded, _) => write!(out, "{count_text} hours {when} were not recorded, so anything in them is not counted"),
-        (Cause::InPart, 1) => write!(out, "An hour on {from} was read only in part, so anything in it may not be counted"),
-        (Cause::InPart, _) => write!(out, "{count_text} hours {when} were read only in part, so anything in them may not be counted"),
+        (Cause::InPart, 1) => write!(out, "An hour on {from} was only partly recorded, so anything in it may not be counted"),
+        (Cause::InPart, _) => write!(out, "{count_text} hours {when} were only partly recorded, so anything in them may not be counted"),
     };
 }
 
@@ -313,7 +317,7 @@ mod tests {
         uncounted.joined(Seam { last: load - 1, first: load, handed: load - 1 });
         assert!(uncounted.missed(load));
         assert!(uncounted.missed(load + 1));
-        assert_eq!(uncounted.reason().as_deref(), Some("2 hours on 3 Jan 1940 were read only in part, so anything in them may not be counted"));
+        assert_eq!(uncounted.reason().as_deref(), Some("2 hours on 3 Jan 1940 were only partly recorded, so anything in them may not be counted"));
         let mut gaps = Uncounted::new();
         for hour in load..load + 30 {
             gaps.gap(hour);
@@ -327,19 +331,21 @@ mod tests {
         let mut taken = Uncounted::new();
         assert!(!taken.restarted(Seam { last: load, first: load, handed: load }, false));
         assert_eq!(taken.reason(), None, "handed the parent's reading of the hour of the load, the run misses nothing");
+        assert!(taken.paused_at_a_taken_up_load(load) && !taken.paused_at_a_taken_up_load(load + 1), "only the hour of a taken-up load is the pause, in which the game runs no hour");
         let mut fallback = Uncounted::new();
         assert!(fallback.restarted(Seam { last: load, first: load, handed: load - 1 }, false));
+        assert!(!fallback.paused_at_a_taken_up_load(load), "a load not handed its own hour is not only a pause");
         assert_eq!(fallback.reason().as_deref(), Some("Anything in the hour of the load on 3 Jan 1940, or done while the game was paused there, was not recorded"), "handed the hour before, the run misses the hour of the load");
         let mut late = Uncounted::new();
         assert!(late.restarted(Seam { last: load - 3, first: load, handed: load - 1 }, false));
         assert_eq!(
             late.reason().as_deref(),
-            Some("2 hours on 3 Jan 1940 were not recorded, so anything in them is not counted. An hour on 3 Jan 1940 was read only in part, so anything in it may not be counted"),
+            Some("2 hours on 3 Jan 1940 were not recorded, so anything in them is not counted. An hour on 3 Jan 1940 was only partly recorded, so anything in it may not be counted"),
             "a run that starts after hours no session read misses those and the update its first read follows"
         );
         let mut stale = Uncounted::new();
         assert!(stale.restarted(Seam { last: load, first: load, handed: load }, true));
-        assert_eq!(stale.reason().as_deref(), Some("An hour on 3 Jan 1940 was read only in part, so anything in it may not be counted"), "a parent whose last read was not whole leaves that hour uncounted");
+        assert_eq!(stale.reason().as_deref(), Some("An hour on 3 Jan 1940 was only partly recorded, so anything in it may not be counted"), "a parent whose last read was not whole leaves that hour uncounted");
     }
 
     #[test]

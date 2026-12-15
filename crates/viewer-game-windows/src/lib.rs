@@ -58,7 +58,7 @@ pub const STEADY_TICK: Tick = Tick {
     dt: 0.0,
 };
 pub const DEFAULT_VIEWPORT: [u32; 2] = [2752, 1152];
-pub const DASH: &str = "\u{2014}";
+pub const BLANK_VALUE: &str = "";
 pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
@@ -172,6 +172,8 @@ pub struct GameWindowText {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameWindowRegion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub path: String,
     pub rect: [f32; 4],
     pub clip: Option<[f32; 4]>,
@@ -1022,6 +1024,8 @@ pub struct ComposedSubWindow {
     pub path_prefix: String,
     pub close_paths: Vec<String>,
     pub tooltip_overrides: BTreeMap<String, GameWindowTooltip>,
+    pub views: BTreeMap<String, String>,
+    pub labels: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -1033,6 +1037,8 @@ pub struct ComposedPlan {
     pub read_hour: Option<i32>,
     pub art_label: Option<String>,
     pub view_links: BTreeMap<String, String>,
+    pub view_labels: BTreeMap<String, String>,
+    pub covers: Vec<(usize, [f32; 4])>,
     scroll: BTreeMap<String, f32>,
     scrollbars: Vec<ComposedSubWindow>,
     text: Vec<GameWindowText>,
@@ -1046,6 +1052,18 @@ impl ComposedPlan {
             scroll,
             ..Self::default()
         }
+    }
+
+    pub fn cover(&mut self, layout: &Layout, path: &str) {
+        let inside = |part: &str| part == path || part.strip_prefix(path).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('.'));
+        let rect = layout.regions.iter().find(|region| region.path == path).map(|region| region.rect);
+        if let (Some(rect), Some(above)) = (rect, layout.parts.iter().position(|part| inside(&part.path))) {
+            self.covers.push((above, rect));
+        }
+    }
+
+    pub fn scroll_position(&self, list: &str) -> f32 {
+        self.scroll.get(list).copied().filter(|position| position.is_finite()).unwrap_or(0.0)
     }
 
     pub fn text(&mut self, path: &str, label: &str, value: Result<String, String>) {
@@ -1092,6 +1110,7 @@ impl ComposedPlan {
                 label: tooltip.title.clone(),
             });
             self.extra_regions.push(GameWindowRegion {
+                label: None,
                 path,
                 rect,
                 clip: None,
@@ -1143,6 +1162,7 @@ impl ComposedPlan {
                 })
             };
             self.extra_regions.push(GameWindowRegion {
+                label: None,
                 path: list.path.clone(),
                 rect: [
                     left as f32,
@@ -1172,6 +1192,7 @@ impl ComposedPlan {
                     },
                 };
                 self.extra_regions.push(GameWindowRegion {
+                    label: None,
                     path: format!("{}:scrollbar/{}", list.path, region.path),
                     rect: region.rect,
                     clip: region.clip.map(|[left, top, right, bottom]| {
@@ -1192,6 +1213,8 @@ impl ComposedPlan {
                 });
             }
             self.scrollbars.push(ComposedSubWindow {
+                labels: Default::default(),
+                views: Default::default(),
                 before_part: holder.before,
                 parts: holder.place_scrollbar(rows),
                 regions: Vec::new(),
@@ -1203,6 +1226,27 @@ impl ComposedPlan {
             });
         }
         bounds
+    }
+
+    pub fn scroll_steps(&mut self, path: &str, rect: [f32; 4], range: usize, page: usize) -> usize {
+        let top = range as f32;
+        let position = self.scroll.get(path).copied().filter(|position| position.is_finite()).unwrap_or(0.0).clamp(0.0, top).round();
+        if range > 0 {
+            self.extra_regions.push(GameWindowRegion {
+                label: None,
+                path: path.to_owned(),
+                rect,
+                clip: None,
+                disabled: false,
+                close: false,
+                passthrough: true,
+                view: None,
+                tooltip: None,
+                alpha_mask: None,
+                scroll: Some(GameWindowScroll { list: path.to_owned(), vertical: true, position, range: top, step: 1.0, page: page.max(1) as f32, control: GameWindowScrollControl::List }),
+            });
+        }
+        position as usize
     }
 
     pub fn list_uniform_rows(
@@ -1359,23 +1403,6 @@ fn uniform_list_overflow(
         };
         (count as i32).saturating_sub(fit).max(0)
     }
-}
-
-pub fn unrecorded_tooltip(text: &str) -> Option<GameWindowTooltip> {
-    let mut said: Vec<String> = Vec::new();
-    for part in scene_marks::parts(text) {
-        if let scene_marks::Part::Unrecorded(kind) = part {
-            let row = format!("{} \u{b7} {}", kind.word(), scene_marks::NOT_RECORDED);
-            if !said.contains(&row) {
-                said.extend([row, kind.reason().to_owned()]);
-            }
-        }
-    }
-    let mut said = said.into_iter();
-    let title = said.next()?;
-    let body = said.next();
-    let rest: Vec<String> = said.collect();
-    Some(GameWindowTooltip { title, body, detail: (!rest.is_empty()).then(|| rest.join(" \u{2014} ")), missing: Vec::new() })
 }
 
 pub fn blank(layout: &mut Layout, path: &str) -> Option<Region> {
@@ -1779,6 +1806,14 @@ pub struct RegionActions<'a> {
     pub close_paths: &'a [&'a str],
     pub tooltips: &'a BTreeMap<String, GameWindowTooltip>,
     pub views: &'a BTreeMap<String, String>,
+    pub labels: &'a BTreeMap<String, String>,
+}
+
+fn button_label(element: &Element, localisation: &Localisation) -> Option<String> {
+    let native::Fields::Button(button) = &element.fields else { return None };
+    let key = std::str::from_utf8(content_reader_parser::parser::c_string(&button.text)).ok().filter(|key| !key.is_empty())?;
+    let text = localisation.get(key).map_or_else(|| key.to_owned(), strip_markup);
+    (!text.is_empty()).then_some(text)
 }
 
 pub fn regions_from_layout(
@@ -1789,7 +1824,7 @@ pub fn regions_from_layout(
     localisation: &Localisation,
     actions: &RegionActions<'_>,
 ) -> Vec<GameWindowRegion> {
-    let RegionActions { close_paths, tooltips: overrides, views } = *actions;
+    let RegionActions { close_paths, tooltips: overrides, views, labels } = *actions;
     let icons = RegistryIcons { resources };
     let mut out = Vec::new();
     for region in regions {
@@ -1868,8 +1903,10 @@ pub fn regions_from_layout(
                 })
         };
         let view = (!through && !close).then(|| views.get(&region.path).cloned()).flatten();
+        let label = labels.get(&region.path).cloned().or_else(|| element.and_then(|element| button_label(element, localisation)));
         if close || tooltip.is_some() || view.is_some() {
             out.push(GameWindowRegion {
+                label,
                 path: region.path.clone(),
                 rect: [x0, y0, width, height],
                 clip,
@@ -1921,6 +1958,7 @@ fn paint_ordered_regions(
     part_paths: &[&str],
     main: Vec<GameWindowRegion>,
     mut subs: Vec<(usize, Vec<GameWindowRegion>)>,
+    covers: &[(usize, [f32; 4])],
 ) -> Vec<GameWindowRegion> {
     let mut last_part: HashMap<&str, usize> = HashMap::with_capacity(part_paths.len());
     for (index, path) in part_paths.iter().enumerate() {
@@ -1937,7 +1975,11 @@ fn paint_ordered_regions(
         placed.extend(regions.into_iter().map(|region| (at, 0, region)));
     }
     placed.sort_by_key(|(slot, rank, _)| (*slot, *rank));
-    placed.into_iter().map(|(_, _, region)| region).collect()
+    let covered = |slot: usize, [x, y, w, h]: [f32; 4]| {
+        let centre = [x + w / 2.0, y + h / 2.0];
+        covers.iter().any(|&(above, [cx, cy, cw, ch])| slot < above && centre[0] >= cx && centre[0] < cx + cw && centre[1] >= cy && centre[1] < cy + ch)
+    };
+    placed.into_iter().filter(|(slot, _, region)| !covered(*slot, region.rect)).map(|(_, _, region)| region).collect()
 }
 
 fn format_refusals(refusals: &[native_gui::Refusal]) -> String {
@@ -2984,7 +3026,7 @@ impl Service {
             extent_origin,
             &assets,
             cached.localisation.as_ref(),
-            &RegionActions { close_paths, tooltips: &main_tooltips, views: &plan.view_links },
+            &RegionActions { close_paths, tooltips: &main_tooltips, views: &plan.view_links, labels: &plan.view_labels },
         );
         let sub_region_groups: Vec<(usize, Vec<GameWindowRegion>)> = plan
             .sub_windows
@@ -3003,7 +3045,7 @@ impl Service {
                     extent_origin,
                     &assets,
                     cached.localisation.as_ref(),
-                    &RegionActions { close_paths: &sub_close, tooltips: &sub.tooltip_overrides, views: &BTreeMap::new() },
+                    &RegionActions { close_paths: &sub_close, tooltips: &sub.tooltip_overrides, views: &sub.views, labels: &sub.labels },
                 );
                 if !sub.path_prefix.is_empty() {
                     for region in &mut sub_regions {
@@ -3014,7 +3056,8 @@ impl Service {
             })
             .collect();
         let part_paths: Vec<&str> = layout.parts.iter().map(|part| part.path.as_str()).collect();
-        let mut regions = paint_ordered_regions(&part_paths, main_regions, sub_region_groups);
+        let covers: Vec<(usize, [f32; 4])> = plan.covers.iter().map(|&(above, [x, y, w, h])| (above, [x - extent_origin[0], y - extent_origin[1], w, h])).collect();
+        let mut regions = paint_ordered_regions(&part_paths, main_regions, sub_region_groups, &covers);
         for mut region in std::mem::take(&mut plan.extra_regions) {
             shift_region(&mut region, extent_origin);
             regions.push(region);
@@ -3136,7 +3179,7 @@ impl Service {
 }
 
 fn withheld(regions: &[GameWindowRegion], text: &[GameWindowText], art: &BTreeSet<String>, window: &str) -> Vec<(String, String)> {
-    let named = |title: &str| if title.is_empty() || title == DASH { window.to_owned() } else { title.to_owned() };
+    let named = |title: &str| if title.is_empty() || title == BLANK_VALUE { window.to_owned() } else { title.to_owned() };
     let mut out: Vec<(String, String)> = regions
         .iter()
         .filter_map(|region| region.tooltip.as_ref())

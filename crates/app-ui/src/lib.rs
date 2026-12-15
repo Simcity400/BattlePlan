@@ -6,6 +6,7 @@ pub mod chrome;
 pub mod components;
 pub mod export_dialog;
 pub mod frame;
+pub mod icon_style;
 pub mod icons;
 pub mod kept;
 pub mod library_controls;

@@ -186,7 +186,7 @@ impl MinesFold {
         self.links_synced = false;
     }
 
-    fn reset_empty(&mut self, refusal: Option<Arc<str>>) {
+    fn reset_empty(&mut self, refusal: Option<widget_data::missing::Missing>) {
         self.shown.clear();
         if !self.active_slots.is_empty() {
             self.active_slots.clear();
@@ -433,8 +433,7 @@ impl Fold for MinesFold {
 
         if !mines.complete() {
             self.clear_mirrors();
-            let why: Arc<str> = Arc::from(mines.refused("Minefields are"));
-            self.reset_empty(Some(why));
+            self.reset_empty(Some(mines.refused("Minefields are")));
             return;
         }
 
@@ -455,8 +454,7 @@ impl Fold for MinesFold {
         if !links.complete() {
             self.links.clear();
             self.links_synced = false;
-            let why: Arc<str> = Arc::from(String::from("Minefields cannot be placed on a country at this hour"));
-            self.reset_empty(Some(why));
+            self.reset_empty(Some(widget_data::missing::Missing::whole("Minefields cannot be placed on a country at this hour")));
             return;
         }
 
@@ -466,7 +464,7 @@ impl Fold for MinesFold {
 
     fn gap(&mut self, why: &str) {
         self.clear_mirrors();
-        self.reset_empty(Some(Arc::from(why)));
+        self.reset_empty(Some(why.into()));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -619,14 +617,18 @@ mod tests {
                         mine_row(100, 1, 11, 425_000),
                     ]);
                 }
+                7 => {
+                    snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 1 }]);
+                    dataset::testing::snapshot_in_part(s, TableId::NavalRegionalMines, &[mine_row(100, 0, 25, 0)]);
+                }
                 _ => {}
             }
         });
         let campaign = Campaign {
             facts: test_facts(),
             recording: rec,
-            stretches: vec![(0, 0, 4), (0, 6, 6)],
-            span: Span::new(0, 6).unwrap(),
+            stretches: vec![(0, 0, 4), (0, 6, 7)],
+            span: Span::new(0, 7).unwrap(),
             witnessed: BTreeMap::new(),
         };
         let reg = Registration::Chain(&DATASET);
@@ -672,6 +674,8 @@ mod tests {
 
         let h6 = &states[&6];
         assert!(h6.missing.is_none());
+        assert!(states[&7].missing.as_ref().is_some_and(|why| why.in_part()), "minefields read in part refuse in part: {:?}", states[&7].missing);
+        assert!(!h4.missing.as_ref().is_some_and(|why| why.in_part()), "and minefields not read refuse whole");
         let r11 = h6.table.position(&RowKey::from("11")).expect("region 11 at h6");
         assert_eq!(h6.table.cell(r11, h6.table.column(COL_TOTAL).unwrap()), &Cell::Value(Value::known(Fixed::from_i64(425_000, FIXED5).unwrap())));
     }

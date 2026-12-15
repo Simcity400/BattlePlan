@@ -9,8 +9,12 @@ slow-timeout = { period = "60s", terminate-after = 60 }
 filter = '''
 test(/5000|5_000|five_thousand/)
 | (package(replay) & test(/^acceptance::/))
+| (package(replay) & test(/a_recorder_stopped_at_writes_spread/))
+| (package(collector-runtime) & test(/checked_allocation_sweep/))
+| (package(collector-characters) & test(/census_roles_match/))
 | (package(dashboard-live) & test(/every_listed_dataset/))
-| (package(app-shell) & test(/(?:export_job|look::|random_user_sequences)/))
+| (package(app-shell) & test(/(?:export_job|random_user_sequences|scaled_dashboard_targets_and_crops)/))
+| (package(recorder-forms) & test(/(?:a_stored_text_column|a_stop_and_a_load|every_chain_table_charted|a_recorded_forms_stored_bytes)/))
 | (package(collector-naval-history) & test(/oob_entry_tests|oob_root_fields/))
 '''
 priority = 60

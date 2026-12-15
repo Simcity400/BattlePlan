@@ -374,13 +374,35 @@ impl<'r> Batch<'r> {
         ctx.locate_rest(&mut s.needs.list);
         ctx.warm(&mut s.needs.list, &mut s.order);
         ctx.materialise(&mut s);
-        for (ask, planned) in s.asks.iter().zip(s.planned.drain(..)) {
-            let answer = planned.and_then(|planned| answer(&ctx, ask, planned, &s.planes, &s.needs.list));
-            let answer = match answer {
-                Ok(_) if ctx.admit_generation().is_err() => Err(Refusal::Cancelled),
-                other => other,
-            };
-            answers.push(Some(answer));
+        let later_count = s.planned.iter().filter(|p| matches!(p, Ok(Planned::Later))).count();
+        if ctx.inner.threads.spread(later_count, 1) {
+            let planned_vec = std::mem::take(&mut s.planned);
+            let results: Vec<_> = ctx.inner.threads.run(|| {
+                s.asks
+                    .par_iter()
+                    .zip(planned_vec.into_par_iter())
+                    .with_max_len(1)
+                    .map(|(ask, planned)| {
+                        let out = planned.and_then(|planned| answer(&ctx, ask, planned, &s.planes, &s.needs.list));
+                        let out = match out {
+                            Ok(_) if ctx.admit_generation().is_err() => Err(Refusal::Cancelled),
+                            other => other,
+                        };
+                        engine_allocation::collect();
+                        Some(out)
+                    })
+                    .collect()
+            });
+            answers.extend(results);
+        } else {
+            for (ask, planned) in s.asks.iter().zip(s.planned.drain(..)) {
+                let answer = planned.and_then(|planned| answer(&ctx, ask, planned, &s.planes, &s.needs.list));
+                let answer = match answer {
+                    Ok(_) if ctx.admit_generation().is_err() => Err(Refusal::Cancelled),
+                    other => other,
+                };
+                answers.push(Some(answer));
+            }
         }
         ctx.prefetch(&s.moved);
         s.lines = std::mem::take(&mut ctx.lines);
@@ -398,6 +420,10 @@ pub(crate) struct Placed {
 }
 
 impl Placed {
+    pub fn readings_from(&self) -> Hour {
+        self.line.line.readings_from(self.index)
+    }
+
     pub fn frontier(&self) -> Option<Hour> {
         Some(self.line.frontier().through)
     }
@@ -930,7 +956,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
                     ColumnRef::new(value, keys, run, filter, read)
                 }
             };
-            let sampled = crate::reads::column_sampled(ctx, run, table, at.hour, placed.stretch.first);
+            let sampled = crate::reads::column_sampled(ctx, run, table, at.hour, placed.readings_from());
             Ok(Answer::Column(ColumnAt { at: *at, standing, sampled, frontier: placed.frontier(), values }))
         }
         (Ask::Alive { at, table, scope, .. }, Planned::Alive { placed, standing, alive, owner }) => {
@@ -999,12 +1025,8 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
 fn born(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Result<Births, Refusal> {
     let resolved = ctx.line(line)?;
     let mut stretches = Vec::new();
-    for stretch in resolved.line.stretches.iter() {
-        let first = stretch.first.max(*hours.start());
-        let last = stretch.last.min(*hours.end());
-        if first > last {
-            continue;
-        }
+    for (index, stretch) in resolved.line.stretches.iter().enumerate() {
+        let Some((first, last)) = resolved.line.read_within(index, *hours.start(), *hours.end()) else { continue };
         let (_, info) = ctx.table(stretch.run, table)?;
         if !info.log {
             return Err(Refusal::refused("not a log", format!("{} is not a log table", info.title)));
@@ -1024,25 +1046,7 @@ fn log(ctx: &Ctx<'_>, at: &At, table: TableId, rows: Range<u64>) -> Result<LogAt
         return Err(Refusal::refused("not a log", format!("{} is not a log table", info.title)));
     }
     ctx.admit()?;
-    let read = ctx.inner.source.log(run, table, rows).map_err(|error| Refusal::from(unreadable(&error)))?;
     let standing = info.standing_at(at.hour);
-    let columns = read.columns;
-    let mut cells = read.cells;
-    for amendment in read.amendments.iter().take_while(|amendment| amendment.hour <= at.hour) {
-        if let Ok(index) = read.rows.binary_search_by_key(&amendment.row, |row| row.row)
-            && let Some(cell) = cells.get_mut(index * columns + usize::from(amendment.column))
-        {
-            *cell = amendment.cell.clone();
-        }
-    }
-    let mut kept_rows = Vec::with_capacity(read.rows.len());
-    let mut kept_cells = Vec::with_capacity(cells.len());
-    for (index, row) in read.rows.iter().enumerate() {
-        if row.born > at.hour {
-            continue;
-        }
-        kept_rows.push(*row);
-        kept_cells.extend(cells[index * columns..(index + 1) * columns].iter().cloned());
-    }
+    let (kept_rows, kept_cells, columns) = ctx.inner.source.log_through(run, table, rows, at.hour).map_err(|error| Refusal::from(unreadable(&error)))?;
     Ok(LogAt { at: *at, run, standing, columns, rows: kept_rows, cells: kept_cells })
 }

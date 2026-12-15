@@ -5777,6 +5777,13 @@ pub fn world_size(size: [u32; 2], full_resolution: bool) -> [u32; 2] {
     }
 }
 
+pub fn target_bytes(size: [u32; 2], full_resolution: bool, samples: u32) -> u64 {
+    let world = world_size(size, full_resolution);
+    Targets::bytes(size, world, samples, viewer_gpu::gpu_contract::SeaBed::Full)
+        + viewer_scene_base::shadow::bytes(size, viewer_scene_base::shadow::Screen::Full)
+        + viewer_scene_base::post::chain_bytes(world)
+}
+
 fn sky_pipeline(
     device: &wgpu::Device,
     effect: &Arc<shader_pipeline::library::Effect>,

@@ -420,7 +420,7 @@ fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
     let locked = manpower_at(&manpower.options(country(&tag(4))).unwrap(), state, &population, &beside, 10).unwrap();
     assert_eq!(locked.rows.len(), 0);
     assert_eq!(locked.spec.0.empty.as_ref().map(|empty| empty.label()), Some("Manpower Pool Locked"));
-    assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::NO_FACTION), "no faction is a known absence, with the faction chooser beside it");
+    assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION), "no faction is a known absence, with the faction chooser beside it");
     let pooled = resources_at(&resources.options(country(&tag(0))).unwrap(), state, &population, &beside, 10).unwrap();
     assert_eq!(pooled.rows.len(), 3, "every pooled resource of the faction");
     assert_eq!(pooled.rows.rows().first().map(|row| row.key.as_str()), Some(pool_row(EMBER, "resource#1").as_str()), "the largest amount first");
@@ -429,4 +429,38 @@ fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
     let refused = &pools[&101];
     assert!(manpower_at(&manpower.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().to_string().starts_with("Faction manpower pool is"), "a refused pool says why");
     assert!(resources_at(&resources.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().to_string().starts_with("Faction resources pool is"), "a refused resources pool says why");
+}
+
+#[test]
+fn faction_goals_reevaluates_scripted_description_when_faction_renames_on_quiet_step() {
+    struct HourRename;
+    impl dataset::ScriptedSource for HourRename {
+        fn expand(&self, scope: dataset::Scope<'_>, hour: i32, _key: &str, text: &str) -> Result<String, String> {
+            match scope {
+                dataset::Scope::Faction(EMBER) => {
+                    let name = if hour >= 1 { "Ash Pact" } else { "Ember Pact" };
+                    Ok(text.replace("[faction.GetName]", name))
+                }
+                _ => Err("unknown faction".to_owned()),
+            }
+        }
+    }
+
+    let recording = dataset::testing::recording(2, |synthetic, _h| {
+        dataset::testing::snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 21, literal: b"zz_goal_dawn".to_vec() }]);
+        dataset::testing::snapshot(synthetic, TableId::FactionGoalEntries, &[FactionGoalEntryRow { faction: EMBER, kind: 0, ordinal: 0, token: Some(21), status: 0, progress_raw: 0, active_sections: Vec::new(), date: 0, slots: 0 }]);
+        dataset::testing::snapshot(synthetic, TableId::FactionGoalStatus, &[FactionGoalStatusRow { faction: EMBER, manifest: None }]);
+    });
+    let facts = Facts {
+        names: Arc::new(names()),
+        definitions: Arc::new(definitions()),
+        scripted: Arc::new(dataset::Scripted::with_source(Arc::new(HourRename))),
+        ..Facts::default()
+    };
+    let camp = Campaign { facts, recording, stretches: vec![(0, 0, 1)], span: Span::new(0, 1).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Chain(&crate::faction_goals::DATASET);
+    let stepped = dataset_fixtures::states(&camp, reg, &defaults(reg));
+    let key = format!("{}/held#0", crate::factions::key(EMBER));
+    assert_eq!(cell(&stepped[&0], &key, "description"), Some(&Cell::Text(TextValue::Known(widget_data::Text::new("Ember Pact rises").unwrap()))));
+    assert_eq!(cell(&stepped[&1], &key, "description"), Some(&Cell::Text(TextValue::Known(widget_data::Text::new("Ash Pact rises").unwrap()))), "quiet step re-evaluates scripted goal description at hour 1");
 }

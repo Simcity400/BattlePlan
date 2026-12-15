@@ -25,6 +25,7 @@ pub const UNTIL: usize = 4;
 
 pub const FIXED5: u8 = 5;
 pub const EMPTY: &str = "No Matching Threat Events";
+pub const EMPTY_UNFILTERED: &str = "No Threat Events";
 pub const STILL_LISTED: &str = "Still listed";
 pub const NO_COUNTRY: &str = "This threat source names no country";
 pub const NO_SLOT: &str = "This country is not known at this hour";
@@ -504,7 +505,7 @@ fn until_text(cell: &Cell) -> TextValue {
     }
 }
 
-pub fn events_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let added_fmt = Format::Number(NumberFormat::new(FIXED5).signed().percent(Percent::Points));
     let mut t = TableBuilder::log(hour, None);
@@ -531,8 +532,7 @@ pub fn events_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.counted(page.total, "Threat Event", "Threat Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No event involving {name} has changed world tension"), "No event has changed world tension");
-        t.empty(EMPTY, why.as_deref());
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }
@@ -545,9 +545,9 @@ pub static EVENTS: View = View {
     label: "Threat Events",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN],
+    options: &[views::log::SEARCH, CHOSEN],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: events_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: events_table, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]
@@ -614,7 +614,7 @@ mod tests {
     }
 
     fn all() -> Ask {
-        Ask { offset: 0, limit: 20, filter: None }
+        Ask { offset: 0, limit: 20, filter: None, sift: Default::default() }
     }
 
     fn holders_state() -> Arc<State> {
@@ -703,7 +703,7 @@ mod tests {
         let second = model.rows().position(&RowKey::from("2-1")).unwrap();
         assert_eq!(widget_models::table::exact_text(&model, second, added), "\u{2212}2.5%");
         assert_eq!(widget_models::table::exact_text(&model, late, until), STILL_LISTED);
-        assert_eq!(model.spec().gaps.len(), 1);
+        assert!(model.spec().gaps.is_empty(), "blind hours are not a gap in the recording, so the log places none");
         assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "5 Threat Events"));
 
         let opt = EVENTS.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("K01#1"))))]).unwrap();

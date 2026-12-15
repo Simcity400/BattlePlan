@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::document::Document;
+use crate::document::{Document, Stored};
 use crate::machine::Refusal;
 use crate::session::Role;
 use crate::widget_defaults::{bound, Key};
@@ -65,6 +65,7 @@ pub enum OptionValue {
     Countries(Vec<String>),
     Row(Option<String>),
     Rows(Vec<String>),
+    Text(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +230,7 @@ pub enum OptionKind {
     Row { unset: Unset },
     Rows { unset: Unset },
     Keys,
+    Text { max: u16 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,6 +401,7 @@ impl OptionKind {
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row { .. } => OptionValue::Row(None),
             OptionKind::Rows { .. } | OptionKind::Keys => OptionValue::Rows(Vec::new()),
+            OptionKind::Text { .. } => OptionValue::Text(String::new()),
         }
     }
 
@@ -414,6 +417,7 @@ impl OptionKind {
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
             (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
             (OptionKind::Rows { .. } | OptionKind::Keys, OptionValue::Rows(keys)) => keys.iter().all(tag),
+            (OptionKind::Text { max }, OptionValue::Text(text)) => text.chars().count() <= usize::from(*max),
             _ => false,
         }
     }
@@ -902,6 +906,18 @@ impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
     const VERSION: u32 = 3;
     const CONVERTS: &'static [u32] = &[1, 2];
+
+    fn read(bytes: &[u8]) -> serde_json::Result<Stored<Self>> {
+        serde_json::from_slice(bytes)
+    }
+
+    fn write(stored: &Stored<Self>, out: &mut dyn std::io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer_pretty(out, stored)
+    }
+
+    fn json(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(self)
+    }
 
     fn converted(mut document: serde_json::Value, from: u32) -> serde_json::Value {
         if from != 1 {

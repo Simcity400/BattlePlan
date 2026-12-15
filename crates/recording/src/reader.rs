@@ -49,6 +49,8 @@ pub struct ReaderMemory {
     pub directory: u64,
     pub cache: u64,
     pub cache_cap: u64,
+    pub block_cache: u64,
+    pub block_cache_cap: u64,
     pub materialised: u64,
     pub materialised_cap: u64,
     pub kept: u64,
@@ -246,17 +248,31 @@ impl Reader {
         if first > last {
             return false;
         }
+        for (index, stretch) in line.stretches.iter().enumerate() {
+            let Some((lo, hi)) = line.read_within(index, first, last) else { continue };
+            if self.inner.source.has_amendments(stretch.run, table, lo..=hi).unwrap_or(true) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn log_amended_rows(&self, line: &Line, table: TableId, hours: std::ops::RangeInclusive<Hour>) -> Option<Vec<(RunId, u64, u16)>> {
+        let (first, last) = (*hours.start(), *hours.end());
+        let mut out = Vec::new();
+        if first > last {
+            return Some(out);
+        }
         for stretch in line.stretches.iter() {
             if stretch.last < first || stretch.first > last {
                 continue;
             }
             let lo = stretch.first.max(first);
             let hi = stretch.last.min(last);
-            if self.inner.source.has_amendments(stretch.run, table, lo..=hi).unwrap_or(true) {
-                return true;
-            }
+            let rows = self.inner.source.amended_rows(stretch.run, table, lo..=hi).ok()??;
+            out.extend(rows.into_iter().map(|(row, field)| (stretch.run, row, field)));
         }
-        false
+        Some(out)
     }
 
     pub fn file(&self) -> Option<&RecordingFile> {
@@ -286,6 +302,7 @@ impl Reader {
             priors.bytes = 0;
         }
         self.inner.cache.trim_to(1 << 20);
+        self.inner.source.release_inactive_caches();
         self.facts().release_deferred();
         crate::release_scratch();
         replay_columnar::unit::reader::release_spare();
@@ -299,10 +316,12 @@ impl Reader {
             (lanes.held(), lanes.own(), lanes.decoders(), lanes.kept())
         };
         let cache = cache.held().saturating_sub(directory) + decoders;
+        let block_cache = self.inner.source.cache_bytes() as u64;
+        let block_cache_cap = self.inner.source.cache_cap_bytes() as u64;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
         let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();
-        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, kept_epochs, followed_own, lexicons, facts, marks }
+        ReaderMemory { directory, cache, cache_cap, block_cache, block_cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, kept_epochs, followed_own, lexicons, facts, marks }
     }
 
     pub fn spread<T: Send, R: Send>(&self, items: Vec<T>, work: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
@@ -323,7 +342,7 @@ impl Reader {
     }
 
     pub fn loads(&self, line: &Line) -> Vec<Hour> {
-        line.stretches.iter().filter(|stretch| self.inner.run(stretch.run).is_some_and(|run| run.loaded == Some(stretch.first))).map(|stretch| stretch.first).collect()
+        (0..line.stretches.len()).map(|index| (line.stretches[index].run, line.readings_from(index))).filter(|&(run, from)| self.inner.run(run).is_some_and(|run| run.loaded == Some(from))).map(|(_, from)| from).collect()
     }
 
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {

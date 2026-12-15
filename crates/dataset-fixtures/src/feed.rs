@@ -18,6 +18,20 @@ impl Folding {
     }
 
     pub(crate) fn hour(&mut self, read: &dataset::fold::Hour<'_>, holders: &mut Holders, registration: Registration, identities: &dataset::Identities, hour: i32) {
+        if let Folding::Stream(stream) = self {
+            stream.take(&mut Vec::new());
+        }
+        self.fed(read, holders, registration, identities, hour);
+        match self {
+            Folding::Chain(fold) => {
+                if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
+                fold.take(&mut Vec::new());
+            }
+            Folding::Stream(stream) => { stream.take(&mut Vec::new()); }
+        }
+    }
+
+    pub(crate) fn fed(&mut self, read: &dataset::fold::Hour<'_>, holders: &mut Holders, registration: Registration, identities: &dataset::Identities, hour: i32) {
         let inputs = registration.inputs();
         let fields: Vec<Vec<usize>> = inputs.iter().map(|input| {
             let mut fields: Vec<_> = input.columns.iter().map(|name| column(input.table, name)).collect();
@@ -36,12 +50,8 @@ impl Folding {
             None => read,
         };
         match self {
-            Folding::Chain(fold) => {
-                fold.hour(&read);
-                if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
-                fold.take(&mut Vec::new());
-            }
-            Folding::Stream(stream) => { stream.take(&mut Vec::new()); stream.hour(&read); stream.take(&mut Vec::new()); }
+            Folding::Chain(fold) => fold.hour(&read),
+            Folding::Stream(stream) => stream.hour(&read),
         }
     }
 
@@ -56,6 +66,34 @@ impl Folding {
         match self {
             Folding::Chain(fold) => fold.import(records),
             Folding::Stream(stream) => stream.import(records),
+        }
+    }
+
+    pub(crate) fn reach(&self) -> Option<u32> {
+        match self {
+            Folding::Chain(fold) => fold.reach(),
+            Folding::Stream(stream) => stream.reach(),
+        }
+    }
+
+    pub(crate) fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.export_kept(out),
+            Folding::Stream(stream) => stream.export_kept(out),
+        }
+    }
+
+    pub(crate) fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        match self {
+            Folding::Chain(fold) => fold.import_kept(records),
+            Folding::Stream(stream) => stream.import_kept(records),
+        }
+    }
+
+    pub(crate) fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.changed(out),
+            Folding::Stream(stream) => stream.changed(out),
         }
     }
 

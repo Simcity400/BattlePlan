@@ -9,7 +9,7 @@ use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::projects::{
     COL_ART, COL_COMPLETED_AT, COL_LOCAL, COL_NAME, COL_OWNER, COL_PROGRESS, COL_SCIENTIST, COL_SPECIALIZATION, COL_STATE, COMPLETION_DATE_MISSING,
-    NO_SCIENTIST, PROJECTS, STATE_CANCELLED, STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, STATE_UNKNOWN,
+    PROJECTS, STATE_CANCELLED, STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, STATE_UNKNOWN,
 };
 
 pub const CHOOSE: &str = "Choose a country to see its special projects.";
@@ -73,9 +73,15 @@ fn sort_name(cell: &Cell) -> &str {
 
 fn scientist_text(cell: &Cell) -> TextValue {
     match cell.text() {
-        Some(TextValue::NotApplicable(_)) => known(NO_SCIENTIST),
         Some(other) => other.clone(),
         None => TextValue::NotRecorded(reason("The scientist was not recorded")),
+    }
+}
+
+fn assigned(cell: &Cell) -> Option<TextValue> {
+    match cell.text() {
+        Some(TextValue::NotApplicable(_)) => None,
+        _ => Some(scientist_text(cell)),
     }
 }
 
@@ -132,7 +138,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     undated.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut b = CardBuilder::new(hour, "Progress", Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS));
-    b.art_shape(ArtShape::Square).strong_titles().plated_art();
+    b.art_shape(ArtShape::Square).plated_art();
     let hundred = Value::known(Fixed::integer(100));
 
     let mut total_items = 0usize;
@@ -143,7 +149,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
             let paused = matches!(cells[c.state].text(), Some(TextValue::Known(t)) if t.as_str() == STATE_PAUSED);
             let prog = cells[c.progress].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("Project progress was not recorded")));
-            let mut item = b.item(&format!("running:{key}"), title).detail(DETAIL).meter(prog, hundred.clone()).tip_row(known("Scientist"), scientist_text(&cells[c.scientist]), widget_data::Tone::Default);
+            let mut item = b.item(&key, title).detail(DETAIL).meter(prog, hundred.clone()).tip_row(known("Scientist"), scientist_text(&cells[c.scientist]), widget_data::Tone::Default);
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
             }
@@ -164,7 +170,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             total_items += 1;
             let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
             let prog = cells[c.progress].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("Project progress was not recorded")));
-            let mut item = b.item(&format!("unknown:{key}"), title).detail(DETAIL).meter(prog, hundred.clone()).tip_row(known("Scientist"), scientist_text(&cells[c.scientist]), widget_data::Tone::Default);
+            let mut item = b.item(&key, title).detail(DETAIL).meter(prog, hundred.clone()).tip_row(known("Scientist"), scientist_text(&cells[c.scientist]), widget_data::Tone::Default);
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
             }
@@ -181,7 +187,10 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         for (date, _, key, cells) in dated {
             total_items += 1;
             let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
-            let mut item = b.item(&format!("done:{key}"), title).detail(DETAIL).date(date).tip_row(known("Scientist"), scientist_text(&cells[c.scientist]), widget_data::Tone::Default);
+            let mut item = b.item(&key, title).detail(DETAIL).date(date);
+            if let Some(scientist) = assigned(&cells[c.scientist]) {
+                item = item.tip_row(known("Scientist"), scientist, widget_data::Tone::Default);
+            }
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
             }
@@ -195,11 +204,10 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 total_items += 1;
                 let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
                 let why = cells[c.completed_at].value().and_then(Value::reason).cloned().unwrap_or_else(|| reason(COMPLETION_DATE_MISSING));
-                let mut item = b
-                    .item(&format!("done:{key}"), title)
-                    .detail(DETAIL)
-                    .date_not_recorded(why)
-                    .tip_row(known("Scientist"), scientist_text(&cells[c.scientist]), widget_data::Tone::Default);
+                let mut item = b.item(&key, title).detail(DETAIL).date_not_recorded(why);
+                if let Some(scientist) = assigned(&cells[c.scientist]) {
+                    item = item.tip_row(known("Scientist"), scientist, widget_data::Tone::Default);
+                }
                 if let Cell::Art(art) = &cells[c.art] {
                     item = item.art(art.clone());
                 }
@@ -269,7 +277,7 @@ mod tests {
         let keys10: Vec<&str> = m10.rows.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(
             keys10,
-            ["__running", "running:KQA#0/p/100/1", "running:KQA#0/p/100/2", "__completed", "done:KQA#0/p/100/4"],
+            ["__running", "KQA#0/p/100/1", "KQA#0/p/100/2", "__completed", "KQA#0/p/100/4"],
             "In Progress, then one Completed section; an undated project is listed there, naming why"
         );
         let title_col = m10.rows.column(col::TITLE).unwrap();
@@ -281,15 +289,17 @@ mod tests {
         }
         assert_eq!(m10.rows.cell(1, title_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Prism Beam"));
         let scientist = |key: &str| widget_models::card::tip_rows_of(&m10, key).into_iter().find(|(label, _)| label == "Scientist").map(|(_, value)| value);
-        assert_eq!(scientist("running:KQA#0/p/100/1").as_deref(), Some("Dr. Maren Kolv"), "the scientist is in the hover card");
+        assert_eq!(scientist("KQA#0/p/100/1").as_deref(), Some("Dr. Maren Kolv"), "the scientist is in the hover card");
         assert_eq!(m10.rows.cell(1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optics Lab"));
-        assert_eq!(scientist("running:KQA#0/p/100/2").as_deref(), Some("Prof. Taro Veln"));
+        assert_eq!(scientist("KQA#0/p/100/2").as_deref(), Some("Prof. Taro Veln"));
         assert_eq!(m10.rows.cell(2, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Propulsion Works \u{00b7} Paused"));
         assert!(matches!(m10.rows.cell(4, date_col), Cell::Text(TextValue::NotRecorded(r)) if r.as_str() == ALREADY_COMPLETE));
 
         let m24 = project_at(Some("KQA"), 24).unwrap();
-        let done_row = m24.rows.position(&RowKey::from("done:KQA#0/p/100/1")).expect("completed prism beam");
+        let done_row = m24.rows.position(&RowKey::from("KQA#0/p/100/1")).expect("completed prism beam");
         let date_col = m24.rows.column(col::DATE).unwrap();
         assert_eq!(m24.rows.cell(done_row, date_col), &Cell::Int(20));
+        let done_scientist = widget_models::card::tip_rows_of(&m24, "KQA#0/p/100/1").into_iter().find(|(label, _)| label == "Scientist");
+        assert_eq!(done_scientist, None, "a completed project with no scientist assigned gives no scientist row, never No Scientist beside a project someone finished");
     }
 }

@@ -40,6 +40,12 @@ pub struct Snapshot {
     pub awaiting: Vec<Awaited>,
 }
 
+impl Snapshot {
+    pub fn json(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(self)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SettingsView {
     pub folders: FoldersView,
@@ -408,7 +414,7 @@ impl App {
         };
         let (version, why) = match self.update().state() {
             Updating::Disabled { why } => (None, Some(why.clone())),
-            Updating::Idle { .. } | Updating::Checking { .. } => (None, None),
+            Updating::Idle { .. } | Updating::Checking { .. } | Updating::NoStableRelease => (None, None),
             Updating::CheckFailed { why, .. } => (None, Some(why.clone())),
             Updating::UpToDate { version, .. } | Updating::Available { version, .. } | Updating::Downloading { version, .. } | Updating::Downloaded { version, .. } | Updating::Installing { version, .. } => (Some(version.clone()), None),
             Updating::DownloadFailed { version, why, .. } | Updating::Blocked { version, why, .. } | Updating::InstallFailed { version, why, .. } => (Some(version.clone()), Some(why.clone())),

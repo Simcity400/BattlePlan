@@ -258,6 +258,7 @@ impl Driver {
                 Action::Frames { count, dt } => self.wait = f64::from(count) * dt,
                 Action::Wait(millis) => self.wait = millis as f64 / 1000.0,
                 Action::Settle | Action::Visible(_) => {}
+                Action::ReleaseCaches => shell.release_all_caches(),
                 Action::FullScreen(on) => shell.ask_window(crate::chrome::WindowAsk::FullScreen(on)),
                 Action::Scheme(scheme) => app.push(crate::script::scheme(shell, scheme)),
                 Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
@@ -908,6 +909,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             Message::Maximised(on) => shell.window_maximised(on),
             Message::FullScreen(at) => shell.set_full_screen(at),
             Message::Redraw | Message::Wake => pending.redraw = true,
+            Message::Open(path) if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")) => pending.app.push(AppEvent::Files(app_state::files::FilesEvent::Start(app_state::files::Job::ImportTheme { from: path }))),
             Message::Open(path) => pending.app.push(AppEvent::Open(path)),
             Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
             Message::PopOutMade(token, drawable) => {

@@ -405,7 +405,7 @@ impl Fold for NavyClasses {
             shape = true;
             all = true;
         }
-        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refused("Navy totals are")));
+        let why = held.holding().refused().cloned().or_else(|| (!totals.complete()).then(|| totals.refused("Navy totals are")));
         if let Some(why) = why {
             if !self.refused || self.shown.missing() != Some(why.as_str()) {
                 self.shown.clear();
@@ -416,7 +416,7 @@ impl Fold for NavyClasses {
                 self.index.clear();
                 self.incomplete.clear();
                 self.unplaced = None;
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
             }
             return;
@@ -428,8 +428,8 @@ impl Fold for NavyClasses {
             shape = true;
         }
         let mix_refused = (!classes_in.complete()).then(|| classes_in.refusal()).or_else(|| (!tokens.complete()).then(|| tokens.refusal()));
-        if mix_refused != self.mix_refused {
-            self.mix_refused = mix_refused;
+        if mix_refused.as_ref().map(|m| m.as_str()) != self.mix_refused.as_deref() {
+            self.mix_refused = mix_refused.map(String::from);
             all = true;
             shape = true;
         }
@@ -464,7 +464,7 @@ impl Fold for NavyClasses {
         shown.clear();
         shown.reset(self.head());
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

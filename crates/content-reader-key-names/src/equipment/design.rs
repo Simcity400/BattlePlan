@@ -18,6 +18,8 @@ pub struct UpgradeDesign {
     pub currency: UpgradeCurrency,
     pub linear: Option<[Amount; 2]>,
     pub resource_thresholds: Vec<(u8, ResourcePool)>,
+    pub max_level: Option<u8>,
+    pub level_requirements: Vec<(u8, Result<Vec<Vec<u8>>, String>)>,
 }
 impl UpgradeDesign {
     pub(super) fn read(fields: &[Item]) -> Self {
@@ -55,6 +57,26 @@ impl UpgradeDesign {
                             .resource_thresholds
                             .insert(index, (number as u8, pool)),
                     }
+                }
+            } else if field.keyword_is("max_level") {
+                result.max_level = field.value.scalar().map(content_reader_parser::fixed5::decimal_i32).and_then(|level| u8::try_from(level).ok());
+            } else if field.keyword_is("level_requirements") {
+                result.level_requirements.clear();
+                for level in field.value.items().unwrap_or_default() {
+                    let number = content_reader_parser::fixed5::decimal_i32(level.key.as_deref().unwrap_or_default());
+                    let Ok(number) = u8::try_from(number) else { continue };
+                    let items = level.value.items().unwrap_or_default();
+                    let techs = items
+                        .iter()
+                        .map(|item| {
+                            if item.keyword_is("has_tech") {
+                                Ok(token(item))
+                            } else {
+                                Err(format!("level {number} needs {}", String::from_utf8_lossy(item.key.as_deref().unwrap_or_default())))
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>();
+                    result.level_requirements.push((number, techs));
                 }
             } else if field.keyword_is("linear_cost") {
                 let costs = result.linear.get_or_insert([Ok(0), Ok(0)]);
@@ -172,6 +194,7 @@ pub fn module_save_xp(
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleDesign {
     pub category: Vec<u8>,
+    pub parent: Vec<u8>,
     pub gui_category: Vec<u8>,
     pub gfx: Vec<u8>,
     pub xp_cost: Option<Amount>,
@@ -289,6 +312,8 @@ impl ModuleDesign {
                 result.category = token(field);
             } else if field.keyword_is("gui_category") {
                 result.gui_category = token(field);
+            } else if field.keyword_is("parent") {
+                result.parent = token(field);
             } else if field.keyword_is("gfx") {
                 if let Some(value) = field.value.scalar() {
                     result.gfx = content_reader_parser::parser::c_string(value).to_vec();
@@ -484,6 +509,24 @@ pub struct StatContribution {
     pub multiplier: i64,
 }
 
+const ORGANISATION_ADDITIVE: std::ops::RangeInclusive<usize> = 0x25..=0x27;
+const AIR_DEFENCE_STAT: usize = 0x2f;
+const AGILITY_STAT: usize = 0x31;
+const MAXIMUM_SPEED_STAT: usize = 0x3e;
+const WEIGHT_STAT: usize = 0x43;
+const THRUST_STAT: usize = 0x44;
+
+pub struct DesignParts<'a> {
+    pub equipment: &'a super::Equipment,
+    pub bonuses: &'a [(usize, i64)],
+    pub organisation: &'a [(usize, i64)],
+    pub upgrades: &'a [(&'a StatGroup, u8)],
+    pub modules: &'a [&'a StatGroup],
+    pub plane: bool,
+    pub thrust_agility: Option<i64>,
+    pub committed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatComponents {
     pub values: [StatContribution; STAT_COUNT],
@@ -637,6 +680,36 @@ impl StatComponents {
         let mut combined = self.clone();
         combined.apply_reliability_scaling(equipment)?;
         Ok(combined.finish())
+    }
+    pub fn compose(parts: &DesignParts<'_>) -> Result<[i64; STAT_COUNT], &'static str> {
+        let mut components = Self::base(&parts.equipment.stats);
+        for &(index, value) in parts.bonuses {
+            components.applied(false, index, value)?;
+        }
+        for &(index, value) in parts.organisation {
+            components.applied(ORGANISATION_ADDITIVE.contains(&index), index, value)?;
+        }
+        for &(group, level) in parts.upgrades {
+            components.apply(group, i64::from(level).wrapping_mul(100_000))?;
+        }
+        for group in parts.modules {
+            components.apply_module(group, parts.equipment)?;
+        }
+        let mut stats = components.finish_for(parts.equipment)?;
+        if let Some(factor) = parts.thrust_agility {
+            let surplus = stats[THRUST_STAT].wrapping_sub(stats[WEIGHT_STAT]);
+            if surplus > 0 {
+                stats[AGILITY_STAT] = stats[AGILITY_STAT].wrapping_add(surplus.wrapping_mul(factor) / 100_000);
+            }
+        }
+        if parts.plane {
+            for index in [AIR_DEFENCE_STAT, AGILITY_STAT] {
+                stats[index] = stats[index].max(100_000);
+            }
+        }
+        stats[MAXIMUM_SPEED_STAT] = stats[MAXIMUM_SPEED_STAT].max(0);
+        stats[RELIABILITY_STAT] = if parts.committed { stats[RELIABILITY_STAT].clamp(0, 100_000) } else { stats[RELIABILITY_STAT].max(0) };
+        Ok(stats)
     }
     pub fn finish(&self) -> [i64; STAT_COUNT] {
         std::array::from_fn(|index| {

@@ -188,6 +188,7 @@ fn output_replay(frames: Vec<DecodedFrame>) -> Recording {
         *frame.tables[TableId::Campaign.index()] =
             TableView::Complete(TableRows::Campaign(vec![replay_data::rows::CampaignRow {
                 id: b"campaign".to_vec(),
+                start: Default::default(),
             }]));
         records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
     }
@@ -669,6 +670,45 @@ fn equipment_rosters_compare_in_saved_order_and_absent_foreign_is_empty() {
     let report = run(vec![row(0, 0, 5061), row(0, 1, 90), row(1, 0, 90)]).unwrap();
     assert_eq!(report.differences.len(), 2, "{:?}", report.differences);
     assert!(run(vec![row(0, 1, 5061)]).is_err());
+}
+
+#[test]
+fn unlocked_equipment_modules_cover_every_saved_project_grant_and_refuse_unspelled_tokens() {
+    let saved = production::parse(
+        &parser::parse(
+            br#"countries={GER={production={enable_equipment_modules={ ship_torpedo_sub_4 }}}}"#,
+        )
+        .unwrap()
+        .items,
+    )
+    .unwrap();
+    let countries = [CountryRow {
+        id: 9,
+        canonical_slot: 9,
+        tag: b"GER".to_vec(),
+        ..Default::default()
+    }];
+    let links: BTreeMap<u32, &CountryRow> = countries.iter().map(|row| (row.id, row)).collect();
+    let tokens = BTreeMap::from([
+        (3, b"ship_torpedo_sub_4\0".as_slice()),
+        (4, b"tank_flamethrower\0".as_slice()),
+    ]);
+    let run = |unlocked: Vec<u32>, newest: Vec<u32>| {
+        let mut frame = deployment_frame(vec![], vec![], vec![], vec![], vec![], vec![]);
+        *frame.tables[TableId::CountryEquipmentModules.index()] =
+            TableView::Complete(TableRows::CountryEquipmentModules(vec![
+                replay_data::rows::CountryEquipmentModuleRow { country: 9, unlocked, newest },
+            ]));
+        let mut report = Report::default();
+        compare_equipment_modules(&frame, &saved, &links, &tokens, &mut report).map(|()| report)
+    };
+    let report = run(vec![4, 3], vec![3]).unwrap();
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(report.compared_tables["CountryEquipmentModules"], 1);
+    assert_eq!(run(vec![4], vec![4]).unwrap().differences.len(), 1, "a saved project grant is locked");
+    assert_eq!(run(vec![3], vec![4]).unwrap().differences.len(), 1, "a chain head is not unlocked");
+    assert!(run(vec![3, 3], vec![]).is_err());
+    assert!(run(vec![3, 5], vec![]).unwrap_err().to_string().contains("token 5 has no spelling"));
 }
 
 #[test]
@@ -1552,7 +1592,7 @@ fn lexical_writers_keep_exact_bytes_and_scope_unproved_nul_literals() {
         (0, b"".as_slice()),
         (17, exact_bytes.as_slice()),
         (18, token_bytes.as_slice()),
-        (0x167, b"0.75".as_slice()),
+        (0x167, b"long_float".as_slice()),
     ]);
     let mut report = Report::default();
     for writer in [TokenWriter::Token, TokenWriter::String] {
@@ -1576,7 +1616,7 @@ fn lexical_writers_keep_exact_bytes_and_scope_unproved_nul_literals() {
     compare_token(
         &tokens,
         0x167,
-        b"0.75",
+        b"long_float",
         "upgrade",
         TokenWriter::String,
         &mut report,
@@ -2480,6 +2520,7 @@ fn organisations_compare_every_saved_detail_and_detect_queue_points_policy_store
         (2, b"trait_b".as_slice()),
         (3, b"policy_a".as_slice()),
         (4, b"flag_a".as_slice()),
+        (FixedToken::Unselected.id(), b"undefined".as_slice()),
     ]);
     let mut report = Report::default();
     mios::compare(&frame, &saved, &links, &tokens, &mut report).unwrap();
@@ -2541,7 +2582,7 @@ fn organisations_compare_every_saved_detail_and_detect_queue_points_policy_store
     row.queued.reverse();
     row.queued.pop();
     row.state.points += 1;
-    row.state.policy = 0x4c17;
+    row.state.policy = FixedToken::Unselected.id();
     row.variables.entries[0].value_raw += 1;
     row.flags[0].remaining_days -= 1;
     *frame.tables[TableId::IndustrialOrganisationDetails.index()] =

@@ -255,6 +255,32 @@ impl Targets {
     pub fn output_view(&self) -> &wgpu::TextureView {
         &self.color_view
     }
+
+    pub fn bytes(size: [u32; 2], world_size: [u32; 2], samples: u32, sea_bed: SeaBed) -> u64 {
+        let world = pixels(world_size);
+        let samples = u64::from(samples);
+        let multisampled = if samples > 1 { world * samples * texel_bytes(SCENE_FORMAT) } else { 0 };
+        multisampled
+            + world * samples * texel_bytes(DEPTH_FORMAT)
+            + world * texel_bytes(SCENE_FORMAT)
+            + pixels(size) * texel_bytes(OUTPUT_FORMAT)
+            + pixels(sea_bed.size(size)) * (texel_bytes(REFRACTION_FORMAT) + texel_bytes(DEPTH_FORMAT))
+    }
+}
+
+pub fn pixels(size: [u32; 2]) -> u64 {
+    u64::from(size[0]) * u64::from(size[1])
+}
+
+pub fn texel_bytes(format: wgpu::TextureFormat) -> u64 {
+    use wgpu::TextureFormat as F;
+    match format {
+        F::Stencil8 => 1,
+        F::Depth16Unorm => 2,
+        F::Depth24Plus | F::Depth32Float => 4,
+        F::Depth24PlusStencil8 | F::Depth32FloatStencil8 => 5,
+        other => other.block_copy_size(None).map_or(16, u64::from),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

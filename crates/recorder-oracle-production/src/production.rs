@@ -9,7 +9,7 @@ use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{Hour, rows::CountryRow, rows::ProductionLineRow, rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
 
-use super::{Report, TokenNames, complete, country_tag, daily_read, invalid, required_country_tag};
+use super::{Report, TokenNames, complete, country_tag, daily_read, invalid, required_country_tag, FixedToken, is_fixed, fixed_id};
 
 type ManpowerEntries = BTreeMap<(u64, u8), Vec<(u32, u32, i32)>>;
 
@@ -41,6 +41,9 @@ pub fn compare(
     }
     complete &= report.attempt("AvailableEquipmentVariants", |report| {
         compare_available_variants(frame, &saved.production, links, report)
+    });
+    complete &= report.attempt("CountryEquipmentModules", |report| {
+        compare_equipment_modules(frame, &saved.production, links, tokens, report)
     });
     complete &= report.attempt("Stockpiles", |report| {
         compare_stockpiles(frame, saved, links, report)
@@ -507,6 +510,84 @@ fn compare_available_variants(
     report.limitation(
         "the best-variant candidate list has no serializer and is rebuilt from the rosters on load, so its rows decode but are not certified against a save",
         format!("AvailableEquipmentVariants best-variant candidates: {candidates} decoded rows"),
+    );
+    Ok(())
+}
+
+fn compare_equipment_modules(
+    frame: &DecodedFrame,
+    saved: &production::Pack,
+    links: &BTreeMap<u32, &CountryRow>,
+    tokens: &TokenNames<'_>,
+    report: &mut Report,
+) -> io::Result<()> {
+    let countries = saved
+        .countries
+        .as_ref()
+        .ok_or_else(|| invalid("save lacks production country roster"))?;
+    let mut recorded = BTreeMap::new();
+    for row in complete::<tables::CountryEquipmentModules>(frame)? {
+        if recorded
+            .insert(required_country_tag(row.country, links)?.to_vec(), row)
+            .is_some()
+        {
+            return Err(invalid("two equipment module rows resolve to one country"));
+        }
+    }
+    let spell = |token: &u32| {
+        tokens
+            .get(token)
+            .copied()
+            .map(content_reader_parser::parser::c_string)
+            .ok_or_else(|| invalid(format!("equipment module token {token} has no spelling")))
+    };
+    let mut compared = 0;
+    for (tag, country) in report.canonical_countries(countries) {
+        let name = String::from_utf8_lossy(tag);
+        let production = country
+            .production
+            .as_ref()
+            .ok_or_else(|| invalid(format!("{name} lacks serialized production")))?;
+        let Some(row) = recorded.remove(tag) else {
+            report.difference(format!("{name} unlocked equipment modules"), "absent", "present");
+            continue;
+        };
+        let unlocked = row.unlocked.iter().map(spell).collect::<io::Result<BTreeSet<_>>>()?;
+        if unlocked.len() != row.unlocked.len() {
+            return Err(invalid(format!("{name} unlocked equipment modules repeat a module")));
+        }
+        for newest in &row.newest {
+            let newest = spell(newest)?;
+            if !unlocked.contains(newest) {
+                report.difference(
+                    format!("{name} newest module {}", String::from_utf8_lossy(newest)),
+                    "not unlocked",
+                    "unlocked",
+                );
+            }
+        }
+        for module in &production.project_modules {
+            compared += 1;
+            if !unlocked.contains(module.as_slice()) {
+                report.difference(
+                    format!("{name}.enable_equipment_modules {}", String::from_utf8_lossy(module)),
+                    "locked",
+                    "unlocked by a project",
+                );
+            }
+        }
+    }
+    for tag in recorded.keys() {
+        report.difference(
+            format!("{} unlocked equipment modules", String::from_utf8_lossy(tag)),
+            "recorded",
+            "country absent from the saved production roster",
+        );
+    }
+    report.compared("CountryEquipmentModules", compared);
+    report.limitation(
+        "the save keeps only project-granted modules; the game rebuilds the rest on load from researched technologies and owned designs, so only project grants are certified against a save",
+        "CountryEquipmentModules unlocked and newest-in-chain modules beyond the saved enable_equipment_modules",
     );
     Ok(())
 }
@@ -1394,7 +1475,7 @@ fn compare_token(
     writer: TokenWriter,
     report: &mut Report,
 ) -> io::Result<()> {
-    if id == engine_native_memory::cpdx_lexer::FIXED15_TOKEN && matches!(writer, TokenWriter::Token) {
+    if matches!(writer, TokenWriter::Token) && is_fixed(tokens, id, FixedToken::Fixed15Formatter).map_err(invalid)? {
         return Err(invalid(format!(
             "{label} uses reserved token 0x167; the token writer formats fixed15 rather than its lexical name"
         )));

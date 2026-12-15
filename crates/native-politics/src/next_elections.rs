@@ -19,16 +19,14 @@ const NON_POSITIVE_SPAN: &str = "The next election is not after the last electio
 const TABLE_LOOK: TableLook = TableLook {
     who: "Country",
     countries: true,
-    shown: &[Shown::Figure("term"), Shown::Figure("days"), Shown::Date("next")],
+    shown: &[Shown::Figure("term"), Shown::Figure("days"), Shown::Identity(&Shown::Date("next"))],
     sort: Some(("days", Direction::Ascending)),
     ranked: false,
     absent: ABSENT,
     missing: MISSING,
     empty: "No Upcoming Elections",
-    hints: &[],
     noun: None,
     words: &[],
-    why: None,
 };
 
 fn value_at(table: &Table, row: usize, column: usize) -> Value {
@@ -90,7 +88,7 @@ fn elections_table(options: &Options, state: &State, population: &Population, be
         Column::new(ART.key, ART.label),
         Column::new(TAG.key, TAG.label),
         Column::new("term", "Term Served").format(Format::Progress),
-        Column::new("days", "Days Until").format(Format::Integer),
+        Column::new("days", "Days").format(Format::Integer),
         Column::new("next", "Election"),
         Column::new("interval", "Election Interval"),
     ]);

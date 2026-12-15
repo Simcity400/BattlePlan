@@ -11,13 +11,13 @@ pub struct Span {
     pub high: Value,
     pub midpoint: Fixed,
     pub ramp: Ramp,
+    pub reversed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
     pub missing: bool,
     pub gap: bool,
-    pub read_in_part: bool,
     pub unaccounted: bool,
     pub partial: bool,
     pub not_applicable: bool,
@@ -68,7 +68,7 @@ fn lower_bound(v: Value) -> Value {
 
 impl Span {
     pub fn of<'a>(scale: &Scale, values: impl IntoIterator<Item = &'a Value>) -> Span {
-        let at = |low: Value, high: Value| Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp };
+        let at = |low: Value, high: Value| Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp, reversed: scale.reversed };
         if let Range::Fixed { low, high } = scale.range {
             return at(Value::known(low), Value::known(high));
         }
@@ -126,6 +126,7 @@ impl Span {
             Ramp::Diverging if v < self.midpoint && low < self.midpoint => half - half * (f(self.midpoint) - f(v)) / (f(self.midpoint) - f(low)),
             Ramp::Diverging => half,
         };
-        Some(t.clamp(0.0, 1.0) as f32)
+        let t = t.clamp(0.0, 1.0);
+        Some((if self.reversed { 1.0 - t } else { t }) as f32)
     }
 }

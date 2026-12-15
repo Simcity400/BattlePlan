@@ -25,7 +25,6 @@ pub const LAND_SOURCE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("destruction", "Every Destruction"), ("combat-log", "Game's Combat Log")], default: "destruction" },
 };
 
-const NONE_LOST: &str = "This country has lost no equipment up to this date";
 const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }];
 const CHOOSE: &str = "Choose a country to see its equipment losses.";
 const NONE: &str = "Equipment losses hold no country";
@@ -92,6 +91,14 @@ fn branch_of(key: &str) -> &'static str {
     }
 }
 
+fn spent_on(factory: &str) -> Option<&'static str> {
+    match factory {
+        DOCKYARDS => Some("Dockyard IC Lost"),
+        MILITARY => Some("Military Factory IC Lost"),
+        _ => None,
+    }
+}
+
 fn factory_of(branch: &str) -> &'static str {
     match branch {
         NAVAL => DOCKYARDS,
@@ -115,7 +122,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
     let (name_col, value_col, art_col, ic_col) = (t.column(NAME.key), t.column(VALUE), t.column(ART.key), t.column(IC.key));
     let names: HashMap<&str, String> = t.rows().iter().enumerate().filter_map(|(i, r)| text(t, i, name_col).map(|n| (r.key.as_str(), n))).collect();
     let cats = categories_of(state);
-    let cat_of = |c: Option<&crate::spending_views::Cat>| c.map_or_else(|| crate::spending_views::Cat::unknown(None).parts(), |c| c.parts());
+    let cat_of = |c: Option<&crate::spending_views::Cat>| c.map_or_else(|| crate::spending_views::Cat::unknown().parts(), |c| c.parts());
     let mut lost: Vec<Lost> = Vec::new();
     let prefix = format!("{owner}/");
     for (i, r) in t.rows().iter().enumerate() {
@@ -181,7 +188,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
             (l.cause.clone(), l.cause_name.clone(), order)
         } else {
             let f = factory_of(l.branch);
-            (f.to_owned(), f.to_owned(), factory_order(f))
+            (f.to_owned(), spent_on(f).unwrap_or(BRANCH_NOT_RECORDED).to_owned(), factory_order(f))
         };
         let top = tree.entry((top_order, top_key)).or_insert_with(|| (top_name, BTreeMap::new()));
         let cat_key = if by_cause { (0, String::new()) } else { (l.category.0, l.category.1.clone()) };
@@ -207,7 +214,6 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
                         let mut p = Part::new(d.key.clone(), d.who, v);
                         p.count = Some(Value::known(d.units));
                         if matches!(&p.value, Value::NotRecorded(why) if why.as_str() == NO_COST) {
-                            p.note = Some(NO_COST.to_owned());
                         }
                         p
                     })
@@ -231,9 +237,8 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
                     Some(a) => who.art(a),
                     None => who,
                 };
-                let mut part = Part::new(key.clone(), who, sum(&values)).title(format!("{label} Losses")).children(children);
+                let part = Part::new(key.clone(), who, sum(&values)).title(format!("{label} Losses")).children(children);
                 if key == crate::spending_views::UNKNOWN_CATEGORY {
-                    part.note = Some(crate::spending_views::NO_CATEGORY.to_owned());
                 }
                 vec![part]
             })
@@ -246,7 +251,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
         let title = match name.as_str() {
             "In Combat" => "Losses In Combat".to_owned(),
             "By Attrition" => "Losses By Attrition".to_owned(),
-            n if by_cause => n.to_owned(),
+            n if by_cause || spent_on(&key).is_some() => n.to_owned(),
             n => format!("{n} Losses"),
         };
         parts.push(Part::new(key, Who::plain(&name), sum(&values)).title(title).children(children));
@@ -265,7 +270,6 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
     let mut out = Parts::new(format, whole);
     out.parts = parts;
     out.count_label = Some((UNITS, Some(AVERAGE_COST)));
-    out.why = Some(NONE_LOST.to_owned());
     let hierarchy = if by_cause { "cause" } else { "branch" };
     let basis = format!("{tag}:{scope}:{}", options.choice(LAND_SOURCE.name));
     breakdown::build(&LOOK, &Setup { form, basis: &basis, hierarchy }, options, out, hour)

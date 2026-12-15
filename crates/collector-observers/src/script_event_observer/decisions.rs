@@ -2104,7 +2104,13 @@ mod tests {
             stage(Unit::TimedSelection, Witness::Selected { instance: 1 });
             assert_eq!(env.staged_live(), 1);
             env.prepare(2);
-            assert_eq!(env.failure(), (Some(WITNESS_ABANDONED), rejected + 1));
+            assert_eq!(env.failure().1, rejected + 1);
+            let sealed = env.seal(2);
+            assert_eq!(
+                sealed.row().coverage,
+                replay_data::event_feed_rows::EventFeedCoverage::Unavailable
+            );
+            assert_eq!(sealed.row().failure.as_deref(), Some(WITNESS_ABANDONED.as_bytes()));
             let mut published = 0;
             detour.publish(|_| published += 1);
             assert_eq!(published, 0);

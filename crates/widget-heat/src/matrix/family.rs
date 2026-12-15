@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use crate::breakdown::{Breakdown, BreakdownState, Piece};
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{Pair, TipRow, TipValue, Tooltip};
 use widget_core::{Button, Ctx, Drawn, Family, FrameControl, Hit, Input, Intent, Nav, Out, Previous, Shown, TextValue};
 
 use crate::lanes::layout::Drag;
@@ -57,7 +57,7 @@ fn step_column(model: &MatrixModel, layout: &MatrixLayout, state: &MatrixState, 
 
 fn pressed(input: &Input<MatrixTarget>, model: &MatrixModel, layout: &MatrixLayout) -> Option<Dragging> {
     let Input::Press { at, over: Some(hit), button: Button::Primary } = input else { return None };
-    if model.rows.rows().get(1).is_none() {
+    if model.rows.rows().get(1).is_none() || layout.squared.is_some() {
         return None;
     }
     let (key, across, rect) = match &hit.target {
@@ -163,7 +163,7 @@ impl Family for HeatMatrix {
         }
         let (list, events) = s.list.reduce(input, &layout.rows(model), &rules);
         s.list = list;
-        if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::MarginHead | MatrixTarget::Legend(_))) {
+        if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::Legend(_))) {
             s.list.focus = None;
         }
         for e in events {
@@ -278,23 +278,6 @@ impl Family for HeatMatrix {
         }
     }
 
-    fn part_not_recorded(model: &MatrixModel) -> Option<std::sync::Arc<str>> {
-        use crate::matrix::model::Entry;
-        fn entry(e: &Entry) -> Option<&widget_core::Value> {
-            match e {
-                Entry::Value(v) => Some(v),
-                Entry::Word(_) | Entry::Category(_) => None,
-            }
-        }
-        let shown = model.rows.rows().iter().flat_map(|r| r.cells.iter()).flat_map(|c| match c {
-            MCell::Base(cell) => cell.value().into_iter().collect::<Vec<_>>(),
-            MCell::Entry(e) => entry(e).into_iter().collect(),
-            MCell::Entries(list) => list.iter().filter_map(|(_, e)| entry(e)).collect(),
-            MCell::Facts(_) | MCell::Parts(_) => Vec::new(),
-        });
-        widget_core::frame::part_not_recorded(shown)
-    }
-
     fn drawn(model: &MatrixModel, layout: &MatrixLayout) -> Vec<Drawn> {
         if let Some(d) = &layout.drilled {
             return <Breakdown as Family>::drawn(&d.model, &d.layout);
@@ -330,50 +313,68 @@ impl Family for HeatMatrix {
         }
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
+
+    fn rows_in(model: &MatrixModel, layout: &MatrixLayout, room: Rect) -> Option<u32> {
+        let g = &layout.geo;
+        if marks::says_nothing(model, layout) || g.ch <= 0.0 || g.cw <= 0.0 {
+            return None;
+        }
+        let rows = (room.height() - (g.grid.y0 - g.body.y0)) / g.ch;
+        let columns = (room.width() - (g.grid.x0 - g.body.x0) - g.margin.map_or(0.0, |m| m.width())) / g.cw;
+        Some(rows.min(columns).floor().max(0.0) as u32)
+    }
+
+    fn drawn_view(model: &MatrixModel, layout: &MatrixLayout) -> Option<widget_core::ViewDrawn> {
+        let grown = || {
+            let chosen = model.spec.0.chosen?;
+            let rows = u32::try_from(model.rows.len()).ok()?;
+            (rows > chosen).then_some(rows)
+        };
+        layout.squared.or_else(grown).map(|n| widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(n) })
+    }
+
+    fn resting(model: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> Option<MatrixTarget> {
+        let rows = model.rows.rows().iter().map(|row| row.key.clone());
+        model.spec.0.followed.clone().into_iter().chain(rows).map(MatrixTarget::Row).find(|target| tooltip(model, layout, target).is_some())
+    }
 }
 
 fn pending_name(model: &MatrixModel, i: usize, rows: &mut Vec<TipRow>) {
     let name = model.rows.column(col::NAME).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.text());
-    if let Some(TextValue::Pending(reason)) = name {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+    if let Some(TextValue::Pending(_)) = name {
+        rows.insert(0, TipRow::new("Name", TipValue::Pending));
     }
-}
-
-fn said(text: &str) -> TipRow {
-    TipRow::new(text, TipValue::Text(String::new())).tone(widget_core::tooltip::Tone::Muted)
 }
 
 pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget) -> Option<Tooltip> {
     let model = layout.model(model);
     if let MatrixTarget::Legend(id) = target {
-        return layout.legend_marks.more_tip().filter(|_| widget_core::legend_toggle::is_more(id));
-    }
-    if *target == MatrixTarget::MarginHead {
-        let margin = model.spec.0.margin.as_ref()?;
-        return Some(Tooltip::new(margin.header.to_string(), None, Vec::new(), layout.margin_head_rect()?));
+        return layout.legend_marks.tip(id);
     }
     if let MatrixTarget::Column(c) = target {
         let ci = model.columns.position(&RowKey(c.clone()))?;
         let head = facts::column_head(model, ci);
         let mut rows = Vec::new();
-        if let Some(TextValue::Pending(reason)) = model.columns.column(col::NAME).and_then(|col| model.columns.get(ci, col)).and_then(|c| c.text()) {
-            rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+        if let Some(TextValue::Pending(_)) = model.columns.column(col::NAME).and_then(|col| model.columns.get(ci, col)).and_then(|c| c.text()) {
+            rows.insert(0, TipRow::new("Name", TipValue::Pending));
         }
-        return Some(Tooltip::new(head.name.drawn, Some(model.hour), rows, layout.column_rect(model, c)?).art(head.art.cloned()));
+        return Some(Tooltip::new(head.name.drawn, Some(model.hour), rows, layout.column_rect(model, c)?).art(head.art.cloned()).shown_at(model.hour));
     }
     let row = target.row()?;
     let i = model.rows.position(row)?;
     let mut rf = facts::row(model, i);
     rf.art = layout.placed(row).and_then(|p| p.art_unshown.clone());
-    let (title, mut rows, anchor, pair) = match target {
+    let (title, mut rows, anchor, pair, paired) = match target {
         MatrixTarget::Cell(_, c) => {
             let ci = model.columns.position(&RowKey(c.clone()))?;
             let cell = facts::cell(model, i, c);
             let to = facts::column_head(model, ci);
+            let label = model.spec.0.figure.as_deref().map(|f| f.replace("{row}", &rf.head.name.drawn).replace("{column}", &to.name.drawn));
+            let label = label.unwrap_or_else(|| model.spec.0.scale.unit.as_deref().unwrap_or(VALUE).to_owned());
             let rows = if cell.own {
-                vec![said(facts::OWN)]
+                return None;
             } else if cell.empty {
-                vec![said(facts::NONE_BETWEEN)]
+                vec![TipRow::new(&label, TipValue::Text(facts::NONE.to_owned()))]
             } else if let facts::Said::Category(category) = &cell.said {
                 let mut tips = facts::cell_tips(model, i, c);
                 let index = tips.iter().position(|t| matches!(&t.value, TipValue::Text(label) if label == &*category.label)).unwrap_or_else(|| {
@@ -383,17 +384,31 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
                 tips[index].swatch = layout.legend.category_swatch(&category.key);
                 tips
             } else {
-                let label = model.spec.0.figure.as_deref().map(|f| f.replace("{row}", &rf.head.name.drawn).replace("{column}", &to.name.drawn));
-                let label = label.unwrap_or_else(|| model.spec.0.scale.unit.as_deref().unwrap_or(VALUE).to_owned());
                 std::iter::once(cell.tip(&label)).chain(facts::cell_tips(model, i, c)).collect()
             };
-            let title = format!("{} \u{2192} {}", rf.head.name.drawn, to.name.drawn);
-            (title, rows, layout.cell_rect(model, row, c)?, to.art.filter(|_| !cell.own))
+            let mut rows = rows;
+            if let (Some(from), Some(back)) = (to.art, rf.head.art) {
+                let reverse = Pair::new(to.name.drawn.clone(), rf.head.name.drawn.clone());
+                for r in rows.iter_mut().filter(|r| r.label == reverse.words()) {
+                    (r.art, r.pair_art, r.pair) = (Some(from.clone()), Some(back.clone()), Some(reverse.clone()));
+                }
+            }
+            let title = Pair::new(rf.head.name.drawn.clone(), to.name.drawn.clone());
+            (title.words(), rows, layout.cell_rect(model, row, c)?, to.art.filter(|_| !cell.own), Some(title))
         }
-        MatrixTarget::Row(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, row)?, None),
-        MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, row)?, None),
-        MatrixTarget::Column(_) | MatrixTarget::MarginHead | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => return None,
+        MatrixTarget::Row(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, row)?, None, None),
+        MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, row)?, None, None),
+        MatrixTarget::Column(_) | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => return None,
     };
     pending_name(model, i, &mut rows);
-    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(rf.head.art, pair))
+    let drawn = match target {
+        MatrixTarget::Cell(_, c) => layout.placed(row).and_then(|p| p.cells.iter().find(|cell| cell.column == *c)).and_then(|cell| cell.said.clone()),
+        _ => None,
+    };
+    let tip = Tooltip::new(title, Some(model.hour), rows, anchor);
+    let tip = match paired {
+        Some(pair) => tip.paired(pair),
+        None => tip,
+    };
+    Some(tip.pictures(rf.head.art, pair).shown_at(model.hour).beyond(&drawn.into_iter().fold(widget_core::tooltip::Seen::new(), |seen, said| seen.with(widget_core::tooltip::Of::field(widget_models::heat::matrix_facts::FACT_CELL), said))))
 }

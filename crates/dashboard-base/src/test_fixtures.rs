@@ -719,7 +719,7 @@ pub fn navy_inputs(hour: i32) -> NavyInputs {
     let [zed, bex] = NAVY_PORTS;
     let named = |name: &[u8]| Recorded::Value(Some(name.to_vec()));
     let line_read = navy_read_at(TableId::ProductionLines, hour);
-    let unselected = game_model::naval_management::UNSELECTED_COMPOSITION;
+    let unselected = engine_executable::fixed_tokens::FixedToken::Unselected.id();
     let chosen = if hour >= 24 { NAVY_COMPOSITION_TOKEN } else { unselected };
     let ship = |id: u64, task_force: u64, strength: i64, name: Recorded<Option<Vec<u8>>>| ShipRow { id, task_force, strength, name, ..Default::default() };
     let model = |ship: u64, maximum: i64| ShipModelRow { ship, variant: NAVY_VARIANTS[0], counter: Some(ShipCounterInputs { maximum_strength: maximum, ..Default::default() }), ..Default::default() };
@@ -807,7 +807,11 @@ pub fn fixture_navy_recording(path: &std::path::Path, campaign: &[u8]) {
         put(TableId::Provinces, TableRows::Provinces(NAVY_PORTS.iter().map(|&id| ProvinceRow { id, ..Default::default() }).collect()));
         put(
             TableId::LexicalTokens,
-            TableRows::LexicalTokens(vec![LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() }, LexicalTokenRow { token: NAVY_COMPOSITION_TOKEN, literal: b"zz_comp_screen".to_vec() }]),
+            TableRows::LexicalTokens(vec![
+                LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() },
+                LexicalTokenRow { token: NAVY_COMPOSITION_TOKEN, literal: b"zz_comp_screen".to_vec() },
+                LexicalTokenRow { token: engine_executable::fixed_tokens::FixedToken::Unselected.id(), literal: b"undefined".to_vec() },
+            ]),
         );
     };
     fixture_sessions_as(path, campaign, &[(0..NAVY_HOURS, 0)], NAVY_NAMES, &extra, Written::Native, &[NAVY_UNITS], &[], false);
@@ -855,7 +859,7 @@ pub fn fixture_projects_recording(path: &std::path::Path, campaign: &[u8]) {
         put(
             TableId::LexicalTokens,
             TableRows::LexicalTokens(
-                [(30, "zz_project"), (31, "zz_reward"), (32, "zz_first"), (33, "zz_spec_optics"), (34, "zz_trait_keen"), (35, "zz_sci_name")]
+                [(30, "zz_project"), (31, "zz_reward"), (32, "zz_first"), (33, "zz_spec_optics"), (34, "zz_trait_keen"), (35, "zz_sci_name"), (engine_executable::fixed_tokens::FixedToken::Unselected.id(), "undefined")]
                     .into_iter()
                     .map(|(token, literal)| LexicalTokenRow { token, literal: literal.as_bytes().to_vec() })
                     .collect(),
@@ -877,7 +881,7 @@ pub fn fixture_projects_recording(path: &std::path::Path, campaign: &[u8]) {
         });
         put(TableId::Projects, TableRows::Projects(vec![project]));
         let choice = |ordinal: u32, reward: u32, option: u32, date: i32| ProjectHistoryRow { owner: 701, project: 1, ordinal, prototype_reward_handle: reward, option_handle: option, date, ..Default::default() };
-        let marker = game_model::special_projects::COMPLETION_MARKER;
+        let marker = engine_executable::fixed_tokens::FixedToken::Unselected.id();
         put(TableId::ProjectHistory, TableRows::ProjectHistory(vec![choice(0, 31, 32, 2), choice(1, marker, marker, 3), choice(2, 31, 32, PROJECT_CHOICE_READ)]));
         put(TableId::ModifierDefinitions, TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: 3, name_key: b"zz_mod_push".to_vec(), ..Default::default() }]));
         let scientist = 900u64 << 32 | 73;
@@ -1094,7 +1098,7 @@ fn fixture_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std
             let mut put = |table: TableId, rows: TableRows| {
                 frame.tables[table.index()] = TableView::Complete(rows).into();
             };
-            put(TableId::Campaign, TableRows::Campaign(vec![CampaignRow { id: campaign.to_vec() }]));
+            put(TableId::Campaign, TableRows::Campaign(vec![CampaignRow { id: campaign.to_vec(), start: Default::default() }]));
             put(
                 TableId::CountryFactories,
                 TableRows::CountryFactories(vec![

@@ -5,6 +5,7 @@ use super::{
     facts::{Art, Facts, View, Window, context_of, request_of, subject_of},
 };
 use super::compose::{disable_by_name, find_direct, hide_by_name, hide_every, set_text_by_name, spell};
+use content_reader_defines::defines;
 use content_reader_equipment_graphics::equipment_graphics::countries as graphics_countries;
 use content_reader_gui::gui::native::{self, Element, Fields, Kind};
 use content_reader_image::native::Decode;
@@ -15,7 +16,7 @@ use content_reader_key_names::{
 use content_reader_layers::{ResolveOptions, ResolvedLayers, content::ResolvedContent};
 use content_reader_localisation::localisation::Localisation;
 use content_reader_parser::parser::c_string;
-use content_reader_script::equipment_stats::{category_names, stat_index, stat_metadata};
+use content_reader_script::equipment_stats::{category_mask, category_names, stat_index, stat_metadata};
 use dashboard_base::{
     products::{
         artwork::resolver::{ArtProvenance, NativeIconResolution, resolve_native_equipment_icon},
@@ -23,8 +24,9 @@ use dashboard_base::{
     },
 };
 use dashboard_text::metadata::link_slot;
+use game_model::equipment_designer::{self as designer_rules, Candidate, Design};
 use replay_data::rows::{
-    IndustrialOrganisationRow, LexicalTokenRow, Recorded, TableId, TableSchema,
+    IndustrialOrganisationRow, LexicalTokenRow, Recorded, SubunitDesignRow, TableId, TableSchema,
     VariantDefinitionRow, VariantDesignState, VariantModuleRow, VariantStatsRow, VariantUpgradeRow,
     tables,
 };
@@ -39,11 +41,14 @@ use viewer_native_gui::native_gui::{
 };
 use viewer_native_gui::native_text::{COLOR, ICON};
 
+pub mod edit;
+mod picker;
+mod roles;
 #[cfg(test)]
 mod tests;
 
 const FIXED5_SCALE: f64 = 100_000.0;
-const NOT_RECORDED_VALUE: &str = super::DASH;
+const NOT_RECORDED_VALUE: &str = super::BLANK_VALUE;
 const NOT_RECORDED_TOOLTIP: &str =
     "Not recorded: this stat is not recorded in the current recording format and is never guessed.";
 
@@ -64,6 +69,11 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::FactionMembers,
     TableId::States,
     TableId::IndustrialOrganisations,
+    TableId::SubunitDesigns,
+    TableId::VariantBonusSnapshots,
+    TableId::ResearchTechnologies,
+    TableId::TechnologyDefinitions,
+    TableId::CountryEquipmentModules,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -236,6 +246,13 @@ pub enum RecordedMio {
     },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SubunitFigures {
+    pub max_strength: Option<i64>,
+    pub supply_consumption: Option<i64>,
+    pub composed: BTreeMap<usize, i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatLine {
     pub label_key: &'static str,
@@ -303,10 +320,13 @@ struct EquipmentDesignData {
     fitted_modules: RecordedModules,
     upgrades: RecordedUpgrades,
     stats: RecordedStats,
+    figures: Option<SubunitFigures>,
     manpower: Option<i32>,
     build_cost: Option<i64>,
     build_resources: Option<Vec<RecordedResource>>,
     extra_warnings: Vec<String>,
+    licensed: bool,
+    editing: Editing,
 }
 
 fn named_categories(mask: u64) -> String {
@@ -423,11 +443,11 @@ pub fn locked_slot_sprite() -> &'static str {
 }
 
 pub fn format_fixed5(raw: i64, decimals: usize) -> String {
-    format!("{:.decimals$}", raw as f64 / FIXED5_SCALE)
+    game_model::fixed5::fixed5_to_string(raw, i32::try_from(decimals).unwrap_or(i32::MAX))
 }
 
 pub fn format_percent_fixed5(raw: i64, decimals: usize) -> String {
-    format!("{:.decimals$}%", raw as f64 / (FIXED5_SCALE / 100.0))
+    game_model::fixed5::fixed5_percent(raw, i32::try_from(decimals).unwrap_or(i32::MAX), true)
 }
 
 fn recorded_stat(
@@ -441,14 +461,27 @@ fn recorded_stat(
     }
 }
 
+fn lane_stat(
+    stats: &RecordedStats,
+    composed: Option<&BTreeMap<usize, i64>>,
+    lane: usize,
+    format_value: impl FnOnce(i64) -> String,
+) -> (Option<String>, Option<String>) {
+    match VariantStatsRow::LANE_STATS.get(lane).and_then(|&index| composed?.get(&(index as usize)).copied()) {
+        Some(raw) => (Some(format_value(raw)), None),
+        None => recorded_stat(stats, lane, format_value),
+    }
+}
+
 fn residual_stat(
     stats: &RecordedStats,
+    composed: Option<&BTreeMap<usize, i64>>,
     label_key: &'static str,
     keyword: Option<&'static str>,
     format_value: impl FnOnce(i64) -> String,
 ) -> StatLine {
     if let Some(kw) = keyword
-        && let Some(raw) = stats.residual(kw)
+        && let Some(raw) = stat_index(kw.as_bytes()).and_then(|index| composed?.get(&index).copied()).or_else(|| stats.residual(kw))
     {
         return StatLine {
             label_key,
@@ -459,16 +492,28 @@ fn residual_stat(
     StatLine {
         label_key,
         value: None,
-        detail: Some(NOT_RECORDED_TOOLTIP.to_owned()),
+        detail: None,
+    }
+}
+
+fn figure(label_key: &'static str, figure: Option<i64>, format_value: impl FnOnce(i64) -> String) -> StatLine {
+    StatLine {
+        label_key,
+        value: figure.map(format_value),
+        detail: None,
     }
 }
 
 pub fn build_stat_columns(
     kind: DesignerKind,
     stats: &RecordedStats,
+    figures: Option<SubunitFigures>,
     manpower: Option<i32>,
     design_state_reason: Option<&str>,
 ) -> StatColumns {
+    let max_strength = figures.as_ref().and_then(|figures| figures.max_strength);
+    let supply_consumption = figures.as_ref().and_then(|figures| figures.supply_consumption);
+    let composed = figures.as_ref().map(|figures| &figures.composed);
     let fixed1 = |raw: i64| format_fixed5(raw, 1);
     let fixed2 = |raw: i64| format_fixed5(raw, 2);
     let pct1 = |raw: i64| format_percent_fixed5(raw, 1);
@@ -483,16 +528,16 @@ pub fn build_stat_columns(
                 recorded_stat(stats, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
             StatColumns {
                 base: vec![
-                    residual_stat(stats, "STAT_NAVY_MAXIMUM_SPEED", Some("naval_speed"), kn),
-                    residual_stat(stats, "STAT_NAVY_RANGE", Some("naval_range"), km),
-                    residual_stat(stats, "STAT_COMMON_MAX_ORG", Some("max_organisation"), fixed1),
-                    residual_stat(stats, "STAT_COMMON_MAX_STRENGTH", Some("max_strength"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_MAXIMUM_SPEED", Some("naval_speed"), kn),
+                    residual_stat(stats, composed, "STAT_NAVY_RANGE", Some("naval_range"), km),
+                    residual_stat(stats, composed, "STAT_COMMON_MAX_ORG", Some("max_organisation"), fixed1),
+                    residual_stat(stats, composed, "STAT_COMMON_MAX_STRENGTH", Some("max_strength"), fixed1),
                     StatLine {
                         label_key: "STAT_COMMON_RELIABILITY",
                         value: reliability,
                         detail: reliability_detail,
                     },
-                    residual_stat(stats, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
+                    residual_stat(stats, composed, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
                     StatLine {
                         label_key: "MANPOWER",
                         value: manpower.map(|value| value.to_string()),
@@ -504,14 +549,14 @@ pub fn build_stat_columns(
                     },
                 ],
                 combat: vec![
-                    residual_stat(stats, "STAT_NAVY_LG_ATTACK", Some("lg_attack"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_LG_ARMOR_PIERCING", Some("lg_armor_piercing"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_HG_ATTACK", Some("hg_attack"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_HG_ARMOR_PIERCING", Some("hg_armor_piercing"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_TORPEDO_ATTACK", Some("torpedo_attack"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SUB_ATTACK", Some("sub_attack"), fixed1),
-                    residual_stat(stats, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_ANTI_AIR_ATTACK", Some("anti_air_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_LG_ATTACK", Some("lg_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_LG_ARMOR_PIERCING", Some("lg_armor_piercing"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_HG_ATTACK", Some("hg_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_HG_ARMOR_PIERCING", Some("hg_armor_piercing"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_TORPEDO_ATTACK", Some("torpedo_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SUB_ATTACK", Some("sub_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_ANTI_AIR_ATTACK", Some("anti_air_attack"), fixed1),
                 ],
                 misc: vec![
                     StatLine {
@@ -519,26 +564,26 @@ pub fn build_stat_columns(
                         value: fuel,
                         detail: fuel_detail,
                     },
-                    residual_stat(stats, "STAT_NAVY_SURFACE_VISIBILITY", Some("surface_visibility"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SUB_VISIBILITY", Some("sub_visibility"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
-                    residual_stat(stats, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
-                    residual_stat(stats, "STAT_NAVY_WEATHER_PENALTY", Some("weather_penalty"), pct1),
-                    residual_stat(stats, "STAT_NAVY_HIT_PROFILE", None, fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SURFACE_VISIBILITY", Some("surface_visibility"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SUB_VISIBILITY", Some("sub_visibility"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
+                    residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
+                    residual_stat(stats, composed, "STAT_NAVY_WEATHER_PENALTY", Some("weather_penalty"), pct1),
+                    residual_stat(stats, composed, "STAT_NAVY_HIT_PROFILE", None, fixed1),
                 ],
             }
         }
         DesignerKind::Tank => {
             let (speed, speed_detail) =
-                recorded_stat(stats, VariantStatsRow::MAXIMUM_SPEED, kmh);
+                lane_stat(stats, composed, VariantStatsRow::MAXIMUM_SPEED, kmh);
             let (reliability, reliability_detail) =
-                recorded_stat(stats, VariantStatsRow::RELIABILITY, pct1);
+                lane_stat(stats, composed, VariantStatsRow::RELIABILITY, pct1);
             let (air_attack, air_attack_detail) =
-                recorded_stat(stats, VariantStatsRow::AIR_ATTACK, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::AIR_ATTACK, fixed1);
             let (fuel, fuel_detail) =
-                recorded_stat(stats, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
+                lane_stat(stats, composed, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
             StatColumns {
                 base: vec![
                     StatLine {
@@ -551,17 +596,17 @@ pub fn build_stat_columns(
                         value: reliability,
                         detail: reliability_detail,
                     },
-                    residual_stat(stats, "STAT_COMMON_MAX_STRENGTH", Some("max_strength"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
+                    figure("STAT_COMMON_MAX_STRENGTH", max_strength, fixed1),
+                    figure("STAT_ARMY_SUPPLY_CONSUMPTION", supply_consumption, fixed2),
                 ],
                 combat: vec![
-                    residual_stat(stats, "STAT_ARMY_SOFT_ATTACK", Some("soft_attack"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_HARD_ATTACK", Some("hard_attack"), fixed1),
-                    residual_stat(stats, "STAT_COMMON_PIERCING", Some("ap_attack"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_HARDNESS", Some("hardness"), pct1),
-                    residual_stat(stats, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_BREAKTHROUGH", Some("breakthrough"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_DEFENSE", Some("defense"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_SOFT_ATTACK", Some("soft_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_HARD_ATTACK", Some("hard_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_COMMON_PIERCING", Some("ap_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_HARDNESS", Some("hardness"), pct1),
+                    residual_stat(stats, composed, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_BREAKTHROUGH", Some("breakthrough"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_DEFENSE", Some("defense"), fixed1),
                     StatLine {
                         label_key: "STAT_AIR_ATTACK",
                         value: air_attack,
@@ -569,36 +614,36 @@ pub fn build_stat_columns(
                     },
                 ],
                 misc: vec![
-                    residual_stat(stats, "STAT_ARMY_FUEL_CAPACITY", Some("fuel_capacity"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_FUEL_CAPACITY", Some("fuel_capacity"), fixed1),
                     StatLine {
                         label_key: "STAT_COMMON_FUEL_CONSUMPTION",
                         value: fuel,
                         detail: fuel_detail,
                     },
-                    residual_stat(stats, "STAT_ARMY_SUPRESSION", Some("suppression"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_RECON", Some("recon"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_ENTRENCHMENT", Some("entrenchment"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_SUPRESSION", Some("suppression"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_RECON", Some("recon"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_ENTRENCHMENT", Some("entrenchment"), fixed1),
                 ],
             }
         }
         DesignerKind::Plane => {
             let (speed, speed_detail) =
-                recorded_stat(stats, VariantStatsRow::MAXIMUM_SPEED, kmh);
-            let (range, range_detail) = recorded_stat(stats, VariantStatsRow::AIR_RANGE, km);
+                lane_stat(stats, composed, VariantStatsRow::MAXIMUM_SPEED, kmh);
+            let (range, range_detail) = lane_stat(stats, composed, VariantStatsRow::AIR_RANGE, km);
             let (weight, weight_detail) =
-                recorded_stat(stats, VariantStatsRow::WEIGHT, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::WEIGHT, fixed1);
             let (thrust, thrust_detail) =
-                recorded_stat(stats, VariantStatsRow::THRUST, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::THRUST, fixed1);
             let (air_def, air_def_detail) =
-                recorded_stat(stats, VariantStatsRow::AIR_DEFENCE, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::AIR_DEFENCE, fixed1);
             let (air_atk, air_atk_detail) =
-                recorded_stat(stats, VariantStatsRow::AIR_ATTACK, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::AIR_ATTACK, fixed1);
             let (agility, agility_detail) =
-                recorded_stat(stats, VariantStatsRow::AIR_AGILITY, fixed1);
+                lane_stat(stats, composed, VariantStatsRow::AIR_AGILITY, fixed1);
             let (reliability, reliability_detail) =
-                recorded_stat(stats, VariantStatsRow::RELIABILITY, pct1);
+                lane_stat(stats, composed, VariantStatsRow::RELIABILITY, pct1);
             let (fuel, fuel_detail) =
-                recorded_stat(stats, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
+                lane_stat(stats, composed, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
             StatColumns {
                 base: vec![
                     StatLine {
@@ -611,7 +656,7 @@ pub fn build_stat_columns(
                         value: range,
                         detail: range_detail,
                     },
-                    residual_stat(stats, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
+                    figure("STAT_ARMY_SUPPLY_CONSUMPTION", supply_consumption, fixed2),
                     StatLine {
                         label_key: "STAT_COMMON_WEIGHT",
                         value: weight,
@@ -639,11 +684,11 @@ pub fn build_stat_columns(
                         value: agility,
                         detail: agility_detail,
                     },
-                    residual_stat(stats, "STAT_AIR_SUPERIORITY", Some("air_superiority"), fixed1),
-                    residual_stat(stats, "STAT_AIR_NAVAL_STRIKE_ATTACK", Some("naval_strike_attack"), fixed1),
-                    residual_stat(stats, "STAT_AIR_NAVAL_STRIKE_TARGETTING", Some("naval_strike_targetting"), fixed1),
-                    residual_stat(stats, "STAT_AIR_GROUND_ATTACK", Some("air_ground_attack"), fixed1),
-                    residual_stat(stats, "STAT_AIR_BOMBING", Some("air_bombing"), fixed1),
+                    residual_stat(stats, composed, "STAT_AIR_SUPERIORITY", Some("air_superiority"), fixed2),
+                    residual_stat(stats, composed, "STAT_AIR_NAVAL_STRIKE_ATTACK", Some("naval_strike_attack"), fixed2),
+                    residual_stat(stats, composed, "STAT_AIR_NAVAL_STRIKE_TARGETTING", Some("naval_strike_targetting"), fixed2),
+                    residual_stat(stats, composed, "STAT_AIR_GROUND_ATTACK", Some("air_ground_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_AIR_BOMBING", Some("air_bombing"), fixed1),
                 ],
                 misc: vec![
                     StatLine {
@@ -656,11 +701,11 @@ pub fn build_stat_columns(
                         value: fuel,
                         detail: fuel_detail,
                     },
-                    residual_stat(stats, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
-                    residual_stat(stats, "STAT_COMMON_NIGHT_PENALTY", Some("night_penalty"), pct1),
-                    residual_stat(stats, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
-                    residual_stat(stats, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
+                    residual_stat(stats, composed, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
+                    residual_stat(stats, composed, "STAT_COMMON_NIGHT_PENALTY", Some("night_penalty"), pct1),
+                    residual_stat(stats, composed, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
+                    residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
                 ],
             }
         }
@@ -670,6 +715,7 @@ pub fn build_stat_columns(
                 UpgradeDomain::Naval => {
                     rows.push(residual_stat(
                         stats,
+                        composed,
                         "STAT_NAVY_MAXIMUM_SPEED",
                         Some("naval_speed"),
                         kn,
@@ -941,7 +987,7 @@ fn fingerprint_frame(data: &EquipmentDesignData, visuals: &impl std::hash::Hash)
 
 pub const SUBJECT: &str = "design:";
 
-const EDITING_CONTROLS: [&str; 26] = [
+const EDITING_CONTROLS: [&str; 22] = [
     "experience_bg",
     "experience",
     "refit_cost",
@@ -964,11 +1010,43 @@ const EDITING_CONTROLS: [&str; 26] = [
     "bin_button",
     "show_all_button",
     "best_match_button",
-    "btn_inc",
-    "btn_dec",
-    "increase_level",
-    "decrease_level",
 ];
+
+const STEPPERS: [(&str, &str); 2] = [("btn_dec", "btn_inc"), ("decrease_level", "increase_level")];
+
+fn stepper_links(
+    root: &Element,
+    container: &str,
+    steps: Option<&(Option<String>, Result<String, String>)>,
+    instance: Option<&mut Instance>,
+    tooltips: &mut BTreeMap<String, GameWindowTooltip>,
+    views: Option<&mut BTreeMap<String, String>>,
+) {
+    let mut instance = instance;
+    let mut views = views;
+    for (down_name, up_name) in STEPPERS {
+        for (name, target) in [(down_name, steps.and_then(|(down, _)| down.clone()).ok_or(None)), (up_name, steps.map_or(Err(None), |(_, up)| up.clone().map_err(Some)))] {
+            let Some(element) = find_direct(root, &format!("{container}/{name}")) else { continue };
+            match target {
+                Ok(view) => {
+                    if let Some(views) = views.as_deref_mut() {
+                        views.insert(element.path.clone(), view);
+                    }
+                }
+                Err(why) => {
+                    if let Some(instance) = instance.as_deref_mut()
+                        && let Ok(bound) = instance.control(root, element)
+                    {
+                        bound.enabled = Some(false);
+                    }
+                    if let Some(why) = why {
+                        tooltips.insert(element.path.clone(), GameWindowTooltip { title: why, body: None, detail: None, missing: Vec::new() });
+                    }
+                }
+            }
+        }
+    }
+}
 
 pub struct Designer;
 
@@ -1101,6 +1179,22 @@ fn made(
         Ok(rows) => Ok(slice_by_variant(rows, variant_id, |row| row.variant)),
         Err(error) => Err(error.to_string()),
     };
+    let figures = match (kind, &module_rows, frame.complete::<tables::SubunitDesigns>()) {
+        (DesignerKind::Tank | DesignerKind::Plane, Ok(modules), Ok(designs)) => subunit_figures(
+            kind,
+            SubunitInputs {
+                definition,
+                design_state,
+                designs,
+                modules,
+                lexical,
+                equipment_db: &equipment_db,
+                lanes: stats_row.map(|row| row.values),
+            },
+            layers,
+        ),
+        _ => None,
+    };
     let upgrades_table = frame.complete::<tables::VariantUpgrades>();
     let upgrade_rows = match &upgrades_table {
         Ok(rows) => Ok(slice_by_variant(rows, variant_id, |row| row.variant)),
@@ -1127,11 +1221,109 @@ fn made(
         design_state_reason,
         stats_row,
         stats: recorded_stats,
+        figures,
         module_rows,
         upgrade_rows,
         lexical,
         mio_lookup,
     });
+    let edit = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?;
+    {
+        let recorded_levels: BTreeMap<String, u8> = match &data.upgrades {
+            RecordedUpgrades::Available { entries, .. } => entries.iter().filter_map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level))).collect(),
+            RecordedUpgrades::Unavailable { .. } => BTreeMap::new(),
+        };
+        if let RecordedUpgrades::Available { entries, .. } = &mut data.upgrades {
+            for (key, level) in entries.iter_mut() {
+                if let Some(edited) = edit.levels.get(&key.to_ascii_lowercase()) {
+                    *level = Some(*edited);
+                }
+            }
+        }
+        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), recorded_levels, recorded_flags: data.category_mask, edit, ..Editing::default() };
+        if let Some(role) = data.editing.edit.role.filter(|_| kind == DesignerKind::Tank && !data.licensed) {
+            data.category_mask = role;
+        }
+        let archetype = equipment.archetype.and_then(|at| equipment_db.equipment.get(at));
+        let override_slot = [Some(equipment), archetype].into_iter().flatten().map(|equipment| equipment.type_override.as_slice()).find(|slot| !slot.is_empty());
+        if kind == DesignerKind::Plane
+            && let Some(slot) = override_slot.and_then(|slot| std::str::from_utf8(slot).ok())
+            && let Some(module) = data.editing.edit.fit.get(slot)
+        {
+            let allowed = archetype.map_or(0, |archetype| archetype.allowed_types);
+            let added = |name: Option<&String>| {
+                let mask = name.and_then(|name| equipment_db.module_category(name)).unwrap_or(0);
+                if allowed == 0 { mask } else { mask & allowed }
+            };
+            data.category_mask = data.category_mask & !added(data.editing.recorded.get(slot)) | added(module.as_ref());
+        }
+        let role_equipment = if data.category_mask == data.editing.recorded_flags {
+            Ok(equipment)
+        } else {
+            edit::role_equipment(&equipment_db, equipment, data.category_mask, data.category_mask & !data.editing.recorded_flags).ok_or_else(|| "The game has no equipment of this chassis for that role".to_owned())
+        };
+        let role_definition = VariantDefinitionRow {
+            archetype_token: role_equipment
+                .as_ref()
+                .ok()
+                .and_then(|found| found.archetype)
+                .and_then(|at| equipment_db.equipment.get(at))
+                .and_then(|archetype| lexical.iter().find(|row| c_string(&row.literal).eq_ignore_ascii_case(c_string(&archetype.name))))
+                .map_or(definition.archetype_token, |row| row.token),
+            ..definition.clone()
+        };
+        let inputs = EditInputs {
+            frame: &frame,
+            definition: &role_definition,
+            design_state,
+            lexical,
+            equipment: role_equipment.as_ref().map_or(equipment, |found| *found),
+            equipment_db: &equipment_db,
+            layers,
+            dlc_mask: dlc_mask.as_ref().ok().copied(),
+        };
+        if let Ok(found) = role_equipment
+            && !std::ptr::eq(found, equipment)
+            && let Ok(name) = found.name_str()
+        {
+            data.equipment_key = name.to_owned();
+            data.air_map_icon_frame = collect_air_map_icon_frame(name, found, &equipment_db);
+        }
+        if kind == DesignerKind::Tank
+            && let Some(base) = equipment_db.equipment.get(equipment.family).and_then(|base| base.archetype).and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.name_str().ok())
+        {
+            data.archetype_key = base.to_owned();
+        }
+        if data.editing.edit.edited() {
+            let editing = data.editing.clone();
+            if let Err(why) = role_equipment.as_ref().map(|_| ()).map_err(Clone::clone).and_then(|()| apply_edit(&mut data, &editing, &inputs)) {
+                data.stats = RecordedStats::Unavailable { reason: why.clone(), residuals: BTreeMap::new() };
+                data.figures = None;
+                data.build_cost = None;
+                data.build_resources = None;
+                data.editing.refused = Some(why);
+            }
+        }
+        if data.editing.edit.pick.is_some() {
+            data.editing.unlocked = Some(unlocked_modules(&inputs));
+        }
+        if let RecordedUpgrades::Available { entries, .. } = &data.upgrades
+            && !entries.is_empty()
+        {
+            let researched = researched_technologies(&frame, definition);
+            for (key, level) in entries {
+                let Some(level) = *level else { continue };
+                let lower = key.to_ascii_lowercase();
+                let recorded = data.editing.recorded_levels.get(&lower).copied();
+                let down = (level > 0).then(|| data.editing.edit.leveled(&lower, level - 1, recorded).view());
+                let up = match level.checked_add(1).ok_or_else(|| "The upgrade is at its highest level".to_owned()).and_then(|next| edit::reachable(equipment_db.upgrade_design(key), next, &researched).map(|()| next)) {
+                    Ok(next) => Ok(data.editing.edit.leveled(&lower, next, recorded).view()),
+                    Err(why) => Err(why),
+                };
+                data.editing.steps.insert(lower, (down, up));
+            }
+        }
+    }
     if let Some(group_key) = data.naming_group.as_deref() {
         let groups = cached_ship_naming_groups(layers);
         if let Some(loc_key) = groups.get(&group_key.to_ascii_lowercase()) {
@@ -1151,6 +1343,14 @@ fn made(
         ));
     }
 
+    let xp_rules = defines::for_layers(layers).ok().and_then(|defines| content_reader_key_names::equipment::ModuleXpRules::load(&defines).ok());
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref() };
+    let fitted_names: Vec<(String, String)> = recorded_fit(&data.fitted_modules).into_iter().collect();
+    let base_chassis = equipment_db.equipment.get(equipment.family).and_then(|base| base.archetype).and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.name_str().ok()).unwrap_or(&archetype_key);
+    let dropdown = roles::Dropdown {
+        data: &data,
+        roles: if kind == DesignerKind::Tank { roles::roles(data.editing.recorded_flags, base_chassis, equipment, &equipment_db, &fitted_names) } else { Vec::new() },
+    };
     let window_name = kind.window_name();
     let cache_key = WindowCacheKey {
         source_id: request.source_id.clone(),
@@ -1393,6 +1593,12 @@ fn made(
                         }
                     }
                 }
+                picking.assets(guis, localisation, &|name| registry.sprite(name.as_bytes()).is_some(), &mut extra);
+                if kind == DesignerKind::Tank
+                    && let Some(entry) = guis.template(b"tank_designer_role_entry")
+                {
+                    merge_assets(&mut extra, native_gui::assets_in(entry, &|name| guis.template(name), localisation));
+                }
             } else if let DesignerKind::Upgrade(domain) = kind {
                 let sub_name = domain.sub_window();
                 let sub = guis.template(sub_name.as_bytes()).ok_or_else(|| {
@@ -1431,6 +1637,8 @@ fn made(
                 localisation,
                 instance,
                 MainWindowContext {
+                    dropdown: &dropdown,
+                    picking: &picking,
                     data: &data,
                     resource_db: &resource_db,
                     equipment_icon: &visuals.equipment_icon,
@@ -1448,6 +1656,8 @@ fn made(
                 resources,
                 localisation,
                 SubWindowContext {
+                    dropdown: &dropdown,
+                    picking: &picking,
                     data: &data,
                     equipment_db: &equipment_db,
                     resource_db: &resource_db,
@@ -1463,6 +1673,114 @@ fn made(
             Ok(())
         },
     )
+}
+
+struct SubunitInputs<'a> {
+    definition: &'a VariantDefinitionRow,
+    design_state: Option<&'a VariantDesignState>,
+    designs: &'a [SubunitDesignRow],
+    modules: &'a [VariantModuleRow],
+    lexical: &'a [LexicalTokenRow],
+    equipment_db: &'a Database,
+    lanes: Option<[Option<i64>; 10]>,
+}
+
+fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &ResolvedLayers) -> Option<SubunitFigures> {
+    let chosen = designer_subunit(&inputs)?;
+    let SubunitInputs { design_state, lexical, equipment_db, lanes, .. } = inputs;
+    let support = category_mask("support").unwrap_or(0);
+    let subunit = chosen.map_or(designer_rules::Subunit { stats: &[], support: false, fuel_factor: designer_rules::SCALE }, |row| designer_rules::Subunit {
+        stats: &row.design.stats,
+        support: row.design.types & support != 0,
+        fuel_factor: row.design.fuel_factor,
+    });
+    let state = design_state.filter(|state| !state.stat_cache.is_empty());
+    let equipment = |state: &VariantDesignState, index: usize| {
+        state
+            .mission_stats
+            .iter()
+            .find(|mission| mission.mask == 0)
+            .and_then(|mission| mission.stats.iter().find(|entry| entry.index as usize == index))
+            .or_else(|| state.stat_cache.iter().find(|entry| entry.index as usize == index))
+            .map_or(0, |entry| entry.value)
+    };
+    let mut composed: BTreeMap<usize, i64> = state.map_or_else(BTreeMap::new, |state| (0..stat_metadata().len()).map(|index| (index, designer_rules::designer_stat(subunit, index, equipment(state, index)))).collect());
+    for (lane, &index) in VariantStatsRow::LANE_STATS.iter().enumerate() {
+        let overridden = state.and_then(|state| state.mission_stats.iter().find(|mission| mission.mask == 0)).and_then(|mission| mission.stats.iter().find(|entry| entry.index == index)).map(|entry| entry.value);
+        match lanes.and_then(|lanes| lanes[lane]).map(|value| overridden.unwrap_or(value)) {
+            Some(value) => composed.insert(index as usize, designer_rules::designer_stat(subunit, index as usize, value)),
+            None => composed.remove(&(index as usize)),
+        };
+    }
+    if kind == DesignerKind::Plane {
+        let supply = || {
+            let need_factor = defines::for_layers(layers).ok()?.fixed5("NAir", "SUPPLY_NEED_FACTOR").ok()?;
+            let wing_size = match chosen {
+                None => 0,
+                Some(row) => {
+                    let name = spell(lexical, row.token)?;
+                    use content_reader_key_names::unit_leader::AirWings as _;
+                    let units = content_reader_key_names::unit_leader::sub_units(layers).ok()?;
+                    let carrier = units.air_carrier_capable(name.as_bytes(), equipment_db).ok()?;
+                    units.air_wing_sizes(name.as_bytes(), equipment_db).ok()?[usize::from(carrier)]
+                }
+            };
+            Some(designer_rules::plane_supply_use(wing_size, need_factor))
+        };
+        return Some(SubunitFigures { max_strength: None, supply_consumption: supply(), composed });
+    }
+    let state = state?;
+    Some(SubunitFigures {
+        max_strength: Some(designer_rules::designer_stat(subunit, designer_rules::MAX_STRENGTH, equipment(state, designer_rules::MAX_STRENGTH))),
+        supply_consumption: Some(designer_rules::designer_stat(subunit, designer_rules::SUPPLY_CONSUMPTION, equipment(state, designer_rules::SUPPLY_CONSUMPTION))),
+        composed,
+    })
+}
+
+fn designer_subunit<'a>(inputs: &SubunitInputs<'a>) -> Option<Option<&'a SubunitDesignRow>> {
+    let SubunitInputs { definition, designs, modules, lexical, equipment_db, .. } = *inputs;
+    let scope = definition.creator_link;
+    let start = designs.partition_point(|row| row.scope < scope);
+    let end = designs.partition_point(|row| row.scope <= scope);
+    let listed = &designs[start..end];
+    let mut owned = Vec::with_capacity(listed.len());
+    for row in listed {
+        let Recorded::Value(listing) = &row.listing else {
+            return None;
+        };
+        let requirements: Vec<(u32, i64)> = row.design.requirements.iter().map(|need| (need.archetype_token, need.amount_raw)).collect();
+        let module_needs: Vec<designer_rules::ModuleNeed> = listing
+            .module_needs
+            .iter()
+            .map(|need| designer_rules::ModuleNeed { group: need.group, token: need.token, amount: need.amount })
+            .collect();
+        owned.push((row, listing, requirements, module_needs));
+    }
+    let candidates: Vec<Candidate<'_>> = owned
+        .iter()
+        .map(|(row, listing, requirements, module_needs)| Candidate {
+            ordinal: listing.ordinal,
+            unlocked: listing.unlocked,
+            needs: requirements,
+            types: row.design.types,
+            module_needs,
+        })
+        .collect();
+    let category = |token: u32| spell(lexical, token).and_then(|name| equipment_db.module_design(name.as_bytes()).map(|module| module.category.clone()));
+    let fitted_categories: Vec<(u32, Option<Vec<u8>>)> = modules
+        .iter()
+        .filter(|module| module.definition_token != 0)
+        .map(|module| (module.definition_token, category(module.definition_token)))
+        .collect();
+    let fitted = |token: u32| {
+        let spelled = spell(lexical, token);
+        fitted_categories
+            .iter()
+            .filter(|(module, category)| *module == token || spelled.as_deref().zip(category.as_deref()).is_some_and(|(name, category)| name.as_bytes() == category))
+            .count() as i32
+    };
+    let design = Design { archetype: definition.archetype_token, categories: definition.classifier_flags, fitted: &fitted };
+    Some(designer_rules::designer_subunit(&candidates, &design).map(|at| owned[at].0))
 }
 
 fn slice_by_variant<T>(rows: &[T], variant_id: u64, key: impl Fn(&T) -> u64) -> &[T] {
@@ -1516,6 +1834,7 @@ struct ExtractInputs<'a> {
     design_state_reason: Option<String>,
     stats_row: Option<&'a VariantStatsRow>,
     stats: RecordedStats,
+    figures: Option<SubunitFigures>,
     module_rows: Result<&'a [VariantModuleRow], String>,
     upgrade_rows: Result<&'a [VariantUpgradeRow], String>,
     lexical: &'a [LexicalTokenRow],
@@ -1535,6 +1854,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         design_state_reason,
         stats_row,
         stats,
+        figures,
         module_rows,
         upgrade_rows,
         lexical,
@@ -1776,10 +2096,13 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         fitted_modules,
         upgrades,
         stats,
+        figures,
         manpower: design_state.map(|state| state.manpower),
         build_cost,
         build_resources,
         extra_warnings,
+        licensed: definition.origin_link != 0,
+        editing: Editing::default(),
     }
 }
 
@@ -2011,25 +2334,16 @@ fn loc_opt(localisation: &Localisation, key: &str) -> Option<String> {
 }
 
 pub fn resolve_tank_role_and_frame(
-    _archetype_key: &str,
+    archetype_key: &str,
     category: u64,
     localisation: &Localisation,
 ) -> Option<(String, Option<i32>)> {
-    if category == 0 {
-        return None;
-    }
-    let names = category_names(category).ok()?;
-    let mut fallback_cat: Option<String> = None;
-    for name in &names {
-        let designer_key = format!("tank_designer_{name}");
-        if let Some(label) = loc_opt(localisation, &designer_key) {
-            return Some((label, None));
-        }
-        if let Some(label) = loc_opt(localisation, name) {
-            fallback_cat.get_or_insert(label);
-        }
-    }
-    fallback_cat.map(|label| (label, None))
+    let names = category_names(category).ok().unwrap_or_default();
+    names
+        .iter()
+        .find_map(|name| loc_opt(localisation, &format!("tank_designer_{name}")))
+        .or_else(|| loc_opt(localisation, &format!("tank_designer_{archetype_key}")))
+        .map(|label| (label, None))
 }
 
 pub fn resolve_plane_role(category: u64, localisation: &Localisation) -> Option<String> {
@@ -2070,9 +2384,9 @@ pub fn format_resources_text(
             out.push(' ');
         }
         let Some(token) = entry.key.as_deref() else {
-            out.push_str(&format!("{amount} {NOT_RECORDED_VALUE}"));
+            out.push_str(&amount.to_string());
             warnings.push(format!(
-                "Resource token {} is not spelled in LexicalTokens; showing amount with {NOT_RECORDED_VALUE}.",
+                "Resource token {} is not spelled in LexicalTokens; showing the amount alone.",
                 entry.token
             ));
             continue;
@@ -2101,7 +2415,7 @@ fn format_production_cost(
 ) -> String {
     let label = loc_or(localisation, "STAT_COMMON_BUILD_COST_IC");
     let Some(cost) = build_cost else {
-        return format!("{label} {NOT_RECORDED_VALUE}");
+        return label;
     };
     match kind {
         DesignerKind::Ship => {
@@ -2157,6 +2471,8 @@ fn element_name(element: &Element) -> &str {
 }
 
 struct MainWindowContext<'a> {
+    dropdown: &'a roles::Dropdown<'a>,
+    picking: &'a picker::Picking<'a>,
     data: &'a EquipmentDesignData,
     resource_db: &'a ResourceDatabase,
     equipment_icon: &'a ResolvedEquipmentIcon,
@@ -2172,6 +2488,8 @@ fn configure_main_window(
     tooltips: &mut BTreeMap<String, GameWindowTooltip>,
 ) {
     let MainWindowContext {
+        dropdown,
+        picking,
         data,
         resource_db,
         equipment_icon,
@@ -2191,8 +2509,8 @@ fn configure_main_window(
     let mio_role_body = loc_or(localisation, "INDUSTRIAL_ORG_LIST_WINDOW_TITLE");
 
     if data.kind.is_modular() {
+        picking.header(root, resources, localisation, instance);
         for modal in [
-            "module_selector_window",
             "equipment_select_model",
             "equipment_select_sprite",
             "historical_select_design",
@@ -2227,7 +2545,7 @@ fn configure_main_window(
             if data.build_resources.is_none() {
                 tooltips.insert(
                     res_el.path.clone(),
-                    GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![data.design_state_reason
+                    GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![data.design_state_reason
                                 .clone()
                                 .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),] },
                 );
@@ -2241,7 +2559,7 @@ fn configure_main_window(
                     .collect();
                 tooltips.insert(
                     res_el.path.clone(),
-                    GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
+                    GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![format!(
                             "Not recorded: resource token(s) {} have no spelling in LexicalTokens.",
                             missing_tokens.join(", ")
                         )] },
@@ -2313,11 +2631,7 @@ fn configure_main_window(
 
         let has_mio = match &data.mio {
             RecordedMio::Resolved(mio) => {
-                let body = if mio_sprite.is_some() {
-                    mio_role_body
-                } else {
-                    format!("{mio_role_body} (emblem art missing in loaded interface registry)")
-                };
+                let body = mio_role_body;
                 let detail = mio
                     .trait_count
                     .map(|count| format!("{count} applied MIO traits"));
@@ -2442,7 +2756,7 @@ fn configure_main_window(
                         if let Some(role_el) = find_direct(root, "dropdown_tank_roles/role_text") {
                             tooltips.insert(
                                 role_el.path.clone(),
-                                GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
+                                GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![format!(
                                         "Tank role could not be determined from witnessed classification for '{}'.",
                                         data.equipment_key
                                     )] },
@@ -2451,6 +2765,7 @@ fn configure_main_window(
                     }
                 }
                 disable_by_name(instance, root, "dropdown_tank_roles/expand_button");
+                dropdown.configure(root, instance);
 
                 if let Some(preview_box) = find_direct(root, "border_container") {
                     tooltips.insert(
@@ -2489,7 +2804,7 @@ fn configure_main_window(
                         if let Some(role_el) = find_direct(root, "plane_role/role_text") {
                             tooltips.insert(
                                 role_el.path.clone(),
-                                GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
+                                GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![format!(
                                         "Plane role could not be determined from witnessed classification for '{}'.",
                                         data.equipment_key
                                     )] },
@@ -2526,6 +2841,7 @@ fn configure_main_window(
                 } => {
                     if let Some((upgrade_key, maybe_level)) = entries.get(slot_idx) {
                         let label = loc_or(localisation, upgrade_key);
+                        stepper_links(root, &container_name, data.editing.steps.get(&upgrade_key.to_ascii_lowercase()), Some(&mut *instance), tooltips, None);
                         set_text_by_name(
                             instance,
                             root,
@@ -2654,6 +2970,8 @@ fn configure_main_window(
 }
 
 struct SubWindowContext<'a> {
+    dropdown: &'a roles::Dropdown<'a>,
+    picking: &'a picker::Picking<'a>,
     data: &'a EquipmentDesignData,
     equipment_db: &'a Database,
     resource_db: &'a ResourceDatabase,
@@ -2677,6 +2995,8 @@ fn compose_sub_windows(
     ctx: SubWindowContext<'_>,
 ) -> Result<(), GameWindowError> {
     let SubWindowContext {
+        dropdown,
+        picking,
         data,
         equipment_db,
         resource_db,
@@ -2699,6 +3019,8 @@ fn compose_sub_windows(
                     configure_blueprint(bp_root, instance, &data.fitted_modules);
                 })?;
                 plan.sub_windows.push(ComposedSubWindow {
+                    labels: Default::default(),
+                    views: Default::default(),
                     before_part: holder.before,
                     parts: holder.place([0, 0], &bp_layout),
                     regions: Vec::new(),
@@ -2724,9 +3046,17 @@ fn compose_sub_windows(
             slot_root,
             resources,
             localisation,
-            (data, equipment_db),
+            (data, equipment_db, picking),
             plan,
         )?;
+        if let RecordedUpgrades::Available { entries, .. } = &data.upgrades {
+            for (slot_idx, (key, _)) in entries.iter().enumerate() {
+                let container = format!("equipment_modules/equipment_upgrade_{slot_idx}");
+                stepper_links(root, &container, data.editing.steps.get(&key.to_ascii_lowercase()), None, &mut BTreeMap::new(), Some(&mut plan.view_links));
+            }
+        }
+        picking.compose(plan, main_layout, root, guis, resources, localisation)?;
+        dropdown.compose(plan, main_layout, root, guis, resources, localisation)?;
 
         let stat_root = guis.template(b"stat_entry").ok_or_else(|| {
             GameWindowError::refused(
@@ -2736,6 +3066,7 @@ fn compose_sub_windows(
         let columns = build_stat_columns(
             data.kind,
             &data.stats,
+            data.figures.clone(),
             data.manpower,
             data.design_state_reason.as_deref(),
         );
@@ -2805,7 +3136,14 @@ fn compose_sub_windows(
                 &mut sub_tooltips,
             );
         })?;
+        let mut views = BTreeMap::new();
+        for child in sub_root.children.iter().filter(|child| child.kind == Kind::Container) {
+            let name = element_name(child);
+            stepper_links(sub_root, name, data.editing.steps.get(&name.to_ascii_lowercase()), None, &mut BTreeMap::new(), Some(&mut views));
+        }
         plan.sub_windows.push(ComposedSubWindow {
+            labels: Default::default(),
+            views,
             before_part: holder.before,
             parts: holder.place([0, 0], &sub_layout),
             regions: holder.place_regions([0, 0], &sub_layout.regions),
@@ -2831,6 +3169,7 @@ fn compose_sub_windows(
         let columns = build_stat_columns(
             data.kind,
             &data.stats,
+            data.figures.clone(),
             data.manpower,
             data.design_state_reason.as_deref(),
         );
@@ -2891,6 +3230,8 @@ fn compose_unknown_auto_upgrade(
             .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),
         ] };
     plan.sub_windows.push(ComposedSubWindow {
+        labels: Default::default(),
+        views: Default::default(),
         before_part: root_holder.before,
         parts: root_holder.place(pos, &na_layout),
         regions: Vec::new(),
@@ -2901,6 +3242,7 @@ fn compose_unknown_auto_upgrade(
         tooltip_overrides: BTreeMap::new(),
     });
     plan.extra_regions.push(GameWindowRegion {
+        label: None,
         path: check.path.clone(),
         rect: [
             root_holder.origin[0] + pos[0] as f32,
@@ -2997,7 +3339,7 @@ fn compose_module_slots(
     slot_root: &Element,
     resources: &dyn Resources,
     localisation: &Localisation,
-    (data, equipment_db): (&EquipmentDesignData, &Database),
+    (data, equipment_db, picking): (&EquipmentDesignData, &Database, &picker::Picking<'_>),
     plan: &mut ComposedPlan,
 ) -> Result<(), GameWindowError> {
     let modules_container = find_direct(root, "equipment_modules").ok_or_else(|| {
@@ -3102,7 +3444,6 @@ fn compose_module_slots(
         DesignerKind::Upgrade(_) => Vec::new(),
     };
 
-    let empty_slot_body = loc_or(localisation, "EQUIPMENT_DESIGNER_SLOT_EMPTY_TOOLTIP");
     let locked_slot_title = loc_or(localisation, "EQUIPMENT_DESIGNER_MODULE_SLOT_NOT_AVAILABLE");
 
     let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);
@@ -3119,14 +3460,8 @@ fn compose_module_slots(
                 slot,
                 module,
                 sprite,
-            } => (
-                sprite.as_str(),
-                GameWindowTooltip { title: loc_or(localisation, module), body: Some(loc_or(localisation, slot)), detail: None, missing: Vec::new() },
-            ),
-            SlotIcon::Empty { slot, sprite } => (
-                sprite.as_str(),
-                GameWindowTooltip { title: loc_or(localisation, slot), body: Some(empty_slot_body.clone()), detail: None, missing: Vec::new() },
-            ),
+            } => (sprite.as_str(), picking.slot_tooltip(localisation, slot, Some(module))),
+            SlotIcon::Empty { slot, sprite } => (sprite.as_str(), picking.slot_tooltip(localisation, slot, None)),
             SlotIcon::Unknown {
                 slot,
                 sprite,
@@ -3150,10 +3485,16 @@ fn compose_module_slots(
             }
         })?;
         let mut overrides = BTreeMap::new();
+        let mut views = BTreeMap::new();
         if let Some(button) = find_direct(slot_root, "btn_module_slot") {
             overrides.insert(button.path.clone(), tooltip);
+            if let SlotIcon::Fitted { slot, .. } | SlotIcon::Empty { slot, .. } = &icon {
+                views.insert(button.path.clone(), data.editing.edit.opening(slot).view());
+            }
         }
         plan.sub_windows.push(ComposedSubWindow {
+            labels: Default::default(),
+            views,
             before_part: holder.before,
             parts: holder.place(position, &slot_layout),
             regions: holder.place_regions(position, &slot_layout.regions),
@@ -3251,6 +3592,7 @@ fn configure_upgrade_view(
                 let name_lower = child_name.to_ascii_lowercase();
                 if let Some((upgrade_key, maybe_level)) = upgrade_map.get(&name_lower) {
                     let label = loc_or(localisation, upgrade_key);
+                    stepper_links(sub_root, child_name, data.editing.steps.get(&name_lower), Some(&mut *instance), tooltips, None);
                     set_text_by_name(
                         instance,
                         sub_root,
@@ -3486,6 +3828,8 @@ fn compose_stat_grid(
         overrides.insert(label_el.path.clone(), tooltip.clone());
         overrides.insert(val_el.path.clone(), tooltip);
         plan.sub_windows.push(ComposedSubWindow {
+            labels: Default::default(),
+            views: Default::default(),
             before_part: holder.before,
             parts: holder.place(place, &row_layout),
             regions: placed_regions,
@@ -3495,6 +3839,239 @@ fn compose_stat_grid(
             close_paths: Vec::new(),
             tooltip_overrides: overrides,
         });
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, Hash)]
+struct Editing {
+    edit: edit::Edit,
+    recorded: BTreeMap<String, String>,
+    recorded_levels: BTreeMap<String, u8>,
+    recorded_flags: u64,
+    steps: BTreeMap<String, (Option<String>, Result<String, String>)>,
+    unlocked: Option<Result<Vec<String>, String>>,
+    refused: Option<String>,
+}
+
+fn recorded_fit(modules: &RecordedModules) -> BTreeMap<String, String> {
+    match modules {
+        RecordedModules::Available { slots, .. } => slots
+            .iter()
+            .filter_map(|(slot, fitted)| match fitted {
+                FittedSlot::Resolved(module) => Some((slot.clone(), module.module.clone())),
+                FittedSlot::Unresolved { .. } => None,
+            })
+            .collect(),
+        RecordedModules::Unavailable(_) => BTreeMap::new(),
+    }
+}
+
+struct EditInputs<'a> {
+    frame: &'a DecodedFrame,
+    definition: &'a VariantDefinitionRow,
+    design_state: Option<&'a VariantDesignState>,
+    lexical: &'a [LexicalTokenRow],
+    equipment: &'a Equipment,
+    equipment_db: &'a Database,
+    layers: &'a ResolvedLayers,
+    dlc_mask: Option<u32>,
+}
+
+fn cached_technologies(layers: &ResolvedLayers) -> Result<Arc<content_reader_military::technology::Catalog>, String> {
+    #[derive(Default)]
+    struct Cached(
+        content_reader_layers::content::diagnostics::Once<Result<Arc<content_reader_military::technology::Catalog>, String>>,
+    );
+    layers
+        .derived::<Cached>()
+        .0
+        .get_or_init(|| {
+            let names = content_reader_key_names::key_name_products::KeyNamesExt::key_names(layers).map_err(|error| error.to_string())?;
+            content_reader_military::technology::Catalog::read(layers, &names)
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        })
+        .clone()
+}
+
+fn country_links(frame: &DecodedFrame, link: u32) -> Result<Vec<u32>, String> {
+    let links = frame.complete::<tables::CountryLinks>().map_err(|error| error.to_string())?;
+    let slot = link_slot(links, link).ok_or_else(|| format!("The design's country (link {link}) is not in CountryLinks at this hour"))?;
+    Ok(links.iter().filter(|row| row.canonical_slot == slot).map(|row| row.id).collect())
+}
+
+fn researched_technologies(frame: &DecodedFrame, definition: &VariantDefinitionRow) -> Result<std::collections::BTreeSet<String>, String> {
+    let links = country_links(frame, definition.creator_link)?;
+    let researched: Vec<i32> = frame
+        .complete::<tables::ResearchTechnologies>()
+        .map_err(|error| format!("Researched technologies are missing at this hour: {error}"))?
+        .iter()
+        .filter(|row| row.researched != 0 && links.contains(&row.country))
+        .map(|row| row.database_index)
+        .collect();
+    let definitions = frame.complete::<tables::TechnologyDefinitions>().map_err(|error| format!("Technology definitions are missing at this hour: {error}"))?;
+    Ok(definitions
+        .iter()
+        .filter(|row| researched.contains(&row.database_index))
+        .map(|row| String::from_utf8_lossy(c_string(&row.id)).to_ascii_lowercase())
+        .collect())
+}
+
+fn unlocked_modules(inputs: &EditInputs<'_>) -> Result<Vec<String>, String> {
+    let EditInputs { frame, definition, lexical, layers, .. } = *inputs;
+    let links = country_links(frame, definition.creator_link)?;
+    for &link in &links {
+        match frame.unlocked_modules(link) {
+            replay_frame::equipment_modules::UnlockedModules::Recorded(row) => {
+                return row
+                    .unlocked
+                    .iter()
+                    .map(|&token| spell(lexical, token).map(|name| name.to_ascii_lowercase()).ok_or_else(|| format!("An unlocked module (token {token}) has no recorded spelling")))
+                    .collect();
+            }
+            replay_frame::equipment_modules::UnlockedModules::NotRecorded(replay_frame::equipment_modules::Missing::Unread(why)) => {
+                return Err(format!("The country's unlocked modules are missing at this hour: {why}"));
+            }
+            replay_frame::equipment_modules::UnlockedModules::NotRecorded(_) => {}
+        }
+    }
+    let researched = researched_technologies(frame, definition)?;
+    let ids = researched.iter().map(String::as_bytes);
+    let catalog = cached_technologies(layers)?;
+    let from_research = edit::unlocked_from_technologies(ids, &catalog)?;
+    let designs: Vec<u64> = frame
+        .complete::<tables::VariantDefinitions>()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|row| links.contains(&row.creator_link))
+        .map(|row| row.id)
+        .collect();
+    let fitted = frame
+        .complete::<tables::VariantModules>()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|row| row.definition_active != 0 && designs.binary_search(&row.variant).is_ok())
+        .filter_map(|row| spell(lexical, row.definition_token))
+        .map(|name| name.to_ascii_lowercase());
+    Ok(edit::joined(from_research, fitted))
+}
+
+fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditInputs<'_>) -> Result<(), String> {
+    let EditInputs { frame, definition, design_state, lexical, equipment, equipment_db, layers, dlc_mask } = *inputs;
+    let state = design_state.ok_or("The design's state is missing, so a changed design cannot be worked out")?;
+    match &data.fitted_modules {
+        RecordedModules::Unavailable(reason) => return Err(reason.clone()),
+        RecordedModules::Available { unattributed_unresolved: Some(reason), .. } => return Err(reason.clone()),
+        RecordedModules::Available { slots, .. } => {
+            if let Some((_, FittedSlot::Unresolved { reason, .. })) = slots.iter().find(|(slot, fitted)| matches!(fitted, FittedSlot::Unresolved { .. }) && !editing.edit.fit.contains_key(*slot)) {
+                return Err(reason.clone());
+            }
+        }
+    }
+    let modules: Vec<(String, String)> = data
+        .module_slots
+        .iter()
+        .filter_map(|(slot, _)| editing.edit.module(slot, editing.recorded.get(slot).map(String::as_str)).map(|module| (slot.clone(), module.to_owned())))
+        .collect();
+    let upgrades: Vec<(String, u8)> = match &data.upgrades {
+        RecordedUpgrades::Available { entries, unresolved_reason: None } => entries
+            .iter()
+            .map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level)).ok_or("An upgrade level is missing"))
+            .collect::<Result<_, _>>()?,
+        RecordedUpgrades::Available { unresolved_reason: Some(why), .. } => return Err(why.clone()),
+        RecordedUpgrades::Unavailable { reason, .. } => return Err(reason.clone()),
+    };
+    let mut bonuses = Vec::new();
+    if !state.bonus_sources.is_empty() || !state.named_sources.is_empty() {
+        let snapshots = frame.complete::<tables::VariantBonusSnapshots>().map_err(|error| format!("The design's bonuses are missing at this hour: {error}"))?;
+        for id in state.bonus_sources.iter().chain(&state.named_sources) {
+            let source = snapshots.iter().find(|row| row.id == *id).ok_or_else(|| format!("The design's bonus {id} is missing"))?;
+            bonuses.extend(source.source.stats.iter().map(|entry| (entry.index as usize, entry.value)));
+        }
+    }
+    let mut organisation = Vec::new();
+    for entry in &state.design_team_bonus {
+        let name = spell(lexical, entry.index).ok_or_else(|| format!("The design team's bonus {} has no recorded spelling", entry.index))?;
+        let index = stat_index(name.to_ascii_lowercase().as_bytes()).ok_or_else(|| format!("The design team's bonus {name} is not an equipment stat"))?;
+        organisation.push((index, entry.value));
+    }
+    let plane_mask = engine_executable::native_values::equipment_type::PLANE_MASK;
+    let plane = definition.classifier_flags & plane_mask != 0;
+    let defines = defines::for_layers(layers).map_err(|error| error.to_string())?;
+    let modular = dlc_mask.map(content_reader_key_names::equipment::modular_categories).transpose()?.unwrap_or(0);
+    let thrust_agility = if definition.classifier_flags & modular & plane_mask != 0 {
+        Some(defines.fixed5("NAir", "THRUST_WEIGHT_AGILITY_FACTOR").map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let max_resources = defines.fixed5("NProduction", "MAX_EQUIPMENT_RESOURCES_NEED").map_err(|error| error.to_string())? / 100_000;
+    let names: Vec<String> = modules.iter().map(|(_, module)| module.clone()).collect();
+    let composed = edit::compose(&edit::Parts {
+        database: equipment_db,
+        equipment,
+        bonuses: &bonuses,
+        organisation: &organisation,
+        upgrades: &upgrades,
+        modules: &names,
+        plane,
+        thrust_agility,
+        max_resources: usize::try_from(max_resources).unwrap_or(0),
+    })?;
+    let stats = composed.stats;
+    let sub_unit = matches!(data.kind, DesignerKind::Tank | DesignerKind::Plane);
+    data.stats = RecordedStats::Available {
+        values: VariantStatsRow::LANE_STATS.map(|index| Some(stats[index as usize])),
+        residuals: if sub_unit { BTreeMap::new() } else { stats.iter().copied().enumerate().collect() },
+    };
+    data.build_cost = Some(stats[content_reader_script::equipment_stats::BUILD_COST_IC_STAT]);
+    let token = |name: &str| lexical.iter().find(|row| c_string(&row.literal).eq_ignore_ascii_case(name.as_bytes())).map(|row| row.token);
+    data.build_resources = Some(
+        composed
+            .resources
+            .iter()
+            .map(|(name, amount)| RecordedResource { key: Some(name.clone()), token: token(name).unwrap_or(0), amount: *amount })
+            .collect(),
+    );
+    let own_manpower = equipment.manpower.clone().or_else(|| equipment.archetype.and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.manpower.clone()));
+    let manpower = own_manpower.unwrap_or(Ok(0))?
+        + modules.iter().filter_map(|(_, module)| equipment_db.module_design(module).and_then(|design| design.manpower.clone())).collect::<Result<Vec<i64>, String>>()?.iter().sum::<i64>();
+    data.manpower = i32::try_from(manpower / 100_000).ok();
+    if let RecordedModules::Available { slots, .. } = &mut data.fitted_modules {
+        for (slot, module) in &editing.edit.fit {
+            match module {
+                Some(module) => {
+                    let design = equipment_db.module_design(module);
+                    let lower = |bytes: Option<&[u8]>| bytes.map(|bytes| String::from_utf8_lossy(bytes).to_ascii_lowercase()).unwrap_or_default();
+                    slots.insert(
+                        slot.clone(),
+                        FittedSlot::Resolved(FittedModule { module: module.clone(), category: lower(design.map(|d| d.category.as_slice())), gui_category: lower(design.map(|d| d.gui_category.as_slice())) }),
+                    );
+                }
+                None => {
+                    slots.remove(slot);
+                }
+            }
+        }
+    }
+    if matches!(data.kind, DesignerKind::Tank | DesignerKind::Plane) {
+        let definition = &VariantDefinitionRow { classifier_flags: data.category_mask, ..definition.clone() };
+        let mut edited = state.clone();
+        edited.stat_cache = stats.iter().enumerate().map(|(index, &value)| game_base::equipment::VariantStatEntry { index: index as u32, value }).collect();
+        edited.mission_stats.clear();
+        let rows: Vec<VariantModuleRow> = modules
+            .iter()
+            .enumerate()
+            .map(|(at, (slot, module))| VariantModuleRow { variant: definition.id, source_ordinal: at as u32, slot: token(slot).unwrap_or(0), definition_token: token(module).unwrap_or(0), definition_active: 1 })
+            .collect();
+        data.figures = match frame.complete::<tables::SubunitDesigns>() {
+            Ok(designs) => subunit_figures(
+                data.kind,
+                SubunitInputs { definition, design_state: Some(&edited), designs, modules: &rows, lexical, equipment_db, lanes: Some(VariantStatsRow::LANE_STATS.map(|index| Some(stats[index as usize]))) },
+                layers,
+            ),
+            Err(_) => None,
+        };
     }
     Ok(())
 }

@@ -4889,6 +4889,7 @@ fn waits(target: &Path, campaign: &str) -> Option<Value> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitingCampaign {
     pub campaign: String,
+    pub recovered: bool,
     pub target: PathBuf,
     pub hours: Option<u64>,
     pub first_hour: Option<i32>,
@@ -5211,6 +5212,7 @@ pub fn waiting_campaigns(session: &Path) -> Vec<WaitingCampaign> {
         .filter_map(|entry| {
             Some(WaitingCampaign {
                 campaign: entry["campaign"].as_str()?.to_owned(),
+                recovered: completed["recovered"] == true,
                 target: target.clone(),
                 hours: entry["hours"].as_u64(),
                 first_hour: hour(&entry["first_hour"]),
@@ -6069,6 +6071,7 @@ mod tests {
         let (output, target, session, _events) = orphaned_session(&recorded_root, pid, start);
         let pass = end_abandoned_sessions(&output);
         assert!(pass.errors.is_empty(), "{:?}", pass.errors);
+        assert!(waiting_campaigns(&session).iter().any(|row| row.campaign == campaign && row.recovered));
         assert_eq!(replay_io::unsaved(&target, campaign).unwrap().unwrap().hours, 3);
         assert!(replay_io::written_campaigns(&session).unwrap().is_empty());
         let finalize = |session: &Path, folder: &Path| {

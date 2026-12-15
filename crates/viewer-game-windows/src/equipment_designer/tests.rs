@@ -36,6 +36,7 @@ fn inputs<'a>(
         design_state: None,
         design_state_reason: None,
         stats_row: None,
+        figures: None,
         stats: RecordedStats::MissingRow {
             residuals: no_residuals(),
         },
@@ -184,16 +185,16 @@ fn stat_columns_distinguish_recorded_values_from_not_recorded_rows() {
         values,
         residuals: no_residuals(),
     };
-    let ship = build_stat_columns(DesignerKind::Ship, &recorded, Some(300), None);
+    let ship = build_stat_columns(DesignerKind::Ship, &recorded, None, Some(300), None);
     assert_eq!(ship.base[0].value, None);
     assert_eq!(ship.base[1].value, None);
-    assert!(ship.base[1].detail.is_some());
+    assert!(ship.base[1].detail.is_none(), "a stat the recording lacks is a dash with no explanation");
     assert_eq!(ship.base[4].value.as_deref(), Some("85.0%"));
     assert_eq!(ship.base[6].value.as_deref(), Some("300"));
     assert_eq!(ship.misc[0].value.as_deref(), Some("8.00"));
     assert!(ship.combat.iter().all(|line| line.value.is_none()));
 
-    let tank = build_stat_columns(DesignerKind::Tank, &recorded, None, None);
+    let tank = build_stat_columns(DesignerKind::Tank, &recorded, None, None, None);
     assert_eq!(tank.base[0].value.as_deref(), Some("35.0 km/h"));
     assert_eq!(tank.base[1].value.as_deref(), Some("85.0%"));
 
@@ -202,21 +203,17 @@ fn stat_columns_distinguish_recorded_values_from_not_recorded_rows() {
         &recorded,
         None,
         None,
+        None,
     );
     assert_eq!(classic_naval.base[0].label_key, "STAT_NAVY_MAXIMUM_SPEED");
     assert_eq!(classic_naval.base[0].value, None);
-    assert!(
-        classic_naval.base[0]
-            .detail
-            .as_deref()
-            .is_some_and(|d| d.contains("Not recorded"))
-    );
+    assert!(classic_naval.base[0].detail.is_none(), "a stat the recording lacks has no explanation");
 
     let unavailable = RecordedStats::Unavailable {
         reason: "table truncated".to_owned(),
         residuals: no_residuals(),
     };
-    let missing_all = build_stat_columns(DesignerKind::Plane, &unavailable, None, None);
+    let missing_all = build_stat_columns(DesignerKind::Plane, &unavailable, None, None, None);
     assert!(missing_all.base.iter().all(|line| line.value.is_none()));
     assert!(
         missing_all.base[0]
@@ -383,6 +380,7 @@ fn extract_design_data_preserves_missing_tables_and_withheld_cost() {
         design_state: Some(&design_state_with_cost),
         design_state_reason: None,
         stats_row: Some(&stats_row),
+        figures: None,
         stats: RecordedStats::Available {
             values: stats_values,
             residuals: no_residuals(),
@@ -425,6 +423,7 @@ fn extract_design_data_preserves_missing_tables_and_withheld_cost() {
         design_state: None,
         design_state_reason: Some("Not recorded".to_owned()),
         stats_row: None,
+        figures: None,
         stats: RecordedStats::MissingRow {
             residuals: no_residuals(),
         },
@@ -479,6 +478,7 @@ fn compose_module_slots_refuses_when_mod_slots_exceed_window_markers() {
         design_state: None,
         design_state_reason: None,
         stats_row: None,
+        figures: None,
         stats: RecordedStats::MissingRow {
             residuals: no_residuals(),
         },
@@ -494,7 +494,7 @@ fn compose_module_slots_refuses_when_mod_slots_exceed_window_markers() {
         slot_root,
         &resources,
         &Localisation::default(),
-        (&data, &db),
+        (&data, &db, &picker::Picking { data: &data, equipment: None, database: &db, xp: None }),
         &mut plan,
     )
     .unwrap_err();
@@ -507,6 +507,8 @@ fn roles_resources_and_missing_inputs_never_guess() {
     content_reader_script::test_game::enter();
     let loc = localisation(&[
         ("tank_designer_anti_tank", "Synthetic role AT"),
+        ("tank_designer_light_tank_chassis", "Synthetic Light Tank"),
+        ("armor", "Armor technology"),
         ("plane_designer_cas", "Synthetic role CAS"),
         ("custom_ore", "Custom Ore"),
     ]);
@@ -515,6 +517,11 @@ fn roles_resources_and_missing_inputs_never_guess() {
     assert_eq!(
         resolve_tank_role_and_frame("medium_tank_chassis", td_mask, &loc),
         Some(("Synthetic role AT".to_owned(), None))
+    );
+    assert_eq!(
+        resolve_tank_role_and_frame("light_tank_chassis", category_mask("armor").unwrap(), &loc),
+        Some(("Synthetic Light Tank".to_owned(), None)),
+        "a tank with no special role is named for its chassis, never for its technology category"
     );
     assert_eq!(
         resolve_tank_role_and_frame("custom_mod_mech_chassis", category_mask("armor").unwrap(), &loc),
@@ -532,7 +539,7 @@ fn roles_resources_and_missing_inputs_never_guess() {
     let mut warnings = Vec::new();
     assert_eq!(
         format_resources_text(None, &empty_resources, &loc, &mut warnings),
-        "\u{2014}"
+        ""
     );
     let bill = vec![
         RecordedResource {
@@ -548,7 +555,7 @@ fn roles_resources_and_missing_inputs_never_guess() {
     ];
     assert_eq!(
         format_resources_text(Some(&bill), &empty_resources, &loc, &mut warnings),
-        "3 Custom Ore 2 \u{2014}"
+        "3 Custom Ore 2"
     );
     assert_eq!(warnings.len(), 2);
     assert!(warnings[0].contains("custom_ore"));
@@ -666,7 +673,7 @@ fn a_named_bonus_designs_recorded_residual_stats_are_shown() {
             values: [None; 10],
             residuals: extract_unresolved_residuals(Some(&state), kind, &mut warnings),
         };
-        build_stat_columns(kind, &stats, None, None)
+        build_stat_columns(kind, &stats, None, None, None)
     };
     let ship = columns(DesignerKind::Ship);
     let classic = columns(DesignerKind::Upgrade(UpgradeDomain::Naval));
@@ -682,6 +689,122 @@ fn a_named_bonus_designs_recorded_residual_stats_are_shown() {
     test_game::enter();
     assert!(extract_unresolved_residuals(Some(&state), DesignerKind::Ship, &mut warnings).is_empty());
     assert_eq!(warnings.len(), 1);
+}
+
+fn subunit(scope: u32, token: u32, ordinal: u32, unlocked: bool, archetype: u32, stats: &[(usize, i64)]) -> SubunitDesignRow {
+    let mut block = vec![0; VariantStatsRow::BASE_STAT_COUNT];
+    for &(index, value) in stats {
+        block[index] = value;
+    }
+    SubunitDesignRow {
+        scope,
+        token,
+        design: replay_data::rows::SubunitDesign {
+            stats: block,
+            types: 0b10,
+            requirements: vec![replay_data::rows::LocalSubunitRequirement { archetype_token: archetype, amount_raw: 6_000_000 }],
+            ..Default::default()
+        },
+        listing: Recorded::Value(replay_data::rows::SubunitListing { ordinal, unlocked, module_needs: Vec::new() }),
+    }
+}
+
+#[test]
+fn a_tank_shows_hp_and_supply_use_of_its_countrys_first_unlocked_matching_subunit() {
+    let db = test_database();
+    let layers = ResolvedLayers::from_folders(&[]).unwrap();
+    let definition = VariantDefinitionRow { id: 9, creator_link: 4, archetype_token: 70, classifier_flags: 0b10, ..Default::default() };
+    let state = VariantDesignState {
+        stat_cache: vec![
+            VariantStatEntry { index: 0x3d, value: 50_000 },
+            VariantStatEntry { index: 0x0b, value: 0 },
+        ],
+        ..VariantDesignState::default()
+    };
+    let light_armor = [(0x3d, 200_000), (0x0b, 22_000)];
+    let mut designs = vec![
+        subunit(SubunitDesignRow::GLOBAL, 11, 1, true, 70, &[(0x3d, 900_000)]),
+        subunit(4, 10, 2, true, 70, &[(0x3d, 100_000)]),
+        subunit(4, 11, 0, false, 70, &[(0x3d, 700_000)]),
+        subunit(4, 12, 1, true, 70, &light_armor),
+        subunit(5, 13, 0, true, 70, &[(0x3d, 800_000)]),
+    ];
+    let composed_figures = |designs: &[SubunitDesignRow], state: &VariantDesignState| {
+        subunit_figures(DesignerKind::Tank, SubunitInputs { definition: &definition, design_state: Some(state), designs, modules: &[], lexical: &[], equipment_db: &db, lanes: None }, &layers)
+    };
+    let figures = |designs: &[SubunitDesignRow], state: &VariantDesignState| composed_figures(designs, state).map(|figures| SubunitFigures { composed: BTreeMap::new(), ..figures });
+    assert_eq!(
+        figures(&designs, &state),
+        Some(SubunitFigures { max_strength: Some(350_000), supply_consumption: Some(22_000), ..Default::default() }),
+        "the creator's own list, in list order, skipping a locked copy: 2 + (1 + 2) x 0.5 and 0.22"
+    );
+    let columns = build_stat_columns(DesignerKind::Tank, &RecordedStats::MissingRow { residuals: no_residuals() }, figures(&designs, &state), None, None);
+    assert_eq!((columns.base[2].value.as_deref(), columns.base[3].value.as_deref()), (Some("3.5"), Some("0.22")));
+    assert!(columns.base[2].detail.is_none() && columns.base[3].detail.is_none());
+    let soft = stat_index(b"soft_attack").unwrap();
+    let mut armed = state.clone();
+    armed.stat_cache.push(VariantStatEntry { index: soft as u32, value: 1_250_000 });
+    let shown = build_stat_columns(DesignerKind::Tank, &RecordedStats::MissingRow { residuals: no_residuals() }, composed_figures(&designs, &armed), None, None);
+    let soft_line = shown.combat.iter().find(|line| line.label_key == "STAT_ARMY_SOFT_ATTACK").unwrap();
+    assert_eq!(soft_line.value.as_deref(), Some("12.5"), "a design with no named bonus shows each stat line as the game's designer composes it");
+    let mut fast = designs.clone();
+    fast[3].design.stats[0x3e] = 10_000;
+    let mut lanes = [None; 10];
+    lanes[VariantStatsRow::MAXIMUM_SPEED] = Some(600_000);
+    let doctrine = subunit_figures(DesignerKind::Tank, SubunitInputs { definition: &definition, design_state: Some(&state), designs: &fast, modules: &[], lexical: &[], equipment_db: &db, lanes: Some(lanes) }, &layers);
+    let columns = build_stat_columns(DesignerKind::Tank, &RecordedStats::Available { values: lanes, residuals: no_residuals() }, doctrine, None, None);
+    assert_eq!(columns.base[0].value.as_deref(), Some("6.6 km/h"), "a recorded lane stat takes the sub-unit's modifier too, as a doctrine's +10% speed shows in the game's designer");
+    let flame = build_stat_columns(DesignerKind::Tank, &RecordedStats::MissingRow { residuals: no_residuals() }, Some(SubunitFigures { max_strength: Some(25_000), supply_consumption: Some(2_500), ..Default::default() }), None, None);
+    assert_eq!((flame.base[2].value.as_deref(), flame.base[3].value.as_deref()), (Some("0.2"), Some("0.02")), "the game's formatter cuts to the shown decimals: 0.025 shows 0.02, as a flame tank's Supply Use does in game");
+
+    designs.retain(|row| row.scope != 4 || row.token == 11);
+    assert_eq!(
+        figures(&designs, &state),
+        Some(SubunitFigures { max_strength: Some(50_000), supply_consumption: Some(0), ..Default::default() }),
+        "no unlocked sub-unit takes the design: the design's own figures"
+    );
+    designs[1].listing = Recorded::NotRecorded;
+    assert_eq!(figures(&designs, &state), None, "a recording made before the sub-unit lists were recorded");
+    let plain = build_stat_columns(DesignerKind::Tank, &RecordedStats::MissingRow { residuals: no_residuals() }, None, None, None);
+    assert_eq!((plain.base[2].value.as_ref(), plain.base[2].detail.as_ref()), (None, None), "the plain state, with no note");
+}
+
+#[test]
+fn a_plane_shows_supply_use_as_its_subunits_wing_size_times_the_air_supply_need_factor() {
+    content_reader_script::test_game::enter();
+    let dir = std::env::temp_dir().join(format!("battleplan-plane-supply-test-{}", uuid::Uuid::new_v4()));
+    let units = dir.join("common").join("units");
+    fs::create_dir_all(units.join("equipment")).unwrap();
+    fs::create_dir_all(dir.join("common").join("defines")).unwrap();
+    fs::write(
+        units.join("equipment").join("air.txt"),
+        b"equipments = { small_plane_airframe = { is_archetype = yes type = fighter } cv_small_plane_airframe = { is_archetype = yes type = fighter carrier_capable = yes } }",
+    )
+    .unwrap();
+    fs::write(
+        units.join("air.txt"),
+        b"sub_units = { fighter = { type = fighter need = { small_plane_airframe = 1 } land_air_wing_size = 100 } cv_fighter = { type = fighter need = { cv_small_plane_airframe = 1 } carrier_air_wing_size = 10 land_air_wing_size = 100 } }",
+    )
+    .unwrap();
+    fs::write(dir.join("common").join("defines").join("00_defines.lua"), b"NDefines = { NAir = { SUPPLY_NEED_FACTOR = 0.36 } }").unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&dir, &[][..])]).unwrap();
+    let db = Database::load(&layers).unwrap();
+    let lexical = [
+        LexicalTokenRow { token: 21, literal: b"fighter".to_vec() },
+        LexicalTokenRow { token: 22, literal: b"cv_fighter".to_vec() },
+    ];
+    let designs = [subunit(4, 21, 0, true, 70, &[]), subunit(4, 22, 1, true, 71, &[])];
+    let supply = |archetype_token: u32| {
+        let definition = VariantDefinitionRow { id: 9, creator_link: 4, archetype_token, classifier_flags: 0b10, ..Default::default() };
+        subunit_figures(DesignerKind::Plane, SubunitInputs { definition: &definition, design_state: None, designs: &designs, modules: &[], lexical: &lexical, equipment_db: &db, lanes: None }, &layers)
+    };
+    assert_eq!(supply(70), Some(SubunitFigures { max_strength: None, supply_consumption: Some(36_000), ..Default::default() }), "a land wing of 100 at 0.36 per 100 planes");
+    assert_eq!(supply(71).and_then(|figures| figures.supply_consumption), Some(3_600), "a carrier-capable airframe uses its carrier wing size");
+    assert_eq!(supply(72).and_then(|figures| figures.supply_consumption), Some(0), "no sub-unit takes the design");
+    let columns = build_stat_columns(DesignerKind::Plane, &RecordedStats::MissingRow { residuals: no_residuals() }, supply(70), None, None);
+    let line = columns.base.iter().chain(&columns.combat).chain(&columns.misc).find(|line| line.label_key == "STAT_ARMY_SUPPLY_CONSUMPTION").unwrap();
+    assert_eq!((line.value.as_deref(), line.detail.as_deref()), (Some("0.36"), None));
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -790,7 +913,7 @@ fn hidden(layout: &Layout, name: &str) -> bool {
 }
 
 #[test]
-fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_editing_control_is_drawn() {
+fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_only_the_design_steps_are_drawn() {
     content_reader_script::test_game::enter();
     let db = test_database();
     let tank = db.named("light_tank_chassis_1").unwrap();
@@ -841,6 +964,8 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_ed
                 &loc,
                 instance,
                 MainWindowContext {
+                    dropdown: &roles::Dropdown { data, roles: Vec::new() },
+                    picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None },
                     data,
                     resource_db: &resource_db,
                     equipment_icon: &ResolvedEquipmentIcon::NoneExpected,
@@ -858,8 +983,11 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_ed
     assert_eq!(unknown.auto_upgraded, None);
     let layout = lay_out(&unknown);
     assert!(hidden(&layout, "auto_upgraded_checkbox_button"));
-    for control in ["save_button", "btn_inc", "btn_dec", "experience_bg", "experience", "refit_cost"] {
-        assert!(hidden(&layout, control), "{control} edits a design, which a replay never does, so it is not drawn");
+    for control in ["save_button", "experience_bg", "experience", "refit_cost"] {
+        assert!(hidden(&layout, control), "{control} would change the game rather than the design, so it is not drawn");
+    }
+    for control in ["btn_inc", "btn_dec"] {
+        assert!(!hidden(&layout, control), "{control} steps an upgrade in the window, as the game's does");
     }
     assert!(hidden(&layout, "design_team_button"), "a design with no design company draws no empty slot inviting one to be assigned");
     let mut plan = ComposedPlan::default();
@@ -918,7 +1046,7 @@ fn the_upgrade_designer_shows_an_assigned_design_company_and_no_empty_slot_witho
                 &resources,
                 &loc,
                 instance,
-                MainWindowContext { data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
+                MainWindowContext { dropdown: &roles::Dropdown { data, roles: Vec::new() }, picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None }, data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
                 &mut tooltips,
             );
         })
@@ -1087,3 +1215,5 @@ fn the_cached_frame_changes_with_the_selected_icon() {
         fingerprint_frame(&data, &sprite("GFX_icon_fascist"))
     );
 }
+
+

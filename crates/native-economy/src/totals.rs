@@ -404,7 +404,7 @@ impl Fold for Totals {
         if let Some(why) = at.try_holders().and_then(|h| h.holding().refused()) {
             let why = why.to_owned();
             let ids = self.lower_all(at.hour, &why);
-            self.refused = Some(why);
+            self.refused = Some(why.to_string());
             if std::mem::take(&mut self.rebuilding) {
                 self.emit();
             } else if !ids.is_empty() {
@@ -621,14 +621,14 @@ pub fn ic_between(end: &Value, start: Option<&Value>) -> Value {
     }
 }
 
-pub fn side_state<'a>(side: Option<&'a views::Side>, what: &str) -> Result<&'a State, String> {
+pub fn side_state<'a>(side: Option<&'a views::Side>, what: &str) -> Result<&'a State, widget_data::missing::Missing> {
     match side {
         Some(views::Side::Read(state)) => match &state.missing {
-            Some(why) => Err(why.to_string()),
+            Some(why) => Err(why.clone()),
             None => Ok(state),
         },
-        Some(views::Side::Without(why)) => Err(why.to_string()),
-        None => Err(format!("This view reads no {what} at this hour")),
+        Some(views::Side::Without(why)) => Err(why.clone()),
+        None => Err(format!("This view reads no {what} at this hour").into()),
     }
 }
 
@@ -639,8 +639,8 @@ pub struct Period<'a> {
 }
 
 impl Period<'_> {
-    pub fn of<'a>(beside: &views::Beside<'a>, dataset: &'static dataset::Descriptor, since: Option<i32>, until: Option<i32>) -> Result<Period<'a>, String> {
-        let hour = until.ok_or_else(|| NO_END.to_owned())?;
+    pub fn of<'a>(beside: &views::Beside<'a>, dataset: &'static dataset::Descriptor, since: Option<i32>, until: Option<i32>) -> Result<Period<'a>, widget_data::missing::Missing> {
+        let hour = until.ok_or_else(|| widget_data::missing::Missing::whole(NO_END))?;
         let sides = beside.every(dataset);
         let end = side_state(sides.first().copied(), dataset.name)?;
         let start = match since {

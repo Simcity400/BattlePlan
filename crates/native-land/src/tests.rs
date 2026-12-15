@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Instance, Names, Registration, State};
-use replay_data::rows::{CharacterRow, LeaderBattleTotalRow, LeaderTraitDateRow, Recorded, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
+use replay_data::rows::{CharacterRow, LandCombatDetailsRow, LandCombatSideDetails, LeaderBattleTotalRow, LeaderTraitDateRow, NavalCombatDetailsRow, NavalCombatSideDetails, Recorded, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_data::model::{Cell, RowKey};
@@ -113,8 +113,41 @@ fn battle_counts_carry_across_a_load() {
     let career = dataset_fixtures::states(&missed, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
     let fought = cell(&career[&19], &one, "fought").value().cloned().unwrap();
     let day = widget_data::date::format_day;
-    let missed_words = format!("An hour on {} was not recorded, so anything in it is not counted. An hour on {} was read only in part, so anything in it may not be counted", day(9), day(10));
+    let missed_words = format!("An hour on {} was not recorded, so anything in it is not counted. An hour on {} was only partly recorded, so anything in it may not be counted", day(9), day(10));
     assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == missed_words), "hours missed at the load make the carried count a lower bound naming them: {fought:?}");
+}
+
+fn under_way(synthetic: &mut replay_journal::synthetic::Synthetic, land: [u64; 2], naval: [u64; 2]) {
+    let land_side = |commander| LandCombatSideDetails { commander, ..Default::default() };
+    let naval_side = |commander| NavalCombatSideDetails { commander, ..Default::default() };
+    snapshot(synthetic, TableId::LandCombatDetails, &[LandCombatDetailsRow { combat: 40, province: 7, sides: land.map(land_side), ..Default::default() }]);
+    snapshot(synthetic, TableId::NavalCombatDetails, &[NavalCombatDetailsRow { combat: 41, province: 8, sides: naval.map(naval_side), custom_sea: Some(Vec::new()), ..Default::default() }]);
+}
+
+#[test]
+fn a_battle_under_way_when_the_branch_began_is_fought_once_even_across_a_load() {
+    let recording = dataset::testing::recording_runs(&[(0, 10), (10, 10)], |synthetic, run, ordinal| {
+        let won = u32::from(run == 0 && ordinal >= 5);
+        write_leaders(synthetic, 30 + ordinal, LeaderBattleTotalRow { leader: handle(1), fought: 0, won, lost: 0 });
+        if run == 0 && ordinal < 5 || run == 1 && ordinal == 0 {
+            under_way(synthetic, [handle(1), handle(2)], [handle(3), 0]);
+        } else {
+            under_way(synthetic, [0, 0], [0, 0]);
+        }
+    });
+    let facts = Facts { names: Arc::new(names()), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 9), (1, 10, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() };
+    let (one, two, three) = (handle(1).to_string(), handle(2).to_string(), handle(3).to_string());
+    let career = dataset_fixtures::states(&campaign, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
+    let counts = |at: &State, key: &str| ["fought", "won", "lost"].map(|c| number(cell(at, key, c)));
+    assert_eq!(counts(&career[&0], &one), [1, 0, 0].map(whole), "a commander leading a battle when the branch began has fought it, though the recorder held it as the run's baseline");
+    assert_eq!(cell(&career[&0], &one, "fought").value().cloned(), Some(Value::known(Fixed::integer(1))), "and that count is whole");
+    assert_eq!(counts(&career[&9], &one), [1, 1, 0].map(whole), "so its won battle is one it fought");
+    assert_eq!(counts(&career[&19], &one), [1, 1, 0].map(whole), "a run after a load does not count again a battle the branch already counted");
+    assert_eq!(counts(&career[&0], &three)[0], whole(1), "naval battles too");
+    let choices = dataset_fixtures::states(&campaign, Registration::Chain(&crate::leader_choices::DATASET), &crate::leader_choices::LEADER_CHOICES.instance(crate::leader_choices::LEADER_CHOICES.defaults()));
+    assert_eq!(number(cell(&choices[&19], &one, "fought")), whole(1), "the commander chooser counts the same");
+    assert_eq!(number(cell(&choices[&0], &two, "fought")), whole(1));
 }
 
 #[test]
@@ -249,9 +282,10 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
         "the old Leaders switch, Generals by default"
     );
     let career_instance = crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults());
-    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army"), career_instance.clone()], "the commanders' table, and their careers for the battle counts");
+    let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army"), career_instance.clone(), countries.clone()], "the commanders' table, their careers for the battle counts, and the country names");
     let admirals = view.options([("leaders".to_owned(), OptionValue::Choice(Arc::from("navy")))]).unwrap();
-    assert_eq!(view.sources(&admirals).unwrap(), [force("navy"), career_instance.clone()], "Admirals reads the navy's commanders");
+    assert_eq!(view.sources(&admirals).unwrap(), [force("navy"), career_instance.clone(), countries], "Admirals reads the navy's commanders");
     let career = dataset_fixtures::states(&campaign, Registration::Chain(&crate::leader_career::DATASET), &career_instance);
     let sides = [views::Side::Read(Arc::new(state.clone())), views::Side::Read(Arc::new(career[&55].clone()))];
     let beside = views::Beside::new(view.reads, &sides);
@@ -267,6 +301,16 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
         other => panic!("{key} is a figure: {other:?}"),
     };
     assert_eq!((figure("fought"), figure("unresolved")), (whole(11), whole(4)), "fought as the career carries it, and unresolved is fought less won and lost (11 - 5 - 2)");
+    let flag_name = |model: &widget_models::table::TableModel| match model.rows().cell(first, model.column("country").unwrap()) {
+        TableCell::Flags(widget_models::table::FlagList::Listed(items, _)) => items[0].name.text().map(|t| t.as_str().to_owned()),
+        other => panic!("the country is a flag: {other:?}"),
+    };
+    let mut countries = widget_data::model::Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect());
+    let text = |s: &str| Cell::Text(TextValue::Known(widget_data::Text::new(s).unwrap()));
+    countries.push(RowKey::from("K00#0"), vec![text("Korr Republic"), Cell::Empty, Cell::Empty, text("K00")]).unwrap();
+    let named = [views::Side::Read(Arc::new(state.clone())), views::Side::Read(Arc::new(career[&55].clone())), views::Side::Read(Arc::new(dataset::testing::holders_of(&State::new(countries), 0)))];
+    let named = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::new(view.reads, &named), 55).unwrap();
+    assert_eq!(flag_name(&named).as_deref(), Some("Korr Republic"), "the flag is named as the country, never its tag (ADR 0301)");
     let unread = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::NONE, 55).unwrap();
     let first_unread = unread.rows().position(&RowKey::from(handle(1).to_string().as_str())).unwrap();
     assert!(matches!(unread.rows().cell(first_unread, unread.column("won").unwrap()), TableCell::Figure(f) if matches!(&f.value, Value::NotRecorded(_))), "without the careers the battle counts are not recorded, never zero");
@@ -524,7 +568,7 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
     assert_eq!(model.spec().sort, Some((u16::try_from(medals).unwrap(), widget_data::Direction::Descending)), "most decorated first");
     let one = model.rows().position(&RowKey::from("1")).unwrap();
     match model.rows().cell(one, model.column("division").unwrap()) {
-        TableCell::Who(who) => assert_eq!(who.note.as_ref().map(widget_data::Text::as_str), Some("Zed Rifles"), "template name is shown as the division's note"),
+        TableCell::Who(who) => assert_eq!(who.sub.as_ref().and_then(TextValue::text).map(widget_data::Text::as_str), Some("Zed Rifles"), "the template name always sits on the division's second line"),
         other => panic!("expected division who cell: {other:?}"),
     }
     match model.rows().cell(one, model.column("awards").unwrap()) {
@@ -534,9 +578,7 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
         }
         other => panic!("expected award icon strip: {other:?}"),
     }
-    let rundown: Vec<(String, String)> = model.rows().info(one).tips.iter().map(|t| (t.label.to_string(), format!("{:?}", t.figure))).collect();
-    assert_eq!(rundown.len(), 1, "the row's hover gives the award rundown: {rundown:?}");
-    assert!(rundown[0].0 == "Zorr Star" && rundown[0].1.contains("\u{d7}2"), "each award by name with how many times it was given: {rundown:?}");
+    assert!(model.rows().info(one).tips.is_empty(), "the awards are listed once, by the strip itself, each with how many times it was given");
     assert!(model.spec().warnings.iter().any(|w| w.contains("2 divisions")), "the table says how many divisions are not ranked: {:?}", model.spec().warnings);
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K02")]))]).unwrap();
     let model = program(view)(&only, at, &at.population, &beside, 30).unwrap();

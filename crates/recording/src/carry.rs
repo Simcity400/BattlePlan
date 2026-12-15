@@ -99,6 +99,22 @@ pub(crate) fn log_walk(ctx: &Ctx<'_>, placed: &Placed, info: &TableInfo) -> Resu
         index = before;
     }
     walk.stretches.reverse();
+    let tip = line.stretches.len() - 1;
+    let empty = |at: usize| line.stretches[at].first > line.stretches[at].last;
+    if placed.index + 1 == tip
+        && empty(tip)
+        && line.shown_from(tip) <= placed.hour
+        && let Some(join) = line.joins.iter().find(|join| join.child == line.stretches[tip].run)
+    {
+        let goes_on = match info.carry {
+            Carry::Local => false,
+            Carry::None => seeded(ctx, join, dataset_of(&info.title), AMENDED)?.is_some(),
+            Carry::Union | Carry::Add | Carry::Continue | Carry::Concatenate => true,
+        };
+        if goes_on {
+            walk.stretches.push(tip);
+        }
+    }
     Ok(walk)
 }
 
@@ -126,7 +142,8 @@ pub(crate) struct Plan {
 }
 
 fn group_first(placed: &Placed, run: RunId) -> Hour {
-    placed.line.line.stretches.iter().find(|stretch| stretch.run == run).map_or(Hour::MIN, |stretch| stretch.first)
+    let line = &placed.line.line;
+    line.stretches.iter().position(|stretch| stretch.run == run).map_or(Hour::MIN, |index| line.readings_from(index))
 }
 
 fn readable(standing: &Standing, through_dark: bool, held: &TableInfo) -> bool {
@@ -456,11 +473,12 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Pl
         for &index in &walk.stretches {
             let stretch = stretches[index];
             let last = stretch.last.min(at.hour);
-            if stretch.first > last {
+            let first = plan.placed.line.line.readings_from(index);
+            if first > last {
                 continue;
             }
             ctx.admit()?;
-            let born = ctx.inner.source.births(stretch.run, table, stretch.first..=last).map_err(|error| Refusal::from(unreadable(&error)))?;
+            let born = ctx.inner.source.births(stretch.run, table, first..=last).map_err(|error| Refusal::from(unreadable(&error)))?;
             rows.push((stretch, born));
         }
         return Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: Carried::Log { rows } });
@@ -494,26 +512,7 @@ fn cut(stretches: &[Stretch], walk: &[usize], run: RunId, hour: Hour) -> Hour {
 
 fn page(ctx: &Ctx<'_>, run: RunId, table: TableId, rows: Range<u64>, through: Hour) -> Result<(Vec<crate::LogRow>, Vec<Cell<'static>>, usize), Refusal> {
     ctx.admit()?;
-    let read = ctx.inner.source.log(run, table, rows).map_err(|error| Refusal::from(unreadable(&error)))?;
-    let columns = read.columns;
-    let mut cells = read.cells;
-    for amendment in read.amendments.iter().take_while(|amendment| amendment.hour <= through) {
-        if let Ok(index) = read.rows.binary_search_by_key(&amendment.row, |row| row.row)
-            && let Some(cell) = cells.get_mut(index * columns + usize::from(amendment.column))
-        {
-            *cell = amendment.cell.clone();
-        }
-    }
-    let mut kept_rows = Vec::with_capacity(read.rows.len());
-    let mut kept_cells = Vec::with_capacity(cells.len());
-    for (index, row) in read.rows.iter().enumerate() {
-        if row.born > through {
-            continue;
-        }
-        kept_rows.push(*row);
-        kept_cells.extend(cells[index * columns..(index + 1) * columns].iter().cloned());
-    }
-    Ok((kept_rows, kept_cells, columns))
+    ctx.inner.source.log_through(run, table, rows, through).map_err(|error| Refusal::from(unreadable(&error)))
 }
 
 fn number(cell: Option<&Cell<'static>>) -> Option<u64> {
@@ -539,6 +538,9 @@ pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, r
     let (_, held) = ctx.table(run, table)?;
     let through = cut(stretches, &walk.stretches, run, at.hour);
     let (rows, mut cells, columns) = page(ctx, run, table, rows, through)?;
+    if rows.is_empty() {
+        return Ok(LogAt { at: *at, run, standing: held.standing_at(through), columns, rows, cells });
+    }
     let mut later: Vec<RunId> = Vec::new();
     for &index in walk.stretches.iter().filter(|&&index| index > stretch) {
         let other = stretches[index].run;
@@ -555,6 +557,9 @@ pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, r
         }
         ctx.admit()?;
         let born = ctx.inner.source.births(other, amended.table, first..=through).map_err(|error| Refusal::from(unreadable(&error)))?;
+        if born.is_empty() {
+            continue;
+        }
         let (made, made_cells, width) = page(ctx, other, amended.table, born, through)?;
         for at in 0..made.len() {
             let row = &made_cells[at * width..(at + 1) * width];

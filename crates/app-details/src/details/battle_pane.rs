@@ -2,7 +2,7 @@ use game_model::land_battle::{ChartRun, FIXED5_DECIMALS};
 use native_world::battle_weather;
 use widget_data::{Fixed, Format};
 
-use crate::missing::DASH;
+use crate::missing::BLANK_VALUE;
 
 pub const ATTACKER: &str = "Attacker";
 pub const DEFENDER: &str = "Defender";
@@ -214,14 +214,14 @@ pub fn nice(max: f64) -> f64 {
 pub fn short_day(hour: i32) -> String {
     match widget_data::date::clock(hour) {
         Some(date) => format!("{} {}", date.day, widget_data::date::short_month(date.month)),
-        None => DASH.to_owned(),
+        None => BLANK_VALUE.to_owned(),
     }
 }
 
 pub fn short_hour(hour: i32) -> String {
     match widget_data::date::clock(hour) {
         Some(date) => format!("{} · {}", short_day(hour), widget_data::date::format_time(date.hour)),
-        None => DASH.to_owned(),
+        None => BLANK_VALUE.to_owned(),
     }
 }
 

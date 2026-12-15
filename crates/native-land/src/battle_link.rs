@@ -461,12 +461,12 @@ impl Stream for LandBattleLinksFold {
             if state.lead_tag.is_none() {
                 if state.lead_slot.is_none() {
                     if !sides.complete() {
-                        state.lead_missing = Some(sides.refusal());
+                        state.lead_missing = Some(sides.refusal().to_string());
                     } else if let Some(sr) = sides.find(u128::from(combat)) {
                         let primary = sides.u32s(self.fields.sides_attacker_primary, sr).and_then(Result::ok).unwrap_or_default();
                         if let Some(&raw_owner) = primary.first() {
                             if !links.complete() {
-                                state.lead_missing = Some(links.refusal());
+                                state.lead_missing = Some(links.refusal().to_string());
                             } else if let Some(lr) = links.find(u128::from(raw_owner))
                                 && let Some(slot) = links
                                     .number(self.fields.link_slot, lr)
@@ -487,7 +487,7 @@ impl Stream for LandBattleLinksFold {
                 }
                 if let Some(slot) = state.lead_slot {
                     if let Some(why) = self.holding.refused() {
-                        state.lead_missing = Some(why.to_owned());
+                        state.lead_missing = Some(why.to_owned().to_string());
                     } else {
                         match self.holding.holder(slot) {
                             Some(Holder::One { tag, .. }) if !tag.is_empty() => {
@@ -662,6 +662,7 @@ pub fn resolve_key_with(
             offset: 0,
             limit: u32::MAX,
             filter: Some(Filter::one(COL_COMBAT as u8, key.combat)),
+            sift: Default::default(),
         },
     )?;
     let dark_runs: Vec<HourSpan> = page
@@ -970,7 +971,7 @@ mod tests {
         let scope = Scope::new("rev-land", 1);
         let branch_span = HourSpan { first: 0, last: 24 };
 
-        let page_24 = baked_log.page(24, Ask { offset: 0, limit: 20, filter: None });
+        let page_24 = baked_log.page(24, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
         let find_occ = |wanted: LandBattleKey| -> &Occurrence {
             page_24
                 .rows

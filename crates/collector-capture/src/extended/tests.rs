@@ -3634,10 +3634,10 @@ fn map_assembly_refuses_the_packs_it_leaves_out_and_keeps_the_rest() {
         captured.take_slow_request(&countries, 11, 0x1000, hour, true, SlowStores::default());
     let slow = &mut request.packs;
     slow.capture(&NoRead, 11, 0x1000, hour, true, &mut request.stores);
-    assert_eq!(slow.model_inputs.outcomes()[2..], [not_recorded; 2]);
+    assert_eq!(slow.model_inputs.outcomes()[2..], [not_recorded; 3]);
     let (_, _, mut lane) = slow.take_lanes(&mut request.stores, 0x1000, hour, true);
     lane.capture(&NoRead, 11);
-    assert_eq!(lane.model_inputs.outcomes()[2..], [not_recorded; 2]);
+    assert_eq!(lane.model_inputs.outcomes()[2..], [not_recorded; 3]);
     for table in TableId::ALL {
         let index = table.index();
         if gated.contains(&table) {

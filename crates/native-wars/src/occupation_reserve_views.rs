@@ -69,7 +69,7 @@ pub static MAIN: View = View {
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, LABELS],
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h).map_err(views::not_recorded))),
+    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h).map_err(|why| views::not_recorded(why.to_string())))),
 };
 
 #[cfg(test)]
@@ -258,6 +258,16 @@ mod tests {
         let r2 = followed.rows.position(&RowKey::from("R02#2")).expect("the followed holder of no reserve has its bar");
         assert_eq!(followed.rows.cell(r2, whole_col).value(), Some(&Value::known(Fixed::ZERO)), "a followed country that holds no reserve reads zero, never Not recorded");
         assert_eq!(followed.rows.len(), 2, "other holders of no reserve stay off the chart");
+        let nobody = {
+            let held = BTreeMap::from([(part_key(0, 2), Held::Value(0))]);
+            let sides = [Side::Read(Arc::new(countries[&10].clone()))];
+            let beside = Beside::new(MAIN.beside(), &sides);
+            let labeled = label_state(&series_state(&OCCUPATION_RESERVE, &held), &beside);
+            let pop = dataset::rows::population(&labeled);
+            main_at(&MAIN.options(Vec::new()).unwrap(), &labeled, &pop, &beside, views::stamp::UNSTAMPED).unwrap()
+        };
+        let said = nobody.spec.0.empty.as_ref().map(|e| e.label().to_owned());
+        assert_eq!(said, Some("No Reserve Manpower".to_owned()), "a top no holder places in names its measure, with the scope on its quiet line; a stamped model is drawn at many hours, so it names no date");
         assert!(main_at_hour(81).is_err(), "blind hour refuses");
 
         let Program::TimeChart(stepping) = BREAKDOWN.program else { panic!("breakdown is TimeChart") };

@@ -123,14 +123,15 @@ pub(crate) fn resolve(runs: &[RunInfo], branch: BranchId, choices: &Choices) -> 
         let join = match parent {
             Some(parent) => {
                 let carried = run.parent.as_ref().is_some_and(|held| held.carried && held.run == parent.run && held.hour == parent.hour);
-                Some(Join { hour: parent.hour, parent: parent.run, child: run.id, carried })
+                let rereads = run.parent.iter().chain(&run.candidates).any(|held| held.rereads && held.run == parent.run && held.hour == parent.hour);
+                Some(Join { hour: parent.hour, parent: parent.run, child: run.id, carried, rereads })
             }
             None => None,
         };
         chain.push((run, cut, join));
-        let Some(parent) = parent else { break };
-        run = find(runs, parent.run).ok_or_else(|| Refused::new("no such session", format!("session {} names parent {}, which this recording does not hold", run.id.0, parent.run.0)))?;
-        cut = run.last.min(parent.hour.saturating_sub(1));
+        let Some(join) = join else { break };
+        run = find(runs, join.parent).ok_or_else(|| Refused::new("no such session", format!("session {} names parent {}, which this recording does not hold", run.id.0, join.parent.0)))?;
+        cut = run.last.min(join.last_of_parent());
     }
     chain.reverse();
     let mut stretches: Vec<Stretch> = Vec::new();
@@ -142,8 +143,10 @@ pub(crate) fn resolve(runs: &[RunInfo], branch: BranchId, choices: &Choices) -> 
             joins.push(*join);
             pending = Some(Arc::from(JOIN_GAP));
         }
+        let from = join.filter(|join| join.rereads).map_or(run.first, |join| run.first.max(join.first_of_child()));
+        let held = stretches.len();
         for segment in &run.segments {
-            let first = segment.first.max(run.first);
+            let first = segment.first.max(from);
             let last = segment.last.min(*cut);
             if first > last {
                 continue;
@@ -158,6 +161,11 @@ pub(crate) fn resolve(runs: &[RunInfo], branch: BranchId, choices: &Choices) -> 
             }
             pending = segment.gap_after.clone();
             stretches.push(Stretch { run: run.id, first, last });
+        }
+        if let Some(join) = join.filter(|join| join.rereads && stretches.len() == held && run.first == join.hour)
+            && stretches.last().is_some_and(|parent| parent.run == join.parent && parent.last == join.hour)
+        {
+            stretches.push(Stretch { run: run.id, first: join.first_of_child(), last: join.hour });
         }
     }
     let gaps = fill_gaps(&stretches, gaps);

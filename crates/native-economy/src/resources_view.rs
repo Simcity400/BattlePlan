@@ -19,7 +19,7 @@ const READS: &[Read] = &[Read { dataset: &RESOURCES, params: &[] }, LABELS];
 pub const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide Unused Resources", kind: views::OptionKind::Toggle { default: true } };
 pub const RESOURCE_HEAD: &str = "Resource";
 pub const BALANCE_HEAD: (&str, &str) = ("Surplus Or Shortage", "Balance");
-pub const NET_HEAD: &str = "Net";
+pub const NET_HEAD: &str = "Net/Day";
 pub const UNIT: &str = "Units Per Day";
 const OPTIONS: &[views::OptionSpec] = &[COUNTRY, HIDE_UNUSED];
 
@@ -35,12 +35,12 @@ fn scaled(value: &Value) -> Option<i128> {
     }
 }
 
-fn summary(short: usize, unrecorded: usize) -> String {
-    match (short, unrecorded) {
-        (0, 0) => "No Shortages".to_owned(),
-        (s, 0) => format!("{s} Short"),
-        (0, n) => format!("{n} Not Recorded"),
-        (s, n) => format!("{s} Short \u{b7} {n} Not Recorded"),
+fn summary(short: usize, any_missing: bool) -> Vec<widget_data::frame::Phrase> {
+    use widget_data::frame::Phrase;
+    match short {
+        0 if any_missing => Vec::new(),
+        0 => vec![Phrase::said("No Shortages")],
+        s => vec![Phrase::said(format!("{s} Short"))],
     }
 }
 
@@ -98,12 +98,12 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
     rows.sort_by_key(|(pos, _, _, figures)| balance_order(scaled(&figures[net_at]), *pos));
 
     let short = rows.iter().filter(|(_, _, _, figures)| scaled(&figures[net_at]).is_some_and(|v| v < 0)).count();
-    let unrecorded = rows.iter().filter(|(_, _, _, figures)| scaled(&figures[net_at]).is_none()).count();
+    let any_missing = rows.iter().any(|(_, _, _, figures)| scaled(&figures[net_at]).is_none());
 
     let net_fmt = Format::Number(NumberFormat::new(0).signed());
     let flow_fmt = Format::Number(NumberFormat::new(0));
-    let mut b = BarsBuilder::net(hour, NET_HEAD, net_fmt.clone(), ("In", "Out"), flow_fmt);
-    b.unit(UNIT).name_header(RESOURCE_HEAD).bar_header(BALANCE_HEAD.0, BALANCE_HEAD.1).balance().foot(&summary(short, unrecorded));
+    let mut b = BarsBuilder::net(hour, NET_HEAD, net_fmt.clone(), ("In/Day", "Out/Day"), flow_fmt);
+    b.unit(UNIT).name_header(RESOURCE_HEAD).bar_header(BALANCE_HEAD.0, BALANCE_HEAD.1).balance().foot(summary(short, any_missing));
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
     }

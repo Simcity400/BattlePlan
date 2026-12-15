@@ -5,7 +5,7 @@ use dataset::catalogue::FACTORY_GROUPS;
 use dataset::factories::{CIVILIAN_USES, FACTORY_FLOWS, FACTORY_TYPES};
 use widget_data::drill::{Into, Sibling};
 use widget_data::hold::HeldOption;
-use widget_data::missing::DASH;
+use widget_data::missing::BLANK_VALUE;
 use widget_data::model::{Cell, Paint, RowKey, Valid};
 use widget_data::{Drillable, Format, Reason, TextValue, Value};
 use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Bind, Measure, PartSpec, Parts, Who};
@@ -18,7 +18,7 @@ use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View
 pub(crate) const MODE: OptionSpec = OptionSpec {
     name: "mode",
     label: crate::MEASURE,
-    kind: OptionKind::Choice { choices: &[("available", "Available"), ("built", "Built")], default: "available" },
+    kind: OptionKind::Choice { choices: &MODE_LABELS, default: "available" },
 };
 pub(crate) const TYPES: OptionSpec = OptionSpec {
     name: "types",
@@ -101,11 +101,11 @@ const WHOLE: &str = "The breakdown shows every type";
 const OWN: &str = dataset::factories::OWN_BUILT;
 const SOURCES_VIEW: &str = "sources";
 
-fn breakdown(state: &State, row: usize, under: Option<Into>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
+fn breakdown(state: &State, row: usize, under: Option<(Into, String)>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
     let table = &state.table;
     let missing = || Value::NotRecorded(Reason::new(ABSENT).expect("fixed reason"));
     let value = |group: &str, part: &str| table.column(&format!("{group}.{part}")).and_then(|at| table.cell(row, at).value().cloned()).unwrap_or_else(missing);
-    let group_name = |group: &str| table.column(&format!("{group}.{BUILT}")).map_or_else(|| Arc::from(DASH), |at| Arc::clone(&table.columns()[at].label));
+    let group_name = |group: &str| table.column(&format!("{group}.{BUILT}")).map_or_else(|| Arc::from(BLANK_VALUE), |at| Arc::clone(&table.columns()[at].label));
     let [military, _, civilian] = FACTORY_GROUPS;
     let from = [OWN, FACTORY_FLOWS[0], FACTORY_FLOWS[1]];
     let used = [MODE_AVAILABLE, DAMAGED, FACTORY_FLOWS[2], FACTORY_FLOWS[3]];
@@ -126,14 +126,14 @@ fn breakdown(state: &State, row: usize, under: Option<Into>, hour: i32) -> Resul
         .filter(|((part, _), _)| !empty(part))
         .map(|((part, group), paint)| {
             let key = format!("{group}.{part}");
-            let label = dataset::catalogue::FACTORIES.columns.iter().find(|column| column.key == key).map_or(DASH, |column| column.label);
+            let label = dataset::catalogue::FACTORIES.columns.iter().find(|column| column.key == key).map_or(BLANK_VALUE, |column| column.label);
             let spec = PartSpec::new(part, label, Paint::Series(paint));
             if part == DAMAGED { spec.hatched() } else { spec }
         })
         .collect();
     let mut b = BarsBuilder::race_with_parts(hour, UNIT, Format::Integer, &parts);
     b.axis(AxisChoice::Off);
-    let named = |group: &str| TextValue::from_option(Some(&*group_name(group)).filter(|name| *name != DASH), Reason::new(ABSENT).expect("fixed reason"));
+    let named = |group: &str| TextValue::from_option(Some(&*group_name(group)).filter(|name| *name != BLANK_VALUE), Reason::new(ABSENT).expect("fixed reason"));
     let mut into = Vec::new();
     let mut section = "";
     for (side, group) in rows.iter().copied() {
@@ -149,16 +149,23 @@ fn breakdown(state: &State, row: usize, under: Option<Into>, hour: i32) -> Resul
         let view = Sibling::new(SOURCES_VIEW, &[(COUNTRY.name, table.rows()[row].key.as_str()), (GROUP.name, group), (SIDE.name, side)]);
         into.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&name), title: name, view: Some(view) }));
     }
-    if under.is_none()
-        && let Some(Cell::Text(name)) = table.column("name").map(|at| table.cell(row, at))
-    {
-        b.caption(name.clone(), None);
+    if let Some(Cell::Text(name)) = table.column("name").map(|at| table.cell(row, at)) {
+        b.caption(name.clone(), under.as_ref().map(|(_, measured)| measured.as_str()));
     }
+    let under = under.map(|(into, _)| into);
     let mut model = b.finish().map_err(crate::not_built)?;
     let held = if under.is_some() { [MODE.name, TYPES.name, SPLIT.name, TOP.name, FOLLOW.name, COUNTRIES.name].map(|option| HeldOption { option: Arc::from(option), why: Arc::from(WHOLE) }).to_vec() } else { Vec::new() };
     model.spec.0.drill = Some(Drillable { trail: under.into_iter().collect(), parts: into, held, ..Drillable::default() });
     Valid::new(model).map_err(crate::not_built)
 }
+
+fn measured(o: &Options, state: &State, row: usize) -> String {
+    let mode = MODE_LABELS.iter().find(|(key, _)| *key == o.choice(MODE.name)).map_or("", |(_, label)| *label);
+    let value = state.table.column(&total(o)).and_then(|at| state.table.cell(row, at).value().cloned()).unwrap_or_else(|| Value::NotRecorded(Reason::new(ABSENT).expect("fixed reason")));
+    format!("{mode} {}", widget_data::fact::printed(&value, &Format::Integer).drawn)
+}
+
+const MODE_LABELS: [(&str, &str); 2] = [("available", "Available"), ("built", "Built")];
 
 fn country_name(state: &State, row: usize) -> Arc<str> {
     match state.table.column("name").map(|at| state.table.cell(row, at)) {
@@ -172,7 +179,7 @@ fn ranked(bind: Bind, o: &Options, state: &State, population: &crate::Population
         let key = step.strip_prefix(widget_data::drill::COUNTRY).unwrap_or(step);
         let row = state.table.position(&RowKey::from(key)).ok_or(ABSENT).map_err(crate::not_recorded)?;
         let name = country_name(state, row);
-        return breakdown(state, row, Some(Into { ids: vec![Arc::clone(step)], name: Arc::clone(&name), title: name, view: None }), hour);
+        return breakdown(state, row, Some((Into { ids: vec![Arc::clone(step)], name: Arc::clone(&name), title: name, view: None }, measured(o, state, row))), hour);
     }
     let crate::Population { refused, unplaced, breakdown } = population.clone();
     let bind = crate::common::followed(bind, o, beside);

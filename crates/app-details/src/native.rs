@@ -20,8 +20,8 @@ pub fn readers_open() -> usize {
     open.len()
 }
 
-pub fn campaign(path: &Path) -> Result<RecordingId, String> {
-    let campaign = replay::campaign::file::newest(path).map_err(|error| error.to_string())?.campaign.filter(|campaign| !campaign.is_empty()).ok_or(NO_CAMPAIGN)?;
+pub fn campaign(path: &Path) -> std::io::Result<RecordingId> {
+    let campaign = replay::campaign::file::newest(path)?.campaign.filter(|campaign| !campaign.is_empty()).ok_or_else(|| std::io::Error::other(NO_CAMPAIGN))?;
     Ok(hex(&campaign))
 }
 
@@ -309,6 +309,18 @@ impl Native {
         for held in lives.values() {
             if let Ok((live, facts)) = held {
                 live.release_inactive_caches();
+                facts.definitions.release_caches();
+            }
+        }
+        drop(lives);
+        self.reader().release_inactive_caches();
+    }
+
+    pub fn release_all_caches(&self) {
+        let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
+        for held in lives.values() {
+            if let Ok((live, facts)) = held {
+                live.clear_all_caches();
                 facts.definitions.release_caches();
             }
         }

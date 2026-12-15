@@ -6,7 +6,7 @@ use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
-use widget_core::{Bound, Fact, Fixed, Format, Formatted, Look, Share, Shown, Text, TextValue, Value};
+use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, Text, TextValue, Value};
 
 use crate::layout::{Cols, Side, cell, name_of, unrecorded};
 use crate::model::{BarsModel, BarsSpec, Form};
@@ -15,10 +15,8 @@ use crate::ratio::{self, Ratio};
 pub const PARTS_EXCEED: &str = "The parts add up to more than the whole, so no share of it can be drawn.";
 pub const SHORTFALL: &str = "Shortfall";
 pub const NEGATIVE_WHOLE: &str = "The whole is below zero, so it cannot be split into its parts.";
-const SHARES: &str = "Shares";
-const PARTS: &str = "Parts";
 const CAPTION: &str = "Caption";
-const RANK: &str = "Rank";
+const RANK_LABEL: &str = "Rank";
 pub const OTHER: &str = "Other";
 pub const OTHER_PART: &str = "part:~other";
 const UNSUMMED: &str = "The parts counted in Other are too large to add together.";
@@ -40,6 +38,27 @@ fn held<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<Fact<'a>> {
 
 fn spoken_as(f: &Fact<'_>) -> String {
     format!("{} {}", f.label, f.text().spoken)
+}
+
+pub const RANK: &str = "rank";
+pub const VALUE: &str = "value";
+pub const TARGET: &str = "target";
+pub const SHORTFALL_FACT: &str = "shortfall";
+pub const WHOLE: &str = "whole";
+pub const PART: &str = "part";
+pub const SHARE: &str = "share";
+pub const LEFT: &str = "left";
+pub const RIGHT: &str = "right";
+pub const RATIO: &str = "ratio";
+pub const OURS: &str = "ours";
+pub const THEIRS: &str = "theirs";
+pub const INFLOW: &str = "inflow";
+pub const OUTFLOW: &str = "outflow";
+pub const CAPTION_FACT: &str = "caption";
+pub const READOUT: &str = "readout";
+
+pub fn fact(field: &'static str) -> widget_core::tooltip::Of {
+    widget_core::tooltip::Of::field(field)
 }
 
 fn tip_row(f: &Fact<'_>) -> TipRow {
@@ -65,7 +84,7 @@ pub fn text_of(t: &TextValue) -> Formatted {
 }
 
 fn tip_text(f: Formatted, printed: String) -> TipValue {
-    if matches!(f.look, Look::Figure | Look::Zero) && f.reason.is_none() { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), unabbreviated: printed.clone(), drawn: printed, ..f }) }
+    if matches!(f.look, Look::Figure | Look::Zero) { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), unabbreviated: printed.clone(), drawn: printed, ..f }) }
 }
 
 pub fn tween_to<'a>(model: &BarsModel, next: Option<&'a BarsModel>) -> Option<&'a BarsModel> {
@@ -126,7 +145,7 @@ impl Said<'_> {
 
     fn tip(&self) -> Option<TipValue> {
         let printed = self.printed()?;
-        let worst = self.items().map(text_of).max_by_key(|f| (Shown::of(f.look), f.reason.is_some()))?;
+        let worst = self.items().map(text_of).max_by_key(|f| Shown::of(f.look))?;
         Some(tip_text(worst, printed))
     }
 }
@@ -134,7 +153,7 @@ impl Said<'_> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rank {
     At(i64),
-    Withheld(Arc<str>),
+    Tied(i64),
 }
 
 pub struct Facts<'a> {
@@ -174,6 +193,16 @@ fn exceeds(parts: &[Part<'_>], whole: &Value) -> bool {
         }
     }
     sum > whole
+}
+
+pub fn tied(t: &Table, cols: &Cols, i: usize) -> bool {
+    let rank_at = |j: Option<usize>| j.filter(|&j| j < t.len()).and_then(|j| cell(t, j, cols.rank).int());
+    rank_at(Some(i)).is_some_and(|n| rank_at(i.checked_sub(1)) == Some(n) || rank_at(Some(i + 1)) == Some(n))
+}
+
+pub fn ranked(t: &Table, cols: &Cols, i: usize) -> Option<String> {
+    let n = cell(t, i, cols.rank).int()?;
+    Some(if tied(t, cols, i) { format!("={n}") } else { n.to_string() })
 }
 
 pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Facts<'a> {
@@ -224,11 +253,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
         Form::Net => Shape::Net { value: required(cols.value, &INTEGER), inflow: held(t, i, cols.inflow), outflow: held(t, i, cols.outflow), caption: text_at(t, i, cols.caption) },
     };
     let readout = Said { primary: text_at(t, i, cols.readout), note: text_at(t, i, cols.note), shortfall: text_at(t, i, cols.shortfall) };
-    let rank = match (cell(t, i, cols.rank).int(), &spec.unranked) {
-        (Some(n), _) => Some(Rank::At(n)),
-        (None, Some(why)) if spec.ranks => Some(Rank::Withheld(why.clone())),
-        _ => None,
-    };
+    let rank = cell(t, i, cols.rank).int().map(|n| if tied(t, cols, i) { Rank::Tied(n) } else { Rank::At(n) });
     let unsplit = spec.unsplit.as_ref().filter(|_| matches!(form, Form::Shares | Form::Stacked | Form::Race)).and_then(|w| Reason::new(w.clone()).ok());
     Facts { unsplit, name: cell(t, i, cols.name).text(), rank, art: None, opp_art: None, shape, withheld, readout }
 }
@@ -247,23 +272,22 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
     match &p.share {
         Some(s) if matches!(count.look, Look::Figure | Look::Zero) && matches!(s.text().look, Look::Figure | Look::Zero) => {
             let share = s.text();
-            let figure = format!("{} ({})", count.unabbreviated, share.unabbreviated);
-            let value = match count.reason.as_ref().or(share.reason.as_ref()) {
-                Some(reason) => TipValue::Partial { figure, reason: reason.clone(), bound: Bound::Partial },
-                None => TipValue::Figure(figure),
-            };
-            rows.push(dress(TipRow::new(p.count.label, value)));
+            let percent = p.count.format().is_percent();
+            let figure = if percent { share.unabbreviated.clone() } else { count.unabbreviated.clone() };
+            let row = TipRow::new(p.count.label, TipValue::Figure(figure));
+            let row = if percent { row.about(fact(SHARE).part(p.key.clone())) } else { row.about(fact(PART).part(p.key.clone())).aside(fact(SHARE).part(p.key.clone()), share.unabbreviated.clone()) };
+            rows.push(dress(row));
         }
         Some(s) => {
-            rows.push(dress(tip_row(&p.count)));
-            rows.push(dress(TipRow::of(format!("{} share", p.count.label), s.text())));
+            rows.push(dress(tip_row(&p.count).about(fact(PART).part(p.key.clone()))));
+            rows.push(dress(TipRow::of(format!("{} share", p.count.label), s.text()).about(fact(SHARE).part(p.key.clone()))));
         }
-        None => rows.push(dress(tip_row(&p.count))),
+        None => rows.push(dress(tip_row(&p.count).about(fact(PART).part(p.key.clone())))),
     }
 }
 
-fn row_of(f: &Fact<'_>) -> (About, TipRow) {
-    (About::Row, tip_row(f))
+fn row_of(f: &Fact<'_>, field: &'static str) -> (About, TipRow) {
+    (About::Row, tip_row(f).about(fact(field)))
 }
 
 impl Facts<'_> {
@@ -326,7 +350,7 @@ impl Facts<'_> {
             }
             Shape::Sides { left, right, ratio } => {
                 said.extend([spoken_as(left), spoken_as(right)]);
-                said.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", ratio::RATIO, r.text(*decimals))));
+                said.extend(ratio.as_ref().map(|(r, decimals)| r.text(*decimals)).filter(|t| !t.is_empty()).map(|t| format!("{} {t}", ratio::named(left.label, right.label))));
             }
             Shape::Split { ours, theirs, .. } => {
                 said.extend(ours.iter().map(|f| f.text().spoken.clone()));
@@ -348,64 +372,58 @@ impl Facts<'_> {
         let mut rows = Vec::new();
         match &self.shape {
             Shape::Race { value, target, shortfall, parts } => {
-                rows.push(row_of(value));
-                rows.extend(target.iter().chain(shortfall).map(row_of));
+                rows.push(row_of(value, VALUE));
+                rows.extend(target.iter().map(|f| row_of(f, TARGET)));
+                rows.extend(shortfall.iter().map(|f| row_of(f, SHORTFALL_FACT)));
                 for p in parts.iter().filter(|p| p.count.text().look != Look::Zero) {
                     part_rows(p, &mut rows);
                 }
             }
             Shape::Shares { whole, parts } => {
-                rows.push(row_of(whole));
-                let mut held: Vec<&Part<'_>> = parts.iter().filter(|p| p.count.text().look != Look::Zero || p.share.as_ref().is_some_and(|s| s.text().reason.is_some())).collect();
+                rows.push(row_of(whole, WHOLE));
+                let mut held: Vec<&Part<'_>> = parts.iter().filter(|p| p.count.text().look != Look::Zero || p.share.as_ref().is_some_and(|s| s.value().reason().is_some())).collect();
                 held.sort_by(|a, b| b.count.amount().unwrap_or(f64::NEG_INFINITY).total_cmp(&a.count.amount().unwrap_or(f64::NEG_INFINITY)));
                 for p in held {
                     part_rows(p, &mut rows);
                 }
             }
             Shape::Sides { left, right, ratio } => {
-                rows.extend([(About::Side(Side::Left), tip_row(left)), (About::Side(Side::Right), tip_row(right))]);
+                rows.extend([(About::Side(Side::Left), tip_row(left).about(fact(LEFT))), (About::Side(Side::Right), tip_row(right).about(fact(RIGHT)))]);
                 if let Some((r, decimals)) = ratio {
                     let value = match r {
-                        Ratio::Of(_) => TipValue::Figure(r.text(*decimals)),
-                        Ratio::Bounded(_, why) => TipValue::Partial { figure: r.text(*decimals), reason: why.clone(), bound: Bound::Partial },
-                        Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
-                        Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
+                        Ratio::Of(_) | Ratio::Bounded(..) => TipValue::Figure(r.text(*decimals)),
+                        Ratio::Undivided => TipValue::NotApplicable,
+                        Ratio::Unknown(_) => TipValue::NotRecorded,
                     };
-                    rows.push((About::Row, TipRow::new(ratio::RATIO, value)));
+                    rows.push((About::Row, TipRow::new(ratio::named(left.label, right.label), value).about(fact(RATIO))));
                 }
             }
             Shape::Split { ours, theirs, .. } => match (opponent, theirs) {
-                (true, Some((_, f))) => rows.push(row_of(f)),
+                (true, Some((_, f))) => rows.push(row_of(f, THEIRS)),
                 _ => {
                     if let Some(f) = ours {
-                        rows.push(row_of(f));
+                        rows.push(row_of(f, OURS));
                     }
                 }
             },
             Shape::Net { value, inflow, outflow, caption } => {
-                rows.push(row_of(value));
+                rows.push(row_of(value, VALUE));
                 if let Some(c) = caption {
                     let f = text_of(c);
                     let printed = f.drawn.clone();
-                    rows.push((About::Row, TipRow::new(CAPTION, tip_text(f, printed))));
+                    rows.push((About::Row, TipRow::new(CAPTION, tip_text(f, printed)).about(fact(CAPTION_FACT))));
                 }
-                rows.extend(inflow.iter().chain(outflow).map(row_of));
+                rows.extend(inflow.iter().map(|f| row_of(f, INFLOW)));
+                rows.extend(outflow.iter().map(|f| row_of(f, OUTFLOW)));
             }
-        }
-        if let Some(r) = &self.withheld {
-            rows.push((About::Row, TipRow::new(SHARES, TipValue::NotApplicable(r.clone()))));
-        }
-        if let Some(r) = &self.unsplit {
-            let label = if matches!(self.shape, Shape::Race { .. }) { PARTS } else { SHARES };
-            rows.push((About::Row, TipRow::new(label, TipValue::NotRecorded(r.clone()))));
         }
         let figures_listed = matches!(self.shape, Shape::Race { .. }) && self.readout.note.is_some();
         if let Some(v) = self.readout.tip().filter(|_| !figures_listed) {
-            rows.push((About::Row, TipRow::new(readout_label, v)));
+            rows.push((About::Row, TipRow::new(readout_label, v).about(fact(READOUT))));
         }
         match &self.rank {
-            Some(Rank::At(n)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::Figure(n.to_string())))),
-            Some(Rank::Withheld(why)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::NotApplicable(Reason::from(why.to_string()))))),
+            Some(Rank::At(n)) => rows.insert(0, (About::Row, TipRow::new(RANK_LABEL, TipValue::Figure(n.to_string())).about(fact(RANK)))),
+            Some(Rank::Tied(n)) => rows.insert(0, (About::Row, TipRow::new(RANK_LABEL, TipValue::Figure(format!("={n}"))).about(fact(RANK)))),
             None => {}
         }
         rows

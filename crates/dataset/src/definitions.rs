@@ -1,6 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use engine_reference_values::fixed_tokens::FixedToken;
 use replay_data::rows::{TableId, VariantStatsRow};
 
 use crate::fold::{In, Input};
@@ -18,6 +19,13 @@ pub struct Idea {
 pub struct Decision {
     pub category: String,
     pub state_in_title: bool,
+    pub cost: Option<widget_data::Fixed>,
+}
+
+impl Decision {
+    pub fn cost_of(raw: &[u8]) -> Option<widget_data::Fixed> {
+        widget_data::Fixed::parse(std::str::from_utf8(raw).ok()?.trim()).ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -503,7 +511,15 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn temperature_content(&self) -> Result<Arc<replay_data::temperature::Content>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn building(&self, _token: &str) -> Result<Option<Building>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -533,6 +549,10 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn ideology(&self, _token: &str) -> Result<Option<Ideology>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn autonomy_tiers(&self) -> Result<Arc<[String]>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -748,6 +768,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn ability_name_key(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn faction_upgrade_group_name_key(&self, _token: &str) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -898,6 +922,10 @@ impl Definitions {
         self.source()?.terrain(name)
     }
 
+    pub fn temperature_content(&self) -> Result<Arc<replay_data::temperature::Content>, String> {
+        self.source()?.temperature_content()
+    }
+
     pub fn naval_terrain_minimum(&self, naval_terrain: Option<&str>) -> Result<i64, String> {
         if let Some(name) = naval_terrain
             && let Some(terrain) = self.terrain(name)?
@@ -916,6 +944,10 @@ impl Definitions {
 
     pub fn building(&self, token: &str) -> Result<Option<Building>, String> {
         self.source()?.building(token)
+    }
+
+    pub fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
+        self.source()?.buildings()
     }
 
     pub fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
@@ -944,6 +976,10 @@ impl Definitions {
 
     pub fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
         self.source()?.ideology(token)
+    }
+
+    pub fn autonomy_tiers(&self) -> Result<Arc<[String]>, String> {
+        self.source()?.autonomy_tiers()
     }
 
     pub fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {
@@ -1181,6 +1217,10 @@ impl Definitions {
         self.source()?.faction_upgrade_name_key(token)
     }
 
+    pub fn ability_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.ability_name_key(token)
+    }
+
     pub fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {
         self.source()?.faction_upgrade_group_name_key(token)
     }
@@ -1295,6 +1335,16 @@ impl Lexicon {
         }
     }
 
+    pub fn fixed(&self, tokens: &In<'_>, token: FixedToken) -> Result<u32, String> {
+        let spelling = self.spelling(tokens, token.id())?.ok_or(token.unproven())?;
+        token.verify(spelling.as_bytes())?;
+        Ok(token.id())
+    }
+
+    pub fn fixed_all(&self, tokens: &In<'_>, rows: &[FixedToken]) -> Result<(), String> {
+        rows.iter().try_for_each(|&row| self.fixed(tokens, row).map(drop))
+    }
+
     pub fn token_of(&mut self, tokens: &In<'_>, name: &[u8]) -> Result<Option<u32>, String> {
         let seen = &mut self.seen_tokens;
         let spellings = self.spellings.get_or_insert_with(|| {
@@ -1319,7 +1369,7 @@ impl Lexicon {
 }
 
 fn refusal(tokens: &In<'_>) -> String {
-    tokens.refused("Names are")
+    tokens.refused("Names are").to_string()
 }
 
 const STATE_NAME_NOT_TEXT: &str = "The state's recorded name is not text";

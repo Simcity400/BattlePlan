@@ -7,7 +7,7 @@ use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_naval::{refit_history, refits, refits_view, repairs, repairs_view, ships};
 use replay_data::rows::{
-    CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, NavalBaseRow, NavalRefitProgressRow, NavalRefitShipRow, NavalRepairBaseRow, NavalRepairCountryRow, NavalRepairQueueRow, NavalRepairTaskForceRow, OutputPurpose, ProductionLineOutputRow, ProductionLineRow,
+    CampaignRow, CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, NavalBaseRow, NavalRefitProgressRow, NavalRefitShipRow, NavalRepairBaseRow, NavalRepairCountryRow, NavalRepairQueueRow, NavalRepairTaskForceRow, OutputPurpose, ProductionLineOutputRow, ProductionLineRow,
     ProvinceNameRow, ProvinceRow, Recorded, ShipCounterInputs, ShipModelRow, ShipRow, StateRow, TableId, TagNameRow, TaskForceCounterInputRow, VariantDefinitionRow,
 };
 use timeline::Span;
@@ -349,11 +349,16 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     let model = project(view, h0, "KRR", 0);
     assert_eq!(keys(&model), ["KRR#0/p7001", "KRR#0/p7001/q0", "KRR#0/p7001/q1", "KRR#0/p7002", "KRR#0/p7002/q0"], "each port with its queue beneath, the country's own row left out");
     assert_eq!(model.spec().title.as_deref(), Some("2 ships waiting · 4 / 9 repair dockyards in use"));
+    let waiting = model.column("waiting").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(waiting).unwrap(), widget_data::Direction::Descending)), "ports with ships waiting first, the queue in its own column");
     let priority = model.column("priority").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(priority).unwrap(), widget_data::Direction::Descending)));
+    assert_eq!(widget_models::table::exact_text(&model, 0, priority), "Zq yard first", "the port's priority in the game's words, as its hover names it");
+    assert_eq!(widget_models::table::exact_text(&model, 0, waiting), "2");
+    let dockyards = model.column("dockyards").unwrap();
+    assert_eq!(&*model.columns()[dockyards].label, "Repair Dockyards", "the head names the dockyards repairing at the port, never the state's dockyard buildings, so 0 at an idle port reads as nothing being repaired");
     assert_eq!(tips(&model, 0), [("Repair policy", "Zq yard first".to_owned()), ("Ships waiting", "2".to_owned())]);
     assert_eq!(tips(&model, 2)[0], ("Name", ships::DESIGN_NAME.to_owned()));
-    assert_eq!(tips(&model, 2)[4], ("Class", "—".to_owned()), "a class the recording does not hold is a dash");
+    assert_eq!(tips(&model, 2)[4], ("Class", String::new()), "a class the recording does not hold is blank");
     let fen = project(view, h0, "MNN", 0);
     assert_eq!(keys(&fen), ["MNN#1/p7003", "MNN#1/p7006", "MNN#1/p7007", "MNN#1/p7008"]);
 }
@@ -369,7 +374,16 @@ fn refits_and_repairs_are_a_function_of_the_recording_and_pinned() {
 const CUTTER: u64 = 1005;
 
 fn refit_campaign() -> Campaign {
+    refit_campaign_read(None)
+}
+
+fn refit_campaign_read(campaign_row: Option<fn(u32) -> Option<Option<i32>>>) -> Campaign {
     let recorded = recording(6, |s, h| {
+        match campaign_row.map(|row| row(h)) {
+            Some(Some(start)) => snapshot(s, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]),
+            Some(None) => snapshot::<CampaignRow>(s, TableId::Campaign, &[]),
+            None => {}
+        }
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
@@ -398,7 +412,7 @@ fn refit_campaign() -> Campaign {
             variant,
             units,
             exact: true,
-            observed_since_creation: true,
+            observed_since_creation: campaign_row.is_none(),
             ended,
             spent_raw: Recorded::Value(Some(spent)),
             purpose: Recorded::Value(OutputPurpose::Refit.raw()),
@@ -453,6 +467,22 @@ fn refit_instance() -> dataset::Instance {
 #[test]
 fn refit_history_hands_over_at_any_hour_and_reads_back_from_its_stored_form() {
     hands_over(&refit_campaign(), Registration::Chain(&refit_history::DATASET), &refit_instance()).unwrap();
+    let row: fn(u32) -> Option<Option<i32>> = |h| match h {
+        0..=1 => Some(Some(0)),
+        2..=4 => None,
+        _ => Some(None),
+    };
+    let started = refit_campaign_read(Some(row));
+    let by_hour = states(&started, Registration::Chain(&refit_history::DATASET), &refit_instance());
+    let single = "MNN#1/t7/v1001/r502";
+    assert_eq!(cell(&by_hour[&4], single, "ic"), &Cell::Value(Value::known(Fixed::new(7_000, 5).unwrap())), "a line counted from the campaign's start, read before the Campaign row was gone, is counted its whole life");
+    assert!(
+        matches!(cell(&by_hour[&5], single, "ic"), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })),
+        "a start the game no longer gives makes a line still read counted only since it was first seen, at that hour, though nothing else changed: {:?}",
+        cell(&by_hour[&5], single, "ic")
+    );
+    assert_eq!(cell(&by_hour[&5], "KRR#0/t7/v1002/r501", "ic"), &Cell::Value(Value::known(Fixed::new(400_000, 5).unwrap())), "a line no longer read keeps what it was counted as");
+    hands_over(&started, Registration::Chain(&refit_history::DATASET), &refit_instance()).unwrap();
     dataset_fixtures::shapes::property(&refit_campaign(), Registration::Chain(&refit_history::DATASET), &refit_instance(), 16).unwrap();
 }
 

@@ -2135,7 +2135,7 @@ fn a_forked_parent_keeps_its_own_tip_and_a_continued_one_gives_it_up() {
         live: false,
         loaded: None,
         segments: vec![Segment { first, last, gap_after: None }],
-        parent: parent.map(|(run, hour)| Parent { run: RunId(run), hour, evidence: crate::Evidence::Counters, carried: true }),
+        parent: parent.map(|(run, hour)| Parent { run: RunId(run), hour, evidence: crate::Evidence::Counters, carried: true, rereads: false }),
         candidates: Vec::new(),
         spool_branch: Some(u64::from(id)),
         tables: Vec::new(),
@@ -2146,7 +2146,7 @@ fn a_forked_parent_keeps_its_own_tip_and_a_continued_one_gives_it_up() {
     assert_eq!(tips(&[run(0, 0, 60, None), run(1, 61, 90, Some((0, 61))), run(2, 30, 45, Some((0, 30)))]), [1, 2], "a session gone on from its end and loaded from inside is the line that went on");
     assert_eq!(tips(&[run(0, 0, 20, None), run(1, 40, 60, Some((0, 21))), run(2, 30, 45, Some((0, 30)))]), [1, 2], "two sessions after its end both go on from it");
     let mut unrecorded = run(2, 40, 50, Some((1, 40)));
-    unrecorded.candidates = [0, 1].map(|parent| Parent { run: RunId(parent), hour: 40, evidence: crate::Evidence::Unrecorded, carried: false }).to_vec();
+    unrecorded.candidates = [0, 1].map(|parent| Parent { run: RunId(parent), hour: 40, evidence: crate::Evidence::Unrecorded, carried: false, rereads: false }).to_vec();
     let runs = [run(0, 0, 20, None), run(1, 5, 15, Some((0, 5))), unrecorded];
     let branches = crate::Branches::of(&runs);
     let chosen = |choices: &Choices| branches.tips(choices).iter().map(|branch| branch.tip.0).collect::<Vec<_>>();
@@ -2500,4 +2500,316 @@ fn reopen_with_reuses_unchanged_runs_and_reads_appended_run() {
         let v2 = b2.run(None).take(s2).expect("fresh value");
         assert_eq!(v1.values.get(10), v2.values.get(10), "hour {hour}");
     }
+}
+
+#[test]
+fn a_session_that_read_again_the_hour_its_parent_read_last_leaves_that_hour_to_the_parent() {
+    use recording_format::{Cell as Written, Class, ColumnKind, Evidence, FileWriter, Join, RunStart, StartReason, TableSpec};
+    const JOIN: Hour = 10;
+    const REFUSED: &str = "event ledger first/branch/recovery interval is partial";
+    let clock = replay_data::rows::TableId::Clock;
+    let unit = (0..clock.schema().len()).find(|&column| clock.field_name(column) == Some("unit")).expect("the clock's unit counter") as u16;
+    let daily = TableId::Recorded(u16::MAX - 3);
+    let notes = TableId::Recorded(u16::MAX - 4);
+    let written = |child_unit: i64, loaded: Option<Hour>| {
+        let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+        let join = Join { parent: RunId(0), hour: JOIN, evidence: Evidence::Only, carried: true };
+        for (run, first, last, join) in [(RunId(0), 0, JOIN, None), (RunId(1), JOIN, 20, Some(join))] {
+            let reason = if join.is_some() { StartReason::Branch } else { StartReason::Start };
+            let (clock_at, log_at, daily_at, notes_at) = {
+                let started = writer.begin_run(run, RunStart { first, reason, join, candidates: Vec::new(), branch: None, loaded: loaded.filter(|_| join.is_some()) }).expect("a run begins");
+                let counters = vec![(ColumnKind::Number, Class::Hourly); usize::from(unit) + 1];
+                (
+                    started.declare(TableSpec::state(TableId::from(clock), Refresh::Hourly, false, &counters)),
+                    started.declare(TableSpec::log(LOG, &[ColumnKind::Number])),
+                    started.declare(TableSpec::state(daily, Refresh::Daily { slot: 5 }, false, &[(ColumnKind::Number, Class::Rare)])),
+                    started.declare(TableSpec::log(notes, &[ColumnKind::Number])),
+                )
+            };
+            for hour in first..=last {
+                let held = writer.run(run).expect("the run is open");
+                let counter = if run.0 == 1 && hour == JOIN { child_unit } else { 100 + i64::from(hour) };
+                let table = held.state(clock_at).expect("the clock");
+                let row = if hour == first { table.born(0) } else { table.ordinal(0).expect("the clock's row") };
+                table.set(row, unit, Written::number(counter));
+                if hour == first {
+                    let table = held.state(daily_at).expect("the daily table");
+                    let row = table.born(1);
+                    table.set(row, 0, Written::number(i64::from(run.0)));
+                }
+                let rereading = run.0 == 1 && hour == JOIN;
+                let refused = held.lexicon().id(REFUSED);
+                let log = held.log(log_at).expect("the event log");
+                if rereading {
+                    log.standing(recording_format::Standing::Unavailable(refused));
+                } else {
+                    log.standing(recording_format::Standing::Complete);
+                    log.born(Key::from(run.0) << 32 | Key::from(hour as u32), &[Written::number(i64::from(run.0) * 1_000 + i64::from(hour))]);
+                }
+                let notes = writer.run(run).expect("the run is open").log(notes_at).expect("the notes");
+                notes.standing(recording_format::Standing::Complete);
+                notes.born(Key::from(run.0) << 32 | Key::from(hour as u32), &[Written::number(i64::from(run.0) * 1_000 + i64::from(hour))]);
+                writer.end_hour(run, hour).expect("an hour ends");
+            }
+            writer.finish_run(run).expect("the run finishes");
+        }
+        Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).expect("the reader opens the file")
+    };
+    let stretches = |line: &Line| line.stretches.iter().map(|stretch| (stretch.run.0, stretch.first, stretch.last)).collect::<Vec<_>>();
+    let generation = Generation::new(0);
+    let appended = |reader: &Reader, line: &Line, hour: Hour| {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.appended(&reader_at(reader, line, hour), LOG);
+        let got = batch.run(None).take(slot).expect("the rows appended in a recorded hour");
+        let values: Vec<Cell<'static>> = (0..got.rows.len()).filter_map(|index| got.row(index)).map(|(_, cells)| cells[0].clone()).collect();
+        (got.run, got.standing, values)
+    };
+
+    let reader = written(100 + i64::from(JOIN), None);
+    let line = reader.line(1, &Choices::default()).expect("the joined line");
+    assert_eq!(stretches(&line), [(0, 0, JOIN), (1, JOIN + 1, 20)], "the session that read the parent's last hour again leaves that hour to the parent");
+    assert_eq!(appended(&reader, &line, JOIN), (RunId(0), Standing::Complete, vec![Cell::Value(Scalar::Int(i64::from(JOIN)))]), "the join hour's events are the parent's complete copy");
+    assert_eq!(appended(&reader, &line, JOIN + 1), (RunId(1), Standing::Complete, vec![Cell::Value(Scalar::Int(1_000 + i64::from(JOIN) + 1))]), "the session's own events follow, each once");
+    assert_eq!(reader.place(&line, JOIN), Place::Recorded { run: 0, ordinal: JOIN as u32 });
+    let mut batch = reader.batch(&generation);
+    let slot = batch.sampled(&reader_at(&reader, &line, JOIN + 1), daily);
+    assert_eq!(batch.run(None).take(slot).expect("a daily table's reading").last, Some(JOIN), "the session's own reading of the join hour is still its last read of a daily table");
+    let born = |hours: std::ops::RangeInclusive<Hour>| {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.born(&line, notes, hours);
+        batch.run(None).take(slot).expect("the rows born in the hours").stretches.iter().map(|(stretch, rows)| (stretch.run.0, rows.end - rows.start)).filter(|&(_, count)| count > 0).collect::<Vec<_>>()
+    };
+    assert_eq!(born(JOIN..=JOIN), [(0, 1)], "the join hour holds the parent's rows alone");
+    assert_eq!(born(JOIN + 1..=JOIN + 1), [(1, 2)], "the session's rows of the hour it read again come into view with its first own hour");
+
+    for (reader, why) in [(written(100 + i64::from(JOIN) - 50, None), "a counter behind the parent's reading"), (written(100 + i64::from(JOIN), Some(JOIN - 1)), "a load of the hour before")] {
+        let line = reader.line(1, &Choices::default()).expect("the joined line");
+        assert_eq!(stretches(&line), [(0, 0, JOIN - 1), (1, JOIN, 20)], "{why} keeps the join hour the session's own");
+        assert_eq!(appended(&reader, &line, JOIN).1, Standing::Unavailable(Arc::from(REFUSED)), "{why}: the session's own copy, refusal and all");
+    }
+}
+
+#[test]
+fn log_amended_checks_exact_hours_inside_an_amendment_block() {
+    use recording_format::{ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+    let log_table = replay_data::rows::LOGS
+        .iter()
+        .copied()
+        .find(|table| !table.schema().is_empty() && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a log table with a numeric first column");
+    let cols: Vec<ColumnKind> = log_table.schema().iter().map(|&kind| ColumnKind::of(kind)).collect();
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let idx = {
+        let started = writer
+            .begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None })
+            .expect("a run begins");
+        started.declare(TableSpec::log(TableId::from(log_table), &cols))
+    };
+    let mut row = vec![recording_format::Cell::Unrecorded; cols.len()];
+    row[0] = recording_format::Cell::number(10);
+    for hour in 0..=25 {
+        let held = writer.run(run).expect("run is open");
+        if hour == 0 {
+            held.log(idx).expect("log").born(1, &row);
+            held.log(idx).expect("log").born(2, &row);
+        }
+        if hour == 2 {
+            held.log(idx).expect("log").amend(0, 0, recording_format::Cell::number(11));
+        }
+        if hour == 15 {
+            held.log(idx).expect("log").amend(0, 0, recording_format::Cell::number(33));
+        }
+        if hour == 20 {
+            held.log(idx).expect("log").amend(1, 0, recording_format::Cell::number(22));
+        }
+        writer.end_hour(run, hour).expect("hour ends");
+    }
+    writer.finish_run(run).expect("run finishes");
+
+    let bytes = writer.into_sink();
+    let reader = open_file(bytes.clone()).expect("recording opens");
+    let line = reader.line(0, &Choices::default()).expect("session line");
+    let table = TableId::from(log_table);
+    assert!(reader.log_amended(&line, table, 2..=2), "hour 2 actually amended row 0");
+    assert!(reader.log_amended(&line, table, 20..=20), "hour 20 actually amended row 1");
+    assert!(!reader.log_amended(&line, table, 5..=10), "hours 5..=10 had no amendments despite sitting inside block 2..=20");
+    assert!(!reader.log_amended(&line, table, 21..=25), "hours after the last amendment have none");
+    assert_eq!(reader.log_amended_rows(&line, table, 5..=10), Some(vec![]));
+    assert_eq!(reader.log_amended_rows(&line, table, 2..=2), Some(vec![(run, 0, 0)]));
+    assert_eq!(reader.log_amended_rows(&line, table, 20..=20), Some(vec![(run, 1, 0)]));
+
+    let read_val = |hour: i32, row_idx: usize| -> i64 {
+        let mut batch = reader.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&reader, &line, hour), table, 0..2);
+        let held = batch.run(None).take(slot).expect("log read");
+        let (_, cells) = held.row(row_idx).expect("row exists");
+        match cells[0] {
+            Cell::Value(Scalar::Int(v)) => v,
+            Cell::Value(Scalar::Uint(v)) => v as i64,
+            ref other => panic!("expected number, got {other:?}"),
+        }
+    };
+    assert_eq!((read_val(1, 0), read_val(1, 1)), (10, 10));
+    assert_eq!((read_val(2, 0), read_val(2, 1)), (11, 10));
+    assert_eq!((read_val(14, 0), read_val(14, 1)), (11, 10));
+    assert_eq!((read_val(15, 0), read_val(15, 1)), (33, 10));
+    assert_eq!((read_val(19, 0), read_val(19, 1)), (33, 10));
+    assert_eq!((read_val(20, 0), read_val(20, 1)), (33, 22));
+
+    {
+        let mut batch = reader.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&reader, &line, 20), table, 0..u64::MAX);
+        let held = batch.run(None).take(slot).expect("oversized range reads actual rows");
+        assert_eq!(held.rows.len(), 2);
+    }
+
+    let mem_before = reader.memory();
+    assert!(mem_before.block_cache > 0, "decoded log and amendment blocks are charged to block_cache");
+    assert!(mem_before.block_cache <= mem_before.block_cache_cap, "block_cache stays within its own cap");
+    assert!(mem_before.cache + mem_before.directory <= mem_before.cache_cap, "epoch cache stays within epoch cap");
+    reader.release_inactive_caches();
+    let mem_after = reader.memory();
+    assert_eq!(mem_after.block_cache, 0, "release_inactive_caches drops cached log and amendment blocks ({} -> {})", mem_before.block_cache, mem_after.block_cache);
+
+    let zero_reader = Reader::open_with(Arc::new(bytes), Limits { epoch_cache: 0, materialised: 0 }, Threads::Inline).expect("zero-cap reader");
+    let zero_line = zero_reader.line(0, &Choices::default()).expect("line");
+    {
+        let mut batch = zero_reader.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&zero_reader, &zero_line, 20), table, 0..2);
+        let _ = batch.run(None).take(slot).expect("log read");
+    }
+    let zero_mem = zero_reader.memory();
+    assert!(zero_mem.block_cache > 0 && zero_mem.block_cache <= zero_mem.block_cache_cap);
+    assert!(zero_mem.cache + zero_mem.directory <= zero_mem.cache_cap, "zero epoch cap must not be exceeded by block caches: {zero_mem:?}");
+}
+
+#[test]
+fn release_during_in_flight_block_read_retains_zero_cached_bytes() {
+    use std::io;
+    use std::sync::{Condvar, Mutex};
+    use crate::ReadAt;
+    use recording_format::{ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+
+    struct PausedReadAt {
+        inner: Vec<u8>,
+        arm: Mutex<(bool, bool, bool)>,
+        cv: Condvar,
+    }
+    impl ReadAt for PausedReadAt {
+        fn len(&self) -> io::Result<u64> {
+            Ok(self.inner.len() as u64)
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            let mut state = self.arm.lock().unwrap();
+            if state.0 && !state.1 {
+                state.1 = true;
+                self.cv.notify_all();
+                while !state.2 {
+                    state = self.cv.wait(state).unwrap();
+                }
+            }
+            drop(state);
+            let start = usize::try_from(offset).map_err(|_| io::Error::other("offset"))?;
+            buf.copy_from_slice(&self.inner[start..start + buf.len()]);
+            Ok(())
+        }
+    }
+
+    let log_table = replay_data::rows::LOGS
+        .iter()
+        .copied()
+        .find(|table| !table.schema().is_empty() && ColumnKind::of(table.schema()[0]) == ColumnKind::Number)
+        .expect("a log table with a numeric first column");
+    let cols: Vec<ColumnKind> = log_table.schema().iter().map(|&kind| ColumnKind::of(kind)).collect();
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let idx = {
+        let started = writer
+            .begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None })
+            .expect("a run begins");
+        started.declare(TableSpec::log(TableId::from(log_table), &cols))
+    };
+    let mut row = vec![recording_format::Cell::Unrecorded; cols.len()];
+    row[0] = recording_format::Cell::number(42);
+    writer.run(run).expect("run").log(idx).expect("log").born(1, &row);
+    writer.end_hour(run, 0).expect("hour ends");
+    writer.finish_run(run).expect("run finishes");
+
+    let paused = Arc::new(PausedReadAt {
+        inner: writer.into_sink(),
+        arm: Mutex::new((false, false, false)),
+        cv: Condvar::new(),
+    });
+    let reader = Reader::open_with(Arc::clone(&paused) as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED, Threads::Inline).expect("reader");
+    let line = reader.line(0, &Choices::default()).expect("line");
+    let table = TableId::from(log_table);
+
+    paused.arm.lock().unwrap().0 = true;
+
+    let reader_bg = reader.clone();
+    let worker = std::thread::spawn(move || {
+        let mut batch = reader_bg.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&reader_bg, &line, 0), table, 0..1);
+        batch.run(None).take(slot).expect("log read succeeds despite concurrent release")
+    });
+
+    {
+        let mut state = paused.arm.lock().unwrap();
+        while !state.1 {
+            state = paused.cv.wait(state).unwrap();
+        }
+        reader.release_inactive_caches();
+        state.2 = true;
+        paused.cv.notify_all();
+    }
+
+    let held = worker.join().expect("worker joined");
+    assert_eq!(held.rows.len(), 1);
+    assert_eq!(reader.memory().block_cache, 0, "block decoded before release_inactive_caches must not be retained after release");
+}
+
+#[test]
+fn a_session_that_holds_only_the_hour_it_read_again_keeps_an_empty_stretch_and_its_rows() {
+    use recording_format::{Cell as Written, Class, ColumnKind, Evidence, FileWriter, Join, RunStart, StartReason, TableSpec};
+    const JOIN: Hour = 10;
+    let clock = replay_data::rows::TableId::Clock;
+    let unit = (0..clock.schema().len()).find(|&column| clock.field_name(column) == Some("unit")).expect("the clock's unit counter") as u16;
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let reread = Join { parent: RunId(0), hour: JOIN, evidence: Evidence::Only, carried: true };
+    let resumed = Join { parent: RunId(1), hour: JOIN + 1, evidence: Evidence::Process, carried: true };
+    for (run, first, last, join) in [(RunId(0), 0, JOIN, None), (RunId(1), JOIN, JOIN, Some(reread)), (RunId(2), JOIN + 1, 15, Some(resumed))] {
+        let reason = if join.is_some() { StartReason::Branch } else { StartReason::Start };
+        let (clock_at, log_at) = {
+            let started = writer.begin_run(run, RunStart { first, reason, join, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
+            let counters = vec![(ColumnKind::Number, Class::Hourly); usize::from(unit) + 1];
+            (started.declare(TableSpec::state(TableId::from(clock), Refresh::Hourly, false, &counters)), started.declare(TableSpec::log(LOG, &[ColumnKind::Number])))
+        };
+        for hour in first..=last {
+            let held = writer.run(run).expect("the run is open");
+            let table = held.state(clock_at).expect("the clock");
+            let row = if hour == first { table.born(0) } else { table.ordinal(0).expect("the clock's row") };
+            table.set(row, unit, Written::number(100 + i64::from(hour)));
+            let log = held.log(log_at).expect("the log");
+            log.standing(recording_format::Standing::Complete);
+            log.born(Key::from(run.0) << 32 | Key::from(hour as u32), &[Written::number(i64::from(run.0) * 1_000 + i64::from(hour))]);
+            writer.end_hour(run, hour).expect("an hour ends");
+        }
+        writer.finish_run(run).expect("the run finishes");
+    }
+    let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).expect("the reader opens the file");
+    let stretches = |line: &Line| line.stretches.iter().map(|stretch| (stretch.run.0, stretch.first, stretch.last)).collect::<Vec<_>>();
+    let generation = Generation::new(0);
+    let born = |line: &Line, hours: std::ops::RangeInclusive<Hour>| {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.born(line, LOG, hours);
+        batch.run(None).take(slot).expect("the rows born in the hours").stretches.iter().map(|(stretch, rows)| (stretch.run.0, rows.end - rows.start)).filter(|&(_, count)| count > 0).collect::<Vec<_>>()
+    };
+    let own = reader.line(1, &Choices::default()).expect("the short session's line");
+    assert_eq!(stretches(&own), [(0, 0, JOIN), (1, JOIN + 1, JOIN)], "the session that held only the hour it read again keeps an empty stretch");
+    assert_eq!(born(&own, JOIN..=JOIN), [(0, 1), (1, 1)], "at its own tip, its reading of the hour shows in that hour");
+    let after = reader.line(2, &Choices::default()).expect("the line through the session that resumed it");
+    assert_eq!(stretches(&after), [(0, 0, JOIN), (1, JOIN + 1, JOIN), (2, JOIN + 1, 15)]);
+    assert_eq!(born(&after, JOIN..=JOIN), [(0, 1)], "past it, the join hour holds the parent's rows");
+    assert_eq!(born(&after, JOIN + 1..=JOIN + 1), [(1, 1), (2, 1)], "and its rows come into view with the next session's first hour");
 }

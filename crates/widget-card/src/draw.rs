@@ -35,22 +35,30 @@ pub enum Field {
 }
 
 impl Field {
+    pub fn of(self) -> widget_core::tooltip::Of {
+        match self {
+            Field::Title | Field::Label => widget_core::tooltip::Of::name(),
+            Field::Sub => widget_core::tooltip::Of::sub(),
+            other => widget_core::tooltip::Of::field(other.name()),
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Field::Flag => "flag",
             Field::Label => "label",
-            Field::Value => "figure",
-            Field::Change => "change",
+            Field::Value => widget_models::card::facts::FACT_HERO_FIGURE,
+            Field::Change => widget_models::card::facts::FACT_CHANGE,
             Field::Title => "title",
             Field::Count => "count",
             Field::Sub => "sub",
             Field::SubArt => "owner flag",
             Field::RowFlag => "row flag",
             Field::Art => "art",
-            Field::Date => "date",
-            Field::Place => "place",
-            Field::Figure => "row figure",
-            Field::State => "state",
+            Field::Date => widget_models::card::facts::FACT_DATE,
+            Field::Place => widget_models::card::facts::FACT_PLACE,
+            Field::Figure => widget_models::card::facts::FACT_FIGURE,
+            Field::State => widget_models::card::facts::FACT_STATE,
             Field::Gutter => "gutter",
             Field::Items => "items",
             Field::Portrait => "portrait",
@@ -84,6 +92,7 @@ pub struct Spoken {
 pub struct HeroDrawn {
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
+    pub said: widget_core::tooltip::Seen,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,6 +100,7 @@ pub struct DrawnRow {
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
+    pub said: widget_core::tooltip::Seen,
 }
 
 pub fn reading<'a>(subject: &'a Arc<str>, marks: &'a [Mark]) -> impl Iterator<Item = Drawn> + 'a {
@@ -110,6 +120,7 @@ pub fn reading<'a>(subject: &'a Arc<str>, marks: &'a [Mark]) -> impl Iterator<It
 struct Pen<'a, 'b> {
     cx: &'a Ctx<'b>,
     marks: Vec<Mark>,
+    said: widget_core::tooltip::Seen,
 }
 
 impl Pen<'_, '_> {
@@ -137,28 +148,21 @@ impl Pen<'_, '_> {
     fn words(&mut self, (x, width, cy): (f32, f32, f32), f: &Formatted, (font, ink): (TypeRole, Color), field: Field, right: bool) -> (f32, f32) {
         let st = &self.cx.styles.card;
         let ink = if f.look.is_missing() { self.ink(st.missing_ink) } else { ink };
-        let dot = partial_reserve(f, self.cx);
-        let width = (width - dot).max(0.0);
         let shaped = self.cx.fit_whole(&f.drawn, font, width);
         if shaped.glyphs.is_empty() {
+            if f.look.is_missing() {
+                self.shows(field, Shown::of(f.look));
+            }
             return (x, x);
+        }
+        if !shaped.truncated {
+            self.said.shows(field.of(), f.drawn.clone());
         }
         let total = shaped.width;
         let x0 = if right { x + width - total } else { x };
         self.text(x0, cy, shaped, ink);
-        self.partial_dot(f, x0 + total, cy);
         self.shows(field, Shown::of(f.look));
-        (x0, x0 + total + dot)
-    }
-
-    fn partial_dot(&mut self, f: &Formatted, end: f32, cy: f32) {
-        if partial_reserve(f, self.cx) <= 0.0 {
-            return;
-        }
-        let st = &self.cx.styles.card;
-        let d = st.partial_dot;
-        let rect = Rect::from_size((end + st.partial_dot_gap).round(), (cy - f32::midpoint(d, 0.0)).round(), d, d);
-        self.marks.push(Mark::Fill { rect, radius: f32::midpoint(d, 0.0), ink: self.ink(st.partial_mark) });
+        (x0, x0 + total)
     }
 
     fn figure(&mut self, slot: Rect, f: &Formatted, style: (TypeRole, Color), field: Field, right: bool) -> (f32, f32) {
@@ -227,7 +231,7 @@ impl Pen<'_, '_> {
 }
 
 pub fn flag(rect: Rect, a: &Art, cx: &Ctx<'_>) -> Vec<Mark> {
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     pen.art(rect, a, widget_core::art::flag_radius(cx), "Flag", Field::Flag, &mut names);
     pen.marks
@@ -240,7 +244,7 @@ pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model
     let mut facts = crate::meter::compose(&model.meters.rows, &cols, &model.meters.spec.0, j);
     let next_cols = next.map(|n| crate::meter::Cols::of(&n.meters.rows));
     let later = next.zip(next_cols.as_ref()).and_then(|(n, c)| n.meters.rows.position(key).map(|k| crate::meter::compose(&n.meters.rows, c, &n.meters.spec.0, k)));
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let cy = span.centre().y;
     let mut x = span.x0;
     if let Some(label) = facts.name {
@@ -256,7 +260,7 @@ pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model
 
 pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, (pw, ph): (f32, f32), size: Size, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let mut x = rect.x0;
     if let Some(a) = p.art {
@@ -332,7 +336,7 @@ pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, (p
         }
     }
     let spoken = Spoken { name: name.spoken.clone(), printed: String::new(), spoken: p.speech() };
-    HeroDrawn { marks: pen.marks, spoken }
+    HeroDrawn { marks: pen.marks, spoken, said: pen.said }
 }
 
 pub fn battles_width(line: &TextValue, cx: &Ctx<'_>) -> f32 {
@@ -362,7 +366,7 @@ pub fn hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> Hero
 
 fn skill_hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let (aw, ah) = if size == Size::Tiny { (st.skill_art_tiny_w, st.skill_art_tiny_h) } else { (st.skill_art_w, st.skill_art_h) };
     let cy = rect.centre().y;
@@ -372,12 +376,12 @@ fn skill_hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> He
     let x = rect.x0 + aw + st.skill_number_gap;
     let v = facts.value.text();
     let _ = pen.figure(Rect::new(x, rect.y0, rect.x1, rect.y1), v, (st.skill_font, cx.ink(st.hero_ink)), Field::Value, false);
-    HeroDrawn { marks: pen.marks, spoken: Spoken { name: facts.label.to_owned(), printed: v.drawn.clone(), spoken: facts.speech() } }
+    HeroDrawn { marks: pen.marks, spoken: Spoken { name: facts.label.to_owned(), printed: v.drawn.clone(), spoken: facts.speech() }, said: pen.said }
 }
 
 fn badge_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let v = facts.value.text();
     let drawn = facts.art.filter(|a| !widget_core::art::missing(a, cx));
     if let Some(a) = drawn {
@@ -399,16 +403,19 @@ fn badge_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
         pen.text(x, centre.y, shaped, cx.ink(st.badge_face_ink));
     }
     pen.shows(Field::Value, Shown::of(v.look));
-    HeroDrawn { marks: pen.marks, spoken: Spoken { name: facts.label.to_owned(), printed: v.drawn.clone(), spoken: facts.speech() } }
+    HeroDrawn { marks: pen.marks, spoken: Spoken { name: facts.label.to_owned(), printed: v.drawn.clone(), spoken: facts.speech() }, said: pen.said }
 }
 
 fn figure_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let (x, y) = (rect.x0, rect.y0);
     let w = (rect.width() - st.hero_gap).max(0.0);
     let x1 = x + w;
     let label = cx.fit_whole(facts.label, st.label_font, w);
+    if !label.truncated && !label.glyphs.is_empty() {
+        pen.said.shows(Field::Label.of(), facts.label.to_owned());
+    }
     pen.text(x, y + st.hero_label_y, label, cx.ink(st.label_ink));
     pen.shows(Field::Label, Shown::Exact);
     let v = facts.value.text();
@@ -444,26 +451,40 @@ fn figure_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
             pen.text(end + st.change_gap, cy, l, cx.ink(st.change_ink));
         }
     }
-    HeroDrawn { marks: pen.marks, spoken: Spoken { name: facts.label.to_owned(), printed: v.drawn.clone(), spoken: facts.speech() } }
+    HeroDrawn { marks: pen.marks, spoken: Spoken { name: facts.label.to_owned(), printed: v.drawn.clone(), spoken: facts.speech() }, said: pen.said }
 }
 
-fn section(s: &SectionFacts<'_>, slot: Slot, (folded, ruled): (bool, bool), cx: &Ctx<'_>) -> DrawnRow {
+fn figure_edge(geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let beside = |w: f32| if w > 0.0 { w + st.gap } else { 0.0 };
+    slot.x1 - beside(geo.state_w) - beside(geo.date_w)
+}
+
+fn section(s: &SectionFacts<'_>, slot: Slot, (folded, ruled): (bool, bool), head: Option<(&str, f32)>, cx: &Ctx<'_>) -> DrawnRow {
+    let st = &cx.styles.card;
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let (x0, x1) = (slot.x0, slot.x1);
     if ruled {
         pen.marks.push(Mark::Fill { rect: Rect::new(x0.round(), 0.0, x1.round(), cx.hairline()), radius: 0.0, ink: cx.ink(st.section_rule) });
     }
     let cy = f32::midpoint(slot.height, 0.0);
-    let chevron = Rect::from_size(x1 - st.chevron_size, (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
-    pen.marks.push(Mark::Icon { rect: chevron, icon: if folded { Icon::ChevronRight } else { Icon::ChevronDown }, ink: cx.ink(st.chevron_ink) });
-    let mut right = chevron.x0 - st.fold_gap;
-    if let Some(c) = s.count {
-        let (start, _) = pen.words((x0, right - x0, cy), &text_of(c, "Count"), (st.tally_font, cx.ink(st.chevron_ink)), Field::Count, true);
-        right = start - st.tally_gap;
+    let quiet = (st.tally_font, cx.ink(st.chevron_ink));
+    let head = head.filter(|_| !folded).map(|(words, edge)| (cx.shape(words, st.tally_font, None), edge));
+    let right = head.as_ref().map_or(x1, |(t, edge)| edge - t.width - st.tally_gap);
+    let count = s.count.map(|c| text_of(c, "Count"));
+    let count_w = count.as_ref().map_or(0.0, |c| cx.text.width(&c.drawn, &cx.ty(st.tally_font)) + st.tally_gap);
+    let title_room = (right - x0 - count_w - st.fold_gap - st.chevron_size).max(0.0);
+    let (_, mut x) = pen.words((x0, title_room, cy), &text_of(s.title, "Title"), (st.section_font, cx.ink(st.section_ink)), Field::Title, false);
+    if let Some(c) = &count {
+        let (_, end) = pen.words((x + st.tally_gap, (right - x - st.tally_gap).max(0.0), cy), c, quiet, Field::Count, false);
+        x = end;
     }
-    let _ = pen.words((x0, right - x0, cy), &text_of(s.title, "Title"), (st.section_font, cx.ink(st.section_ink)), Field::Title, false);
-    DrawnRow { marks: pen.marks, spoken: Spoken { name: s.name(), printed: String::new(), spoken: s.speech() }, unshown: Vec::new() }
+    let chevron = Rect::from_size((x + st.fold_gap).min(x1 - st.chevron_size), (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
+    pen.marks.push(Mark::Icon { rect: chevron, icon: if folded { Icon::ChevronRight } else { Icon::ChevronDown }, ink: cx.ink(st.chevron_ink) });
+    if let Some((t, edge)) = head.filter(|(t, edge)| edge - t.width >= chevron.x1 + st.tally_gap) {
+        pen.text(edge - t.width, cy, t, quiet.1);
+    }
+    DrawnRow { marks: pen.marks, spoken: Spoken { name: s.name(), printed: String::new(), spoken: s.speech() }, unshown: Vec::new(), said: pen.said }
 }
 
 fn item_meter(row: &mut MeterRow) {
@@ -479,12 +500,7 @@ fn bar_only(row: &mut MeterRow) {
 }
 
 fn columns(name: f32, figure: f32, height: f32) -> Columns {
-    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false, short: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named }
-}
-
-pub(crate) fn partial_reserve(f: &Formatted, cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.card;
-    if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 }
+    Columns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name, figure, note: 0.0, height, sub: false, short: false, joined: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named }
 }
 
 pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
@@ -492,7 +508,7 @@ pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &C
     if title.look.is_missing() || !title.drawn.contains(' ') {
         return None;
     }
-    let avail = (width - partial_reserve(title, cx)).max(0.0);
+    let avail = width.max(0.0);
     if avail <= 0.0 || cx.text.width(&title.drawn, &cx.ty(font)) <= avail {
         return None;
     }
@@ -513,12 +529,12 @@ fn left_width(geo: &Geo, cx: &Ctx<'_>) -> f32 {
 }
 
 pub fn title_width(geo: &Geo, meter: bool, cx: &Ctx<'_>) -> f32 {
-    (geo.x1 - geo.x0 - left_width(geo, cx) - reading_width(geo, meter, cx)).max(0.0)
+    (geo.x1 - geo.x0 - geo.cue - left_width(geo, cx) - reading_width(geo, meter, cx)).max(0.0)
 }
 
 fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
     let bar = if i.meter.is_some() { st.lead_bar_gap + st.lead_bar_height } else { 0.0 };
@@ -549,6 +565,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         let span = (slot.x0, slot.x1);
         let mut row = place(m, later, span, &{ let centre = top + f32::midpoint(st.lead_bar_height, 0.0); Columns { height: centre + centre, ..columns(0.0, 0.0, 0.0) } }, meter_spec, cx);
         bar_only(&mut row);
+        row.said = widget_core::tooltip::Seen::new();
         pen.marks.push(Mark::Meter(row));
     } else if let Some(f) = i.figure_text() {
         let (start, _) = pen.figure(Rect::new(x, mid - f32::midpoint(art, 0.0), right, mid + f32::midpoint(art, 0.0)), &f, (st.lead_figure_font, cx.ink(st.hero_ink)), Field::Figure, true);
@@ -567,12 +584,12 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         let _ = pen.words((x, right - x, sub_y), &text_of(s, "Detail"), (st.sub_font, cx.ink(st.sub_tertiary_ink)), Field::Sub, false);
     }
     i.unshown.clone_from(&names);
-    DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed, spoken: i.speech() }, unshown: names }
+    DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed, spoken: i.speech() }, unshown: names, said: pen.said }
 }
 
 fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let mid = f32::midpoint(slot.height, 0.0);
     let mut x = slot.x0;
@@ -591,20 +608,23 @@ fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow 
         let _ = pen.words((x, room, mid), &title, (st.list_font, cx.ink(st.sub_ink)), Field::Title, false);
     }
     i.unshown.clone_from(&names);
-    DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed: String::new(), spoken: i.speech() }, unshown: names }
+    DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed: String::new(), spoken: i.speech() }, unshown: names, said: pen.said }
 }
 
-fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
+fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, (slot, head): (Slot, Option<&str>), cx: &Ctx<'_>) -> DrawnRow {
     match i.look {
         ItemLook::Lead => return lead(i, later, (spec, meter_spec), geo, slot, cx),
         ItemLook::Tile | ItemLook::Mark => return tile(i, geo, slot, cx),
         ItemLook::Row => {}
     }
     let st = &cx.styles.card;
-    let height = slot.height;
-    let mut pen = Pen { cx, marks: Vec::new() };
-    let mut names = Vec::new();
     let has_meter = i.meter.is_some();
+    let note = i.tip.filter(|_| geo.notes).map(|n| text_of(n, "Description")).filter(|n| !n.look.is_missing());
+    let note_lines = note.as_ref().map(|n| note_lines(n, title_width(geo, has_meter, cx), cx)).unwrap_or_default();
+    let note_h = if note_lines.is_empty() { 0.0 } else { note_height(note.as_ref().expect("lines come from a note"), title_width(geo, has_meter, cx), cx) };
+    let height = slot.height - note_h;
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
+    let mut names = Vec::new();
     let stacked = has_meter && geo.stacked;
     let mid = if stacked { f32::midpoint(height, 0.0) - st.title_up } else { f32::midpoint(height, 0.0) };
     let centred = |h: f32| (f32::midpoint(height, -h)).round();
@@ -621,7 +641,11 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         }
         x += size.0 + st.gap;
     }
-    let mut right = slot.x1;
+    let mut right = slot.x1 - geo.cue;
+    if geo.cue > 0.0 && i.detail.is_some_and(|d| cx.offers(d.as_str())) {
+        let (cue, ink) = widget_core::paint::drill_cue(cx);
+        pen.text(slot.x1 - cue.width, f32::midpoint(height, 0.0), cue, ink);
+    }
     let full = f32::midpoint(height, 0.0);
     if geo.state_w > 0.0 {
         if let Some((mark, words)) = i.state {
@@ -631,13 +655,14 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     }
     if geo.date_w > 0.0 {
         if let Some(d) = i.date {
-            let _ = pen.figure(Rect::new(right - geo.date_w, 0.0, right, height), &d.text(), (st.date_font, cx.ink(st.date_ink)), Field::Date, true);
+            let text = if geo.date_short { d.short() } else { d.text() };
+            let _ = pen.figure(Rect::new(right - geo.date_w, 0.0, right, height), &text, (st.date_font, cx.ink(st.date_ink)), Field::Date, true);
         }
         right -= geo.date_w + st.gap;
     }
     let mut printed = String::new();
     if geo.figure_w > 0.0 {
-        if let Some(f) = i.figure_text() {
+        if let Some(f) = i.figure_shown(head.is_some()) {
             let _ = pen.figure(Rect::new(right - geo.figure_w, 0.0, right, height), &f, (st.figure_font, cx.ink(st.figure_ink)), Field::Figure, true);
             printed = f.drawn;
         }
@@ -648,6 +673,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             let bar_y = height - st.lead_pad_bottom;
             let mut row = place(m, later, (x, right), &columns(0.0, geo.item_meter_figure, bar_y + bar_y), meter_spec, cx);
             item_meter(&mut row);
+            pen.said.extend(&row.said);
             if printed.is_empty() {
                 printed.clone_from(&row.spoken.printed);
             }
@@ -657,6 +683,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             let span = (right - geo.meter_w, right);
             let mut row = place(m, later, span, &columns(0.0, geo.item_meter_figure, height), meter_spec, cx);
             item_meter(&mut row);
+            pen.said.extend(&row.said);
             if printed.is_empty() {
                 printed.clone_from(&row.spoken.printed);
             }
@@ -668,24 +695,23 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     };
     let tw = (title_x1 - x).max(0.0);
     let ended = matches!(i.state, Some((StateMark::Ended, _)));
-    let font = if spec.strong { st.title_strong_font } else { st.title_font };
+    let font = st.title_font;
     let ink = cx.ink(if ended { st.muted_ink } else { st.title_ink });
     let place_line = i.place.filter(|_| geo.place);
     let two = geo.subs && (i.sub.is_some() || i.sub_art.is_some() || place_line.is_some());
     let title_fmt = text_of(i.title, "Name");
-    let sy = if let Some(lines) = wrapped_title_lines(&title_fmt, font, tw, cx) {
+    let sy = if let Some(lines) = wrapped_title_lines(&title_fmt, font, tw, cx).filter(|_| geo.size > Size::Compressed) {
         let title_lh = cx.ty(font).line_height;
         let sub_lh = cx.ty(st.sub_font).line_height;
         let n = lines.len();
         let titles_h = n as f32 * title_lh + n.saturating_sub(1) as f32 * st.wrap_line_gap;
         let block_h = if two { titles_h + st.wrap_line_gap + sub_lh } else { titles_h };
         let y0 = mid - f32::midpoint(block_h, 0.0);
-        let last = n - 1;
+        if lines.last().is_some_and(|line| !line.truncated) {
+            pen.said.shows(Field::Title.of(), title_fmt.drawn.clone());
+        }
         for (k, line) in lines.into_iter().enumerate() {
             let cy = y0 + f32::midpoint(title_lh, 0.0) + k as f32 * (title_lh + st.wrap_line_gap);
-            if k == last {
-                pen.partial_dot(&title_fmt, x + line.width, cy);
-            }
             pen.text(x, cy, line, ink);
         }
         pen.shows(Field::Title, Shown::of(title_fmt.look));
@@ -715,9 +741,27 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             }
         }
     }
-    pen.divider((slot.x0, slot.x1), height);
+    let line_h = cx.ty(st.sub_font).line_height;
+    for (k, line) in note_lines.into_iter().enumerate() {
+        pen.text(x, height + f32::midpoint(line_h, 0.0) + k as f32 * line_h, line, cx.ink(st.sub_ink));
+    }
+    pen.divider((slot.x0, slot.x1), slot.height);
     i.unshown.clone_from(&names);
-    DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed, spoken: i.speech() }, unshown: names }
+    DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed, spoken: i.speech() }, unshown: names, said: pen.said }
+}
+
+fn note_lines(note: &Formatted, width: f32, cx: &Ctx<'_>) -> Vec<ShapedText> {
+    let st = &cx.styles.card;
+    if width <= 0.0 || note.drawn.is_empty() {
+        return Vec::new();
+    }
+    cx.wrap_clamped(&note.drawn, st.sub_font, width, st.note_max_lines_count as usize)
+}
+
+pub fn note_height(note: &Formatted, width: f32, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    let lines = note_lines(note, width, cx).len();
+    if lines == 0 { 0.0 } else { (lines as f32 * cx.ty(st.sub_font).line_height + st.note_pad_bottom).ceil() }
 }
 
 fn gutter(pen: &mut Pen<'_, '_>, g: Option<&TextValue>, geo: &Geo, cy: f32) {
@@ -744,7 +788,7 @@ fn fit(l: &ListFacts<'_>, room: f32, cx: &Ctx<'_>) -> usize {
 
 fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let cy = f32::midpoint(height, 0.0);
     gutter(&mut pen, l.gutter, geo, cy);
     let (x, x1) = geo.span;
@@ -762,11 +806,15 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     } else {
         let room = (x1 - x).max(0.0);
         let shown = fit(l, room, cx);
-        let text = cx.fit_whole(&l.items_text(shown), st.list_font, room);
+        let said = l.items_text(shown);
+        let text = cx.fit_whole(&said, st.list_font, room);
+        if !text.truncated && !text.glyphs.is_empty() {
+            pen.said.shows(Field::Items.of(), said);
+        }
         pen.text(x, cy, text, cx.ink(st.list_ink));
         pen.shows(Field::Items, Shown::Exact);
     }
-    DrawnRow { marks: pen.marks, spoken: Spoken { name: l.label(), printed: String::new(), spoken: l.speech() }, unshown: Vec::new() }
+    DrawnRow { marks: pen.marks, spoken: Spoken { name: l.label(), printed: String::new(), spoken: l.speech() }, unshown: Vec::new(), said: pen.said }
 }
 
 pub fn meter_columns(m: &crate::meter::Facts<'_>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> Columns {
@@ -783,21 +831,23 @@ pub fn meter_columns(m: &crate::meter::Facts<'_>, meter_spec: &crate::meter::Met
 }
 
 fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
-    let mut pen = Pen { cx, marks: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     gutter(&mut pen, r.gutter, geo, f32::midpoint(height, 0.0));
     let columns = meter_columns(&r.meter, meter_spec, geo, height, cx);
     let row = place(&mut r.meter, later, geo.span, &columns, meter_spec, cx);
     let printed = row.spoken.printed.clone();
     let unshown = row.unshown.iter().map(|a| (crate::facts::picture_label(), a.clone())).collect();
+    pen.said.extend(&row.said);
     pen.marks.push(Mark::Meter(row));
     pen.divider((geo.x0, geo.x1), height);
-    DrawnRow { marks: pen.marks, spoken: Spoken { name: r.name(), printed, spoken: r.speech() }, unshown }
+    DrawnRow { marks: pen.marks, spoken: Spoken { name: r.name(), printed, spoken: r.speech() }, unshown, said: pen.said }
 }
 
-pub fn row(f: &mut RowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, specs: (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, (slot, folded, ruled): (Slot, bool, bool), cx: &Ctx<'_>) -> DrawnRow {
+pub fn row(f: &mut RowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, specs: (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, (slot, folded, ruled, head, dated): (Slot, bool, bool, Option<&str>, Option<&str>), cx: &Ctx<'_>) -> DrawnRow {
+    let head = head.filter(|_| geo.figure_w > 0.0);
     match f {
-        RowFacts::Section(s) => section(s, slot, (folded, ruled), cx),
-        RowFacts::Item(i) => item(i, later, specs, geo, slot, cx),
+        RowFacts::Section(s) => section(s, slot, (folded, ruled), dated.or(head).map(|h| (h, figure_edge(geo, slot, cx))), cx),
+        RowFacts::Item(i) => item(i, later, specs, geo, (slot, head), cx),
         RowFacts::List(l) => list(l, geo, slot.height, cx),
         RowFacts::Meter(m) => meter_row(m, later, specs.1, geo, slot.height, cx),
     }

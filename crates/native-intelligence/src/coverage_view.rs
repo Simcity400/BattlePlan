@@ -33,11 +33,15 @@ const READS: &[Read] = &[
 ];
 
 fn states_scale() -> Scale {
-    Scale::sequential(Format::Integer)
+    Scale::sequential(Format::Integer).unit("States Covered")
 }
 
 fn strength_scale() -> Scale {
-    Scale::sequential(Format::RecordedPercent(NETWORK_STRENGTH_GAME_DECIMALS))
+    Scale::sequential(Format::RecordedPercent(NETWORK_STRENGTH_GAME_DECIMALS)).unit("Strength")
+}
+
+fn strongest_scale() -> Scale {
+    strength_scale().unit("Strongest State")
 }
 
 const NETWORK_STRENGTH_GAME_DECIMALS: u8 = 0;
@@ -60,6 +64,7 @@ const COVERED_CONTROLLED: MatrixLook = MatrixLook {
     drill: None,
     status: None,
     round: None,
+    axes: ("Network", "Target"),
 };
 
 const COVERED_CORE: MatrixLook = MatrixLook { value: COL_COVERED_CORE, ..COVERED_CONTROLLED };
@@ -68,7 +73,7 @@ const STRENGTH_CONTROLLED: MatrixLook = MatrixLook { value: COL_STRENGTH_CONTROL
 
 const STRENGTH_CORE: MatrixLook = MatrixLook { value: COL_STRENGTH_CORE, ..STRENGTH_CONTROLLED };
 
-const STRONGEST: MatrixLook = MatrixLook { value: COL_STRONGEST, ..STRENGTH_CONTROLLED };
+const STRONGEST: MatrixLook = MatrixLook { value: COL_STRONGEST, scale: strongest_scale, ..STRENGTH_CONTROLLED };
 
 fn look(options: &Options) -> &'static MatrixLook {
     match (options.choice(MEASURE.name), options.choice(BASIS.name)) {

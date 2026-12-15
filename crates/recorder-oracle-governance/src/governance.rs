@@ -11,6 +11,8 @@ use replay_frame::frame::DecodedFrame;
 
 use super::{
     Report, TokenNames, complete, invalid, required_country_tag, reverse_spellings, token_spelling,
+    FixedToken,
+    recorded_fixed,
 };
 
 fn equal<T: Debug + PartialEq>(

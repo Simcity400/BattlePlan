@@ -14,6 +14,7 @@ const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }, views::series::
 const ABSENT: &str = "The recording holds no exile reading for this country at this hour.";
 const MISSING: &str = "Governments in exile were not recorded";
 const EMPTY: &str = "No Governments In Exile";
+const CAP: &str = "Cap";
 
 fn text(t: &Table, row: usize, column: Option<usize>) -> Option<TextValue> {
     match column.map(|c| t.cell(row, c)) {
@@ -40,7 +41,7 @@ fn last_read(read: &Value, hour: i32) -> Vec<TipLine> {
     Text::new(format_day(at)).map(|day| vec![TipLine::text("Resources last read", TextValue::Known(day))]).unwrap_or_default()
 }
 
-fn exiles_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+fn exiles_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (host, host_art, host_tag) = (column("host").map_err(views::not_recorded)?, t.column("host-art"), t.column("host-tag"));
@@ -55,7 +56,8 @@ fn exiles_table(options: &Options, state: &State, population: &Population, besid
     let country_col = b.who("country", "Country").pinned().id();
     let host_col = b.who("host", &label(host)).id();
     let legitimacy_col = b.figure_as("legitimacy", &label(legitimacy), t.columns()[legitimacy].format.clone(), Kind::Track).absent(absent.clone()).id();
-    let manpower_col = b.figure_as("manpower", &label(manpower), Format::Integer, Kind::OutOf).bars().absent(absent.clone()).id();
+    let manpower_col = b.figure("manpower", &label(manpower), Format::Integer).bars().absent(absent.clone()).id();
+    let cap_col = b.figure("manpower-cap", CAP, Format::Integer).absent(absent.clone()).id();
     let air_col = b.figure("air-crews", &label(air), Format::Integer).absent(absent.clone()).id();
     let leaders_col = b.figure("leaders", &label(leaders), Format::Integer).absent(absent.clone()).id();
     b.sort(manpower_col, Direction::Descending);
@@ -77,7 +79,8 @@ fn exiles_table(options: &Options, state: &State, population: &Population, besid
             .who(country_col, views::table::row_who(t, i, name, paint, art, options.country_colours()))
             .who(host_col, views::table::row_who(t, i, Some(host), None, host_art, None))
             .figure(legitimacy_col, legitimacy_figure)
-            .figure(manpower_col, Figure { of: Some(read(i, cap)), ..Figure::of(read(i, manpower)) })
+            .value(manpower_col, read(i, manpower))
+            .value(cap_col, read(i, cap))
             .value(air_col, read(i, air))
             .value(leaders_col, read(i, leaders))
             .country(key.split_once('#').map_or(key, |(tag, _)| tag))
@@ -85,12 +88,7 @@ fn exiles_table(options: &Options, state: &State, population: &Population, besid
         shown += 1;
     }
     if shown == 0 {
-        let why = match chosen {
-            [] => Some("No country has a government in exile at this date".to_owned()),
-            tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No government in exile belongs to or is hosted by {names} at this date")),
-        }
-        .filter(|_| withheld(population).is_none());
-        b.empty(EMPTY, why.as_deref());
+        b.empty(EMPTY);
     }
     b.build().map_err(views::not_built)
 }

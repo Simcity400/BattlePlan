@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use widget_data::icons::Icon;
 use widget_data::legend_at::LegendAt;
 use widget_data::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
 use widget_data::value::Reason;
@@ -172,17 +171,14 @@ impl Head {
 pub struct Margin {
     pub header: Arc<str>,
     pub format: Format,
-    pub icon: Option<Icon>,
+    pub rest: Option<Arc<str>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MarginTag {
-    Absent,
-    Label,
-    Icon,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Axes {
+    pub rows: Arc<str>,
+    pub columns: Arc<str>,
 }
-
-const MARGINS: &[MarginTag] = &[MarginTag::Absent, MarginTag::Label, MarginTag::Icon];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drill {
@@ -202,6 +198,8 @@ pub struct MatrixSpec {
     pub figure: Option<Arc<str>>,
     pub hidden: Vec<Arc<str>>,
     pub followed: Option<RowKey>,
+    pub axes: Option<Axes>,
+    pub chosen: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -461,8 +459,8 @@ impl RowMut<'_> {
         self.tip(column, TipFact::Said(text.into()))
     }
 
-    pub fn tie(self, group: u32) -> Self {
-        self.set(col::TIE, MCell::Base(Cell::Value(if group == 0 { Value::Zero } else { Value::known(widget_data::Fixed::integer(i128::from(group))) })))
+    pub fn tie(self, score: Value) -> Self {
+        self.set(col::TIE, MCell::Base(Cell::Value(score)))
     }
 
     pub fn parts(self, column: &str, parts: Vec<Part>) -> Self {
@@ -496,7 +494,7 @@ impl MatrixBuilder {
         let cols = |keys: &[&str]| keys.iter().map(|k| Column::new(*k, *k)).collect::<Vec<_>>();
         Self {
             hour,
-            spec: MatrixSpec { scale, margin: None, categories: Vec::new(), empty: None, legend: LegendAt::Top, drill: None, figure: None, hidden: Vec::new(), followed: None },
+            spec: MatrixSpec { scale, margin: None, categories: Vec::new(), empty: None, legend: LegendAt::Top, drill: None, figure: None, hidden: Vec::new(), followed: None, axes: None, chosen: None },
             columns: Table::new(cols(HEAD_COLUMNS)),
             rows: Table::new(cols(ROW_COLUMNS)),
             pending: HashMap::new(),
@@ -511,12 +509,17 @@ impl MatrixBuilder {
     }
 
     pub fn margin(&mut self, header: &str, format: Format) -> &mut Self {
-        self.spec.margin = Some(Margin { header: header.into(), format, icon: None });
+        self.spec.margin = Some(Margin { header: header.into(), format, rest: None });
         self
     }
 
-    pub fn margin_icon(&mut self, header: &str, format: Format, icon: Icon) -> &mut Self {
-        self.spec.margin = Some(Margin { header: header.into(), format, icon: Some(icon) });
+    pub fn total(&mut self, header: &str, format: Format, rest: &str) -> &mut Self {
+        self.spec.margin = Some(Margin { header: header.into(), format, rest: Some(rest.into()) });
+        self
+    }
+
+    pub fn axes(&mut self, rows: &str, columns: &str) -> &mut Self {
+        self.spec.axes = Some(Axes { rows: rows.into(), columns: columns.into() });
         self
     }
 
@@ -540,6 +543,11 @@ impl MatrixBuilder {
         self
     }
 
+    pub fn chosen(&mut self, top: u32) -> &mut Self {
+        self.spec.chosen = Some(top);
+        self
+    }
+
     pub fn figure(&mut self, template: &str) -> &mut Self {
         self.spec.figure = Some(template.into());
         self
@@ -555,10 +563,6 @@ impl MatrixBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
-        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
-        self
-    }
 
     pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
         self.spec.empty = Some(empty);
@@ -744,17 +748,11 @@ impl Codec for MCell {
 impl Codec for MatrixSpec {
     fn encode(&self, w: &mut Writer) {
         self.scale.encode(w);
-        if let Some(m) = &self.margin {
-            let kind = if m.icon.is_some() { MarginTag::Icon } else { MarginTag::Label };
-            w.u8(tag(MARGINS, &kind));
+        w.opt(&self.margin, |w, m| {
             w.str(&m.header);
             m.format.encode(w);
-            if let Some(icon) = m.icon {
-                w.str(icon.name());
-            }
-        } else {
-            w.u8(tag(MARGINS, &MarginTag::Absent));
-        }
+            w.opt(&m.rest, |w, r| w.str(r));
+        });
         w.list(&self.categories, |w, c| c.encode(w));
         w.opt(&self.empty, |w, e| e.encode(w));
         self.legend.encode(w);
@@ -766,23 +764,17 @@ impl Codec for MatrixSpec {
         w.opt(&self.figure, |w, s| w.str(s));
         w.list(&self.hidden, |w, id| w.str(id));
         w.opt(&self.followed, |w, k| k.encode(w));
+        w.opt(&self.axes, |w, a| {
+            w.str(&a.rows);
+            w.str(&a.columns);
+        });
+        w.opt(&self.chosen, |w, top| w.u64(u64::from(*top)));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         Ok(MatrixSpec {
             scale: Scale::decode(r)?,
-            margin: match pick(MARGINS, r.u8()?)? {
-                MarginTag::Absent => None,
-                kind => {
-                    let header = r.str()?;
-                    let format = Format::decode(r)?;
-                    let icon = match kind {
-                        MarginTag::Icon => Some(Icon::from_name(&r.str()?).ok_or(CodecError::BadText)?),
-                        _ => None,
-                    };
-                    Some(Margin { header, format, icon })
-                }
-            },
+            margin: r.opt(|r| Ok(Margin { header: r.str()?, format: Format::decode(r)?, rest: r.opt(Reader::str)? }))?,
             categories: r.list(Category::decode)?,
             empty: r.opt(widget_data::body::Empty::decode)?,
             legend: LegendAt::decode(r)?,
@@ -790,6 +782,8 @@ impl Codec for MatrixSpec {
             figure: r.opt(Reader::str)?,
             hidden: r.list(Reader::str)?,
             followed: r.opt(RowKey::decode)?,
+            axes: r.opt(|r| Ok(Axes { rows: r.str()?, columns: r.str()? }))?,
+            chosen: r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?,
         })
     }
 }

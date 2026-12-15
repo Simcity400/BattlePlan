@@ -317,7 +317,11 @@ impl<'u> Menu<'u> {
     }
 
     pub fn lines(&mut self, text: &str, role: TypeRole, ink: ColourRole, most: usize) {
-        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(most), dim: self.quiet > 0 });
+        self.multiline(text, role, ink, Lines::Wrap(most));
+    }
+
+    pub fn multiline(&mut self, text: &str, role: TypeRole, ink: ColourRole, lines: Lines) {
+        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines, dim: self.quiet > 0 });
         self.speak(at, text);
     }
 
@@ -563,6 +567,15 @@ impl<'u> Menu<'u> {
         let rect = placed.rect;
         let centred = view.offset + f32::midpoint(rect.y0 + rect.y1, 0.0) - f32::midpoint(view.view.y0 + view.view.y1, 0.0);
         set_offset(&self.ctx(), scroll, centred.clamp(0.0, (view.content - view.view.height()).max(0.0)));
+        self.ctx().request_repaint();
+        true
+    }
+
+    pub fn reveal_top(&mut self, key: Id) -> bool {
+        let Some(scroll) = self.scrolls.last().copied() else { return true };
+        let (Some(placed), Some(view)) = (self.prev.get(key), self.prev.scroll(scroll)) else { return false };
+        let top = view.offset + placed.rect.y0 - view.view.y0;
+        set_offset(&self.ctx(), scroll, top.clamp(0.0, (view.content - view.view.height()).max(0.0)));
         self.ctx().request_repaint();
         true
     }

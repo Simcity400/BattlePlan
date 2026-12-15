@@ -22,6 +22,10 @@ pub fn game_map_scale(user: &Path, game: Option<&Path>) -> (f32, Option<String>)
     viewer_gpu::ui_scale::Setting::MatchGame.resolve(display.as_ref().map_err(String::as_str), monitors.as_deref().map_err(String::as_str))
 }
 
+pub fn map_target_bytes(size: [u32; 2], full_resolution: bool, samples: u32) -> u64 {
+    viewer_world::scene::target_bytes(size, full_resolution, samples)
+}
+
 pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
@@ -880,22 +884,47 @@ impl Map {
         let generation = frame.key.generation;
         held.viewer.follow_sample(Sample { branch, position: f64::from(hour) + fraction, playing: false, hours_per_second: 0.0, generation });
         let next = sample.next_pose_hour.filter(|_| fraction > 0.0);
-        let side = held.viewer.export_side(ExportAsk { generation, hour, next, reset: sample.motion.reset_continuity });
+        let ask = ExportAsk { generation, hour, next, reset: sample.motion.reset_continuity };
+        let side = held.viewer.export_side(ask);
+        let mut painted_now = false;
         let stamp = match side {
             None => return picture(),
             Some(Exported::Ready(stamp)) => stamp,
+            Some(Exported::Waiting(outstanding))
+                if !outstanding.is_empty() && outstanding.iter().all(|item| matches!(item, crate::playhead_host::fixed_turn::ExportWait::Painted { .. })) =>
+            {
+                let held = self.held();
+                held.viewer.chrome_hidden = true;
+                held.viewer.exported = Some((fraction, sample.motion));
+                self.frame_at(View { sample: None, ..view }, frame.virtual_time.elapsed_seconds);
+                let held = self.held();
+                held.viewer.chrome_hidden = false;
+                held.viewer.exported = None;
+                painted_now = true;
+                match held.viewer.export_side(ask) {
+                    None => return picture(),
+                    Some(Exported::Ready(stamp)) => stamp,
+                    Some(Exported::Waiting(outstanding)) => return Readiness::Waiting(waits(placement, hour, outstanding)),
+                    Some(Exported::Absent(_)) => return refused(LINES_DISAGREE),
+                    Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
+                    Some(Exported::Cancelled) => return Readiness::Cancelled,
+                }
+            }
             Some(Exported::Waiting(outstanding)) => return Readiness::Waiting(waits(placement, hour, outstanding)),
             Some(Exported::Absent(_)) => return refused(LINES_DISAGREE),
             Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
             Some(Exported::Cancelled) => return Readiness::Cancelled,
         };
+        if !painted_now {
+            let held = self.held();
+            held.viewer.chrome_hidden = true;
+            held.viewer.exported = Some((fraction, sample.motion));
+            self.frame_at(View { sample: None, ..view }, frame.virtual_time.elapsed_seconds);
+            let held = self.held();
+            held.viewer.chrome_hidden = false;
+            held.viewer.exported = None;
+        }
         let held = self.held();
-        held.viewer.chrome_hidden = true;
-        held.viewer.exported = Some((fraction, sample.motion));
-        self.frame_at(View { sample: None, ..view }, frame.virtual_time.elapsed_seconds);
-        let held = self.held();
-        held.viewer.chrome_hidden = false;
-        held.viewer.exported = None;
         if !held.viewer.export_painted(branch, hour, generation, fraction) {
             held.painting = None;
             return picture();

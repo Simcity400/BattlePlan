@@ -53,12 +53,12 @@ fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress()
     let model = program(&view.options(country(&tag(2))).unwrap(), &state, &population, &beside, 10).unwrap();
     assert_eq!(model.len(), 5, "only the goals of the country's own faction");
     let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert!(columns.ends_with(&["item", "progress", "state"]), "the goal, its progress and its state: {columns:?}");
-    let progress = model.column("progress").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_data::Direction::Descending)), "the furthest goal first");
+    assert!(columns.ends_with(&["item", "progress", "state-rank", "state"]), "the goal, its progress, the hidden rank its state sorts by, and its state: {columns:?}");
+    let state_col = model.column("state").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(state_col).unwrap(), widget_data::Direction::Ascending)), "goals in progress first");
     assert_eq!(program(&view.options(country(&tag(4))).unwrap(), &state, &population, &beside, 10).unwrap().len(), 1);
     let alone = program(&view.options(country(&tag(8))).unwrap(), &state, &population, &beside, 10).unwrap_err();
-    assert_eq!(alone, views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::NO_FACTION), "no faction is a known absence, with the faction chooser beside it");
+    assert_eq!(alone, views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION), "no faction is a known absence, with the faction chooser beside it");
     assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "the view asks for a country first");
 }
 

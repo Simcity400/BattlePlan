@@ -10,7 +10,7 @@ use replay_data::{
 };
 use replay_frame::frame::{DecodedFrame, TableView};
 
-use super::{Report, TokenNames, complete, country_tag, invalid, required_country_tag};
+use super::{Report, TokenNames, complete, country_tag, invalid, required_country_tag, FixedToken, fixed};
 
 mod network_auxiliary;
 mod sources;
@@ -444,7 +444,7 @@ fn compare_operative_memberships(
     let mut saved_active = SavedActive::new();
     let mut saved_recruit: BTreeMap<(u64, Vec<u8>, u8), Vec<&saved::OperativeEntry>> =
         BTreeMap::new();
-    let pool_a_key = token(tokens, 0x4b44).filter(|name| !name.contains(&0));
+    let pool_a_key = fixed(tokens, FixedToken::OperativeRecruitmentPool).filter(|name| !name.contains(&0));
     let mut operation_targets = BTreeMap::new();
     for (owner, country) in report.canonical_countries(&save.countries) {
         if let Some(running) = country
@@ -542,8 +542,8 @@ fn compare_operative_memberships(
         }
     }
     let assignment_names = assignment_literals(tokens);
-    let nationalities_key = token(tokens, 0x3d12);
-    let assignment_key = token(tokens, engine_native_intelligence::coperative_leader::TOKEN_ASSIGNMENT);
+    let nationalities_key = fixed(tokens, FixedToken::OperativeNationalities);
+    let assignment_key = fixed(tokens, FixedToken::OperativeAssignment);
     let literals = || OperativeLiterals {
         assignment_names: assignment_names.as_ref(),
         nationalities_key,
@@ -599,17 +599,11 @@ fn compare_operative_memberships(
         );
     }
     report.compared("OperativeMemberships", matched);
-    for (id, spelling) in [
-        (0x4b45_u32, b"recruitable_operatives".as_slice()),
-        (
-            0x4b54,
-            b"recruitable_operatives_not_to_spy_master".as_slice(),
-        ),
-    ] {
-        if token(tokens, id) != Some(spelling) {
+    for roster in [FixedToken::OperativeRecruitable, FixedToken::OperativeRecruitableWithoutSpyMaster] {
+        if fixed(tokens, roster).is_none() {
             report.limitation(
                 "operative recruitment roster token has no exact LexicalTokens spelling",
-                format!("token={id} expected={}", text(spelling)),
+                roster.mismatch(),
             );
         }
     }
@@ -619,13 +613,13 @@ fn compare_operative_memberships(
             "OperativeMemberships.roster_kind=1",
         );
     }
-    if nationalities_key != Some(b"nationalities".as_slice()) {
+    if nationalities_key.is_none() {
         report.limitation(
             "operative nationalities literal (token 0x3D12) has no exact LexicalTokens entry; comparison verifies presence/counts and ids, not literal names",
             format!("0x3D12={:?}", nationalities_key.map(String::from_utf8_lossy)),
         );
     }
-    if assignment_key != Some(b"state".as_slice()) || assignment_names.is_none() {
+    if assignment_key.is_none() || assignment_names.is_none() {
         report.limitation(
             "operative assignment literals (0x1B7 with 0x4A51/0x4A52/0x4A53/0x4A50/0x336C/0x394C) resolve via LexicalTokens where exact; missing or NUL entries leave state values unverified beyond presence/counts and ids",
             format!("0x1B7={:?}", assignment_key.map(String::from_utf8_lossy)),
@@ -760,7 +754,7 @@ fn compare_operative_placement(
             .checked_sub(1)
             .and_then(|index| engine_native_intelligence::operative_action::SAVE_TOKENS.get(index as usize))
             .ok_or_else(|| invalid("recorded operative mission variant is unsupported"))?;
-        if let Some(name) = token(literals.tokens, *id).filter(|name| !name.contains(&0)) {
+        if let Some(name) = fixed(literals.tokens, *id).filter(|name| !name.contains(&0)) {
             equal(
                 report,
                 &format!("{label}.mission_name"),
@@ -770,7 +764,7 @@ fn compare_operative_placement(
         } else {
             report.limitation(
                 "operative mission definition token has no exact LexicalTokens entry",
-                format!("{label}.variant={variant} token={id}"),
+                format!("{label}.variant={variant} token={:#x}", id.id()),
             );
         }
     }
@@ -785,7 +779,7 @@ fn compare_operative_placement(
             expected.operation,
         );
     }
-    if token(literals.tokens, 0x1b) == Some(b"name".as_slice()) {
+    if fixed(literals.tokens, FixedToken::OperativeName).is_some() {
         if let Some(name) = report.recorded(&actual.name, "OperativeMemberships.name", label) {
             equal(
                 report,
@@ -800,7 +794,7 @@ fn compare_operative_placement(
             label,
         );
     }
-    if token(literals.tokens, 0x6b) != Some(b"target".as_slice()) {
+    if fixed(literals.tokens, FixedToken::OperativeTarget).is_none() {
         report.limitation(
             "operative target token 0x6B has no exact LexicalTokens entry",
             label,
@@ -853,17 +847,10 @@ fn compare_operative_placement(
 }
 
 fn assignment_literals<'a>(tokens: &TokenNames<'a>) -> Option<BTreeMap<u32, &'a [u8]>> {
-    use engine_native_intelligence::coperative_leader as leader;
-    let names: BTreeMap<u32, &[u8]> = [
-        (0, leader::ASSIGNMENT_LITERAL_IDLE),
-        (1, leader::ASSIGNMENT_LITERAL_TRAINING),
-        (2, leader::ASSIGNMENT_LITERAL_HIDING),
-        (3, leader::ASSIGNMENT_LITERAL_MISSION),
-        (4, leader::ASSIGNMENT_LITERAL_OPERATION),
-        (5, leader::ASSIGNMENT_LITERAL_CAPTURED),
-    ]
-    .into_iter()
-    .filter_map(|(value, token_id)| token(tokens, token_id).map(|name| (value, name)))
+    let names: BTreeMap<u32, &[u8]> = engine_native_intelligence::coperative_leader::ASSIGNMENT_LITERALS
+        .into_iter()
+        .zip(0..)
+        .filter_map(|(literal, value)| fixed(tokens, literal).map(|name| (value, name)))
     .collect();
     (names.len() == 6 && !names.values().any(|name| name.contains(&0))).then_some(names)
 }
@@ -974,8 +961,8 @@ fn compare_operative_missions(
         }
     }
     let assignment_names = assignment_literals(tokens);
-    let assignment_key = token(tokens, engine_native_intelligence::coperative_leader::TOKEN_ASSIGNMENT);
-    let target_key = token(tokens, 0x6b) == Some(b"target".as_slice());
+    let assignment_key = fixed(tokens, FixedToken::OperativeAssignment);
+    let target_key = fixed(tokens, FixedToken::OperativeTarget).is_some();
     let mut matched = 0;
     for ((id, owner), entries) in saved_active {
         let label = format!("{}.operative.{id}", text(&owner));
@@ -1028,7 +1015,7 @@ fn compare_operative_missions(
             .checked_sub(1)
             .and_then(|index| engine_native_intelligence::operative_action::SAVE_TOKENS.get(index as usize))
             .ok_or_else(|| invalid("recorded operative mission variant is unsupported"))?;
-        match token(tokens, *definition).filter(|name| !name.contains(&0)) {
+        match fixed(tokens, *definition).filter(|name| !name.contains(&0)) {
             Some(name) => equal(
                 report,
                 &format!("{label}.mission_name"),
@@ -1037,7 +1024,7 @@ fn compare_operative_missions(
             ),
             None => report.limitation(
                 "operative mission definition token has no exact LexicalTokens entry",
-                format!("{label}.variant={variant} token={definition}"),
+                format!("{label}.variant={variant} token={:#x}", definition.id()),
             ),
         }
         if target_key {
@@ -1079,7 +1066,7 @@ fn compare_operative_missions(
         );
     }
     report.compared("OperativeMissions", matched);
-    if assignment_key != Some(b"state".as_slice()) || assignment_names.is_none() {
+    if assignment_key.is_none() || assignment_names.is_none() {
         report.limitation(
             "operative assignment literals (0x1B7 with 0x4A51/0x4A52/0x4A53/0x4A50/0x336C/0x394C) resolve via LexicalTokens where exact; missing or NUL entries leave state values unverified beyond presence/counts and ids",
             format!("OperativeMissions 0x1B7={:?}", assignment_key.map(String::from_utf8_lossy)),
@@ -1418,8 +1405,8 @@ fn compare_intel_networks(
             "absent target",
         );
     }
-    let target_key = token(tokens, 0x006b);
-    if target_key != Some(b"target".as_slice()) {
+    let target_key = fixed(tokens, FixedToken::OperativeTarget);
+    if target_key.is_none() {
         report.limitation(
             "intel target literal (token 0x6B) has no exact LexicalTokens entry; comparison verifies presence/counts and ids, not the literal name",
             format!("0x6B={:?}", target_key.map(String::from_utf8_lossy)),
@@ -6608,13 +6595,13 @@ mod tests {
             (0x6b_u32, b"target".as_slice()),
             (0x3d12_u32, b"nationalities".as_slice()),
             (0x01b7_u32, b"state".as_slice()),
-            (0x4a51_u32, b"idle".as_slice()),
-            (0x4a52_u32, b"training".as_slice()),
-            (0x4a53_u32, b"hiding".as_slice()),
+            (0x4a51_u32, b"on_capture".as_slice()),
+            (0x4a52_u32, b"on_cooldown".as_slice()),
+            (0x4a53_u32, b"on_disband".as_slice()),
             (0x394c_u32, b"on_mission".as_slice()),
             (0x4a50_u32, b"on_operation".as_slice()),
-            (0x336c_u32, b"on_capture".as_slice()),
-            (0x4b44_u32, b"synthetic_pool".as_slice()),
+            (0x336c_u32, b"killed".as_slice()),
+            (0x4b44_u32, b"generated_operatives".as_slice()),
         ])
     }
 
@@ -6772,7 +6759,7 @@ mod tests {
             let source = format!(
                 r#"countries={{ GER={{ intelligence_agency={{
                     defense=0 max_operative_count=1 usable_operative_slots=1
-                    operative={{ name="" id={{ id=1043 type=4713 }} skill=1 {saved_experience} nationalities={{ ENG }} state=idle }}
+                    operative={{ name="" id={{ id=1043 type=4713 }} skill=1 {saved_experience} nationalities={{ ENG }} state=on_capture }}
                 }} }} ENG={{}} }}"#
             );
             let pack = parsed(source.as_bytes());
@@ -6858,13 +6845,22 @@ mod tests {
     fn operative_placements_compare_all_mission_definitions_names_targets_and_own_references() {
         let (_, _, countries) = operative_links();
         let owned = countries.iter().map(|(id, row)| (*id, row)).collect();
-        let definitions: [&[u8]; 8] = [b"m1", b"m2", b"m3", b"m4", b"m5", b"m6", b"m7", b"m8"];
+        let definitions: [&[u8]; 8] = [
+            b"build_intel_network",
+            b"quiet_network",
+            b"counter_intelligence",
+            b"root_out_resistance",
+            b"boost_ideology",
+            b"control_trade",
+            b"diplomatic_pressure",
+            b"propaganda",
+        ];
         let mut tokens = operative_tokens();
         for (id, name) in engine_native_intelligence::operative_action::SAVE_TOKENS
             .into_iter()
             .zip(definitions)
         {
-            tokens.insert(id, name);
+            tokens.insert(id.id(), name);
         }
         for (index, definition) in definitions.into_iter().enumerate() {
             let source = format!(
@@ -6963,20 +6959,29 @@ mod tests {
     const MISSION_SAVE: &str = r#"countries={
         GER={intelligence_agency={
             defense=0 max_operative_count=2 usable_operative_slots=2
-            operative={ name="" id={ id=9831 type=4713 } gfx="GFX_spy" state=on_mission mission={ m5={ target=ENG state=219 ideology=fascism } } }
-            operative={ name="" id={ id=1043 type=4713 } state=training cooldown_reason=harmed leader_cooldown_start_date=1938.4.3.7 leader_modifier_enable_date=1938.4.8.19 }
+            operative={ name="" id={ id=9831 type=4713 } gfx="GFX_spy" state=on_mission mission={ boost_ideology={ target=ENG state=219 ideology=fascism } } }
+            operative={ name="" id={ id=1043 type=4713 } state=on_cooldown cooldown_reason=harmed leader_cooldown_start_date=1938.4.3.7 leader_modifier_enable_date=1938.4.8.19 }
         }}
         ENG={intelligence_agency={ defense=0 max_operative_count=0 usable_operative_slots=0 }}
     }"#;
 
     fn mission_tokens() -> TokenNames<'static> {
         let mut tokens = operative_tokens();
-        let definitions: [&[u8]; 8] = [b"m1", b"m2", b"m3", b"m4", b"m5", b"m6", b"m7", b"m8"];
+        let definitions: [&[u8]; 8] = [
+            b"build_intel_network",
+            b"quiet_network",
+            b"counter_intelligence",
+            b"root_out_resistance",
+            b"boost_ideology",
+            b"control_trade",
+            b"diplomatic_pressure",
+            b"propaganda",
+        ];
         for (id, name) in engine_native_intelligence::operative_action::SAVE_TOKENS
             .into_iter()
             .zip(definitions)
         {
-            tokens.insert(id, name);
+            tokens.insert(id.id(), name);
         }
         tokens
     }
@@ -7115,8 +7120,8 @@ mod tests {
         let pack = parsed(
             MISSION_SAVE
                 .replace(
-                    "m5={ target=ENG state=219 ideology=fascism }",
-                    "m4={ target=ENG state=219 }",
+                    "boost_ideology={ target=ENG state=219 ideology=fascism }",
+                    "root_out_resistance={ target=ENG state=219 }",
                 )
                 .as_bytes(),
         );
@@ -7169,8 +7174,8 @@ mod tests {
         let country = parsed(
             source
                 .replace(
-                    "m5={ target=ENG state=219 ideology=fascism }",
-                    "m3={ target=ENG }",
+                    "boost_ideology={ target=ENG state=219 ideology=fascism }",
+                    "counter_intelligence={ target=ENG }",
                 )
                 .as_bytes(),
         );
@@ -7242,7 +7247,7 @@ mod tests {
         let source = String::from_utf8_lossy(OPERATIVE_SAVE);
         let pack = parsed(
             source
-                .replace("recruitable_operatives=", "synthetic_pool=")
+                .replace("recruitable_operatives=", "generated_operatives=")
                 .as_bytes(),
         );
         let mut rows = operative_rows();
@@ -7288,7 +7293,7 @@ mod tests {
                 .limitations
                 .values()
                 .flatten()
-                .any(|entry| entry.contains("synthetic_pool: 1 entries")),
+                .any(|entry| entry.contains("generated_operatives: 1 entries")),
             "{:?}",
             report.limitations
         );

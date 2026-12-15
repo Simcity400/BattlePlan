@@ -57,7 +57,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("intelligence.raids", Shape::Total, Carry::None),
     ("intelligence.decryption", Shape::Points, Carry::None),
     ("intelligence.agency-upgrades", Shape::Points, Carry::None),
-    ("air.aces", Shape::Points, Carry::Local),
+    ("air.aces", Shape::Points, Carry::None),
     ("air.bombing", Shape::Total, Carry::None),
     ("naval.losses", Shape::Points, Carry::None),
     ("air.losses", Shape::Points, Carry::None),
@@ -94,7 +94,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("naval.battles-log", Shape::Log, Carry::Concatenate),
     ("naval.battle-links", Shape::Log, Carry::Concatenate),
     ("naval.battle-details", Shape::Log, Carry::Concatenate),
-    ("naval.sinkings-log", Shape::Log, Carry::Concatenate),
+    ("naval.sinkings-log", Shape::Log, Carry::None),
     ("politics.feed", Shape::Log, Carry::Concatenate),
     ("politics.decisions", Shape::Log, Carry::Concatenate),
     ("politics.event-choices", Shape::Log, Carry::None),
@@ -169,7 +169,7 @@ impl Encode for Rest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attrs {
     columns: Vec<Column>,
-    missing: Option<Arc<str>>,
+    missing: Option<widget_data::missing::Missing>,
     population: Population,
 }
 

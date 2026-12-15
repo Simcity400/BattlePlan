@@ -673,7 +673,7 @@ impl Fold for ResearchFolders {
             Err(why) => {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             }
         }
     }
@@ -682,7 +682,7 @@ impl Fold for ResearchFolders {
         self.shown.clear();
         self.populated = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -1483,7 +1483,7 @@ impl Fold for Slots {
         let refusal = holders
             .holding()
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
             .or_else(|| (!coverage.complete()).then(|| coverage.refused("Research is")))
             .or_else(|| (!slices.complete()).then(|| slices.refused("Research is")))
@@ -1491,7 +1491,7 @@ impl Fold for Slots {
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.refused = true;
             return;
         }
@@ -1558,7 +1558,7 @@ impl Fold for Slots {
     fn gap(&mut self, reason: &str) {
         self.clear_cache();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(reason)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(reason)));
         self.refused = true;
     }
 

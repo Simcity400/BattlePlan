@@ -82,7 +82,7 @@ pub fn status(report: Option<&Report>) -> impl Serialize + '_ {
         "state": if report.is_verified() { "verified" } else { "refused" },
         "static_token_maximum": report.static_token_maximum,
         "modifier_keys_checked": report.modifiers.len(),
-        "static_tokens_checked": engine_fixed_layout::fixed_layout::TOKEN_IDS.len(),
+        "static_tokens_checked": engine_fixed_layout::fixed_layout::TOKENS.len(),
         "layout_failures": status::sequence(report.failures().map(DisplayValue)),
         "refusals": status::sequence(FAMILIES.iter().copied().filter_map(move |family| {
             refusal(&Ok(*report), family).map(|reason| status::status!({
@@ -107,9 +107,8 @@ pub fn allocation_failure_exercise() -> io::Result<()> {
 mod tests {
     use super::*;
     use engine_executable::modifier_keys;
-    use engine_fixed_layout::{fixed_layout::GAP, fixed_layout::TOKEN_IDS};
-    use engine_native_memory::cpdx_lexer;
-    use engine_research::cresearch_slot;
+    use engine_fixed_layout::{fixed_layout::GAP, fixed_layout::TOKENS};
+    use engine_executable::fixed_tokens::FixedToken;
     use replay_data::{rows::TableId, rows::TableRows};
     use replay_derive::fixed_layout::RESEARCH_IDLE;
     use replay_frame::{
@@ -121,7 +120,7 @@ mod tests {
         use engine_executable::executable_tables::{self, Tables};
         static TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
         let tables =
-            *TABLES.get_or_init(|| synthetic_game::Executable::fixed_layout(TOKEN_IDS).build());
+            *TABLES.get_or_init(|| synthetic_game::Executable::fixed_layout(TOKENS).build());
         executable_tables::enter(Some(tables));
     }
 
@@ -131,7 +130,7 @@ mod tests {
             static_token_maximum: 0x6000,
             gap: Ok(()),
             modifiers: [Ok(()); GAP as usize],
-            tokens: [Ok(()); TOKEN_IDS.len()],
+            tokens: [Ok(()); TOKENS.len()],
         }
     }
 
@@ -331,29 +330,25 @@ mod tests {
 
     #[test]
     fn token_mismatch_refuses_its_consumers_by_name() {
-        let idle = cresearch_slot::IDLE_HANDLE;
+        let idle = FixedToken::IdleResearch;
         let mut report = valid();
-        report.tokens[engine_fixed_layout::fixed_layout::tokens()
-            .unwrap()
-            .position(|token| token.id == idle)
-            .unwrap()] = Err("token spells a different name");
+        report.tokens[TOKENS.iter().position(|&token| token == idle).unwrap()] =
+            Err("token spells a different name");
         let mut input = inputs();
         apply(&mut input, &Ok(report)).unwrap();
         for &table in RESEARCH_IDLE.tables {
             assert!(refused(
                 &input,
                 table,
-                &format!("research slots refused: synthetic_token_{idle} ({idle:#x})")
+                &format!("research slots refused: {} ({:#x})", idle.label(), idle.id())
             ));
         }
         assert!(untouched(&input, TableId::LexicalTokens));
 
-        let fixed15 = cpdx_lexer::FIXED15_TOKEN;
+        let fixed15 = FixedToken::Fixed15Formatter;
         let mut report = valid();
-        report.tokens[engine_fixed_layout::fixed_layout::tokens()
-            .unwrap()
-            .position(|token| token.id == fixed15)
-            .unwrap()] = Err("exceeds the static token maximum");
+        report.tokens[TOKENS.iter().position(|&token| token == fixed15).unwrap()] =
+            Err("exceeds the static token maximum");
         let mut input = inputs();
         let original = input.clone();
         apply(&mut input, &Ok(report)).unwrap();
@@ -364,7 +359,7 @@ mod tests {
             status["refusals"][0]["reason"]
                 .as_str()
                 .unwrap()
-                .contains(&format!("synthetic_token_{fixed15} ({fixed15:#x})"))
+                .contains(&format!("{} ({:#x})", fixed15.label(), fixed15.id()))
         );
     }
 
@@ -385,43 +380,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(status(None)).unwrap()["state"],
             "unverified"
-        );
-    }
-
-    #[test]
-    fn fixed_keyword_refusal_withholds_the_existing_layout_dependents_by_name() {
-        use engine_executable::executable_tables::{
-            keywords::FIXED_NAMES_WITHHELD,
-            synthetic::{check_fixed_keyword_row, keyword_table},
-        };
-
-        let id = cpdx_lexer::IDLE_RESEARCH_TOKEN;
-        let table = keyword_table(vec![(id, "synthetic_wrong_name")], Vec::new(), true);
-        let reason = check_fixed_keyword_row(table, id).fixed_ids().unwrap_err();
-        let mut unknown_digest = inputs();
-        apply(&mut unknown_digest, &Err(FIXED_NAMES_WITHHELD)).unwrap();
-        let mut rejected_row = inputs();
-        apply(&mut rejected_row, &Err(reason)).unwrap();
-        for table in TableId::ALL {
-            if refused(&unknown_digest, table, FIXED_NAMES_WITHHELD) {
-                assert!(refused(&rejected_row, table, "idle research"), "{table:?}");
-                for family in FAMILIES
-                    .iter()
-                    .filter(|family| family.tables.contains(&table))
-                {
-                    assert!(refused(&rejected_row, table, family.name), "{table:?}");
-                }
-            } else {
-                assert_eq!(
-                    rejected_row[table.index()],
-                    unknown_digest[table.index()],
-                    "{table:?}"
-                );
-            }
-        }
-        assert_eq!(
-            task_force_eta_guard(Some(&Err(reason))),
-            task_force_eta_guard(Some(&Err(FIXED_NAMES_WITHHELD)))
         );
     }
 

@@ -804,13 +804,12 @@ pub fn history_window(
 fn light_of(kinds: &[&PieceKind], holders_first: bool) -> Option<Dark> {
     let dark = |kind: &PieceKind| match kind {
         PieceKind::Dark(dark) => Some(dark.clone()),
+        PieceKind::Blind(status) => Some(Dark::Blind(Arc::from(dataset::fold::refusal_of(*status).as_str()))),
         PieceKind::Read(_) => None,
     };
-    let holders = |kind: &PieceKind| {
-        dark(kind).map(|dark| match dark {
-            Dark::Blind(why) => Dark::Blind(Arc::from(Holding::refusal(&why))),
-            gap => gap,
-        })
+    let holders = |kind: &PieceKind| match kind {
+        PieceKind::Blind(status) => Some(Dark::Blind(Arc::from(dataset::fold::refused_as(dataset::fold::COUNTRIES_ARE, *status).as_str()))),
+        other => dark(other),
     };
     let source = kinds.first().copied().and_then(dark);
     let Some(held) = kinds.get(1).copied() else { return source };
@@ -914,7 +913,7 @@ fn raw_counted(on: &OnReader, name: &str, lit_hours: &[(i32, i32)], filter: &dat
     Ok(Some(total))
 }
 
-fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, filter: &dataset::log::Filter, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
+fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, filter: Option<&dataset::log::Filter>, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
     let (reader, line) = (on.reader(), on.line());
     let name = instance.to_string();
     let inputs = registration.inputs();
@@ -948,9 +947,14 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
         }
         out
     };
-    let counted = raw_counted(on, &name, &lit_hours, filter, generation)?;
+    let counted = match filter.filter(|_| ask.sift.is_plain()) {
+        Some(filter) => raw_counted(on, &name, &lit_hours, filter, generation)?,
+        None => None,
+    };
+    let ordered = ask.sift.order.is_some();
+    let mut every: Vec<(Option<dataset::log_sift::Key>, dataset::log::Occurrence)> = Vec::new();
     let page_of = |total: u64, rows: Vec<dataset::log_read::Row>| {
-        let reaches_head = total.saturating_sub(ask.offset) <= u64::from(ask.limit);
+        let reaches_head = ordered || total.saturating_sub(ask.offset) <= u64::from(ask.limit);
         let from = if reaches_head { head } else { rows.last().map_or(hour, |row: &dataset::log_read::Row| row.occurrence.born) };
         let mut gaps = all_gaps.clone();
         gaps.retain(|run| run.last >= from);
@@ -992,10 +996,12 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
                 folded.extend(chunk.iter().copied());
                 for (born, births) in raw_births(on, registration, instance, log, chunk, generation)? {
                     for birth in births.into_iter().rev() {
-                        if !birth.matches(Some(filter)) {
+                        if !birth.matches(filter) || !ask.sift.admits(&birth.cells) {
                             continue;
                         }
-                        if wanted.contains(&rank) {
+                        if ordered {
+                            every.push((ask.sift.key(&birth.cells), dataset::log::Occurrence::of(born, birth)));
+                        } else if wanted.contains(&rank) {
                             found.push((rank, dataset::log::Occurrence::of(born, birth)));
                         }
                         rank += 1;
@@ -1010,13 +1016,19 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
         Some(total) => total,
         None => rank,
     };
-    let rows = found.into_iter().map(|(rank, occurrence)| dataset::log_read::Row { position: total - 1 - rank, occurrence }).collect();
+    let rows = if ordered {
+        every.reverse();
+        let admitted: Vec<(u64, Option<dataset::log_sift::Key>)> = every.iter().enumerate().map(|(source, (key, _))| (source as u64, key.clone())).collect();
+        ask.sift.window(&admitted, ask.offset, ask.limit).into_iter().map(|(position, source)| dataset::log_read::Row { position, occurrence: every[source as usize].1.clone() }).collect()
+    } else {
+        found.into_iter().map(|(rank, occurrence)| dataset::log_read::Row { position: total - 1 - rank, occurrence }).collect()
+    };
     Ok(RawLogCursor { hour, page: page_of(total, rows), gaps: all_gaps, head })
 }
 
 fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
-    if let Some(filter) = &ask.filter {
-        return raw_filtered(on, registration, instance, hour, ask, filter, generation, prev);
+    if ask.filter.is_some() || !ask.sift.is_plain() {
+        return raw_filtered(on, registration, instance, hour, ask, ask.filter.as_ref(), generation, prev);
     }
     let (reader, line) = (on.reader(), on.line());
     let name = instance.to_string();
@@ -1238,4 +1250,21 @@ pub fn raw_log(on: &OnReader, registration: Registration, instance: &Instance, s
     let first = span.first();
     let window = Window::new(Base::Log(Box::new(cursor.page.clone())), first, hour, Vec::new());
     Ok((Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() }, cursor))
+}
+
+#[cfg(test)]
+mod light_tests {
+    use replay_columnar::manifest::Status;
+
+    use super::{Dark, PieceKind, light_of};
+
+    #[test]
+    fn holders_read_in_part_darken_an_hour_in_the_holders_own_words_from_their_status() {
+        let read = PieceKind::Read(0);
+        let holders = PieceKind::Blind(Status::Truncated { missing: 2 });
+        let said = |dark: Option<Dark>| dark.map(|dark| dark.reason().to_string());
+        assert_eq!(said(light_of(&[&read, &holders], true)), Some(dataset::fold::refused_as(dataset::fold::COUNTRIES_ARE, Status::Truncated { missing: 2 }).to_string()), "the holders' piece says countries, from its status");
+        let source = PieceKind::Blind(Status::NotRecorded);
+        assert_eq!(said(light_of(&[&source, &read], false)), Some(dataset::fold::refusal_of(Status::NotRecorded).to_string()), "a source's own piece says this was");
+    }
 }

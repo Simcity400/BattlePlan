@@ -446,7 +446,7 @@ pub fn help(command: &Command) -> String {
 
 pub fn overview() -> String {
     let mut out = String::from(
-        "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":1,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":1,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n",
+        "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":2,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":2,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n",
     );
     for group in Group::SHOWN {
         out.push_str(&format!("{}:\n", group.title()));
@@ -458,7 +458,7 @@ pub fn overview() -> String {
     out.push_str("MCP:\n  mcp                    serve these commands as MCP tools over stdio (--groups to limit them; dev only when named)\n\n");
     out.push_str(
         "Commands that write a file, record, or change the user's window need --confirm: ask the user before adding it.\n\
-Values: a recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i} (i indexes reasons). A missing value is never 0 or blank.\n\
+Values: a recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i} (i indexes reasons). A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\n\
 WHEN is a game hour (12345) or a game date YEAR.MONTH.DAY[.HOUR] (1937.3.14.12).\n\
 Exit: 0 done · 1 failed · 2 usage · 3 refused · 4 unavailable · 5 busy · 6 timeout\n\
 `battleplan-cli COMMAND --help` explains one command; `battleplan-cli schema COMMAND` gives its full contract as JSON.\n",
@@ -529,6 +529,9 @@ mod tests {
         assert!(leading.code == "command.unknown" && leading.message.contains("--version"), "an option before any command is named: {}", leading.message);
         let older = run(&["schema", "--schema-version", "0"]).unwrap_err();
         assert_eq!((older.code.as_str(), older.class), ("schema.older", Class::Failed));
+        let first = run(&["schema", "--schema-version", "1"]).unwrap_err();
+        assert_eq!(first.code, "schema.older", "a client pinning version 1, before list cells were arrays, is refused by name");
+        assert!(run(&["schema", "--schema-version", "2"]).is_ok(), "the version served is accepted");
     }
 
     #[test]
@@ -594,8 +597,8 @@ mod tests {
 mod committed {
     #[test]
     fn the_committed_schema_is_the_registry() {
-        let committed: serde_json::Value = serde_json::from_str(include_str!("../schema-v1.json")).expect("schema-v1.json is JSON");
+        let committed: serde_json::Value = serde_json::from_str(include_str!("../schema-v2.json")).expect("schema-v2.json is JSON");
         let generated = super::document("", &[]);
-        assert!(committed == generated, "crates/app-agent/schema-v1.json differs from the registry: write `battleplan-cli schema --pretty`'s result there with \"build\": \"\", then run tools/check-agent-schema.py");
+        assert!(committed == generated, "crates/app-agent/schema-v2.json differs from the registry: write `battleplan-cli schema --pretty`'s result there with \"build\": \"\", then run tools/check-agent-schema.py");
     }
 }

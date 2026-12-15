@@ -207,4 +207,6 @@ fn missions_view_requires_country_shows_only_flown_missions_and_sorts_by_wings()
     assert_eq!(model.len(), 2);
     let wings_idx = model.column("wings").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(wings_idx).unwrap(), widget_data::Direction::Descending)));
+    let total = model.spec().total.as_ref().expect("the foot gives the wings flying in all the regions");
+    assert_eq!((&total.value, total.unit.as_deref()), (&widget_data::Value::known(widget_data::Fixed::integer(4)), Some(missions_view::WINGS_UNIT)), "3 wings in one region and 1 in another");
 }

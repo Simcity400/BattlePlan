@@ -8,15 +8,15 @@ use widget_core::out::{Eased, Moving, Out, Ranked};
 use widget_core::paint::{band, drawn_stamp, focus_ring, hatch, rank_cues, rect_bits};
 use widget_core::states::{Nothing, nothing};
 
-use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
+use crate::layout::{CELL, GAP, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
 use crate::model::TableModel;
 
 fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let spec = model.spec();
     let reason = spec.refused.as_ref()?;
     widget_core::missing::met(reason, None, Some(model.hour));
-    let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } };
-    Some((body, StateText { title: Some(widget_core::missing::NOT_RECORDED.to_owned()), why: Some(reason.to_string()), ..StateText::default() }))
+    let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.clone(), detail: reason.to_string() } };
+    Some((body, StateText { title: Some(widget_core::missing::BLANK_VALUE.to_owned()), ..StateText::default() }))
 }
 
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_>) {
@@ -48,6 +48,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
             }
         }
         Mark::Line { from, to, width, colour } => out.b.line(key, (*from, *to), *width, *colour),
+        Mark::Sector { centre, radius, angles, colour } => out.b.sector(key, *centre, (0.0, *radius), *angles, 0.0, *colour),
         Mark::Text { origin, text, ink } => out.b.text(key, *origin, text, *ink),
         Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, key, *rect, *icon, *ink),
         Mark::Shown { .. } => {}
@@ -86,6 +87,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Patch { .. } => "patch",
         Mark::Art { .. } => "art",
         Mark::Line { .. } => "line",
+        Mark::Sector { .. } => "sector",
         Mark::Text { .. } => "text",
         Mark::Icon { .. } => "icon",
         Mark::Shown { .. } => "shown",
@@ -99,7 +101,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             let unavailable = spec.empty.as_ref().is_some_and(|e| e.unavailable);
             let said = match l.panes.iter().find_map(|p| p.nothing.as_ref()) {
                 Some(topped) => Nothing::of(Some(topped), true),
-                None => Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), why: spec.empty.as_ref().filter(|_| !unavailable).and_then(|e| e.why.as_deref()), pick: None, ranked: !unavailable && !model.is_empty() },
+                None => Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), pick: None, ranked: !unavailable && !model.is_empty() },
             };
             nothing("table", model.hour, &said, l.body, cx, out);
             return;
@@ -149,6 +151,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         let stamp = drawn_stamp((l.chrome, active, &state.list.hover));
         out.group(Key::of(("table", "header controls")), stamp, |out| {
             column_grips(model, l, active, &head_clips, cx, out);
+            head_cue(model, l, state, h, &head_clips, cx, out);
             subject_tools(model, l, state, h, &head_clips, cx, out);
         });
     }
@@ -168,6 +171,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity });
     }
     let ranked = |p: &Placed| l.fit.rank_w > 0.0 && !p.ghost && p.kind == PlacedKind::Row && p.level == 1 && p.rank > 0;
+    let sorted = |p: &Placed| l.sort.is_some() && !p.ghost && p.kind == PlacedKind::Row && p.level == 1;
     let below = (l.extent <= l.viewport).then_some(l.extent);
     let bars = &cx.styles.bars;
     if l.fit.rank_w > 0.0 {
@@ -177,11 +181,18 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     for i in paint {
         let p = &l.placed[i];
         let base = Key::of(("table", "line", &p.id));
-        let cue = ranked(p).then(|| {
+        let cue = sorted(p).then(|| {
             let (up, down) = (base.child("up"), base.child("down"));
-            let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down });
+            let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
+            let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
+            if ranked(p) {
+                let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie });
+            } else {
+                let place = u32::try_from(p.line).unwrap_or(u32::MAX).saturating_add(1);
+                out.ordered(Ranked { row: base, with: (None, None), place, enter: None, leave: None, up, down, tie });
+            }
             (up, down)
-        });
+        }).filter(|_| ranked(p));
         let (pinned, scrolled) = if p.held { (&pinned, &scrolled) } else { (&pinned_beside, &scrolled_beside) };
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
         if let Some(rect) = p.selected.filter(|_| !p.ghost) {
@@ -197,7 +208,11 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             });
         }
         out.b.set_slot(slots[i]);
-        out.group(base.child("group"), drawn_stamp((p.stamp, rect_bits(fixed), rect_bits(moving))), |out| row(p, base, fixed, moving, cx, out));
+        let gap: Vec<_> = p.marks.iter().filter_map(|(tag, m)| match m {
+            Mark::Rule { rect, role } if *tag == GAP => Some((rect_bits(*rect), *role)),
+            _ => None,
+        }).collect();
+        out.group(base.child("group"), drawn_stamp((p.stamp, rect_bits(fixed), rect_bits(moving), gap)), |out| row(p, base, fixed, moving, cx, out));
         if let Some(keys) = cue.filter(|_| cx.styles.table.show_rank_cues && l.fit.markers) {
             let size = bars.rank_cue_size;
             let x = l.panes[p.pane].x + crate::fit::rank_right(cx) + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
@@ -230,7 +245,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     out.b.set_clip(ClipId::WIDGET);
     out.still();
     widget_core::frame::row_rail(Key::of(("table", "rail")), l.body.with_y(l.rows_top, l.rows_top + l.viewport), l.scroll, &l.rows(model), cx, out);
-    let columns = l.body.with_x(l.body.x0 + l.fit.pinned_w, l.body.x0 + l.fit.room);
+    let columns = Rect::new(l.body.x0 + l.fit.pinned_w, l.rows_top, l.body.x0 + l.fit.room, l.rows_top + l.viewport);
     widget_core::frame::column_rail(Key::of(("table", "rail", "across")), columns, l.scroll_x, l.max_scroll_x, cx, out);
     if let Some((rect, text, stamp)) = &l.fresh {
         let key = Key::of(("table", "fresh"));
@@ -274,11 +289,6 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
                 subject_head(model, head, h, subject, key, cx, out);
-            } else if let Some((ux, ut)) = &head.unit {
-                let sub_h = cx.ty(TypeRole::Label).line_height;
-                let block_y = block(sub_h);
-                out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
-                out.b.text(key.child("unit"), Point::new(*ux, baseline(block_y + top_h, sub_h, ut)), ut, cx.ink(st.secondary_ink));
             } else if !head.parts.is_empty() {
                 let block_y = block(parts_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
@@ -308,10 +318,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             };
             let mut said: Vec<String> = Vec::new();
             if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
-                said.extend(parts.iter().map(|part| match &part.missing {
-                    Some(_) => format!("{}, {}", part.label, widget_core::missing::NOT_RECORDED),
-                    None => part.label.to_string(),
-                }));
+                said.extend(parts.iter().map(|part| part.label.to_string()));
             }
             if !sort.is_empty() {
                 said.push(sort.to_owned());
@@ -357,6 +364,19 @@ fn column_grips(model: &TableModel, l: &TableLayout, active: Option<&str>, clips
     }
 }
 
+fn head_cue(model: &TableModel, l: &TableLayout, state: &TableState, h: Rect, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let Some(TableTarget::Head(hovered)) = &state.list.hover else { return };
+    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.columns()[head.column].key == *hovered) {
+        let Some(d) = head.cue else { continue };
+        let pane = i / l.fit.cols.len().max(1);
+        let clip = clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
+        out.b.set_clip(clip);
+        let key = Key::of(("table", "head cue", pane, head.column));
+        widget_core::paint::sort_cue(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
+    }
+    out.b.set_clip(ClipId::WIDGET);
+}
+
 fn pane_title(model: &TableModel, p: &crate::layout::PaneGeo, row: (f32, f32), end: Option<f32>, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
     let Some((text, flag, ink)) = &p.title else { return };
@@ -386,11 +406,11 @@ fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More,
     let said = format!("{}: {}", more.text_label(), names.join(", "));
     out.b.set_clip(ClipId::WIDGET);
     out.group(key.child("group"), drawn_stamp((rect_bits(more.rect), hovered, &said)), |out| {
-        if hovered {
-            band(out, key.child("band"), more.rect, st.head_tool_band, cx);
-        }
-        let at = Point::new((more.rect.centre().x - f32::midpoint(more.text.width, 0.0)).round(), baseline(more.rect.y0, more.rect.height(), &more.text));
-        out.b.text(key, at, &more.text, cx.ink(st.secondary_ink));
+        band(out, key.child("band"), more.rect, if hovered { st.control_hover_band } else { st.control_band }, cx);
+        let at = Point::new((more.rect.x0 + cx.space(scene_style::SpaceRole::Xs)).round(), baseline(more.rect.y0, more.rect.height(), &more.text));
+        let ink = cx.ink(if hovered { st.primary_ink } else { st.secondary_ink });
+        out.b.text(key, at, &more.text, ink);
+        widget_core::icons::draw(out, key.child("chevron"), more.chevron, widget_core::icons::Icon::ChevronDown, ink);
         out.area(TableTarget::Columns, more.rect);
         out.b.node_in(Node::new(key, Role::Button, more.rect).name(said.clone()), table_key());
     });
@@ -467,12 +487,14 @@ fn subject_tools(model: &TableModel, l: &TableLayout, state: &TableState, h: Rec
         return;
     }
     let hovered = match &state.list.hover {
-        Some(TableTarget::Head(c) | TableTarget::HeadTool(c, _)) => c.clone(),
-        _ => return,
+        Some(TableTarget::Head(c) | TableTarget::HeadTool(c, _)) => Some(c.clone()),
+        _ => None,
     };
     let st = &cx.styles.table;
     let subjects: Vec<usize> = (0..model.columns().len()).filter(|&c| model.look(c).subject.is_some()).collect();
-    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.columns()[head.column].key == hovered && model.look(head.column).subject.is_some()) {
+    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.look(head.column).subject.is_some()) {
+        let column = model.columns()[head.column].key.clone();
+        let hot = hovered.as_ref() == Some(&column);
         let pane = i / l.fit.cols.len().max(1);
         let clip = head_clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
         out.b.set_clip(clip);
@@ -483,15 +505,18 @@ fn subject_tools(model: &TableModel, l: &TableLayout, state: &TableState, h: Rec
         for &tool in tools {
             let rect = Rect::from_size(x.round(), y.round(), size, size);
             let key = Key::of(("table", "head-tool", head.column, tool.label()));
-            let pressed = state.list.hover.as_ref() == Some(&TableTarget::HeadTool(hovered.clone(), tool));
-            band(out, key.child("band"), rect, if pressed { st.head_tool_band } else { st.control_band }, cx);
+            let pressed = state.list.hover.as_ref() == Some(&TableTarget::HeadTool(column.clone(), tool));
+            if hot {
+                band(out, key.child("band"), rect, if pressed { st.head_tool_band } else { st.control_band }, cx);
+            }
             let s = st.glyph_size;
             let icon = match tool {
                 crate::layout::HeadTool::Baseline => widget_core::icons::Icon::Pin,
                 crate::layout::HeadTool::Remove => widget_core::icons::Icon::Close,
             };
-            widget_core::icons::draw(out, key.child("icon"), Rect::from_size((rect.x0 + f32::midpoint(size, -s)).round(), (rect.y0 + f32::midpoint(size, -s)).round(), s, s), icon, cx.ink(st.secondary_ink));
-            out.area(TableTarget::HeadTool(hovered.clone(), tool), rect);
+            let ink = cx.ink(if hot { st.secondary_ink } else { st.tertiary_ink });
+            widget_core::icons::draw(out, key.child("icon"), Rect::from_size((rect.x0 + f32::midpoint(size, -s)).round(), (rect.y0 + f32::midpoint(size, -s)).round(), s, s), icon, ink);
+            out.area(TableTarget::HeadTool(column.clone(), tool), rect);
             out.b.node_in(Node::new(key, Role::Button, rect).name(tool.label()), table_key());
             x += size + st.action_gap;
         }
@@ -523,7 +548,7 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
     if p.ghost {
         return;
     }
-    for (target, rect) in &p.areas {
+    for (target, rect) in p.areas.iter().filter(|(t, _)| !t.is_action()) {
         out.area(target.clone(), *rect);
     }
     for c in &p.outs {
@@ -531,6 +556,10 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
         for (target, rect) in &c.areas {
             out.area(target.clone(), *rect);
         }
+    }
+    out.b.set_clip(clip);
+    for (target, rect) in p.areas.iter().filter(|(t, _)| t.is_action()) {
+        out.area(target.clone(), *rect);
     }
 }
 
@@ -570,9 +599,6 @@ fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut O
         node = node.grid(Grid::Row { index, level: tree.then_some(p.level.max(1)), expanded: p.open });
     }
     let id = out.b.node_in(node, table_key());
-    if let Some(view) = p.view {
-        out.node(Node::new(base.child("view"), Role::Button, view).parent(id).name(crate::layout::VIEW_DETAILS));
-    }
     if let Some((rect, on)) = p.collect {
         out.node(Node::new(base.child("collect"), Role::Button, rect).parent(id).name(if on { crate::layout::COMPARING } else { crate::layout::COMPARE }));
     }

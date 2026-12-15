@@ -43,6 +43,21 @@ pub struct Tokens {
     pub floating_materials: [Material; FloatingSurface::ALL.len()],
     pub lens: LiquidGlass,
     pub marks: MarkGround,
+    pub partner: Partner,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Partner {
+    pub series: Palette,
+    pub marks: MarkGround,
+}
+
+impl Partner {
+    fn of(mode: Mode, appearance: &Appearance) -> Self {
+        let theme = Theme::built_in(mode.other());
+        let colour = appearance.panels.applied(theme.colour());
+        Self { series: theme.series().clone(), marks: MarkGround::on(ModeDesign::live(theme.mode()).gate, theme.mode(), |role| colour.get(role)) }
+    }
 }
 
 impl Tokens {
@@ -128,6 +143,7 @@ impl Tokens {
             floating_materials,
             lens: LiquidGlass::resolve(live.map_or(&LENS, |live| &live.lens), theme.mode(), scale, &colour, &elevation),
             marks: MarkGround::on(ModeDesign::live(theme.mode()).gate, theme.mode(), |role| colour.get(role)),
+            partner: Partner::of(theme.mode(), &appearance),
         }
     }
 
@@ -198,7 +214,10 @@ impl Tokens {
     }
 
     pub fn backdrop(&self) -> Backdrop {
-        let lit = self.appearance.backdrop == BackdropStyle::Ambient;
+        self.backdrop_lit(self.appearance.backdrop == BackdropStyle::Ambient)
+    }
+
+    pub fn backdrop_lit(&self, lit: bool) -> Backdrop {
         Backdrop {
             canvas: self.colour(BACKDROP_CANVAS),
             lights: BACKDROP_LIGHTS.map(|role| if lit { self.colour(role) } else { self.colour(role).with_alpha(0.0) }),

@@ -26,7 +26,7 @@ pub static DATASET: Dataset = Dataset {
         definitions::LEXICON,
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Factions::with(Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
@@ -112,10 +112,11 @@ impl Factions {
         name
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -260,7 +261,7 @@ pub fn labels(members: &State) -> Arc<State> {
     let t = &members.table;
     let mut out = Table::new(vec![Column::new(NAME.key, NAME.label)]);
     if let Some(why) = &members.missing {
-        return Arc::new(State::with_missing(out, Arc::clone(why)));
+        return Arc::new(State::with_missing(out, why.clone()));
     }
     let (faction, name) = (t.column(FACTION.key), t.column(FACTION_NAME.key));
     let mut seen: BTreeMap<String, Cell> = BTreeMap::new();

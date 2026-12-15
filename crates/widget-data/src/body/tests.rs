@@ -132,7 +132,7 @@ fn precedence_follows_the_current_interface() {
     assert_eq!(
         decide(facts),
         Body::NotApplicable {
-            reason: ABSENT_MESSAGE.into()
+            reason: "This country does not exist at this date.".into()
         }
     );
 
@@ -225,14 +225,14 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         }),
     }
     .text(&plain);
-    assert_eq!(gap.title.as_deref(), Some("Recording Gap · 1 Jan 1936 · 01:00 to 06:00"));
-    assert_eq!((gap.detail, gap.actions), (None, Vec::new()), "a gap keeps its dates and nothing else");
+    assert_eq!(gap.title.as_deref(), Some(super::STATE_NOT_RECORDED), "a genuine gap in the timeline is the one state that says Not Recorded");
+    assert_eq!((gap.detail, gap.actions), (None, Vec::new()), "and it says nothing else");
     let bare = Body::NotRecorded {
         reason: Some("table absent".into()),
         span: None,
     }
     .text(&pinned);
-    assert_eq!(bare.title.as_deref(), Some(super::STATE_NOT_RECORDED));
+    assert_eq!(bare.title.as_deref(), Some(crate::missing::BLANK_VALUE), "a reading that is missing outside a gap is a dash, never Not Recorded");
     assert_eq!((bare.detail, bare.actions), (None, vec![Action::ChangeTime]), "no reason and no Details button");
 
     let refusal = |cause: Option<Cause>, reason: &str| Body::Refused {
@@ -245,9 +245,11 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     };
     for refused in [refusal(Some(Cause::Dlc { dlc_name: "No Step Back".into() }), ""), refusal(None, "Routes were not read."), refusal(None, "")] {
         let said = refused.text(&plain);
-        assert_eq!(said.title.as_deref(), Some(super::STATE_NOT_RECORDED));
+        assert_eq!(said.title.as_deref(), Some(crate::missing::BLANK_VALUE));
         assert_eq!((said.detail, said.actions), (None, Vec::new()), "{refused:?}");
     }
+    let in_part = refusal(None, &format!("Operatives are {}", crate::missing::AT_HOUR_IN_PART)).text(&plain);
+    assert_eq!(in_part.title.as_deref(), Some(crate::missing::BLANK_VALUE), "an hour read only in part is a dash, never Part Not Recorded");
     let recording = std::sync::Arc::new(unheld::Unheld::default());
     let (none, unavailable) = {
         let _entered = recording.enter();
@@ -264,11 +266,11 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     assert_eq!(unavailable.title.as_deref(), Some("This widget’s family isn’t built in the native app yet."), "a state the user acts on keeps its plain sentence");
     assert_eq!((unavailable.detail, unavailable.actions), (None, Vec::new()));
     let lacking = Body::NotOverTime { detail: "land.army?count=owner&parts=none is not read live as a window".into() }.text(&Subject { subject: "army size".into(), ..plain.clone() });
-    assert_eq!(lacking.title.as_deref(), Some(super::HISTORY_NOT_RECORDED), "a missing history is a named state, without its dataset key");
-    assert_eq!((lacking.detail, lacking.actions, lacking.alert), (None, vec![Action::Details { technical: "land.army?count=owner&parts=none is not read live as a window".into() }], false), "the key stays in Details, and nothing is offered to retry");
+    assert_eq!(lacking.title.as_deref(), Some(crate::missing::BLANK_VALUE), "a history the widget cannot draw is a dash, with no words about why");
+    assert_eq!((lacking.detail, lacking.actions, lacking.alert), (None, Vec::new(), false));
     let unshown = Body::NotShown { detail: "intelligence.decryption is not in this recording format".into() }.text(&Subject { subject: "decryption".into(), ..plain.clone() });
-    assert_eq!(unshown.title.as_deref(), Some(super::STATE_NOT_RECORDED), "what the recording cannot give is a named state, without its dataset key");
-    assert_eq!((unshown.detail, unshown.actions, unshown.alert), (None, vec![Action::Details { technical: "intelligence.decryption is not in this recording format".into() }], false), "the reason stays in Details, and nothing is offered to retry");
+    assert_eq!(unshown.title.as_deref(), Some(crate::missing::BLANK_VALUE), "what the widget cannot show is a dash, never Not Recorded, and never its reason");
+    assert_eq!((unshown.detail, unshown.actions, unshown.alert), (None, Vec::new(), false));
     assert_eq!(none.title.as_deref(), Some(NOTHING_SHOWN), "not applicable is an empty state, never missing data");
     assert_eq!((none.detail, none.actions), (None, Vec::new()));
     assert!(recording.groups().is_empty(), "an empty state reports nothing to the collector");
@@ -308,7 +310,6 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     let empty = Body::Empty {
         reason: EmptyReason::Nothing {
             message: None,
-            why: None,
         },
     }
     .text(&plain);
@@ -331,9 +332,9 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     let toggle = Action::Pick(Pick::toggle("showFactories", true, "Show Factories"));
     let blocked = [
         (Blocked::Choose(Ask::titled("No Columns Chosen").offering(toggle.clone())), BodyKind::Choose, Some(toggle)),
-        (Blocked::Gone(Ask::titled("Chosen War Not Found").because("The chosen war is not in this recording at this hour.").offering(Action::Choose("Choose A War"))), BodyKind::Gone, Some(Action::Choose("Choose A War"))),
+        (Blocked::Gone(Ask::titled("Chosen War Not Found").offering(Action::Choose("Choose A War"))), BodyKind::Gone, Some(Action::Choose("Choose A War"))),
         (Blocked::NoMatch(Ask::titled("No Matching Battles").offering(Action::Pick(Pick::every("country", "Clear Filter")))), BodyKind::NoMatch, Some(Action::Pick(Pick::every("country", "Clear Filter")))),
-        (Blocked::NotHere(Ask::titled("No Faction").because("Not in a faction at this date.")), BodyKind::NotHere, None),
+        (Blocked::NotHere(Ask::titled("No Faction")), BodyKind::NotHere, None),
     ];
     for (refusal, kind, control) in blocked {
         let (_, ask) = refusal.ask().expect("a refusal the user can act on carries its ask");
@@ -342,13 +343,13 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         assert_eq!(body.kind(), kind);
         assert!(!matches!(body, Body::NotRecorded { .. }), "a refusal the user can act on is never Not Recorded: {body:?}");
         let said = body.text(&plain);
-        assert_eq!((said.title.as_deref(), said.why.as_deref()), (ask.title.as_deref(), ask.why.as_deref()), "it says what blocks the view and why");
+        assert_eq!(said.title.as_deref(), ask.title.as_deref(), "it says what blocks the view, and never why");
         assert_eq!(said.actions, control.into_iter().collect::<Vec<_>>(), "with at most one control");
-        assert_eq!(body.reason(), ask.why.as_deref(), "the reason the agent and the hover give is the quiet line");
+        assert_eq!(body.reason(), None);
     }
     let missing = Blocked::not_recorded("Factories were not recorded at this hour");
-    assert_eq!(missing.recorded_reason(), Some("Factories were not recorded at this hour"), "the recording lacks something only when a view says so, with its reason");
-    assert_eq!(missing.body(), Body::NotRecorded { reason: Some("Factories were not recorded at this hour".to_owned()), span: None });
+    assert_eq!(missing.recorded_reason().map(|why| why.as_str()), Some("Factories were not recorded at this hour"), "the recording lacks something only when a view says so, with its reason");
+    assert_eq!(missing.body(), Body::NotRecorded { reason: Some("Factories were not recorded at this hour".into()), span: None });
 
     for set in [Pick::new("rankBy", "land", "Rank By Land"), Pick::toggle("refits", true, "Count Refits"), Pick::every("country", "Clear Filter")] {
         let empty = Empty::new("One Ship Type At A Time").offering(Some(set));
@@ -377,7 +378,6 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     let said = updating.text(&plain);
     assert_eq!(said.title.as_deref(), Some(super::UPDATING_ANALYTICS));
     assert_eq!(said.detail.as_deref(), Some("12,340 Of 65,107 Hours · about 45 s left"));
-    assert_eq!(said.why.as_deref(), Some("Bringing this recording's analytics up to date."));
     assert_eq!(updating.reason(), Some("Bringing this recording's analytics up to date."));
 
     let quiet = Body::UpdatingAnalytics {

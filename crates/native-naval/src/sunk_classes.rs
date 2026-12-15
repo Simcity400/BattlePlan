@@ -32,7 +32,7 @@ pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, 
 
 pub static SUNK_CLASSES: Descriptor = Descriptor {
     name: "naval.sunk-classes",
-    version: 6,
+    version: 7,
     title: "Naval losses by ship class",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals",
@@ -773,7 +773,8 @@ impl SunkClasses {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.parts.clear();
         self.mirror_parts();
@@ -781,7 +782,7 @@ impl SunkClasses {
         self.incomplete.clear();
         self.shown.reset(self.columns());
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -840,9 +841,9 @@ impl Fold for SunkClasses {
         let counting = self.tracker.any_counting();
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!totals_in.complete()).then(|| totals_in.refused("Naval losses are")))
-            .or_else(|| (!counting).then(|| NOT_COUNTING.to_owned()));
+            .or_else(|| ((!counting).then(|| NOT_COUNTING.to_owned())).map(widget_data::missing::Missing::from));
         if let Some(why) = why {
             if !self.refused || totals_in.moved || holders_in.moved || changed || self.shown.missing() != Some(why.as_str()) {
                 self.refuse(&why);
@@ -858,8 +859,8 @@ impl Fold for SunkClasses {
         let mix_refused = self
             .sunk_decode_err
             .clone()
-            .or_else(|| (!sunk_in.complete()).then(|| sunk_in.refused("Ship class breakdown is")))
-            .or_else(|| (!tokens_in.complete()).then(|| tokens_in.refused("Ship class names are")));
+            .or_else(|| ((!sunk_in.complete()).then(|| sunk_in.refused("Ship class breakdown is"))).map(String::from))
+            .or_else(|| ((!tokens_in.complete()).then(|| tokens_in.refused("Ship class names are"))).map(String::from));
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             changed = true;

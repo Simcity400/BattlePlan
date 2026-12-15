@@ -22,10 +22,11 @@ pub enum WheelUnit {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Step {
-    App(Box<AppEvent>),
+    App(#[serde(deserialize_with = "app_event")] Box<AppEvent>),
     Frames { count: u32, dt: f64 },
     Wait(u64),
     Settle,
+    ReleaseCaches,
     Shot(PathBuf),
     PopoutShot(PathBuf),
     Snapshot(PathBuf),
@@ -73,11 +74,18 @@ pub enum Step {
     FullScreen(bool),
     Measure { name: String, #[serde(default)] beside: Option<PathBuf> },
     UntilPictured { name: String, seconds: f64 },
-    Seeks { name: String, at: Vec<f64>, seconds: f64 },
+    Seeks { name: String, at: Vec<f64>, seconds: f64, #[serde(default)] release_caches: bool },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64, #[serde(default)] hover: Vec<[f32; 2]> },
     StartupReport { name: String },
+    ExportScrub { name: String, at: Vec<f64>, #[serde(default)] drag_steps: u32, seconds: f64, #[serde(default)] release_caches: bool },
+    Interactions { name: String, seconds: f64 },
+    MapInteractions { name: String, seconds: f64 },
     Catalogue(PathBuf),
+}
+
+fn app_event<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Box<AppEvent>, D::Error> {
+    AppEvent::from_json(serde_json::Value::deserialize(deserializer)?).map(Box::new).map_err(serde::de::Error::custom)
 }
 
 pub fn down(at: egui::Pos2) -> Vec<egui::Event> {
@@ -104,6 +112,7 @@ pub enum Action {
     Frames { count: u32, dt: f64 },
     Wait(u64),
     Settle,
+    ReleaseCaches,
     Visible(bool),
     Scheme(Scheme),
     DeviceLost,
@@ -134,10 +143,13 @@ pub enum Action {
 pub enum Measure {
     Start { name: String, beside: Option<PathBuf> },
     UntilPictured { name: String, seconds: f64 },
-    Seeks { name: String, at: Vec<f64>, seconds: f64 },
+    Seeks { name: String, at: Vec<f64>, seconds: f64, release_caches: bool },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64, hover: Vec<[f32; 2]> },
     StartupReport { name: String },
+    ExportScrub { name: String, at: Vec<f64>, drag_steps: u32, seconds: f64, release_caches: bool },
+    Interactions { name: String, seconds: f64 },
+    MapInteractions { name: String, seconds: f64 },
     Catalogue(PathBuf),
 }
 
@@ -173,6 +185,7 @@ impl Action {
             | Action::Frames { .. }
             | Action::Wait(_)
             | Action::Settle
+            | Action::ReleaseCaches
             | Action::Visible(_)
             | Action::Scheme(_)
             | Action::PopOutLost
@@ -216,6 +229,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Frames { count, dt } => Action::Frames { count, dt },
         Step::Wait(millis) => Action::Wait(millis),
         Step::Settle => Action::Settle,
+        Step::ReleaseCaches => Action::ReleaseCaches,
         Step::Shot(path) => Action::Shot(path),
         Step::PopoutShot(path) => Action::PopoutShot(path),
         Step::Snapshot(path) => Action::Snapshot(path),
@@ -273,10 +287,13 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::FullScreen(on) => Action::FullScreen(on),
         Step::Measure { name, beside } => Action::Measure(Measure::Start { name, beside }),
         Step::UntilPictured { name, seconds } => Action::Measure(Measure::UntilPictured { name, seconds }),
-        Step::Seeks { name, at, seconds } => Action::Measure(Measure::Seeks { name, at, seconds }),
+        Step::Seeks { name, at, seconds, release_caches } => Action::Measure(Measure::Seeks { name, at, seconds, release_caches }),
         Step::Drag { name, sweeps, seconds } => Action::Measure(Measure::Drag { name, sweeps, seconds }),
         Step::Play { name, speeds, from, seconds, hover } => Action::Measure(Measure::Play { name, speeds, from, seconds, hover }),
         Step::StartupReport { name } => Action::Measure(Measure::StartupReport { name }),
+        Step::ExportScrub { name, at, drag_steps, seconds, release_caches } => Action::Measure(Measure::ExportScrub { name, at, drag_steps, seconds, release_caches }),
+        Step::Interactions { name, seconds } => Action::Measure(Measure::Interactions { name, seconds }),
+        Step::MapInteractions { name, seconds } => Action::Measure(Measure::MapInteractions { name, seconds }),
         Step::Catalogue(path) => Action::Measure(Measure::Catalogue(path)),
         Step::Wheel { x, y, dx, dy, unit } => {
             let unit = match unit.unwrap_or(WheelUnit::Point) {
@@ -319,6 +336,27 @@ fn pointer_button(button: Option<Press>) -> egui::PointerButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_step_reads_its_event_and_names_one_it_does_not_know() {
+        let steps = parse(r#"[{"app": {"Tick": 0.5}}, {"app": "RetryArt"}, {"app": {"Room": [3, 4]}}, {"frames": {"count": 2, "dt": 0.25}}, "release-caches", {"interactions": {"name": "ui", "seconds": 10.0}}, {"map-interactions": {"name": "map", "seconds": 10.0}}]"#).unwrap();
+        let events = [AppEvent::Tick(0.5), AppEvent::RetryArt, AppEvent::Room([3, 4])].map(|event| Step::App(Box::new(event)));
+        assert_eq!(
+            steps,
+            [
+                events.as_slice(),
+                &[
+                    Step::Frames { count: 2, dt: 0.25 },
+                    Step::ReleaseCaches,
+                    Step::Interactions { name: "ui".into(), seconds: 10.0 },
+                    Step::MapInteractions { name: "map".into(), seconds: 10.0 },
+                ],
+            ]
+            .concat()
+        );
+        let refused = parse(r#"[{"app": "NoSuchEvent"}]"#).unwrap_err();
+        assert!(refused.contains("unknown variant `NoSuchEvent`"), "{refused}");
+    }
 
     #[test]
     fn fixture_and_fault_steps_require_an_explicit_data_folder() {

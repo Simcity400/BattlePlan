@@ -502,7 +502,7 @@ impl NavalBattleLinksFold {
 
 fn resolve_slot(link_slot_col: usize, links: &In<'_>, raw: u32) -> Result<u32, String> {
     if !links.complete() {
-        return Err(links.refusal());
+        return Err(links.refusal().to_string());
     }
     let Some(slot) = links.find(u128::from(raw)) else {
         return Err("This owner's country is not known".to_owned());
@@ -517,7 +517,7 @@ fn resolve_slot(link_slot_col: usize, links: &In<'_>, raw: u32) -> Result<u32, S
 fn apply_lead_tag(holding: &Holding, state: &mut TrackedNavalLink) {
     let Some(slot) = state.lead_slot else { return };
     if let Some(why) = holding.refused() {
-        state.lead_missing = Some(why.to_owned());
+        state.lead_missing = Some(why.to_owned().to_string());
         return;
     }
     match holding.holder(slot) {
@@ -713,7 +713,7 @@ impl Stream for NavalBattleLinksFold {
             if state.lead_tag.is_none() {
                 if state.lead_slot.is_none() {
                     if !participants_in.complete() {
-                        state.lead_missing = Some(participants_in.refusal());
+                        state.lead_missing = Some(participants_in.refusal().to_string());
                     } else if let Some(&raw_owner) = attacker_by_combat.get(&combat) {
                         match resolve_slot(self.fields.link_slot, &links_in, raw_owner) {
                             Ok(slot) => {
@@ -853,7 +853,7 @@ impl Stream for NavalBattleLinksFold {
                     .and_then(|list| list.first())
                     .map(|&(_, raw)| resolve_slot(self.fields.link_slot, &links_in, raw))
             } else {
-                Some(Err(res_countries_in.refusal()))
+                Some(Err(res_countries_in.refusal().to_string()))
             };
 
             let sources_for_res: Vec<(u64, i32, i32)> = self
@@ -1147,6 +1147,7 @@ pub fn resolve_battle_key_with(
                     offset: 0,
                     limit: u32::MAX,
                     filter: Some(Filter::one(COL_COMBAT as u8, combat)),
+                    sift: Default::default(),
                 },
             )?;
             let dark_runs = dark_runs_of(&page);
@@ -1210,6 +1211,7 @@ pub fn resolve_battle_key_with(
                     offset: 0,
                     limit: u32::MAX,
                     filter: Some(Filter::one(COL_RESULT as u8, result_id)),
+                    sift: Default::default(),
                 },
             )?;
             let dark_runs = dark_runs_of(&page);
@@ -1354,6 +1356,7 @@ pub fn resolve_sinking_occurrence_with(
             offset: 0,
             limit: u32::MAX,
             filter: Some(Filter::one(COL_COMBAT as u8, combat_ref.0)),
+            sift: Default::default(),
         },
     )?;
     let dark_runs = dark_runs_of(&page);
@@ -1681,7 +1684,7 @@ mod tests {
         let scope = Scope::new("rev-naval", 1);
         let branch_span = HourSpan { first: 0, last: 8 };
 
-        let sink_page_8 = baked_slog.page(8, Ask { offset: 0, limit: 50, filter: None });
+        let sink_page_8 = baked_slog.page(8, Ask { offset: 0, limit: 50, filter: None, sift: Default::default() });
         let find_sunk = |name: &str| -> &Occurrence {
             sink_page_8
                 .rows
@@ -1770,7 +1773,7 @@ mod tests {
         };
         assert_eq!((r2.combat, r2.start_hour, r2.province), (Some(20), 3, Some(601)));
 
-        let battle_page_8 = baked_blog.page(8, Ask { offset: 0, limit: 50, filter: None });
+        let battle_page_8 = baked_blog.page(8, Ask { offset: 0, limit: 50, filter: None, sift: Default::default() });
         let find_battle = |wanted: NavalBattleKey| -> &Occurrence {
             battle_page_8
                 .rows
@@ -1852,7 +1855,7 @@ mod tests {
         };
         let mut baked_slog = dataset_fixtures::log(&campaign, Registration::Stream(&sinkings_log::DATASET), &sinkings_log::SINKINGS_LOG.instance(sinkings_log::SINKINGS_LOG.defaults()));
         let mut baked_links = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &BATTLE_LINKS.instance(BATTLE_LINKS.defaults()));
-        let page = baked_slog.page(4, Ask { offset: 0, limit: 10, filter: None });
+        let page = baked_slog.page(4, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         let occ = &page.rows[0].occurrence;
         let LinkResolution::Unlinked { reason, .. } = resolve_sinking_occurrence_with(&mut |h, a| Ok(baked_links.page(h, a)), &Scope::new("rev-ambig", 1), occ, 4).unwrap() else {
             panic!("ambiguous battle reference must refuse");

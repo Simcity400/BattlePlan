@@ -1,13 +1,11 @@
 use scene_marks::{Fades, Patch};
-use scene_style::{Mode, Scale, Theme, Tokens};
-use scene_text::TextSystem;
 use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, BreakdownState, Form, Step, Who, child_key};
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::value::{Bound, Reason};
 use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Panel, Text, TextValue, TimeChip, Value};
 
-use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, wave};
+use crate::family_page::{JAN_1936, NAMES, TAGS, wave};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -36,14 +34,6 @@ impl Shape {
             Shape::NarrowRing => "narrow",
             Shape::DrilledParts => "drilled",
             Shape::TinyParts => "tiny",
-        }
-    }
-
-    pub fn size(self) -> (f32, f32) {
-        match self {
-            Shape::NarrowRing => (300.0, 240.0),
-            Shape::TinyParts => (220.0, 240.0),
-            _ => (560.0, 300.0),
         }
     }
 }
@@ -84,7 +74,8 @@ pub fn power_spending(reply: &PowerSpendingReply, form: Form) -> Result<Valid<Br
         (Some(t), n) => Value::partial(Fixed::integer(i128::from(t)), reason(&format!("Spending was not recorded for {n} hours.")), Bound::Partial),
         (None, _) => Value::NotRecorded(reason("Spending was not recorded.")),
     };
-    b.title("Political Power Spending").whole(whole).unit("PP").since(&reply.from, "Power spending is counted from the last load.");
+    b.title("Political Power Spending").whole(whole).unit("PP");
+    let _ = &reply.from;
     let _ = reply.gained;
     for it in &reply.items {
         let value = it.amount.map_or_else(|| Value::NotRecorded(reason(&format!("{} was not recorded.", it.name))), known);
@@ -210,6 +201,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: None,
         country: None,
         views: None,
@@ -222,7 +214,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
-        expand_note: None,
+        short: None,
         counted: None,
         campaign: None,
         pane: false,
@@ -262,15 +254,6 @@ impl BreakdownLive {
         self.panel.pose(cx, clock);
         (self.panel.patch(), rebuilt)
     }
-}
-
-pub fn single(shape: Shape, hour: i32, size: (f32, f32), mode: Mode, scale: f32, text: &TextSystem) -> Patch {
-    let s = Scale::new(scale).expect("scale");
-    let tokens = Tokens::resolve(Theme::built_in(mode), s);
-    let styles = scene_style::FamilyStyles::at(s);
-    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
-    let mut live = BreakdownLive::new(shape, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }
 
 pub fn hour() -> i32 {

@@ -77,6 +77,7 @@ enum PageAction {
     MoveDown,
     Delete,
     Reset,
+    Icon(crate::icon_style::Choice),
 }
 
 pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
@@ -87,7 +88,11 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     };
     let label = app.pages().label(&document.pages[index]).to_owned();
     let delete_title = format!("Delete “{label}”?");
-    let entries = page_menu(index, document.pages.len(), &delete_title, !app.pages().at_defaults());
+    let target = crate::icon_style::Target::Sidebar(crate::icon_style::page(page));
+    let mut entries = page_menu(index, document.pages.len(), &delete_title, !app.pages().at_defaults());
+    let at = entries.iter().position(|(action, _)| *action == PageAction::Delete).unwrap_or(entries.len());
+    let icons = crate::icon_style::entries(app.settings().value(), &target).into_iter().map(|(choice, item)| (PageAction::Icon(choice), item));
+    entries.splice(at..at, icons);
     let actions: Vec<PageAction> = entries.iter().map(|(action, _)| *action).collect();
     let items: Vec<MenuItem<'_>> = entries.into_iter().map(|(_, item)| item).collect();
     let out = kit_ui::context_menu(ctx, kit, id, anchor, crate::chrome::PAGE_ACTIONS, &items);
@@ -102,6 +107,7 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
                 acts.push(pages(PagesEvent::Confirm));
             }
             PageAction::Reset => acts.push(pages(PagesEvent::ResetPages)),
+            PageAction::Icon(choice) => crate::icon_style::choose(ctx, app.settings().value(), (target, &label), anchor.rect, choice, acts),
         }
     }
     if out.closed {
@@ -403,11 +409,13 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
 #[derive(Clone, Copy)]
 enum IconAction {
     Settings,
+    Style(crate::icon_style::Choice),
     Remove,
 }
 
-fn icon_menu_entries(can_remove: bool) -> Vec<(IconAction, MenuItem<'static>)> {
+fn icon_menu_entries(can_remove: bool, styles: Vec<(crate::icon_style::Choice, MenuItem<'static>)>) -> Vec<(IconAction, MenuItem<'static>)> {
     let mut entries = vec![(IconAction::Settings, MenuItem::new(crate::shell::WIDGET_SETTINGS).icon(Icon::Sliders))];
+    entries.extend(styles.into_iter().map(|(choice, item)| (IconAction::Style(choice), item)));
     if can_remove {
         entries.push((IconAction::Remove, MenuItem::new(REMOVE).icon(Icon::Trash).danger(true)));
     }
@@ -416,11 +424,13 @@ fn icon_menu_entries(can_remove: bool) -> Vec<(IconAction, MenuItem<'static>)> {
 
 fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu, acts: &mut Vec<Act>) {
     let can_remove = editing(app).is_some();
-    let (actions, items): (Vec<IconAction>, Vec<MenuItem<'_>>) = icon_menu_entries(can_remove).into_iter().unzip();
+    let target = crate::icon_style::Target::Widget(menu.view.kind.clone());
+    let (actions, items): (Vec<IconAction>, Vec<MenuItem<'_>>) = icon_menu_entries(can_remove, crate::icon_style::entries(app.settings().value(), &target)).into_iter().unzip();
     let out = kit_ui::context_menu(ctx, kit, Id::new(("widget icon menu", menu.placement.0)), AnchorRect::at(menu.anchor), &format!("{} icon", menu.title), &items);
     if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied()) {
         match action {
             IconAction::Settings => acts.push(frames(FramesEvent::Open(menu.placement, Popover::Settings))),
+            IconAction::Style(choice) => crate::icon_style::choose(ctx, app.settings().value(), (target, &menu.title), egui::Rect::from_min_size(menu.anchor, egui::Vec2::ZERO), choice, acts),
             IconAction::Remove if can_remove => acts.push(pages(PagesEvent::Remove(menu.placement))),
             IconAction::Remove => {}
         }
@@ -436,32 +446,46 @@ pub fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot]
     {
         return;
     }
-    let arrived = Id::new("focus reading arrived");
-    let keyed = match app.input().focus() {
-        app_state::input::Surface::Widget(focused) if kit_ui::keyboard_led(ctx) => spots.iter().find(|spot| spot.placement == focused),
-        _ => None,
-    };
-    let Some(spot) = keyed else {
-        ctx.data_mut(|data| data.remove::<(u32, f64)>(arrived));
-        return;
-    };
-    let focused = spot.placement;
-    let now = ctx.input(|input| input.time);
-    let since = ctx.data_mut(|data| match data.get_temp::<(u32, f64)>(arrived) {
-        Some((held, at)) if held == focused.0 => at,
-        _ => {
-            data.insert_temp(arrived, (focused.0, now));
-            now
-        }
-    });
-    let left = std::time::Duration::from_millis(u64::from(kit.c.toast_ms)).as_secs_f64() - (now - since);
-    if left <= 0.0 {
-        return;
+    let Some(spot) = keyed_reading(ctx, kit.c.toast_ms, app.input().focus()).and_then(|placement| spots.iter().find(|spot| spot.placement == placement)) else { return };
+    if let Some(chip) = spot.controls.time.or(spot.controls.menu.filter(|_| timed(app, spot))) {
+        kit_ui::header_reading(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), chip);
     }
+}
+
+#[derive(Clone, Copy)]
+struct Arrival {
+    placement: PlacementId,
+    at: f64,
+    frame: u64,
+    landed: bool,
+}
+
+fn arrival_key() -> Id {
+    Id::new("keys arrived at widget")
+}
+
+pub(crate) fn keys_arrived(ctx: &egui::Context, into: app_state::input::Surface) {
+    let app_state::input::Surface::Widget(placement) = into else { return };
+    let (at, frame) = (ctx.input(|input| input.time), ctx.cumulative_frame_nr());
+    ctx.data_mut(|data| data.insert_temp(arrival_key(), Arrival { placement, at, frame, landed: false }));
+}
+
+fn keyed_reading(ctx: &egui::Context, toast_ms: u32, focus: app_state::input::Surface) -> Option<PlacementId> {
+    let mut arrival = ctx.data(|data| data.get_temp::<Arrival>(arrival_key()))?;
+    let (now, frame) = (ctx.input(|input| input.time), ctx.cumulative_frame_nr());
+    let moved = ctx.input(|input| input.pointer.delta() != Vec2::ZERO || input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_))));
+    let focused = focus == app_state::input::Surface::Widget(arrival.placement);
+    let left = std::time::Duration::from_millis(u64::from(toast_ms)).as_secs_f64() - (now - arrival.at);
+    let interrupted = arrival.frame.saturating_add(1) < frame;
+    if moved || left <= 0.0 || interrupted || (arrival.landed && !focused) || !kit_ui::keyboard_led(ctx) {
+        ctx.data_mut(|data| data.remove::<Arrival>(arrival_key()));
+        return None;
+    }
+    arrival.landed |= focused;
+    arrival.frame = frame;
+    ctx.data_mut(|data| data.insert_temp(arrival_key(), arrival));
     ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
-    if let Some(rect) = spot.controls.time.or(spot.controls.menu.filter(|_| timed(app, spot))) {
-        kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), rect, false);
-    }
+    focused.then_some(arrival.placement)
 }
 
 fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: egui::Pos2) -> bool {
@@ -580,8 +604,7 @@ fn measure_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, se
         m.separator();
     }
     for (name, label) in unoffered {
-        let hint = crate::catalogue::unoffered(&placement.view, name).unwrap_or_default();
-        m.item(&MenuItem::new(label).hint(hint).disabled(true).checked(name == current).reserve_icon_slot(false));
+        m.item(&MenuItem::new(label).disabled(true).checked(name == current).reserve_icon_slot(false));
     }
     if let Some(target) = focus_target {
         m.scope.autofocus(&target);
@@ -670,11 +693,7 @@ fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, dr
     views
         .iter()
         .map(|(view, label, icon)| {
-            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown);
-            let item = match drawn.and_then(|d| d.refused(&view.view)) {
-                Some(why) => item.hint(why).disabled(true),
-                None => item,
-            };
+            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown).disabled(drawn.is_some_and(|d| d.refused(&view.view).is_some()));
             (view, item)
         })
         .collect()
@@ -751,6 +770,7 @@ pub fn value_label(view: &ViewRef, option: &OptionEntry, value: &OptionValue) ->
         OptionValue::Country(None) => SELECTED_COUNTRY.to_owned(),
         OptionValue::NoCountry => NONE.to_owned(),
         OptionValue::Country(Some(tag)) => tag.clone(),
+        OptionValue::Text(text) => text.clone(),
         OptionValue::Number(_) | OptionValue::Countries(_) | OptionValue::Row(_) | OptionValue::Rows(_) => String::new(),
     }
 }
@@ -905,6 +925,12 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let control = |m: &mut Menu<'_>, option: &OptionEntry| option_control(m, &placement.view, option, resolved.get(&option.name), &chosen, held_why(held, &option.name), inherit(catalogue, placement, option).as_ref());
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &resolved).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
     let (kinds, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::kinds::section(&option.name).is_some());
+    let (typed, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| matches!(option.kind, OptionKind::Text { .. }));
+    for option in typed {
+        if let Some(value) = control(m, option) {
+            acts.push(set(Change::Option(option.name.clone(), value)));
+        }
+    }
     if !kinds.is_empty() {
         m.caption("Filters");
         for &(caption, names) in views::table::kinds::SECTIONS {
@@ -937,11 +963,18 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     match table {
         Some(menu) => {
             let (highlight, chart): (Vec<&OptionEntry>, Vec<&OptionEntry>) = chart.into_iter().partition(|option| option.name == views::common::HIGHLIGHT.name);
+            let ctx = m.ctx();
+            let reveal = menu.heads && crate::table_choices::revealing(&ctx, id);
+            let group = option_group_id(id, crate::table_menu::COLUMNS);
+            let was_open = open_group(&ctx, id) == Some(group);
             if menu.heads {
                 let on = menu.columns.iter().filter(|column| column.shown).count();
-                if option_group(m, id, crate::table_menu::COLUMNS, on, menu.columns.len()) {
+                if option_group(m, id, crate::table_menu::COLUMNS, on, menu.columns.len(), reveal) {
                     crate::table_menu::columns(m, menu, acts, set);
                 }
+            }
+            if !reveal || (was_open && m.reveal_top(group)) {
+                crate::table_choices::revealed(&ctx, id);
             }
             crate::table_menu::table(
                 m,
@@ -965,6 +998,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             );
         }
         None => {
+            crate::table_choices::revealed(&m.ctx(), id);
             for option in legend_first(chart) {
                 if let Some(value) = control(m, option) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
@@ -1148,8 +1182,20 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
             m.caption(&option.label);
             number_option(m, &option.label, *min..=*max, value)
         }
+        OptionKind::Text { max } => text_option(m, &option.label, *max, value),
         OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } | OptionKind::Keys => None,
     }
+}
+
+fn text_option(m: &mut Menu<'_>, label: &str, max: u16, value: Option<&OptionValue>) -> Option<OptionValue> {
+    let held = match value {
+        Some(OptionValue::Text(text)) => text.as_str(),
+        _ => "",
+    };
+    let mut text = held.to_owned();
+    m.field(Id::new(("text option", label)), &mut text, label, label, Some(crate::icons::Icon::Search));
+    let text: String = text.chars().take(usize::from(max)).collect();
+    (text != held).then_some(OptionValue::Text(text))
 }
 
 fn automatic(view: &ViewRef, option: &str) -> Option<&'static str> {
@@ -1188,8 +1234,7 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
         }
         let at = choices.iter().position(|(name, _)| *name == current);
         let held: Vec<usize> = (0..choices.len()).filter(|&i| greyed.get(i).copied().flatten().is_some()).collect();
-        let tips: Vec<&str> = (0..choices.len()).map(|i| greyed.get(i).copied().flatten().unwrap_or("")).collect();
-        let picked = padded(m, |m| m.segments(menu_id, &Segments::new(label, &labels, at).full().tips(&tips).held(&held)));
+        let picked = padded(m, |m| m.segments(menu_id, &Segments::new(label, &labels, at).full().held(&held)));
         return picked.and_then(|chosen| choices.get(chosen)).filter(|(name, _)| *name != current).map(|(name, _)| OptionValue::Choice((*name).to_owned()));
     }
     let shown = choices.iter().find(|(name, _)| *name == current).map_or(current, |(_, shown)| *shown);
@@ -1228,12 +1273,7 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
         }
         for (at, (name, shown)) in choices.iter().enumerate() {
             let checked = *name == current && (inherit.is_none() || overridden);
-            let why = greyed.get(at).copied().flatten();
-            let item = MenuItem::new(shown).checked(checked).reserve_icon_slot(false);
-            let item = match why {
-                Some(why) => item.hint(why).disabled(true),
-                None => item,
-            };
+            let item = MenuItem::new(shown).checked(checked).reserve_icon_slot(false).disabled(greyed.get(at).copied().flatten().is_some());
             let response = s.item(&item);
             rows.push(response.id);
             if checked {
@@ -1266,7 +1306,7 @@ fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&Op
         _ => default,
     };
     let id = Id::new(("toggle option", label));
-    let availability = held.map_or(Availability::Open, Availability::Held);
+    let availability = held.map_or(Availability::Open, |_| Availability::Held(""));
     let tip = inherit.and_then(Inherit::tip);
     let (used, flip) = m.setting_row_edited(id.with("use default"), label, tip.as_deref(), |m| m.switch(id, on, label, availability));
     if used {
@@ -1280,15 +1320,30 @@ fn thousands(n: u64) -> String {
     widget_core::fact::printed(&value, &widget_core::Format::Integer).drawn
 }
 
-fn option_group(m: &mut Menu<'_>, placement: PlacementId, caption: &str, on: usize, total: usize) -> bool {
+fn option_group_id(placement: PlacementId, caption: &str) -> Id {
+    Id::new(("option group", placement.0, caption))
+}
+
+fn option_groups_key(placement: PlacementId) -> Id {
+    Id::new(("widget option groups", placement.0))
+}
+
+fn open_group(ctx: &egui::Context, placement: PlacementId) -> Option<Id> {
+    ctx.data(|data| data.get_temp::<Id>(option_groups_key(placement)))
+}
+
+fn option_group(m: &mut Menu<'_>, placement: PlacementId, caption: &str, on: usize, total: usize, reveal: bool) -> bool {
     let ctx = m.ctx();
-    let key = Id::new(("widget option groups", placement.0));
+    let key = option_groups_key(placement);
+    let id = option_group_id(placement, caption);
     if m.scope.just_opened {
         ctx.data_mut(|data| data.remove::<Id>(key));
     }
-    let open = ctx.data(|data| data.get_temp::<Id>(key));
+    if reveal {
+        ctx.data_mut(|data| data.insert_temp(key, id));
+    }
+    let open = open_group(&ctx, placement);
     let c = m.kit.c;
-    let id = Id::new(("option group", placement.0, caption));
     let expanded = open == Some(id);
     let count = format!("{on} / {total}");
     let (group, ()) = m.disclosure(id, caption, expanded, Height::Row, |m| m.text(&count, TypeRole::Label, c.overlay_quiet_ink));
@@ -1317,7 +1372,7 @@ fn toggle_group<'a>(m: &mut Menu<'_>, placement: PlacementId, caption: &str, opt
         shown.push((option, on));
     }
     let on = shown.iter().filter(|(_, enabled)| *enabled).count();
-    if shown.is_empty() || !option_group(m, placement, caption, on, shown.len()) {
+    if shown.is_empty() || !option_group(m, placement, caption, on, shown.len(), false) {
         return None;
     }
     let c = m.kit.c;
@@ -1511,7 +1566,7 @@ fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, pla
                     acts.push(set(Change::Option(option.name.clone(), OptionValue::Count(next))));
                 }
             }
-            if let (Some(chosen), Some(more)) = (current, drawn.and_then(|drawn| drawn.shown).filter(|&more| current.is_some_and(|chosen| more > chosen))) {
+            if let (Some(chosen), Some(more)) = (current, drawn.and_then(|drawn| drawn.shown).filter(|&more| current.is_some_and(|chosen| more != chosen))) {
                 padded(m, |m| m.note(&widget_core::frame::shown_more(chosen, more)));
             }
         }
@@ -2119,10 +2174,7 @@ fn time_menu(m: &mut Menu<'_>, current: TimeKind, supported: &[TimeKind], has_ca
         let reason = time_mode_disabled_reason(kind, true, has_campaign);
         let selected = kind == current;
         let response = m.item(&MenuItem::new(label).checked(selected).disabled(reason.is_some()).reserve_icon_slot(false));
-        if let Some(why) = reason {
-            m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
-        }
-        let response = kit_ui::on_hover_tooltip(response, &m.kit, reason.unwrap_or(tooltip), false);
+        let response = if reason.is_none() { kit_ui::on_hover_tooltip(response, &m.kit, tooltip, false) } else { response };
         if reason.is_none() {
             enabled_ids.push(response.id);
             if focus_target.is_none() || selected {
@@ -2204,6 +2256,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_time_reading_opens_only_when_keys_move_into_a_widget_and_goes_with_the_pointer() {
+        use app_state::input::Surface;
+        let ctx = egui::Context::default();
+        let widget = PlacementId(3);
+        let into = Surface::Widget(widget);
+        let mut time = 0.0;
+        let mut step = |seconds: f64, events: Vec<egui::Event>, focus: Option<Surface>, arrive: bool| {
+            time += seconds;
+            kit_ui::note_input(&ctx, &events);
+            let mut shown = None;
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
+                if arrive {
+                    keys_arrived(ui.ctx(), into);
+                }
+                shown = focus.and_then(|focus| keyed_reading(ui.ctx(), 5_000, focus));
+            });
+            out.textures_delta.clear();
+            shown
+        };
+        let (chrome, held) = (Some(Surface::Chrome), Some(into));
+        assert_eq!(step(0.0, vec![key(egui::Key::Tab)], chrome, true), None, "Tab moves the keys into the widget, which holds them from the next frame");
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget), "the reading opens once the widget holds the keys");
+        assert_eq!(step(1.0, Vec::new(), held, false), Some(widget));
+        assert_eq!(step(0.1, vec![egui::Event::PointerMoved(egui::pos2(40.0, 40.0))], held, false), None, "moving the pointer dismisses it");
+        assert_eq!(step(0.1, Vec::new(), held, false), None, "and it stays dismissed");
+        assert_eq!(step(0.1, vec![key(egui::Key::Escape)], held, false), None, "Expand, Restore and Escape hand the widget the keys without moving them into it, so nothing opens");
+
+        step(1.0, vec![key(egui::Key::Tab)], chrome, true);
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget));
+        assert_eq!(step(5.0, Vec::new(), held, false), None, "it closes after its time");
+
+        step(1.0, vec![key(egui::Key::Tab)], chrome, true);
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget));
+        assert_eq!(step(0.1, Vec::new(), chrome, false), None);
+        assert_eq!(step(0.1, Vec::new(), held, false), None, "once the keys leave, coming back by Escape opens nothing");
+
+        step(1.0, vec![key(egui::Key::Tab)], chrome, true);
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget));
+        step(0.1, Vec::new(), None, false);
+        assert_eq!(step(0.1, Vec::new(), held, false), None, "a frame without the reading, as when a menu or Expand comes between, ends it");
+    }
+
+    #[test]
     fn feed_filters_expand_by_group_and_change_in_place_from_the_keyboard() {
         check_group("event-feed", "Events", "Air Ace Events", "World News", Some("War Declared"));
     }
@@ -2270,6 +2365,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn choosing_a_tables_columns_opens_its_settings_scrolled_to_columns() {
+        let app = crate::chrome::tests::listed_app(&[], &[]);
+        let board = &native_wars::scoreboard_table::TABLE;
+        let placement = app.pages().catalogue().placement(&ViewRef { kind: board.kind.into(), view: "default".into() }, PlacementId(1), None).unwrap();
+        let mut t = widget_models::table::TableBuilder::new(1);
+        t.text("name", "Country");
+        for i in 0..12 {
+            t.figure(&format!("c{i}"), &format!("Column {i}"), widget_core::Format::Integer);
+        }
+        let model = t.build().unwrap().into_model();
+        let chooser = CountryChooser { list: &[], rows: None, shown: None, name: &|_, _| None };
+        let spot = Spot {
+            placement: placement.id,
+            title: board.title.to_owned(),
+            rect: egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(500.0, 250.0)),
+            controls: SpotControls::default(),
+            drilled: None,
+            held: Vec::new(),
+            drawn_view: None,
+            table: Some(widget_models::table::Menu::from_saved(&model, widget_models::table::Saved::default())),
+            sibling: None,
+        };
+        let (styled, ctx) = kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let scroll = Id::new(("widget popover", placement.id.0, Popover::Settings as u8)).with("menu scroll");
+        let frame = || {
+            let mut acts = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 360.0))), ..Default::default() };
+            let mut output = ctx.run_ui(input, |_| widget_popover(&ctx, &kit, &app, &spot, &placement, Popover::Settings, &chooser, &mut acts));
+            output.textures_delta.clear();
+            crate::menu::build::offset_of(&ctx, scroll)
+        };
+        frame();
+        assert_eq!(frame(), 0.0, "the gear opens Widget Settings at its top");
+        crate::table_choices::reveal_columns(&ctx, placement.id);
+        frame();
+        let at = frame();
+        assert!(at > 0.0, "choosing columns scrolls the settings down to Columns");
+        assert_eq!(open_group(&ctx, placement.id), Some(option_group_id(placement.id, crate::table_menu::COLUMNS)), "and opens the Columns group");
+        assert!(!crate::table_choices::revealing(&ctx, placement.id), "and does so once");
+        assert_eq!(frame(), at, "after which the reader scrolls it");
+    }
+
+    #[test]
     fn the_page_menu_holds_moves_at_the_ends_and_delete_on_the_only_page_with_its_reason() {
         let held = |index: usize, count: usize| page_menu(index, count, "Delete?", false).into_iter().filter(|(_, item)| item.disabled).map(|(action, item)| (action, item.hint)).collect::<Vec<_>>();
         assert_eq!(held(0, 3), [(PageAction::MoveUp, None)], "the first page cannot move up");
@@ -2283,22 +2422,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_with_its_reason() {
+    fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_without_a_reason() {
         let view = app_state::layout::ViewRef { kind: "political-power-spending-breakdown".into(), view: "ring".into() };
         let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the ring is catalogued");
         let views = own_views(&view.kind);
-        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled.then_some(item.hint).flatten())).collect::<Vec<_>>();
-        fn state<'a>(rows: &[(String, bool, Option<&'a str>)], id: &str) -> (bool, Option<&'a str>) {
-            rows.iter().find(|(v, ..)| v == id).map(|(_, checked, why)| (*checked, *why)).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
+        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled, item.hint.is_some())).collect::<Vec<_>>();
+        fn state(rows: &[(String, bool, bool, bool)], id: &str) -> (bool, bool) {
+            rows.iter().find(|(v, ..)| v == id).map(|(_, checked, held, hinted)| {
+                assert!(!hinted, "{id} carries no hint");
+                (*checked, *held)
+            }).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
         }
         let saved = rows(None);
-        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, None), (false, None)), "with nothing said of the drawing, the saved choice is ticked");
+        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, false), (false, false)), "with nothing said of the drawing, the saved choice is ticked");
         let why = "Too many small parts to show as a ring at this size.";
         let fell = widget_core::ViewDrawn { view: Some("parts"), refused: vec![("ring", why)], shown: None };
         let fell = rows(Some(&fell));
-        assert_eq!(state(&fell, "parts"), (true, None), "the form drawn is ticked");
-        assert_eq!(state(&fell, "ring"), (false, Some(why)), "the saved form that cannot be drawn is held, its reason kept for the hover and a screen reader");
-        assert_eq!(state(&fell, "mosaic"), (false, None), "a form that can be drawn stays offered");
+        assert_eq!(state(&fell, "parts"), (true, false), "the form drawn is ticked");
+        assert_eq!(state(&fell, "ring"), (false, true), "the saved form that cannot be drawn is held, with no reason on hover or for a screen reader");
+        assert_eq!(state(&fell, "mosaic"), (false, false), "a form that can be drawn stays offered");
         assert_eq!(placement.view, view, "the saved choice is kept, so the ring comes back when its parts allow");
     }
 
@@ -2358,7 +2500,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_held_control_lays_out_no_reason_text_and_keeps_it_for_the_hover() {
+    fn a_held_control_shows_no_reason_beside_it_on_hover_or_to_a_screen_reader() {
         let (styled, ctx) = kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
@@ -2371,7 +2513,7 @@ pub(crate) mod tests {
                     crate::menu::popover(ui.ctx(), &kit, PopoverConfig::new(Id::new("held controls under test"), anchor, "Held"), |m| {
                         toggle_option(m, "Count Refits", true, None, Some(why), None);
                         choice_option(m, "Count", &[("ic", "IC"), ("units", "Units")], "ic", None, &[Some(why), Some(why)], None);
-                        m.item(&MenuItem::new("Delete Page").hint(why).disabled(true));
+                        m.item(&MenuItem::new("Delete Page").disabled(true));
                     });
                 });
                 out.textures_delta.clear();
@@ -2385,7 +2527,7 @@ pub(crate) mod tests {
         let (labels, described) = labels(3);
         assert!(["Count Refits", "IC", "Units", "Delete Page"].iter().all(|shown| labels.iter().any(|label| label == shown)), "the held controls are laid out: {labels:?}");
         assert!(!labels.iter().any(|label| label.contains(why)), "no reason text sits under or beside a held control: {labels:?}");
-        assert!(described, "the reason stays with the control, for its hover and a screen reader");
+        assert!(!described, "a held widget setting says no reason, on hover or to a screen reader");
     }
 
     #[test]
@@ -2478,9 +2620,15 @@ pub(crate) mod tests {
 
     #[test]
     fn the_widget_icon_menu_offers_only_what_it_can_do_and_no_disabled_custom_icon_entries() {
-        let labels = |can_remove| super::icon_menu_entries(can_remove).into_iter().map(|(_, item)| (item.label, item.disabled)).collect::<Vec<_>>();
-        assert_eq!(labels(false), [(crate::shell::WIDGET_SETTINGS, false)]);
-        assert_eq!(labels(true), [(crate::shell::WIDGET_SETTINGS, false), (REMOVE, false)], "Remove only while editing the page");
+        use crate::icon_style::{CHANGE_COLOUR, CHANGE_ICON, RESET_ICON, UPLOAD_IMAGE};
+        let settings = app_state::settings::Settings::default();
+        let target = crate::icon_style::Target::Widget("bars".into());
+        let labels = |can_remove, settings: &app_state::settings::Settings| super::icon_menu_entries(can_remove, crate::icon_style::entries(settings, &target)).into_iter().map(|(_, item)| (item.label, item.disabled)).collect::<Vec<_>>();
+        let styling = [(CHANGE_ICON, false), (UPLOAD_IMAGE, false), (CHANGE_COLOUR, false)];
+        assert_eq!(labels(false, &settings), [[(crate::shell::WIDGET_SETTINGS, false)].as_slice(), &styling].concat());
+        assert_eq!(labels(true, &settings), [[(crate::shell::WIDGET_SETTINGS, false)].as_slice(), &styling, &[(REMOVE, false)]].concat(), "Remove only while editing the page");
+        let styled = target.with(&settings, |style| style.colour = Some("#336699".into()));
+        assert_eq!(labels(false, &styled).last(), Some(&(RESET_ICON, false)), "Reset appears once the kind is styled");
     }
 }
 

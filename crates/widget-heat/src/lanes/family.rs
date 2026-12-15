@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use scene_marks::Rect;
-use widget_core::date::{format_day, format_hour_span};
+use widget_core::date::format_hour_span;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::{Cell, RowKey};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::value::Reason;
+
 use widget_core::{Button, Ctx, Drawn, Family, Input, Intent, Out, Previous, Rows, Shown, TextValue};
 
 use crate::lanes::facts;
@@ -145,6 +145,10 @@ impl Family for HeatLanes {
         LanesState { list: state.list.settled(&layout.rows(model)), order, ..state.clone() }
     }
 
+    fn says_nothing(model: &LanesModel, layout: &LanesLayout) -> bool {
+        crate::lanes::marks::says_nothing(model, layout)
+    }
+
     fn natural(model: &LanesModel, layout: &LanesLayout, _: &LanesState) -> Option<widget_core::natural::Natural> {
         (!crate::lanes::marks::says_nothing(model, layout)).then_some(layout.geo.natural)
     }
@@ -190,14 +194,24 @@ impl Family for HeatLanes {
     fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
+
+    fn resting(model: &LanesModel, layout: &LanesLayout, _: &LanesState) -> Option<LaneTarget> {
+        layout.visible.iter().map(|lane| LaneTarget::Lane(lane.key.clone())).find(|target| tooltip(model, layout, target).is_some())
+    }
+
+    fn details(model: &LanesModel, layout: &LanesLayout, state: &LanesState, shown: Option<&LaneTarget>, least: usize) -> Option<Tooltip> {
+        let read = |target: &LaneTarget| tooltip(model, layout, target).filter(|tip| widget_core::details::docks(tip, least));
+        let under = layout.hover.and(Self::pointed(model, state, layout)).filter(|target| matches!(target, LaneTarget::Run(..) | LaneTarget::Hole(..) | LaneTarget::Lane(_)));
+        under.and_then(|target| tooltip(model, layout, &target)).or_else(|| shown.and_then(read)).or_else(|| Self::resting(model, layout, state).as_ref().and_then(read))
+    }
 }
 
 fn reading_at(model: &LanesModel, layout: &LanesLayout, lane: &RowKey, hour: i32, label: &str, score: Option<&Score>) -> TipRow {
     if let Some(g) = facts::gap_at(model, hour) {
-        let value = if g.kind.gives_reason() { TipValue::Text(format!("{}. {}", g.kind.label(), g.reason.as_str())) } else { TipValue::NotRecorded(g.reason.clone()) };
-        return TipRow::new(label, value);
+        let _ = g;
+        return TipRow::new(label, TipValue::Text(widget_core::body::STATE_NOT_RECORDED.to_owned()));
     }
-    let idle = || TipRow::new(label, TipValue::Text(facts::IDLE.to_owned()));
+    let idle = || TipRow::new(label, facts::idle_tip());
     let Some(run) = layout.index.covering(model, lane, hour) else { return idle() };
     let tile = facts::tile(model, &run.tile);
     if matches!(&tile.said, facts::Said::Figure(f) if facts::idle(f.value())) {
@@ -206,7 +220,10 @@ fn reading_at(model: &LanesModel, layout: &LanesLayout, lane: &RowKey, hour: i32
     if tile.hidden(&model.spec.0.hidden) {
         return TipRow::new(label, TipValue::Text(widget_core::legend_toggle::HIDDEN.to_owned()));
     }
-    let mut row = tile.reading(label, &layout.legend, &model.spec.0.hidden);
+    let mut row = tile.reading(label, &layout.legend, &model.spec.0.hidden, model.spec.0.scale.unit.as_deref());
+    if let (Some(_), facts::Said::Category(Some(category), _)) = (score, &tile.said) {
+        row.value = TipValue::Text(category.printed().to_owned());
+    }
     row.value = scored(row.value, score);
     row
 }
@@ -225,26 +242,45 @@ fn scored(value: TipValue, score: Option<&Score>) -> TipValue {
     let sep = crate::lanes::scores::SEPARATOR;
     match value {
         TipValue::Figure(f) => TipValue::Text(format!("{f}{sep}{pair}")),
-        TipValue::Text(t) => TipValue::Text(format!("{t}{sep}{pair}")),
-        TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("{figure}{sep}{pair}"), reason, bound },
+        TipValue::Text(t) => TipValue::Text(crate::lanes::scores::state_and_share(&t, score).unwrap_or_else(|| format!("{t}{sep}{pair}"))),
         other => other,
     }
 }
 
 fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>, hour: i32, x: f32) -> Tooltip {
-    let rows: Vec<TipRow> = layout
-        .visible
-        .iter()
-        .filter(|p| p.section.is_none())
-        .map(|p| {
-            let (i, key) = (p.index, &p.key);
-            let score = layout.scores.score_at(model, key, hour);
-            let row = reading_at(model, layout, key, hour, &facts::lane_name(model, i).drawn, score).art(facts::lane_art(model, i).cloned());
-            if pointed == Some(key) { row.strong() } else { row }
-        })
-        .collect();
+    let lanes: Vec<&crate::lanes::layout::PlacedLane> = layout.visible.iter().filter(|p| p.section.is_none()).collect();
+    let row = |p: &crate::lanes::layout::PlacedLane| {
+        let score = layout.scores.score_at(model, &p.key, hour);
+        reading_at(model, layout, &p.key, hour, &facts::lane_name(model, p.index).drawn, score).art(facts::lane_art(model, p.index).cloned())
+    };
+    let lead = pointed.and_then(|k| lanes.iter().find(|p| &p.key == k)).or(lanes.first()).copied();
+    let others: Vec<TipRow> = lanes.iter().filter(|p| lead.is_none_or(|l| l.key != p.key)).map(|p| row(p)).collect();
+    let idle = |v: &TipValue| *v == facts::idle_tip();
+    let mut shared: Vec<(TipValue, usize)> = Vec::new();
+    for r in &others {
+        match shared.iter_mut().find(|(v, _)| *v == r.value) {
+            Some((_, n)) => *n += 1,
+            None => shared.push((r.value.clone(), 1)),
+        }
+    }
+    let alone = |v: &TipValue| shared.iter().any(|(s, n)| s == v && *n == 1);
+    let mut rest: Vec<TipRow> = others.iter().filter(|r| alone(&r.value)).cloned().collect();
+    rest.sort_by_key(|r| idle(&r.value));
+    let more = rest.len().saturating_sub(layout.tip_lanes);
+    rest.truncate(layout.tip_lanes);
+    shared.retain(|(_, n)| *n > 1);
+    shared.sort_by_key(|(v, n)| (idle(v), std::cmp::Reverse(*n)));
+    rest.extend(shared.into_iter().map(|(v, n)| TipRow::new(format!("{n} {}", facts::OTHERS), v)));
+    if let Some(first) = rest.first_mut() {
+        first.divider = true;
+    }
+    let mut rows: Vec<TipRow> = lead.map(|p| row(p).strong()).into_iter().chain(rest).collect();
+    if more > 0 {
+        rows.push(TipRow::new(format!("{more} {}", widget_core::legend_toggle::MORE), TipValue::Text(String::new())).tone(widget_core::tooltip::Tone::Muted));
+    }
     let g = &layout.geo;
-    Tooltip::new(format_day(hour), Some(hour), rows, Rect::new(x, g.rows_top, x + 1.0, g.axis.y0))
+    let top = pointed.and_then(|key| layout.lane_rect(model, key)).map_or(g.rows_top, |lane| lane.y0.clamp(g.rows_top, g.axis.y0));
+    Tooltip::new(String::new(), Some(hour), rows, Rect::new(x, top, x + 1.0, g.axis.y0))
 }
 
 pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) -> Option<Tooltip> {
@@ -254,7 +290,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         return Some(Tooltip::new(format!("{} {}", marks::REMOVE, facts::lane_name(model, i).drawn), None, Vec::new(), rect));
     }
     if let LaneTarget::Legend(id) = target {
-        return layout.legend_marks.more_tip().filter(|_| widget_core::legend_toggle::is_more(id));
+        return layout.legend_marks.tip(id);
     }
     if let (Some((hour, x)), LaneTarget::Run(..) | LaneTarget::Hole(..) | LaneTarget::Lane(_)) = (layout.hover, target) {
         return Some(crosshair(model, layout, target.lane(), hour, x));
@@ -266,7 +302,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
     let mut rows = match target {
         LaneTarget::Run(_, start) => {
             let run = layout.index.starting(model, lane, *start)?;
-            let mut rows = facts::tile(model, &run.tile).tips(label, &layout.legend);
+            let mut rows = facts::tile(model, &run.tile).tips(label, &layout.legend, model.spec.0.scale.unit.as_deref());
             rows.push(facts::when(run.start, run.last(model.hour)));
             rows
         }
@@ -275,18 +311,19 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
             let (a, b, why) = facts::uncovered(model, &runs).into_iter().find(|(a, ..)| a == start)?;
             match why {
                 Some(g) => vec![TipRow::new(g.kind.label(), TipValue::Text(facts::gap_said(g, format_hour_span(a, b))))],
-                None => vec![TipRow::new(label, TipValue::Text(facts::IDLE.to_owned())), facts::when(a, b)],
+                None => vec![TipRow::new(label, facts::idle_tip()), facts::when(a, b)],
             }
         }
         LaneTarget::Lane(_) | LaneTarget::Readout(_) => vec![reading_at(model, layout, lane, model.hour, label, None)],
         LaneTarget::Remove(_) | LaneTarget::Legend(_) => return None,
     };
-    if let Some(TextValue::Pending(reason)) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+    if let Some(TextValue::Pending(_)) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
+        rows.insert(0, TipRow::new("Name", TipValue::Pending));
     }
-    if let Some(TextValue::Partial { reason, .. }) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
-        rows.insert(0, TipRow::new("Name", TipValue::NotRecorded(Reason::from(reason.as_str()))));
+    if let Some(TextValue::Partial { .. }) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
+        rows.insert(0, TipRow::new("Name", TipValue::NotRecorded));
     }
     let anchor = layout.lane_rect(model, lane).unwrap_or(layout.geo.body);
-    Some(Tooltip::new(name.drawn, Some(model.hour), rows, anchor).art(facts::lane_art(model, i).cloned()))
+    let named = layout.visible.iter().find(|placed| &placed.key == lane).and_then(|placed| placed.name.as_ref()).is_some_and(|(.., text, _)| !text.truncated && !text.glyphs.is_empty());
+    Some(Tooltip { title_seen: named, ..Tooltip::new(name.drawn, Some(model.hour), rows, anchor).art(facts::lane_art(model, i).cloned()).shown_at(model.hour) }.told())
 }

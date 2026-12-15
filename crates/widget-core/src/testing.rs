@@ -164,6 +164,10 @@ where
     set.lock().unwrap().insert(key);
     Ok(())
 }
+pub fn beside_flag(shown: &str, whole: &str) -> bool {
+    shown == whole || shown.strip_suffix('\u{2026}').is_some_and(|kept| !kept.is_empty() && whole.strip_prefix(kept).is_some_and(|rest| rest.starts_with([' ', '-'])))
+}
+
 pub fn acts_through_intents<S>(before: &S, after: &S) -> Option<String> {
     let _ = (before, after);
     None
@@ -875,6 +879,7 @@ mod tests {
         static DRIFT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
         static WRAP: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
         static TYPE: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, 0.0)) };
+        static BODY: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0)) };
     }
 
     struct Sized;
@@ -886,8 +891,9 @@ mod tests {
         type Target = u8;
         type Hover = ();
 
-        fn layout(_: &(), _: Option<&()>, _: &u32, _: Rect, cx: &Ctx<'_>) -> f32 {
+        fn layout(_: &(), _: Option<&()>, _: &u32, body: Rect, cx: &Ctx<'_>) -> f32 {
             LAID.with(|laid| laid.set(laid.get() + 1));
+            BODY.with(|laid| laid.set(body));
             TYPE.with(|ty| ty.set((cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size)));
             cx.tokens.scale.factor()
         }
@@ -898,6 +904,10 @@ mod tests {
             let drift = DRIFT.with(std::cell::Cell::get) * (scale - 1.0);
             let wrapped = WRAP.with(std::cell::Cell::get).filter(|(above, _)| *scale > *above).map_or(0.0, |(_, line)| line);
             (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale))
+        }
+
+        fn rows_in(_: &(), _: &f32, room: Rect) -> Option<u32> {
+            Some(room.width() as u32)
         }
 
         fn reduce(_: &(), _: &f32, state: &u32, _: &Input<u8>, _: &Ctx<'_>) -> (u32, Vec<Intent>) {
@@ -944,6 +954,112 @@ mod tests {
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         assert!(fills.body_rect().is_some_and(|b| b.width() > 4800.0), "a body that fills its frame keeps the whole width");
+        use crate::natural::{Plate, Room};
+        let room = Room { details: None, ..Room::of((1600.0, 860.0), false, 12.0, &styles) };
+        let mut expanded: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        expanded.set_body(Body::Picture);
+        expanded.set_state(5);
+        expanded.set_model(crate::model::Valid::new(()).unwrap(), None);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        let Some(plate @ Plate::Column(width)) = expanded.plate(room) else { panic!("an expanded body with a width of its own and nothing beside it lies in a column: {:?}", expanded.plate(room)) };
+        expanded.set_plate(Some(plate));
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        let body = expanded.body_rect().expect("a laid body");
+        assert!((body.centre().x - 800.0).abs() < 1.0 && body.width() <= width, "the column sits centred on the plate with its header and foot, never at its top left: {body:?}");
+        assert_eq!(expanded.plate(room), Some(plate), "laid in its column it measures the same plate again, so it never flips");
+        assert_eq!(expanded.rows_in(), Some(1600), "a program that cuts its rows to the room is offered the plate's room, not its column's, so a matrix can still grow");
+        expanded.set_state(0);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(expanded.plate(room), Some(Plate::Whole), "a body that says nothing fills the plate");
+    }
+
+    #[test]
+    fn expanded_short_content_moves_to_the_middle_without_losing_height_and_a_grow_lowered_for_overflow_holds() {
+        use crate::natural::Plate;
+        bare_frame();
+        let (tokens, styles) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE));
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_007);
+        let expanded = |rows: u32| {
+            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+            panel.set_body(Body::Picture);
+            panel.set_state(rows);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.set_plate(Some(Plate::Whole));
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel
+        };
+        let whole = expanded(2).body_rect().expect("a laid frame");
+        let laid = BODY.with(std::cell::Cell::get);
+        assert!(laid.y0 > whole.y0 && (laid.height() - whole.height()).abs() < 1.0, "two rows sit lower on the plate, laid in a body as tall as the plate's, so what reads the body's height decides as it did at the top: {laid:?} in {whole:?}");
+        let rows = (whole.height() / 20.0).floor() as u32 + 1;
+        WRAP.with(|wrap| wrap.set(Some((1.2, -25.0))));
+        let mut flipping = expanded(rows);
+        let held = *flipping.layout().expect("laid");
+        flipping.rebuild(&cx, scene_marks::Fades::NONE);
+        WRAP.with(|wrap| wrap.set(None));
+        assert_eq!(held, 1.0, "rows that overflow at their own size but fit once grown and rewrapped settle at their own size instead of flipping without end");
+        assert_eq!(*flipping.layout().expect("laid"), held, "and stay there");
+    }
+
+    struct Charted;
+
+    impl Family for Charted {
+        type Model = ();
+        type State = ();
+        type Layout = Rect;
+        type Target = u8;
+        type Hover = ();
+
+        fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+            body
+        }
+
+        fn marks(_: &(), _: &Rect, _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+        fn natural(_: &(), _: &Rect, _: &()) -> Option<crate::natural::Natural> {
+            Some(crate::natural::Natural::chart(0.5))
+        }
+
+        fn reduce(_: &(), _: &Rect, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+            ((), Vec::new())
+        }
+
+        fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+            None
+        }
+
+        fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+            None
+        }
+
+        fn drawn(_: &(), _: &Rect) -> Vec<crate::fact::Drawn> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_chart_lent_as_a_pane_keeps_its_aspect_down_a_tall_window_while_a_tile_keeps_its_height() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_005);
+        let laid = |pane: bool| {
+            let mut panel: Panel<Charted> = Panel::new(FrameContent { pane, ..FrameContent::default() }, Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 2400.0));
+            panel.set_body(Body::Picture);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            *panel.layout().expect("a laid body")
+        };
+        let pane = laid(true);
+        assert!((pane.height() - 800.0).abs() < 1.0, "a companion chart under a tall expanded widget stops at half its width, not 2,400 points down: {pane:?}");
+        assert!(laid(false).height() > 2000.0, "a tile the user made tall keeps its whole height");
     }
 
     struct Keyed;

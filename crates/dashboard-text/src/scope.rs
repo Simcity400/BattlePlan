@@ -171,11 +171,15 @@ pub fn gap(view: &TableView) -> String {
     }
 }
 
+pub fn partly_recorded(what: &str, missing: impl std::fmt::Display) -> String {
+    format!("{what}: only partly recorded ({missing} rows not recorded)")
+}
+
 pub fn missing(table: replay_data::rows::TableId, view: &TableView) -> String {
     let what = table.words();
     match view {
         TableView::Complete(_) => format!("{what}: no row for it"),
-        TableView::Truncated { missing, .. } => format!("{what}: read only in part ({missing} rows not read)"),
+        TableView::Truncated { missing, .. } => partly_recorded(&what, missing),
         TableView::Unavailable { reason } if reason.is_empty() => format!("{what}: not available"),
         TableView::Unavailable { reason } => format!("{what}: not available ({reason})"),
         TableView::NotRecorded { mode } => format!("{what}: not recorded in a {mode} recording"),

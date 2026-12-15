@@ -19,6 +19,8 @@ use crate::template;
 pub const CHOOSE: &str = "Choose Division";
 const MISSING_CELL: &str = "Not recorded at this hour";
 const MISSING_SUMMARY: &str = "land.division-choices is missing a required column";
+const SUMMARY_PLACE: &str = "The division summary has no place";
+const OWNER_UNNAMED: &str = "The recording names no country by this division's owner tag at this hour";
 
 pub const SHOW_OPTION: OptionSpec = OptionSpec {
     name: "show",
@@ -35,7 +37,7 @@ const READS: &[Read] = &[
     HOLDERS,
 ];
 
-const OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, DIVISION_OPTION, SHOW_OPTION];
+const OPTIONS: &[OptionSpec] = &[views::log::SEARCH, views::common::COUNTRY, DIVISION_OPTION, SHOW_OPTION];
 
 fn filter(options: &Options) -> Option<Filter> {
     let column = match options.choice(SHOW_OPTION.name) {
@@ -87,9 +89,9 @@ fn who_at(labels: &Labels, cell: &Cell, hour: i32) -> Option<Who> {
 fn entry_status(cell: &Cell) -> Status {
     let word = text_of(cell);
     let (mark, tone) = match word.text().map(Text::as_str) {
-        Some("Awarded" | "Cited") => (StatusMark::Dot, Tone::Positive),
+        Some("Awarded" | "Cited") => (StatusMark::Fill, Tone::Positive),
         Some(game_model::division_career::STATUS_TOOK_PART) => (StatusMark::Outline, Tone::Plain),
-        Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Fill, Tone::Negative),
+        Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Cross, Tone::Negative),
         Some(_) => (StatusMark::Outline, Tone::Grey),
         None => (StatusMark::Outline, Tone::Grey),
     };
@@ -100,7 +102,7 @@ fn summary_figures_text(medals: &Value, killed: &Value, casualties: &Value) -> T
     let mut parts: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut push_figure = |val: &Value, singular: &str, plural: &str, label: &str| match val.measured().and_then(|v| i64::try_from(v.trunc()).ok()) {
-        Some(n) => parts.push(widget_data::format::counted(n, singular, plural)),
+        Some(n) => parts.push(format!("{} {}", widget_data::format::grouped_signed(n), widget_data::format::plural(n, singular, plural))),
         None => {
             let why = val.reason().map_or("not recorded", |r| r.as_str());
             missing.push(format!("{label}: {why}"));
@@ -155,38 +157,30 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     let removed_text = text_of(st.cell(r, removed_c));
     let last_seen = whole_i64(st.cell(r, last_seen_c)).and_then(|h| i32::try_from(h).ok());
 
-    let mut summary_who = Who::new(div_name);
+    let mut summary_who = Who::new(div_name).sub(summary_figures_text(&medals_val, &killed_val, &casualties_val));
     if let Cell::Art(art) = st.cell(r, art_c) {
         summary_who = summary_who.art(art.clone());
     }
-    let note_parts: Vec<&str> = [tpl_name.text().map(Text::as_str), lvl_name.text().map(Text::as_str)].into_iter().flatten().collect();
-    if !note_parts.is_empty() {
-        summary_who = summary_who.note(&note_parts.join(" \u{00b7} "));
-    }
 
-    let mut summary_flags = Vec::new();
-    let tag_tv = text_of(st.cell(r, country_c));
-    let mut country_who = Who::new(tag_tv);
+    let labels = Labels::of(beside);
+    let owner = text_of(st.cell(r, country_c)).text().map(|tag| tag.as_str().split_once('#').map_or(tag.as_str(), |(tag, _)| tag).to_owned());
+    let owner_name = owner.as_deref().and_then(|tag| labels.tag_name(tag)).and_then(|name| Text::new(name.as_str()).ok());
+    let mut country_who = Who::new(owner_name.map_or_else(|| TextValue::NotRecorded(reason(OWNER_UNNAMED)), TextValue::Known));
     if let Cell::Art(flag) = st.cell(r, flag_c) {
         country_who = country_who.art(flag.clone());
     }
-    summary_flags.push(country_who);
+    let summary_flags = vec![country_who];
 
     let summary_status = if serving {
-        Status { word: template::known("Active"), mark: StatusMark::Dot, tone: Tone::Positive }
+        Status { word: template::known("Active"), mark: StatusMark::Half, tone: Tone::Positive }
     } else {
         entry_status(st.cell(r, removed_c))
     };
 
-    let mut tips = vec![
-        TipLine::text("Template", tpl_name),
-        TipLine::text("Experience level", lvl_name),
-        TipLine::value("Experience", xp_val, Format::Amount),
-        TipLine::value("Medals", medals_val.clone(), Format::Integer),
-        TipLine::text("Honours", awards_text),
-        TipLine::value(KILLED.label, killed_val.clone(), Format::Integer),
-        TipLine::value(CASUALTIES.label, casualties_val.clone(), Format::Integer),
-    ];
+    let mut tips = vec![TipLine::text("Template", tpl_name), TipLine::text("Experience level", lvl_name), TipLine::value("Experience", xp_val, Format::Amount)];
+    if medals_val.measured().is_some_and(|n| !n.is_zero()) {
+        tips.push(TipLine::text("Honours", awards_text));
+    }
     if !serving {
         tips.push(TipLine::text("Removal", removed_text));
         if let Some(seen_hour) = last_seen {
@@ -194,13 +188,12 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
         }
     }
 
-    let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let entry = t.who("entry", "Entry").id();
     let country = t.flags("country", "Country").id();
     let place = t.text("place", "Place").id();
-    let status = t.status("status", "Status").id();
+    let status = t.status("status", "Status").keep().id();
     t.title(SERVICE_RECORD.title);
 
     t.row("__summary")
@@ -208,7 +201,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
         .date(date, Value::NotApplicable(label("Division summary")))
         .who(entry, summary_who)
         .flags(country, summary_flags)
-        .text(place, summary_figures_text(&medals_val, &killed_val, &casualties_val))
+        .text(place, TextValue::NotApplicable(reason(SUMMARY_PLACE)))
         .status(status, summary_status)
         .tips(tips);
 
@@ -256,7 +249,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     t.counted(page.total, "Service Record Entry", "Service Record Entries");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty("No Service Record Entries", None);
+        t.empty("No Service Record Entries");
     }
     t.build().map_err(views::not_built)
 }
@@ -271,5 +264,19 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: DIVISION_OPTION.name, prompt: CHOOSE }),
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: service_record_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: service_record_table, filter, sift: views::log::searched })),
 };
+
+#[cfg(test)]
+mod tests {
+    use widget_data::Fixed;
+
+    use super::*;
+
+    #[test]
+    fn the_summary_groups_thousands_as_every_other_count_does() {
+        let whole = |n: i128| Value::known(Fixed::integer(n));
+        let said = summary_figures_text(&whole(1), &whole(1_204), &whole(163_939));
+        assert_eq!(said.text().map(Text::as_str), Some("1 medal \u{b7} 1,204 kills \u{b7} 163,939 casualties"));
+    }
+}

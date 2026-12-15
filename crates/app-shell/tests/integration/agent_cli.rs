@@ -6,12 +6,32 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-struct Dir(PathBuf);
+struct Dir {
+    path: PathBuf,
+    draw: bool,
+}
+
+impl Dir {
+    fn command(&self) -> Command {
+        let mut command = program();
+        command.env("BATTLEPLAN_AGENT_DIR", self.path.join("agent"));
+        if !self.draw {
+            command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
+        }
+        command
+    }
+
+    fn recording(&self) -> PathBuf {
+        let path = self.path.join("campaign.battleplan");
+        common::cached_fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        path
+    }
+}
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        let _ = program().args(["session", "stop", "--all"]).env("BATTLEPLAN_AGENT_DIR", self.0.join("agent")).output();
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = self.command().args(["session", "stop", "--all"]).output();
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -19,7 +39,13 @@ fn dir(name: &str) -> Dir {
     let root = std::env::temp_dir().join(format!("battleplan-agent-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    Dir(root)
+    Dir { path: root, draw: true }
+}
+
+fn state_only(name: &str) -> Dir {
+    let mut root = dir(name);
+    root.draw = false;
+    root
 }
 
 fn program() -> Command {
@@ -31,7 +57,7 @@ fn program() -> Command {
 }
 
 fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
-    let output = program().args(args).env("BATTLEPLAN_AGENT_DIR", root.0.join("agent")).output().expect("the program starts");
+    let output = root.command().args(args).output().expect("the program starts");
     let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} replies with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
     (output, reply)
 }
@@ -49,8 +75,8 @@ fn ok(root: &Dir, args: &[&str]) -> Value {
 
 #[test]
 fn a_headless_wait_advances_the_clock_once_including_a_fractional_frame() {
-    let root = dir("wait-clock");
-    let recording = root.0.join("campaign.battleplan");
+    let root = state_only("wait-clock");
+    let recording = root.path.join("campaign.battleplan");
     common::cached_fixture_recording(&recording, b"wait-clock", 96);
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default", "--hour", "10"]);
     ok(&root, &["app", "playback", "--session", "default", "--play", "--hours-per-second", "60", "--no-settle"]);
@@ -64,7 +90,7 @@ fn a_headless_wait_advances_the_clock_once_including_a_fractional_frame() {
 fn every_command_answers_its_help_and_the_schema_lists_it() {
     let root = dir("schema");
     let schema = ok(&root, &["schema"]);
-    assert_eq!(schema["schemaVersion"], 1);
+    assert_eq!(schema["schemaVersion"], app_agent::SCHEMA_VERSION);
     let names: Vec<&str> = schema["commands"].as_array().unwrap().iter().map(|command| command["name"].as_str().unwrap()).collect();
     for wanted in ["data read", "render", "export", "session start", "app click", "record status", "dev record"] {
         assert!(names.contains(&wanted), "{wanted} is in the schema");
@@ -86,10 +112,9 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
 fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope() {
     use app_agent::channel;
 
-    let root = dir("mcp");
-    let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"mcp-campaign", 48);
-    let mut child = program().arg("mcp").env("BATTLEPLAN_AGENT_DIR", root.0.join("agent")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let root = state_only("mcp");
+    let recording = root.recording();
+    let mut child = root.command().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut ask = |id: u64, method: &str, params: Value| -> Value {
@@ -117,7 +142,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let error: Value = serde_json::from_str(refused["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(error["error"]["code"], "dataset.unknown");
 
-    let profile = root.0.join("source");
+    let profile = root.path.join("source");
     let config = platform::Folders::under(&profile, &profile).config().unwrap();
     std::fs::create_dir_all(&config).unwrap();
     let mut settings = app_state::settings::Settings::default();
@@ -133,7 +158,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
         std::fs::write(config.join(name), document).unwrap();
     }
     let copied = || {
-        let data = root.0.join("agent/sessions/shared/data");
+        let data = root.path.join("agent/sessions/shared/data");
         let destination = platform::Folders::under(&data, &data).config().unwrap();
         for (name, document) in &documents {
             let bytes = std::fs::read(destination.join(name)).unwrap_or_else(|error| panic!("{name} missing from session: {error}"));
@@ -259,12 +284,11 @@ fn kept_session_output_survives_reuse_until_explicit_cleanup() {
 #[test]
 fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() {
     let root = dir("session");
-    let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"session-campaign", 48);
+    let recording = root.recording();
     let recording = recording.to_str().unwrap().to_owned();
     let started = ok(&root, &["session", "start", "test-1", "--size", "960x600", "--idle", "5"]);
     let folder = PathBuf::from(started["folder"].as_str().unwrap());
-    assert!(folder.starts_with(root.0.join("agent")), "the session lives in the agent folder only");
+    assert!(folder.starts_with(root.path.join("agent")), "the session lives in the agent folder only");
     let opened = ok(&root, &["app", "open", &recording, "--session", "test-1", "--hour", "30"]);
     assert_eq!(opened["playhead"]["hour"], 30);
     let sought = ok(&root, &["app", "playback", "--seek", "20", "--session", "test-1", "--state"]);
@@ -288,7 +312,7 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
         let (unknown, refused) = cli(&root, &["data", "read", &recording, "world.factories", "--hour", "30", "--session", "tset-1", option[0], option[1]]);
         assert_eq!((unknown.status.code(), refused["error"]["code"].as_str()), (Some(4), Some("session.unknown")), "unbounded reads use the requested session");
     }
-    let (_, refused) = cli(&root, &["data", "read", &recording, "world.factories", "--hour", "30", "--session", "window", "--data", root.0.to_str().unwrap()]);
+    let (_, refused) = cli(&root, &["data", "read", &recording, "world.factories", "--hour", "30", "--session", "window", "--data", root.path.to_str().unwrap()]);
     assert_eq!(refused["error"]["code"], "window.notOpen");
     let (_, read) = cli(&root, &["data", "read", &recording, "world.factories", "--hour", "30", "--session", "test-1", "--limit", "0"]);
     assert_eq!(read["session"], "test-1");
@@ -303,9 +327,8 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
 
 #[test]
 fn widget_requests_stay_on_their_named_page() {
-    let root = dir("widget-target");
-    let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"widget-target", 48);
+    let root = state_only("widget-target");
+    let recording = root.recording();
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default"]);
     ok(&root, &["app", "show", "analytics", "--session", "default"]);
     let page = || ok(&root, &["app", "state", "--fields", "page", "--session", "default"])["page"].clone();
@@ -339,8 +362,8 @@ fn widget_requests_stay_on_their_named_page() {
 
 #[test]
 fn compact_state_tracks_detail_windows_as_they_open_stack_and_close() {
-    let root = dir("detail-stack");
-    let recording = root.0.join("campaign.battleplan");
+    let root = state_only("detail-stack");
+    let recording = root.path.join("campaign.battleplan");
     dashboard_base::test_fixtures::fixture_faction_recording(&recording, b"detail-stack", 48, 30);
     ok(&root, &["session", "start", "details", "--size", "1920x1080"]);
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "20", "--session", "details"]);
@@ -390,7 +413,7 @@ fn only_a_published_ui_listing_refreshes_stale_refs() {
 
 #[test]
 fn scrolling_past_the_end_of_the_ui_leaves_the_session_usable() {
-    let root = dir("ui-cursor");
+    let root = state_only("ui-cursor");
     let cursor = format!("r{}", usize::MAX);
     let ui = ok(&root, &["app", "ui", "--after", &cursor, "--session", "default"]);
     assert_eq!(ui["nodes"], json!([]));
@@ -400,9 +423,9 @@ fn scrolling_past_the_end_of_the_ui_leaves_the_session_usable() {
 #[test]
 fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
     let root = dir("scaled-dashboard");
-    let recording = root.0.join("campaign.battleplan");
+    let recording = root.path.join("campaign.battleplan");
     dashboard_base::test_fixtures::fixture_faction_recording(&recording, b"scaled-dashboard", 48, 30);
-    let profile = root.0.join("profile");
+    let profile = root.path.join("profile");
     let config = platform::Folders::under(&profile, &profile).config().unwrap();
     std::fs::create_dir_all(&config).unwrap();
     for (scale, zoom, size, pixels_per_point) in [("1.5", 100, "1920x1080", 1.5), ("2", 125, "3200x1800", 2.5)] {
@@ -455,8 +478,7 @@ fn invalid_shot_regions_are_refused_before_resizing_the_image() {
     let (_, refused) = cli(&root, &["app", "shot", "--target", "map:100,100", "--session", "default"]);
     assert_eq!(refused["error"]["code"], "region.invalid", "{refused}");
 
-    let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"popout-crop", 48);
+    let recording = root.recording();
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default", "--hour", "20"]);
     ok(&root, &["app", "show", "map", "--session", "default"]);
     ok(&root, &["app", "click", "Pop Out Map", "--session", "default"]);
@@ -472,11 +494,11 @@ fn invalid_shot_regions_are_refused_before_resizing_the_image() {
 }
 
 fn profile(root: &Dir, name: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let data = root.0.join(name);
+    let data = root.path.join(name);
     let folders = platform::Folders::under(&data, &data);
     let config = folders.config().unwrap();
-    let user = root.0.join(format!("{name}-user"));
-    let game = root.0.join(format!("{name}-game"));
+    let user = root.path.join(format!("{name}-user"));
+    let game = root.path.join(format!("{name}-game"));
     std::fs::create_dir_all(&config).unwrap();
     std::fs::create_dir_all(&user).unwrap();
     std::fs::create_dir_all(&game).unwrap();
@@ -490,9 +512,8 @@ fn profile(root: &Dir, name: &str) -> (PathBuf, PathBuf, PathBuf) {
 
 #[test]
 fn a_data_export_protects_both_the_session_and_the_callers_folders() {
-    let root = dir("session-export-folders");
-    let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"session-export-folders", 48);
+    let root = state_only("session-export-folders");
+    let recording = root.recording();
     let (source, session_user, session_game) = profile(&root, "source");
     let (caller, caller_user, caller_game) = profile(&root, "caller");
     ok(&root, &["session", "start", "guarded", "--data", source.to_str().unwrap(), "--from-profile"]);
@@ -508,13 +529,13 @@ fn a_data_export_protects_both_the_session_and_the_callers_folders() {
         assert_eq!(std::fs::read(&dest).unwrap(), b"prior contents");
         assert_eq!(std::fs::read_dir(protected).unwrap().count(), 1);
     }
-    assert_eq!(export(&root.0.join("allowed.csv"))["ok"], true);
+    assert_eq!(export(&root.path.join("allowed.csv"))["ok"], true);
 }
 
 #[test]
 fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_actual_replacements() {
-    let root = dir("refresh-folders");
-    let recording = root.0.join("stale.battleplan");
+    let root = state_only("refresh-folders");
+    let recording = root.path.join("stale.battleplan");
     common::cached_fixture_recording(&recording, b"refresh-folders", 4);
     let source = replay::campaign::recorded::Recorded::open_path_immediate(&recording, replay::campaign::recorded::Threads::Global).unwrap();
     let mut directory = source.reader().file().unwrap().root().clone();
@@ -547,7 +568,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
         assert!(reply.get("warnings").is_none(), "{reply}");
         assert_eq!(std::fs::read_dir(protected).unwrap().count(), 1);
     }
-    let csv = root.0.join("results.csv");
+    let csv = root.path.join("results.csv");
     let export = |path: &std::path::Path| cli(&root, &[
         "data", "export", path.to_str().unwrap(), &dataset, "--hour", "0", "--data", caller.to_str().unwrap(),
         "--session", "guarded", "--out", csv.to_str().unwrap(), "--confirm", "--overwrite",
@@ -557,7 +578,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply.get("warnings").is_none(), "{reply}");
     assert!(std::fs::read(&guarded).unwrap() == stale);
-    let exported = root.0.join("export.battleplan");
+    let exported = root.path.join("export.battleplan");
     std::fs::write(&exported, &stale).unwrap();
     let reply = export(&exported);
     assert_eq!(reply["warnings"][0]["code"], "recording.refreshed", "{reply}");
@@ -598,7 +619,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     assert!(read(&protected, &[]).get("warnings").is_none());
     assert!(std::fs::read(&protected).unwrap() == stale, "a direct read replaced the caller's protected recording");
     ok(&root, &["app", "open", protected.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--session", "guarded"]);
-    let rendered = root.0.join("overview.png");
+    let rendered = root.path.join("overview.png");
     let render = |path: &std::path::Path, target: &str| cli(&root, &[
         "render", path.to_str().unwrap(), "--target", target, "--hour", "0", "--size", "640x360",
         "--out", rendered.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--confirm", "--overwrite",
@@ -607,7 +628,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply.get("warnings").is_none(), "{reply}");
     assert!(std::fs::read(&protected).unwrap() == stale, "the headless desktop or renderer replaced the caller's protected recording");
-    let writable = root.0.join("render.battleplan");
+    let writable = root.path.join("render.battleplan");
     std::fs::write(&writable, &stale).unwrap();
     let reply = render(&writable, "page:missing");
     assert_eq!(reply["ok"], false, "{reply}");
@@ -620,10 +641,9 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
 
 #[test]
 fn a_session_render_uses_its_own_pages_even_with_a_different_caller_profile() {
-    let root = dir("session-render");
-    let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"session-render", 48);
-    let caller = root.0.join("caller");
+    let root = state_only("session-render");
+    let recording = root.recording();
+    let caller = root.path.join("caller");
     let config = platform::Folders::under(&caller, &caller).config().unwrap();
     std::fs::create_dir_all(&config).unwrap();
     let mut pages = app_shell::catalogue::build().document();
@@ -631,7 +651,7 @@ fn a_session_render_uses_its_own_pages_even_with_a_different_caller_profile() {
     pages.shown = app_state::layout::PageId("caller".into());
     pages.pages[0].id = pages.shown.clone();
     std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()).unwrap();
-    let out = root.0.join("overview.png");
+    let out = root.path.join("overview.png");
     let args = ["render", recording.to_str().unwrap(), "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", out.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--confirm"];
     let (_, direct) = cli(&root, &args);
     assert!(direct["error"]["message"].as_str().unwrap().contains(app_shell::export::NO_PAGE), "{direct}");
@@ -647,14 +667,14 @@ fn a_session_render_uses_its_own_pages_even_with_a_different_caller_profile() {
 fn a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_widgets() {
     use app_state::layout::{Cell, OptionValue, PlacementId, Reads, Share, ViewRef};
     use app_state::session::Role;
-    let root = dir("session-follow");
-    let recording = root.0.join("campaign.battleplan");
-    let other = root.0.join("other.battleplan");
-    let revised = root.0.join("revised.battleplan");
+    let root = state_only("session-follow");
+    let recording = root.path.join("campaign.battleplan");
+    let other = root.path.join("other.battleplan");
+    let revised = root.path.join("revised.battleplan");
     dashboard_base::test_fixtures::fixture_loads(&recording, b"session-follow", &[(0..21, 0), (5..16, 1), (40..51, 2)]);
     dashboard_base::test_fixtures::fixture_loads(&revised, b"session-follow", &[(0..21, 0), (5..16, 1), (40..52, 2)]);
     common::cached_fixture_recording(&other, b"unrelated", 48);
-    let profile = root.0.join("profile");
+    let profile = root.path.join("profile");
     let config = platform::Folders::under(&profile, &profile).config().unwrap();
     std::fs::create_dir_all(&config).unwrap();
     let catalogue = app_shell::catalogue::build();
@@ -678,7 +698,7 @@ fn a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_wid
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "10", "--session", "default"]);
     ok(&root, &["app", "show", "analytics", "--session", "default"]);
     let render = |path: &std::path::Path, widget, history: &[&str]| {
-        let out = root.0.join("card.png");
+        let out = root.path.join("card.png");
         let target = format!("widget:overview/{widget}");
         let mut args = vec![
             "render", path.to_str().unwrap(), "--target", &target, "--hour", "10", "--size", "640x360",
@@ -712,10 +732,9 @@ fn a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_wid
 #[test]
 fn a_size_limited_export_reports_the_dimensions_encoded_in_the_file() {
     let root = dir("export-metadata");
-    let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"export-metadata", 48);
-    let out = root.0.join("result.gif");
-    let data = root.0.join("data");
+    let recording = root.recording();
+    let out = root.path.join("result.gif");
+    let data = root.path.join("data");
     let result = ok(&root, &[
         "export", recording.to_str().unwrap(), "--target", "page:overview", "--from", "20", "--to", "21",
         "--speed", "15", "--fps", "15", "--size-limit", "10", "--out", out.to_str().unwrap(), "--data", data.to_str().unwrap(), "--confirm",
@@ -729,8 +748,8 @@ fn a_size_limited_export_reports_the_dimensions_encoded_in_the_file() {
 
 #[test]
 fn app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours() {
-    let root = dir("open-history");
-    let path = root.0.join("history.battleplan");
+    let root = state_only("open-history");
+    let path = root.path.join("history.battleplan");
     dashboard_base::test_fixtures::fixture_loads(&path, b"agent-history", &[(0..21, 0), (5..16, 1), (40..51, 2)]);
     let file = path.to_str().unwrap();
     let histories = ok(&root, &["recording", "branches", file, "--join", "2:0"]);
@@ -743,7 +762,7 @@ fn app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours() {
     ok(&root, &["app", "open", file, "--session", "history"]);
     let opened = ok(&root, &["app", "open", file, "--session", "history", "--join", "2:0", "--branch", &branch]);
     assert_eq!(opened["recording"]["branch"], added["number"]);
-    let other = root.0.join("other.battleplan");
+    let other = root.path.join("other.battleplan");
     common::cached_fixture_recording(&other, b"agent-switch", 48);
     ok(&root, &["app", "open", other.to_str().unwrap(), "--session", "history", "--hour", "23"]);
     for invalid in ["2", "2:999"] {
@@ -761,9 +780,9 @@ fn app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours() {
 
 #[test]
 fn app_open_checks_only_its_requested_recording_and_retries_a_repaired_file() {
-    let root = dir("open-retry");
-    let bad = root.0.join("damaged.battleplan");
-    let good = root.0.join("other.battleplan");
+    let root = state_only("open-retry");
+    let bad = root.path.join("damaged.battleplan");
+    let good = root.path.join("other.battleplan");
     std::fs::write(&bad, b"unreadable").unwrap();
     common::cached_fixture_recording(&good, b"agent-other", 48);
     ok(&root, &["session", "start", "retry"]);
@@ -814,9 +833,8 @@ fn a_crashed_session_is_listed_gone_and_cleaned_by_stop() {
 
 #[test]
 fn headless_widget_switches_restore_the_title_and_skip_settling() {
-    let root = dir("widget-switches");
-    let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"widget-switches", 48);
+    let root = state_only("widget-switches");
+    let recording = root.recording();
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default"]);
     let shown = ok(&root, &["app", "show", "analytics", "--session", "default"]);
     let number = shown["page"]["widgets"][0]["n"].as_u64().unwrap().to_string();
@@ -830,9 +848,9 @@ fn headless_widget_switches_restore_the_title_and_skip_settling() {
 
 #[test]
 fn playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends() {
-    let root = dir("step-distance");
-    let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"step-distance", 1205);
+    let root = state_only("step-distance");
+    let recording = root.path.join("campaign.battleplan");
+    dashboard_base::test_fixtures::fixture_loads(&recording, b"step-distance", &[(0..5, 0), (1202..1205, 1)]);
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default", "--hour", "3"]);
     let step = |distance: i64| {
         let result = ok(&root, &["app", "playback", "--step", &distance.to_string(), "--session", "default", "--no-settle"]);
@@ -844,4 +862,53 @@ fn playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends() {
     assert_eq!(step(i64::MIN), 0);
     let both = ok(&root, &["app", "playback", "--seek", "1203", "--step", "-1200", "--session", "default"]);
     assert_eq!(both["playhead"]["hour"], 3);
+}
+
+#[test]
+fn dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size() {
+    let root = dir("widgets-expand-play");
+    let recording = root.path.join("campaign.battleplan");
+    let out = root.path.join("out");
+    common::cached_fixture_recording(&recording, b"widgets-expand-play", 96);
+    let result = ok(
+        &root,
+        &[
+            "dev",
+            "widgets",
+            recording.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--confirm",
+            "--widget",
+            "economy/1",
+            "--widget",
+            "economy/22",
+            "--state",
+            "expanded",
+            "--state",
+            "playing",
+            "--hour",
+            "10",
+            "--parallel",
+            "1",
+        ],
+    );
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(result["manifest"].as_str().unwrap()).unwrap()).unwrap();
+    let last = manifest["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["page"] == "economy" && w["placement"] == 22)
+        .expect("economy/22 in manifest");
+    let files = last["files"].as_array().unwrap();
+    for frame in ["playing-a-dark.png", "playing-b-dark.png"] {
+        let entry = files.iter().find(|f| f["file"] == frame).unwrap_or_else(|| panic!("missing {frame} for economy/22; manifest unpictured={}", manifest["unpictured"]));
+        assert!(
+            entry["reason"].as_str().is_none_or(|why| !why.contains("outside")),
+            "{frame} for economy/22 lay outside frame: {entry}"
+        );
+        let size = entry["size"].as_array().unwrap();
+        let (w, h) = (size[0].as_u64().unwrap(), size[1].as_u64().unwrap());
+        assert!(w >= 400 && h >= 200, "{frame} for economy/22 was clipped to {w}x{h}: {entry}");
+    }
 }

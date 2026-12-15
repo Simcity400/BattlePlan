@@ -306,7 +306,7 @@ pub struct Widget<P: Projection> {
     window_beside: Vec<WindowSide>,
     window_at: Vec<Option<i32>>,
     campaign_windows: Vec<bool>,
-    refused: Vec<Option<Body>>,
+    refused: Vec<Option<(widget_core::missing::Missing, Body)>>,
     pictured: Option<i32>,
     projection: P,
     panel: Panel<P::Family>,
@@ -354,7 +354,9 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
     let exported = presentation.exported;
     FrameContent {
         title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
+        short: presentation.short.clone().filter(|_| presentation.title.is_none()),
         icon: presentation.icon.clone(),
+        icon_ink: presentation.icon_ink,
         summary: None,
         country: presentation.country.clone(),
         views: presentation.views.clone().filter(|_| exported.is_none()),
@@ -367,7 +369,6 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         exported,
         expand: presentation.expand.filter(|_| exported.is_none() && !presentation.editing),
         expand_key: presentation.expand_key.clone(),
-        expand_note: presentation.expand_note.clone(),
         counted: presentation.counted.clone(),
         campaign: presentation.campaign.clone(),
         pane: presentation.pane,
@@ -455,8 +456,8 @@ where
         }
         let count = reads.len();
         let wcount = window_reads.len();
-        let beside = vec![Side::Without(Arc::from(UNSIDED)); count];
-        let window_beside = vec![WindowSide::Without(Arc::from(UNSIDED)); wcount];
+        let beside = vec![Side::Without(UNSIDED.into()); count];
+        let window_beside = vec![WindowSide::Without(UNSIDED.into()); wcount];
         let options = placement.options.clone();
         Box::new(Widget {
             controls,
@@ -641,6 +642,7 @@ where
         let reading = matches!(chip, Some(TimeChip::Reading { spinner: true, .. })) && self.rest.is_some();
         let mut content = frame(self.placement.view, if reading { self.rest } else { chip }, &self.presentation);
         content.busy = reading || updating;
+        content.summary = self.panel.model().and_then(|model| widget_core::model::Model::summary(&**model)).map(str::to_owned);
         let (measure, rows) = self.held_controls();
         if measure {
             content.measure = None;
@@ -708,8 +710,8 @@ where
     }
 
 
-    fn refused_beside(&self, reason: &str) -> Option<Body> {
-        self.refused.iter().flatten().find(|body| matches!(body, Body::NotShown { detail } | Body::NotOverTime { detail } | Body::NotUpToDate { reason: detail } if reason.contains(detail.as_str()))).cloned()
+    fn refused_beside(&self, reason: &widget_core::missing::Missing) -> Option<Body> {
+        self.refused.iter().flatten().find(|(why, body)| reason.as_str() == why.as_str() && matches!(body, Body::NotShown { .. } | Body::NotOverTime { .. } | Body::NotUpToDate { .. })).map(|(_, body)| body.clone())
     }
 
     fn clear(&mut self) {
@@ -1056,12 +1058,20 @@ where
         }
     }
 
-    fn companion_room(&self, gap: f32) -> Option<widget_core::natural::Reserve> {
-        self.panel.companion_room(gap)
+    fn plate(&self, room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
+        self.panel.plate(room)
     }
 
-    fn set_reserve(&mut self, reserve: Option<widget_core::natural::Reserve>) {
-        self.panel.set_reserve(reserve);
+    fn set_plate(&mut self, plate: Option<widget_core::natural::Plate>) {
+        self.panel.set_plate(plate);
+    }
+
+    fn says_nothing(&self) -> bool {
+        self.panel.says_nothing()
+    }
+
+    fn rows_in(&self) -> Option<u32> {
+        self.panel.rows_in()
     }
 
     fn band(&self) -> Option<Rect> {
@@ -1127,7 +1137,10 @@ where
     fn beside(&mut self, at: usize, sided: Sided) {
         let Some(&(false, idx)) = self.side_index.get(at) else { return };
         let Some(held) = self.beside.get_mut(idx) else { return };
-        self.refused[at] = sided.refused;
+        self.refused[at] = match (&sided.side, sided.refused) {
+            (Side::Without(why), Some(body)) => Some((why.clone(), body)),
+            _ => None,
+        };
         let next_changed = !same_next(&self.beside_next[idx], &sided.next);
         let moved = self.beside_at[idx] != sided.hour || next_changed;
         self.beside_at[idx] = sided.hour;
@@ -1158,7 +1171,10 @@ where
     fn beside_window(&mut self, at: usize, sided: WindowSided) {
         let Some(&(true, idx)) = self.side_index.get(at) else { return };
         let Some(held) = self.window_beside.get_mut(idx) else { return };
-        self.refused[at] = sided.refused;
+        self.refused[at] = match (&sided.side, sided.refused) {
+            (WindowSide::Without(why), Some(body)) => Some((why.clone(), body)),
+            _ => None,
+        };
         let moved = self.window_at[idx] != sided.hour;
         self.window_at[idx] = sided.hour;
         if held.same(&sided.side) {
@@ -1339,6 +1355,7 @@ where
         }
         self.panel.set_body(body);
         self.panel.set_frame(frame);
+        self.panel.set_hour(Some(decision.hour));
         self.panel.set_playback(decision.playback);
         self.decision = Some(decision);
         built
@@ -1349,9 +1366,13 @@ where
     }
 
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
-        let rebuilt = self.panel.rebuild(cx, if self.cut { Fades::NONE } else { fades });
+        let rebuilt = self.panel.rebuild(&self.input_context(cx), if self.cut { Fades::NONE } else { fades });
         self.work.rebuilt += u64::from(rebuilt);
         rebuilt
+    }
+
+    fn style_stale(&self, cx: &Ctx<'_>) -> bool {
+        self.panel.style_stale(cx)
     }
 
     fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
@@ -1490,7 +1511,7 @@ where
     fn hover_read(&mut self, hour: i32, read: Result<&Content, widget_core::value::Reason>) {
         let read = match read {
             Ok(content) => {
-                let options = self.placement.options.unranked();
+                let options = self.options.unranked();
                 let projection = &mut self.projection;
                 let (model, done) = project_with(self.placement.view, &options, (&self.reads, &self.beside), (&self.window_reads, &self.window_beside), projection.steps(), content, hour, |options, content, beside, hour| projection.project(options, content, beside, hour));
                 self.work = self.work.plus(done);

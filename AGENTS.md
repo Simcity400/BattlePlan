@@ -2,8 +2,6 @@
 
 BattlePlan records campaigns and replays them in a Windows app. The recording is the product: if it is wrong or silently incomplete, everything built on it is wrong.
 
-Prefer simple systems and honest data. Understand the real constraint, then build the smallest model that makes correct behaviour unsurprising. Don't keep complexity because it exists, and don't add machinery because it looks thorough. Fight scope creep: do the task, completely, and no more.
-
 If a rule here fights the task in front of you, say so and get a human sign-off before breaking it. CI, lints and `tools/agent_guard.py` hold every rule a machine can check; this file holds only what they cannot.
 
 ## Asking the user
@@ -45,7 +43,6 @@ The commonest defect here is a change that works on the tested path and is missi
 
 - **Format ends.** A recording-format change touches the collector, the recorder (the `recorder` crate the tray app and the CLI share), the replay reader and writer, the query layer, the viewer, the dashboard and the UI together, in one PR. Released recordings always open; their facts are never rewritten.
 - **Entry points.** A stat reachable from one dashboard widget is usually also wanted in the map viewer, other widgets, the tray app and `battleplan-cli`. Fixing one is not fixing the feature.
-- **Missing data.** Every reading has a "not recorded" state, never as zero, blank or a guess. Only a map visual may stand in, noted in debug output.
 - **Mods and versions.** Check vanilla against a mod stack and different DLC sets. Each new read refuses unsupported content by name.
 
 ## Building and verifying
@@ -56,8 +53,7 @@ The commonest defect here is a change that works on the tested path and is missi
 - Test behaviour that can break: format readers and writers, recovery, parsing of game and mod files, and the logic a bug fix changed. Leave out what the types already guarantee and tests that mirror the implementation.
 - Extend before you add: put the case in an existing test where one fits. Test at the lowest layer that fails on `main`, not again in a wrapper.
 - A logic, data or format bug gets a failing test before the fix; a recording bug, a failing `recorder-oracle-*` case; a purely visual bug, before/after captures and no test. Flaky tests are fixed, not retried.
-- Check visual changes with `python tools/dev.py shot` (`--help`): fast `dev-app` rebuilds in seconds, headless PNGs; goldens stay the tests.
-- A user-visible UI change gets one pass in the running app (`python tools/dev.py app`, `dev-app`, not `--release`) after integrating. Subagents never open the window.
+- Check visual changes with `python tools/dev.py shot` (`--help`): fast `dev-app` rebuilds in seconds, headless PNGs. Not `--release`.
 - One agent runs the game at a time. Load straight into a save (`-ContinueLastSave`), never through the main menu unless you need a new save.
 
 ## Code

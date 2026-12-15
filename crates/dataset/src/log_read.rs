@@ -4,15 +4,18 @@ use timeline::Span;
 
 use crate::chart_read::Source;
 use crate::level::{LEVELS, bucket_of};
-use crate::log::{Entry, Filter, Occurrence, Run, Summary, bucket_hours, decode, light_after};
+use crate::log::{Entry, Filter, LogReplay, Occurrence, Run, Summary, bucket_hours, decode, light_after};
+use crate::log_sift::Sift;
 use crate::stream::Dark;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Ask {
     pub offset: u64,
     pub limit: u32,
     pub filter: Option<Filter>,
+    pub sift: Sift,
 }
+
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
@@ -221,10 +224,63 @@ pub fn chunk_of(chunks: &[Span], hour: i32) -> Option<usize> {
     crate::chunk_of(chunks, hour)
 }
 
+fn order_key(sift: &Sift, occurrence: &Occurrence) -> Option<crate::log_sift::Key> {
+    sift.key(&occurrence.cells)
+}
+
+fn order_cmp(sift: &Sift, a: &(u64, Option<crate::log_sift::Key>), b: &(u64, Option<crate::log_sift::Key>)) -> std::cmp::Ordering {
+    sift.order.as_ref().map_or(std::cmp::Ordering::Equal, |order| order.compare(a, b))
+}
+
+fn merged(nodes: &[Node]) -> Vec<Run> {
+    let mut gaps: Vec<Run> = Vec::new();
+    for run in nodes.iter().flat_map(|n| n.summary.dark.iter()) {
+        match gaps.last_mut() {
+            Some(held) if held.last + 1 == run.first && held.dark == run.dark && !run.load => held.last = run.last,
+            _ => gaps.push(run.clone()),
+        }
+    }
+    gaps
+}
+
+fn sifted_page(r: &mut Reading<'_>, chunks: &[Span], last: usize, hour: i32, ask: Ask) -> Result<Page, String> {
+    let mut nodes = Vec::new();
+    for (chunk, span) in chunks.iter().enumerate().take(last + 1) {
+        let through = if chunk == last { hour } else { span.last() };
+        nodes.extend(r.nodes(chunk, span.first(), through, 0, &mut None)?);
+    }
+    let mut replay = LogReplay::default();
+    for node in &nodes {
+        replay.hour(node.from, &node.entries);
+    }
+    r.cost.occurrences = replay.occurrences.len() as u64;
+    let admitted: Vec<(u64, Option<crate::log_sift::Key>)> = replay
+        .occurrences
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.matches(ask.filter.as_ref()) && ask.sift.admits(&o.cells))
+        .map(|(at, o)| (at as u64, ask.sift.key(&o.cells)))
+        .collect();
+    let total = admitted.len() as u64;
+    let window = ask.sift.window(&admitted, ask.offset, ask.limit);
+    let rows: Vec<Row> = window.into_iter().map(|(position, at)| Row { position, occurrence: replay.occurrences[at as usize].clone() }).collect();
+    let bounded = nodes.iter().any(|n| !n.summary.dark.is_empty());
+    let mut gaps = merged(&nodes);
+    if ask.sift.order.is_none() {
+        let from = if ask.offset.saturating_add(u64::from(ask.limit)) >= total { chunks.first().map_or(hour, |c| c.first()) } else { rows.last().map_or(hour, |row| row.occurrence.born) };
+        gaps.retain(|run| run.last >= from);
+    }
+    let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
+    Ok(Page { hour, ask, total, bounded, rows, gaps, light, cost: r.cost })
+}
+
 pub fn page(source: &mut dyn Source, hour: i32, ask: Ask) -> Result<Page, String> {
     let chunks = source.chunks().to_vec();
     let last = chunk_of(&chunks, hour).ok_or_else(|| format!("hour {hour} is outside the branch"))?;
     let mut r = Reading { source, cost: Cost::default() };
+    if !ask.sift.is_plain() {
+        return sifted_page(&mut r, &chunks, last, hour, ask);
+    }
     let mut nodes = Vec::new();
     for (chunk, span) in chunks.iter().enumerate().take(last + 1) {
         let through = if chunk == last { hour } else { span.last() };
@@ -259,13 +315,7 @@ pub fn page(source: &mut dyn Source, hour: i32, ask: Ask) -> Result<Page, String
         }
     }
     let from = if lo == 0 { chunks.first().map_or(hour, |c| c.first()) } else { found.first().map_or(hour, |(_, o)| o.born) };
-    let mut gaps: Vec<Run> = Vec::new();
-    for run in nodes.iter().flat_map(|n| n.summary.dark.iter()) {
-        match gaps.last_mut() {
-            Some(held) if held.last + 1 == run.first && held.dark == run.dark && !run.load => held.last = run.last,
-            _ => gaps.push(run.clone()),
-        }
-    }
+    let mut gaps = merged(&nodes);
     gaps.retain(|run| run.last >= from);
     let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
     let rows = found.into_iter().rev().map(|(position, occurrence)| Row { position, occurrence }).collect();
@@ -273,6 +323,24 @@ pub fn page(source: &mut dyn Source, hour: i32, ask: Ask) -> Result<Page, String
 }
 
 impl Page {
+    fn ordered(&mut self, born: Occurrence) -> Option<()> {
+        self.ask.sift.order.as_ref()?;
+        let newest = (u64::MAX, order_key(&self.ask.sift, &born));
+        let at = self.rows.iter().position(|row| order_cmp(&self.ask.sift, &newest, &(0, order_key(&self.ask.sift, &row.occurrence))).is_lt());
+        let limit = self.ask.limit as usize;
+        match at {
+            Some(0) if self.ask.offset > 0 => return None,
+            Some(at) => self.rows.insert(at, Row { position: 0, occurrence: born }),
+            None if self.rows.len() < limit => self.rows.push(Row { position: 0, occurrence: born }),
+            None => {}
+        }
+        self.rows.truncate(limit);
+        for (rank, row) in self.rows.iter_mut().enumerate() {
+            row.position = self.total - 1 - (self.ask.offset + rank as u64);
+        }
+        Some(())
+    }
+
     pub fn stepped<'a>(&self, gains: impl IntoIterator<Item = (i32, &'a [Entry])>, through: i32) -> Option<Page> {
         let mut out = self.clone();
         let extend = |gaps: &mut Vec<Run>, light: &Option<Dark>, to: i32| {
@@ -315,9 +383,11 @@ impl Page {
                         }
                     }
                     Entry::Born(birth) => {
-                        if birth.matches(out.ask.filter.as_ref()) {
+                        if birth.matches(out.ask.filter.as_ref()) && out.ask.sift.admits(&birth.cells) {
                             out.total += 1;
-                            if out.ask.offset == 0 {
+                            if out.ask.sift.order.is_some() {
+                                out.ordered(Occurrence::of(hour, birth.clone()))?;
+                            } else if out.ask.offset == 0 {
                                 out.rows.insert(0, Row { position: out.total - 1, occurrence: Occurrence::of(hour, birth.clone()) });
                             } else {
                                 out.ask.offset += 1;
@@ -325,7 +395,7 @@ impl Page {
                         }
                     }
                     Entry::Amend(amendment) => {
-                        if amendment.promotes(out.ask.filter.as_ref()) {
+                        if amendment.promotes(out.ask.filter.as_ref()) || !out.ask.sift.is_plain() {
                             return None;
                         }
                         if let Some(row) = out.rows.iter_mut().find(|row| row.occurrence.born == amendment.born && row.occurrence.id == amendment.id) {
@@ -353,8 +423,8 @@ impl Page {
                 Entry::Seed | Entry::Sight => true,
                 Entry::Dark(_) => false,
                 Entry::Load => true,
-                Entry::Born(birth) => !birth.matches(filter),
-                Entry::Amend(amendment) => !amendment.promotes(filter) && !held(amendment.born, amendment.id),
+                Entry::Born(birth) => !birth.matches(filter) || !self.ask.sift.admits(&birth.cells),
+                Entry::Amend(amendment) => self.ask.sift.is_plain() && !amendment.promotes(filter) && !held(amendment.born, amendment.id),
             })
         })
     }

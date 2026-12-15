@@ -361,6 +361,7 @@ pub struct Designs {
     icon_columns: variant_icons::Columns,
     facts: Arc<Result<HourFacts, String>>,
     memo: FastMap<u64, (Arc<ResolvedDesign>, [u8; 16])>,
+    unread: Option<Arc<ResolvedDesign>>,
     name_memo: FastMap<u64, (TextValue, [u8; 16])>,
     by_lexical: FastMap<u32, Vec<u64>>,
     by_slot: FastMap<u32, Vec<u64>>,
@@ -369,6 +370,28 @@ pub struct Designs {
 }
 
 impl Designs {
+    pub fn memory_bytes(&self) -> usize {
+        let mut total = size_of::<Self>()
+            .saturating_add(self.memo.capacity().saturating_mul(size_of::<u64>() + size_of::<(Arc<ResolvedDesign>, [u8; 16])>() + 1))
+            .saturating_add(self.name_memo.capacity().saturating_mul(size_of::<u64>() + size_of::<(TextValue, [u8; 16])>() + 1))
+            .saturating_add(self.by_lexical.capacity().saturating_mul(size_of::<u32>() + size_of::<Vec<u64>>() + 1))
+            .saturating_add(self.by_slot.capacity().saturating_mul(size_of::<u32>() + size_of::<Vec<u64>>() + 1))
+            .saturating_add(self.unlinked.capacity().saturating_mul(size_of::<u64>() + 1));
+        for v in self.by_lexical.values() {
+            total = total.saturating_add(v.capacity().saturating_mul(size_of::<u64>()));
+        }
+        for v in self.by_slot.values() {
+            total = total.saturating_add(v.capacity().saturating_mul(size_of::<u64>()));
+        }
+        if let Ok(originals) = self.originals.as_ref() {
+            total = total.saturating_add(originals.capacity().saturating_mul(size_of::<u32>() + size_of::<Vec<u8>>() + 1));
+            for v in originals.values() {
+                total = total.saturating_add(v.capacity());
+            }
+        }
+        total
+    }
+
     pub fn new(names: Arc<Names>, definitions: Arc<Definitions>, first: usize) -> Self {
         Self {
             names,
@@ -382,6 +405,7 @@ impl Designs {
             icon_columns: variant_icons::Columns::default(),
             facts: Arc::new(Err("The hour's country facts for equipment icons are not read yet".to_owned())),
             memo: HashMap::with_hasher(FastHash),
+            unread: None,
             name_memo: HashMap::with_hasher(FastHash),
             by_lexical: HashMap::with_hasher(FastHash),
             by_slot: HashMap::with_hasher(FastHash),
@@ -603,7 +627,7 @@ impl Designs {
     fn name_query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (NameQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>) {
         let definitions = self.input(at, DEFINITIONS);
         if !definitions.complete() {
-            return (NameQuery::Failed(definitions.refusal()), None, None);
+            return (NameQuery::Failed(definitions.refusal().to_string()), None, None);
         }
         let Some(slot) = definitions.find(u128::from(variant)) else {
             return (NameQuery::Failed(NOT_NAMED.to_owned()), None, None);
@@ -687,6 +711,11 @@ impl Designs {
     fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &ResolvedDesign {
         if !self.memo.contains_key(&variant) {
             let (query, token, slots, designer_id, owner_id) = self.query(at, holders, variant);
+            if let DesignQuery::Missing(why) = &query
+                && why != NOT_NAMED
+            {
+                return self.unread.insert(Arc::new(ResolvedDesign { design: Design::missing(why), shared: SharedKey::new(query.key_with(None, None)) }));
+            }
             let digest = query_digest(&query);
             let entry = match self.definitions.design_cache().get_resolved(&self.names, &query) {
                 Some(entry) => entry,
@@ -709,7 +738,7 @@ impl Designs {
     fn query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {
         let definitions = self.input(at, DEFINITIONS);
         if !definitions.complete() {
-            return (DesignQuery::Missing(definitions.refusal()), None, None, None, None);
+            return (DesignQuery::Missing(definitions.refusal().to_string()), None, None, None, None);
         }
         let Some(slot) = definitions.find(u128::from(variant)) else { return (DesignQuery::Missing(NOT_NAMED.to_owned()), None, None, None, None) };
         let variant_cols = self.variant;
@@ -803,7 +832,7 @@ impl Designs {
     fn token_cached(&self, at: &Hour<'_>, token: u32) -> Result<String, String> {
         let lexical = self.input(at, LEXICAL);
         if !lexical.complete() {
-            return Err(lexical.refusal());
+            return Err(lexical.refusal().to_string());
         }
         let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|literal| !literal.is_empty());
         match literal {
@@ -832,7 +861,7 @@ impl Designs {
 
 fn linked(links: &In<'_>, column: usize, raw: u32) -> Result<u32, String> {
     if !links.complete() {
-        return Err(links.refusal());
+        return Err(links.refusal().to_string());
     }
     links.find(u128::from(raw)).and_then(|slot| links.number(column, slot)).and_then(|slot| u32::try_from(slot).ok()).ok_or_else(|| "This country is not known at this hour".to_owned())
 }

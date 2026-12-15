@@ -16,10 +16,10 @@ const LOOK: TableLook = TableLook {
     countries: false,
     shown: &[
         Shown::Who { name: "owner", art: "owner-art" },
+        Shown::Identity(&Shown::Who { name: "occupier", art: "occupier-art" }),
         Shown::Percent { key: "resistance", decimals: RESISTANCE_GAME_DECIMALS },
         Shown::Percent { key: "compliance", decimals: COMPLIANCE_GAME_DECIMALS },
         Shown::Text("law"),
-        Shown::Who { name: "occupier", art: "occupier-art" },
         Shown::Figure("garrison"),
     ],
     sort: Some(("resistance", Direction::Descending)),
@@ -27,10 +27,8 @@ const LOOK: TableLook = TableLook {
     absent: "The recording holds no figure for this state at this hour.",
     missing: "The dataset holds no occupied states",
     empty: "No Occupied States",
-    hints: &[],
     noun: Some(("State", "States")),
     words: &[],
-    why: None,
 };
 
 const TIPS: &[&str] = &["resistance-speed", "compliance-speed", "required-manpower", "assigned-manpower", "garrison-strength", "occupied"];

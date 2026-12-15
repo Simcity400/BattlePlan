@@ -34,6 +34,10 @@ impl Family for Meters {
         marks::marks(model, layout, state, cx, out);
     }
 
+    fn expanded(state: &mut MeterState, on: bool) -> bool {
+        std::mem::replace(&mut state.every, on) != on
+    }
+
     fn reduce(model: &MeterModel, layout: &MeterLayout, state: &MeterState, input: &Input<MeterTarget>, cx: &Ctx<'_>) -> (MeterState, Vec<Intent>) {
         let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
         let mut folded = state.folded.clone();
@@ -44,8 +48,8 @@ impl Family for Meters {
                     let row = target.row();
                     let Some(i) = model.rows.position(row) else { continue };
                     if is_heading(&model.rows, &layout.cols, i) {
-                        if layout::has_children(&model.rows, &layout.cols, i) {
-                            folded = MeterState { list: state.list.clone(), folded }.toggled(row).folded;
+                        if layout::foldable(&model.rows, &layout.cols, i) {
+                            folded = MeterState { list: state.list.clone(), folded, every: state.every }.toggled(row).folded;
                         }
                         continue;
                     }
@@ -56,7 +60,7 @@ impl Family for Meters {
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
-        (MeterState { list, folded }, intents)
+        (MeterState { list, folded, every: state.every }, intents)
     }
 
     fn hover(state: &MeterState) -> Option<MeterTarget> {
@@ -82,19 +86,11 @@ impl Family for Meters {
     }
 
     fn settle(model: &MeterModel, layout: &MeterLayout, state: &MeterState) -> MeterState {
-        MeterState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone() }
+        MeterState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone(), every: state.every }
     }
 
     fn natural(_: &MeterModel, layout: &MeterLayout, _: &MeterState) -> Option<widget_core::natural::Natural> {
         (!layout.visible.is_empty()).then_some(layout.natural)
-    }
-
-    fn part_not_recorded(model: &MeterModel) -> Option<std::sync::Arc<str>> {
-        widget_core::frame::part_not_recorded(model.rows.values())
-    }
-
-    fn not_recorded(model: &MeterModel) -> Option<std::sync::Arc<str>> {
-        crate::family::dashes(model.rows.rows().iter().flat_map(|row| row.cells.iter()))
     }
 
     fn drawn(_model: &MeterModel, layout: &MeterLayout) -> Vec<Drawn> {
@@ -103,6 +99,10 @@ impl Family for Meters {
 
     fn tooltip(model: &MeterModel, layout: &MeterLayout, target: &MeterTarget, posed: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
+    }
+
+    fn resting(model: &MeterModel, layout: &MeterLayout, _: &MeterState) -> Option<MeterTarget> {
+        layout.visible.iter().filter(|p| !p.heading).map(|p| MeterTarget::Row(p.key.clone())).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
 }
 
@@ -125,14 +125,19 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
     let named = |n: Option<&TextValue>| n.map(name_of);
     let (name, pair) = (named(facts.name), named(facts.pair));
     for (label, f) in [("Name", &name), ("Target", &pair)] {
-        if let Some(f) = f.as_ref().filter(|f| f.look.is_missing() || f.reason.is_some()) {
+        if let Some(f) = f.as_ref().filter(|f| f.look.is_missing()) {
             rows.insert(0, TipRow::of(label, f));
         }
     }
     let title = match (name, pair) {
-        (Some(n), Some(p)) => format!("{} \u{203a} {}", n.drawn, p.drawn),
+        (Some(n), Some(p)) => format!("{} \u{2192} {}", n.drawn, p.drawn),
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
     let sub = facts.sub.map(|s| text_of(s, "Detail").spoken);
-    Some(Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture).sub(sub))
+    let seen = l.placed(target.row()).map(|p| p.row.said.clone().at(model.hour));
+    let tip = Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture).sub(sub);
+    Some(match seen {
+        Some(seen) => tip.beyond(&seen),
+        None => tip,
+    })
 }

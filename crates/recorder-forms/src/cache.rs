@@ -27,7 +27,7 @@ pub fn expected_groups() -> Vec<FormGroup> {
     for decl in decl::written() {
         let Some(registration) = registration(decl.name) else { continue };
         let descriptor = registration.descriptor();
-        let version = descriptor.version;
+        let version = crate::version_of_dataset(registration);
         let kind = kind_of(decl, registration);
         let branch_carried = carried(decl, registration);
         for instance in instances(descriptor) {

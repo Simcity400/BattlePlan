@@ -52,7 +52,7 @@ impl DefinitionSource for Content {
     }
 
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
-        Ok((token == "synth_dec_dam").then(|| definitions::Decision { category: "synth_cat_civic".to_owned(), state_in_title: false }))
+        Ok((token == "synth_dec_dam").then(|| definitions::Decision { category: "synth_cat_civic".to_owned(), state_in_title: false, cost: None }))
     }
 
     fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
@@ -147,7 +147,7 @@ impl DefinitionSource for Content {
 
 fn names() -> Names {
     let mut names = Names::default();
-    names.insert("synth_bomb", "Sun Lance");
+    names.insert("nuclear_bomb", "Sun Lance");
     names.insert("synth_cat_civic", "Civic Works");
     names.insert("synth_state_glass", "Glass Coast");
     names.insert("VOS_VICTORY_POINTS_321", "Vossic Harbor");
@@ -293,7 +293,14 @@ fn campaign() -> Campaign {
     let rec = recording(1, |s, ord| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"ZAR".to_vec() }, TagNameRow { number: 1, tag: b"QEL".to_vec() }, TagNameRow { number: 2, tag: b"VOS".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("QEL", 1, 1, QEL), holder("VOS", 2, 2, VOS)]);
-        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: game_model::nukes::NUCLEAR_BOMB_TOKEN, literal: b"synth_bomb".to_vec() }]);
+        snapshot(
+            s,
+            TableId::LexicalTokens,
+            &[
+                LexicalTokenRow { token: engine_reference_values::fixed_tokens::FixedToken::NuclearBomb.id(), literal: b"nuclear_bomb".to_vec() },
+                LexicalTokenRow { token: engine_reference_values::fixed_tokens::FixedToken::Unselected.id(), literal: b"undefined".to_vec() },
+            ],
+        );
         snapshot(s, TableId::NuclearStrikes, &strikes(ord));
         empty_derived!(s);
         snapshot(
@@ -329,7 +336,7 @@ fn campaign() -> Campaign {
 }
 
 fn all() -> Ask {
-    Ask { offset: 0, limit: 40, filter: None }
+    Ask { offset: 0, limit: 40, filter: None, sift: Default::default() }
 }
 
 fn only(slots: &[u64]) -> Ask {
@@ -472,15 +479,21 @@ fn politics_feed_is_found_under_any_country_involved_once_and_keeps_counting_acr
     assert!(!later.gaps.is_empty(), "the hours no session recorded are placed");
 }
 
-#[test]
-fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects() {
+fn wars_and_projects(unselected: &'static [u8]) -> Campaign {
     let history_table = u32::try_from(TableId::ProjectHistory.index()).unwrap();
     let projects_table = u32::try_from(TableId::Projects.index()).unwrap();
     let rec = recording(1, |s, ord| {
         let h = i32::try_from(ord).unwrap();
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"ZAR".to_vec() }, TagNameRow { number: 1, tag: b"QEL".to_vec() }, TagNameRow { number: 2, tag: b"VOS".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("QEL", 1, 1, QEL), holder("VOS", 2, 2, VOS)]);
-        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: PROJ_DEF, literal: b"synth_proj_prism".to_vec() }]);
+        snapshot(
+            s,
+            TableId::LexicalTokens,
+            &[
+                LexicalTokenRow { token: PROJ_DEF, literal: b"synth_proj_prism".to_vec() },
+                LexicalTokenRow { token: engine_reference_values::fixed_tokens::FixedToken::Unselected.id(), literal: unselected.to_vec() },
+            ],
+        );
         snapshot::<NuclearStrikeRow>(s, TableId::NuclearStrikes, &[]);
         snapshot(s, TableId::Countries, &base_countries());
         snapshot(s, TableId::CountryLinks, &base_links());
@@ -536,8 +549,8 @@ fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects
                 owner: ZAR,
                 project: 1,
                 ordinal: 0,
-                prototype_reward_handle: game_model::special_projects::COMPLETION_MARKER,
-                option_handle: game_model::special_projects::COMPLETION_MARKER,
+                prototype_reward_handle: engine_reference_values::fixed_tokens::FixedToken::Unselected.id(),
+                option_handle: engine_reference_values::fixed_tokens::FixedToken::Unselected.id(),
                 date: 3,
                 ..ProjectHistoryRow::default()
             }]
@@ -605,9 +618,19 @@ fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects
         },
         witnessed: BTreeMap::new(),
     };
-    let instance = FEED_LOG.instance(FEED_LOG.defaults());
-    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &instance);
+    camp
+}
 
+#[test]
+fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects() {
+    let instance = FEED_LOG.instance(FEED_LOG.defaults());
+    let mut renamed = dataset_fixtures::log(&wars_and_projects(b"none"), Registration::Stream(&DATASET), &instance);
+    let refused = renamed.page(3, all());
+    assert!(refused.bounded, "a completion marker that does not spell its word refuses the hour");
+    assert!(rows_of(&refused, feed::PROJECT_FINISHED).is_empty());
+
+    let camp = wars_and_projects(b"undefined");
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &instance);
     let at3 = baked.page(3, all());
     assert!(!at3.bounded);
     let starts = rows_of(&at3, feed::WAR_STARTED);

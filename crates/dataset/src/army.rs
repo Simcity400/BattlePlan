@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use widget_data::missing::Missing;
 use std::sync::Arc;
 
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
@@ -36,16 +37,23 @@ pub const COUNT: ParamSpec = ParamSpec {
 
 pub const PARTS: ParamSpec = ParamSpec {
     name: "parts",
-    choices: &["none", "line", "support", "equipment"],
+    choices: &["none", "line", "support", "equipment", "group-divisions", "group-manpower", "group-strength"],
     default: "none",
-    meaning: "Which measure the part columns split: line battalions or support companies by unit group, the equipment value by equipment type, or none for the measures without recorded parts (fielded manpower, divisions and strength)",
+    meaning: "Which measure the part columns split: line battalions or support companies by unit group, the equipment value by equipment type, divisions, fielded manpower or strength by army group, or none",
 };
 
-pub const PARTS_OF: &[(&str, &str)] = &[("battalions", "line"), ("support", "support"), ("equipment", "equipment")];
+pub const PARTS_OF: &[(&str, &str)] = &[
+    ("battalions", "line"),
+    ("support", "support"),
+    ("equipment", "equipment"),
+    ("divisions", "group-divisions"),
+    ("manpower", "group-manpower"),
+    ("strength", "group-strength"),
+];
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 3,
+    version: 4,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the part columns are those the parts param names; the companion series keys each measure by (slot << 32) | measure (0 line battalions, 1 divisions, 2 manpower, 3 strength, 4 support companies, 5 equipment value in hundred-thousandths of IC), and each part the slot holds of the measure the parts param names by (slot << 32) | the series id of the part column's key (2^31 and above)",
@@ -61,12 +69,12 @@ pub static ARMY: Descriptor = Descriptor {
         ColumnSpec::new("strength", CellKind::Value, "Army strength (HP) counted for the country; the recording holds hundred-thousandths").label("Strength").unit("Strength").decimals(5),
         ColumnSpec::new("equipment", CellKind::Value, "The equipment the country's divisions hold, valued at IC: the items of each design times that design's recorded IC cost at the hour, summed; foreign, captured and licensed designs at their own cost; no stockpile and no divisions still training").label("Equipment Value").unit("IC").decimals(5),
         COMPOSITION,
-        ColumnSpec::new(PART, CellKind::Value, "One part of the measure the parts param names: line battalions or support companies of one unit group, labelled with the recorded content's group name and painted at its recorded content ordinal, or the equipment value of one equipment type, labelled through the recording's localisation").family().words(part_words),
+        ColumnSpec::new(PART, CellKind::Value, "One part of the measure the parts param names: line battalions or support companies of one unit group, labelled with the recorded content's group name and painted at its recorded content ordinal; the equipment value of one equipment type, labelled through the recording's localisation; or the divisions, fielded manpower or strength (hundred-thousandths) of one army group, labelled with its stored name through the recording's localisation, with the divisions outside any army group as one part").family().words(part_words),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[COUNT, PARTS],
-    missing: "A measure the recording does not hold is not recorded with its reason, never zero: line battalions and support companies while a sub-unit's class or count is unknown, the equipment value while any division's equipment was not read or any held design's cost is not recorded; a part without a recorded split is not recorded for that row, and why is kept in its composition cell; for a measure the game keeps per division (fielded manpower, divisions and strength) the composition cell is not applicable, saying so",
+    missing: "A measure the recording does not hold is not recorded with its reason, never zero: line battalions and support companies while a sub-unit's class or count is unknown, the equipment value while any division's equipment was not read or any held design's cost is not recorded, an army group's strength or manpower while one of its divisions' is unknown; a part without a recorded split is not recorded for that row, and why is kept in its composition cell; a recording made before army groups were totalled holds no army group parts",
 };
 
 const TOTAL_COLUMNS: [&str; 8] = [
@@ -81,6 +89,11 @@ const TOTAL_COLUMNS: [&str; 8] = [
 ];
 
 const COST: &str = "values[9]";
+const GROUP_COLUMNS: [&str; 3] = ["divisions", "manpower", "strength_raw"];
+const OUTSIDE_GROUPS_KEY: &str = ":outside";
+const UNNAMED_GROUPS_KEY: &str = ":unnamed";
+const OUTSIDE_GROUPS_LABEL: &str = "Outside Any Army Group";
+const UNNAMED_GROUP: &str = "Unnamed Army Group";
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &ARMY,
@@ -93,6 +106,8 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::DivisionEquipmentCounts, columns: &["unpooled", "unresolved"], keyed: true },
         Input { table: TableId::DivisionEquipmentByDesign, columns: &["held"], keyed: true },
         Input { table: TableId::VariantStats, columns: &[COST], keyed: true },
+        Input { table: TableId::ArmyGroupTotals, columns: &GROUP_COLUMNS, keyed: false },
+        Input { table: TableId::OrdersGroups, columns: &["name"], keyed: true },
     ],
     stored: Stored::Chain,
     seed: Seed::Hour,
@@ -207,7 +222,7 @@ const NO_MANPOWER: &str = "fielded manpower was not recorded at this hour";
 const NO_STRENGTH: &str = "army strength was not recorded at this hour";
 const UNSCALED_STRENGTH: &str = "This army strength is too large to show";
 const UNPLACED_WHY: &str = "Some army totals could not be placed on a country because who holds a tag is not known at this hour";
-pub const NO_PARTS: &str = "Fielded manpower, divisions and strength are recorded per division, not per unit group or equipment type, so they have no parts";
+pub const NO_PARTS: &str = "No part split was asked for";
 const UNREAD_EQUIPMENT: &str = "Divisions whose equipment was not read were not counted at this hour";
 const UNLINKED: &str = "A division's country is not known, so its equipment is not counted for any country";
 const NO_DESIGN: &str = "A division holds equipment whose design is not recorded";
@@ -226,6 +241,7 @@ enum Split {
     Line,
     Support,
     Equipment,
+    Groups(usize),
     Without(&'static str),
 }
 
@@ -235,7 +251,18 @@ impl Split {
             "support" => Split::Support,
             "equipment" => Split::Equipment,
             "line" => Split::Line,
+            "group-divisions" => Split::Groups(0),
+            "group-manpower" => Split::Groups(1),
+            "group-strength" => Split::Groups(2),
             _ => Split::Without(NO_PARTS),
+        }
+    }
+
+    fn decimals(self) -> u8 {
+        match self {
+            Split::Equipment => EQUIPMENT_DECIMALS,
+            Split::Groups(2) => 5,
+            _ => 0,
         }
     }
 }
@@ -283,6 +310,7 @@ struct Inputs<'a> {
     counts: In<'a>,
     designs: In<'a>,
     stats: In<'a>,
+    orders: In<'a>,
 }
 
 const FLAG_ARCH: u8 = 1;
@@ -376,14 +404,50 @@ pub struct Army {
     held: usize,
     cost: usize,
     refused: bool,
-    mix_refused: Option<Arc<str>>,
+    mix_refused: Option<Missing>,
     equipment_refused: Option<Arc<str>>,
     unplaced: Option<(u32, Option<Reason>)>,
     incomplete: BTreeMap<u32, Arc<str>>,
     series: crate::stream_out::SeriesOut,
+    group_totals: HashMap<u32, BTreeMap<u64, [Option<i64>; 3]>>,
+    group_labels: HashMap<u64, (String, String)>,
+    group_fields: [usize; 3],
+    group_name: usize,
+    groups_refused: Option<Missing>,
 }
 
 const FIGURES: usize = 4;
+
+fn natural(label: &str) -> Vec<(u8, u64, String)> {
+    let mut out = Vec::new();
+    let mut rest = label;
+    while let Some(first) = rest.chars().next() {
+        let digits = first.is_ascii_digit();
+        let end = rest.find(|c: char| c.is_ascii_digit() != digits).unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        out.push(match run.parse::<u64>() {
+            Ok(number) if digits => (0, number, String::new()),
+            _ => (1, 0, run.to_lowercase()),
+        });
+        rest = tail;
+    }
+    out
+}
+
+fn stored_name(bytes: &[u8]) -> Option<String> {
+    let raw = std::str::from_utf8(bytes.split(|&b| b == 0).next().unwrap_or_default()).ok()?;
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            let _ = chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
 
 pub const ABSENT: &str = "Army figures were not recorded for this country at this hour";
 
@@ -467,7 +531,76 @@ impl Army {
             unplaced: None,
             incomplete: BTreeMap::new(),
             series: crate::stream_out::SeriesOut::new(ABSENT),
+            group_totals: HashMap::new(),
+            group_labels: HashMap::new(),
+            group_fields: GROUP_COLUMNS.map(|name| fold::column(TableId::ArmyGroupTotals, name)),
+            group_name: fold::column(TableId::OrdersGroups, "name"),
+            groups_refused: None,
         }
+    }
+
+    fn group_piece(&mut self, group: u64, orders: &In<'_>) -> (String, String) {
+        if group == 0 {
+            return (OUTSIDE_GROUPS_KEY.to_owned(), OUTSIDE_GROUPS_LABEL.to_owned());
+        }
+        if let Some(piece) = self.group_labels.get(&group) {
+            return piece.clone();
+        }
+        let stored = orders
+            .find(u128::from(group))
+            .and_then(|row| orders.opaque::<Option<Vec<u8>>>(self.group_name, row))
+            .and_then(Result::ok)
+            .flatten()
+            .as_deref()
+            .and_then(stored_name);
+        let piece = match stored {
+            Some(name) => {
+                let label = match self.names.text(&name) {
+                    TextValue::Known(text) => text.as_str().to_owned(),
+                    _ => name.clone(),
+                };
+                (format!("n:{name}"), label)
+            }
+            None => (UNNAMED_GROUPS_KEY.to_owned(), UNNAMED_GROUP.to_owned()),
+        };
+        self.group_labels.insert(group, piece.clone());
+        piece
+    }
+
+    fn update_groups(&mut self, rows: &In<'_>, touched: &mut BTreeSet<u32>) -> bool {
+        let side = u128::from(self.side());
+        let ours = |key: u128| (key >> 64) & 0xff == side;
+        let read = |fields: &[usize; 3], slot: u32| fields.map(|field| rows.number(field, slot));
+        if rows.whole {
+            self.group_totals.clear();
+            for (slot, key) in rows.rows().into_iter().filter(|&(_, key)| ours(key)) {
+                self.group_totals.entry((key >> 72) as u32).or_default().insert(key as u64, read(&self.group_fields, slot));
+            }
+            return true;
+        }
+        let mut shape = false;
+        for &(_, key) in rows.deleted().iter().filter(|&&(_, key)| ours(key)) {
+            let owner = (key >> 72) as u32;
+            if let Some(groups) = self.group_totals.get_mut(&owner) {
+                groups.remove(&(key as u64));
+                if groups.is_empty() {
+                    self.group_totals.remove(&owner);
+                }
+            }
+            touched.insert(owner);
+            shape = true;
+        }
+        for (slot, key) in rows.touched().into_iter().filter(|&(_, key)| ours(key)) {
+            let owner = (key >> 72) as u32;
+            let value = read(&self.group_fields, slot);
+            match self.group_totals.entry(owner).or_default().insert(key as u64, value) {
+                Some(old) if old == value => continue,
+                None => shape = true,
+                Some(_) => {}
+            }
+            touched.insert(owner);
+        }
+        shape
     }
 
     fn side(&self) -> u8 {
@@ -610,6 +743,19 @@ impl Army {
         let (equipment, by_type) = self.equipment(slot, inputs, self.measure == Split::Equipment);
         let pieces = match self.measure {
             Split::Without(why) => Err(Arc::from(why)),
+            Split::Groups(measure) => match &self.groups_refused {
+                Some(why) => Err(Arc::from(why.as_str())),
+                None => {
+                    let held: Vec<(u64, Option<i64>)> = self.group_totals.get(&slot).into_iter().flatten().map(|(&group, values)| (group, values[measure])).collect();
+                    let mut pieces: BTreeMap<String, Option<i128>> = BTreeMap::new();
+                    for (group, value) in held {
+                        let (key, _) = self.group_piece(group, &inputs.orders);
+                        let entry = pieces.entry(key).or_insert(Some(0));
+                        *entry = entry.zip(value).map(|(sum, value)| sum + i128::from(value));
+                    }
+                    Ok(pieces.into_iter().collect())
+                }
+            },
             Split::Equipment => equipment.as_ref().map(|_| by_type).map_err(Arc::clone),
             Split::Line | Split::Support => {
                 let wanted = self.measure == Split::Support;
@@ -673,6 +819,22 @@ impl Army {
         let mut keys: BTreeMap<String, Piece> = BTreeMap::new();
         match self.measure {
             Split::Without(_) => {}
+            Split::Groups(_) => {
+                if self.groups_refused.is_none() {
+                    let groups: BTreeSet<u64> = slots.iter().flat_map(|slot| self.group_totals.get(slot).into_iter().flat_map(|groups| groups.keys().copied())).collect();
+                    let mut named: BTreeMap<String, String> = BTreeMap::new();
+                    for group in groups {
+                        let (key, label) = self.group_piece(group, &inputs.orders);
+                        named.entry(key).or_insert(label);
+                    }
+                    let mut listed: Vec<Piece> = named.into_iter().map(|(key, label)| Piece { key, label, paint: UNORDERED }).collect();
+                    listed.sort_by_cached_key(|piece| (piece.key != OUTSIDE_GROUPS_KEY, natural(&piece.label), piece.key.clone()));
+                    for (at, piece) in listed.iter_mut().enumerate() {
+                        piece.paint = Paint::Series(u8::try_from(at % 256).unwrap_or(0));
+                    }
+                    return listed;
+                }
+            }
             Split::Equipment => {
                 if self.equipment_refused.is_none() {
                     let archetypes: BTreeSet<Option<u32>> = slots.iter().flat_map(|slot| self.designs.get(slot).into_iter().flat_map(|sd| sd.entries.iter())).map(|entry| entry.key().0).collect();
@@ -709,7 +871,8 @@ impl Army {
     fn columns(&self) -> Vec<Column> {
         let mut out = base_columns();
         for piece in &self.pieces {
-            out.push(Column::new(format!("{PART}{}", piece.key), piece.label.as_str()).format(Format::Integer).paint(piece.paint));
+            let format = if self.measure == Split::Groups(2) { Format::Number(widget_data::NumberFormat::new(2)) } else { Format::Integer };
+            out.push(Column::new(format!("{PART}{}", piece.key), piece.label.as_str()).format(format).paint(piece.paint));
         }
         out
     }
@@ -725,7 +888,8 @@ impl Army {
         let split_refused = match self.measure {
             Split::Without(why) => Some(Arc::from(why)),
             Split::Equipment => self.equipment_refused.clone(),
-            Split::Line | Split::Support => self.mix_refused.clone(),
+            Split::Groups(_) => self.groups_refused.as_ref().map(|why| Arc::from(why.as_str())),
+            Split::Line | Split::Support => self.mix_refused.as_ref().map(|why| Arc::from(why.as_str())),
         };
         let breakdown = match (split_refused, self.pieces.is_empty()) {
             (Some(why), _) => Some(reason(&why)),
@@ -742,7 +906,7 @@ impl Army {
             self.incomplete.remove(&slot);
             return;
         };
-        let decimals = if self.measure == Split::Equipment { EQUIPMENT_DECIMALS } else { 0 };
+        let decimals = self.measure.decimals();
         let mut cells: Vec<Cell> = Vec::with_capacity(FIGURES + 7 + self.pieces.len());
         cells.push(counted(&figures.line));
         cells.push(counted(&figures.support));
@@ -943,7 +1107,7 @@ impl Fold for Army {
         self.series.begin(at.hour);
         let held = at.holders();
         let (holders, totals, mix) = (at.input(0), at.input(2), at.input(3));
-        let inputs = Inputs { tokens: at.input(4), counts: at.input(5), designs: at.input(6), stats: at.input(7) };
+        let inputs = Inputs { tokens: at.input(4), counts: at.input(5), designs: at.input(6), stats: at.input(7), orders: at.input(9) };
         if held.whole() {
             self.literals.clear();
             self.named.clear();
@@ -1024,7 +1188,24 @@ impl Fold for Army {
             shape = true;
             all = true;
         }
-        let mix_refused = (!mix.complete()).then(|| Arc::from(mix.refusal()));
+        if matches!(self.measure, Split::Groups(_)) {
+            let group_rows = at.input(8);
+            shape |= self.update_groups(&group_rows, &mut touched);
+            all |= group_rows.whole || group_rows.moved;
+            let orders = &inputs.orders;
+            if orders.whole || orders.moved || !orders.quiet() {
+                self.group_labels.clear();
+                shape = true;
+                all = true;
+            }
+            let groups_refused = (!group_rows.complete()).then(|| group_rows.refusal());
+            if groups_refused != self.groups_refused {
+                self.groups_refused = groups_refused;
+                all = true;
+                shape = true;
+            }
+        }
+        let mix_refused = (!mix.complete()).then(|| mix.refusal());
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             all = true;
@@ -1033,19 +1214,19 @@ impl Fold for Army {
         let equipment_refused = [(&inputs.counts, "Division equipment was"), (&inputs.designs, "The designs divisions hold were"), (&inputs.stats, "Design costs were")]
             .into_iter()
             .find(|(table, _)| !table.complete())
-            .map(|(table, what)| Arc::from(table.refused(what)));
+            .map(|(table, what)| Arc::from(&*table.refused(what)));
         if equipment_refused != self.equipment_refused {
             self.equipment_refused = equipment_refused;
             all = true;
             shape = true;
         }
-        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refusal()));
+        let why = held.holding().refused().cloned().or_else(|| (!totals.complete()).then(|| totals.refusal()));
         let reopened = why.is_none() && self.refused;
         all |= reopened;
         shape |= reopened;
         let mut figured: HashMap<u32, Figures> = HashMap::new();
         if !totals.complete() {
-            self.series.dark(crate::stream::Dark::Blind(Arc::from(totals.refusal())));
+            self.series.dark(crate::stream::Dark::Blind(Arc::from(&*totals.refusal())));
         } else {
             let relist = self.series.lit() || all;
             if relist {
@@ -1071,7 +1252,7 @@ impl Fold for Army {
                 self.index.clear();
                 self.incomplete.clear();
                 self.unplaced = None;
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(why));
                 self.refused = true;
             }
             return;
@@ -1127,7 +1308,7 @@ impl Fold for Army {
         shown.clear();
         shown.reset(base_columns());
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(why.into()));
         self.shown = shown;
         self.refused = true;
     }

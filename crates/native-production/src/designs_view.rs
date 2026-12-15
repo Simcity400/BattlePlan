@@ -21,6 +21,7 @@ const MISSING: &str = "Equipment designs were not recorded";
 const ABSENT: &str = "The recording holds no reading for this design at this hour.";
 const HEADING: &str = "A production category heading";
 const OBSOLETE: &str = "Obsolete";
+const CURRENT_WORD: &str = "Current";
 const NOT_CUSTOMISABLE: &str = "Whether the game lets this country customise its designs is not recorded at this hour";
 
 pub const DETAIL: &str = "game:equipment-designer";
@@ -54,7 +55,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let company = b.mark(MIO.key, MIO.label).id();
     let cost_col = b.figure(COST.key, COST.label, format(cost)).unit("IC").priority(1).absent(absent.clone()).id();
     let reliability_col = b.figure(RELIABILITY.key, RELIABILITY.label, format(reliability)).priority(2).absent(absent.clone()).id();
-    let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).unit("Km Per Hour").priority(3).absent(absent.clone()).id();
+    let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).unit("km/h").priority(3).absent(absent.clone()).id();
     b.product_order();
     let all = options.toggle(SHOW_ALL.name);
     let mut unknown = None;
@@ -82,12 +83,10 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let current = groups.values().map(Vec::len).sum::<usize>() - obsolete;
     let listed = || groups.values().flatten().map(|row| text(row.at, mio));
     let by_company = listed().filter(|name| matches!(name, TextValue::Known(_) | TextValue::Partial { .. })).count();
-    let not_known = listed().filter(|name| matches!(name, TextValue::NotRecorded(_) | TextValue::Pending(_))).count();
-    let unknown_companies = if not_known > 0 { format!(", {not_known} Not Recorded") } else { String::new() };
     let editable = if all { format!(" \u{b7} {} Customisable", groups.values().flatten().filter(|row| row.editable).count()) } else { String::new() };
-    b.end_note(&format!("{current} Current \u{b7} {obsolete} Obsolete{editable} \u{b7} {by_company} By An MIO{unknown_companies}"));
+    b.end_note(&format!("{current} Current \u{b7} {obsolete} Obsolete{editable} \u{b7} {by_company} By An MIO"));
     if groups.is_empty() {
-        b.empty(if all { "No Designs" } else { "No Customisable Designs" }, None);
+        b.empty(if all { "No Designs" } else { "No Customisable Designs" });
     }
     let na = || Value::NotApplicable(reason(HEADING));
     let heading = |b: &mut TableBuilder, key: &str, who_cell: Who, parent: Option<&str>| {
@@ -100,17 +99,19 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     for ((_, token), rows) in &groups {
         let first = rows[0].at;
         let group = format!("category:{token}");
-        let mut label = Who::new(text(first, category)).note(&rows.iter().filter(|row| row.current).count().to_string());
+        let mut label = Who::new(text(first, category)).note(&format!("{} {CURRENT_WORD}", rows.iter().filter(|row| row.current).count()));
         if let Cell::Art(a) = t.cell(first, category_art) {
             label = label.art(a.clone());
         }
         heading(&mut b, &group, label, None);
         let obsolete = rows.iter().filter(|row| !row.current).count();
         let folded = format!("{group}/obsolete");
-        if obsolete > 0 {
-            heading(&mut b, &folded, Who::new(known(OBSOLETE)).note(&obsolete.to_string()), Some(&group));
-        }
-        for row in rows {
+        let (current, old): (Vec<&Row>, Vec<&Row>) = rows.iter().partition(|row| row.current);
+        let mut opened = false;
+        for row in current.into_iter().chain(old) {
+            if !row.current && !std::mem::replace(&mut opened, true) {
+                heading(&mut b, &folded, Who::new(known(OBSOLETE)).note(&obsolete.to_string()), Some(&group));
+            }
             let i = row.at;
             let key = t.rows()[i].key.as_str();
             let (design_name, kind) = (text(i, name), text(i, equipment));
@@ -126,10 +127,16 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
                 Cell::Art(a) => r.mark(company, MarkCell::Art(a.clone())),
                 _ => r.blank(company),
             };
-            let mut tips = vec![TipLine::text(EQUIPMENT.label, kind).divider(), TipLine::text(STATE.label, text(i, state_col))];
+            let named_for_it = kind.text().is_some() && kind.text() == design_name.text();
+            let mut tips = Vec::with_capacity(3);
+            if !named_for_it {
+                tips.push(TipLine::text(EQUIPMENT.label, kind).of_sub());
+            }
+            tips.push(TipLine::text(STATE.label, text(i, state_col)));
             if !matches!(text(i, mio), TextValue::NotApplicable(_)) {
                 tips.push(TipLine::text(MIO.label, text(i, mio)));
             }
+            tips[0].divider = true;
             r = r
                 .value(cost_col, value(i, cost))
                 .value(reliability_col, as_listed(value(i, reliability)))
@@ -141,7 +148,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
             }
             r = r.collect(crate::design_comparison::KIND, crate::design_comparison::DESIGNS_OPTION.name);
             if let Some(id) = id_after_slot(key).filter(|_| row.editable) {
-                r.detail(DETAIL, &format!("{SUBJECT}{id}"));
+                r.detail(DETAIL, "Equipment Designer", &format!("{SUBJECT}{id}"));
             }
         }
     }

@@ -25,6 +25,7 @@ pub use layout::{Laid, Placed, lay_out};
 pub enum Lines {
     One,
     Wrap(usize),
+    Path,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

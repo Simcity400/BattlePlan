@@ -855,6 +855,34 @@ impl FramePlan {
             inner: FramePlanCursor::new(self.clone(), work, Some(target_index)),
         })
     }
+
+    pub fn preview_frame(&self, target: PreviewTarget, work: Work) -> Result<PlannedFrame, PlanError> {
+        if self.is_still() {
+            let mut plan = self.clone();
+            if let PreviewTarget::AxisHour(hour) = target
+                && plan.still_hour.is_none_or(|(held, _)| held != hour)
+            {
+                plan.still_hour = Some((hour, 0.0));
+            }
+            let mut cursor = FramePlanCursor::new(plan, work, None);
+            return cursor.next_frame()?.ok_or(PlanError::PreviewIndexOutOfRange { index: 0, total_frames: 0 });
+        }
+        let scheduled = match target {
+            PreviewTarget::AxisHour(hour) => self.schedule.preview_frame(hour).frame,
+            PreviewTarget::FrameIndex(_) | PreviewTarget::AxisPosition { .. } => {
+                let target_index = self.resolve_preview_index(target)?;
+                self.schedule
+                    .cursor()
+                    .nth(target_index as usize)
+                    .ok_or(PlanError::PreviewIndexOutOfRange {
+                        index: target_index,
+                        total_frames: self.schedule.total_frames(),
+                    })?
+            }
+        };
+        let mut cursor = FramePlanCursor::new(self.clone(), work, None);
+        cursor.plan_scheduled(scheduled)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -932,9 +960,13 @@ impl FramePlanCursor {
         {
             return Ok(None);
         }
-        let Some(mut scheduled) = self.schedule_cursor.next() else {
+        let Some(scheduled) = self.schedule_cursor.next() else {
             return Ok(None);
         };
+        self.plan_scheduled(scheduled).map(Some)
+    }
+
+    fn plan_scheduled(&mut self, mut scheduled: ScheduledFrame) -> Result<PlannedFrame, PlanError> {
         let is_still = self.plan.is_still();
         if is_still {
             let (hour, fraction) = self.plan.still_hour.unwrap_or((self.plan.summary.schedule.from_hour, 0.0));
@@ -987,14 +1019,14 @@ impl FramePlanCursor {
             }
         };
         self.emitted = self.emitted.saturating_add(1);
-        Ok(Some(PlannedFrame {
+        Ok(PlannedFrame {
             key,
             scheduled,
             virtual_time,
             is_still,
             audio_active,
             participants,
-        }))
+        })
     }
 
     fn mark_following_gap(&mut self) {
@@ -1269,7 +1301,10 @@ fn resolve_tracks(
         }
         let mut stretches: Vec<Piece> = Vec::with_capacity(track.line.stretches.len());
         let mut previous: Option<&recording::Stretch> = None;
-        for stretch in track.line.stretches.iter() {
+        for (index, stretch) in track.line.stretches.iter().enumerate() {
+            if stretch.first > stretch.last && track.line.readings_from(index) == stretch.last {
+                continue;
+            }
             if stretch.first > stretch.last || previous.is_some_and(|before| stretch.first <= before.last) {
                 return Err(PlanError::InvalidStretch {
                     track: track.id,
@@ -1686,9 +1721,29 @@ mod tests {
         let joins: Vec<Join> = stretches
             .windows(2)
             .filter(|pair| pair[0].run != pair[1].run)
-            .map(|pair| Join { hour: pair[1].first, parent: pair[0].run, child: pair[1].run, carried: false })
+            .map(|pair| Join { hour: pair[1].first, parent: pair[0].run, child: pair[1].run, carried: false, rereads: false })
             .collect();
         Line { id: LineId(id), stretches: stretches.into(), joins: joins.into() }
+    }
+
+    #[test]
+    fn a_session_holding_only_the_hour_it_read_again_leaves_the_history_exportable() {
+        let mut held = track(1, 0, &[(0, 0, 10), (2, 11, 20)]);
+        let stretch = |run: u32, first, last| Stretch { run: RunId(run), first, last };
+        held.line = Line {
+            id: LineId(1),
+            stretches: vec![stretch(0, 0, 10), stretch(1, 11, 10), stretch(2, 11, 20)].into(),
+            joins: vec![
+                Join { hour: 10, parent: RunId(0), child: RunId(1), carried: true, rereads: true },
+                Join { hour: 11, parent: RunId(1), child: RunId(2), carried: true, rereads: false },
+            ]
+            .into(),
+        };
+        let (resolved, _) = resolve_tracks(vec![held]).expect("the empty stretch of a session that held only the hour it read again is no invalid stretch");
+        assert_eq!(resolved[0].stretches.iter().map(|piece| (piece.first, piece.last, piece.joined)).collect::<Vec<_>>(), [(0, 10, false), (11, 20, true)]);
+        let mut broken = track(2, 0, &[(0, 0, 10)]);
+        broken.line = Line { id: LineId(2), stretches: vec![stretch(0, 0, 10), stretch(1, 12, 11)].into(), joins: Vec::new().into() };
+        assert!(matches!(resolve_tracks(vec![broken]), Err(PlanError::InvalidStretch { .. })), "an empty stretch no join explains is still refused");
     }
 
     fn track(id: u64, offset: i32, stretches: &[(u32, i32, i32)]) -> SourceTrack {
@@ -2864,5 +2919,61 @@ mod tests {
         let later = FrameKey::new(Work { job: 3, generation: 2 }, 1, FrameKeyKind::Recorded, Some(11), 0.0);
         assert_ne!(first[1].key, later);
         assert_eq!(later.work(), Work { job: 3, generation: 2 });
+    }
+
+    #[test]
+    fn preview_frame_matches_preview_cursor_for_recorded_hours_gaps_and_skip_cuts() {
+        let (revision, line) = reader_line(14, 12);
+        for skip_gaps in [false, true] {
+            let cut = if skip_gaps { 0.25 } else { 0.0 };
+            let plan = FramePlan::build_video(VideoPlanRequest {
+                schedule: ScheduleRequest {
+                    from_hour: 10,
+                    to_hour: 15,
+                    fps: 30,
+                    hours_per_second: 30.0,
+                    skip_gaps,
+                    cut_card_seconds: cut,
+                },
+                profile: ValidationProfile::Cli,
+                reference_track: TrackId(1),
+                coverage: CoverageScope::Page { fallback_tracks: Vec::new() },
+                tracks: vec![SourceTrack { id: TrackId(1), revision, line: line.clone(), label: "Loaded".into(), offset: 0 }],
+                participants: vec![ParticipantBinding {
+                    placement: PlacementKey(1),
+                    label: "Panel One".into(),
+                    tracks: vec![TrackId(1)],
+                    visible: true,
+                    policy: ViewWindowPolicy::Moment,
+                    time: ParticipantTime::Follow,
+                }],
+                follow_pinned: false,
+                reduced_motion: false,
+            })
+            .unwrap();
+            for hour in [10, 11, 12, 13, 14, 15] {
+                let target = PreviewTarget::AxisHour(hour);
+                let expected = plan.preview_cursor(target, work(7)).unwrap().collect::<Result<Vec<_>, _>>().unwrap().pop().unwrap();
+                let actual = plan.preview_frame(target, work(7)).unwrap();
+                assert_eq!(actual.key, expected.key, "key mismatch at hour {hour} (skip_gaps={skip_gaps})");
+                assert_eq!(actual.scheduled, expected.scheduled, "scheduled mismatch at hour {hour} (skip_gaps={skip_gaps})");
+                assert_eq!(actual.virtual_time, expected.virtual_time, "virtual_time mismatch at hour {hour} (skip_gaps={skip_gaps})");
+                assert_eq!(actual.participants.len(), expected.participants.len());
+                for (a, e) in actual.participants.iter().zip(&expected.participants) {
+                    assert_eq!((a.placement, a.track, a.revision, a.line, a.policy, a.effective_mode), (e.placement, e.track, e.revision, e.line, e.policy, e.effective_mode));
+                    match (&a.state, &e.state) {
+                        (ParticipantState::Ready(a), ParticipantState::Ready(e)) => {
+                            assert_eq!(
+                                (a.source_hour, a.requested_fraction_bits, a.pose_fraction.to_bits(), a.window, a.next_pose_hour, a.stretch_index),
+                                (e.source_hour, e.requested_fraction_bits, e.pose_fraction.to_bits(), e.window, e.next_pose_hour, e.stretch_index),
+                                "participant sample mismatch at hour {hour} (skip_gaps={skip_gaps})",
+                            );
+                        }
+                        (ParticipantState::Absent(a), ParticipantState::Absent(e)) => assert_eq!(a, e),
+                        other => panic!("participant state mismatch at hour {hour} (skip_gaps={skip_gaps}): {other:?}"),
+                    }
+                }
+            }
+        }
     }
 }

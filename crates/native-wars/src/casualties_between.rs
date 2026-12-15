@@ -44,7 +44,6 @@ const MATRIX_READS: &[Read] = &[
     Read { dataset: &crate::casualty_breakdown::CASUALTY_BREAKDOWN, params: &[] },
 ];
 const TOTAL: &str = "Total";
-const PAIR: &str = "{row} \u{2192} {column}";
 const TITLE: &str = "Casualties Between Countries";
 const CASUALTIES: &str = "Casualties";
 const WAR_LABEL: &str = "War";
@@ -52,7 +51,7 @@ const NONE: &str = "None";
 const OPPONENT_READS: &[Read] = &[Read { dataset: &CASUALTY_PAIRS, params: &[] }];
 
 fn scale() -> Scale {
-    Scale::sequential(Format::Integer)
+    Scale::sequential(Format::Integer).unit(CASUALTIES)
 }
 
 fn data_paint(paint: Option<Paint>) -> Option<Paint> {
@@ -227,10 +226,11 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     if chosen_tags.is_empty() {
         if everyone.is_empty() {
             let mut b = MatrixBuilder::new(hour, scale());
-            b.empty_because(NO_OPPONENT, NONE_YET);
+            b.empty(NO_OPPONENT);
             return b.build().map_err(views::not_built);
         }
-        let (kept, empty) = topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), options.count(TOP.name));
+        let limit = options.count(TOP.name).map(|chosen| options.room().map_or(chosen, |rows| chosen.max(rows)));
+        let (kept, empty) = topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), limit);
         shown.extend(kept);
         nothing = empty;
     } else {
@@ -278,15 +278,12 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     let wars = crate::casualty_breakdown::pair_wars(beside);
 
     let manual = !options.rows(ORDER.name).is_empty();
-    let tied = views::matrix::ties(&ends, |e| match e.axis {
-        Axis::Entity(_) if !manual => e.dealt.measured().map(|v| v.trunc() as f64),
-        _ => None,
-    });
     let mut b = MatrixBuilder::new(hour, scale());
+    views::matrix::grown(&mut b, options);
     if let Some(nothing) = nothing {
         b.empty_state(nothing);
     }
-    b.margin(TOTAL, Format::Integer).figure(PAIR).drill(TITLE, CASUALTIES, CASUALTIES).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    b.total(TOTAL, Format::Integer, views::matrix::OTHERS).axes("Dealt By", "Taken By").drill(TITLE, CASUALTIES, CASUALTIES).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(key) = options.country(FOLLOW.name).and_then(|tag| views::matrix::followed(ends.iter().filter(|e| e.tag == tag).map(|e| e.key.as_str()))) {
         b.follow(key);
     }
@@ -295,8 +292,8 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     }
     for (i, (from, head)) in ends.iter().zip(&heads).enumerate() {
         let mut row = b.row(&from.key, head.clone());
-        if let Some(t) = tied[i] {
-            row = row.tie(t);
+        if let (Axis::Entity(_), false) = (&from.axis, manual) {
+            row = row.tie(from.dealt.clone());
         }
         let absent = match &from.axis {
             Axis::Entity(entity) => read.owners.get(entity).map_or(Value::Zero, |o| o.absent.clone()),
@@ -364,10 +361,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         .collect();
     if opponents.is_empty() {
         let mut b = BarsBuilder::butterfly(hour, TAKEN_SIDE, DEALT_SIDE, Format::Integer);
-        match read.owners.get(&subject).and_then(|owner| owner.name.text()) {
-            Some(name) => b.empty_because(NO_OPPONENT, &format!("{} has taken and dealt no war casualties yet", name.as_str())),
-            None => b.empty(NO_OPPONENT),
-        };
+        b.empty(NO_OPPONENT);
         return b.build().map_err(views::not_built);
     }
     let side = |from: u64, to: u64| read.pairs.get(&(from, to)).cloned().unwrap_or_else(|| Value::NotApplicable(label(NOT_AT_WAR)));

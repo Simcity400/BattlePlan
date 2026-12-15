@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static RAID_LOG: Descriptor = Descriptor {
     name: "intelligence.raid-log",
-    version: 6,
+    version: 7,
     title: "Raid log",
     shape: Shape::Log,
     key: "One occurrence for every raid episode observed in Raids, across a load too by the game's raid id, which the save keeps; a change of raider or backwards phase starts a new episode",
@@ -526,7 +526,7 @@ impl RaidLog {
                     state: resolved_state,
                     state_custom: state_custom.map(<[u8]>::to_vec),
                     state_owner: state_owner.map(<[u8]>::to_vec),
-                    provinces_refusal,
+                    provinces_refusal: provinces_refusal.map(String::from),
                 };
                 place_key = NameKey::List(vec![NameKey::Code(PROVINCE_PLACE), query.key()]);
                 place_known = true;
@@ -609,6 +609,10 @@ impl RaidLog {
 impl Stream for RaidLog {
     fn joined(&mut self, seam: dataset::fold::Seam) {
         self.out.joined(seam);
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        true
     }
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use widget_data::missing::Missing;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Text, TextValue, Value};
 
@@ -113,7 +114,7 @@ impl HolderHistory {
             if self.at.is_none() {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::clone(why)));
+                self.shown.refuse(Some(Missing::from(why)));
             }
             self.at = Some(hour);
             return;

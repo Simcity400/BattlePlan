@@ -679,7 +679,7 @@ impl Widget {
             b.rect(
                 Key::of(("behind", e)),
                 Tween::new(Rect::new(bx1 - wv(k as f64), by, bx1, by + bar_h), Rect::new(bx1 - wv(k as f64 + 1.0), by, bx1, by + bar_h)),
-                &RectStyle::fill(ent.colour.with_alpha(st.behind_bar_opacity)).radius(c.t.radius.get(st.behind_bar_radius)),
+                &RectStyle::fill(ent.colour).radius(c.t.radius.get(st.behind_bar_radius)),
             );
             for (ci, v) in vals.iter().enumerate() {
                 let missing = ci == 2 && e % 7 == 3;

@@ -282,7 +282,7 @@ impl World {
             let Some(tech) = &slot.tech else {
                 self.put(
                     at + cresearch_slot::TECHNOLOGY_HANDLE,
-                    cresearch_slot::IDLE_HANDLE.to_le_bytes(),
+                    engine_sites::FixedToken::IdleResearch.id().to_le_bytes(),
                 );
                 continue;
             };

@@ -53,7 +53,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 9,
+    version: 10,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -317,7 +317,7 @@ fn plain_destruction_reason(text: &str) -> String {
             other => other,
         }
     }
-    let whole = text.replace(EquipmentLossCoverageRow::DRAIN_TRUNCATED, "Equipment losses were read only in part and not recorded in this part of the recording");
+    let whole = text.replace(EquipmentLossCoverageRow::DRAIN_TRUNCATED, "Equipment losses were only partly recorded, so this part of the recording does not hold them");
     whole.split("; ").map(translate).collect::<Vec<_>>().join("; ")
 }
 
@@ -832,11 +832,12 @@ impl Losses {
         self.records = Records { reset: true, dirty: BTreeSet::new() };
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.pruned = true;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.designs.forget();
         self.design_parts.clear();
         self.emitted.clear();
@@ -936,6 +937,7 @@ impl Losses {
                 let drain_state = cov.number(f.cov_drain_state, slot_row).and_then(|v| u8::try_from(v).ok());
                 let partial = drain_state == Some(EquipmentLossCoverageRow::DRAIN_STATE_PARTIAL_INTERVAL);
                 let issue = match (drain_state, drain_text) {
+                    _ if partial && self.uncounted.paused_at_a_taken_up_load(at.hour) => self.uncounted.reason().map(Hole::Said),
                     _ if partial => {
                         if self.uncounted.missed(at.hour) {
                             dirty.all = true;

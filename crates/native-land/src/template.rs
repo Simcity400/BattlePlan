@@ -42,9 +42,13 @@ pub fn tag(holders: &Holders, slot: u32) -> Option<&str> {
 
 pub fn literal(lexical: &In<'_>, column: usize, token: u32) -> Result<String, String> {
     if !lexical.complete() {
-        return Err(lexical.refusal());
+        return Err(lexical.refusal().to_string());
     }
-    let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(column, slot)).map(|bytes| bytes.split(|&b| b == 0).next().unwrap_or_default()).filter(|bytes| !bytes.is_empty());
+    spelled(lexical.find(u128::from(token)).and_then(|slot| lexical.text(column, slot)))
+}
+
+pub fn spelled(literal: Option<&[u8]>) -> Result<String, String> {
+    let literal = literal.map(|bytes| bytes.split(|&b| b == 0).next().unwrap_or_default()).filter(|bytes| !bytes.is_empty());
     let literal = literal.ok_or_else(|| "A name this template uses was not recorded".to_owned())?;
     std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "A name this template uses could not be read from the recording".to_owned())
 }
@@ -61,6 +65,10 @@ pub fn share(part: Option<i64>, whole: Option<i64>, why: Reason) -> Value {
 
 pub fn items(raw: Option<i64>, why: Reason) -> Value {
     raw.map_or_else(|| Value::NotRecorded(why), |raw| Value::known(Fixed::integer(i128::from(raw / 100_000))))
+}
+
+pub fn items_short(raw: Option<i64>, why: Reason) -> Value {
+    raw.map_or_else(|| Value::NotRecorded(why), |raw| Value::known(Fixed::integer(i128::from(raw).div_euclid(100_000) + i128::from(raw.rem_euclid(100_000) != 0))))
 }
 
 pub fn count(value: Option<i64>, why: Reason) -> Value {

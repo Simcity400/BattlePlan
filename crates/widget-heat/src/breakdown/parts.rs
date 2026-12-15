@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use scene_marks::{Corners, Key, Rect, Stamp};
 
 use crate::breakdown::facts;
-use crate::breakdown::layout::{self, BreakdownLayout, Cx, Mark, colour_of, dimmed, key, segments, text_mark};
+use crate::breakdown::layout::{self, BreakdownLayout, Cx, Ink, Mark, colour_of, dimmed, key, segments, text_mark};
 use crate::breakdown::level::{Colour, Piece, Shown};
 
 pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) {
@@ -48,7 +48,8 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
                 let t = cx.shape(&text, st.segment_label_font, None);
                 if t.width <= seg.width() - st.segment_label_pad - st.segment_label_pad {
                     let tx = seg.centre().x - f32::midpoint(t.width, 0.0);
-                    marks.push(text_mark(key("segment label", p), tx, seg.y0, seg.height(), t, layout::ink_on(fill, c.dim(p), cx)));
+                    let under = widget_core::ctx::over(cx.ink(st.track_ground), layout::ground(cx));
+                    marks.push(text_mark(key("segment label", p), tx, seg.y0, seg.height(), t, layout::on_fill(layout::drawn_over(fill, c.dim(p), under, cx), cx)));
                 }
             }
         }
@@ -65,7 +66,17 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
         let r = Rect::new(first.x0, rect.y1 + st.bracket_gap, last.x1, rect.y1 + st.bracket_gap + st.bracket_height);
         marks.push(Mark::Fill { key: key("bracket", &p.piece), rect: r, colour: colour_of(p, cx), radius: 1.0, corners: Corners::ROUND });
         anchors.insert(p.piece.clone(), Rect::new(first.x0, rect.y0, last.x1, rect.y1));
+        let said = [Some(p.name.clone()), layout::share_drawn(p)].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let line = Rect::new(rect.x0, r.y1 + st.bracket_gap, rect.x1, r.y1 + st.bracket_gap + cx.ty(st.share_font).line_height);
+        let t = cx.fit_label(&said, st.share_font, (rect.x1 - r.x0).max(r.x1 - rect.x0));
+        let x = if r.x0 + t.width <= rect.x1 { r.x0 } else { r.x1 - t.width };
+        marks.push(text_mark(key("bracket label", &p.piece), x, line.y0, line.height(), t, Ink::of(cx).secondary));
     }
+}
+
+pub fn bracket_room(c: &Cx<'_, '_>) -> f32 {
+    let st = &c.cx.styles.breakdown;
+    if c.level.parts.iter().any(|p| p.open && !p.own.is_empty()) { st.bracket_height + st.bracket_gap + st.bracket_gap + c.cx.ty(st.share_font).line_height } else { 0.0 }
 }
 
 pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
@@ -89,20 +100,17 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let has_bar = !c.level.parts.is_empty();
     let cols = layout::columns(c.size, c.form);
     let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };
-    let group_w = if has_bar { content.width().min(list_nat_w.max(layout::wide_floor(cx))) } else { content.width() };
-    let group_x0 = (content.x0 + f32::midpoint(content.width() - group_w, 0.0)).round();
-    let group = Rect::new(group_x0, content.y0, group_x0 + group_w, content.y1);
+    let group = Rect::new(content.x0, content.y0, content.x0 + content.width().min(st.list_max_width), content.y1);
     if has_bar {
         let bar_rect = Rect::new(group.x0, top, group.x1, top + st.bar_height);
         bar(c, bar_rect, &mut marks, &mut anchors);
-        top = bar_rect.y1 + st.bar_gap;
-        if c.level.parts.iter().any(|p| p.open) {
-            top += st.bracket_height + st.bracket_gap;
-        }
+        top = bar_rect.y1 + st.bar_gap + bracket_room(c);
     }
     let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), (content.y1 - top).max(0.0), !has_bar);
+    let spare = (content.y1 - top - list_nat_h).max(0.0);
+    let detail_h = if has_bar { detail_h.max(crate::breakdown::detail::wanted(c, &details, content.width()).min(spare)) } else { detail_h };
     if has_bar {
-        l.natural = widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + detail_h + body.height() - content.height());
+        l.natural = widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + crate::breakdown::detail::wanted(c, &details, content.width()) + body.height() - content.height());
     }
     let list_rect = Rect::new(group.x0, top, group.x1, (content.y1 - detail_h).max(top));
     if !details.is_empty() {

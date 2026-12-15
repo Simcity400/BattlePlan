@@ -11,6 +11,8 @@ use dataset::categories::{Category, Factory};
 use dataset::definitions::Definitions;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use replay_data::rows::{ProducedValueRow, TableId};
+
+use crate::produced_designs::{self as designs, Designs, is_design};
 use widget_data::model::{CodecError, Reader, Writer};
 
 pub const ABSENT: &str = "Production of this equipment was not recorded for this country at this hour";
@@ -68,15 +70,15 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub static PRODUCED: Descriptor = Descriptor {
     name: "production.produced",
-    version: 6,
+    version: 8,
     title: "Equipment produced by country",
     shape: Shape::Series,
-    key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts, at least that when a produced type's factories are not known; a country whose id no slot holds is not shown",
+    key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together, or bit 31 with the high word of a design's recorded variant handle (whose low word is the game's equipment reference type) for that design alone, counted from ProductionTotals and RocketProductionOutput as ProducedValues counts its type; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts, at least that when a produced type's factories are not known; a country whose id no slot holds is not shown",
     columns: &[AMOUNT],
     cadence: Cadence::Hourly,
     content: false,
     params: &[COUNT, REFITS, MEASURE],
-    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least, naming the hours, when a join missed hours or the run's first hour; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete or who holds each tag is not known",
+    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least, naming the hours, when a join missed hours or the run's first hour; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete, or ProductionTotals, ProductionCoverage or ProductionCountryTotals is recorded but not complete, or who holds each tag is not known",
 };
 
 const FIELDS: [&str; 10] = [
@@ -92,12 +94,17 @@ const FIELDS: [&str; 10] = [
     "as_of",
 ];
 
-const INPUTS: [Input; 4] = [
+const INPUTS: [Input; 8] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::ProducedValues, columns: &FIELDS, keyed: false },
     Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+    designs::INPUTS[0],
+    designs::INPUTS[1],
+    designs::INPUTS[2],
+    designs::INPUTS[3],
 ];
+const DESIGN_TABLES: usize = 4;
 
 pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &PRODUCED,
@@ -107,7 +114,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     open: |instance, facts| Box::new(Produced::new(instance, Arc::clone(&facts.definitions))),
 };
 
-fn unknown_reason(code: u8) -> &'static str {
+pub(crate) fn unknown_reason(code: u8) -> &'static str {
     match code {
         ProducedValueRow::UNITS_INEXACT => "A production line left a delivery out of its count",
         ProducedValueRow::SPENDING_UNAVAILABLE => "The factory IC a line applied was not recorded",
@@ -359,6 +366,7 @@ pub struct Produced {
     point_second: BTreeSet<(i32, u64)>,
     holder_from: BTreeSet<(i32, u32)>,
     prev_window: Option<(i32, i32, bool, bool)>,
+    designs: Designs,
 }
 
 impl Produced {
@@ -398,6 +406,7 @@ impl Produced {
             point_second: BTreeSet::new(),
             holder_from: BTreeSet::new(),
             prev_window: None,
+            designs: Designs::new(units, refits),
         }
     }
 
@@ -509,7 +518,7 @@ impl Produced {
 
     fn factory_held(&mut self, slot: u32, factory: Factory, lexical: &In<'_>) -> Point {
         let (mut sum, mut any, mut lower): (i128, bool, Option<Arc<str>>) = (0, false, None);
-        for token in self.tokens_of(slot).into_iter().filter(|&token| token != WHOLE) {
+        for token in self.tokens_of(slot).into_iter().filter(|&token| token != WHOLE && !is_design(token)) {
             let placed = self.factory_of(lexical, token);
             match (placed, self.held(slot, token)) {
                 (_, Point::Absent) | (Ok(None), _) => {}
@@ -679,15 +688,19 @@ impl Stream for Produced {
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(2);
         let lexical = at.input(3);
-        if !rows.complete() {
+        let tables = designs::Tables { totals: at.input(DESIGN_TABLES), coverage: at.input(DESIGN_TABLES + 1), rockets: at.input(DESIGN_TABLES + 2), countries: at.input(DESIGN_TABLES + 3) };
+        let refused = if rows.complete() { Designs::refusal(&tables) } else { Some(rows.refusal()) };
+        if let Some(why) = refused {
             self.bank.stale();
+            self.designs.forget();
             self.prev_window = None;
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
+            self.out.dark(Dark::Blind(Arc::from(why)));
             self.settle();
             return;
         }
         if let Some(why) = self.holding.refused() {
             self.bank.unread();
+            self.designs.forget();
             self.prev_window = None;
             self.out.dark(Dark::Blind(Arc::from(why)));
             self.settle();
@@ -722,6 +735,19 @@ impl Stream for Produced {
                     touched_parts.insert(part);
                 }
             }
+        }
+        for (part, reading) in self.designs.hour(&tables, listing, at.hour) {
+            match reading {
+                Some(reading) => {
+                    self.bank.hold(part, counts(&reading));
+                    self.readings.insert(part, CompactPoint::pack(0, &Point::Held(reading)));
+                }
+                None => {
+                    self.readings.remove(&part);
+                    self.bank.release(&part);
+                }
+            }
+            touched_parts.insert(part);
         }
         let rekeyed: BTreeSet<u32> = if listing { self.holding.slots().chain(self.holders.keys().copied()).collect() } else { rekeyed };
         if self.measure != Measure::Total {
@@ -768,7 +794,7 @@ impl Stream for Produced {
                     if !is_total(token) {
                         current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
                     }
-                    if !self.units && token != WHOLE {
+                    if !self.units && token != WHOLE && !is_design(token) {
                         factory_slots.insert(slot);
                     }
                 }
@@ -862,6 +888,7 @@ impl Stream for Produced {
 
     fn gap(&mut self, hour: i32, reason: &str) {
         self.holding = Holding::default();
+        self.designs.forget();
         self.readings.clear();
         self.reads.clear();
         self.points.clear();

@@ -88,6 +88,7 @@ const fn matrix_look(value: &'static str, parts: &'static str, unit: &'static st
         drill: Some(matrix::Drill { title: "Trade Flows", noun: "Trade", unit, prefix: parts }),
         status: None,
         round,
+        axes: ("Exporter", "Importer"),
     }
 }
 
@@ -146,7 +147,7 @@ fn rounded(mut flows: Flows) -> Flows {
     flows
 }
 
-fn trade_totals(named: &State, beside: &Beside<'_>, since: Option<i32>, until: Option<i32>) -> Result<Flows, String> {
+fn trade_totals(named: &State, beside: &Beside<'_>, since: Option<i32>, until: Option<i32>) -> Result<Flows, widget_data::missing::Missing> {
     let period = crate::totals::Period::of(beside, &TRADE_TOTALS, since, until)?;
     let state = period.end;
     let read = views::pairs::read(state, COL_IC, TRADE_UNREAD)?;
@@ -188,7 +189,7 @@ fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<
 }
 
 fn trade_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    let (subject, subject_name) = views::common::chosen_slot(options, beside)?;
+    let (subject, _) = views::common::chosen_slot(options, beside)?;
     let chosen = measure(options);
     let read = pairs::read(state, chosen.value, TRADE_UNREAD).map_err(views::not_recorded)?;
     let total_col = pairs::column(state, chosen.value).map_err(views::not_recorded)?;
@@ -255,8 +256,7 @@ fn trade_table(options: &Options, state: &State, population: &Population, beside
             r.country(tag);
         }
     }
-    let why = subject_name.text().map(|name| format!("{} trades no resources at this date", name.as_str()));
-    b.empty("No Resource Trade", why.as_deref());
+    b.empty("No Resource Trade");
     b.build().map_err(views::not_built)
 }
 

@@ -331,11 +331,11 @@ impl Fold for ValuesFold {
         self.read_content();
         self.shown.clear();
         let why = match &self.content {
-            Content::Refused(why) => Some(why.clone()),
-            _ => self.book.refusal().map(str::to_owned),
+            Content::Refused(why) => Some(widget_data::missing::Missing::whole(why.as_str())),
+            _ => self.book.refusal().cloned(),
         };
         if let Some(why) = why {
-            self.shown.refuse(Some(Arc::from(why.as_str())));
+            self.shown.refuse(Some(why));
             self.shown.populate(Population::default());
             return;
         }
@@ -358,7 +358,7 @@ impl Fold for ValuesFold {
         self.book.forget();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

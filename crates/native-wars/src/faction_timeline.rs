@@ -82,11 +82,11 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], through: i32,
 
 fn faction_labels(beside: &Beside<'_>) -> (Labels, BTreeMap<u64, Vec<(i32, TextValue)>>, Option<Arc<str>>) {
     match beside.of(&FACTION_NAMES) {
-        Some(Side::Read(names)) => (Labels::read(names), name_runs(names), names.missing.clone()),
+        Some(Side::Read(names)) => (Labels::read(names), name_runs(names), names.missing.as_ref().map(Arc::from)),
         Some(Side::Without(why)) => (
-            Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::clone(why)))),
+            Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), why.clone()))),
             BTreeMap::new(),
-            Some(Arc::clone(why)),
+            Some(Arc::from(why)),
         ),
         None => (
             Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::from(NO_FACTIONS)))),
@@ -195,7 +195,7 @@ fn leader_of(members: &[MemberLane]) -> Option<(TextValue, Option<widget_data::A
     members.iter().filter_map(|lane| Some((leads(&lane)?, lane))).max_by_key(|(last, _)| *last).map(|(_, lane)| (lane.name.clone(), lane.art.clone()))
 }
 
-fn member_spans(members: &[MemberLane], through: i32) -> BTreeMap<String, TextValue> {
+fn member_spans(members: &[MemberLane], through: i32) -> BTreeMap<String, (TextValue, i32, Option<i32>)> {
     let named = |lane: &MemberLane| lane.name.text().map(|text| text.as_str().to_owned());
     let shared = |lane: &MemberLane| {
         members.iter().any(|other| other.key != lane.key && (other.slot == lane.slot || (named(other).is_some() && named(other) == named(lane))))
@@ -204,18 +204,18 @@ fn member_spans(members: &[MemberLane], through: i32) -> BTreeMap<String, TextVa
         .iter()
         .filter(|lane| shared(lane))
         .map(|lane| {
-            let span = if lane.ongoing {
-                format!("Since {}", widget_data::date::format_day(lane.first))
+            let (span, last) = if lane.ongoing {
+                (format!("Since {}", widget_data::date::format_day(lane.first)), None)
             } else {
                 let last = lane.runs.iter().map(|run| run.end.unwrap_or(through).max(run.start)).max().unwrap_or(lane.first);
-                widget_data::date::format_date_range(lane.first, last)
+                (widget_data::date::format_date_range(lane.first, last), Some(last))
             };
-            (lane.key.clone(), TextValue::Known(Text::new(span).expect("a date span")))
+            (lane.key.clone(), (TextValue::Known(Text::new(span).expect("a date span")), lane.first, last))
         })
         .collect()
 }
 
-fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, TextValue> {
+fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, (TextValue, Option<i32>)> {
     let named = |entry: &FactionEntry| entry.name.text().map(|text| text.as_str().to_owned());
     let mut by_name: BTreeMap<String, Vec<&FactionEntry>> = BTreeMap::new();
     for entry in factions {
@@ -229,11 +229,11 @@ fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, TextValue> {
         let leaders: BTreeSet<Option<String>> = same.iter().map(|entry| leader(entry)).collect();
         let distinct = leaders.len() == same.len();
         for entry in same {
-            let said = match leader(entry).filter(|_| distinct) {
-                Some(leader) => format!("Led by {leader}"),
-                None => format!("Founded {}", widget_data::date::format_day(entry.first)),
+            let (said, day) = match leader(entry).filter(|_| distinct) {
+                Some(leader) => (format!("Led by {leader}"), None),
+                None => (format!("Founded {}", widget_data::date::format_day(entry.first)), Some(entry.first)),
             };
-            out.insert(entry.id, TextValue::Known(Text::new(said).expect("a short line")));
+            out.insert(entry.id, (TextValue::Known(Text::new(said).expect("a short line")), day));
         }
     }
     out
@@ -398,15 +398,23 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     for entry in factions {
         let fac_key = format!("fac:{}", entry.id);
         let fac_subject = crate::factions::key(entry.id);
-        let fac_paint = Paint::Series((entry.id % 20) as u8);
+        let fac_paint = widget_data::series::faction_paint(entry.id);
         let fac_name = entry.name;
         let active_count = entry.active;
-        let status = if entry.ongoing { widget_data::format::counted(active_count, "Member", "Members") } else { "Dissolved".to_owned() };
-        let sub = match apart.get(&entry.id).and_then(TextValue::text) {
-            Some(apart) => format!("{} \u{00b7} {status}", apart.as_str()),
-            None => status,
+        let former = entry.members.iter().filter(|member| !member.ongoing).count();
+        let status = match (entry.ongoing, former) {
+            (false, _) => "Dissolved".to_owned(),
+            (true, 0) => widget_data::format::counted(active_count, "Member", "Members"),
+            (true, _) => format!("{active_count} Current \u{b7} {former} Former"),
         };
-        let group = b.group(&fac_key, fac_name.clone()).sub(TextValue::Known(Text::new(sub).expect("a short line"))).opens(entry.ongoing).detail(DETAIL, &fac_subject);
+        let (sub, founded) = match apart.get(&entry.id).and_then(|(said, day)| Some((said.text()?, *day))) {
+            Some((apart, day)) => (format!("{} \u{00b7} {status}", apart.as_str()), day),
+            None => (status, None),
+        };
+        let mut group = b.group(&fac_key, fac_name.clone()).sub(TextValue::Known(Text::new(sub).expect("a short line"))).opens(entry.ongoing).detail(DETAIL, &fac_subject);
+        if let Some(day) = founded {
+            group = group.sub_days(day, None);
+        }
         if let Some(art) = entry.leader.as_ref().and_then(|(_, art)| art.clone()) {
             group.flag(art);
         }
@@ -444,8 +452,8 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         for member in entry.members {
             let lane_key = format!("{fac_key}:{}", member.key);
             let mut lane = b.lane(&lane_key, member.name).within(&fac_key).blank(TextValue::Known(Text::new(NOT_MEMBER).expect("a fixed state"))).detail(DETAIL, &fac_subject);
-            if let Some(span) = spans.get(&member.key) {
-                lane = lane.sub(span.clone());
+            if let Some((span, first, last)) = spans.get(&member.key) {
+                lane = lane.sub(span.clone()).sub_days(*first, *last);
             }
             if let Some(paint) = member.paint {
                 lane = lane.swatch(paint);
@@ -744,7 +752,8 @@ mod tests {
         assert_eq!(leader_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Leader"));
         let tone = |lane: &str, id: &str| model.runs.row(&run_key(&format!("{cobalt_key}:{lane}"), id)).and_then(|r| widget_models::timeline::pick(widget_models::timeline::TONES, &r.cells[R::Tone.at()]));
         assert_eq!((tone("c:V00", "0@1"), tone("c:V05", "55@0")), (Some(Tone::Full), Some(Tone::Light)), "the leader is drawn solid and a member lighter, even while both hold");
-        assert_eq!(model.lanes.cell(cobalt_pos, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Members"), "a faction's second line counts its members");
+        assert_eq!(leader_run.cells[R::Paint.at()].paint(), Some(widget_data::series::faction_paint(COBALT)), "a faction draws in its one colour, the one the race and air superiority give it");
+        assert_eq!(model.lanes.cell(cobalt_pos, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Current \u{b7} 1 Former"), "a faction's second line counts its current members apart from the former ones it lists");
         assert!(model.lanes.cell(cobalt_pos, L::Swatch.at()).paint().is_none(), "a faction's row is its name, with no swatch");
         let member = model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).unwrap();
         assert_eq!(model.lanes.cell(member, L::Blank.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some(NOT_MEMBER), "a member lane's hours outside its membership answer Not a member");

@@ -701,8 +701,8 @@ fn duplicate_archetypes_copy_every_level_of_their_source() {
         (
             "common/units/equipment/a_frames.txt",
             "equipments = {
-                kite = { is_archetype = yes type = interceptor }
-                kite_mk1 = { archetype = kite }
+                kite = { is_archetype = yes type = interceptor air_map_icon_frame = 1 }
+                kite_mk1 = { archetype = kite air_map_icon_frame = 1 }
                 kite_mk2 = { archetype = kite parent = kite_mk1 }
                 kite_mk3 = { archetype = kite parent = kite_mk2 }
                 cart = { is_archetype = yes type = motorized default_modules = { roof = spinner } }
@@ -713,7 +713,7 @@ fn duplicate_archetypes_copy_every_level_of_their_source() {
         (
             "common/units/equipment/b_copies.txt",
             "duplicate_archetypes = {
-                spotter = { archetype = kite type = scout_plane
+                spotter = { archetype = kite type = scout_plane air_map_icon_frame = 2
                     variant_name = { spotter_mk2 = Lookout } }
                 patrol = { archetype = kite type = maritime_patrol_plane }
                 flamecart = { archetype = cart type = { motorized flame } module_slots = none }
@@ -740,6 +740,8 @@ fn duplicate_archetypes_copy_every_level_of_their_source() {
         .map(|name| name.as_bytes())
         .collect();
     assert_eq!(made, expected);
+    let frame = |name: &str| database.named(name).unwrap().air_map_icon_frame;
+    assert_eq!((frame("spotter"), frame("spotter_mk1"), frame("patrol_mk1")), (2, 2, 1), "a copy takes its duplicate archetype's own map icon, and one without keeps its source's");
     for (archetype, levels) in copies {
         for name in std::iter::once(archetype).chain(levels.iter().copied()) {
             assert_eq!(

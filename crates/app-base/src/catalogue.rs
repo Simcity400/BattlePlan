@@ -12,8 +12,54 @@ const MAP_LEAST_ROWS: u16 = 8;
 
 const ONE_READING: &[&str] = &["national-focus", "general-career"];
 
+const SHORT: &[(&str, u16)] = &[
+    ("campaign-clock", 7),
+    ("clock-changes", 7),
+    ("command-power-spending", 7),
+    ("construction-spending", 8),
+    ("governments-in-exile", 8),
+    ("fuel-branches", 7),
+    ("faction-strength", 7),
+    ("war-goals", 7),
+    ("faction-pooled-strength", 8),
+    ("civil-wars", 7),
+    ("casualties-breakdown", 7),
+    ("air-statistics", 7),
+    ("bombing-damage", 8),
+    ("raid-tally", 7),
+    ("volunteers", 7),
+    ("nuclear-arsenal", 7),
+    ("minefields", 7),
+    ("refits", 7),
+    ("occupation-reserve-manpower", 7),
+    ("balance-of-power", 7),
+    ("resource-balance", 8),
+    ("international-market", 8),
+    ("dockyard-spending", 8),
+    ("war-contribution", 8),
+    ("air-missions", 8),
+    ("operatives-roster", 8),
+    ("espionage-log", 8),
+    ("raid-log", 8),
+    ("general-career", 8),
+    ("division-equipment", 8),
+    ("division-service-record", 8),
+    ("national-spirits", 11),
+];
+
+const SHORT_TITLES: &[(&str, &str)] = &[("Political Power Spending Breakdown", "PP Spending Breakdown")];
+
+pub fn short_title(title: &str) -> Option<&'static str> {
+    SHORT_TITLES.iter().find(|(whole, _)| *whole == title).map(|(_, short)| *short)
+}
+
 fn least_rows(view: &views::View) -> u16 {
     if view.family == views::Family::Card && ONE_READING.contains(&view.kind) { CARD_LEAST_ROWS } else { LEAST_ROWS }
+}
+
+fn rows(view: &views::View) -> u16 {
+    let usual = SHORT.iter().find(|(kind, _)| *kind == view.kind).map(|(_, rows)| *rows);
+    usual.unwrap_or(if view.family == views::Family::HeatMatrix { MATRIX_ROWS } else { ROWS }).max(least_rows(view))
 }
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
@@ -27,6 +73,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
         views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
         views::OptionKind::Keys => OptionKind::Keys,
+        views::OptionKind::Text { max } => OptionKind::Text { max },
         views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
     };
     let when = spec.kind.when().map(|when| When {
@@ -88,7 +135,7 @@ pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<St
         [] if single => choices.choose.to_owned(),
         [] if choices.every.is_none() && let Some(n) = shown => format!("{n} {many}"),
         [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
-        [one] => name_of(one).unwrap_or_else(|| widget_data::missing::NOT_RECORDED.to_owned()),
+        [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
         keys => format!("{} {many}", keys.len()),
     })
 }
@@ -334,6 +381,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("military-factory-spending", &["parts", "ring", "mosaic", "months"]),
     ("naval-losses", &["race", "lines", "mix"]),
     ("naval-supremacy", &["shares", "timeline"]),
+    ("weather-by-region", &["default", "temperature", "modifiers"]),
     ("navy-size", &["race", "lines", "mix"]),
     ("ships-produced", &["race", "lines", "mix", "table"]),
     ("nuclear-arsenal", &["race", "lines", "mix"]),
@@ -631,7 +679,7 @@ pub fn build() -> Catalogue {
             title: view.title.to_owned(),
             category: category(view.kind, view.group).to_owned(),
             least_rows: least_rows(view),
-            size: Size { w: Share::new(1, ACROSS), h: if view.family == views::Family::HeatMatrix { MATRIX_ROWS } else { ROWS } },
+            size: Size { w: Share::new(1, ACROSS), h: rows(view) },
             options: view.options.iter().map(option).chain(view.looks().into_iter().map(option)).collect(),
             times: time_kinds(view),
             totals: view.options.iter().any(|spec| spec.name == views::flow::PERIOD.name).then(|| views::flow::PERIOD.name.to_owned()),
@@ -648,19 +696,17 @@ fn default_page(entries: &[ViewEntry]) -> Option<DefaultPage> {
     let label = starters.first()?.category.clone();
     let mut page = DefaultPage { id: page_id(&label), label, views: Vec::with_capacity(starters.len()) };
     let mut remaining = starters.as_slice();
-    let mut y = 0;
     while !remaining.is_empty() {
         let wide = matches!(remaining[0].view.kind.as_str(), "event-feed" | "casualties-between" | "equipment-designs" | "division-template");
         let pair = remaining.len() == 4 || (wide && remaining.len() > 3);
         let count = remaining.len().min(if pair { 2 } else { ACROSS as usize });
         let (row, rest) = remaining.split_at(count);
         let columns = count as u32;
-        let h = row.iter().map(|entry| entry.size.h).max().unwrap_or(ROWS);
         for (x, entry) in (0..columns).zip(row) {
-            let cell = Cell { x: Share::new(x, columns), y, w: Share::new(1, columns), h };
-            page.views.push((entry.view.clone(), cell));
+            let (x, w) = (Share::new(x, columns), Share::new(1, columns));
+            let y = page.views.iter().filter(|(_, above)| above.x < x.plus(w) && x < above.right()).map(|(_, above)| above.y + above.h).max().unwrap_or(0);
+            page.views.push((entry.view.clone(), Cell { x, y, w, h: entry.size.h }));
         }
-        y += h;
         remaining = rest;
     }
     Some(page)
@@ -693,11 +739,65 @@ fn ranged(view: &views::View) -> bool {
     RANGED.contains(&view.kind) && !FOLLOW_AND_PIN_VIEWS.contains(&(view.kind, view.view))
 }
 
+const SIBLINGS: &[((&str, &str), (&str, &str))] = &[
+    (("war-contribution", "sides"), ("war-contribution", "measure")),
+    (("war-contribution", "measure"), ("war-contribution", "sides")),
+    (("casualties-between", "matrix"), ("casualties-between", "opponents")),
+    (("who-spies-on-whom", "matrix"), ("who-spies-on-whom", "pairs")),
+    (("decryption", "ciphers"), ("decryption", "matrix")),
+    (("trade-flows", "flow"), ("trade-flows", "table")),
+    (("bombing-damage", "default"), ("bombing-damage-breakdown", "parts")),
+    (("campaign-clock", "default"), ("clock-changes", "default")),
+    (("command-power", "default"), ("command-power-spending", "default")),
+    (("lend-lease-balance", "default"), ("lend-lease-agreements", "default")),
+    (("political-power-spending-breakdown", "parts"), ("political-power-spending", "default")),
+];
+
 pub fn companion(view: &ViewRef) -> Option<ViewRef> {
     let kin = kin(&view.kind);
     let shown = kin.iter().find(|other| other.view == view.view)?;
     let over_time = spans_time(shown.program);
-    kin.iter().find(|other| spans_time(other.program) != over_time).map(|other| view_ref(other))
+    let across = kin.iter().find(|other| spans_time(other.program) != over_time).map(|other| view_ref(other));
+    across.or_else(|| SIBLINGS.iter().find(|((kind, at), _)| *kind == view.kind && *at == view.view).and_then(|(_, (kind, at))| find(&ViewRef { kind: (*kind).to_owned(), view: (*at).to_owned() })).map(view_ref))
+}
+
+fn pane_title(widget: &app_state::layout::Placement, pane: &'static views::View, options: &std::collections::BTreeMap<String, OptionValue>) -> String {
+    let own = find(&widget.view);
+    if own.is_none_or(|own| own.kind != pane.kind) {
+        return pane.title.to_owned();
+    }
+    let title = widget.title.clone().unwrap_or_else(|| pane.title.to_owned());
+    if !spans_time(pane.program) {
+        return format!("{title} \u{b7} {}", view_label(pane));
+    }
+    match measure_label(&view_ref(pane), options) {
+        Some(measure) => format!("{title} Over Time \u{b7} {measure}"),
+        None => format!("{title} Over Time"),
+    }
+}
+
+pub fn lent(catalogue: &Catalogue, widget: &app_state::layout::Placement, shown: &ViewRef, country: Option<&str>, id: app_state::layout::PlacementId) -> Option<app_state::layout::Placement> {
+    let view = companion(shown)?;
+    let mut lent = catalogue.placement(&view, id, None)?;
+    for option in &catalogue.view(&view)?.options {
+        let Some(value) = widget.options.get(&option.name) else { continue };
+        if !option.kind.holds(value) {
+            return None;
+        }
+        lent.options.insert(option.name.clone(), value.clone());
+    }
+    let one = country.map(str::to_owned).or_else(|| match widget.options.get(views::common::COUNTRY.name) {
+        Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
+        _ => None,
+    });
+    let over_time = find(&view).filter(|shown| shown.family == views::Family::TimeChart && shown.options.iter().any(|spec| spec.name == views::common::COUNTRIES.name));
+    if let (Some(tag), Some(_)) = (one, over_time) {
+        lent.options.insert(views::common::COUNTRIES.name.to_owned(), OptionValue::Countries(vec![tag]));
+    }
+    lent.countries = widget.countries.clone();
+    lent.reads = widget.reads;
+    lent.title = find(&view).map(|pane| pane_title(widget, pane, &lent.options));
+    Some(lent)
 }
 
 pub fn over_time(view: &ViewRef) -> Option<&'static views::View> {
@@ -753,7 +853,8 @@ fn spans_time(program: views::Program) -> bool {
 
 pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
     if view.ranked() || matches!(view.family, views::Family::Breakdown | views::Family::Flow) {
-        return vec![TimeKind::Follow, TimeKind::Pin];
+        let from_a_start = view.family == views::Family::Breakdown && view.starts().contains(&true);
+        return if from_a_start { vec![TimeKind::Follow, TimeKind::Pin, TimeKind::Range] } else { vec![TimeKind::Follow, TimeKind::Pin] };
     }
     let mut kinds = vec![TimeKind::Follow];
     if !follows_and_pins(view) {
@@ -850,6 +951,7 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
             OptionValue::Countries(countries) => views::OptionValue::Countries(countries.iter().map(|tag| Arc::from(tag.as_str())).collect()),
             OptionValue::Row(key) => views::OptionValue::Row(key.as_deref().map(Arc::from)),
             OptionValue::Rows(keys) => views::OptionValue::Rows(keys.iter().map(|key| Arc::from(key.as_str())).collect()),
+            OptionValue::Text(text) => views::OptionValue::Text(Arc::from(text.as_str())),
         };
         (name.clone(), value)
     });
@@ -861,11 +963,11 @@ mod tests {
     use super::{CATEGORIES, category, place};
 
     #[test]
-    fn a_chosen_commander_whose_name_is_not_known_reads_not_recorded_on_its_chip_never_its_raw_key() {
+    fn a_chosen_commander_whose_name_is_not_known_is_named_by_its_key_on_its_chip() {
         use app_state::layout::{OptionValue, ViewRef};
         let dossier = ViewRef { kind: "general-career".to_owned(), view: "dossier".to_owned() };
         let chosen = std::collections::BTreeMap::from([("leader".to_owned(), OptionValue::Row(Some("2671469662825".into())))]);
-        assert_eq!(super::header_rows_label(&dossier, &chosen, |_| None, None).as_deref(), Some(widget_data::missing::NOT_RECORDED));
+        assert_eq!(super::header_rows_label(&dossier, &chosen, |_| None, None).as_deref(), Some("2671469662825"), "a leader with no name is named by its key");
         assert_eq!(super::header_rows_label(&dossier, &chosen, |_| Some("Fedor von Bock".to_owned()), None).as_deref(), Some("Fedor von Bock"));
     }
 
@@ -878,9 +980,58 @@ mod tests {
         assert_eq!(of("air-superiority", "timeline"), pair("air-superiority", "region"), "and a timeline has the reading at the hour");
         assert_eq!(of("faction-strength", "race"), pair("faction-strength", "lines"));
         assert_eq!(of("dockyard-spending", "parts"), pair("dockyard-spending", "months"), "a breakdown with months has them");
-        assert_eq!(of("war-contribution", "sides"), None, "a kind whose views are all at the hour has none");
-        assert_eq!(of("political-power-spending-breakdown", "parts"), None, "a mosaic is the same hour laid otherwise, not more of the reading");
-        assert_eq!(of("campaign-clock", "default"), None, "a kind of one view has none");
+        assert_eq!(of("war-contribution", "sides"), pair("war-contribution", "measure"), "a kind whose views are all at the hour lends the named sibling that shows other figures");
+        assert_eq!(of("political-power-spending-breakdown", "parts"), pair("political-power-spending", "default"), "a mosaic of one hour lends the spending table that names each country's costs");
+        assert_eq!(of("command-power", "default"), pair("command-power-spending", "default"), "a chart with no reading at the hour lends what its points were spent on");
+        assert_eq!(of("lend-lease-balance", "default"), pair("lend-lease-agreements", "default"), "a balance lends the agreements it sums");
+        assert_eq!(of("campaign-clock", "default"), pair("clock-changes", "default"), "a kind of one view lends its named partner");
+        assert_eq!(of("bombing-damage", "default"), pair("bombing-damage-breakdown", "parts"));
+        assert_eq!(of("who-spies-on-whom", "pairs"), None, "a sibling is named one way where only one way shows more");
+        for ((kind, view), (pane_kind, pane_view)) in super::SIBLINGS {
+            assert!(super::find(&ViewRef { kind: (*kind).to_owned(), view: (*view).to_owned() }).is_some() && super::find(&ViewRef { kind: (*pane_kind).to_owned(), view: (*pane_view).to_owned() }).is_some(), "{kind}/{view} and its sibling {pane_kind}/{pane_view} are catalogued views");
+        }
+    }
+
+    #[test]
+    fn a_lent_pane_is_headed_by_what_it_shows_never_its_bare_view_label() {
+        use app_state::layout::{OptionValue, PlacementId, ViewRef};
+        let catalogue = super::build();
+        let head = |kind: &str, view: &str, options: &[(&str, &str)]| {
+            let shown = ViewRef { kind: kind.to_owned(), view: view.to_owned() };
+            let mut widget = catalogue.placement(&shown, PlacementId(1), None).expect("a placement");
+            for (name, value) in options {
+                widget.options.insert((*name).to_owned(), OptionValue::Choice((*value).to_owned()));
+            }
+            super::lent(&catalogue, &widget, &shown, None, PlacementId(2)).and_then(|lent| lent.title)
+        };
+        assert_eq!(head("army-size", "race", &[]).as_deref(), Some("Army Size Over Time \u{b7} Fielded Manpower"), "an over-time pane names its measure");
+        assert_eq!(head("faction-strength", "lines", &[]).as_deref(), Some("Faction Strength \u{b7} Race"), "a pane at the hour names the widget and its view");
+        assert_eq!(head("dockyard-spending", "parts", &[]).as_deref(), Some("Dockyard Spending Over Time"));
+        assert_eq!(head("campaign-clock", "default", &[]).as_deref(), Some("Pauses & Speed"), "a partner of another kind keeps its own title");
+    }
+
+    #[test]
+    fn a_companion_pane_takes_every_option_its_widget_shares_and_can_show_each_of_its_values() {
+        use app_state::layout::{OptionKind, OptionValue, PlacementId, ViewRef};
+        let catalogue = super::build();
+        for view in catalogue::views() {
+            let shown = ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() };
+            let Some(pane) = super::companion(&shown) else { continue };
+            let (widget, lent) = (catalogue.view(&shown).expect("a catalogued view"), catalogue.view(&pane).expect("a catalogued companion"));
+            for option in &lent.options {
+                let Some(own) = widget.options.iter().find(|own| own.name == option.name) else { continue };
+                let values = match &own.kind {
+                    OptionKind::Choice { choices, .. } => choices.iter().map(|choice| OptionValue::Choice(choice.clone())).collect(),
+                    kind => vec![kind.default_value()],
+                };
+                for value in values {
+                    let mut placement = catalogue.placement(&shown, PlacementId(1), None).expect("a placement");
+                    placement.options.insert(own.name.clone(), value.clone());
+                    let lent = super::lent(&catalogue, &placement, &shown, None, PlacementId(2));
+                    assert_eq!(lent.as_ref().and_then(|lent| lent.options.get(&option.name)), Some(&value), "{shown:?} lends {pane:?} its {} as {value:?}", own.name);
+                }
+            }
+        }
     }
 
     #[test]
@@ -925,17 +1076,25 @@ mod tests {
         assert_eq!(least("national-focus", "default"), Some(5), "a card holds its one reading in five rows");
         assert_eq!((least("national-spirits", "default"), least("war-goals", "default"), least("faction-upgrades", "default"), least("special-projects", "live")), (Some(7), Some(7), Some(7), Some(7)), "a card that lists its readings shows three of them at its least, as any other list does");
         for page in &built.pages {
-            for row in page.views.chunk_by(|(_, a), (_, b)| a.y == b.y) {
-                let mut edge = Share::ZERO;
-                for (view, cell) in row {
-                    if matches!(view.kind.as_str(), "event-feed" | "casualties-between" | "design-comparison" | "template-comparison") {
-                        assert_eq!(cell.w, Share::new(1, 2), "{view:?} has room for its columns");
-                    }
-                    assert_eq!(cell.x, edge, "{view:?} on {:?} follows the previous widget", page.id);
-                    edge = cell.right();
+            let mut edge = Share::ZERO;
+            for (at, (view, cell)) in page.views.iter().enumerate() {
+                if matches!(view.kind.as_str(), "event-feed" | "casualties-between" | "design-comparison" | "template-comparison") {
+                    assert_eq!(cell.w, Share::new(1, 2), "{view:?} has room for its columns");
                 }
-                assert_eq!(edge, Share::WHOLE, "the row on {:?} fills its width", page.id);
+                edge = if edge == Share::WHOLE { Share::ZERO } else { edge };
+                assert_eq!(cell.x, edge, "{view:?} on {:?} follows the previous widget, each row filling the width", page.id);
+                edge = cell.right();
+                let meets = |above: &app_state::layout::Cell| above.x < cell.right() && cell.x < above.right();
+                let floor = page.views[..at].iter().filter(|(_, above)| meets(above)).map(|(_, above)| above.y + above.h).max().unwrap_or(0);
+                assert_eq!(cell.y, floor, "{view:?} on {:?} sits right under the widgets above it, so a short one leaves no gap", page.id);
+                assert_eq!(cell.h, built.views.iter().find(|entry| entry.view == *view).map(|entry| entry.size.h).unwrap(), "{view:?} keeps its own height");
             }
+            assert_eq!(edge, Share::WHOLE, "the last row on {:?} fills its width", page.id);
+        }
+        let rows = |kind: &str| built.views.iter().find(|entry| &*entry.view.kind == kind).map(|entry| entry.size.h);
+        assert_eq!((rows("campaign-clock"), rows("faction-strength"), rows("scoreboard"), rows("national-spirits")), (Some(7), Some(7), Some(10), Some(11)), "a widget that holds a few rows opens at the height they need, never below its least");
+        for (kind, _) in super::SHORT {
+            assert!(rows(kind).is_some(), "{kind} is a catalogued kind");
         }
         assert_eq!(super::kin("eapm").first().map(|v| v.view), Some("table"), "eAPM opens on the table, which answers who plays fastest; the graph's hourly rates of every country are a second view");
     }
@@ -976,6 +1135,11 @@ mod tests {
     fn a_line_view_offers_its_live_windows_in_the_time_menu_and_reads_them_only_while_live() {
         use app_state::layout::{OptionKind, OptionValue, TimeKind, TimeMode};
         let built = super::build();
+        for (kind, view) in [("dockyard-spending", "parts"), ("military-factory-spending", "ring"), ("construction-spending", "parts")] {
+            let entry = built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).unwrap();
+            let ranged = kind != "construction-spending";
+            assert_eq!(entry.times.contains(&TimeKind::Range), ranged, "{kind}/{view}: a breakdown offers a Date Range only when it reads its start");
+        }
         let lines: Vec<_> = built.views.iter().filter(|entry| entry.options.iter().any(|option| option.name == views::chart::WINDOW.name)).collect();
         let kinds: std::collections::BTreeSet<&str> = lines.iter().map(|entry| entry.view.kind.as_str()).collect();
         let lined = ["air-force-size", "air-kills-losses", "army-size", "command-power", "equipment-produced", "factories", "naval-losses", "navy-size", "nuclear-arsenal", "occupation-trend", "political-power", "raid-tally", "ships-produced", "stability", "territory"];
@@ -1202,8 +1366,8 @@ mod tests {
         let by_type = |measure: &str| Catalogue::shown(army, &std::collections::BTreeMap::from([("measure".to_owned(), OptionValue::Choice(measure.to_owned()))])).iter().any(|option| option.name == "byType");
         assert_eq!(
             ["manpower", "divisions", "battalions", "support", "strength", "equipment"].map(by_type),
-            [false, false, true, true, false, true],
-            "Split Bars Into Parts is offered only while the measure has parts"
+            [true; 6],
+            "Split Bars Into Parts is offered for every measure: manpower, divisions and strength split by army group"
         );
         assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
     }

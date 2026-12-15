@@ -4,5 +4,6 @@ pub mod groups;
 pub mod identity;
 pub mod looks;
 pub mod occupation;
+pub mod temperature_content;
 pub mod territory;
 pub mod territory_regions;

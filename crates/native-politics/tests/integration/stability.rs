@@ -437,16 +437,15 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         "a member that joins, then leads, an existing faction joined it, and its leadership is not a founding"
     );
     assert!(marked(&(stepping.project)(&compared, &slice_full, &marked_beside, 10).unwrap()).is_empty(), "two countries compared carry no markers");
-    assert_eq!(stability_markers::REFUSED, [stability_markers::ENEMY_CAPITULATION, stability_markers::WARS]);
 
-    let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without(Arc::from("Ideas are not known at this hour")), Side::Without(Arc::from("Focus is not known at this hour")), Side::Without(Arc::from("Factions are not known at this hour"))];
+    let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without("Ideas are not known at this hour".into()), Side::Without("Focus is not known at this hour".into()), Side::Without("Factions are not known at this hour".into())];
     let blind = (stepping.project)(&chosen, &slice_full, &Beside::with_windows(&MARKER_TABLES, &unread, &MARKER_WINDOWS, &windows), 10).unwrap();
     assert_eq!(
         marked(&blind),
         [(7, String::new(), Some(stability_markers::FACTION_FOUNDED.to_owned())), (9, String::new(), Some(stability_markers::FACTION_LEFT.to_owned()))],
         "an idea whose names are not read cannot be told a law or an advisor, and a faction whose names are not read is not named"
     );
-    assert_eq!(blind.marker_gap_spans().iter().map(|g| (g.first, g.last)).collect::<Vec<_>>(), [(0, None)], "an unread name or focus list leaves the whole lane a gap");
+    assert!(blind.marker_gap_spans().is_empty(), "an unread name or focus list is not a gap in the recording, so the lane draws none");
 
     let mut read_nine = dataset::chart_read::read(&mut source, None, 0, 9, 0).unwrap();
     let nine_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_nine.gains)

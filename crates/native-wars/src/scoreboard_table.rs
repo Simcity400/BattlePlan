@@ -18,6 +18,7 @@ const AVAILABLE: &str = "all.available";
 const BUILT: &str = "all.built";
 const ABSENT: &str = "The recording holds no figure for this country at this hour.";
 const MISSING: &str = "This column is not on the scoreboard";
+const KEPT_NARROW: [&str; 2] = [FACTORIES, STATES.key];
 pub const NO_COLUMNS: &str = "No Columns Chosen";
 pub const SHOW_FIRST: &str = "Show Factories";
 
@@ -91,79 +92,64 @@ const SCOREBOARD_OPTIONS: &[OptionSpec] = &[
 struct ColumnDef {
     key: &'static str,
     toggle: OptionSpec,
-    hint: &'static str,
 }
 
 const COLUMNS: [ColumnDef; 14] = [
     ColumnDef {
         key: FACTORIES,
         toggle: SHOW_FACTORIES,
-        hint: "Factories available after damage and other commitments.",
     },
     ColumnDef {
         key: MANPOWER.key,
         toggle: SHOW_MANPOWER,
-        hint: "Manpower in the field, attributed to each division's owner, as in the Army size widget's default.",
     },
     ColumnDef {
         key: STATES.key,
         toggle: SHOW_STATES,
-        hint: "States owned by the country.",
     },
     ColumnDef {
         key: casualty_totals::DEALT.key,
         toggle: SHOW_DEALT,
-        hint: "Recorded casualties dealt across land, naval and air.",
     },
     ColumnDef {
         key: casualty_totals::TAKEN.key,
         toggle: SHOW_TAKEN,
-        hint: "Recorded casualties taken across land, naval and air with a known attacker, as in the Casualties widget's default. Losses without a recorded attacker are excluded.",
     },
     ColumnDef {
         key: PLANES.key,
         toggle: SHOW_PLANES,
-        hint: "Aircraft on the country's roster.",
     },
     ColumnDef {
         key: SHIPS.key,
         toggle: SHOW_SHIPS,
-        hint: "Ships on the country's roster.",
     },
     ColumnDef {
         key: FACTORIES_BUILT,
         toggle: SHOW_FACTORIES_BUILT,
-        hint: "Factories built across military, naval and civilian groups, damaged ones included.",
     },
     ColumnDef {
         key: PRODUCED.key,
         toggle: SHOW_PRODUCED,
-        hint: "Equipment units produced since the recording began, refits excluded.",
     },
     ColumnDef {
         key: POLITICAL_POWER.key,
         toggle: SHOW_POLITICAL_POWER,
-        hint: "The country's political power.",
     },
     ColumnDef {
         key: COMMAND_POWER.key,
         toggle: SHOW_COMMAND_POWER,
-        hint: "The country's command power.",
     },
     ColumnDef {
         key: STABILITY.key,
         toggle: SHOW_STABILITY,
-        hint: "The country's stability.",
     },
     ColumnDef {
         key: WAR_SUPPORT.key,
         toggle: SHOW_WAR_SUPPORT,
-        hint: "The country's war support.",
     },
     ColumnDef {
         key: NUKES.key,
         toggle: SHOW_NUKES,
-        hint: "Nuclear weapons the country holds.",
     },
 ];
 
@@ -280,7 +266,8 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     for def in &shown {
         let at = t.column(def.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
         let spec = &t.columns()[at];
-        let id = b.figure(def.key, def.toggle.label, spec.format.clone()).hint(def.hint).bars().absent(absent.clone()).id();
+        let column = b.figure(def.key, def.toggle.label, spec.format.clone()).bars().absent(absent.clone());
+        let id = if KEPT_NARROW.contains(&def.key) { column.id() } else { column.priority(1).id() };
         built.push((at, def.key, id));
     }
     let sort_col = match built.iter().find(|(_, k, _)| *k == rank_key).map(|(_, _, id)| *id) {
@@ -309,7 +296,10 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
         b.top(top);
     }
     if let Some(follow) = options.country(FOLLOW.name) {
-        b.follow(follow);
+        b.follow(match dataset::rows::holder(t, follow) {
+            Ok(Some(at)) => t.rows()[at].key.as_str(),
+            _ => follow,
+        });
     }
     b.emphasis(options.emphasis());
     let found = contenders(options, t);
@@ -331,7 +321,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
         r.country(tag);
     }
     if found.rows.is_empty() && found.missing.is_empty() {
-        b.empty("No Countries", None);
+        b.empty("No Countries");
     }
     b.build().map_err(views::not_built)
 }
@@ -426,8 +416,6 @@ mod tests {
         let built_col = model.column(FACTORIES_BUILT).unwrap();
         assert_eq!(model.spec().sort, Some((u16::try_from(built_col).unwrap(), Direction::Descending)));
         assert_eq!(figure(&model, "KBB#1", FACTORIES_BUILT), Some(Value::known(Fixed::integer(80))));
-        let dealt_col = model.column("dealt").unwrap();
-        assert!(model.spec().looks[dealt_col].hint.as_deref().is_some_and(|h| h.contains("Recorded casualties dealt")));
         assert_eq!(model.spec().looks[built_col].unit.as_deref(), None);
 
         let rank_hidden = TABLE

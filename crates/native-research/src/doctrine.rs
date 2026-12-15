@@ -34,7 +34,7 @@ pub const TOKEN_NOT_RECORDED: &str = "This doctrine's name was not recorded";
 
 pub static DOCTRINE: Descriptor = Descriptor {
     name: "research.doctrine",
-    version: 2,
+    version: 3,
     title: "Doctrine mastery",
     shape: Shape::Table,
     key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks",
@@ -312,7 +312,7 @@ impl Doctrine {
     fn track_name(&self, grand_spelling: Option<&str>, track_ordinal: u32) -> TextValue {
         let fallback = format!("Track {}", track_ordinal + 1);
         let Some(grand) = grand_spelling else {
-            return partial_text(&fallback, "No grand doctrine is chosen on this folder");
+            return known_text(&fallback);
         };
         match self.definitions.doctrine_track_name_key(grand, track_ordinal as usize) {
             Ok(Some(key)) => self.names.text(&key),
@@ -601,14 +601,14 @@ impl Fold for Doctrine {
         let refusal = holders
             .holding()
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!folders_in.complete()).then(|| folders_in.refused("Doctrine folders are")))
             .or_else(|| (!tracks_in.complete()).then(|| tracks_in.refused("Doctrine tracks are")));
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
             self.shown.populate(Population::default());
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.refused = true;
             return;
         }
@@ -713,7 +713,7 @@ impl Fold for Doctrine {
     fn gap(&mut self, reason: &str) {
         self.clear_cache();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(reason)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(reason)));
         self.refused = true;
     }
 
@@ -810,7 +810,7 @@ impl Fold for DoctrineFolders {
             Err(why) => {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             }
         }
     }
@@ -819,7 +819,7 @@ impl Fold for DoctrineFolders {
         self.shown.clear();
         self.populated = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

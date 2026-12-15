@@ -18,6 +18,7 @@ use std::{
 pub enum Status {
     Recording,
     Waiting,
+    Recovered,
     Saving,
 }
 
@@ -506,7 +507,7 @@ impl Library {
                             &waiting.target,
                             &waiting.campaign,
                         ),
-                        status: Status::Waiting,
+                        status: if waiting.recovered { Status::Recovered } else { Status::Waiting },
                         flag: flag(&waiting.campaign),
                     },
                 );

@@ -184,6 +184,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         feed_kinds: (view.kind == "event-feed").then(|| {
             view.options.iter().map(|spec| spec.name).filter(|&name| views::table::kinds::section(name).is_some() && options.toggle(name)).collect()
         }),
+        sift: views::log::sifted(&program, options, &views::Beside::NONE),
     });
     Some(Scope { trailing, px, zoom: None, log })
 }
@@ -191,8 +192,14 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
 type Sourced = (Instance, Option<Scope>, Vec<Instance>);
 
 fn kept_scope(scope: Scope, zoom: Option<(i32, i32)>, rows: Option<u32>, held: Option<Scope>) -> Scope {
-    let filter = held.and_then(|held| held.log).map(|ask| ask.filter);
-    let log = scope.log.map(|ask| views::LogAsk { offset: rows.unwrap_or(ask.offset), filter: filter.unwrap_or(ask.filter), ..ask });
+    let held = held.and_then(|held| held.log).map(|ask| (ask.filter, ask.sift));
+    let log = scope.log.map(|ask| match held {
+        Some((filter, sift)) => {
+            let sift = if sift.unranked() == ask.sift.unranked() { sift } else { ask.sift.clone() };
+            views::LogAsk { offset: rows.unwrap_or(ask.offset), filter, sift, ..ask }
+        }
+        None => views::LogAsk { offset: rows.unwrap_or(ask.offset), ..ask },
+    });
     Scope { zoom, log, ..scope }
 }
 
@@ -227,7 +234,7 @@ fn side_scope(instance: &Instance) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
-        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None }) }),
+        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None, sift: Default::default() }) }),
     }
 }
 
@@ -248,32 +255,32 @@ fn refusal(body: &Body) -> Option<Body> {
 
 fn side(decision: &Decision) -> Option<Sided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(Sided { side: Side::Without(Arc::from(why)), hour: at, next: None, refused: refusal(&decision.body) });
+    let without = |why: widget_core::missing::Missing| Some(Sided { side: Side::Without(why), hour: at, next: None, refused: refusal(&decision.body) });
     match &decision.body {
         Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::table).map(|state| {
             let next = decision.next.as_ref().and_then(Content::table).zip(decision.next_hour).map(|(state, hour)| (Side::Read(Arc::clone(state)), hour));
             Sided { side: Side::Read(Arc::clone(state)), hour: at, next, refused: None }
         }),
-        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
-        Body::OutsideRecording { .. } => without(OUTSIDE),
-        Body::Unavailable { message } => without(message),
-        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
-        Body::NotUpToDate { reason } => without(reason),
-        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        Body::NotRecorded { reason, .. } => without(reason.clone().unwrap_or_else(|| UNREASONED.into())),
+        Body::OutsideRecording { .. } => without(OUTSIDE.into()),
+        Body::Unavailable { message } => without(message.into()),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail.into()),
+        Body::NotUpToDate { reason } => without(reason.into()),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail).into()),
         _ => None,
     }
 }
 
 fn window_side(decision: &Decision) -> Option<WindowSided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(WindowSided { side: WindowSide::Without(Arc::from(why)), hour: at, refused: refusal(&decision.body) });
+    let without = |why: widget_core::missing::Missing| Some(WindowSided { side: WindowSide::Without(why), hour: at, refused: refusal(&decision.body) });
     match &decision.body {
         Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::slice).map(|slice| WindowSided { side: WindowSide::Read(slice.clone()), hour: at, refused: None }),
-        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
-        Body::OutsideRecording { .. } => without(OUTSIDE),
-        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
-        Body::NotUpToDate { reason } => without(reason),
-        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        Body::NotRecorded { reason, .. } => without(reason.clone().unwrap_or_else(|| UNREASONED.into())),
+        Body::OutsideRecording { .. } => without(OUTSIDE.into()),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail.into()),
+        Body::NotUpToDate { reason } => without(reason.into()),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail).into()),
         _ => None,
     }
 }
@@ -608,6 +615,10 @@ impl Page {
         self.frame(clock).requests
     }
 
+    pub fn skipped(&mut self, request: &Request) -> bool {
+        self.engine.skipped(request)
+    }
+
     pub fn deliver(&mut self, delivery: Delivery) -> bool {
         let source = delivery.request.source;
         match self.engine.deliver(delivery) {
@@ -891,9 +902,11 @@ impl Page {
             let Some(scope) = self.engine.scope(widget.source()) else { continue };
             checked += 1;
             let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.held_side(*source).map(|sided| (read, sided.side.clone()))).unzip();
-            let wanted = views::log::asked(&program, placement.view.options, &placement.options, &views::Beside::new(&reads, &sides));
-            if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
-                moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
+            let beside = views::Beside::new(&reads, &sides);
+            let wanted = views::log::asked(&program, placement.view.options, &placement.options, &beside);
+            let sift = views::log::sifted(&program, &placement.options, &beside);
+            if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted || ask.sift != sift) {
+                moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, sift, ..ask }), ..scope }));
             }
         }
         let moves = moved.len();
@@ -911,17 +924,18 @@ impl Page {
     pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let motion = self.motion(clock);
         let budget = self.budget;
-        self.update_with(motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
+        self.update_with(cx, motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let Ctx { tokens, styles, revision, withheld, country_history, collected, family, names, .. } = *cx;
         let look = cx.text.look;
         let Pool { text, art } = pool;
+        let check_cx = Ctx { art, ..*cx };
         let motion = self.motion(clock);
         let budget = self.budget;
         let playing = clock.playing;
-        self.update_with(motion, dt, admit, out, |mut tasks, due, _| {
+        self.update_with(&check_cx, motion, dt, admit, out, |mut tasks, due, _| {
             let room = if playing { budget } else { u64::MAX };
             let run_one = |task: Task<'_>| {
                 let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, country_history, collected, family, names };
@@ -1032,7 +1046,7 @@ impl Page {
 
     pub fn exact_update(&mut self, cx: &Ctx<'_>, dt: f32, interval: f32, reset: bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let playing = self.exactly.as_ref().is_some_and(|frame| frame.playing);
-        self.update_with(Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due, _| {
+        self.update_with(cx, Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due, _| {
             tasks
                 .into_iter()
                 .map(|task| {
@@ -1144,7 +1158,7 @@ impl Page {
         }
     }
 
-    fn update_with(&mut self, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)], u64) -> Vec<Done>) -> FrameStats {
+    fn update_with(&mut self, cx: &Ctx<'_>, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)], u64) -> Vec<Done>) -> FrameStats {
         let began = now();
         self.give_hovers();
         self.rehover();
@@ -1187,7 +1201,7 @@ impl Page {
             let last_admitted = self.admitted_at.iter().find(|(held, _)| *held == key).map_or(0, |(_, at)| *at);
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
             let admitted = admit(index);
-            let restore = admitted && widget.scene().is_unsent() && widget.scene().mark_count() > 0;
+            let restore = admitted && widget.scene().mark_count() > 0 && (widget.scene().is_unsent() || widget.style_stale(cx));
             tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, estimate, restore });
         }
         let done = build(tasks, &due, began);

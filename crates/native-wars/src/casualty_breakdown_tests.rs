@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, NamingLook, Operation, TokenOf};
 use dataset::fold::Facts;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot, snapshot_in_part};
 use dataset::{Arg, Identities, Identity, NameSource, Names, Registration, State};
 use replay_data::rows::{
     CasualtyLifetimeRow, CasualtyTotalRow, CountryAppearanceRow, CountryLinkRow, FactionMemberRow, LocalPlayerRow, PoliticalPartyRow, PoliticsRow, Recorded, TableId, TagHolderRow, TagNameRow,
@@ -175,6 +175,10 @@ fn campaign(variant: Variant) -> Campaign {
 const ALIAS: u32 = 900;
 
 fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
+    campaign_shaped(variant, war_alias, false)
+}
+
+fn campaign_shaped(variant: Variant, war_alias: bool, lives_in_part: bool) -> Campaign {
     let recording = recording(1, |synthetic, h| {
         let live_slots: Vec<u32> = (0..COUNT).filter(|&slot| !(slot == 5 && h >= 35)).collect();
         let mut holders: Vec<TagHolderRow> = live_slots.iter().map(|&slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
@@ -265,7 +269,7 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
             snapshot(synthetic, TableId::WarOwnedRelations, &owned);
         }
 
-        if !LIFETIMES_MISSING.contains(&h) {
+        if lives_in_part || !LIFETIMES_MISSING.contains(&h) {
             let mut lives = Vec::new();
             let n = i64::from(h);
             if h >= 10 {
@@ -295,7 +299,11 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
                 let (taken_a, taken_b) = theatre_taken(a, b, h);
                 lives.push(life(at(a), at(b), start, taken_a, taken_b));
             }
-            snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
+            if lives_in_part && LIFETIMES_MISSING.contains(&h) {
+                snapshot_in_part(synthetic, TableId::CasualtyLifetimes, &lives);
+            } else {
+                snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
+            }
         }
 
         if !TOTALS_MISSING.contains(&h) {
@@ -345,12 +353,6 @@ fn name_of(model: &widget_models::breakdown::BreakdownModel, row: &str) -> Optio
     model.rows.cell(at, c).text().and_then(|t| t.text()).map(|s| s.as_str().to_owned())
 }
 
-fn note_of(model: &widget_models::breakdown::BreakdownModel, row: &str) -> Option<String> {
-    let at = model.rows.position(&RowKey::from(row))?;
-    let c = model.rows.column(col::NOTE)?;
-    model.rows.cell(at, c).text().and_then(|t| t.text()).map(|s| s.as_str().to_owned())
-}
-
 #[test]
 fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departed_identities() {
     for (view, name, label) in [(&PARTS, "parts", "Parts"), (&RING, "ring", "Ring"), (&MOSAIC, "mosaic", "Mosaic")] {
@@ -384,7 +386,6 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
     assert_eq!(name_of(&at_25, "15.0").as_deref(), Some("Z00_ADJ-Z04_ADJ War"), "an ended war keeps its name");
     assert_eq!(value_of(&at_25, "15.0"), Some(Value::known(Fixed::from(40))), "the war the relation was in at its last hour, as the old rule groups an ended lifetime");
     assert_eq!(value_of(&at_25, &child_key("15.0", "Z04#4")), Some(Value::known(Fixed::from(40))), "ended lifetime keeps its last count and war attribution");
-    assert!(note_of(&at_25, &child_key("15.0", "Z04#4")).as_deref().is_some_and(|n| n.starts_with("Last fought ")), "ended enemy carries last fought date");
 
     let at_32 = run(32, "Z00", "parts").unwrap();
     assert_eq!(at_32.spec.0.form, Form::Parts);
@@ -398,7 +399,6 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
     assert_eq!(outside.spec.0.form, Form::Mosaic);
     assert_eq!(outside.spec.0.whole, Value::known(Fixed::from(225)), "a war the recording client is not in still reports exact enemy casualties");
     assert_eq!(name_of(&outside, "own:21.0").as_deref(), Some("War With Zland 4"), "once the client made peace, the relation is grouped as Z05's own war overview groups it, named by its enemies");
-    assert_eq!(note_of(&outside, "own:21.0").as_deref(), Some(casualty_breakdown::OWN_WAR));
     assert_eq!(value_of(&outside, &child_key("own:21.0", "Z04#4")), Some(Value::known(Fixed::from(225))));
 
     let departed = run(40, "Z05", "ring").unwrap();
@@ -499,7 +499,7 @@ fn a_war_fought_across_a_load_is_one_war_and_a_later_war_of_the_same_name_is_ano
 }
 
 #[test]
-fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_hours() {
+fn every_casualty_falls_in_its_owners_own_war_once() {
     let states = breakdown_states(ORDINARY);
     let run = |h: i32, country: &str| projected(&states, h, country);
 
@@ -533,9 +533,14 @@ fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_ho
     }
     at.table = table;
     assert_eq!(name_of(&projected(&older, 72, "Z11"), "~war:none").as_deref(), Some("War With Zland 8"), "a form stored before the bucket was renamed is named by its enemies too");
-    let note = note_of(&jap, WAR_NOT_READ).unwrap();
-    assert!(note.contains(&widget_data::date::format_day(68)), "the hours the war was not read are named: {note}");
-    assert_eq!(note_of(&run(70, "Z11"), WAR_NOT_READ).as_deref(), Some(note.as_str()), "a relation still fought unread names where its unread hours began, not the hour shown");
+}
+
+#[test]
+fn an_hour_that_holds_the_casualty_list_only_in_part_keeps_what_it_read() {
+    let reg = Registration::Chain(&casualty_breakdown::DATASET);
+    let states = dataset_fixtures::states(&campaign_shaped(ORDINARY, false, true), reg, &defaults(reg));
+    let at = i32::try_from(LIFETIMES_MISSING.start).unwrap();
+    assert_eq!(states[&at].missing, None, "a list read in part is drawn from the rows it holds, never refused as not recorded");
 }
 
 #[test]

@@ -151,6 +151,11 @@ impl Pages {
         catalogue.own_names(&mut document);
         let placements = document.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
         for placement in placements {
+            if placement.view.kind == "military-factory-spending"
+                && let Some(chosen) = placement.options.remove("equipment")
+            {
+                placement.options.entry("scope".to_owned()).or_insert(chosen);
+            }
             for (name, value) in placement.options.iter_mut().chain(&mut placement.aside) {
                 if matches!(name.as_str(), "decimals" | "icDecimals" | "fuelDecimals" | "digits") && matches!(value, OptionValue::Count(Some(3..=5))) {
                     *value = OptionValue::Count(Some(2));

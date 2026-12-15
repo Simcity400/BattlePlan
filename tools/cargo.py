@@ -23,11 +23,16 @@ def gate(root):
         yield
 
 
+DEFAULT_SETTINGS = {"cap": 4, "boat": False, "boat_heavy": 5, "boat_light": 10}
+USAGE = "usage: cargo.py config [cap COUNT | boat on|off | boat heavy COUNT | boat light COUNT | install | uninstall]"
+
+
 def settings(root):
     try:
-        return json.loads((root / "settings.json").read_text(encoding="utf-8"))
+        saved = json.loads((root / "settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"cap": 4, "boat": False}
+        saved = {}
+    return {**DEFAULT_SETTINGS, **saved}
 
 
 def live(root, prefix):
@@ -248,6 +253,18 @@ def installed_path(root):
     return root / "cargo.py"
 
 
+def installed_tools(root):
+    """Where `config install` puts Boat and the tools it imports, so every worktree spills through one copy."""
+    return root / "tools"
+
+
+def boat_script():
+    """The installed Boat when this scheduler runs from its install, else this checkout's own."""
+    here = Path(__file__).resolve().parent
+    installed = installed_tools(here) / "boat.py"
+    return installed if installed.is_file() else here / "boat.py"
+
+
 def load_installed(root):
     """Load the machine-wide installed scheduler in `root` when present and distinct from this file."""
     if os.environ.get("BATTLEPLAN_CARGO_LOCAL"):
@@ -269,13 +286,26 @@ def load_installed(root):
 
 
 def install_global(root):
-    """Copy this scheduler atomically into the shared git-common-dir slot folder so every worktree uses it."""
+    """Copy this scheduler, Boat and the tools Boat imports into the shared slot folder so every worktree uses them."""
     target = installed_path(root)
     target.parent.mkdir(parents=True, exist_ok=True)
-    source = Path(__file__).read_bytes()
+    here = Path(__file__).resolve().parent
+    tools = installed_tools(root)
+    staged_tools = Path(tempfile.mkdtemp(dir=root, prefix="tools-"))
+    retired = root / f"{staged_tools.name}-old"
+    try:
+        for source in here.glob("*.py"):
+            if not source.name.endswith("_test.py"):
+                shutil.copy2(source, staged_tools / source.name)
+        if tools.exists():
+            tools.rename(retired)
+        staged_tools.rename(tools)
+    finally:
+        shutil.rmtree(staged_tools, ignore_errors=True)
+        shutil.rmtree(retired, ignore_errors=True)
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix="cargo-", suffix=".tmp", delete=False) as staged:
         temp = Path(staged.name)
-        staged.write(source)
+        staged.write(Path(__file__).read_bytes())
     try:
         os.replace(temp, target)
     finally:
@@ -295,17 +325,22 @@ def main(args):
             if args[1:] == ["uninstall"]:
                 target = installed_path(root)
                 target.unlink(missing_ok=True)
+                shutil.rmtree(installed_tools(root), ignore_errors=True)
                 print(f"Removed global Cargo scheduler at {target}")
                 return 0
-            if args[1:2] == ["cap"] and len(args) == 3 and args[2].isdecimal() and int(args[2]) > 0:
+            count = args[-1].isdecimal() and int(args[-1]) > 0
+            if args[1:2] == ["cap"] and len(args) == 3 and count:
                 config["cap"] = int(args[2])
             elif args[1:] in (["boat", "on"], ["boat", "off"]):
                 config["boat"] = args[2] == "on"
+            elif args[1:2] == ["boat"] and args[2:3] in (["heavy"], ["light"]) and len(args) == 4 and count:
+                config["boat_" + args[2]] = int(args[3])
             elif len(args) != 1:
-                sys.exit("usage: cargo.py config [cap COUNT | boat on|off | install | uninstall]")
+                sys.exit(USAGE)
             if len(args) != 1:
                 write_json(root / "settings.json", config)
-            print(f"Local Cargo cap {config['cap']}, Boat {'on' if config['boat'] else 'off'}")
+            print(f"Local Cargo cap {config['cap']}, Boat {'on' if config['boat'] else 'off'}, "
+                  f"up to {config['boat_heavy']} heavy and {config['boat_light']} light Boat machines")
         return 0
     installed = load_installed(root)
     if installed is not None:
@@ -340,7 +375,7 @@ def main(args):
         with admission(root, can_spill, heavy=heavy) as slot:
             if slot is not None:
                 return run_local(args, slot)
-        command = [sys.executable, str(git_directory("--show-toplevel") / "tools" / "boat.py"), *args]
+        command = [sys.executable, str(boat_script()), *args]
         if args[0] == "build":
             command.extend(["--out", str(Path.cwd() / "target" / profile_folder(args))])
         code = subprocess.call(command)

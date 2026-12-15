@@ -305,7 +305,7 @@ fn service_record_log_emits_battles_career_awards_events_and_filters_by_mode() {
     let instance = SERVICE_RECORD.instance(SERVICE_RECORD.defaults());
     let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
-    let both = baked.page(25, Ask { offset: 0, limit: 20, filter: Some(Filter::one(service_record::DIVISION as u8, 701)) });
+    let both = baked.page(25, Ask { offset: 0, limit: 20, filter: Some(Filter::one(service_record::DIVISION as u8, 701)), sift: Default::default() });
     assert_eq!(both.total, 5, "created, battle (deduplicated across 2 hours), career, award, removed");
     assert!(both.bounded);
     assert!(both.gaps.iter().any(|g| g.first == BLIND_HOUR as i32 && g.last == BLIND_HOUR as i32));
@@ -329,9 +329,9 @@ fn service_record_log_emits_battles_career_awards_events_and_filters_by_mode() {
     assert_eq!(award.cells[service_record::STATUS].text().and_then(TextValue::text).map(Text::as_str), Some("Awarded"));
     assert!(matches!(&award.cells[service_record::ART], Cell::Art(art) if art.handle.contains("GFX_zz_iron_quill")));
 
-    let career_only = baked.page(25, Ask { offset: 0, limit: 20, filter: Some(Filter::one(service_record::KIND as u8, 701)) });
+    let career_only = baked.page(25, Ask { offset: 0, limit: 20, filter: Some(Filter::one(service_record::KIND as u8, 701)), sift: Default::default() });
     assert_eq!(career_only.total, 4);
-    let awards_only = baked.page(25, Ask { offset: 0, limit: 20, filter: Some(Filter::one(service_record::ART as u8, 701)) });
+    let awards_only = baked.page(25, Ask { offset: 0, limit: 20, filter: Some(Filter::one(service_record::ART as u8, 701)), sift: Default::default() });
     assert_eq!(awards_only.total, 1);
 }
 
@@ -356,7 +356,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
     let sides = [Side::Read(Arc::clone(&choices_24)), Side::Read(Arc::clone(&holders))];
     let beside = Beside::new(view.beside(), &sides);
 
-    let err_unset = (program.project)(&unset, &baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&unset) }), &beside, 24);
+    let err_unset = (program.project)(&unset, &baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&unset), sift: Default::default() }), &beside, 24);
     assert!(err_unset.is_err());
 
     let pick_701 = |show: &str| {
@@ -368,7 +368,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
     };
 
     let opt_both = pick_701("both");
-    let page_both = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_both) });
+    let page_both = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_both), sift: Default::default() });
     let model = (program.project)(&opt_both, &page_both, &beside, 24).unwrap();
     assert_eq!(model.len(), 6, "1 pinned summary row + 5 log entries");
     assert_eq!(model.rows().key(0).as_str(), "__summary");
@@ -376,39 +376,43 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
     match model.rows().cell(0, model.column("entry").unwrap()) {
         TableCell::Who(who) => {
             assert_eq!(who.name.text().map(Text::as_str), Some("1st Zorr Guard"));
-            assert_eq!(who.note.as_ref().map(Text::as_str), Some("Zorr Rifles \u{00b7} Regular"));
+            assert_eq!(who.sub.as_ref().and_then(TextValue::text).map(Text::as_str), Some("1 medal \u{00b7} 4 kills \u{00b7} 240 casualties"), "the lifetime figures sit under the division's name");
         }
         other => panic!("expected who summary cell: {other:?}"),
     }
-    match model.rows().cell(0, model.column("place").unwrap()) {
-        TableCell::Text(TextValue::Known(text), _) => assert_eq!(text.as_str(), "1 medal \u{00b7} 4 kills \u{00b7} 240 casualties"),
-        other => panic!("expected summary figures text: {other:?}"),
+    assert!(matches!(model.rows().cell(0, model.column("place").unwrap()), TableCell::Text(TextValue::NotApplicable(_), _)), "the place column holds places only");
+    match model.rows().cell(0, model.column("country").unwrap()) {
+        TableCell::Flags(widget_models::table::FlagList::Listed(flags, _)) => assert_eq!(flags.first().and_then(|who| who.name.text()).map(Text::as_str), Some("Korr Republic"), "the owner is named, never shown by its tag"),
+        other => panic!("expected the owner's flag: {other:?}"),
     }
+    let card: Vec<&str> = model.rows().info(0).tips.iter().map(|t| &*t.label).collect();
+    assert!(!card.contains(&"Medals"), "the card does not repeat the figures the row shows: {card:?}");
+    assert!(card.contains(&"Template") && card.contains(&"Experience level"), "and gives the template and level the row has no room for: {card:?}");
     match model.rows().cell(0, model.column("status").unwrap()) {
         TableCell::Status(st) => assert_eq!(st.word.text().map(Text::as_str), Some("Destroyed")),
         other => panic!("expected destroyed status: {other:?}"),
     }
     assert!(model.rows().info(0).tips.iter().any(|t| &*t.label == "Last Seen"));
-    assert_eq!(model.spec().gaps.len(), 2);
+    assert_eq!(model.spec().gaps.len(), 1, "only the gap in the recording is drawn; a stretch the reads missed is not");
 
     let opt_awards = pick_701("awards");
-    let page_awards = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_awards) });
+    let page_awards = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_awards), sift: Default::default() });
     let model_awards = (program.project)(&opt_awards, &page_awards, &beside, 24).unwrap();
     assert_eq!(model_awards.len(), 2, "summary row + 1 award row");
 
     let opt_career = pick_701("career");
-    let page_career = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_career) });
+    let page_career = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_career), sift: Default::default() });
     let model_career = (program.project)(&opt_career, &page_career, &beside, 24).unwrap();
     assert_eq!(model_career.len(), 5, "summary row + 4 career rows");
 
     let opt_702 = view.options([(DIVISION_OPTION.name.to_owned(), OptionValue::Row(Some(Arc::from("702"))))]).unwrap();
-    let page_702 = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_702) });
+    let page_702 = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_702), sift: Default::default() });
     let model_702 = (program.project)(&opt_702, &page_702, &beside, 24).unwrap();
     assert_eq!(model_702.len(), 1, "summary row stays even with zero log entries");
     assert_eq!(model_702.spec().end_note.as_deref(), Some("0 Service Record Entries"));
 
     let opt_gone = view.options([(DIVISION_OPTION.name.to_owned(), OptionValue::Row(Some(Arc::from("9999"))))]).unwrap();
-    let page_gone = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_gone) });
+    let page_gone = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_gone), sift: Default::default() });
     let gone = (program.project)(&opt_gone, &page_gone, &beside, 24);
     assert!(gone.is_err(), "an unrecorded division reports a named error");
     assert!(matches!(gone.unwrap_err(), views::Blocked::Gone(_)));
@@ -440,12 +444,12 @@ fn with_a_country_followed_the_record_starts_on_its_most_decorated_division_befo
     let options = views::log::options_for(&program, view.options, &krr, &beside).unwrap();
     assert_eq!(options.row(DIVISION_OPTION.name), Some("701"), "the started division is what the view projects");
     assert_eq!(krr.row(DIVISION_OPTION.name), None, "and it is never written back as the player's choice");
-    let model = (program.project)(&options, &baked.page(24, Ask { offset: 0, limit: 20, filter: started }), &beside, 24).unwrap();
+    let model = (program.project)(&options, &baked.page(24, Ask { offset: 0, limit: 20, filter: started, sift: Default::default() }), &beside, 24).unwrap();
     assert_eq!(model.rows().key(0).as_str(), "__summary", "the record of the started division is shown");
 
     let nobody = following("KQZ");
     let options = views::log::options_for(&program, view.options, &nobody, &beside).unwrap();
-    let refused = (program.project)(&options, &baked.page(24, Ask { offset: 0, limit: 20, filter: views::log::asked(&program, view.options, &nobody, &beside) }), &beside, 24);
+    let refused = (program.project)(&options, &baked.page(24, Ask { offset: 0, limit: 20, filter: views::log::asked(&program, view.options, &nobody, &beside), sift: Default::default() }), &beside, 24);
     assert!(matches!(refused, Err(views::Blocked::NotHere(_))), "a country with no divisions says so and offers the choice: {refused:?}");
 }
 
