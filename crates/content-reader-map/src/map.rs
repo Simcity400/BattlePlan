@@ -269,7 +269,7 @@ fn apply_autonomy_colors(
     input: &[u8],
     names: &KeyNames,
 ) -> io::Result<()> {
-    for item in content_reader_key_names::autonomy_definitions::settled_definitions(input, names)? {
+    for item in content_reader_key_names::autonomy_definitions::color_definitions(input, names)? {
         let Some(items) = item.value.items() else {
             continue;
         };
@@ -629,6 +629,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("unresolved"));
+
+        content_reader_script::test_game::without_script_registry();
+        apply_autonomy_colors(
+            &mut colors,
+            b"autonomy_state={id=y allowed={ custom={use_overlord_color=no} } use_overlord_color=yes}",
+            &KeyNames::default(),
+        ).unwrap();
+        assert!(colors.use_overlord_color[b"y".as_slice()]);
+        let error = apply_autonomy_colors(
+            &mut colors,
+            b"autonomy_state={id=z allowed={ custom={@flag=yes} } use_overlord_color=@flag}",
+            &KeyNames::default(),
+        ).unwrap_err();
+        assert!(error.to_string().contains("missing dispatch"));
     }
 
     #[test]

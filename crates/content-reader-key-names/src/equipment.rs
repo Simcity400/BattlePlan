@@ -722,6 +722,12 @@ impl Database {
 
     pub(crate) fn load_with_names(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Self> {
         let mut database = Self::default();
+        if let Some(tables) = engine_executable::executable_tables::current()
+            && let Err(reason) = tables.auxiliary.as_ref().and(tables.registries.as_ref())
+        {
+            database.lost = Some(reason.to_string());
+            return Ok(database);
+        }
         let paths = files(layers)?;
         let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes, native::Read, Reading)>> =
             content_reader_layers::parallel::map(&paths, |path| {

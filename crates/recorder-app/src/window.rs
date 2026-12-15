@@ -51,12 +51,19 @@ impl Gpu {
         self.surface.configure(&self.device, &self.config);
     }
 
-    fn paint(&mut self, window: &Window, ctx: &egui::Context, output: egui::FullOutput, background: egui::Color32) {
-        for (id, deltas) in &output.textures_delta.set {
-            for delta in deltas {
-                self.renderer.update_texture(&self.device, &self.queue, *id, delta);
+    fn paint(&mut self, window: &Window, ctx: &egui::Context, mut output: egui::FullOutput, background: egui::Color32) {
+        for (id, deltas) in output.textures_delta.set.drain() {
+            for delta in &deltas {
+                self.renderer.update_texture(&self.device, &self.queue, id, delta);
             }
         }
+        self.present(window, ctx, output.shapes, output.pixels_per_point, background);
+        for id in output.textures_delta.free.drain() {
+            self.renderer.free_texture(&id);
+        }
+    }
+
+    fn present(&mut self, window: &Window, ctx: &egui::Context, shapes: Vec<egui::epaint::ClippedShape>, pixels_per_point: f32, background: egui::Color32) {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -69,8 +76,8 @@ impl Gpu {
                 return;
             }
         };
-        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: output.pixels_per_point };
+        let primitives = ctx.tessellate(shapes, pixels_per_point);
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("recorder panel") });
         let extra = self.renderer.update_buffers(&self.device, &self.queue, &mut encoder, &primitives, &screen);
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -94,9 +101,6 @@ impl Gpu {
         self.queue.submit(extra.into_iter().chain([encoder.finish()]));
         window.pre_present_notify();
         self.queue.present(frame);
-        for id in &output.textures_delta.free {
-            self.renderer.free_texture(id);
-        }
     }
 }
 

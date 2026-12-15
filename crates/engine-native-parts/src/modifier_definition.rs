@@ -271,7 +271,10 @@ impl Walk {
 
 const ROWS_PER_READ: usize = 16;
 
-fn registered(position: u32, row: &[u8]) -> Result<bool, &'static str> {
+pub fn registered(position: u32, row: &[u8]) -> Result<bool, &'static str> {
+    if row.len() < STRIDE {
+        return Err("modifier definition row incomplete");
+    }
     let index = u32::from_le_bytes(row[INDEX..INDEX + 4].try_into().unwrap());
     let token = u32::from_le_bytes(row[TOKEN..TOKEN + 4].try_into().unwrap());
     match (index == position, token != 0) {

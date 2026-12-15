@@ -15,7 +15,7 @@ pub const NOT_WHOLE: &str = "A member's factory count does not fit a whole numbe
 pub const OVERFLOW: &str = "The faction's total does not fit a number the chart can show";
 pub const TERRITORY_MISSING: &str = "The faction's territory was not recorded at this hour: a member's territory, or who belongs to the faction, was not recorded";
 
-pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "With measure factories, the faction's members' factories under the chosen count, summed over its members at the hour: count free gives each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade; count built gives every built factory, damaged ones included; count topBar gives built factories less damaged ones and those given away, as the game's top bar does; with measure territory, the faction's territory under the chosen territory measure and rule, as FactionTotals sums it over its members")
+pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "With measure factories, the faction's members' factories under the chosen count, summed over its members at the hour: count free gives each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade; count built gives every built factory, damaged ones included; count topBar deducts outgoing military and civilian transfers and civilian trade and licence exports from the built total; with measure territory, the faction's territory under the chosen territory measure and rule, as FactionTotals sums it over its members")
     .label("Available Factories")
     .unit("Factories");
 
@@ -49,7 +49,7 @@ pub const RULE_PARAM: ParamSpec = ParamSpec {
 
 pub static FACTION_STRENGTH: Descriptor = Descriptor {
     name: dataset::factions::STRENGTH,
-    version: 2,
+    version: 3,
     title: "Faction strength",
     shape: Shape::Series,
     key: "The faction's recorded id, named by the faction#id row in wars.faction-names",
@@ -101,11 +101,12 @@ const TERRITORY_FIELDS: [&str; 8] = [
     "controlled_victory_points", "owned_victory_points", "controlled_area", "owned_area",
 ];
 
-const FIELDS: [&str; 17] = [
+const FIELDS: [&str; 19] = [
     "military_total_raw", "military_damaged_raw", "military_to_overlord", "military_to_others",
     "naval_total_raw", "naval_damaged_raw", "naval_to_overlord", "naval_to_others",
     "civilian_total_raw", "civilian_damaged_raw", "civilian_to_overlord", "civilian_to_others",
     "consumer_goods", "contract_payments", "special_projects", "license_imports", "trade_imports",
+    "civilian_license_exports", "civilian_trade_exports",
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -128,14 +129,16 @@ const LINKS_AT: usize = 3;
 const FACTORIES_AT: usize = 4;
 const TOTALS_AT: usize = 5;
 
-pub fn member_count(count: Count, figures: [Option<i64>; 17]) -> Result<i64, Unknown> {
+pub fn member_count(count: Count, figures: [Option<i64>; FIELDS.len()]) -> Result<i64, Unknown> {
     let group = |at: usize| Group { total_raw: figures[at], damaged_raw: figures[at + 1], to_overlord: figures[at + 2], to_others: figures[at + 3] };
     let groups = [group(0), group(4), group(8)];
-    let summed = |each: fn(Group) -> Result<i64, Unknown>| groups.into_iter().try_fold(0i64, |sum, group| sum.checked_add(each(group)?).ok_or(Unknown::NotWhole));
+    let summed = |values: [Result<i64, Unknown>; 3]| {
+        values.into_iter().try_fold(0i64, |sum, value| sum.checked_add(value?).ok_or(Unknown::NotWhole))
+    };
     match count {
         Count::Free => available(groups, [figures[12], figures[13], figures[14], figures[15], figures[16]]),
-        Count::Built => summed(built),
-        Count::TopBar => summed(top_bar),
+        Count::Built => summed(groups.map(built)),
+        Count::TopBar => summed(top_bar(groups, [figures[17], figures[18]])),
     }
 }
 
@@ -144,7 +147,7 @@ pub struct FactionStrength {
     holding: Holding,
     faction: usize,
     canonical: usize,
-    fields: [usize; 17],
+    fields: [usize; FIELDS.len()],
     count: Count,
     territory: Option<usize>,
 }

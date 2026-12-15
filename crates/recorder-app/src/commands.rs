@@ -27,17 +27,20 @@ pub struct SettingsView {
     pub settings: RecorderSettings,
     pub recordings_folder: String,
     pub folders_unread: Option<String>,
+    pub proton: bool,
     pub start_with_windows: bool,
     pub warning: Option<String>,
 }
 
 fn view(settings: RecorderSettings) -> Result<SettingsView, Fault> {
     let (folders, default, folders_unread) = shared_folders();
+    let proton = crate::worker::proton_library().is_some();
     Ok(SettingsView {
         settings,
         recordings_folder: folders.effective_recordings(&default).display().to_string(),
         folders_unread,
-        start_with_windows: startup::starts_with_windows().map_err(|error| Fault::new(Cause::Unknown, error))?,
+        proton,
+        start_with_windows: !proton && startup::starts_with_windows().map_err(|error| Fault::new(Cause::Unknown, error))?,
         warning: None,
     })
 }

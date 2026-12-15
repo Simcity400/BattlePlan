@@ -3,10 +3,10 @@ use replay_recording::control::ControlRecord;
 use serde_json::json;
 use std::{ffi::OsString, path::Path};
 
-pub(crate) const USAGE: &str =
+const USAGE: &str =
     "battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]";
 
-pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
+pub fn player_commands(args: Vec<OsString>) -> Result<(), String> {
     let Some(path) = args.first() else {
         return Err(USAGE.into());
     };
@@ -61,4 +61,39 @@ pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub fn inspect(args: &[OsString], usage: fn() -> String) -> Result<(), String> {
+    if let [path] = args {
+        return crate::replay_io::inspect(Path::new(path));
+    }
+    let (path, options) = args.split_first().ok_or_else(usage)?;
+    let (mut needle, mut hour, mut branch) = (None, None, None);
+    for pair in options.chunks(2) {
+        let [option, value] = pair else {
+            return Err(usage());
+        };
+        let value = value.to_str().ok_or_else(usage)?;
+        let slot = match option.to_str() {
+            Some("--characters") => &mut needle,
+            Some("--hour") => &mut hour,
+            Some("--branch") => &mut branch,
+            _ => return Err(usage()),
+        };
+        if slot.replace(value).is_some() {
+            return Err(usage());
+        }
+    }
+    let (Some(needle), Some(hour), Some(branch)) = (needle, hour, branch) else {
+        return Err(usage());
+    };
+    crate::replay_io::inspect_characters(
+        Path::new(path),
+        needle,
+        hour.parse()
+            .map_err(|_| "--hour requires an engine i32 hour".to_string())?,
+        branch
+            .parse()
+            .map_err(|_| "--branch requires a u64 branch id".to_string())?,
+    )
 }

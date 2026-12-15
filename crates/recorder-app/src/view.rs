@@ -874,7 +874,7 @@ impl Draw<'_> {
             let hover = format!("{}\n{}", view.recordings_folder, words::SHARED_WITH_BATTLEPLAN);
             draw.group(ui, Some("Folders"), |draw, ui| {
                 draw.row(ui, "Recordings Folder", Some(&hover), |draw, ui| {
-                    if draw.button(ui, Kind::Secondary, "Change\u{2026}", true) {
+                    if !view.proton && draw.button(ui, Kind::Secondary, "Change\u{2026}", true) {
                         draw.act(Act::SaveFolder);
                     }
                     let name = words::folder_name(&view.recordings_folder);
@@ -883,6 +883,9 @@ impl Draw<'_> {
             });
             if let Some(unread) = &view.folders_unread {
                 draw.status(ui, "folders", &words::folders_unreadable(unread), None, true);
+            }
+            if view.proton {
+                return;
             }
             draw.group(ui, Some("Start Automatically"), |draw, ui| {
                 if let Some(on) = draw.switch_row(ui, "With Windows", None, view.start_with_windows) {

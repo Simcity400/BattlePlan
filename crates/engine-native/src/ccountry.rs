@@ -3434,7 +3434,7 @@ pub const RECRUITMENT_MODIFIER_KEYS: [u32; 4] = [
     engine_executable::modifier_keys::NON_CORE_MANPOWER,
 ];
 
-const COUNTER_MODIFIER_KEYS: [u32; MOVEMENT_MODIFIER_KEYS.len()
+pub const COUNTER_MODIFIER_KEYS: [u32; MOVEMENT_MODIFIER_KEYS.len()
     + ATTACK_MODIFIER_KEYS.len()
     + AIR_MODIFIER_KEYS.len()
     + AIR_COMBAT_MODIFIER_KEYS.len()
@@ -3476,7 +3476,7 @@ const COUNTER_MODIFIER_KEYS: [u32; MOVEMENT_MODIFIER_KEYS.len()
     engine_executable::modifier_keys::ARMY_RETREAT_SPEED_FACTOR,
 ];
 
-fn counter_entries<const N: usize>(
+pub fn counter_entries<const N: usize>(
     values: &[Option<i64>; COUNTER_MODIFIER_KEYS.len()],
     keys: &[u32; N],
 ) -> [Option<i64>; N] {

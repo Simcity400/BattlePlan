@@ -246,6 +246,8 @@ pub fn main() -> ExitCode {
         Ok(Asked::Run(parsed)) => *parsed,
         Ok(Asked::Help) => {
             console::show(Stream::Out, args::USAGE);
+            #[cfg(target_os = "linux")]
+            console::show(Stream::Out, "battleplan --recorder opens BattlePlan Recorder for Steam Proton or the native Linux game preview.");
             return ExitCode::SUCCESS;
         }
         Err(why) => {

@@ -1263,6 +1263,23 @@ pub fn recorder_endpoint() -> Result<String, Failure> {
     app_agent::channel::endpoint("recorder", &[]).map_err(|why| Failure::failed("recorder.pipe", why))
 }
 
+#[cfg(target_os = "linux")]
+fn record(request: &Request) -> Reply {
+    match crate::proton::record(request) {
+        Err(error) if error.code == "recorder.unconfigured" => idle_recorder(request, || Reply::failed(error)),
+        other => other.unwrap_or_else(Reply::failed),
+    }
+}
+
+fn idle_recorder(request: &Request, start: impl FnOnce() -> Reply) -> Reply {
+    match request.command.name {
+        "record status" => Reply::ok(json!({ "recorder": "notRunning" })),
+        "record stop" => Reply::failed(Failure::unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so nothing is being recorded.")),
+        _ => start(),
+    }
+}
+
+#[cfg(windows)]
 fn record(request: &Request) -> Reply {
     let endpoint = match recorder_endpoint() {
         Ok(endpoint) => endpoint,
@@ -1274,36 +1291,28 @@ fn record(request: &Request) -> Reply {
     });
     match asked(request) {
         Ok(reply) => reply,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match request.command.name {
-            "record status" => Reply::ok(json!({ "recorder": "notRunning" })),
-            "record stop" => Reply::failed(Failure::unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so nothing is being recorded.")),
-            _ => match start_recorder() {
-                Ok(()) => asked(request).unwrap_or_else(|error| Reply::failed(Failure::unavailable("recorder.unreachable", format!("BattlePlan Recorder started but didn't answer: {error}")))),
-                Err(failure) => Reply::failed(failure),
-            },
-        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => idle_recorder(request, || match start_recorder() {
+            Ok(()) => asked(request).unwrap_or_else(|error| Reply::failed(Failure::unavailable("recorder.unreachable", format!("BattlePlan Recorder started but didn't answer: {error}")))),
+            Err(failure) => Reply::failed(failure),
+        }),
         Err(error) => Reply::failed(Failure::unavailable("recorder.unreachable", format!("BattlePlan Recorder didn't answer: {error}"))),
     }
 }
 
+#[cfg(windows)]
 fn start_recorder() -> Result<(), Failure> {
-    #[cfg(windows)]
-    {
-        let recorder = std::env::current_exe().map_err(|error| Failure::internal(error.to_string()))?.with_file_name(crate::recorder_launch::RECORDER);
-        private_std_handles();
-        crate::recorder_launch::launch(&mut crate::recorder_launch::command(&recorder)).map_err(|why| Failure::unavailable("recorder.unreachable", why))?;
-        let endpoint = recorder_endpoint()?;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            if app_agent::channel::connect(&endpoint, Duration::ZERO).is_ok() {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(200));
+    let recorder = std::env::current_exe().map_err(|error| Failure::internal(error.to_string()))?.with_file_name(crate::recorder_launch::RECORDER);
+    private_std_handles();
+    crate::recorder_launch::launch(&mut crate::recorder_launch::command(&recorder)).map_err(|why| Failure::unavailable("recorder.unreachable", why))?;
+    let endpoint = recorder_endpoint()?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if app_agent::channel::connect(&endpoint, Duration::ZERO).is_ok() {
+            return Ok(());
         }
-        Err(Failure::timeout("BattlePlan Recorder didn't open its control pipe within 20 seconds."))
+        std::thread::sleep(Duration::from_millis(200));
     }
-    #[cfg(not(windows))]
-    Err(Failure::unavailable("recorder.unreachable", "Recording runs on Windows, where the game runs."))
+    Err(Failure::timeout("BattlePlan Recorder didn't open its control pipe within 20 seconds."))
 }
 
 pub struct Executor {
@@ -1454,7 +1463,10 @@ pub fn tray_recording() -> Option<String> {
 
 fn dev_child(request: &Request) -> Reply {
     let Ok(exe) = std::env::current_exe() else { return Reply::failed(Failure::internal("this program's own path isn't known")) };
-    let mut command = std::process::Command::new(exe.with_file_name(if cfg!(windows) { "battleplan-cli.exe" } else { "battleplan-cli" }));
+    #[cfg(windows)]
+    let mut command = std::process::Command::new(exe.with_file_name("battleplan-cli.exe"));
+    #[cfg(target_os = "linux")]
+    let mut command = std::process::Command::new(exe);
     command.args(request.command.words()).args(request.list("args"));
     if request.flag("confirm") {
         command.arg("--confirm");

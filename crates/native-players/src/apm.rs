@@ -662,7 +662,7 @@ impl Fold for ApmFold {
             self.withhold(why, Dark::Blind(Arc::from(why)));
             return;
         }
-        if !commands.recorded() {
+        if !commands.orders_recorded(at.hour) {
             self.withhold(NOT_RECORDED, Dark::Blind(Arc::from(NOT_RECORDED)));
             return;
         }

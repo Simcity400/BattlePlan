@@ -12,6 +12,9 @@ doctest = false
 [dependencies]
 engine-executable.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2.workspace = true
+
 [lints]
 workspace = true
 

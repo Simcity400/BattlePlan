@@ -241,6 +241,42 @@ mod tests {
     }
 
     #[test]
+    fn recorder_oracle_missing_script_tables_keep_independent_map_definitions() {
+        use synthetic_game::Part;
+
+        content_reader_script::test_game::with(|game| {
+            game.withhold(Part::Registries, "missing dispatch")
+                .withhold(Part::Auxiliary, "missing equipment")
+        });
+        let installed = synthetic_base();
+        let folder = installed.game_dir.join("common/buildings");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("types.txt"),
+            "buildings = { dock = { is_port = yes dlc_allowed = { OR = { has_dlc = Pack } } } }",
+        ).unwrap();
+        let layers = ResolvedLayers::from_folders(&[(&installed.game_dir, &[][..])]).unwrap();
+        let products = layers.key_names().unwrap();
+        let dock = &products.buildings.as_ref().unwrap().types["dock"];
+        assert!(dock.is_port);
+        assert!(dock.dlc_allowed[0].keyword_is("or"));
+        let alternatives = dock.dlc_allowed[0].value.items().unwrap();
+        assert_eq!(alternatives[0].value.scalar().unwrap(), b"Pack");
+        use content_reader_script::trigger_keys::{ScopeStep, TriggerNames};
+        let result = TriggerNames::default().dispatch(
+            &alternatives[0],
+            |_, _| ScopeStep::NotScope,
+            |_| Ok(None::<()>),
+        ).err().unwrap();
+        assert!(result.contains("missing dispatch"), "{result}");
+        let equipment = Database::shared(&layers).unwrap();
+        assert!(equipment.lost.as_deref().unwrap().contains("missing equipment"));
+        assert!(Database::load_complete(&layers).unwrap_err().to_string().contains("missing equipment"));
+        let effect = content_reader_script::effect_keys::read_body(b"if = { }", &products).unwrap_err();
+        assert!(effect.contains("missing dispatch"), "{effect}");
+    }
+
+    #[test]
     fn names_read_at_once_equal_names_read_in_turn() {
         content_reader_script::test_game::enter();
         let installed = synthetic_base();

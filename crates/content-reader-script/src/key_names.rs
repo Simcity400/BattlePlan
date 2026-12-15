@@ -35,6 +35,7 @@ pub enum Point {
 pub enum Load {
     Conditional,
     Coded(u32, Reader),
+    Group,
     Scope,
     OneValue,
     Invalid,
@@ -44,7 +45,7 @@ pub enum Load {
 impl Load {
     pub fn adds_child(&self) -> Option<bool> {
         match self {
-            Self::Coded(..) | Self::Scope | Self::OneValue => Some(true),
+            Self::Coded(..) | Self::Group | Self::Scope | Self::OneValue => Some(true),
             Self::Conditional | Self::Invalid => Some(false),
             Self::Unknown(_) => None,
         }
@@ -197,7 +198,14 @@ pub(crate) fn load_key_with(names: Option<&KeyNames>, field: &Field<'_>, keyword
     if matches!(keyword, Some(b"else" | b"else_if")) {
         return Load::Conditional;
     }
-    if let Some(token) = keyword.and_then(trigger_keys::registered_trigger) {
+    let withheld = native::missing_dispatch();
+    if withheld.is_some() {
+        match keyword {
+            Some(b"if") => return Load::Conditional,
+            Some(b"or" | b"and" | b"not" | b"hidden_trigger") => return Load::Group,
+            _ => {}
+        }
+    } else if let Some(token) = keyword.and_then(trigger_keys::registered_trigger) {
         return Load::Coded(
             token,
             trigger_keys::trigger_class(token)
@@ -217,6 +225,9 @@ pub(crate) fn load_key_with(names: Option<&KeyNames>, field: &Field<'_>, keyword
             ScopeStep::NotScope => {}
             ScopeStep::Unknown(why) => unless_scope = Some(why),
         }
+    }
+    if let Some(reason) = withheld {
+        return Load::Unknown(reason.to_string());
     }
     if let Some(keyword) = keyword {
         let count = match names {

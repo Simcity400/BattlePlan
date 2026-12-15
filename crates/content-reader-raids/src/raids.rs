@@ -883,6 +883,9 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
 }
 
 fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
+    if let Some(reason) = content_reader_script::native::missing_dispatch() {
+        return unavailable_types(layers, &reason.to_string());
+    }
     let database = crate::equipment::Database::shared(layers)?;
     let types: std::collections::BTreeSet<Vec<u8>> = database
         .equipment
@@ -924,6 +927,43 @@ fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
     misreads.append(&mut catalog.misreads);
     catalog.misreads = misreads;
     resolve_launch_buildings(&mut catalog, &crate::buildings::read(layers)?);
+    Ok(catalog)
+}
+
+fn unavailable_types(layers: &ResolvedLayers, reason: &str) -> io::Result<Catalog> {
+    use content_reader_script::native::{self, Shape};
+
+    let mut catalog = Catalog::default();
+    let mut seen = std::collections::BTreeSet::new();
+    for path in content_reader_layers::script_files::trigger_files(layers, RAIDS_DIR)? {
+        let document = native::read(
+            &path.read(layers)?,
+            native::Mode::KeepMark,
+            native::Top::File(false),
+            None,
+            &mut |inside, field| {
+                if !inside && field.keyword_is("types") && field.opens() {
+                    Shape::Object(true)
+                } else {
+                    Shape::SkipIfOpen
+                }
+            },
+        );
+        for root in all(&document.items, "types") {
+            for item in root.items().unwrap_or_default() {
+                let name = key_str(item, "raid types")?;
+                if seen.insert(name.to_ascii_lowercase()) {
+                    catalog.unsupported.push((name.to_owned(), reason.to_owned()));
+                    catalog.uncertain.push(UncertainType {
+                        name: name.to_owned(),
+                        kind: crate::DiagnosticKind::Unsupported,
+                        reason: reason.to_owned(),
+                        declarations: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
     Ok(catalog)
 }
 

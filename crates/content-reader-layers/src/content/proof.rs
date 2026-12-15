@@ -45,10 +45,11 @@ pub fn candidate(
     let mut stats = HashStats::default();
     let result = (|| {
         let executable = match GameExecutable::find(&game_dir) {
-            Some(GameExecutable::Windows(executable)) => {
+            Some(executable) => {
+                let executable = executable.into_path();
                 (cache.file(&executable, &mut stats)? == identity.exe_hash).then_some(executable)
             }
-            Some(GameExecutable::Native(_)) | None => None,
+            None => None,
         };
         let game = match game_layers(&game_dir, coverage, &mut cache, &mut stats) {
             Ok((below, above, hash)) if hash == identity.vanilla_hash => Ok((below, above)),

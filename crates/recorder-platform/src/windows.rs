@@ -82,11 +82,20 @@ pub fn game_processes_named(name: &str) -> Result<Vec<GameProcess>, String> {
 
 fn visit_named_processes(
     name: &str,
-    mut on_match: impl FnMut(GameProcess, &[Thread]),
+    on_match: impl FnMut(GameProcess, &[Thread]),
 ) -> Result<(), String> {
     let listing = system_processes()?;
-    let bytes_len = listing.len() * size_of::<u64>();
-    let base = listing.as_ptr().cast::<u8>();
+    visit_listing(&listing, name, on_match);
+    Ok(())
+}
+
+fn visit_listing(
+    listing: &[u64],
+    name: &str,
+    mut on_match: impl FnMut(GameProcess, &[Thread]),
+) {
+    let bytes_len = size_of_val(listing);
+    let base = listing.as_ptr();
     let mut offset = 0usize;
     loop {
         let Some(header_end) = offset.checked_add(size_of::<SYSTEM_PROCESS_INFORMATION>()) else {
@@ -95,54 +104,32 @@ fn visit_named_processes(
         if header_end > bytes_len {
             break;
         }
-        // SAFETY: offset < header_end <= bytes_len, so base.add(offset) stays within listing.
-        #[expect(clippy::cast_ptr_alignment, reason = "is_aligned is checked before the pointer is dereferenced")]
-        let header_ptr = unsafe { base.add(offset) }.cast::<SYSTEM_PROCESS_INFORMATION>();
-        if !header_ptr.is_aligned() {
-            break;
-        }
-        // SAFETY: header_ptr is aligned and offset..header_end lies within the OS-owned listing.
-        let entry = unsafe { &*header_ptr };
+        // Wine packs the next header immediately after the preceding UTF-16 name.
+        // SAFETY: offset..header_end is in the listing. The header contains only integers and raw pointers.
+        let entry = unsafe { base.byte_add(offset).cast::<SYSTEM_PROCESS_INFORMATION>().read_unaligned() };
         let image = &entry.ImageName;
-        if !image.Buffer.is_null()
+        let length = usize::from(image.Length);
+        if let Some(start) = image.Buffer.addr().checked_sub(base.addr())
+            && start <= bytes_len && length <= bytes_len - start && length.is_multiple_of(2)
             && image.Buffer.is_aligned()
-            // SAFETY: NtQuerySystemInformation populated ImageName.Buffer with ImageName.Length bytes of UTF-16 inside listing.
+            // SAFETY: the aligned UTF-16 range is within the listing, borrowed for this comparison.
             && OsString::from_wide(unsafe {
-                std::slice::from_raw_parts(image.Buffer, usize::from(image.Length) / 2)
+                std::slice::from_raw_parts(base.byte_add(start).cast::<u16>(), length / 2)
             })
             .to_string_lossy()
             .eq_ignore_ascii_case(name)
         {
             let count = entry.NumberOfThreads as usize;
-            let raw_threads = if count == 0 {
-                &[]
-            } else {
-                let Some(threads_bytes) = count.checked_mul(size_of::<SYSTEM_THREAD_INFORMATION>())
-                else {
-                    break;
-                };
-                let Some(threads_end) = header_end.checked_add(threads_bytes) else {
-                    break;
-                };
-                if threads_end > bytes_len {
-                    break;
-                }
-                // SAFETY: header_end <= threads_end <= bytes_len, derived directly from base so
-                // provenance spans the full listing buffer rather than narrowing through entry.
-                #[expect(clippy::cast_ptr_alignment, reason = "is_aligned is checked before the pointer is dereferenced")]
-                let threads_ptr =
-                    unsafe { base.add(header_end) }.cast::<SYSTEM_THREAD_INFORMATION>();
-                if !threads_ptr.is_aligned() {
-                    break;
-                }
-                // SAFETY: threads_ptr is aligned, disjoint from entry, and header_end..threads_end lies within listing.
-                unsafe { std::slice::from_raw_parts(threads_ptr, count) }
-            };
-            let threads: Vec<Thread> = raw_threads
-                .iter()
-                .map(|thread| Thread {
-                    state: thread.ThreadState,
-                    wait_reason: thread.WaitReason,
+            if count > (bytes_len - header_end) / size_of::<SYSTEM_THREAD_INFORMATION>() {
+                break;
+            }
+            let threads: Vec<Thread> = (0..count)
+                .map(|index| {
+                    // SAFETY: all count thread records fit after the header, with the same possible misalignment.
+                    let thread = unsafe {
+                        base.byte_add(header_end).cast::<SYSTEM_THREAD_INFORMATION>().add(index).read_unaligned()
+                    };
+                    Thread { state: thread.ThreadState, wait_reason: thread.WaitReason }
                 })
                 .collect();
             let pid = entry.UniqueProcessId as usize as u32;
@@ -162,7 +149,6 @@ fn visit_named_processes(
         };
         offset = next;
     }
-    Ok(())
 }
 
 fn system_processes() -> Result<Vec<u64>, String> {
@@ -624,14 +610,44 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_process_opens_only_while_it_has_the_selected_start_time() {
+    fn recorder_oracle_wine_can_pack_the_next_process_after_a_utf16_terminator() {
+        let pid = std::process::id();
+        let name = "recorder-oracle.exe";
+        let image = wide(OsStr::new(name));
+        let offset = size_of::<SYSTEM_PROCESS_INFORMATION>() + size_of::<u16>();
+        let thread = offset + size_of::<SYSTEM_PROCESS_INFORMATION>();
+        let name_at = thread + size_of::<SYSTEM_THREAD_INFORMATION>();
+        let bytes = name_at + image.len() * 2;
+        let mut listing = vec![0_u64; bytes.div_ceil(size_of::<u64>())];
+        listing[0] = offset as u64;
+        let mut entry = SYSTEM_PROCESS_INFORMATION {
+            UniqueProcessId: pid as usize as HANDLE,
+            NumberOfThreads: 1,
+            ..Default::default()
+        };
+        let base = listing.as_mut_ptr();
+        entry.ImageName.Buffer = base.wrapping_byte_add(name_at).cast();
+        entry.ImageName.Length = (name.len() * 2) as u16;
+        // SAFETY: the header fits before the zero-initialized thread and the name fits in the aligned tail.
+        unsafe {
+            ptr::copy_nonoverlapping(image.as_ptr(), entry.ImageName.Buffer, image.len());
+            base.byte_add(offset).cast::<SYSTEM_PROCESS_INFORMATION>().write_unaligned(entry);
+        }
+        let mut found = Vec::new();
+        visit_listing(&listing, name, |game, threads| found.push((game.pid, threads.len())));
+        assert_eq!(found, [(pid, 1)]);
+    }
+
+    #[test]
+    fn recorder_oracle_a_selected_process_opens_only_while_it_has_the_selected_start_time() {
         let pid = std::process::id();
         let start_time = Process::open(pid, false).unwrap().start_time;
-        let selected = GameProcess {
-            pid,
-            start_time,
-            state: crate::games::ProcessState::Running,
-        };
+        let image = std::env::current_exe().unwrap();
+        let name = image.file_name().unwrap().to_str().unwrap();
+        let selected = game_processes_named(name).unwrap().into_iter().find(|game| game.pid == pid)
+            .unwrap_or_else(|| panic!("the recorder could not find its own process {name} ({pid})"));
+        assert_eq!(selected.state, crate::games::ProcessState::Running);
+        assert_eq!(selected.start_time, start_time, "the process listing and the opened handle must agree");
         let opened = Process::open_selected(&selected, false).unwrap();
         assert_eq!(opened.map(|process| process.start_time), Some(start_time));
         for start_time in [start_time - 1, start_time + 1] {

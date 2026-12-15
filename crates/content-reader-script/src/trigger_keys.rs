@@ -644,7 +644,8 @@ impl CountTriggerNames {
                     String::from_utf8_lossy(text)
                 )
             })?;
-            is_equipment_count_category(*categories, *REGISTERED_TRIGGERS, &folded)
+            let triggers = REGISTERED_TRIGGERS.get().map_err(ToString::to_string)?;
+            is_equipment_count_category(*categories, *triggers, &folded)
                 .then_some(CountKind::Equipment)
         })
     }
@@ -728,7 +729,7 @@ pub fn dispatch<C, T>(
     dispatch_with_error(key, scope, count, scripted)
 }
 
-pub fn dispatch_with_error<C, T, E>(
+pub fn dispatch_with_error<C, T, E: From<String>>(
     key: Key<'_>,
     scope: impl FnOnce(&[u8], bool) -> ScopeStep<E>,
     count: impl FnOnce(&[u8]) -> Result<Option<C>, E>,
@@ -738,6 +739,9 @@ pub fn dispatch_with_error<C, T, E>(
         dispatch,
         unless_scope,
     };
+    if key.keyword.is_some() && let Some(reason) = crate::native::missing_dispatch() {
+        return Err(reason.to_string().into());
+    }
     if key.keyword.and_then(registered_trigger).is_some() {
         return Ok(dispatched(Dispatch::Coded, None));
     }

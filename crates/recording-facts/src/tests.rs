@@ -199,10 +199,38 @@ fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by
     let path = root.join("common/factions/templates/a.txt");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "zz_pact = { name = ZZ_PACT visible = { always = yes } }").unwrap();
+    for (file, text) in [
+        ("common/ideologies/zz.txt", "ideologies = { zz_first = { } zz_second = { color = { 21 42 63 } } }"),
+        ("common/terrain/zz.txt", "categories = { zz_water = { minimum_seazone_dominance = 25 } }"),
+        ("map/strategicregions/zz.txt", "strategic_region = { id = 7 name = ZZ_SEA provinces = { 1 } }"),
+        ("map/default.map", "definitions = d.csv provinces = p terrain = t rivers = r heightmap = h tree_definition = td"),
+        ("map/d.csv", "0;0;0;0;land;false;unknown;0\n1;2;3;4;sea;false;zz_water;0\n"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
     let held = |tables| Held { layers: std::sync::Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap()), tables, localisation: None };
     let on_worker = |held: Held| std::thread::spawn(move || crate::definitions::Decoded::default().faction_template(&held, "zz_pact", &mut |_| Ok(None))).join();
     let read = on_worker(held(Some(content_reader_script::test_game::tables())));
     let without = on_worker(held(None));
+    let declarations = std::thread::spawn({
+        use engine_executable::executable_tables::synthetic;
+        let words = synthetic::keyword_table(vec![(1, "ideologies"), (2, "strategic_region")], vec![], false);
+        let held = held(Some(synthetic::Parts::empty().keywords(words).assemble()));
+        move || {
+            let decoded = crate::definitions::Decoded::default();
+            let group = decoded.ideology(&held, "zz_second").unwrap().unwrap();
+            assert_eq!((group.order, group.color), (1, Ok([21, 42, 63])));
+            let region = decoded.strategic_region(&held, 7).unwrap().unwrap();
+            assert_eq!(region.name_key, "ZZ_SEA");
+            assert_eq!(region.sea, Ok(true));
+            assert_eq!(decoded.terrain(&held, "zz_water").unwrap().unwrap().minimum_seazone_dominance, 2_500_000);
+            let template = decoded.faction_template(&held, "zz_pact", &mut |_| Ok(None));
+            assert!(template.is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES)));
+        }
+    })
+    .join();
     let loaders = std::thread::spawn({
         let held = held(None);
         move || {
@@ -223,6 +251,7 @@ fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by
     })
     .join();
     std::fs::remove_dir_all(&root).unwrap();
+    declarations.expect("static declarations need only the recorded keywords, scripted templates still require dispatch");
     let loaders = loaders.expect("every definition loader without the recording's registries refuses, never a panic");
     let unnamed: Vec<_> = loaders.iter().filter(|(_, read)| !read.as_ref().is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES))).collect();
     assert!(unnamed.is_empty(), "these loaders read without the recording's registries instead of refusing by name: {unnamed:?}");

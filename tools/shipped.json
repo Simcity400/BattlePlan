@@ -30,6 +30,18 @@
   },
   "shared": [
     {
+      "what": "the Proton battleplan.exe",
+      "entries": {"linux-deb-amd64": "usr/lib/battleplan/proton/battleplan.exe", "linux-appimage-x86_64": "usr/lib/battleplan/proton/battleplan.exe"}
+    },
+    {
+      "what": "the Proton battleplan-recorder.exe",
+      "entries": {"linux-deb-amd64": "usr/lib/battleplan/proton/battleplan-recorder.exe", "linux-appimage-x86_64": "usr/lib/battleplan/proton/battleplan-recorder.exe"}
+    },
+    {
+      "what": "the Proton collector.dll",
+      "entries": {"linux-deb-amd64": "usr/lib/battleplan/proton/collector.dll", "linux-appimage-x86_64": "usr/lib/battleplan/proton/collector.dll"}
+    },
+    {
       "what": "the replay executable",
       "entries": {"linux-deb-amd64": "usr/lib/battleplan/battleplan", "linux-appimage-x86_64": "usr/lib/battleplan/battleplan"}
     },

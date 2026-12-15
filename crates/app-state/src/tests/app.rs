@@ -1065,6 +1065,19 @@ fn folder_check(effects: &[AppEffect]) -> Option<(Token, crate::settings::Folder
 }
 
 #[test]
+fn opening_a_replay_waits_for_the_detected_game_folders_before_creating_the_map() {
+    let mut app = start();
+    let mut detected = app.settings().value().clone();
+    detected.folders.game = Some(PathBuf::from("/games/hearts"));
+    detected.folders.user = Some(PathBuf::from("/games/profile"));
+    let pending = app.step(AppEvent::Settings(detected)).effects();
+    open(&mut app, 0);
+    assert!(app.map().closed(), "the recording opened before its folders were checked");
+    let effects = checked(&mut app, pending);
+    assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Map(_, crate::map::MapEffect::Create { .. }))));
+}
+
+#[test]
 fn a_folder_setting_is_taken_only_after_its_check_and_a_refused_one_is_named_and_not_saved() {
     use crate::settings::Folders;
     let (mut app, _) = started(PathSyntax::Unix, Folders::default());

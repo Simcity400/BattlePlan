@@ -144,7 +144,7 @@ const COLUMNS: [ColumnDef; 15] = [
     ColumnDef {
         key: FACTORIES_TOPBAR,
         toggle: SHOW_FACTORIES_TOPBAR,
-        hint: "Factories counted in the game's top bar: built less damaged and given away.",
+        hint: "The game's factory total after military and civilian transfers and income from trade and licences are deducted.",
     },
     ColumnDef {
         key: PRODUCED.key,

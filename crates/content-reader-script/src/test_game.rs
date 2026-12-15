@@ -302,6 +302,10 @@ pub fn enter() -> Tables {
     tables
 }
 
+pub fn without_script_registry() -> Tables {
+    with(|game| game.withhold(synthetic_game::Part::Registries, "missing dispatch"))
+}
+
 pub fn enter_viewer() -> Tables {
     use crate::scope::ScopeKind::{Character, Combat, Country};
     use crate::trigger_keys::Reader;

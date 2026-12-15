@@ -14,7 +14,7 @@
   <a href="https://github.com/Simcity400/BattlePlan/issues">Issues</a>
 </p>
 
-BattlePlan records your Hearts of Iron IV campaign while you play, then replays it in a Windows desktop app. Scrub to any hour, follow the front on a map drawn the way the game draws it, and dig into a campaign's military, economic and political history in a dashboard you arrange yourself.
+BattlePlan records your Hearts of Iron IV campaign while you play, then replays it in a desktop app on Windows or Linux. Scrub to any hour, follow the front on a map drawn the way the game draws it, and dig into a campaign's military, economic and political history in a dashboard you arrange yourself.
 
 ## What you get
 
@@ -30,12 +30,12 @@ BattlePlan records your Hearts of Iron IV campaign while you play, then replays 
 - **Performance and storage.** Recording adds work at high game speeds. The slowdown and recording size depend on your hardware, campaign length and mods.
 - **Recording compatibility.** Format 1 is the first released format. Later releases open these recordings using their recorded facts, even after a game or mod update. BattlePlan may refresh the analytics the first time you open a recording after an update. Campaigns from earlier development formats need a new recording.
 - **Multiplayer Compatibility** The recorder does work in multiplayer games. Please note that it cannot be played back while recording.
-- **Platforms.** Record on Windows. Watch replays on Windows or Linux.
+- **Platforms.** Watch replays on Windows or Linux. Linux recording supports the Windows game through Steam Proton and a limited preview for the native Linux game.
 
 
 ## Install
 
-[Download BattlePlan](https://github.com/Simcity400/BattlePlan/releases) for Windows or Linux. Linux packages include the replay app and command line. The Windows installer adds `battleplan-cli` to your PATH and installs two apps.
+[Download BattlePlan](https://github.com/Simcity400/BattlePlan/releases) for Windows or Linux. The Debian package and AppImage include the replay app, command line and recorder. The Windows installer adds `battleplan-cli` to your PATH and installs two apps.
 
 - **BattlePlan**: the replay app, with the campaign map and the dashboard.
 - **BattlePlan Recorder**: a small tray app that records while you play.
@@ -64,16 +64,42 @@ flowchart LR
 
 ## Record a campaign
 
+### On Linux
+
+Choose your game, user folder and recordings folder in BattlePlan. Recordings default to `$XDG_DATA_HOME/battleplan/captures`, usually `~/.local/share/battleplan/captures`. Choose **Open BattlePlan Recorder** in the desktop shortcut menu or run `battleplan --recorder`. For the AppImage, use its filename in place of `battleplan` or `battleplan-cli`. Open **Campaigns** in the Linux app to watch the result.
+
+#### Native Linux game preview
+
+1. Start the native game once from Steam. Set the language and mod playset, then exit the game and keep Steam running.
+2. Open BattlePlan Recorder and confirm the launch. Load a campaign in the game it opens. The recorder reads this child process with your ordinary Linux permissions.
+3. Use `battleplan-cli record status` to check that the recorder has captured the first hour. Open the recorder again to stop and save, or exit the game.
+
+The preview targets the x86-64 Linux build of Operation Postern 1.20.2. It records players, country identities, politics, national focuses, experience, command power, fuel stocks and consumers, research slots and progress, technology, factions, wars, world tension, buildings, resources, factory totals, production lines, stockpiles, territory, cores and claims, weather and game scores. It also captures special project programs, scientist assignments, facility map flags and breakthrough points.
+
+At country level, BattlePlan records the ordered lists of owned, controlled and core states, the first division and the pride of the fleet reference. It reads the game's recruitment, movement, attack, air combat, naval detection and mine effect modifiers when available.
+
+Military coverage includes division templates and garrison selections, equipment and manpower, division movement and panel stats, province unit order, land battles, army orders, fleets, ships, naval bases, naval battle participants, supply hub motorization and floating harbor deployments. The recorder also reads air bases, carrier ownership, wings and transfers, theatres, aces, regional missions, regional air power, spotting, combat records and air statistics. It tracks which countries contribute to each side through their diplomatic relations.
+
+Some research entries show a technology ID when the name is unavailable. Completion estimates depend on which modifiers were recorded. BattlePlan samples pause and speed changes between updates. The clock shows partial coverage. Player orders, eAPM, detailed naval results, production modifiers and some other game tables are unavailable. If the game advances during capture, the recorder can miss hours. The recording marks those gaps. Use Steam Proton for the full Windows collector.
+
+#### Steam Proton
+
+1. In Steam, open **Hearts of Iron IV → Properties → Compatibility**, enable the compatibility tool and select Proton. Steam downloads the Windows build of the game.
+2. Choose the language and mod playset in the Paradox launcher, then load a campaign. BattlePlan looks for the game's Proton prefix in the same Steam library.
+3. Open BattlePlan Recorder. Its **Open BattlePlan** button launches the Windows app through Proton.
+
+The first recording checks the game, DLC and mod files. Wait for the recorder to show that it's recording before advancing the game clock. If your desktop hides tray icons, run `battleplan --recorder` again to reopen the panel.
+
 ### With BattlePlan Recorder
 
-The replay app starts it for you. You can also run `battleplan-recorder.exe` on its own, or have it start with Windows.
+On Windows the replay app starts it for you. You can also run `battleplan-recorder.exe` on its own, or have it start with Windows.
 
 1. Start the game.
 2. Click the tray icon, then press **Record**, or turn on automatic recording for this campaign or for every campaign.
 3. Play normally. Closing the panel or the replay app doesn't stop recording.
 4. Press **Stop**, then **Save** to publish the replay or **Discard** to throw away the current campaign's session. With **Auto save** on, quitting the game saves automatically; otherwise the campaign waits under **Not saved yet**.
 
-Recordings go to `%LOCALAPPDATA%\BattlePlan\captures` by default, which is also the replay app's library. Later sessions of the same campaign continue the same file. Choose **Next time it loads: New file** to start a fresh one.
+On Windows, recordings go to `%LOCALAPPDATA%\BattlePlan\captures` by default, which is also the replay app's library. Later sessions of the same campaign continue the same file. Choose **Next time it loads: New file** to start a fresh one.
 
 ### With the command line
 
@@ -85,7 +111,9 @@ For development, `battleplan-cli dev record` records standalone into one folder 
 battleplan-cli dev record --once --out <capture folder> --user-dir <Paradox user folder> --confirm
 ```
 
-With `--once`, quitting the game finishes the recording. Without it, the recorder waits for the next game. Press Ctrl+C to stop, or run `battleplan-cli dev detach --out <capture folder>` from another terminal. It refuses to start while BattlePlan Recorder is recording.
+For the Windows game, including Proton, start the game first. With `--once`, quitting the game finishes the recording. Without it, the recorder waits for the next game. Press Ctrl+C to stop. The standalone recorder refuses to start while the tray app is recording.
+
+For the native Linux game, `dev record` launches one game and saves when it exits. Use `--game-dir <installation>` to choose a native installation or `--continue-last-save` to load the last campaign. Run `battleplan-cli dev detach --out <capture folder>` from another terminal to stop and save on either platform.
 
 ## Use BattlePlan from AI agents and scripts
 
@@ -151,12 +179,16 @@ Tooltips and drill-downs show the detail behind each value.
 battleplan-cli dev inspect <replay>                                     # identity, branches, hours, gaps, coverage
 battleplan-cli dev metrics <replay> <branch> <first hour> <last hour>   # recorded capture timings
 battleplan-cli dev sizes <replay> [--json]                              # size by table
-battleplan-cli dev derived <replay> --game-dir <game> --user-dir <user> # check playback calculations
+battleplan-cli dev derived <replay> --game-dir <game> --user-dir <user> # check playback calculations on Windows
 ```
 
 - If a recording didn't finish cleanly, its session folder is kept. Once the game has exited, `battleplan-cli dev finalize <session folder> --out <capture folder>` recovers the readable part.
 
 ## Build from source
+
+On Ubuntu 24.04, run `tools/linux-setup.sh`, then `python3 tools/cargo.py build -p app-shell --bin battleplan`. For Proton recording, put the matching Windows x64 builds of `battleplan.exe`, `battleplan-recorder.exe` and `collector.dll` in a `proton` directory beside the Linux executable. The release workflow does this for both Linux packages.
+
+On Windows, build the desktop app, CLI, recorder and collector together.
 
 ```powershell
 python tools/cargo.py build -p app-shell -p battleplan-cli -p recorder-app -p collector

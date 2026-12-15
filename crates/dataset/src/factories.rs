@@ -115,7 +115,7 @@ macro_rules! factory_columns {
             $(
                 ColumnSpec::new(concat!($group, ".built"), CellKind::Value, "Factories of the group built, damaged ones included").label(DASH).unit("Factories"),
                 ColumnSpec::new(concat!($group, ".available"), CellKind::Value, "Factories of the group left after damage, factories given away and, for civilian, consumer goods, trade, projects, licences and contracts").label(DASH).unit("Factories"),
-                ColumnSpec::new(concat!($group, ".top-bar"), CellKind::Value, "The top bar's count for the group: built less damaged and given away").label(DASH).unit("Factories"),
+                ColumnSpec::new(concat!($group, ".top-bar"), CellKind::Value, "The group's contribution to the top bar, which deducts military and civilian transfers and civilian trade and licence exports").label(DASH).unit("Factories"),
                 ColumnSpec::new(concat!($group, ".damaged"), CellKind::Value, "Factories of the group damaged").label(DASH).unit("Factories"),
             )*
             ColumnSpec::new("all.built", CellKind::Value, "Factories of every group built").label("Factories").unit("Factories"),
@@ -152,7 +152,7 @@ macro_rules! factory_columns {
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 2,
+    version: 3,
     title: "Factories by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each count of each set of factory types by (slot << 32) | part: the counts of every group together are parts 0 (built), 1 (available) and 2 (top-bar); each other set follows in FACTORY_TYPES order, three parts each from part 3; every set's damaged and undamaged (built less damaged) counts follow the other columns, the groups' own damaged counts beside their other counts; each set's received factories follow, as parts 21 to 27 in FACTORY_TYPES order, then each group's available and top bar counts less what it received, as parts 28 to 33",
@@ -163,12 +163,13 @@ pub static FACTORIES: Descriptor = Descriptor {
     missing: "A count the recording does not hold is not recorded; a total over groups is not recorded when any group is not",
 };
 
-const FIELDS: [&str; 23] = [
+const FIELDS: [&str; 25] = [
     "military_total_raw", "military_damaged_raw", "military_to_overlord", "military_to_others",
     "naval_total_raw", "naval_damaged_raw", "naval_to_overlord", "naval_to_others",
     "civilian_total_raw", "civilian_damaged_raw", "civilian_to_overlord", "civilian_to_others",
     "consumer_goods", "contract_payments", "special_projects", "license_imports", "trade_imports",
     "military_from_subjects", "military_from_others", "naval_from_subjects", "naval_from_others", "civilian_from_subjects", "civilian_from_others",
+    "civilian_license_exports", "civilian_trade_exports",
 ];
 const RECEIVED_FIELDS: usize = 17;
 
@@ -195,37 +196,38 @@ fn missing_reason(missing: Missing) -> &'static str {
     }
 }
 
-pub(crate) type Reading = [Option<i64>; 23];
+pub(crate) type Reading = [Option<i64>; FIELDS.len()];
 pub(crate) type Counts = [Result<i64, Missing>; COUNTS];
 
 fn sum(values: impl IntoIterator<Item = Result<i64, Missing>>) -> Result<i64, Missing> {
     values.into_iter().try_fold(0i64, |sum, value| sum.checked_add(value?).ok_or(Missing::NotWhole))
 }
 
-fn group_count(reading: &Reading, group: usize, mode: usize) -> Result<i64, Missing> {
-    use game_model::factories as rule;
-    let [total_raw, damaged_raw, to_overlord, to_others] = [0, 1, 2, 3].map(|i| reading[group * 4 + i]);
-    let counts = rule::Group { total_raw, damaged_raw, to_overlord, to_others };
-    match mode {
-        0 => rule::built(counts),
-        1 if group == 2 => rule::civilian_available(counts, std::array::from_fn(|i| reading[12 + i])),
-        1 | 2 => rule::top_bar(counts),
-        _ => rule::damaged(counts),
-    }
-}
-
 pub(crate) fn counts(reading: &Reading) -> Counts {
+    use game_model::factories as rule;
+
+    let groups = [0, 4, 8].map(|at| rule::Group {
+        total_raw: reading[at],
+        damaged_raw: reading[at + 1],
+        to_overlord: reading[at + 2],
+        to_others: reading[at + 3],
+    });
+    let top_bar = rule::top_bar(groups, [reading[23], reading[24]]);
     let mut out = [Err(Missing::NotRecorded); COUNTS];
-    for group in 0..3 {
-        for mode in 0..GROUP_FIGURES {
-            out[group * GROUP_FIGURES + mode] = group_count(reading, group, mode);
-        }
+    for (index, group) in groups.into_iter().enumerate() {
+        let available = if index == 2 {
+            rule::civilian_available(group, std::array::from_fn(|i| reading[12 + i]))
+        } else {
+            rule::available_group(group)
+        };
+        let start = index * GROUP_FIGURES;
+        out[start..start + GROUP_FIGURES].copy_from_slice(&[rule::built(group), available, top_bar[index], rule::damaged(group)]);
     }
     for (types, (_, groups)) in FACTORY_TYPES.iter().enumerate().skip(3) {
         for mode in 0..MODES {
-            out[count_at(types, mode)] = sum(groups.iter().map(|&group| group_count(reading, group, mode)));
+            out[count_at(types, mode)] = sum(groups.iter().map(|&group| out[count_at(group, mode)]));
         }
-        out[hurt_at(types).0] = sum(groups.iter().map(|&group| group_count(reading, group, 3)));
+        out[hurt_at(types).0] = sum(groups.iter().map(|&group| out[hurt_at(group).0]));
     }
     for types in 0..FACTORY_TYPES.len() {
         let (hurt, intact) = hurt_at(types);
@@ -294,7 +296,7 @@ pub struct Factories {
     columns: Vec<Column>,
     shown: Shown<u32>,
     readings: HashMap<u32, Counts>,
-    fields: [usize; 23],
+    fields: [usize; FIELDS.len()],
     refused: bool,
     unplaced: Option<(u32, Option<Reason>)>,
     seen: u64,

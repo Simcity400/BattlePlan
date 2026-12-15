@@ -3,6 +3,8 @@ mod fingerprint;
 mod generated;
 mod image;
 mod locate;
+#[cfg(target_os = "linux")]
+pub mod linux;
 
 pub use image::{Image, OwnedImage};
 pub use locate::{Located, Summary};

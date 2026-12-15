@@ -406,6 +406,9 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
         }
+        if worker::proton_library().is_some() {
+            return;
+        }
         let (service, host) = (Arc::clone(&self.service), self.host.clone());
         let spawned = std::thread::Builder::new().name("update start".into()).spawn(move || {
             let publisher = host.clone();
@@ -596,7 +599,9 @@ fn main() {
         }
         return;
     };
-    startup::mark_start_with_windows();
+    if worker::proton_library().is_none() {
+        startup::mark_start_with_windows();
+    }
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
     // SAFETY: raises only this thread, which owns the tray icon and the panel and otherwise sleeps.
     if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) } == 0 {

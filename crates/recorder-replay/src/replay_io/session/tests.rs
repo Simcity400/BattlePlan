@@ -644,6 +644,8 @@ fn recorder_oracle_a_discard_without_a_checkpoint_only_removes_its_own_recording
     fs::rename(&path, &earlier).unwrap();
     fs::rename(&own, &path).unwrap();
     let writer = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    #[cfg(target_os = "linux")]
+    writer.try_lock().unwrap();
     assert!(reconcile_session(&session, &target).is_err());
     assert!(path.exists());
     assert_eq!(noted_discards(&session).unwrap(), [campaign()]);
