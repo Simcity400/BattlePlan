@@ -782,6 +782,7 @@ impl OnDemand {
                 continue;
             }
             // Find the highest unindexed file <= idx whose raw bytes contain `name`.
+            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let scan_indices: Vec<usize> = (0..=idx).collect();
             let hits: Vec<bool> = content_reader_layers::parallel::map(&scan_indices, |&i| {
                 if let Some(f) = self.load_cached_index(i) {
@@ -795,6 +796,7 @@ impl OnDemand {
                 };
                 contains_bytes(&bytes, name)
             });
+            let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
             let floor = hits.iter().rposition(|&h| h).unwrap_or(0);
             let to_index: Vec<usize> = {
                 let guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
@@ -806,6 +808,21 @@ impl OnDemand {
                 let _ = content_reader_layers::parallel::map(&to_index, |&i| {
                     let _ = self.index_at(i);
                 });
+            }
+            if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
+                let total = t0.elapsed().as_secs_f64() * 1000.0;
+                if total >= 5.0 {
+                    eprintln!(
+                        "[PROF sloc-locate] {:.1}ms (scan={:.1}ms index={:.1}ms) floor={} idx={} to_index={} name={}",
+                        total,
+                        t1.duration_since(t0).as_secs_f64() * 1000.0,
+                        t1.elapsed().as_secs_f64() * 1000.0,
+                        floor,
+                        idx,
+                        to_index.len(),
+                        String::from_utf8_lossy(name),
+                    );
+                }
             }
             for i in (floor..=idx).rev() {
                 let Some(file) = self.index_at(i) else {
@@ -1297,7 +1314,7 @@ mod tests {
         let mut compared = 0;
         let mut shapes = std::collections::BTreeSet::new();
         for (_, text) in files {
-            let parsed = parse_with(text.as_bytes(), &KeyNames::default(), false);
+            let (parsed, _) = parse_with_opt(text.as_bytes(), Some(&KeyNames::default()), false);
             let items = &parsed.items[..parsed.known];
             let bodies = Bodies::new(items);
             fn blocks<'a>(items: &'a [Item], found: &mut Vec<&'a [Item]>) {

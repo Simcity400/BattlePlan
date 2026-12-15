@@ -681,7 +681,7 @@ impl Layer for BuildingsFed {
             let (send, made) = landed::channel();
             let wake = self.wake.clone();
             thread::Builder::new().name("buildings".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(receive, send, wake)
             })?;
             (self.jobs, self.made) = (Some(jobs), Some(made));

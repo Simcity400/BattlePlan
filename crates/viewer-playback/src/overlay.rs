@@ -1414,7 +1414,7 @@ impl Maker {
     fn learn(&mut self, missed: &[TableId]) {
         let already_weather = self.declared.contains(&TableId::WeatherProvinces);
         let was_wide = self.weather_wide;
-        if already_weather && missed.contains(&TableId::WeatherProvinces) {
+        if already_weather && self.weather_tooltips && missed.contains(&TableId::WeatherProvinces) {
             self.weather_wide = true;
         }
         remember_overlay_learned(missed);

@@ -662,6 +662,17 @@ impl HourTables {
             .collect();
         let state_tables_asked = declared.iter().enumerate().filter(|(i, table)| wanted[*i] && !table.log).count() as u64;
         let columns_asked_count: u64 = columns_asked.iter().map(|cols| cols.len() as u64).sum();
+        if columns_asked_count >= 500 && prof_t0.is_some() {
+            let mut by_cols: Vec<(TableId, usize)> = declared
+                .iter()
+                .zip(&columns_asked)
+                .filter(|(_, cols)| !cols.is_empty())
+                .map(|(t, cols)| (t.table, cols.len()))
+                .collect();
+            by_cols.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+            by_cols.truncate(15);
+            eprintln!("[PROF map-tables-cols] total={} only={} top={:?}", columns_asked_count, only.is_some(), by_cols);
+        }
         read_work.batches += 1;
         read_work.state_tables_read += state_tables_asked;
         read_work.columns_read += columns_asked_count;

@@ -2248,7 +2248,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     let now = replay_frame::cpu::thread_cycles();
                     part.settle_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 } else if !composing && !held {
-                    joins[at] = layer.ask(mirrors, &upstream)? || self.upstream[at].iter().any(|&upper| joins[upper]);
+                    joins[at] = layer.ask_settling(mirrors, &upstream, settling)? || self.upstream[at].iter().any(|&upper| joins[upper]);
                     if !joins[at] {
                         settled[at] = true;
                         let started = Instant::now();

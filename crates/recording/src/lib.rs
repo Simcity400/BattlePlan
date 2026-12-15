@@ -730,19 +730,37 @@ impl CarriedView {
             }
             CarriedViewBody::Merged { prior, seeded, carry, added, first, keys, alive, columns, gone, width } => {
                 if let Some(alive) = alive {
-                    let mut buf: Vec<Cell<'static>> = Vec::with_capacity(*width);
-                    for ordinal in 0..alive.len() {
-                        if alive.state(ordinal) != crate::plane::VALUE {
-                            continue;
+                    if *seeded || matches!(carry, Carry::Union | Carry::None | Carry::Local) {
+                        let mut buf = Vec::with_capacity(*width);
+                        for ordinal in 0..alive.len() {
+                            if alive.state(ordinal) != crate::plane::VALUE {
+                                continue;
+                            }
+                            let Some(key) = keys.key(ordinal) else { continue };
+                            buf.clear();
+                            for col in columns {
+                                buf.push(col.cell(ordinal));
+                            }
+                            while buf.len() < *width {
+                                buf.push(Cell::Unrecorded);
+                            }
+                            f(key, &buf)?;
                         }
-                        let Some(key) = keys.key(ordinal) else { continue };
-                        buf.clear();
-                        for col in columns {
-                            buf.push(col.cell(ordinal).into_owned());
+                    } else {
+                        let mut buf: Vec<Cell<'static>> = Vec::with_capacity(*width);
+                        for ordinal in 0..alive.len() {
+                            if alive.state(ordinal) != crate::plane::VALUE {
+                                continue;
+                            }
+                            let Some(key) = keys.key(ordinal) else { continue };
+                            buf.clear();
+                            for col in columns {
+                                buf.push(col.cell(ordinal).into_owned());
+                            }
+                            buf.resize(*width, Cell::Unrecorded);
+                            merge_local_with_prior(*carry, *seeded, added, *first, prior.get(&key), &mut buf);
+                            f(key, &buf)?;
                         }
-                        buf.resize(*width, Cell::Unrecorded);
-                        merge_local_with_prior(*carry, *seeded, added, *first, prior.get(&key), &mut buf);
-                        f(key, &buf)?;
                     }
                 }
                 if *seeded || matches!(carry, Carry::Union | Carry::Add) {
@@ -802,7 +820,7 @@ impl CarriedView {
         match &self.body {
             CarriedViewBody::Planes { keys, alive: Some(alive), columns, width } if *width == 2 && columns.len() == 2 => {
                 let len = alive.len();
-                if len < 512 {
+                if len < 4_096 || !reader.inner.threads.spread(len, 4_096) {
                     return Ok(None);
                 }
                 let rank_plane = &columns[rank_col];
@@ -849,16 +867,19 @@ impl CarriedView {
             CarriedViewBody::Merged { prior, seeded, carry, keys, alive, columns, gone, width, .. }
                 if *width == 2
                     && (*seeded || matches!(carry, Carry::Union | Carry::None | Carry::Local))
-                    && (alive.as_ref().map_or(0, |a| a.len()) + prior.len()) >= 512 =>
+                    && (alive.as_ref().map_or(0, |a| a.len()) + prior.len()) >= 4_096
+                    && reader.inner.threads.spread(alive.as_ref().map_or(0, |a| a.len()) + prior.len(), 4_096) =>
             {
                 let mut out = Vec::new();
+                let alive_has_any = alive.as_ref().is_some_and(|a| !a.is_empty());
                 if let Some(alive) = alive
+                    && alive_has_any
                     && columns.len() == 2
                 {
                     let len = alive.len();
                     let rank_plane = &columns[rank_col];
                     let bytes_plane = &columns[bytes_col];
-                    let chunk_size = len.div_ceil(12).max(128);
+                    let chunk_size = len.div_ceil(12).max(256);
                     let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
                     let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
                         ranges
@@ -888,16 +909,18 @@ impl CarriedView {
                     }
                 }
                 if *seeded || matches!(carry, Carry::Union) {
+                    let check_gone = *seeded && gone.as_ref().is_some_and(|(_, gp)| !gp.is_empty());
                     let prior_items: Vec<(Key, &[Cell<'static>])> = prior
                         .iter()
                         .filter_map(|(&key, before)| {
-                            if let Some(alive) = alive
+                            if alive_has_any
+                                && let Some(alive) = alive
                                 && let Some(ord) = keys.ordinal(key)
                                 && alive.state(ord as usize) == crate::plane::VALUE
                             {
                                 return None;
                             }
-                            if *seeded
+                            if check_gone
                                 && let Some((gk, gp)) = gone
                                 && let Some(ord) = gk.ordinal(key)
                                 && gp.state(ord as usize) == crate::plane::VALUE

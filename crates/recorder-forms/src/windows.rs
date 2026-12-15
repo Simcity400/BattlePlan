@@ -968,6 +968,47 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
     if let Some(prev) = prev
         && ask.offset == 0
         && prev.page.ask == *ask
+        && hour < prev.hour
+        && ask.limit == u32::MAX
+        && ask.filter.is_none()
+        && form.numbering.is_none()
+        && !include_children
+    {
+        let index = TableId::Form(form.index);
+        let exact_amended = reader.log_amended_rows(line, index, (hour + 1)..=prev.hour);
+        let comp_am = form.amended.is_some_and(|amended| reader.log_amended(line, TableId::Form(amended), (hour + 1)..=prev.hour));
+        if !comp_am && exact_amended.is_some_and(|list| list.is_empty()) {
+            let at = at_of(reader, line, hour);
+            let first_hour = line.stretches.first().map_or(hour, |stretch| stretch.first);
+            let mut batch = reader.batch(generation);
+            let born_slot = batch.carried(&at, form.index);
+            let standing_slot = batch.standings(line, index, first_hour..=hour);
+            let mut answers = batch.run(None);
+            let born = answers.take(born_slot)?;
+            let standings = answers.take(standing_slot)?;
+            let births = match born.body {
+                recording::Carried::Log { rows } => rows,
+                recording::Carried::Table { .. } => Vec::new(),
+            };
+            if births_extend(&births, &prev.births).is_some() {
+                let total: u64 = births.iter().map(|(_, rows)| rows.end.saturating_sub(rows.start)).sum();
+                let gaps = dark_runs(form.name, &standings, &reader.loads(line))?;
+                let bounded = !gaps.is_empty();
+                let mut found = prev.found.clone();
+                found.retain(|&(position, ..)| position < total);
+                let head = births.first().map_or(hour, |(stretch, _)| stretch.first);
+                let mut shown_gaps = gaps.clone();
+                shown_gaps.retain(|run| run.last >= head);
+                let light = shown_gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
+                let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
+                let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps: shown_gaps, light, cost: Cost::default() };
+                return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally: None, feed: None, feed_high: None, feed_country: None });
+            }
+        }
+    }
+    if let Some(prev) = prev
+        && ask.offset == 0
+        && prev.page.ask == *ask
         && hour >= prev.hour
     {
         if hour == prev.hour {
@@ -987,7 +1028,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
         }
         let index = TableId::Form(form.index);
         let children_table = TableId::Form(form.children);
-        if hour - prev.hour > 1000 && form.numbering.is_none() {
+        if ask.limit < u32::MAX && hour - prev.hour > 1000 && form.numbering.is_none() {
             return page_fresh(reader, line, generation, form, hour, ask, include_children, prev.tally.as_ref());
         }
         let exact_amended = reader.log_amended_rows(line, index, (prev.hour + 1)..=hour);
