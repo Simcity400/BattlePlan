@@ -4286,8 +4286,8 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
                 }
                 KStep::Beta(i, _) if !track_b && fitted(&report.layouts.0) == fitted(&report.layouts.1) => {
                     let foot = usize::from(report.feet.0 != report.feet.1);
-                    let kids = steps[k].model.as_ref().map_or(0, |(m, _)| {
-                        let key = m.rows.key(i % m.len().max(1));
+                    let kids = steps[k].model.as_ref().filter(|(m, _)| m.len() > 0).map_or(0, |(m, _)| {
+                        let key = m.rows.key(i % m.len());
                         (0..m.len()).filter(|&row| m.rows.info(row).parent.as_ref() == Some(key)).count()
                     });
                     prop_assert!(r.groups - r.groups_kept <= 2 * (1 + kids) + foot, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes, its children's where they repeat it, and the foot only when the foot's words change (a dash or a part read in part appearing or going): {} of {} groups drawn, foot changed {}", k, r.groups - r.groups_kept, r.groups, foot == 1);
@@ -4359,6 +4359,13 @@ fn a_free_wheel_on_a_log_lands_exactly_where_it_was_sent() {
     };
     let changes = vec![(KStep::Flip, vec![]), (KStep::Repane(0), vec![KPoke::Wheel(0.0, 3.325_694_8)])];
     kept_case(spec, &changes, false, (280.0, 120.0), 0).unwrap();
+}
+
+#[test]
+fn a_value_change_on_an_empty_table_keeps_it_as_a_rebuild_draws_it() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 0, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
+    let changes = vec![(KStep::Beta(0, Value::Zero), vec![])];
+    kept_case(spec, &changes, false, (280.0, 120.0), 7648340289436317900).unwrap();
 }
 
 #[test]
