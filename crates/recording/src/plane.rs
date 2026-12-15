@@ -475,6 +475,51 @@ impl Plane {
         }
     }
 
+    pub fn extend_plain_numbers(&mut self, states: &[u8], numbers: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
+        let start = self.states.len();
+        self.states.extend_from_slice(states);
+        self.words.extend(numbers, word);
+        if states.iter().all(|&state| state == VALUE) {
+            return;
+        }
+        for (at, (&state, &number)) in states.iter().zip(numbers).enumerate() {
+            if state != VALUE {
+                if let Some(reason) = missing(state, number) {
+                    self.states[start + at] = MISSING;
+                    self.words.set(start + at, 0);
+                    self.set_reason((start + at) as u32, reason);
+                } else if number != 0 {
+                    self.words.set(start + at, 0);
+                }
+            }
+        }
+    }
+
+    pub fn extend_bytes_bulk(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)], missing: impl Fn(u8, i64) -> Option<u32>) {
+        let start = self.states.len();
+        let heap_base = self.heap.len() as u64;
+        self.heap.extend_from_slice(heap);
+        self.states.extend_from_slice(states);
+        if let Words::Var(dst) = &mut self.words {
+            dst.reserve(states.len());
+            let mut missing_reasons: Vec<(u32, u32)> = Vec::new();
+            for (at, (&state, &idx)) in states.iter().zip(indices).enumerate() {
+                if state == VALUE {
+                    let (off, len) = spans.get(idx as usize).copied().unwrap_or((0, 0));
+                    dst.push(Span { at: heap_base + u64::from(off), len });
+                } else {
+                    dst.push(Span { at: 0, len: 0 });
+                    if let Some(reason) = missing(state, idx) {
+                        missing_reasons.push(((start + at) as u32, reason));
+                    }
+                }
+            }
+            for (ord, reason) in missing_reasons {
+                self.set_reason(ord, reason);
+            }
+        }
+    }
+
     pub fn push_bytes(&mut self, bytes: &[u8]) {
         let span = Span { at: self.heap.len() as u64, len: u32::try_from(bytes.len()).unwrap_or(u32::MAX) };
         self.heap.extend_from_slice(bytes);

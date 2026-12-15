@@ -1464,8 +1464,10 @@ impl Fold for EquipmentDesigns {
             || modules.moved
             || upgrades.whole
             || upgrades.moved
-            || stirred(&lexical)
-            || stirred(&orgs)
+            || lexical.whole
+            || lexical.moved
+            || orgs.whole
+            || orgs.moved
             || stirred(&links);
         if full_inputs {
             let dirty_slots = self.designs.reset_for_full_changed(at);
@@ -1525,6 +1527,40 @@ impl Fold for EquipmentDesigns {
         if self.customised_err.is_none() {
             self.module_keys.apply_deltas(&modules, &mut dirty);
             self.upgrade_keys.apply_deltas(&upgrades, &mut dirty);
+        }
+        let mut changed_orgs: HashSet<u64, KeyHash> = HashSet::with_hasher(KeyHash);
+        if !orgs.quiet() {
+            changed_orgs.extend(orgs.touched().into_iter().map(|(_, k)| k as u64));
+            changed_orgs.extend(orgs.deleted().iter().map(|&(_, k)| k as u64));
+        }
+        if !lexical.quiet() {
+            let mut changed_tokens: HashSet<u32, KeyHash> = HashSet::with_hasher(KeyHash);
+            changed_tokens.extend(lexical.touched().into_iter().map(|(_, k)| k as u32));
+            changed_tokens.extend(lexical.deleted().iter().map(|&(_, k)| k as u32));
+            if !changed_tokens.is_empty() {
+                if orgs.complete() {
+                    for (slot, key) in orgs.rows() {
+                        let tok = orgs.number(self.org_cols.token, slot).unwrap_or(0) as u32;
+                        if changed_tokens.contains(&tok) {
+                            changed_orgs.insert(key as u64);
+                        }
+                    }
+                }
+                for (slot, key) in definitions.rows() {
+                    let tok = definitions.number(self.equipment_col, slot).unwrap_or(0) as u32;
+                    if changed_tokens.contains(&tok) {
+                        dirty.insert(key as u64);
+                    }
+                }
+            }
+        }
+        if !changed_orgs.is_empty() && stats.complete() {
+            for (slot, key) in stats.rows() {
+                let org_id = stats.number(self.organisation_col, slot).unwrap_or(0) as u64;
+                if org_id != 0 && changed_orgs.contains(&org_id) {
+                    dirty.insert(key as u64);
+                }
+            }
         }
         if self.last_hour != Some(at.hour) && !self.scripted_variants.is_empty() {
             dirty.extend(self.scripted_variants.iter().copied());

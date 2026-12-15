@@ -220,16 +220,59 @@ pub fn refuse(refusals: &mut Refusals, reason: String) {
 
 pub use crate::triggers::fold_token;
 
-#[derive(Clone, Debug, Default)]
-pub struct TokenKeys(BTreeMap<String, Vec<String>>);
+#[derive(Clone, Debug)]
+pub struct TokenKeys {
+    folded: BTreeMap<String, Vec<String>>,
+    min_len: usize,
+    max_len: usize,
+    len_mask: u128,
+    first_lower: [bool; 256],
+}
+
+impl Default for TokenKeys {
+    fn default() -> Self {
+        Self {
+            folded: BTreeMap::new(),
+            min_len: usize::MAX,
+            max_len: 0,
+            len_mask: 0,
+            first_lower: [false; 256],
+        }
+    }
+}
 
 impl TokenKeys {
     pub fn new<'k>(keys: impl IntoIterator<Item = &'k String>) -> Self {
         let mut folded = BTreeMap::<String, Vec<String>>::new();
+        let mut min_len = usize::MAX;
+        let mut max_len = 0usize;
+        let mut len_mask = 0u128;
+        let mut first_lower = [false; 256];
         for key in keys {
-            folded.entry(fold_token(key)).or_default().push(key.clone());
+            let low = fold_token(key);
+            let bytes = low.as_bytes();
+            let len = bytes.len();
+            if len < min_len {
+                min_len = len;
+            }
+            if len > max_len {
+                max_len = len;
+            }
+            if len < 128 {
+                len_mask |= 1u128 << len;
+            }
+            if let Some(&b) = bytes.first() {
+                first_lower[b as usize] = true;
+            }
+            folded.entry(low).or_default().push(key.clone());
         }
-        Self(folded)
+        Self {
+            folded,
+            min_len,
+            max_len,
+            len_mask,
+            first_lower,
+        }
     }
 
     pub fn resolve(&self, spelling: &str) -> Result<Option<&str>, String> {
@@ -244,14 +287,41 @@ impl TokenKeys {
     }
 
     pub fn ambiguous(&self) -> impl Iterator<Item = &[String]> {
-        self.0
+        self.folded
             .values()
             .map(Vec::as_slice)
             .filter(|keys| keys.len() > 1)
     }
 
     pub fn keys(&self, spelling: &str) -> &[String] {
-        self.0.get(&fold_token(spelling)).map_or(&[], Vec::as_slice)
+        let bytes = spelling.as_bytes();
+        let len = bytes.len();
+        if len < self.min_len
+            || len > self.max_len
+            || (len < 128 && (self.len_mask & (1u128 << len)) == 0)
+        {
+            return &[];
+        }
+        if let Some(&b) = bytes.first()
+            && !self.first_lower[b.to_ascii_lowercase() as usize]
+        {
+            return &[];
+        }
+        if !bytes.iter().any(u8::is_ascii_uppercase) {
+            return self.folded.get(spelling).map_or(&[], Vec::as_slice);
+        }
+        if len <= 128 {
+            let mut buf = [0u8; 128];
+            for (dst, &src) in buf[..len].iter_mut().zip(bytes) {
+                *dst = src.to_ascii_lowercase();
+            }
+            if let Ok(lowered) = std::str::from_utf8(&buf[..len]) {
+                return self.folded.get(lowered).map_or(&[], Vec::as_slice);
+            }
+        }
+        self.folded
+            .get(&fold_token(spelling))
+            .map_or(&[], Vec::as_slice)
     }
 }
 

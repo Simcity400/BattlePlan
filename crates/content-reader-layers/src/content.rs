@@ -1296,6 +1296,15 @@ fn below(path: &[u8], directory: &[u8]) -> bool {
             .is_some_and(|tail| tail.starts_with(b"/"))
 }
 
+fn below_lower_dir(lower: &[u8], directory: &[u8]) -> bool {
+    lower.len() >= directory.len()
+        && (lower.len() == directory.len() || lower[directory.len()] == b'/')
+        && lower[..directory.len()]
+            .iter()
+            .zip(directory)
+            .all(|(&a, &b)| a == b.to_ascii_lowercase())
+}
+
 const DESCRIPTOR_ROOT: &str = "gfx";
 
 fn is_descriptor(lower: &[u8]) -> bool {
@@ -4376,7 +4385,7 @@ impl ResolvedLayers {
                 Ok(ResolvedItem::Fallback(out_idx))
             }
         };
-        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 4_096 {
+        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 256 {
             let indexed: Vec<(usize, &P)> = paths.iter().enumerate().collect();
             crate::parallel::map(&indexed, |&(out_idx, raw_path)| {
                 resolve_one(out_idx, raw_path.as_ref())
@@ -5254,7 +5263,7 @@ impl ResolvedLayers {
                 if layer
                     .replace_paths
                     .iter()
-                    .any(|path| below(lower, &path.to_ascii_lowercase()))
+                    .any(|path| below_lower_dir(lower, path))
                 {
                     break;
                 }
@@ -5292,7 +5301,7 @@ impl ResolvedLayers {
             if layer
                 .replace_paths
                 .iter()
-                .any(|path| below(lower, &path.to_ascii_lowercase()))
+                .any(|path| below_lower_dir(lower, path))
             {
                 break;
             }

@@ -1005,12 +1005,49 @@ impl recording_format::EpochSink for Sink {
         if self.convert.bulk(&epoch.snapshot.words) {
             match optional(self.convert.kind) {
                 true => epoch.snapshot.extend_numbers(states, numbers, optional_word, optional_missing),
-                false => epoch.snapshot.extend_numbers(states, numbers, plain_word, plain_missing),
+                false => epoch.snapshot.extend_plain_numbers(states, numbers, plain_word, plain_missing),
             }
+            return Ok(());
+        }
+        if self.convert.alive && !matches!(epoch.snapshot.words, Words::Var(_)) {
+            let run_first = self.convert.run_first;
+            for (&state, &number) in states.iter().zip(numbers) {
+                if state == VALUE && Birth::from_number(number, run_first).is_none() {
+                    return Err(format_damage(damaged(format!("an alive value ({number}) names no birth"))));
+                }
+            }
+            epoch.snapshot.extend_plain_numbers(
+                states,
+                numbers,
+                |number| if number == 0 { u64::from(run_first as u32) } else { u64::from((i64::from(run_first) + number - 1) as i32 as u32) },
+                plain_missing,
+            );
             return Ok(());
         }
         for (&state, &number) in states.iter().zip(numbers) {
             self.convert.plane(&mut epoch.snapshot, recording_format::number_cell(state, number)).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
+    fn snapshot_bytes(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        if matches!(epoch.snapshot.words, Words::Var(_)) && !matches!(self.convert.kind, Kind::OptionalI64 | Kind::OptionalU64) {
+            epoch.snapshot.extend_bytes_bulk(states, indices, heap, spans, plain_missing);
+            return Ok(());
+        }
+        for (at, (&state, &idx)) in states.iter().zip(indices).enumerate() {
+            let cell = match state {
+                VALUE => {
+                    let (off, len) = spans.get(idx as usize).copied().unwrap_or((0, 0));
+                    recording_format::Cell::Value(recording_format::Value::Bytes(&heap[off as usize..(off + len) as usize]))
+                }
+                MISSING => recording_format::Cell::Missing(recording_format::cell::reason_of(idx)),
+                UNRECORDED => recording_format::Cell::Unrecorded,
+                _ => recording_format::Cell::Absent,
+            };
+            self.convert.plane(&mut epoch.snapshot, cell).map_err(format_damage)?;
+            let _ = at;
         }
         Ok(())
     }
@@ -1052,6 +1089,18 @@ impl recording_format::EpochSink for SkipSnapshot {
     }
 
     fn snapshot(&mut self, _ordinal: u32, _cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, _from: u32, _count: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot_numbers(&mut self, _states: &[u8], _numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot_bytes(&mut self, _states: &[u8], _indices: &[i64], _heap: &[u8], _spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
         Ok(())
     }
 
@@ -1118,12 +1167,47 @@ impl recording_format::EpochSink for PlaneSink<'_> {
         if self.convert.bulk(&self.plane.words) {
             match optional(self.convert.kind) {
                 true => self.plane.extend_numbers(states, numbers, optional_word, optional_missing),
-                false => self.plane.extend_numbers(states, numbers, plain_word, plain_missing),
+                false => self.plane.extend_plain_numbers(states, numbers, plain_word, plain_missing),
             }
+            return Ok(());
+        }
+        if self.convert.alive && !matches!(self.plane.words, Words::Var(_)) {
+            let run_first = self.convert.run_first;
+            for (&state, &number) in states.iter().zip(numbers) {
+                if state == VALUE && Birth::from_number(number, run_first).is_none() {
+                    return Err(format_damage(damaged(format!("an alive value ({number}) names no birth"))));
+                }
+            }
+            self.plane.extend_plain_numbers(
+                states,
+                numbers,
+                |number| if number == 0 { u64::from(run_first as u32) } else { u64::from((i64::from(run_first) + number - 1) as i32 as u32) },
+                plain_missing,
+            );
             return Ok(());
         }
         for (&state, &number) in states.iter().zip(numbers) {
             self.convert.plane(self.plane, recording_format::number_cell(state, number)).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
+    fn snapshot_bytes(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
+        if matches!(self.plane.words, Words::Var(_)) && !matches!(self.convert.kind, Kind::OptionalI64 | Kind::OptionalU64) {
+            self.plane.extend_bytes_bulk(states, indices, heap, spans, plain_missing);
+            return Ok(());
+        }
+        for (&state, &idx) in states.iter().zip(indices) {
+            let cell = match state {
+                VALUE => {
+                    let (off, len) = spans.get(idx as usize).copied().unwrap_or((0, 0));
+                    recording_format::Cell::Value(recording_format::Value::Bytes(&heap[off as usize..(off + len) as usize]))
+                }
+                MISSING => recording_format::Cell::Missing(recording_format::cell::reason_of(idx)),
+                UNRECORDED => recording_format::Cell::Unrecorded,
+                _ => recording_format::Cell::Absent,
+            };
+            self.convert.plane(self.plane, cell).map_err(format_damage)?;
         }
         Ok(())
     }

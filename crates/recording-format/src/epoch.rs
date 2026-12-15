@@ -273,6 +273,22 @@ pub trait EpochSink {
         states.iter().zip(numbers).enumerate().try_for_each(|(ordinal, (&state, &number))| self.snapshot(ordinal as Ordinal, number_cell(state, number)))
     }
 
+    fn snapshot_bytes(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)]) -> Result<(), Refused> {
+        let keys = states.len();
+        let mut ordinal = 0;
+        while ordinal < keys {
+            let absent = states[ordinal..].iter().take_while(|&&state| state == ABSENT).count();
+            if absent > 0 {
+                self.snapshot_absent(ordinal as Ordinal, absent)?;
+                ordinal += absent;
+            } else {
+                self.snapshot(ordinal as Ordinal, cell_of(ColumnKind::Bytes, states[ordinal], indices[ordinal], heap, spans))?;
+                ordinal += 1;
+            }
+        }
+        Ok(())
+    }
+
     fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], states: &[u8], values: &[i64]) -> Result<(), Refused> {
         ordinals.iter().zip(states).zip(values).try_for_each(|((&ordinal, &state), &value)| self.change(hour, ordinal, number_cell(state, value)))
     }
@@ -393,21 +409,8 @@ impl Prior {
 
     fn emit_snapshot<S: EpochSink + ?Sized>(&self, keys: usize, sink: &mut S) -> Result<(), Refused> {
         match self.kind {
-            ColumnKind::Number => sink.snapshot_numbers(&self.states, &self.numbers),
-            ColumnKind::Bytes => {
-                let mut ordinal = 0;
-                while ordinal < keys {
-                    let absent = self.states[ordinal..].iter().take_while(|&&state| state == ABSENT).count();
-                    if absent > 0 {
-                        sink.snapshot_absent(ordinal as Ordinal, absent)?;
-                        ordinal += absent;
-                    } else {
-                        sink.snapshot(ordinal as Ordinal, self.cell(ordinal))?;
-                        ordinal += 1;
-                    }
-                }
-                Ok(())
-            }
+            ColumnKind::Number => sink.snapshot_numbers(&self.states[..keys], &self.numbers[..keys]),
+            ColumnKind::Bytes => sink.snapshot_bytes(&self.states[..keys], &self.numbers[..keys], &self.heap, &self.spans),
         }
     }
 
@@ -469,12 +472,33 @@ impl Prior {
                 part.unpack_signed(held, &mut self.numbers)?;
             }
             if self.kind == ColumnKind::Bytes {
-                for at in start..start + held {
-                    let state = if planes { self.states[at] } else { VALUE };
-                    if state == VALUE {
+                if !planes {
+                    let mut total_bytes = 0usize;
+                    for at in start..start + held {
                         let length = usize::try_from(self.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
-                        let value = part.raw(length)?;
-                        self.numbers[at] = self.push_bytes(value);
+                        total_bytes = total_bytes.checked_add(length).ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes length overflow"))?;
+                    }
+                    let chunk_bytes = part.raw(total_bytes)?;
+                    let heap_base = self.heap.len() as u32;
+                    self.heap.extend_from_slice(chunk_bytes);
+                    self.spans.reserve(held);
+                    let mut cursor = heap_base;
+                    for at in start..start + held {
+                        let length = self.numbers[at] as u32;
+                        let span_idx = self.spans.len() as i64;
+                        self.spans.push((cursor, length));
+                        self.numbers[at] = span_idx;
+                        cursor += length;
+                    }
+                } else {
+                    self.heap.reserve(part.remaining());
+                    self.spans.reserve(held);
+                    for at in start..start + held {
+                        if self.states[at] == VALUE {
+                            let length = usize::try_from(self.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
+                            let value = part.raw(length)?;
+                            self.numbers[at] = self.push_bytes(value);
+                        }
                     }
                 }
             }

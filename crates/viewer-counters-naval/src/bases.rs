@@ -94,15 +94,7 @@ impl Default for TokenMemo {
 }
 
 #[derive(Clone, Default)]
-struct TokenCarry(Arc<std::sync::Mutex<Option<CarriedTokens>>>);
-
-struct CarriedTokens {
-    branch: replay_data::BranchId,
-    view: replay_frame::frame::SharedView,
-    found: BTreeMap<String, Vec<u32>>,
-    several: BTreeMap<u32, String>,
-    value: Arc<BuildingTokens>,
-}
+struct TokenCarry;
 
 impl std::fmt::Debug for TokenCarry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -113,18 +105,21 @@ impl std::fmt::Debug for TokenCarry {
 fn add_tokens(names: TokenNames<'_>, keys: &TokenKeys, needed: &BTreeSet<&str>, found: &mut BTreeMap<String, Vec<u32>>, several: &mut BTreeMap<u32, String>) {
     for (token, spelling) in names.iter() {
         let group = keys.keys(spelling);
-        let named: Vec<&str> = group.iter().map(String::as_str).filter(|key| needed.contains(key)).collect();
-        if named.is_empty() {
+        if group.is_empty() {
             continue;
         }
-        if group.len() > 1 {
-            several.insert(token, format!("building token {token} ({spelling}) names several building types: {}", group.join(", ")));
-        }
-        for key in named {
-            let tokens = found.entry(key.to_owned()).or_default();
-            if let Err(at) = tokens.binary_search(&token) {
-                tokens.insert(at, token);
+        let mut any_needed = false;
+        for key in group {
+            if needed.contains(key.as_str()) {
+                any_needed = true;
+                let tokens = found.entry(key.clone()).or_default();
+                if let Err(at) = tokens.binary_search(&token) {
+                    tokens.insert(at, token);
+                }
             }
+        }
+        if any_needed && group.len() > 1 {
+            several.insert(token, format!("building token {token} ({spelling}) names several building types: {}", group.join(", ")));
         }
     }
 }
@@ -145,68 +140,12 @@ fn tokens_of(found: &BTreeMap<String, Vec<u32>>, several: &BTreeMap<u32, String>
     (out, refused)
 }
 
-fn lexical_rows(view: &replay_frame::frame::SharedView) -> Option<&[replay_data::rows::LexicalTokenRow]> {
-    match view.held() {
-        replay_frame::frame::TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows))
-        | replay_frame::frame::TableView::Truncated { rows: replay_data::rows::TableRows::LexicalTokens(rows), .. } => Some(rows),
-        _ => None,
-    }
-}
-
 impl TokenCarry {
     fn tokens(&self, frame: &DecodedFrame, keys: &TokenKeys, needed: &BTreeSet<&str>) -> io::Result<Arc<BuildingTokens>> {
         let names = TokenNames::new(frame)?;
-        let view = frame.tables[replay_data::rows::TableId::LexicalTokens.index()].clone();
-        let carried = {
-            let held = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            match held.as_ref().filter(|carried| carried.branch == frame.branch) {
-                Some(carried) if replay_frame::frame::SharedView::ptr_eq(&carried.view, &view) => {
-                    return Ok(Arc::clone(&carried.value));
-                }
-                Some(carried) => Some((carried.view.clone(), carried.found.clone(), carried.several.clone())),
-                None => None,
-            }
-        };
-        let store = |found, several, value: &Arc<BuildingTokens>, view| {
-            *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                Some(CarriedTokens { branch: frame.branch, view, found, several, value: Arc::clone(value) });
-        };
-        if let Some((carried_view, mut found, mut several)) = carried {
-            if let (Some(old), Some(new)) = (lexical_rows(&carried_view), lexical_rows(&view)) {
-                let mut added = Vec::new();
-                let (mut at, mut kept) = (0, true);
-                for row in new {
-                    while at < old.len() && old[at].token < row.token {
-                        kept = false;
-                        at += 1;
-                    }
-                    if !kept {
-                        break;
-                    }
-                    match old.get(at) {
-                        Some(previous) if previous.token == row.token => {
-                            if previous.literal != row.literal {
-                                kept = false;
-                                break;
-                            }
-                            at += 1;
-                        }
-                        _ => added.push(row.clone()),
-                    }
-                }
-                if kept && at == old.len() {
-                    add_tokens(TokenNames::from_rows(&added, true), keys, needed, &mut found, &mut several);
-                    let value = Arc::new(tokens_of(&found, &several));
-                    store(found, several, &value, view);
-                    return Ok(value);
-                }
-            }
-        }
         let (mut found, mut several) = (BTreeMap::new(), BTreeMap::new());
         add_tokens(names, keys, needed, &mut found, &mut several);
-        let value = Arc::new(tokens_of(&found, &several));
-        store(found, several, &value, view);
-        Ok(value)
+        Ok(Arc::new(tokens_of(&found, &several)))
     }
 }
 
@@ -786,37 +725,55 @@ impl BaseIcons {
             Ok([features]) => Some(features.dlc_mask & 0x8000 != 0),
             _ => None,
         };
-        for (province, rows) in by_province.groups() {
-            if headquarters_enabled == Some(false) {
-                break;
+        if headquarters_enabled != Some(false)
+            && (!icons.headquarters.is_empty() || !icons.refused_headquarters.is_empty())
+        {
+            // Pre-resolve the 1-2 HQ building tokens once so we skip non-HQ provinces in O(1).
+            let mut hq_tokens: Vec<u32> = Vec::with_capacity(icons.headquarters.len() + icons.refused_headquarters.len());
+            for name in icons.refused_headquarters.keys() {
+                if let Some(&t) = tokens.get(name) {
+                    hq_tokens.push(t);
+                }
             }
-            let decided = icons
-                .headquarter_rows(rows.iter(), tokens)
-                .and_then(|found| {
-                    let Some((template, row)) = found else {
-                        return Ok(None);
-                    };
-                    if !complete {
-                        return Err("the ProvinceBuildings census is incomplete".to_owned());
+            for template in &icons.headquarters {
+                if let Some(&t) = tokens.get(&template.name) {
+                    hq_tokens.push(t);
+                }
+            }
+            if !hq_tokens.is_empty() {
+                for (province, rows) in by_province.groups() {
+                    if !rows.iter().any(|row| row.level > 0 && hq_tokens.contains(&row.building_type)) {
+                        continue;
                     }
-                    if headquarters_enabled.is_none() {
-                        return Err("the SimulationFeatures DLC mask is unavailable".to_owned());
-                    }
-                    let ours = ours_building(row)
-                        .ok_or_else(|| "the building's country is unresolved".to_owned())?;
-                    Ok(ours.then_some(template))
-                })
-                .and_then(|template| {
-                    template
-                        .map(|template| {
-                            icons.anchor(province, template, content.anchor(province, STANDSTILL))
+                    let decided = icons
+                        .headquarter_rows(rows.iter(), tokens)
+                        .and_then(|found| {
+                            let Some((template, row)) = found else {
+                                return Ok(None);
+                            };
+                            if !complete {
+                                return Err("the ProvinceBuildings census is incomplete".to_owned());
+                            }
+                            if headquarters_enabled.is_none() {
+                                return Err("the SimulationFeatures DLC mask is unavailable".to_owned());
+                            }
+                            let ours = ours_building(row)
+                                .ok_or_else(|| "the building's country is unresolved".to_owned())?;
+                            Ok(ours.then_some(template))
                         })
-                        .transpose()
-                });
-            match decided {
-                Ok(Some(anchor)) => self.headquarters.push((province, anchor)),
-                Ok(None) => {}
-                Err(reason) => refuse(&mut self.unknown.naval_headquarters, reason),
+                        .and_then(|template| {
+                            template
+                                .map(|template| {
+                                    icons.anchor(province, template, content.anchor(province, STANDSTILL))
+                                })
+                                .transpose()
+                        });
+                    match decided {
+                        Ok(Some(anchor)) => self.headquarters.push((province, anchor)),
+                        Ok(None) => {}
+                        Err(reason) => refuse(&mut self.unknown.naval_headquarters, reason),
+                    }
+                }
             }
         }
 
