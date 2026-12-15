@@ -52,7 +52,7 @@ SETTLED = 946684800
 UNIFIED = frozenset({"cfg(all(windows))", 'cfg(all(target_os = "linux"))'})
 UNIFY = "test-unify"
 WEIGHTS = ROOT / "tools" / "ci-weights.json"
-LEG_SLACK = 90
+LEG_SLACK = 180
 GROUP_CACHE = "group-"
 DRAFT_SKIPS = {"rust-test", "rust-linux"}
 WINDOWS_SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll")
@@ -217,6 +217,13 @@ def stage_shader_compiler(folders, log, root=ROOT, env=None):
 
 
 @dataclass(frozen=True)
+class Partition:
+    package: str
+    seconds: int
+    limit: int
+
+
+@dataclass(frozen=True)
 class Job:
     name: str
     tier: str
@@ -238,6 +245,7 @@ class Job:
     package: str
     definition: str
     platform: str = ""
+    partition: Partition | None = None
 
 
 @dataclass
@@ -266,6 +274,12 @@ def load_pipeline(text):
             raise SystemExit(f"tools/ci.toml: platform {name}: skip-portable-of {other!r} must name another [platform]")
     jobs = []
     for table in data["job"]:
+        partition = table.get("partition")
+        if partition is not None:
+            if (not isinstance(partition, dict) or not isinstance(partition.get("package"), str) or not partition["package"]
+                    or any(type(partition.get(key)) is not int or partition[key] < 1 for key in ("seconds", "limit"))):
+                raise SystemExit(f"tools/ci.toml: job {table['name']}: partition needs a package, positive seconds and limit")
+            partition = Partition(partition["package"], partition["seconds"], partition["limit"])
         plat_name = table.get("platform", "")
         plat_table = platforms.get(plat_name)
         skipped_plat = platforms.get(plat_table["skip_portable_of"]) if plat_table and plat_table.get("skip_portable_of") else None
@@ -279,7 +293,7 @@ def load_pipeline(text):
             report=table.get("report", ""),
             shards=table.get("shards", 0), warm=tuple(table.get("warm", ())), dependents=table.get("dependents", True),
             manifest=table.get("manifest", ""), package=table.get("package", ""),
-            platform=plat_name,
+            platform=plat_name, partition=partition,
             definition=json.dumps([table, data["toolchain"].get(table["toolchain"]), groups.get(table.get("group")),
                                    plat_table, skipped_plat], sort_keys=True))
         problems = [f"tier {job.tier!r}"] if job.tier not in tiers else []
@@ -292,6 +306,8 @@ def load_pipeline(text):
             job.kind == "files" or type(job.shards) is not int or job.shards < 1) else []
         if job.kind == "command" and bool(job.shards) != ("{shard}" in job.command):
             problems.append("command, use {shard} with a shard count")
+        if job.partition and (job.kind != "crates" or "nextest" not in job.command or not job.shards or "{packages}" not in job.command):
+            problems.append("partition, use a sharded nextest crates job")
         problems += ["warm, a command for a crates job with shards or a command job"] if job.warm and (
             job.kind == "files" or job.kind == "crates" and not job.shards) else []
         problems += ["manifest or package, one of them and for a command job"] if (job.manifest or job.package) and (
@@ -614,16 +630,6 @@ def crate_owner(crates):
     return owner
 
 
-def closure(crates, name):
-    seen, pending = set(), [name]
-    while pending:
-        for dep in crates[pending.pop()].deps:
-            if dep not in seen and dep != name:
-                seen.add(dep)
-                pending.append(dep)
-    return seen
-
-
 def dependents_closure(crates, names):
     """`names` and every crate whose library builds on one of them, directly or through others:
     the libraries a change makes a restored cache rebuild."""
@@ -661,32 +667,51 @@ def load_weights(crates, text):
     return {name: known.get(name, median) for name in crates}
 
 
-def shard_crates(crates, names, weights, dirty, count):
-    """`names` split into `count` sorted lists, and the busiest list's cost: each crate's test
-    builds and runs, and the library build of each crate it or its workspace dependencies need
-    that is `dirty` (changed, or above a changed crate, so not fresh in the restored cache), once
-    per runner. Greedy, the costliest crate first, each to the runner it adds least to the
-    busiest of, so a crate joins the runner already building its dependencies. Pure and ordered,
-    so `changes` and each runner agree without being told."""
-    needs = {name: ({name} | closure(crates, name)) & dirty for name in names}
+def shard_crates(names, weights, needs, count):
+    """Charge each runner for its tests and once for each dirty library they need.
+    Below the busiest runner's load, prefer reusing library builds."""
     own = {name: weights[name][1] + sum(weights[dep][0] for dep in needs[name]) for name in names}
-    loads, built, shards = [0.0] * count, [set() for _ in range(count)], [[] for _ in range(count)]
+    loads, built, shards = [0] * count, [set() for _ in range(count)], [[] for _ in range(count)]
     for name in sorted(names, key=lambda name: (-own[name], name)):
         added = [weights[name][1] + sum(weights[dep][0] for dep in needs[name] - built[at]) for at in range(count)]
-        at = min(range(count), key=lambda at: (loads[at] + added[at], at))
+        busiest = max(loads)
+        at = min(range(count), key=lambda at: (max(busiest, loads[at] + added[at]), added[at], loads[at], at))
         loads[at] += added[at]
         built[at] |= needs[name]
         shards[at].append(name)
-    return [sorted(shard) for shard in shards], max(loads)
+    return [sorted(shard) for shard in shards if shard], max(loads)
 
 
-def split_crates(crates, names, weights, dirty, most):
-    """The fewest runners, of at most `most`, whose busiest is within LEG_SLACK of the least busy
-    any count achieves, split by shard_crates: a runner that saves less than that is not worth
-    its setup and its place in the queue."""
-    splits = [shard_crates(crates, names, weights, dirty, count) for count in range(1, max(1, min(most, len(names))) + 1)]
-    best = min(load for _, load in splits)
-    return next(split for split, load in splits if load <= best + LEG_SLACK)
+def split_options(crates, names, weights, dirty, most, partition=None):
+    """The possible runner counts and their busiest loads. Nextest can split
+    a long test run, paying its build cost on each runner. Keep other packages out of
+    that build so their binaries only link once."""
+    if not names:
+        return []
+    needs = {name: test_reach(crates, {name}) & dirty for name in names}
+
+    def plans(packages, budget):
+        if not packages:
+            yield 0, []
+        for count in range(1, min(budget, len(packages)) + 1):
+            groups, load = shard_crates(packages, weights, needs, count)
+            yield load, [(group, "") for group in groups]
+
+    if partition and partition.package in names:
+        package = partition.package
+        build, test = weights[package]
+        weights = {**weights, package: (build, max(test, partition.seconds))}
+        _, full = shard_crates([package], weights, needs, 1)
+        remaining = [name for name in names if name != package]
+        candidates = list(plans(names, most))
+        for load, split in plans(remaining, most - 2):
+            for count in range(2, min(partition.limit, most - len(split)) + 1):
+                runtime = (partition.seconds + count - 1) // count
+                pieces = [([package], f"count:{i}/{count}") for i in range(1, count + 1)]
+                candidates.append((max(load, full - partition.seconds + runtime), pieces + split))
+    else:
+        candidates = list(plans(names, most))
+    return candidates
 
 
 @dataclass
@@ -879,11 +904,19 @@ def failure_report(report, beyond=()):
         root = ElementTree.fromstring(report)
     except ElementTree.ParseError:
         return None
-    passed, failures = 0, []
+    passed, failures, timings = 0, [], []
     for suite in root.iter("testsuite"):
         for case in suite.iter("testcase"):
             if case.find("skipped") is not None:
                 continue
+            binary = suite.get("name") or case.get("classname") or ""
+            test = f"{binary} {case.get('name')}"
+            try:
+                seconds = float(case.get("time") or 0)
+            except ValueError:
+                seconds = 0
+            if seconds > 0:
+                timings.append((seconds, test))
             failed = [part for part in (case.find("failure"), case.find("error")) if part is not None]
             if not failed:
                 passed += 1
@@ -891,9 +924,12 @@ def failure_report(report, beyond=()):
             output = "\n".join(filter(None, [
                 *(f"{part.get('type', '')}: {part.get('message', '')}\n{part.text or ''}" for part in failed),
                 *((part.text or "") for part in (case.find("system-out"), case.find("system-err")) if part is not None)]))
-            binary = suite.get("name") or case.get("classname") or ""
-            failures.append((f"{binary} {case.get('name')}", output))
-    lines = [f"{passed} passed, {len(failures)} failed"]
+            failures.append((test, output))
+    elapsed = f" in {root.get('time')}s" if root.get("time") else ""
+    lines = [f"{passed} passed, {len(failures)} failed{elapsed}"]
+    if timings:
+        slowest = sorted(timings, reverse=True)[:5]
+        lines.append("Slowest tests: " + ", ".join(f"{test} ({seconds:.1f}s)" for seconds, test in slowest))
     outside = [test for test, _ in failures if test.split(" ", 1)[0].split("::", 1)[0] in beyond]
     if outside:
         lines.append(f"{len(outside)} of the failures are in crates beyond a pull request's scope (the changed crates and their"
@@ -1198,18 +1234,31 @@ def split_digest(split):
     return hashlib.sha256(json.dumps(split).encode()).hexdigest()[:12]
 
 
-def shards(decision, crates, table):
-    count = decision.job.shards
-    if not count:
-        return {}
-    if decision.job.kind == "command":
-        return dict.fromkeys(f"{at}/{count}" for at in range(1, count + 1))
-    if not decision.crates:
-        return {}
-    weights = load_weights(crates, table)
-    split = split_crates(crates, decision.crates, weights, decision.dirty, count)
-    digest = split_digest(split)
-    return {f"{at}/{len(split)}/{digest}": names for at, names in enumerate(split, 1) if names}
+def plan_shards(pipeline, decisions, crates, table):
+    """Use the fewest runners within LEG_SLACK of each job's best time. Both platforms
+    must finish, so a faster test job can use the slower one's time without adding a wait."""
+    shards, options = {}, []
+    weights = load_weights(crates or {}, table)
+    for decision in decisions:
+        job = decision.job
+        if decision.state != "run" or not job.shards:
+            continue
+        if job.kind == "command":
+            shards[job.name] = dict.fromkeys(f"{at}/{job.shards}" for at in range(1, job.shards + 1))
+        elif decision.crates:
+            graph = job_graph(crates, pipeline, job)
+            choices = split_options(graph, decision.crates, weights, decision.dirty, job.shards, job.partition)
+            options.append((job, choices, min(load for load, _ in choices)))
+    test_time = max((best for job, _, best in options if "nextest" in job.command), default=0)
+    for job, choices, best in options:
+        limit = best + LEG_SLACK
+        if "nextest" in job.command:
+            limit = max(limit, test_time)
+        viable = ((load, split) for load, split in choices if load <= limit)
+        _, split = min(viable, key=lambda item: (len(item[1]), item[0]))
+        digest = split_digest(split)
+        shards[job.name] = {f"{at}/{len(split)}/{digest}": part for at, part in enumerate(split, 1)}
+    return shards
 
 
 def leg_cache(job):
@@ -1224,33 +1273,47 @@ def caches(pipeline):
 
 
 def matrix_legs(pipeline, decisions, crates, table):
-    """The workflow's matrix: one leg per group for its unsharded jobs, and one per runner of each
-    sharded job, numbered within the job's shards."""
-    needs = lambda group: {f"needs_{need.replace('-', '_')}": True for need in pipeline.groups[group].get("setup", [])}
+    """One leg per shard. A group's ordinary checks can share its Clippy runner."""
+    def needs(group, key="setup"):
+        return {f"needs_{need.replace('-', '_')}": True for need in pipeline.groups[group].get(key, [])}
     jobs_by_name = {job.name: job for job in pipeline.jobs}
     has_nextest = lambda names: any("nextest" in jobs_by_name[n].command for n in names if n in jobs_by_name)
-    groups, legs = {}, []
+    groups, legs, lint = {}, [], {}
+    shards = plan_shards(pipeline, decisions, crates, table)
     for decision in decisions:
         if decision.state != "run":
             continue
-        split = shards(decision, job_graph(crates, pipeline, decision.job), table)
+        split = shards.get(decision.job.name)
         if not split:
             groups.setdefault(decision.job.group, []).append(decision.job.name)
             continue
+        job = decision.job
+        share = "clippy" in job.command and "lint-setup" in pipeline.groups[job.group]
         for shard in split:
-            label = shard.rsplit("/", 1)[0] if decision.job.kind == "crates" else shard
-            setup = needs(decision.job.group) if decision.job.kind == "crates" else {f"needs_{decision.job.toolchain.replace('-', '_')}": True}
-            if has_nextest([decision.job.name]):
+            label = shard.rsplit("/", 1)[0] if job.kind == "crates" else shard
+            if job.kind == "crates":
+                setup = needs(job.group, "lint-setup" if share else "setup")
+            else:
+                setup = {f"needs_{job.toolchain.replace('-', '_')}": True}
+            if has_nextest([job.name]):
                 setup["needs_nextest"] = True
-            legs.append(dict(group=decision.job.group, name=f"{decision.job.name} {label}", jobs=decision.job.name,
-                             shard=shard, cache=leg_cache(decision.job), **setup))
+            leg = dict(group=job.group, name=f"{job.name} {label}", jobs=job.name,
+                       shard=shard, cache=leg_cache(job), **setup)
+            if share:
+                lint.setdefault(job.group, leg)
+            legs.append(leg)
     out = []
     for group, names in groups.items():
+        if group in lint:
+            lint[group].update(needs(group))
+            lint[group]["jobs"] += " " + " ".join(names)
+            lint[group]["name"] = f"{group} checks and Clippy"
+            continue
         setup = needs(group)
         if has_nextest(names):
             setup["needs_nextest"] = True
         out.append(dict(group=group, name=group, jobs=" ".join(names), shard="", cache=GROUP_CACHE + group, **setup))
-    return out + legs
+    return sorted(legs + out, key=lambda leg: not leg.get("needs_nextest"))
 
 
 def changes(args):
@@ -1281,12 +1344,15 @@ def changes(args):
     return 0
 
 
-def take_shard(pipeline, decisions, shard, crates, table):
+def take_shard(pipeline, decisions, shard, crates, table, planned=None):
+    shards = plan_shards(pipeline, decisions, crates, table)
+    if planned is not None:
+        decisions = [d for d in decisions if d.job.name in planned]
     sharded = [d for d in decisions if d.state == "run" and d.job.shards]
     if len(sharded) != 1:
         return decisions, [Outcome(shard, "fail", f"shard {shard} names {len(sharded)} sharded jobs to run, not one")]
     decision = sharded[0]
-    split = shards(decision, job_graph(crates, pipeline, decision.job), table)
+    split = shards.get(decision.job.name, {})
     if shard not in split:
         return decisions, [Outcome(decision.job.name, "fail", f"planned as shard {shard}, but this runner splits the job "
                                    f"otherwise ({', '.join(split) or 'no shards'})")]
@@ -1294,8 +1360,13 @@ def take_shard(pipeline, decisions, shard, crates, table):
     if mine is None:
         cut = replace(decision, shard=shard, detail=f"shard {shard}")
     else:
-        cut = replace(decision, detail=f"shard {shard}: {len(mine)} of {decision.detail}",
-                      arguments=[arg for name in mine for arg in ("-p", name)], crates=mine)
+        names, partition = mine
+        arguments = [arg for name in names for arg in ("-p", name)]
+        detail = f"shard {shard}: {len(names)} of {decision.detail}"
+        if partition:
+            arguments.extend(["--partition", partition])
+            detail += f", partition {partition}"
+        cut = replace(decision, detail=detail, arguments=arguments, crates=names)
     return [cut if d is decision else d for d in decisions], []
 
 
@@ -1309,12 +1380,13 @@ def job_group(args):
     wrong = [d.job.name for d in decisions if d.job.name in planned and d.job.group != args.group]
     if wrong:
         sys.exit(f"planned jobs outside group {args.group}: {', '.join(wrong)}")
-    decisions = [d for d in decisions if d.job.name in planned]
     outcomes = unplanned_outcomes(planned, decisions)
     if args.shard:
-        decisions, refused = take_shard(ctx.pipeline, decisions, args.shard, ctx.crates, committed_weights())
+        decisions, refused = take_shard(ctx.pipeline, decisions, args.shard, ctx.crates, committed_weights(), planned)
         if refused:
             return report(outcomes + refused, f"group {args.group} shard {args.shard}")
+    else:
+        decisions = [d for d in decisions if d.job.name in planned]
     folder = Path(tempfile.mkdtemp(prefix="ci-"))
     to_run = [d for d in decisions if d.state == "run"]
     snapshot = write_snapshot(folder, ctx, values, to_run, base)
@@ -1397,8 +1469,8 @@ def set_times(target):
 def prune(profile, live):
     """Removes from a profile folder (such as `target/debug`) every unit the last build did not
     use, so a unit that comes back later (a feature or profile setting changed and changed back)
-    is built again rather than found fresh against files it never saw; then the executables,
-    which no runner reuses and which would fill the cache. The `.fingerprint` and `deps` folders
+    is built again rather than found fresh against files it never saw. Drop linked programs,
+    including extensionless Linux test binaries. The `.fingerprint` and `deps` folders
     of Cargo before 1.97 hold nothing it reads now and go whole."""
     profile, removed = Path(profile), 0
     for legacy in (".fingerprint", "deps"):
@@ -1409,16 +1481,17 @@ def prune(profile, live):
         for unit in package.glob("*"):
             if UNIT_NAME.fullmatch(unit.name) and unit.name in live:
                 for entry in compiled_outputs(unit):
-                    if entry.suffix in {".exe", ".pdb"}:
+                    if entry.suffix in {"", ".exe", ".pdb"}:
                         entry.unlink()
             else:
                 shutil.rmtree(unit) if unit.is_dir() else unit.unlink()
                 removed += 1
         if package.is_dir() and not any(package.iterdir()):
             package.rmdir()
-    for pattern in ("*.exe", "*.pdb"):
-        for entry in profile.glob(pattern):
-            entry.unlink()
+    for folder in (profile, profile / "examples"):
+        for entry in folder.glob("*"):
+            if entry.suffix in {"", ".exe", ".pdb"} and entry.name != ".cargo-lock" and entry.is_file():
+                entry.unlink()
     return removed
 
 
@@ -1429,9 +1502,41 @@ def rust_unchanged(source, pipeline, jobs):
     return not any(rust(path) for path in z(git("diff", "--name-only", "--no-renames", "-z", source, "HEAD")))
 
 
+def warm_packages(meta, names):
+    """Cover the test dependencies with as few throwaway test programs as possible.
+    Only a selected root builds its dev-dependencies. Cargo's graph includes the
+    third-party packages and feature pins absent from the planner's workspace graph."""
+    members = set(meta["workspace_members"])
+    roots = {p["name"]: p["id"] for p in meta["packages"] if p["id"] in members and p["name"] in names
+             and any(target["test"] for target in p["targets"])}
+    nodes = {node["id"]: node["deps"] for node in meta["resolve"]["nodes"]}
+
+    def dependencies(root):
+        reached, pending = set(), [root]
+        while pending:
+            package = pending.pop()
+            for dep in nodes[package]:
+                if dep["pkg"] in reached:
+                    continue
+                if package != root and all(kind["kind"] == "dev" for kind in dep["dep_kinds"]):
+                    continue
+                reached.add(dep["pkg"])
+                pending.append(dep["pkg"])
+        return reached
+
+    needs = {name: dependencies(root) for name, root in roots.items()}
+    uncovered = set().union(*needs.values())
+    picked = []
+    while uncovered:
+        name = min(needs, key=lambda name: (-len(needs[name] & uncovered), name))
+        uncovered -= needs[name]
+        picked.append(name)
+    return sorted(picked) or sorted(names)
+
+
 def warm(name, target, github_output=None):
     """Fills a target folder for the cache `name`: runs the `warm` command of each job that
-    restores it, one after another, which together build every unit its legs may reuse, and, when
+    restores it, one after another, to build reusable dependencies, and, when
     all succeed, prunes the units none of them used and names HEAD as the commit the folder was
     built from. A failed build saves nothing: its folder mixes units rebuilt at HEAD with the
     commit it named before. A folder that neither a Rust input nor a definition of those jobs
@@ -1452,6 +1557,12 @@ def warm(name, target, github_output=None):
         for job in jobs:
             names = sorted(platform_crates(crates, pipeline.platforms[job.platform], pipeline.platforms, os_specific)
                            if job.platform else crates)
+            if "nextest" in job.command and "{packages}" in job.warm:
+                host = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+                meta = subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1",
+                                                "--filter-platform", host], cwd=ROOT)
+                names = warm_packages(json.loads(meta), set(names))
+                print(f"warming {job.name} dependencies through {', '.join(names)}", flush=True)
             command = expand(job.warm, {"packages": [arg for name in names for arg in ("-p", name)]}) if "{packages}" in job.warm else job.warm
             if tuple(command[:2]) == ("cargo", "metadata"):
                 code = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=subprocess.DEVNULL,
