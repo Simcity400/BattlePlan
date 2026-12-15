@@ -2006,6 +2006,41 @@ fn at_its_least_width_a_table_wraps_a_long_name_and_hides_kept_columns_last_befo
 }
 
 #[test]
+fn a_long_family_shows_its_first_children_and_a_row_that_shows_all_then_fewer() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Contract").id();
+    let width = t.figure("width", "Units", Format::Integer).id();
+    t.row("c").label(name, "Contract").value(width, known(4)).branch().open();
+    for n in 1..=4 {
+        t.row(&format!("c/{n}")).label(name, &format!("Delivery {n}")).value(width, known(1)).parent("c");
+    }
+    t.row("c/all").label(name, "Show All 4 Events").value(width, Value::NotApplicable(reason("A fold row holds no figure"))).parent("c").shows_more(2);
+    t.row("c/fewer").label(name, "Show Fewer Events").value(width, Value::NotApplicable(reason("A fold row holds no figure"))).parent("c").shows_fewer();
+    let m = t.build().unwrap().into_model();
+    let shown = |d: &Drawn| d.layout.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row).map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
+    let click = |state: &TableState, d: &Drawn, key: &str| {
+        let target = TableTarget::Row(RowKey::from(key));
+        let hit = || Some(widget_core::Hit { target: target.clone(), rect: Rect::default(), local: Point::default() });
+        let at = Point::default();
+        let (s, _) = TableFamily::reduce(&m, &d.layout, state, &Input::Press { at, over: hit(), button: Button::Primary }, &cx);
+        TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: hit(), button: Button::Primary }, &cx).0
+    };
+    let tile = body(500.0, 400.0);
+    let state = TableState::default();
+    let folded = draw(&kit, &m, None, &state, tile);
+    assert_eq!(shown(&folded), ["c", "c/1", "c/2", "c/all"], "a long family shows its first children, then the row that shows the rest");
+    let all = click(&state, &folded, "c/all");
+    let unfolded = draw(&kit, &m, None, &all, tile);
+    assert_eq!(shown(&unfolded), ["c", "c/1", "c/2", "c/3", "c/4", "c/fewer"], "showing all lists every child and ends with the row that shows fewer");
+    let page = body(1600.0, 900.0);
+    assert_eq!(shown(&draw(&kit, &m, None, &all, page)), shown(&unfolded), "an expanded page keeps the family as the viewer unfolded it");
+    let fewer = click(&all, &unfolded, "c/fewer");
+    assert_eq!(shown(&draw(&kit, &m, None, &fewer, tile)), shown(&folded), "showing fewer folds it back");
+}
+
+#[test]
 fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_them() {
     let kit = Kit::new();
     let cx = kit.cx();

@@ -953,7 +953,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let families = Families::of(model);
     let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>| -> BTreeMap<RowKey, bool> {
         let adds = families.adding(m);
-        (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(adds[r]))).collect()
+        let folds = (0..m.len()).filter(|&r| matches!(m.rows.info(r).fold, Some(widget_models::table::Fold::More(_)))).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(false)));
+        (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(adds[r]))).chain(folds).collect()
     };
     let opened_now = page.then(|| opened(model, &families, &state.open));
     let opened_before = before.as_ref().filter(|b| page_of(b.body)).map(|b| opened(b.model, &Families::of(b.model), &b.state.open));

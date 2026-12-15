@@ -519,6 +519,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn define_fixed5(&self, _section: &str, _name: &str) -> Result<i64, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -545,6 +549,10 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn ideology(&self, _token: &str) -> Result<Option<Ideology>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn autonomy_tiers(&self) -> Result<Arc<[String]>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -938,6 +946,10 @@ impl Definitions {
         self.source()?.building(token)
     }
 
+    pub fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
+        self.source()?.buildings()
+    }
+
     pub fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
         self.source()?.define_fixed5(section, name)
     }
@@ -964,6 +976,10 @@ impl Definitions {
 
     pub fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
         self.source()?.ideology(token)
+    }
+
+    pub fn autonomy_tiers(&self) -> Result<Arc<[String]>, String> {
+        self.source()?.autonomy_tiers()
     }
 
     pub fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {

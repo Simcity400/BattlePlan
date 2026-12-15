@@ -326,6 +326,7 @@ pub struct Decoded {
     ideologies: Loaded<Ideologies>,
     occupation_laws: Loaded<content_reader_politics::occupation_laws::Laws>,
     power_balances: Loaded<PowerBalances>,
+    autonomy_tiers: Loaded<Arc<[String]>>,
     air_orders: Loaded<BTreeMap<String, u32>>,
     guis: Loaded<Arc<Guis>>,
     medals: Loaded<Medals>,
@@ -378,6 +379,7 @@ impl Decoded {
             || self.ideologies.get().is_some()
             || self.occupation_laws.get().is_some()
             || self.power_balances.get().is_some()
+            || self.autonomy_tiers.get().is_some()
             || self.air_orders.get().is_some()
             || self.guis.get().is_some()
             || self.medals.get().is_some()
@@ -1276,6 +1278,22 @@ impl Decoded {
         Ok(self.buildings(from)?.by_token(token).map_err(|error| error.to_string())?.map(building_of))
     }
 
+    pub fn building_types(&self, from: &dyn Holder) -> Result<Vec<(String, Building)>, String> {
+        let buildings = self.buildings(from)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::with_capacity(buildings.types.len());
+        for token in &buildings.declaration_order {
+            let key = token.to_ascii_lowercase();
+            if !seen.contains(&key)
+                && let Some(building) = buildings.types.get(token)
+            {
+                out.push((key.clone(), building_of(building)));
+                seen.insert(key);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn sprite(&self, from: &dyn Holder, name: &str) -> Result<Option<Sprite>, String> {
         Ok(self.sprites(from)?.find(name)?.map(|sprite| Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
     }
@@ -1332,6 +1350,15 @@ impl Decoded {
             })
             .map_err(Clone::clone);
         Ok(Some(Ideology { name_key: group.token.clone(), color, order }))
+    }
+
+    pub fn autonomy_tiers(&self, from: &dyn Holder) -> Result<Arc<[String]>, String> {
+        let tiers = self.read(from, &self.autonomy_tiers, "autonomy level definitions", |layers| {
+            let (states, _) = content_reader_politics::autonomy::read(layers)?;
+            let order = states.ordered();
+            Ok(order.placed.iter().chain(&order.unplaced).map(|state| state.id.clone()).collect())
+        })?;
+        Ok(Arc::clone(tiers))
     }
 
     pub fn power_balance(&self, from: &dyn Holder, token: &str) -> Result<Option<PowerBalance>, String> {
@@ -1855,6 +1882,10 @@ mod source {
             self.decoded().building(&*self.content, token)
         }
 
+        fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
+            self.decoded().building_types(&*self.content)
+        }
+
         fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
             self.decoded().factory_buildings(&*self.content)
         }
@@ -1901,6 +1932,10 @@ mod source {
 
         fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
             self.decoded().power_balance(&*self.content, token)
+        }
+
+        fn autonomy_tiers(&self) -> Result<std::sync::Arc<[String]>, String> {
+            self.decoded().autonomy_tiers(&*self.content)
         }
 
         fn sub_unit(&self, token: &str) -> Result<Option<SubUnit>, String> {

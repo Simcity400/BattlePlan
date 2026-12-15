@@ -1,4 +1,5 @@
 pub mod autonomy;
+pub mod autonomy_tiers;
 pub mod autonomy_view;
 pub mod civil_wars;
 pub mod civil_wars_view;
@@ -28,6 +29,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&subjects::DATASET),
     dataset::Registration::Chain(&relations::DATASET),
     dataset::Registration::Chain(&autonomy::DATASET),
+    dataset::Registration::Chain(&autonomy_tiers::DATASET),
     dataset::Registration::Chain(&war_goals::DATASET),
     dataset::Registration::Chain(&volunteers::DATASET),
     dataset::Registration::Stream(&pacts::DATASET),

@@ -4337,3 +4337,25 @@ fn a_parent_only_column_keeps_the_decisions_child_layout_released_recordings_hol
     assert_eq!(fields[decision::PRICE], None, "the price is a parent's display column, never stored on a child");
     assert_eq!((fields.iter().flatten().count(), crate::logs::key_field(&fields)), (14, 14), "a child keeps its fourteen stored cells and its name key after them, as released recordings wrote it");
 }
+
+#[test]
+fn a_design_that_comes_into_view_after_a_stop_continues_to_the_same_bytes() {
+    use dataset::testing::Coverage::{Complete as C, NotRecorded as N, Truncated as T, Unavailable as U};
+    let hour = |ops: Vec<Op>, coverage| HourPlan { recorded: true, ops, coverage };
+    let hours = vec![
+        hour(Vec::new(), [C, C, C, N, C, C, C]),
+        hour(vec![Op::Spell { token: 0, literal: 0 }, Op::Spell { token: 0, literal: 2 }], [C, C, C, C, C, C, U]),
+        hour(Vec::new(), [C, C, C, C, C, N, C]),
+        hour(vec![Op::Total { slot: 2, battalions: Some(Some(13)) }, Op::TwinFactories { slot: 0, military: Some(14) }], [C, N, C, U, C, C, C]),
+        hour(vec![Op::Twin { slot: 3, on: true }], [C, C, C, U, C, C, C]),
+        hour(Vec::new(), [C, C, N, C, C, T, N]),
+        hour(Vec::new(), [C, C, N, T, C, N, C]),
+        hour(vec![Op::Factories { slot: 4, military: Some(4) }, Op::SubjectEnds { overlord: 0, subject: 3, after: Some(1) }], [C, N, T, C, C, C, C]),
+        hour(Vec::new(), [C, C, C, C, T, C, C]),
+        hour(vec![Op::TwinFactories { slot: 0, military: None }], [C; 7]),
+        hour(vec![Op::Hold { slot: 0, number: 1 }], [C, C, C, C, C, T, C]),
+        hour(vec![Op::Factories { slot: 3, military: Some(19) }, Op::Twin { slot: 4, on: false }], [C; 7]),
+    ];
+    let plan = Plan { start: 6, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
+    stopped_and_loaded(&plan, 9_811_530_407_716_009_950, 8).unwrap_or_else(|why| panic!("{why}"));
+}

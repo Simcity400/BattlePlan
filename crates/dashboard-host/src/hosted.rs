@@ -642,6 +642,7 @@ where
         let reading = matches!(chip, Some(TimeChip::Reading { spinner: true, .. })) && self.rest.is_some();
         let mut content = frame(self.placement.view, if reading { self.rest } else { chip }, &self.presentation);
         content.busy = reading || updating;
+        content.summary = self.panel.model().and_then(|model| widget_core::model::Model::summary(&**model)).map(str::to_owned);
         let (measure, rows) = self.held_controls();
         if measure {
             content.measure = None;
@@ -1506,7 +1507,7 @@ where
     fn hover_read(&mut self, hour: i32, read: Result<&Content, widget_core::value::Reason>) {
         let read = match read {
             Ok(content) => {
-                let options = self.placement.options.unranked();
+                let options = self.options.unranked();
                 let projection = &mut self.projection;
                 let (model, done) = project_with(self.placement.view, &options, (&self.reads, &self.beside), (&self.window_reads, &self.window_beside), projection.steps(), content, hour, |options, content, beside, hour| projection.project(options, content, beside, hour));
                 self.work = self.work.plus(done);

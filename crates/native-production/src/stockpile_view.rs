@@ -1,21 +1,21 @@
 use dataset::State;
 use views::common::COUNTRY;
-use views::series::{self, HOLDERS, LABELS, Labels, Lines, Look, Names, Parts};
-use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
+use views::series::{self, HOLDERS, LABELS, Labels, Lines, Look, Names, PartBand, Parts};
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_data::model::{Cell, Table, Valid};
-use widget_data::{Direction, Format, Reason, TextValue, Value};
+use widget_data::format::Percent;
+use widget_data::{Direction, Format, NumberFormat, Reason, TextValue, Value};
 use widget_models::table::{Kind, TableBuilder, TableModel, TipLine, Who};
 use widget_models::time_chart::TimeChartModel;
 
 use crate::organisations::filter_country_rows;
-use crate::stockpile::{ABSENT, BALANCE, NEED, ORIGIN, PRODUCED, STOCKPILE, STORED};
+use crate::stockpile::{ABSENT, BALANCE, NEED, ORIGIN, PRODUCED, SHARE, SHARE_DECIMALS, STOCKPILE, STORED};
 use crate::type_names::TYPE_NAMES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const TABLE_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, LABELS];
 const BY_TYPE: &str = "Kept for the whole equipment type";
 const TIME_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, HOLDERS, Read { dataset: &STOCKPILE, params: &[] }, Read { dataset: &TYPE_NAMES, params: &[] }];
-const TIME_OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::END_LABELS, views::chart::LINES_LEGEND, views::chart::HIDDEN];
 const CHOOSE: &str = "Choose a country to see its equipment stockpile.";
 const MISSING: &str = "Equipment stockpiles were not recorded";
 const EMPTY: &str = "No Equipment In Stockpile";
@@ -104,15 +104,30 @@ pub static BARS: View = View {
     program: Program::Stamped(views::Stamped::Table(stockpile_table)),
 };
 
-const TIME_LOOK: Look = Look { measure: STORED.label, format: Format::Integer, decimals: STORED.decimals, step: true, absent: ABSENT };
+const STOCK: &str = "stock";
+const SHARE_OF_NEED: &str = "share";
+pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Choice { choices: &[(STOCK, STORED.label), (SHARE_OF_NEED, "Surplus Or Shortage, Share Of Need")], default: STOCK } };
+const TIME_OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, views::chart::END_LABELS, views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const STOCK_LOOK: Look = Look { measure: STORED.label, format: Format::Integer, decimals: STORED.decimals, step: true, absent: ABSENT };
+const SHARE_LOOK: Look = Look { measure: "Surplus Or Shortage, Share Of Need", format: Format::Number(NumberFormat { decimals: 1, fixed: false, signed: true, percent: Percent::Points, unit: None }), decimals: SHARE_DECIMALS, step: true, absent: ABSENT };
 const PARTS: Parts = Parts::lines(Names::LabelsOr(&STOCKPILE, &TYPE_NAMES));
 
+fn measured(options: &Options, beside: &Beside<'_>) -> (&'static Look, Lines) {
+    let lines = Lines::parts(options, beside, &PARTS);
+    match options.choice(MEASURE.name) {
+        SHARE_OF_NEED => (&SHARE_LOOK, lines.banded(PartBand { mask: SHARE, value: SHARE })),
+        _ => (&STOCK_LOOK, lines.banded(PartBand { mask: SHARE, value: 0 })),
+    }
+}
+
 fn project_time(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    series::chart(&TIME_LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)
+    let (look, lines) = measured(options, beside);
+    series::chart(look, &lines, slice, hour)
 }
 
 fn step_time(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    series::step(&TIME_LOOK, &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)
+    let (look, lines) = measured(options, beside);
+    series::step(look, &lines, slice, model, gains, hour)
 }
 
 pub static TIME: View = View {

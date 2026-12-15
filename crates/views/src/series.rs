@@ -600,6 +600,30 @@ struct Subject {
     slot: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartBand {
+    pub mask: u32,
+    pub value: u32,
+}
+
+impl PartBand {
+    pub const fn holds(self, part: u32) -> bool {
+        part & self.mask == self.value
+    }
+
+    pub const fn strip(self, part: u32) -> u32 {
+        part & !self.mask
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Breakdown {
+    pub from: u32,
+    pub format: Format,
+    pub decimals: u8,
+    pub names: BTreeMap<u32, Arc<str>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Overlay {
     pub key: u64,
@@ -626,6 +650,8 @@ pub struct Lines {
     empty: Option<widget_data::body::Empty>,
     other: Option<&'static str>,
     point: Option<widget_data::drill::Sibling>,
+    band: Option<PartBand>,
+    breakdown: Option<Arc<Breakdown>>,
 }
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
@@ -728,6 +754,8 @@ impl Lines {
             empty: None,
             other: None,
             point: None,
+            band: None,
+            breakdown: None,
         }
     }
 
@@ -798,6 +826,30 @@ impl Lines {
 
     pub fn with_named_facts(self, named: &'static Named) -> Lines {
         Lines { named: Some(named), ..self }
+    }
+
+    pub fn banded(self, band: PartBand) -> Lines {
+        Lines { band: Some(band), ..self }
+    }
+
+    pub fn broken_down(self, breakdown: Breakdown) -> Lines {
+        Lines { breakdown: Some(Arc::new(breakdown)), ..self }
+    }
+
+    fn broken_down_of(&self, key: u64) -> Option<(&str, u64, &Breakdown)> {
+        let breakdown = self.breakdown.as_deref()?;
+        let Keys::Part(drawn) = &self.keys else { return None };
+        let (slot, part) = split(key);
+        let label = breakdown.names.get(&part).filter(|_| part >= breakdown.from)?;
+        Some((label, part_key(slot, *drawn), breakdown))
+    }
+
+    fn in_band(&self, part: u32) -> Option<u32> {
+        match self.band {
+            Some(band) if band.holds(part) => Some(band.strip(part)),
+            Some(_) => None,
+            None => Some(part),
+        }
     }
 
     fn named_of(&self, key: u64) -> Option<(&'static Named, u64, u64)> {
@@ -893,7 +945,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None }
     }
 
     fn family_of(beside: &Beside<'_>, parts: &Parts) -> Option<Arc<Family>> {
@@ -917,7 +969,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None }
     }
 
     fn check(&self) -> Result<(), crate::Blocked> {
@@ -943,7 +995,7 @@ impl Lines {
             Keys::Countries => true,
             Keys::Part(part) => split(key).1 == *part,
             Keys::Paired { first, second, .. } => split(key).1 == *first || split(key).1 == *second,
-            Keys::Parts { parts, .. } | Keys::Each { parts, .. } => parts.role(split(key).1).is_some() && !self.is_fact(split(key).1),
+            Keys::Parts { parts, .. } | Keys::Each { parts, .. } => self.in_band(split(key).1).is_some_and(|part| parts.role(part).is_some() && !self.is_fact(part)),
             Keys::Ranked { drawn, rank } => *rank == split(key).1 || drawn.iter().any(|d| d.0 == split(key).1) || self.family_part(split(key).1),
         }
     }
@@ -1115,7 +1167,7 @@ impl Lines {
                 if subject.slot.is_some_and(|slot| slot != owner) {
                     return;
                 }
-                let part = split(key).1;
+                let Some(part) = self.in_band(split(key).1) else { return };
                 for (a, z, held) in tenancy.timeline(owner, from, to) {
                     if held != Holding::One(subject.country) {
                         continue;
@@ -2431,6 +2483,21 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
             }
         }
     }
+    if let (Some(breakdown), Keys::Part(_)) = (lines.breakdown.as_deref(), &lines.keys) {
+        let every: BTreeSet<u64> = stored.iter().copied().chain(opened.changed(hour)).collect();
+        for line in &plan.lines {
+            let mut parts: BTreeSet<u32> = BTreeSet::new();
+            for &(key, ..) in &line.segs {
+                let slot = split(key).0;
+                parts.extend(every.range(part_key(slot, breakdown.from)..=part_key(slot, u32::MAX)).map(|&k| split(k).1).filter(|part| breakdown.names.contains_key(part)));
+            }
+            let mut named: Vec<(&Arc<str>, u32)> = parts.into_iter().filter_map(|part| Some((breakdown.names.get(&part)?, part))).collect();
+            named.sort();
+            for (name, part) in named {
+                b.line_fact(&line.id, name, breakdown.format.clone(), fact_readings(&line.segs, part, breakdown.decimals));
+            }
+        }
+    }
     if !plan.unattributed.is_empty() {
         window.summed(&mut b, UNATTRIBUTED_KEY, Who::new(unattributed_name(), slot_of(u64::MAX)), &plan.unattributed);
     }
@@ -2675,6 +2742,12 @@ fn step_scaled_with(
                 if let Some((n, drawn, target)) = lines.named_of(*key) {
                     if let Some(id) = lines.line_at(drawn, *at) {
                         named.push((id, lines.named_label(n, target, hour), n.format.clone(), *at, value_scaled(look, Scale::Decimal(n.decimals), held)));
+                    }
+                    continue;
+                }
+                if let Some((label, drawn, breakdown)) = lines.broken_down_of(*key) {
+                    if let Some(id) = lines.line_at(drawn, *at).filter(|id| model.has_line(&RowKey::new(&**id))) {
+                        s.fact_as(&id, label, breakdown.format.clone(), *at, &value_scaled(look, Scale::Decimal(breakdown.decimals), held));
                     }
                     continue;
                 }

@@ -769,7 +769,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
             };
             rows.extend(parts);
         }
-        rows.extend(fact_rows(model, key.as_str(), h, true));
+        rows.extend(fact_rows(exact_read.filter(|read| read.has_line(key)).map_or(model, |read| &**read), key.as_str(), h, true));
     }
     if !stacked {
         rows.extend(fact_rows(exact_read.map_or(model, |read| &**read), "", h, false));

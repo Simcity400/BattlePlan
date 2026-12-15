@@ -37,16 +37,25 @@ const COLUMNS: [ColumnSpec; 7] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE, OR
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 11,
+    version: 12,
     title: "Equipment stockpile",
     shape: Shape::Table,
-    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named as the game names it (its own name, else its equipment localised for its origin country, else for its creator's original tag, with its variant name appended where the design asks), and listed while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
+    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named as the game names it (its own name, else its equipment localised for its origin country, else for its creator's original tag, with its variant name appended where the design asks), and listed while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design); the companion series is keyed by (slot << 32) | part, where the part is the token for units stored in hundred-thousandths, and the token with bit 31 set (SHARE) for the surplus or shortage as a share of the need: Balance over Need in hundredths of a percent, rounded half away from zero",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. While the recording cannot tell which equipment types are convoys (its unit category names or equipment definitions are unavailable), every type's Stored is not recorded, naming why, for a country whose convoy pool holds convoys or was not read; while it reads no type as a convoy, so does each type whose own equipment definition it cannot read. Equipment type names come from LexicalTokens and the recording's localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded, and the share with them. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs; the share is then missing with the same words. A type whose need is zero or below has no share, saying so. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. While the recording cannot tell which equipment types are convoys (its unit category names or equipment definitions are unavailable), every type's Stored is not recorded, naming why, for a country whose convoy pool holds convoys or was not read; while it reads no type as a convoy, so does each type whose own equipment definition it cannot read. Equipment type names come from LexicalTokens and the recording's localisation",
 };
+
+pub const SHARE: u32 = 1 << 31;
+
+pub const fn share_part(token: u32) -> Option<u32> {
+    if token & SHARE == 0 { Some(token | SHARE) } else { None }
+}
+
+pub const SHARE_DECIMALS: u8 = 2;
+pub const NO_NEED: &str = "This type has no need at this hour, so a surplus has no share of it.";
 
 const FIRST: usize = HOLDER_TABLES.len();
 const LEXICAL: usize = FIRST + 1;
@@ -106,6 +115,23 @@ const UNPLACED: &str = "Some stockpile entries could not be placed on a country 
 const POOL_UNREAD: &str = "The game keeps a country's convoys in their own pool, and its total was not read at this hour.";
 const POOL_SHARED: &str = "The game keeps one convoy pool across several convoy types, so this type's share of it is not known.";
 const POOL_UNCLASSIFIED: &str = "The game keeps a country's convoys in their own pool, and which equipment types are convoys is not known";
+
+type Logistics = Result<(Result<i128, String>, i128), Value>;
+
+fn share_reading(logistics: &Logistics) -> Reading {
+    let missing = |why: &str| Reading::Missing(Arc::from(why));
+    match logistics {
+        Err(value) => missing(value.reason().map_or(NEED_UNAVAILABLE, |why| why.as_str())),
+        Ok((Err(why), _)) => missing(why),
+        Ok((Ok(need), _)) if *need <= 0 => missing(NO_NEED),
+        Ok((Ok(need), balance)) => {
+            let scaled = balance.saturating_mul(100 * 10_i128.pow(u32::from(SHARE_DECIMALS)));
+            let (quotient, remainder) = (scaled / need, scaled % need);
+            let rounded = if remainder.unsigned_abs() * 2 >= need.unsigned_abs() { quotient + scaled.signum() } else { quotient };
+            i64::try_from(rounded).map_or_else(|_| missing(TOO_LARGE), Reading::Value)
+        }
+    }
+}
 
 fn table_columns() -> Vec<Column> {
     COLUMNS
@@ -570,6 +596,30 @@ impl Stockpile {
                 if sk != RECORDED {
                     live_series.insert(sk, series_reading);
                 }
+                let logistics = if let Some(why) = logistics_refusal.as_deref() {
+                    Err(Value::NotRecorded(reason(why)))
+                } else if !is_player {
+                    Err(Value::NotApplicable(reason(AI_NEED)))
+                } else if acc.logistics.is_empty() {
+                    Err(Value::NotApplicable(reason(NO_LOGISTICS)))
+                } else {
+                    let balance: i128 = acc.logistics.iter().map(|&(balance, _, _)| i128::from(balance)).sum();
+                    let need = acc.logistics.iter().try_fold(0_i128, |sum, &(balance, stock, available)| {
+                        let available = match available {
+                            Some(amount) => amount,
+                            None => self.stock_available(&lexical, token, stock)?,
+                        };
+                        let amount = available.wrapping_sub(balance);
+                        if amount.unsigned_abs() >= bound {
+                            return Err(NEED_UNAVAILABLE.to_owned());
+                        }
+                        Ok(sum + i128::from(amount))
+                    });
+                    Ok((need, balance))
+                };
+                if let Some(part) = share_part(token) {
+                    live_series.insert(part_key(u64::from(country_slot), part), share_reading(&logistics));
+                }
                 if !active {
                     continue;
                 }
@@ -584,27 +634,12 @@ impl Stockpile {
                     Fixed::new(acc.daily_sum, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known)
                 };
 
-                let (need_val, balance_val) = if let Some(why) = logistics_refusal.as_deref() {
-                    (Value::NotRecorded(reason(why)), Value::NotRecorded(reason(why)))
-                } else if !is_player {
-                    (Value::NotApplicable(reason(AI_NEED)), Value::NotApplicable(reason(AI_NEED)))
-                } else if acc.logistics.is_empty() {
-                    (Value::NotApplicable(reason(NO_LOGISTICS)), Value::NotApplicable(reason(NO_LOGISTICS)))
-                } else {
-                    let balance = acc.logistics.iter().map(|&(balance, _, _)| i128::from(balance)).sum();
-                    let need = acc.logistics.iter().try_fold(0_i128, |sum, &(balance, stock, available)| {
-                        let available = match available {
-                            Some(amount) => amount,
-                            None => self.stock_available(&lexical, token, stock)?,
-                        };
-                        let amount = available.wrapping_sub(balance);
-                        if amount.unsigned_abs() >= bound {
-                            return Err(NEED_UNAVAILABLE.to_owned());
-                        }
-                        Ok(sum + i128::from(amount))
-                    });
-                    let figure = |raw| Fixed::new(raw, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known);
-                    (need.map_or_else(|why| Value::NotRecorded(reason(&why)), figure), figure(balance))
+                let (need_val, balance_val) = match logistics {
+                    Err(why) => (why.clone(), why),
+                    Ok((need, balance)) => {
+                        let figure = |raw| Fixed::new(raw, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known);
+                        (need.map_or_else(|why| Value::NotRecorded(reason(&why)), figure), figure(balance))
+                    }
                 };
 
                 let name = self.type_name(&lexical, token);
