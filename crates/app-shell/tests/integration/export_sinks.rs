@@ -6,7 +6,7 @@ use std::{
 };
 
 use app_harness::capture::{
-    BudgetLedger, EXPORT_MEMORY_BUDGET_BYTES, ExportPhase, FrameKey, GpuResourceKind, NV12_4K_TIGHT_BYTES, PollMode, ReadbackPoll,
+    BudgetLedger, EXPORT_MEMORY_BUDGET_BYTES, ExportPhase, FrameKey, GpuResourceKind, MEDIA_FOUNDATION_4K_BYTES, NV12_4K_TIGHT_BYTES, PollMode, ReadbackPoll,
     ReadbackSlot, RenderTarget, UHD_4K_SIZE,
 };
 use app_shell::export_nv12::{Nv12Converter, nv12_frame};
@@ -312,16 +312,16 @@ fn uhd_conversion_and_encoder_child_peaks_are_measured_through_finalisation() {
 
     let mut backends = Vec::new();
     if mf_available() {
-        backends.push(Backend::MediaFoundation);
+        backends.extend([(Backend::MediaFoundation, false), (Backend::MediaFoundation, true)]);
     }
     if video_export::ffmpeg::probe(None).is_ok() {
-        backends.push(Backend::Ffmpeg);
+        backends.push((Backend::Ffmpeg, false));
     }
     let dir = scratch("uhd");
-    for backend in backends {
+    for (backend, software) in backends {
         let choice = if backend == Backend::MediaFoundation { BackendChoice::MediaFoundation } else { BackendChoice::Ffmpeg };
         let request = EncodeRequest {
-            video: VideoConfig::new(UHD_4K_SIZE, 30, Quality::High, choice, None),
+            video: VideoConfig { software, ..VideoConfig::new(UHD_4K_SIZE, 30, Quality::High, choice, None) },
             audio: Some(AudioConfig::default()),
             worker: Some(worker()),
         };
@@ -349,6 +349,9 @@ fn uhd_conversion_and_encoder_child_peaks_are_measured_through_finalisation() {
         println!("4K_ENCODER_REPORT backend={} encoder_child_peak_private={encoder_peak} while_encoding={encoding:?} final={final_sample:?}", finished.backend);
         if cfg!(windows) {
             assert!(encoder_peak > 0, "the encoder child's lifetime peak, finalisation included, was observed");
+        }
+        if backend == Backend::MediaFoundation {
+            assert!(encoder_peak <= MEDIA_FOUNDATION_4K_BYTES, "{}'s 4K peak of {encoder_peak} bytes is over the {MEDIA_FOUNDATION_4K_BYTES} export admission counts for it", finished.backend);
         }
         let (settled, last) = (encoding[1], *encoding.last().unwrap());
         assert!(last.saturating_sub(settled) < 64 << 20, "{} grew from {settled} to {last} bytes between frames 9 and 19: frames are piling up", finished.backend);

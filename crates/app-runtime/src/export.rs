@@ -33,6 +33,7 @@ pub mod dialog {
     pub use app_base::ui_types::ExportShown as Shown;
 }
 mod previews;
+mod admission;
 mod follow;
 mod limit;
 mod map;
@@ -1413,6 +1414,7 @@ pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, Stri
 
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     run.control.check()?;
+    admitted_as_asked(run.recipe).map_err(|why| run.control.stopped(why))?;
     match limit::planned(run, watch)? {
         Some(recipe) => drawn(&Run { recipe: &recipe, reader: run.reader, device: run.device, text: Arc::clone(&run.text), art: run.art.clone(), published: run.published, worker: run.worker.clone(), control: run.control, work: run.work }, watch),
         None => drawn(run, watch),
@@ -1424,10 +1426,11 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let frames = u32::try_from(plan.summary().schedule.total_frames).unwrap_or(u32::MAX);
     watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
     run.control.check()?;
+    let admitted = admission::admit(&ask(run.recipe)).map_err(|why| run.control.stopped(why))?;
     let mut painter = Painter::new(run, &plan).map_err(|why| run.control.stopped(why))?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
-        Media::Video { quality, cap, .. } => video(run, &plan, &mut painter, (*quality, *cap), frames, watch),
+        Media::Video { quality, cap, .. } => video(run, &plan, &mut painter, (*quality, *cap), admitted, frames, watch),
         Media::Loop { seam, encoding, schedule, limit, .. } => looped(run, &plan, &mut painter, (*seam, *encoding, schedule.fps, *limit), frames, watch),
     }
 }
@@ -1567,12 +1570,15 @@ struct Encoded {
     selection: video_export::Selection,
 }
 
-fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, config: VideoConfig, stage: MediaStage, frames: u32, watch: &mut dyn Watch) -> Result<Encoded, Stopped> {
+fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config, withheld): (VideoConfig, &[(video_export::Backend, String)]), stage: MediaStage, frames: u32, watch: &mut dyn Watch) -> Result<Encoded, Stopped> {
     let size = run.recipe.size;
     let fps = config.fps;
     let request = EncodeRequest { video: config, audio: None, worker: run.worker.clone() };
     let probe = video_export::stage_sidecar(stage.path(), ".probe.mp4");
-    let selection = video_export::probe_encoders(&request, &probe, &run.control.encoder).map_err(|refusal| run.control.faulted(Fault::Encoder, refusal.to_string()))?;
+    let selection = video_export::probe_encoders(&request, &probe, &run.control.encoder).map_err(|mut refusal| {
+        refusal.tried.extend_from_slice(withheld);
+        run.control.faulted(Fault::Encoder, refusal.to_string())
+    })?;
     run.control.check()?;
     let mut sink = video_export::open_selected(&request, &selection, stage.path(), &run.control.encoder).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
     let converter = Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format).map_err(|error| Stopped::failed(format!("{error:?}")))?;
@@ -1623,19 +1629,46 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, config: 
     Ok(Encoded { stage, accepted, backend: finished.backend, selection })
 }
 
+fn admitted_as_asked(recipe: &Recipe) -> Result<(), String> {
+    if recipe.inputs.job.config.auto_size {
+        return Ok(());
+    }
+    admission::admit(&ask(recipe)).map(drop)
+}
+
+fn ask(recipe: &Recipe) -> admission::Ask {
+    let size = recipe.size;
+    let asked = match &recipe.media {
+        Media::Picture { .. } => admission::Asked::Picture,
+        Media::Loop { .. } => admission::Asked::Loop,
+        Media::Video { .. } => admission::Asked::Video(recipe.inputs.backend),
+    };
+    let edge = |rect: &Rect| [(rect.width().round() as u32).min(size[0]), (rect.height().round() as u32).min(size[1])];
+    let tiles = |content: &Content, rects: &BTreeMap<PlacementId, Rect>| content.placements.iter().filter(|placement| crate::dashboard::map_tile(content, placement)).filter_map(|placement| rects.get(&placement.id).map(edge)).collect::<Vec<_>>();
+    let (renderers, maps) = match &recipe.drawing {
+        Drawing::Page { content, rects, .. } => (2, tiles(content, rects)),
+        Drawing::Map(None) => (2, vec![size]),
+        Drawing::Map(Some(composed)) => (3, std::iter::once(edge(&composed.map)).chain(tiles(&composed.content, &composed.rects)).collect()),
+    };
+    let aspect = |other: &[u32; 2]| u64::from(other[0]) * u64::from(size[1]) == u64::from(other[1]) * u64::from(size[0]);
+    let listed: Vec<[u32; 2]> = recipe.inputs.job.config.shape.sizes().iter().map(|(_, size)| *size).filter(aspect).collect();
+    let sizes = if listed.is_empty() { admission::smaller(size) } else { listed };
+    admission::Ask { size, asked, renderers, maps, graphics: recipe.inputs.map.graphics, sizes }
+}
+
 fn file_bytes(path: &Path) -> Result<f64, Stopped> {
     std::fs::metadata(path).map(|meta| meta.len() as f64).map_err(|error| Stopped::failed(format!("{} could not be read: {error}", path.display())))
 }
 
-fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap): (video_export::Quality, Option<limit::Cap>), frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap): (video_export::Quality, Option<limit::Cap>), admitted: admission::Admitted, frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let size = run.recipe.size;
     let fps = plan.summary().fps;
-    let mut config = VideoConfig::new(size, fps, quality, run.recipe.inputs.backend, run.recipe.inputs.ffmpeg.clone());
+    let mut config = VideoConfig::new(size, fps, quality, admitted.backend.unwrap_or(run.recipe.inputs.backend), run.recipe.inputs.ffmpeg.clone());
     if let Some(cap) = cap {
         config.rate = video_export::Rate::Capped(cap.bps);
     }
     let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
-    let mut encoded = encode_video(run, plan, painter, config.clone(), stage, frames, watch)?;
+    let mut encoded = encode_video(run, plan, painter, (config.clone(), &admitted.withheld), stage, frames, watch)?;
     let mut retried = None;
     if let Some(cap) = cap {
         let first = file_bytes(encoded.stage.path())?;
@@ -1647,7 +1680,7 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap):
             watch.note(&format!("Retry: the first file was {}, over {}; encoding again on the software encoder at {:.2} Mbps", limit::megabytes(first), app_state::export::megabytes_label(cap.limit), again / 1e6));
             config.rate = video_export::Rate::Capped(again.round().max(1.0) as u32);
             config.software = true;
-            encoded = encode_video(run, plan, painter, config, encoded.stage, frames, watch)?;
+            encoded = encode_video(run, plan, painter, (config, &admitted.withheld), encoded.stage, frames, watch)?;
             if file_bytes(encoded.stage.path())? > cap.limit * video_export::size_plan::MB {
                 return Err(run.control.stopped(limit::video_over(cap.limit, size)));
             }
@@ -1943,6 +1976,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     if let (Some(fps), Media::Video { schedule, .. }) = (recipe_fps, &mut recipe.media) {
         schedule.fps = fps;
     }
+    admitted_as_asked(&recipe)?;
     let published = Published::default();
     protection.open.push(args.recording.clone());
     published.set(protection);

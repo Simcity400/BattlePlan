@@ -224,6 +224,12 @@ impl Screen {
     }
 }
 
+pub fn bytes(size: [u32; 2], screen: Screen) -> u64 {
+    use viewer_gpu::gpu_contract::{pixels, texel_bytes};
+    let buffers = pixels(screen.size(size)) * (2 * texel_bytes(BUFFER_FORMAT) + texel_bytes(super::shadow_blur::DEPTH_FORMAT));
+    buffers + pixels([DEPTH_MAP_SIZE; 2]) * (texel_bytes(DEPTH_MAP_FORMAT) + texel_bytes(DEPTH_FORMAT))
+}
+
 pub fn texel_reads(
     compiled: &shader_pipeline::Compiled,
     slot: u32,

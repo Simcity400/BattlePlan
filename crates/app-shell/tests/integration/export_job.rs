@@ -17,6 +17,7 @@ use video_export::schedule::frame_plan::ValidationProfile;
 use video_export::{FrameKey, Work, WorkerCommand};
 
 const ROLE: &str = "BATTLEPLAN_EXPORT_JOB_TEST_ROLE";
+const PEAK: &str = "BATTLEPLAN_EXPORT_JOB_TEST_PEAK";
 const REQUIRE: &str = "BATTLEPLAN_REQUIRE_ENCODERS";
 const SIZE: [u32; 2] = [320, 180];
 const ALPHA: &str = "alpha";
@@ -25,7 +26,11 @@ const BETA: &str = "beta";
 #[test]
 fn child_role_entry() {
     if std::env::var_os(ROLE).is_some_and(|role| role == "mf-worker") {
-        std::process::exit(video_export::mf_worker::run_worker());
+        let code = video_export::mf_worker::run_worker();
+        if let Some(path) = std::env::var_os(PEAK) {
+            std::fs::write(path, platform::meter::memory().peak_private.to_string()).unwrap();
+        }
+        std::process::exit(code);
     }
 }
 
@@ -566,6 +571,90 @@ fn a_size_past_2160p_is_refused_by_name_on_the_command_line_and_2160p_is_taken()
     assert_eq!(portrait, TOO_LARGE);
     let largest = app_shell::args::parse_export("render", ["--recording", "a.battleplan", "--target", "page:alpha", "--hour", "3.5", "--out", "a.png", "--size", "3840x2160"].map(OsString::from)).unwrap();
     assert_eq!((largest.size, largest.media), ([3840, 2160], app_shell::args::Media::Picture { hour: 3.5 }));
+}
+
+#[test]
+fn a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_starts_an_encoder() {
+    let _serial = common::recording_readers();
+    let dir = Scratch::new("over-budget");
+    let path = dir.recording();
+    let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+    let (recording, reader) = admit(&path);
+    let config = ExportConfig { width: 3840, height: 2160, ..video(10, 12) };
+    let mut recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), config, &dir.0.join("clip.mp4")), &document(), &recording, &reader).unwrap();
+    recipe.inputs.backend = video_export::BackendChoice::Ffmpeg;
+    let (control, shared, gpu_device) = (Control::default(), published(&path), device(&gpu));
+    let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: Some(worker()), control: &control, work: Work { job: 40, generation: 1 } };
+    let mut stages = Stages::default();
+    let why = match app_shell::export::run(&run, &mut stages) {
+        Err(stopped) => stopped.why(),
+        Ok(done) => panic!("a 2160p video through FFmpeg was exported to {}", done.path.display()),
+    };
+    assert!(why.starts_with("A 3840 × 2160 export through FFmpeg needs about ") && why.ends_with("2560 × 1440 fits"), "{why}");
+    assert!(stages.reached.is_empty(), "nothing was read, drawn or encoded: {:?}", stages.reached);
+    assert_eq!(dir.names(), ["campaign.battleplan"], "nothing was staged or published");
+
+    let data = dir.0.join("data");
+    saved_profile(&data, &document());
+    let config = platform::Folders::under(&data, &data).config().unwrap();
+    let settings = Settings { export_backend: app_state::settings::ExportBackend::Ffmpeg(None), ..Settings::default() };
+    std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+    let (data_text, path_text, out_text) = (data.to_string_lossy().into_owned(), path.to_string_lossy().into_owned(), dir.0.join("cli.mp4").to_string_lossy().into_owned());
+    let args = command(&["export-video", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "12", "--size", "3840x2160", "--data", &data_text, "--out", &out_text]);
+    let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
+    let refused = app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().expect("the command line refuses a 2160p video through FFmpeg");
+    assert!(refused.starts_with("A 3840 × 2160 export through FFmpeg needs about ") && refused.ends_with("2560 × 1440 fits"), "{refused}");
+    assert_eq!((lab.devices, lab.workers), (0, 0), "refused before any graphics device or encoder worker");
+}
+
+#[test]
+fn a_2160p_page_video_through_media_foundation_peaks_within_what_its_admission_counts() {
+    use app_harness::capture::{ExportMedia, estimate_export, query_allocator_commitment};
+
+    struct Peaks {
+        device: wgpu::Device,
+        gpu: u64,
+    }
+    impl Watch for Peaks {
+        fn at(&mut self, _: Stage, _: u64) {
+            self.gpu = self.gpu.max(query_allocator_commitment(&self.device).map_or(0, |held| held.allocated_bytes));
+        }
+    }
+
+    #[cfg(windows)]
+    let media_foundation = video_export::mf::probe().map(drop);
+    #[cfg(not(windows))]
+    let media_foundation: Result<(), String> = Err("Windows Media Foundation is only available on Windows".to_owned());
+    if let Err(why) = media_foundation {
+        println!("not run: {why}");
+        return;
+    }
+    let _serial = common::recording_readers();
+    let dir = Scratch::new("uhd-job");
+    let path = dir.recording();
+    let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+    let (recording, reader) = admit(&path);
+    let out = dir.0.join("uhd.mp4");
+    let config = ExportConfig { width: 3840, height: 2160, ..video(10, 19) };
+    let mut recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), config, &out), &document(), &recording, &reader).unwrap();
+    recipe.inputs.backend = video_export::BackendChoice::MediaFoundation;
+    let peak = dir.0.join("encoder-peak");
+    let mut worker = worker();
+    worker.env.push((PEAK.into(), peak.clone().into_os_string()));
+    let (control, shared, gpu_device) = (Control::default(), published(&path), device(&gpu));
+    let before = query_allocator_commitment(&gpu_device.device).map(|held| held.allocated_bytes);
+    let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: Some(worker), control: &control, work: Work { job: 41, generation: 1 } };
+    let mut peaks = Peaks { device: gpu_device.device.clone(), gpu: 0 };
+    let done = app_shell::export::run(&run, &mut peaks).unwrap_or_else(|stopped| panic!("{}", stopped.why()));
+    assert_eq!((done.size, done.frames, done.samples), ([3840, 2160], 10, Some(10)), "the 2160p page encodes its 10 frames");
+    let encoder: u64 = std::fs::read_to_string(&peak).unwrap().parse().unwrap();
+    let counted = estimate_export([3840, 2160], ExportMedia::Video(video_export::Backend::MediaFoundation), 2, 0).phases[0];
+    println!("4K_PAGE_JOB backend={:?} encoder_peak_private={encoder} gpu_allocated_before={before:?} gpu_allocated_peak={} counted={counted:?}", done.backend, peaks.gpu);
+    assert!(encoder <= counted.children_private_bytes, "the encoder's peak of {encoder} bytes is over the {} admission counts", counted.children_private_bytes);
+    if let Some(before) = before {
+        let grown = peaks.gpu.saturating_sub(before);
+        assert!(grown <= counted.gpu_bytes, "the job's GPU grew by {grown} bytes, over the {} admission counts", counted.gpu_bytes);
+    }
 }
 
 #[derive(Default)]

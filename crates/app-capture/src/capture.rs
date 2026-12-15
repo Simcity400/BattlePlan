@@ -6,7 +6,11 @@ use std::time::Duration;
 use crate::Shot;
 
 pub const EXPORT_MEMORY_BUDGET_BYTES: u64 = 1_000_000_000;
+pub const EXPORT_HEADROOM_BYTES: u64 = 64_000_000;
 pub const UHD_4K_SIZE: [u32; 2] = [3840, 2160];
+pub const MEDIA_FOUNDATION_4K_BYTES: u64 = 509_000_000;
+pub const FFMPEG_4K_BYTES: u64 = 881_500_000;
+pub const SCENE_RENDERER_4K_BYTES: u64 = 34_825_248;
 pub const RGBA8_4K_TIGHT_BYTES: u64 = 33_177_600;
 pub const NV12_4K_TIGHT_BYTES: u64 = 12_441_600;
 pub const VIDEO_4K_BASE_GPU_BYTES: u64 = 58_060_800;
@@ -1290,5 +1294,49 @@ pub fn check_admission_with_fallback(
                 suggested_size,
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportMedia {
+    Picture,
+    Loop,
+    Video(video_export::Backend),
+}
+
+impl ExportMedia {
+    fn output(self) -> ExportOutputKind {
+        match self {
+            Self::Video(_) => ExportOutputKind::VideoNv12,
+            Self::Picture | Self::Loop => ExportOutputKind::StillRgba8,
+        }
+    }
+
+    fn encoder_4k_bytes(self) -> u64 {
+        match self {
+            Self::Video(video_export::Backend::MediaFoundation) => MEDIA_FOUNDATION_4K_BYTES,
+            Self::Video(video_export::Backend::Ffmpeg) => FFMPEG_4K_BYTES,
+            Self::Picture | Self::Loop => 0,
+        }
+    }
+}
+
+pub fn at_size(bytes_4k: u64, size: [u32; 2]) -> u64 {
+    let uhd = u128::from(UHD_4K_SIZE[0]) * u128::from(UHD_4K_SIZE[1]);
+    let pixels = u128::from(size[0]) * u128::from(size[1]);
+    u64::try_from(u128::from(bytes_4k) * pixels / uhd).unwrap_or(u64::MAX)
+}
+
+pub fn estimate_export(size: [u32; 2], media: ExportMedia, scene_renderers: u64, map_bytes: u64) -> AdmissionEstimate {
+    let (base_gpu, frames) = estimate_export_base_bytes(size, media.output()).map_or((u64::MAX, 0), |base| (base.total_gpu_bytes, base.host_shot_bytes.saturating_mul(2)));
+    let renderers = scene_renderers.saturating_mul(at_size(SCENE_RENDERER_4K_BYTES, size));
+    AdmissionEstimate {
+        phases: vec![PhaseEstimate {
+            phase: ExportPhase::RenderEncode,
+            app_private_bytes: 0,
+            children_private_bytes: at_size(media.encoder_4k_bytes(), size),
+            gpu_bytes: base_gpu.saturating_add(renderers).saturating_add(map_bytes),
+            host_scratch_bytes: frames,
+        }],
     }
 }
