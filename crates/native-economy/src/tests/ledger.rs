@@ -195,6 +195,13 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     let equipment = model.column("equipment").unwrap();
     let shown = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).unwrap(), equipment);
     assert_eq!(shown("2-9"), shown("2-1"), "a request accepted the hour it was posted, its terms unread, shows the equipment of the contract born beside it, though it is dated the hour before");
+    let mut named_late = accepted.clone();
+    let held = named_late.rows.iter_mut().map(|row| &mut row.occurrence).find(|o| (o.born, o.id) == (2, 1)).expect("the contract");
+    held.cells[ledger::DATE] = Cell::Int(2);
+    held.born = 3;
+    let model = table(&named_late, labels(&campaign, 9), &[]);
+    let shown = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).unwrap(), equipment);
+    assert_eq!(shown("2-9"), shown("3-1"), "a contract started while designs were unavailable is born the next hour, when it is named, and the request it accepted still shows its equipment");
 
     let filtered = baked.page(11, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 0)), ..all() });
     let model = table(&filtered, labels(&campaign, 9), &["KRR#0"]);

@@ -214,13 +214,17 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.title(LEDGER.title);
     views::log::stored(&mut t, SORTS, options);
     views::log::gaps(&mut t, page);
-    let deal = |o: &Occurrence| (o.born, o.cells[ledger::SELLER].clone(), o.cells[ledger::BUYER].clone());
-    let contracts: Vec<((i32, Cell, Cell), &[Cell])> = page.rows.iter().map(|row| &row.occurrence).filter(|o| matches!(written(&o.cells[ledger::STATUS]), Some(ledger::CONTRACT_STARTED | ledger::CONTRACT_ENDED)) && written(&o.cells[ledger::EQUIPMENT]).is_some()).map(|o| (deal(o), o.cells.as_slice())).collect();
+    let deal = |hour: i32, o: &Occurrence| (hour, o.cells[ledger::SELLER].clone(), o.cells[ledger::BUYER].clone());
+    let started = |o: &Occurrence| match o.cells[ledger::DATE] {
+        Cell::Int(at) => i32::try_from(at).unwrap_or(o.born),
+        _ => o.born,
+    };
+    let contracts: Vec<((i32, Cell, Cell), &[Cell])> = page.rows.iter().map(|row| &row.occurrence).filter(|o| matches!(written(&o.cells[ledger::STATUS]), Some(ledger::CONTRACT_STARTED | ledger::CONTRACT_ENDED)) && written(&o.cells[ledger::EQUIPMENT]).is_some()).map(|o| (deal(started(o), o), o.cells.as_slice())).collect();
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
         let accepted = (written(&o.cells[ledger::EQUIPMENT]).is_none() && matches!(written(&o.cells[ledger::STATUS]), Some(ledger::REQUEST_ENDED)))
-            .then(|| { let held = deal(o); contracts.iter().find(|(terms, _)| *terms == held).map(|(_, cells)| *cells) })
+            .then(|| { let held = deal(o.born, o); contracts.iter().find(|(terms, _)| *terms == held).map(|(_, cells)| *cells) })
             .flatten();
         let terms: Vec<Cell> = match accepted {
             Some(contract) => o.cells.iter().enumerate().map(|(at, cell)| if matches!(at, ledger::EQUIPMENT | ledger::ART | ledger::CONTRACTED) { contract[at].clone() } else { cell.clone() }).collect(),
