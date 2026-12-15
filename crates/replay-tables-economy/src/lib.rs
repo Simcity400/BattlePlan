@@ -56,6 +56,7 @@ replay_rows::row_ops! {
     CountryBuildingResources => CountryBuildingResourceRow,
     CountryFactories => CountryFactoriesRow,
     LogisticsEquipment => LogisticsEquipmentRow,
+    EquipmentAvailability => EquipmentAvailabilityRow,
     IndustrialOrganisations => IndustrialOrganisationRow,
     IndustrialOrganisationHistory => IndustrialOrganisationHistoryRow,
     ProductionLineOutput => ProductionLineOutputRow,

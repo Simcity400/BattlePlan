@@ -2143,6 +2143,16 @@ impl Fixture for LogisticsEquipmentRow {
         }
     }
 }
+impl Fixture for EquipmentAvailabilityRow {
+    fn fixture(key: u128, tick: usize) -> Self {
+        Self {
+            country: (key >> 32) as u32,
+            archetype: key as u32,
+            token: u32::sample(tick),
+            state: if tick % 2 == 0 { Self::AVAILABLE } else { Self::UNDECIDED },
+        }
+    }
+}
 fixture!(IndustrialOrganisationRow, |key| {organisation: key as u64}, {country: u32, ordinal: u32, owner: u32, token: u32, name: Vec<u8>, icon: Vec<u8>});
 fixture!(IndustrialOrganisationHistoryRow, |key| {organisation: (key >> 64) as u64, variant: key as u64}, {units: i32, design_hour: Recorded<Option<i32>>});
 impl Fixture for IndustrialOrganisationPoliciesRow {
@@ -3804,6 +3814,9 @@ pub fn sample_extended_table(table: TableId, tick: usize) -> Option<TableRows> {
         TableId::SentVolunteers => TableRows::SentVolunteers(rows::<SentVolunteerRow>(tick)),
         TableId::LogisticsEquipment => {
             TableRows::LogisticsEquipment(rows::<LogisticsEquipmentRow>(tick))
+        }
+        TableId::EquipmentAvailability => {
+            TableRows::EquipmentAvailability(rows::<EquipmentAvailabilityRow>(tick))
         }
         TableId::IndustrialOrganisations => {
             TableRows::IndustrialOrganisations(rows::<IndustrialOrganisationRow>(tick))
@@ -6158,6 +6171,7 @@ fn every_extended_table_round_trips_extremes_nested_records_and_deltas() {
     check_table::<RadarCoverageRow>(TableId::RadarCoverage);
     check_table::<SentVolunteerRow>(TableId::SentVolunteers);
     check_table::<LogisticsEquipmentRow>(TableId::LogisticsEquipment);
+    check_table::<EquipmentAvailabilityRow>(TableId::EquipmentAvailability);
     check_table::<IndustrialOrganisationRow>(TableId::IndustrialOrganisations);
     check_table::<IndustrialOrganisationHistoryRow>(TableId::IndustrialOrganisationHistory);
     check_table::<IndustrialOrganisationPoliciesRow>(TableId::IndustrialOrganisationPolicies);

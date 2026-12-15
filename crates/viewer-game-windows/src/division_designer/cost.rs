@@ -113,6 +113,27 @@ pub fn total(recorded: &TemplateLayout, edited: &TemplateLayout, price: &dyn Pri
     [LINE, SUPPORT, REGIMENTAL].into_iter().try_fold(0_i64, |sum, kind| Ok(sum.wrapping_add(of_kind(kind, recorded, edited, price, defines)?)))
 }
 
+const Q15: i64 = 1 << 15;
+const Q15_WHOLE_LIMIT: i64 = 0x36f9_bfb2;
+
+pub fn points(raw: i64) -> Option<i64> {
+    let whole = raw >> 15;
+    if !(-Q15_WHOLE_LIMIT + 1..Q15_WHOLE_LIMIT).contains(&whole) {
+        return None;
+    }
+    let fraction = raw - whole * Q15;
+    Some(whole * ONE + ((fraction * ONE + Q15 / 2) >> 15))
+}
+
+pub fn colour(cost: i64, total: &Result<i64, String>, funds: &Result<i64, String>) -> Result<char, String> {
+    if cost == 0 {
+        return Ok('Y');
+    }
+    let total = total.as_ref().map_err(Clone::clone)?;
+    let funds = funds.as_ref().map_err(Clone::clone)?;
+    Ok(if *funds < total.wrapping_add(cost) { 'R' } else { 'G' })
+}
+
 pub fn delta(kind: u8, recorded: &TemplateLayout, current: &TemplateLayout, proposed: &TemplateLayout, price: &dyn Price, defines: &Defines) -> Result<i64, String> {
     Ok(of_kind(kind, recorded, proposed, price, defines)?.wrapping_sub(of_kind(kind, recorded, current, price, defines)?))
 }
@@ -189,5 +210,21 @@ mod tests {
         assert_eq!(total(&recorded, &regimented, &Country, &DEFINES), Ok(1_000_000));
         assert_eq!(delta(SUPPORT, &recorded, &supported, &recorded, &Country, &DEFINES), Ok(-2_000_000), "a pick shows the change it makes to the edit's cost");
         assert_eq!(scale(-250_000, ONE), 0, "a factor below -100% counts as -100%");
+    }
+
+    #[test]
+    fn a_cost_the_country_cannot_afford_with_the_edit_so_far_is_red() {
+        let funds = Ok(1_000_000);
+        assert_eq!(colour(0, &Err("no total".to_owned()), &Err("no experience".to_owned())), Ok('Y'), "a free change is yellow whatever is known");
+        assert_eq!(colour(500_000, &Ok(500_000), &funds), Ok('G'), "the edit so far plus this change may spend every point");
+        assert_eq!(colour(500_001, &Ok(500_000), &funds), Ok('R'));
+        assert_eq!(colour(-500_000, &Ok(2_000_000), &funds), Ok('R'), "a refund that still leaves the edit dearer than the bank is red");
+        assert_eq!(colour(-500_000, &Ok(1_500_000), &funds), Ok('G'));
+        assert_eq!(colour(1, &Ok(0), &Err("no experience".to_owned())), Err("no experience".to_owned()), "an unknown bank is never guessed");
+        assert_eq!(points(32_768), Some(100_000), "Q15 experience reads as the game converts it");
+        assert_eq!(points(1), Some(3), "a fraction rounds half up (0.0000305 is 3 hundred-thousandths)");
+        assert_eq!(points(-1), Some(-3), "and floors the whole part first");
+        assert_eq!(points(5 * 32_768 + 16_384), Some(550_000));
+        assert_eq!(points(i64::MAX), None, "beyond the game's fixed-point range is not converted");
     }
 }

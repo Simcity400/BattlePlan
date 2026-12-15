@@ -61,6 +61,8 @@ const TABLES: &[TableId] = &[
     TableId::CountryLinks,
     TableId::Countries,
     TableId::LogisticsEquipment,
+    TableId::EquipmentAvailability,
+    TableId::CountryExperience,
     TableId::LendLeaseAgreements,
     TableId::DesignCountryModifiers,
     TableId::ModifierDefinitions,
@@ -99,6 +101,8 @@ const ROW_LIMIT: &str = "Whether this country may field a fifth battalion row de
 const NOT_GROUPED: &str = "The template's recorded sub-units do not follow from its recorded layout, so an edit of it is not calculated";
 const EDIT_COST: &str = "The army experience an edit costs scales each sub-unit's change by the country's design cost modifier named by that sub-unit, which the recording does not hold for this country at this hour";
 const NO_COST_KEY: &str = "The army experience an edit costs scales each sub-unit's change by the country modifier the sub-unit names, and the recording predates that name";
+const NO_EXPERIENCE: &str = "Whether the country can afford a change is read against its army experience, which the recording does not hold for this country at this hour";
+const DAILY_EXPERIENCE: &str = "Whether the country can afford a change is read against its army experience, which the recording reads once a day and not at this hour";
 const NO_COST_DEFINES: &str = "The army experience an edit costs is set by NMilitary BASE_DIVISION_BRIGADE_CHANGE_COST, BASE_DIVISION_BRIGADE_GROUP_COST, BASE_DIVISION_SUPPORT_SLOT_COST and REGIMENTAL_SUPPORT_SLOT_COST_MULTIPLIER, which the recording's definitions do not give";
 const CONTENT_MANPOWER: &str = "The recorded mod stack's sub-units do not add up to this template's recorded manpower, so an edited template's manpower is left blank";
 const CONTENT_TRAINING: &str = "The recorded mod stack's sub-units do not give this template's recorded training time, so an edited template's training time is left blank";
@@ -447,6 +451,15 @@ fn brigade_limits(recorded: &TemplateLayout, least: Option<u32>, most: Option<u3
     }
 }
 
+fn army_experience(frame: &DecodedFrame, country: u32) -> Result<i64, String> {
+    let rows = frame.complete::<tables::CountryExperience>().map_err(|why| format!("{NO_EXPERIENCE}: {why}"))?;
+    if frame.tables[TableId::CountryExperience.index()].sampled_at() != Some(frame.hour) {
+        return Err(DAILY_EXPERIENCE.to_owned());
+    }
+    let row = rows.iter().find(|row| row.country == country).ok_or_else(|| NO_EXPERIENCE.to_owned())?;
+    cost::points(row.army_raw).ok_or_else(|| NO_EXPERIENCE.to_owned())
+}
+
 fn edit_defines(definitions: &Definitions) -> Result<cost::Defines, String> {
     let fixed = |name: &str| definitions.define_fixed5("NMilitary", name).map_err(|why| format!("{NO_COST_DEFINES}: {name}: {why}"));
     Ok(cost::Defines {
@@ -476,6 +489,7 @@ struct Editing<'f> {
     content: [Result<(), String>; 3],
     country: Country<'f>,
     prices: Result<cost::Defines, String>,
+    funds: Result<i64, String>,
 }
 
 impl Editing<'_> {
@@ -597,6 +611,7 @@ struct Opened {
     listed: Vec<Listed>,
     refused: Option<String>,
     total: Result<i64, String>,
+    funds: Result<i64, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -705,7 +720,7 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
     let (slot, group) = edit.open?;
     let listed = match &editing.listed {
         Ok(listed) => listed.clone(),
-        Err(why) => return Some(Opened { picker: Picker { slot, current: None, entries: Vec::new() }, choices: Vec::new(), listed: Vec::new(), refused: Some(why.clone()), total: Err(why.clone()) }),
+        Err(why) => return Some(Opened { picker: Picker { slot, current: None, entries: Vec::new() }, choices: Vec::new(), listed: Vec::new(), refused: Some(why.clone()), total: Err(why.clone()), funds: editing.funds.clone() }),
     };
     let rules = picker::rules_for(&listed, &*editing);
     let picker = picker::picker(slot, group, layout, &listed, &rules, editing.limits.hq, &*editing);
@@ -758,7 +773,7 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
         choices.push(Choice { entry, next, after, totals, clashes, current, unknown, cost });
     }
     let total = editing.edit_cost(None, layout, None);
-    Some(Opened { picker, choices, listed, refused: None, total })
+    Some(Opened { picker, choices, listed, refused: None, total, funds: editing.funds.clone() })
 }
 
 fn content_checks(content: Option<[i64; 3]>, raw: &Raw) -> [Result<(), String>; 3] {
@@ -800,9 +815,10 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             let support = framed.support_category();
             let mut listed = support.and_then(|support| picker::listing(framed.rows(), raw.scope, support, view.unlocked_only, |token| framed.literal(token)));
             if let Ok(listed) = listed.as_mut() {
+                let every = frame.complete::<tables::EquipmentAvailability>().map_err(|why| why.to_string());
                 let stock = frame.complete::<tables::LogisticsEquipment>().map_err(|why| why.to_string());
                 let agreements = frame.complete::<tables::LendLeaseAgreements>().map_err(|why| why.to_string());
-                let supply = view.unlocked_only.then(|| picker::Supply::of(framed.rows(), raw.owner, stock, agreements));
+                let supply = view.unlocked_only.then(|| picker::Supply::of(framed.rows(), raw.owner, every, stock, agreements));
                 picker::field(listed, supply.as_ref());
             }
             let define = |name: &str| definitions.define_i32("NMilitary", name).ok().and_then(|value| u32::try_from(value).ok());
@@ -827,6 +843,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 content: [Ok(()), Ok(()), Ok(())],
                 country,
                 prices: edit_defines(definitions),
+                funds: army_experience(decoded, raw.owner),
             };
             let content = editing.content_totals(recorded);
             editing.content = content_checks(content, &raw);
@@ -1292,7 +1309,8 @@ fn choice_tooltip(choice: &Choice, title: String, choose: &Choose<'_>) -> GameWi
             lines.push(format!("{}: {}", label(localisation, key), signed(before, after, whole)));
         }
     }
-    let mut missing: Vec<String> = choice.unknown.iter().cloned().chain(choice.cost.clone().and_then(Result::err)).collect();
+    let colour = cost_colour(choice, choose.opened).and_then(Result::err);
+    let mut missing: Vec<String> = choice.unknown.iter().cloned().chain(choice.cost.clone().and_then(Result::err)).chain(colour).collect();
     match &choice.after {
         Ok(changed) => {
             for (key, shown, difference) in changed {
@@ -1305,7 +1323,16 @@ fn choice_tooltip(choice: &Choice, title: String, choose: &Choose<'_>) -> GameWi
     GameWindowTooltip { title, body: (!lines.is_empty()).then(|| lines.join("\n")), detail: None, missing }
 }
 
-fn cost_text(localisation: &Localisation, choice: &Choice, filled: bool) -> Option<String> {
+fn cost_colour(choice: &Choice, opened: &Opened) -> Option<Result<char, String>> {
+    match (choice.entry, &choice.cost) {
+        (Entry::Group(_), _) => None,
+        _ if choice.current => None,
+        (_, Some(Ok(cost))) => Some(cost::colour(*cost, &opened.total, &opened.funds)),
+        _ => None,
+    }
+}
+
+fn cost_text(localisation: &Localisation, choice: &Choice, filled: bool, colour: Option<char>) -> Option<String> {
     let (key, value) = match (choice.entry, &choice.cost) {
         (Entry::Group(_), _) => return Some(String::new()),
         (_, _) if choice.current => return Some(loc_or(localisation, "SELECTED_SUBUNIT")),
@@ -1318,7 +1345,11 @@ fn cost_text(localisation: &Localisation, choice: &Choice, filled: bool) -> Opti
         _ => return None,
     };
     let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), &[("VALUE", Argument::Fixed5(value))]);
-    Some(text.ok().map(|text| super::strip_markup(&text)).filter(|text| !text.is_empty()).unwrap_or_else(|| game_base::fixed5::format_fixed5(value, true, 5)))
+    let text = text.ok().map(|text| super::strip_markup(&text)).filter(|text| !text.is_empty()).unwrap_or_else(|| game_base::fixed5::format_fixed5(value, true, 5));
+    Some(match colour {
+        Some(colour) => format!("\u{a7}{colour}{text}\u{a7}!"),
+        None => text,
+    })
 }
 
 fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, choose: &Choose<'_>) -> Result<(), GameWindowError> {
@@ -1379,7 +1410,8 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             _ => false,
         };
         let special = flag("special_forces");
-        let cost = cost_text(localisation, choice, opened.picker.current.is_some()).unwrap_or_else(|| no_stat.clone());
+        let colour = cost_colour(choice, opened).and_then(Result::ok);
+        let cost = cost_text(localisation, choice, opened.picker.current.is_some(), colour).unwrap_or_else(|| no_stat.clone());
         let layout = layout_window(entry, resources, viewport, |instance| {
             set_text_by_name(instance, entry, "name", name.clone());
             set_text_by_name(instance, entry, "cost", cost.clone());
@@ -1951,7 +1983,7 @@ mod tests {
         assert_eq!(brigade_limits(&recorded, Some(4), Some(5), &country, Ok(())), [4, 4], "a recorded brigade height of zero keeps the fifth row shut");
         let limits = Limits { editable: true, hq: false, brigade_rows: edit::brigade_rows(&recorded, 4, 5), regimental: Some(vec![3]) };
         let prices = Ok(cost::Defines { change: 500_000, group: 2_500_000, support: 1_000_000, regimental: 50_000 });
-        let mut editing = Editing { framed, raw: &raw, recorded: &recorded, recorded_local: vec![7], listed, limits, sheets: None, content: content_checks(None, &raw), country, prices };
+        let mut editing = Editing { framed, raw: &raw, recorded: &recorded, recorded_local: vec![7], listed, limits, sheets: None, content: content_checks(None, &raw), country, prices, funds: Ok(480_000) };
         let base = editing.figures(&recorded, &[]).expect("the recorded template computes");
         let edit = Edit::default().opened((LINE, 0, 3), None);
         let open = opened(&edit, &mut editing, &edit.layout(&recorded), Some(&base)).expect("the slot's picker is open");
@@ -1969,8 +2001,16 @@ mod tests {
             "each pick shows the army experience it adds, scaled by the country's factor for that sub-unit, a zero factor implied by the recorded brigade height"
         );
         let localisation: Localisation = [("DESIGNER_ADD_DESC".to_owned(), "Add: $VALUE|0$".to_owned())].into_iter().collect();
-        let added = cost_text(&localisation, artillery, false).unwrap();
+        let added = cost_text(&localisation, artillery, false, None).unwrap();
         assert!(added.starts_with("Add: ") && added.contains('5'), "an empty slot's entry reads the game's add line: {added}");
+        assert_eq!(
+            (cost_colour(&open.choices[0], &open), cost_colour(artillery, &open)),
+            (Some(Ok('G')), Some(Ok('R'))),
+            "a pick the country's 4.8 army experience covers is green and one it does not is red"
+        );
+        assert_eq!(cost_text(&localisation, artillery, false, Some('R')), Some(format!("\u{a7}R{added}\u{a7}!")), "the cost is drawn in the game's colour");
+        let unknown = Opened { funds: Err(DAILY_EXPERIENCE.to_owned()), ..open.clone() };
+        assert_eq!(cost_colour(artillery, &unknown), Some(Err(DAILY_EXPERIENCE.to_owned())), "experience not read at this hour leaves the colour undecided, saying why");
         let changed = artillery.after.as_ref().expect("the pick computes");
         let attack = changed.iter().find(|(key, _, _)| *key == "soft-attack").expect("the pick changes soft attack");
         let next = Edit::of(artillery.next.as_deref()).unwrap();

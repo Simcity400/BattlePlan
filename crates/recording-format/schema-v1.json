@@ -22266,6 +22266,24 @@
       "key_bits": 32,
       "name": "CountryEquipmentModules",
       "shape": "state"
+    },
+    {
+      "columns": [
+        {
+          "kind": "U32",
+          "name": "token",
+          "stored": "number"
+        },
+        {
+          "kind": "U8",
+          "name": "state",
+          "stored": "number"
+        }
+      ],
+      "id": 534,
+      "key_bits": 64,
+      "name": "EquipmentAvailability",
+      "shape": "state"
     }
   ]
 }

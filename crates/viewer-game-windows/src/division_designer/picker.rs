@@ -1,12 +1,13 @@
 use super::edit::{self, LINE, REGIMENTAL, SUPPORT, Slot};
 use native_land::template_stats::Rows;
-use replay_data::rows::{LendLeaseAgreementRow, LogisticsEquipmentRow, Recorded, SubunitDesignRow, TemplateLayout};
+use replay_data::rows::{EquipmentAvailabilityRow, LendLeaseAgreementRow, LogisticsEquipmentRow, Recorded, SubunitDesignRow, TemplateLayout};
 use std::collections::{BTreeSet, HashMap};
 
 pub const NO_LIST: &str = "The recording holds no list of this country's own sub-units at this hour";
 pub const NO_SUBUNITS: &str = "The recording holds no sub-units at this hour";
 pub const NO_STOCK: &str = "Whether the country holds this equipment in its stockpile is read from its daily logistics row, which the recording does not hold for this country at this hour";
 pub const UNMAPPED: &str = "The country receives lend-lease of a design the recording holds no definition of, so whether its monthly shipments name this equipment type is not known";
+pub const UNDECIDED_STOCK: &str = "Whether the country holds this equipment is its convoy pool's free convoys, which the game had not counted when the recording read the country's stockpile";
 pub const NO_INCOMING: &str = "Whether the country receives this equipment through lend-lease is read from the recorded lend-lease agreements, which are not complete at this hour";
 const AVAILABLE_ROSTER: u8 = 0;
 
@@ -38,12 +39,19 @@ pub struct Incoming {
 pub struct Supply<'a> {
     pub country: u32,
     pub available: BTreeSet<u32>,
+    pub every: Option<HashMap<u32, u8>>,
     pub stock: Result<&'a [LogisticsEquipmentRow], String>,
     pub incoming: Result<Incoming, String>,
 }
 
 impl<'a> Supply<'a> {
-    pub fn of(rows: &Rows<'_>, country: u32, stock: Result<&'a [LogisticsEquipmentRow], String>, agreements: Result<&[LendLeaseAgreementRow], String>) -> Self {
+    pub fn of(
+        rows: &Rows<'_>,
+        country: u32,
+        every: Result<&[EquipmentAvailabilityRow], String>,
+        stock: Result<&'a [LogisticsEquipmentRow], String>,
+        agreements: Result<&[LendLeaseAgreementRow], String>,
+    ) -> Self {
         let archetypes: HashMap<u64, u32> = rows.variants.iter().map(|variant| (variant.id, variant.archetype_token)).collect();
         let available = rows.rosters.iter().filter(|row| row.country == country && row.roster_kind == AVAILABLE_ROSTER).filter_map(|row| archetypes.get(&row.variant).copied()).collect();
         let incoming = agreements.map(|agreements| {
@@ -58,20 +66,31 @@ impl<'a> Supply<'a> {
             }
             incoming
         });
-        Self { country, available, stock, incoming }
+        let every = every.ok().map(|rows| rows.iter().filter(|row| row.country == country).map(|row| (row.token, row.state)).collect());
+        Self { country, available, every, stock, incoming }
+    }
+
+    fn stocked(&self, archetype: u32) -> Result<bool, String> {
+        if let Some(states) = &self.every {
+            return match states.get(&archetype).copied() {
+                Some(EquipmentAvailabilityRow::UNDECIDED) => Err(UNDECIDED_STOCK.to_owned()),
+                state => Ok(state == Some(EquipmentAvailabilityRow::AVAILABLE)),
+            };
+        }
+        match &self.stock {
+            Ok(rows) => match rows.iter().find(|row| row.country == self.country && row.token == archetype).map(|row| &row.available_raw) {
+                Some(Recorded::Value(Some(available))) => Ok(*available > 0),
+                _ => Err(NO_STOCK.to_owned()),
+            },
+            Err(why) => Err(format!("{NO_STOCK}: {why}")),
+        }
     }
 
     fn fields(&self, archetype: u32) -> Result<bool, String> {
         if self.available.contains(&archetype) {
             return Ok(true);
         }
-        let stock = match &self.stock {
-            Ok(rows) => match rows.iter().find(|row| row.country == self.country && row.token == archetype).map(|row| &row.available_raw) {
-                Some(Recorded::Value(Some(available))) => Ok(*available > 0),
-                _ => Err(NO_STOCK.to_owned()),
-            },
-            Err(why) => Err(format!("{NO_STOCK}: {why}")),
-        };
+        let stock = self.stocked(archetype);
         let incoming = match &self.incoming {
             Ok(incoming) if incoming.archetypes.contains(&archetype) => Ok(true),
             Ok(Incoming { unmapped: true, .. }) => Err(UNMAPPED.to_owned()),
@@ -470,6 +489,8 @@ mod tests {
         assert!(!fits_column(&rules[at("fire_support")], &grids, 2, &know), "an empty column holds no allowed battalion group");
     }
 
+    const OLDER: &str = "EquipmentAvailability is not in this recording";
+
     fn logistics(country: u32, token: u32, available: Recorded<Option<i64>>) -> LogisticsEquipmentRow {
         LogisticsEquipmentRow { country, archetype: 0, token, balance_raw: 0, stock_raw: 0, available_raw: available }
     }
@@ -481,7 +502,7 @@ mod tests {
         let rosters = [AvailableEquipmentVariantRow { country: OWN, roster_kind: 0, ordinal: 0, variant: 70 }, AvailableEquipmentVariantRow { country: OWN, roster_kind: 2, ordinal: 0, variant: 71 }];
         let rows = Rows { designs: &[], variants: &variants, lanes: &[], upgrades: &[], modules: &[], rosters: &rosters, features: &[], lexical: &[], links: &[] };
         let stock = [logistics(OWN, 32, Recorded::Value(Some(500_000))), logistics(OWN, 33, Recorded::Value(Some(0))), logistics(OWN, 34, Recorded::Value(None))];
-        let supply = Supply::of(&rows, OWN, Ok(&stock[..]), Ok(&[][..]));
+        let supply = Supply::of(&rows, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(&[][..]));
         assert_eq!(supply.fielding(&[30]), Fielding::Fielded, "a type the country has a researched design of is fielded");
         assert_eq!(supply.fielding(&[31]), Fielding::Unknown(NO_STOCK.to_owned()), "only the country's own available designs count, not its best-variant candidates");
         assert_eq!(supply.fielding(&[30, 32]), Fielding::Fielded, "a type held in the stockpile is fielded");
@@ -496,15 +517,27 @@ mod tests {
         let lent = [VariantDefinitionRow { id: 72, archetype_token: 33, ..Default::default() }, VariantDefinitionRow { id: 73, archetype_token: 35, ..Default::default() }];
         let rows = Rows { variants: &lent, ..rows };
         let agreements = [shipped(OWN, 72), shipped(OWN + 1, 73)];
-        let receiving = Supply::of(&rows, OWN, Ok(&stock[..]), Ok(&agreements[..]));
+        let receiving = Supply::of(&rows, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(&agreements[..]));
         assert_eq!(receiving.fielding(&[33]), Fielding::Fielded, "a type the country's incoming lend-lease ships each month is fielded, as the game matches a shipped design's archetype");
         assert_eq!(receiving.fielding(&[35]), Fielding::Unknown(NO_STOCK.to_owned()), "lend-lease shipped to another country fields nothing here");
         let mut once = shipped(OWN, 72);
         std::mem::swap(&mut once.monthly, &mut once.once);
-        let one_shipment = Supply::of(&rows, OWN, Ok(&stock[..]), Ok(std::slice::from_ref(&once)));
+        let one_shipment = Supply::of(&rows, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(std::slice::from_ref(&once)));
         assert_eq!(one_shipment.fielding(&[33]), Fielding::Lacking, "the game tests only the monthly terms, so a one-time shipment fields nothing");
-        let unknown = Supply::of(&rows, OWN, Ok(&stock[..]), Ok(&[shipped(OWN, 99)][..]));
+        let unknown = Supply::of(&rows, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(&[shipped(OWN, 99)][..]));
         assert_eq!(unknown.fielding(&[33]), Fielding::Unknown(UNMAPPED.to_owned()), "a shipped design the recording does not define is not guessed");
+        let held = |country, archetype, token, state| EquipmentAvailabilityRow { country, archetype, token, state };
+        let every = [
+            held(OWN - 1, 0, 32, EquipmentAvailabilityRow::AVAILABLE),
+            held(OWN, 2, 32, EquipmentAvailabilityRow::AVAILABLE),
+            held(OWN, 4, 34, EquipmentAvailabilityRow::UNDECIDED),
+            held(OWN + 1, 3, 33, EquipmentAvailabilityRow::AVAILABLE),
+        ];
+        let recorded = Supply::of(&rows, OWN, Ok(&every[..]), Err("an AI country has no logistics row".to_owned()), Ok(&[][..]));
+        assert_eq!(recorded.fielding(&[30, 32]), Fielding::Fielded, "every country's own available stockpile decides, an AI country's included");
+        assert_eq!(recorded.fielding(&[33]), Fielding::Lacking, "another country's stock is not this country's");
+        assert_eq!(recorded.fielding(&[31]), Fielding::Lacking, "a type without a row has nothing available, where an older recording could not decide");
+        assert_eq!(recorded.fielding(&[34]), Fielding::Unknown(UNDECIDED_STOCK.to_owned()), "free convoys the game had not counted are not guessed");
         let mut listed = listed(true);
         for unit in &mut listed {
             unit.needs = if unit.key == "artillery_brigade" { vec![33] } else { vec![30] };

@@ -58,6 +58,9 @@ pub fn compare(
     all_complete &= report.attempt("economy LogisticsEquipment", |report| {
         compare_logistics(frame, &saved.economy, links, tokens, report)
     });
+    all_complete &= report.attempt("economy EquipmentAvailability", |report| {
+        compare_availability(frame, links, tokens, report)
+    });
     let owners = state_owners(saved);
     all_complete &= report.attempt("economy HubMotorization", |report| {
         compare_motorization(frame, &saved.economy, &owners, links, report)
@@ -960,6 +963,53 @@ fn compare_fuel_consumers(
         );
     }
     report.compared("CountryFuelConsumers", count);
+    Ok(())
+}
+
+fn compare_availability(
+    frame: &DecodedFrame,
+    links: &BTreeMap<u32, &CountryRow>,
+    tokens: &TokenNames<'_>,
+    report: &mut Report,
+) -> io::Result<()> {
+    use replay_data::rows::{EquipmentAvailabilityRow, Recorded};
+    let mut held: BTreeMap<(u32, u32), &EquipmentAvailabilityRow> = BTreeMap::new();
+    for row in complete::<tables::EquipmentAvailability>(frame)? {
+        required_country_tag(row.country, links)?;
+        if held.insert((row.country, row.archetype), row).is_some() {
+            return Err(invalid("equipment availability holds one archetype of a country twice"));
+        }
+    }
+    let mut count = 0;
+    for row in complete::<tables::LogisticsEquipment>(frame)? {
+        let tag = required_country_tag(row.country, links)?;
+        let archetype = tokens.get(&row.token).map_or_else(
+            || row.archetype.to_string(),
+            |token| String::from_utf8_lossy(token).into_owned(),
+        );
+        let label = format!("{}.equipment_availability[{archetype}]", String::from_utf8_lossy(tag));
+        let recorded = held.get(&(row.country, row.archetype)).copied();
+        if let Some(recorded) = recorded {
+            equal(report, format!("{label}.token"), recorded.token, row.token);
+        }
+        let Recorded::Value(Some(available)) = row.available_raw else {
+            report.limitation("the game's available operand was not retained for this archetype at this read", label);
+            continue;
+        };
+        match recorded.map(|row| row.state) {
+            Some(EquipmentAvailabilityRow::UNDECIDED) => report.limitation(
+                "the country's convoy pool cache was stale at the read, so whether its convoys are available was not decided",
+                label,
+            ),
+            state => equal(report, format!("{label}.available"), state == Some(EquipmentAvailabilityRow::AVAILABLE), available > 0),
+        }
+        count += 1;
+    }
+    report.compared("EquipmentAvailability", count);
+    report.limitation(
+        "the save holds no available stockpile, and no logistics history for AI-controlled countries; availability is compared with the available operand the game computed in the same daily pass (LogisticsEquipment.available_raw), which it computes only for countries outside AI control",
+        "EquipmentAvailability",
+    );
     Ok(())
 }
 
@@ -2456,5 +2506,72 @@ mod tests {
         assert!(ok);
         assert_eq!(report.differences.len(), 2);
         assert!(!run(matching[1..].to_vec()).0);
+    }
+
+    #[test]
+    fn availability_oracle_matches_the_game_s_own_available_operand() {
+        use replay_data::rows::{EquipmentAvailabilityRow, LogisticsEquipmentRow, Recorded};
+        let country = |id, tag: &[u8]| CountryRow {
+            border_land_doctrine_level: Recorded::Value(None),
+            id,
+            canonical_slot: id,
+            tag: tag.to_vec(),
+            political_power_raw: None,
+            command_power_raw: 0,
+            stability_raw: 0,
+            war_support_raw: 0,
+            convoys_raw: None,
+            peace_conference_participant: 0,
+            manpower_residual: 0,
+        };
+        let (germany, england) = (country(11, b"GER"), country(12, b"ENG"));
+        let links = BTreeMap::from([(11, &germany), (12, &england)]);
+        let operand = |archetype, available| LogisticsEquipmentRow {
+            country: 11,
+            archetype,
+            token: 0x5000 + archetype,
+            balance_raw: 0,
+            stock_raw: 0,
+            available_raw: Recorded::Value(available),
+        };
+        let held = |country, archetype, state| EquipmentAvailabilityRow { country, archetype, token: 0x5000 + archetype, state };
+        let logistics = vec![operand(0, Some(300_000)), operand(1, Some(0)), operand(2, None), operand(3, Some(100_000))];
+        let matching = vec![
+            held(11, 0, EquipmentAvailabilityRow::AVAILABLE),
+            held(11, 3, EquipmentAvailabilityRow::UNDECIDED),
+            held(12, 4, EquipmentAvailabilityRow::AVAILABLE),
+        ];
+        let mut frame = DecodedFrame {
+            branch: 1,
+            hour: 2,
+            metrics: Metrics::default(),
+            tables: std::array::from_fn(|index| TableView::Complete(TableRows::empty(TableId::ALL[index]))).map(Into::into),
+        };
+        *frame.tables[TableId::LogisticsEquipment.index()] = TableView::Complete(TableRows::LogisticsEquipment(logistics));
+        let mut run = |rows: Vec<EquipmentAvailabilityRow>| {
+            *frame.tables[TableId::EquipmentAvailability.index()] = TableView::Complete(TableRows::EquipmentAvailability(rows));
+            let mut report = Report::default();
+            let result = compare_availability(&frame, &links, &BTreeMap::new(), &mut report);
+            (result.is_ok(), report)
+        };
+        let (ok, report) = run(matching.clone());
+        assert!(ok);
+        assert_eq!(report.differences, Vec::<String>::new(), "an AI country's rows have no operand to meet and are not differences");
+        assert_eq!(report.compared_tables["EquipmentAvailability"], 3);
+        assert!(report.limitations.keys().any(|reason| reason.contains("convoy pool cache was stale")));
+        assert!(report.limitations.keys().any(|reason| reason.contains("available operand was not retained")));
+        let mut missing = matching.clone();
+        missing.remove(0);
+        assert_eq!(run(missing).1.differences.len(), 1, "a positive operand without an available row differs");
+        let mut extra = matching.clone();
+        extra.push(held(11, 1, EquipmentAvailabilityRow::AVAILABLE));
+        assert_eq!(run(extra).1.differences.len(), 1, "an available row over a zero operand differs");
+        let mut renamed = matching.clone();
+        renamed[0].token += 1;
+        assert_eq!(run(renamed).1.differences.len(), 1, "the archetype's token is the logistics row's");
+        let mut twice = matching.clone();
+        twice.push(held(11, 0, EquipmentAvailabilityRow::AVAILABLE));
+        assert!(!run(twice).0);
+        assert!(!run(vec![held(99, 0, EquipmentAvailabilityRow::AVAILABLE)]).0, "a row of an unresolved country is refused");
     }
 }

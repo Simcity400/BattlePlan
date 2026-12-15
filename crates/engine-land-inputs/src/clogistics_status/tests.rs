@@ -710,3 +710,147 @@ fn native_acquisition_sizes_owners_and_rows_from_the_live_roster() {
     let empty = Fixture::new(0);
     assert_eq!(walk(&empty, BASE, GAME, &mut Vec::new()), Outcome::Rows { len: 0 });
 }
+
+mod availability_tests {
+    use super::*;
+    use crate::clogistics_status::availability::{
+        self, AVAILABLE, Convoys, Kind, Supply, UNDECIDED, normalized_category,
+    };
+    use engine_native::ccountry_supply_system::{self as supply, world};
+    use engine_native_parts::{cconvoys, supply_companion};
+
+    const ROOT: usize = 0x50000;
+    const SYSTEMS: usize = 0x51000;
+    const COMPANIONS: usize = 0x52000;
+    const SYSTEM: usize = 0x60000;
+    const SOURCE: usize = 0x200_0000;
+    const ORDINARY: u32 = 0;
+    const CONVOY: u32 = 1;
+    const TRUCK: u32 = 2;
+    const TRAIN: u32 = 3;
+
+    fn kind(f: &mut Fixture, index: u32, shift: usize, truck: u8, primary: u64, archetype: usize) {
+        let ty = TYPES + index as usize * TYPE_STRIDE;
+        f.bytes(ty + cequipment_type::SUPPLY_TRUCK + shift, &[truck]);
+        f.pointer(ty + cequipment_type::ARCHETYPE + shift, archetype);
+        f.u32(ty + cequipment_type::STOCKPILE_INDEX + shift, index);
+        f.i64(ty + cequipment_type::PRIMARY_CATEGORY_FLAGS + shift, primary as i64);
+        f.i64(ty + cequipment_type::SECONDARY_CATEGORY_FLAGS + shift, 0);
+        f.bytes(ty + cequipment_type::IS_ARCHETYPE + shift, &[1]);
+    }
+
+    fn stock(f: &mut Fixture, country: (usize, u32, usize), values: [i64; 4]) {
+        let at = Fixture::history(country.2, STOCK_SERIES) + 0x800;
+        for (archetype, value) in values.into_iter().enumerate() {
+            f.i64(at + archetype * 8, value);
+        }
+    }
+
+    fn fixture(shift: usize) -> Fixture {
+        let mut f = Fixture::new(4);
+        f.logistics(AI.0, AI.2, 4);
+        let at = |index: u32| TYPES + index as usize * TYPE_STRIDE;
+        f.i64(SOURCE + cequipment_type::PRIMARY_CATEGORY_FLAGS + shift, 0x2);
+        kind(&mut f, ORDINARY, shift, 0, 0, SOURCE);
+        kind(&mut f, CONVOY, shift, 0, cequipment_type::SPECIAL_POOL_MASK, at(CONVOY));
+        kind(&mut f, TRUCK, shift, 1, 0x4, at(TRUCK));
+        kind(&mut f, TRAIN, shift, 0, cequipment_type::TRAIN_MASK, at(TRAIN));
+        stock(&mut f, HUMAN, [0, 0, 100_000, 200_000]);
+        stock(&mut f, AI, [500_000, 0, 100_000, 200_000]);
+        stock(&mut f, MANUAL, [-100, 0, 100_000, 200_000]);
+        f.pointer(GAME + cgame_state::SUPPLY_SYSTEM, ROOT);
+        f.pointer(ROOT, BASE + world::VTABLE_RVA.0);
+        f.pointer(ROOT + 8, BASE + world::SECONDARY_VTABLE_RVA.0);
+        f.array(ROOT + world::COUNTRY_SYSTEM_DATA, SYSTEMS, 4);
+        f.array(ROOT + world::COUNTRY_COMPANION_DATA, COMPANIONS, 4);
+        f.pointer(SYSTEMS, 0);
+        let vehicles = [(0, 1, 2), (5, 3, 1), (0, 0, 0)];
+        let convoys = [(1, 3_000_000, 30), (1, 3_050_000, 29), (0, 0, 0)];
+        for (index, (country, _, _)) in [HUMAN, AI, MANUAL].into_iter().enumerate() {
+            let slot = index + 1;
+            let system = SYSTEM + slot * 0x1000;
+            let companion = COMPANIONS + slot * supply_companion::STRIDE;
+            f.pointer(SYSTEMS + slot * 8, system);
+            f.pointer(system, BASE + supply::VTABLE_RVA.0);
+            f.pointer(system + 8, BASE + supply::SECONDARY_VTABLE_RVA.0);
+            f.pointer(system + supply::SUPPLY_SYSTEM, ROOT);
+            f.pointer(system + supply::COUNTRY, country);
+            f.pointer(system + supply::COMPANION, companion);
+            let (allocated, required, trains) = vehicles[index];
+            f.bytes(system + supply::ALLOCATED_TRUCKS, &(allocated as i32).to_le_bytes());
+            f.bytes(system + supply::REQUIRED_TRUCKS, &(required as i32).to_le_bytes());
+            f.bytes(companion + supply_companion::REQUIRED_TRAINS, &(trains as i32).to_le_bytes());
+            let pool = country + ccountry::CONVOY_STATE;
+            let (valid, cache, assigned) = convoys[index];
+            f.pointer(pool, BASE + cconvoys::VTABLE_RVA.0);
+            f.pointer(pool + cconvoys::COUNTRY, country);
+            f.bytes(pool + cconvoys::ASSIGNED, &(assigned as i32).to_le_bytes());
+            f.bytes(pool + cconvoys::CACHE_VALID, &[valid]);
+            f.i64(pool + cconvoys::CACHE_RAW, cache);
+        }
+        f
+    }
+
+    fn row(country: (usize, u32, usize), archetype: u32, state: u8) -> availability::Row {
+        availability::Row { country: country.1, archetype, token: token(archetype), state }
+    }
+
+    fn capture(f: &Fixture) -> (Outcome, Vec<availability::Row>) {
+        let mut rows = Vec::new();
+        let outcome = availability::walk(f, BASE, GAME, &mut Vec::new(), &mut rows);
+        rows.truncate(outcome.len());
+        (outcome, rows)
+    }
+
+    #[test]
+    fn every_country_ai_included_lists_the_archetypes_its_available_stockpile_holds() {
+        let wanted = vec![
+            row(AI, ORDINARY, AVAILABLE),
+            row(AI, CONVOY, AVAILABLE),
+            row(AI, TRUCK, AVAILABLE),
+            row(AI, TRAIN, AVAILABLE),
+            row(MANUAL, CONVOY, UNDECIDED),
+            row(MANUAL, TRUCK, AVAILABLE),
+            row(MANUAL, TRAIN, AVAILABLE),
+        ];
+        let (outcome, rows) = capture(&fixture(0));
+        assert_eq!(outcome, Outcome::Rows { len: wanted.len() });
+        assert_eq!(rows, wanted, "the human country's stock is spent by its trucks, trains and assigned convoys; an unread convoy cache is undecided, never zero");
+        let shifted = fixture(8);
+        engine_sites::with_postern_1_20_2(|| assert_eq!(capture(&shifted).1, wanted, "Postern 1.20.2 moves every field past the strength stats"));
+    }
+
+    #[test]
+    fn the_available_stockpile_follows_the_game_s_adjustments_and_clamp() {
+        let plain = Kind { token: 1, ..Kind::default() };
+        let convoy = Kind { convoy: true, ..plain };
+        let truck = Kind { truck: true, ..plain };
+        let train = Kind { train: true, ..plain };
+        let both = Kind { truck: true, train: true, ..plain };
+        let supply = Supply { allocated_trucks: 2, required_trucks: 5, required_trains: 1 };
+        let pool = Convoys { cache: Some(499_999), assigned: 3 };
+        assert_eq!(availability::available(plain, -7, supply, pool), Some(0), "clamped at zero");
+        assert_eq!(availability::available(plain, 7, supply, pool), Some(7));
+        assert_eq!(availability::available(convoy, 0, supply, pool), Some(100_000), "whole convoys in the pool cache less those assigned");
+        assert_eq!(availability::available(convoy, 0, supply, Convoys { cache: None, assigned: 0 }), None);
+        assert_eq!(availability::available(truck, 400_000, supply, pool), Some(100_000), "stock plus allocated less required trucks");
+        assert_eq!(availability::available(train, 50_000, supply, pool), Some(0));
+        assert_eq!(availability::available(both, 400_000, supply, pool), Some(100_000), "a supply truck never takes the train adjustment");
+        assert_eq!(normalized_category(0x101), 0x100, "a ship category with 0x100 drops the convoy bit");
+        assert_eq!(normalized_category(0x41), 0x40);
+        assert_eq!(normalized_category(cequipment_type::TRAIN_MASK | 1), cequipment_type::TRAIN_MASK | 1);
+    }
+
+    #[test]
+    fn refuses_an_archetype_flag_or_pool_the_game_cannot_write() {
+        let mut f = fixture(0);
+        f.bytes(TYPES + TRUCK as usize * TYPE_STRIDE + cequipment_type::SUPPLY_TRUCK, &[2]);
+        assert_eq!(capture(&f).0, Outcome::Unavailable { reason: "equipment archetype supply_truck flag is not a boolean" });
+        let mut f = fixture(0);
+        f.pointer(AI.0 + ccountry::CONVOY_STATE + cconvoys::COUNTRY, HUMAN.0);
+        assert_eq!(capture(&f).0, Outcome::Unavailable { reason: "country convoy pool owner mismatch" });
+        let mut f = fixture(0);
+        f.u32(Fixture::history(AI.2, STOCK_SERIES) + cloop_history::FIELD_COUNT, 5);
+        assert_eq!(capture(&f).0, Outcome::Unavailable { reason: "logistics record size differs from its series field count" });
+    }
+}

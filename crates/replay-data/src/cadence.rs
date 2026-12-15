@@ -79,7 +79,7 @@ pub const fn cadence(table: TableId) -> Cadence {
         TableId::CombatLogEquipment => Sliced,
         TableId::UnitLeaderTraitExperience => Daily(COMMANDER_PROGRESS_SLOT),
         TableId::CountryIntel => Daily(0),
-        TableId::LogisticsEquipment => Daily(0),
+        TableId::LogisticsEquipment | TableId::EquipmentAvailability => Daily(0),
         TableId::NavalSupremacy => Daily(0),
         TableId::Projects | TableId::ProjectHistory => Sliced,
         TableId::ProjectPrograms | TableId::ProjectBreakthroughs | TableId::ScientistDaily => Daily(4),

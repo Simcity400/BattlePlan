@@ -1005,7 +1005,7 @@ fn every_hook_capture_producer_table_has_an_explicit_classification() {
     producer!(collector_naval_details::naval_combat_sources; [NavalCombatTransfers,NavalTransferUnits]);
     producer!(collector_output::line_tables; []);
     producer!(collector_session::map_names; []);
-    producer!(collector_slow_tables::logistics; []);
+    producer!(collector_slow_tables::logistics; [EquipmentAvailability]);
     producer!(collector_naval_history::extended::naval_history; [NavalSupremacy,SunkConvoys,LandTheatres,LandTheatreGroups,LandTheatreMembers,AirTheatres,AirTheatreGroups,AirTheatreMembers,NavalResults,NavalResultMembers,NavalResultCountries,SunkShips,OrdersGroups,OrdersGroupMembers,ArmyGroupMembers]);
     producer!(collector_naval_missions::extended::naval_mission_inputs; [NavalMissionTaskForces,NavalMissionLedgers,NavalPatrolMissionInputs,NavalDominanceTaskForceRanges]);
     producer!(collector_naval_results::extended::naval_result_sources; []);
