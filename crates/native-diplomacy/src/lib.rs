@@ -31,7 +31,6 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&autonomy::DATASET),
     dataset::Registration::Chain(&autonomy_tiers::DATASET),
     dataset::Registration::Chain(&war_goals::DATASET),
-    dataset::Registration::Stream(&war_goals::REMOVALS_DATASET),
     dataset::Registration::Chain(&volunteers::DATASET),
     dataset::Registration::Stream(&pacts::DATASET),
     dataset::Registration::Chain(&pacts::KINDS_DATASET),

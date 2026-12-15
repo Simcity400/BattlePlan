@@ -2,14 +2,14 @@ use dataset::State;
 use dataset::rows::{holders, reason};
 use game_model::wargoals::{GoalState, goal_state};
 use views::common::COUNTRY;
-use views::series::{HOLDERS, LABELS, Labels, LogWindow};
+use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_models::card::{CardBuilder, CardModel, StateMark};
 use widget_data::date::{format_day, format_game_day};
 use widget_data::model::{Cell, Valid};
-use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::{Fixed, Format, TextValue, Value};
 
-use crate::war_goals::{AT_WAR, AVAILABLE, COMPLETION, COST, EXPIRES, HELD, NAME, PAUSED, PLACE, PROGRESS, REMOVED_COUNTRY, REMOVED_DATE, REMOVED_KIND, REMOVED_PLACE, REMOVED_TARGET, TARGET, TARGET_ART, WAR_GOAL_REMOVALS, WAR_GOALS};
+use crate::war_goals::{AT_WAR, AVAILABLE, COMPLETION, COST, EXPIRES, HELD, NAME, PAUSED, PLACE, PROGRESS, TARGET, TARGET_ART, WAR_GOALS};
 
 pub const CHOOSE: &str = "Choose a country to see its war goals.";
 pub const NONE: &str = "No War Goals";
@@ -25,9 +25,6 @@ pub const HELD_SECTION: &str = "held";
 pub const JUSTIFYING_SECTION: &str = "justifying";
 pub const USED_SECTION: &str = "used";
 pub const EXPIRED_SECTION: &str = "expired";
-pub const REMOVED_SECTION: &str = "removed";
-pub const REMOVALS_UNMATCHED: &str = "Who held each country is not known, so removed war goals cannot be matched to the chosen country";
-pub const REMOVED_UNSEEN: &str = "Removed war goals leave out hours whose war goals were incomplete";
 
 fn section_of(shown: GoalState) -> (u8, &'static str, &'static str) {
     match shown {
@@ -38,7 +35,7 @@ fn section_of(shown: GoalState) -> (u8, &'static str, &'static str) {
 }
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const READS: &[Read] = &[Read { dataset: &WAR_GOALS, params: &[] }, LABELS, HOLDERS, Read { dataset: &WAR_GOAL_REMOVALS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &WAR_GOALS, params: &[] }, LABELS];
 
 struct Columns {
     held: usize,
@@ -151,7 +148,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
             let count = counts.iter().filter(|&&other| other == rank).count();
             builder.section(section, known(label)).tally(known(&count.to_string()));
         }
-        let item = decorate(builder.item(key, title(row, &c)), [&row[c.target], &row[c.art], &row[c.place]]);
+        let item = decorate(builder.item(key, title(row, &c)), row, &c);
         let expires = value(&row[c.expires]);
         let expiry = whole(&expires).ok().and_then(|hour| i32::try_from(hour).ok());
         let item = match (shown, expiry) {
@@ -178,7 +175,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         let paused = whole(&value(&row[c.paused]));
         let completes = value(&row[c.completion]);
         let completion = whole(&completes).ok().and_then(|hour| i32::try_from(hour).ok());
-        let item = decorate(builder.item(key, title(row, &c)), [&row[c.target], &row[c.art], &row[c.place]]).meter(paid, cost);
+        let item = decorate(builder.item(key, title(row, &c)), row, &c).meter(paid, cost);
         let item = match (&paused, completion) {
             (Ok(0), Some(completion)) => item.figure_led("Due", known(&format_game_day(completion))),
             (Ok(0), None) if matches!(completes, Value::NotApplicable(_)) => item.figure("Due", known(NO_COMPLETION_DATE)),
@@ -192,62 +189,10 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
             Err(_) => item,
         };
     }
-    let removed = removed(beside, tag, hour);
-    match &removed {
-        Ok((listed, _)) if listed.is_empty() => {}
-        Ok((listed, None)) => {
-            builder.section(REMOVED_SECTION, known("Removed")).tally(known(&listed.len().to_string()));
-        }
-        Ok((listed, Some(dark))) => {
-            let count = Text::new(listed.len().to_string()).expect("a count");
-            builder.section(REMOVED_SECTION, known("Removed")).tally(TextValue::Partial { text: count, reason: reason(dark), bound: Bound::AtLeast });
-        }
-        Err(why) => {
-            builder.section(REMOVED_SECTION, known("Removed")).tally(missing(why));
-        }
-    }
-    let labels = Labels::of(beside);
-    for (key, at, cells) in removed.as_ref().map(|(listed, _)| listed.as_slice()).unwrap_or_default() {
-        let name = text(&cells[REMOVED_KIND]).unwrap_or_else(|| missing(crate::war_goals::KIND_NOT_RECORDED));
-        let (target, art) = match views::series::int_cell(&cells[REMOVED_TARGET]).and_then(|slot| u64::try_from(slot).ok()) {
-            Some(slot) => {
-                let (name, _, art) = labels.who_at(slot, at.saturating_sub(1));
-                (Cell::Text(name), art.map_or(Cell::Empty, Cell::Art))
-            }
-            None => (Cell::Text(missing(cells[REMOVED_TARGET].value().and_then(Value::reason).map_or(crate::war_goals::TARGET_UNHELD, |why| why.as_str()))), Cell::Empty),
-        };
-        let item = decorate(builder.item(key, name), [&target, &art, &cells[REMOVED_PLACE]]);
-        item.figure("Removed", known(&format_day(*at))).state(StateMark::Ended, known("Removed"));
-    }
-    if rows.is_empty() && removed.as_ref().is_ok_and(|(listed, _)| listed.is_empty()) {
+    if rows.is_empty() {
         builder.empty(NONE);
     }
     builder.build().map_err(views::not_built)
-}
-
-type Removed = (String, i32, Vec<Cell>);
-
-fn removed(beside: &Beside<'_>, tag: &str, hour: i32) -> Result<(Vec<Removed>, Option<String>), String> {
-    let page = match views::series::log_window(beside, &WAR_GOAL_REMOVALS, hour) {
-        LogWindow::Page(page) => page,
-        LogWindow::Without(why) => return Err(why.as_str().to_owned()),
-        LogWindow::None => return Ok((Vec::new(), None)),
-    };
-    let labels = Labels::of(beside);
-    let tenancy = labels.tenancy().ok_or(REMOVALS_UNMATCHED)?;
-    let mut out = Vec::new();
-    for row in page.rows.iter().rev() {
-        let cells = &row.occurrence.cells;
-        let (Some(at), Some(slot)) = (cells.get(REMOVED_DATE).and_then(views::series::int_cell), cells.get(REMOVED_COUNTRY).and_then(views::series::int_cell)) else { continue };
-        let (Ok(at), Ok(slot)) = (i32::try_from(at), u64::try_from(slot)) else { continue };
-        let before = at.saturating_sub(1);
-        if !tenancy.countries(tag).iter().any(|&country| tenancy.stints(country, before, before).iter().any(|&(held, ..)| held == slot)) {
-            continue;
-        }
-        out.push((format!("removed:{}-{}", row.occurrence.born, row.occurrence.id), at, cells.clone()));
-    }
-    let dark = page.gaps.first().map(|run| run.dark.reason().to_string()).or_else(|| page.light.as_ref().map(|dark| dark.reason().to_string()));
-    Ok((out, dark.map(|why| format!("{REMOVED_UNSEEN}: {why}"))))
 }
 
 pub fn paid(progress: &Value, cost: &Value) -> (Value, Value) {
@@ -263,14 +208,14 @@ fn title(row: &[Cell], c: &Columns) -> TextValue {
     text(&row[c.name]).unwrap_or_else(|| missing(crate::war_goals::KIND_NOT_RECORDED))
 }
 
-fn decorate<'a>(mut item: widget_models::card::ItemMut<'a>, [target, art, place]: [&Cell; 3]) -> widget_models::card::ItemMut<'a> {
-    if let Some(target) = text(target) {
+fn decorate<'a>(mut item: widget_models::card::ItemMut<'a>, row: &[Cell], c: &Columns) -> widget_models::card::ItemMut<'a> {
+    if let Some(target) = text(&row[c.target]) {
         item = item.sub(target);
     }
-    if let Cell::Art(art) = art {
+    if let Cell::Art(art) = &row[c.art] {
         item = item.flag(art.clone());
     }
-    if let Some(place) = text(place) {
+    if let Some(place) = text(&row[c.place]) {
         item = item.place(place);
     }
     item
@@ -344,38 +289,6 @@ mod tests {
             Cell::Int(code) => StateMark::of(*code),
             _ => None,
         }
-    }
-
-    #[test]
-    fn the_card_lists_the_chosen_countrys_removed_goals_dated_and_a_gap_makes_their_count_a_lower_bound() {
-        let mut campaign = crate::war_goals::tests::removals_campaign();
-        campaign.facts.tenures = Arc::new(dataset::tenures::Tenures::read(&campaign.recording, &campaign.stretches));
-        let goals = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&crate::war_goals::DATASET), &WAR_GOALS.instance(WAR_GOALS.defaults()));
-        let countries = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
-        let holders = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
-        let mut log = dataset_fixtures::log(&campaign, dataset::Registration::Stream(&crate::war_goals::REMOVALS_DATASET), &WAR_GOAL_REMOVALS.instance(WAR_GOAL_REMOVALS.defaults()));
-        let card_at = |tag: &str, hour: i32, log: &mut dataset_fixtures::Log| {
-            let page = log.page(hour, dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None, sift: Default::default() });
-            let sides = [Side::Read(Arc::new(countries[&hour].clone())), Side::Read(Arc::new(holders[&hour].clone()))];
-            let windows = [views::WindowSide::Read(views::Slice { window: views::Window::new(views::Base::Log(Box::new(page)), 0, hour, Vec::new()), through: hour })];
-            let beside = Beside::with_windows(&DEFAULT.beside()[..2], &sides, &DEFAULT.beside()[2..], &windows);
-            let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
-            card(&options, &goals[&hour], &Population::default(), &beside, hour).unwrap()
-        };
-        let owner = card_at("KQA", 2, &mut log);
-        let keys: Vec<&str> = owner.rows.rows().iter().map(|row| row.key.as_str()).collect();
-        assert_eq!(keys, [HELD_SECTION, "KQA#0/goal/0", REMOVED_SECTION, "removed:2-0"], "a goal the country no longer holds is listed under Removed, after the goals it holds");
-        assert_eq!((words(&owner, "removed:2-0", col::TITLE).as_deref(), words(&owner, "removed:2-0", col::SUB).as_deref()), (Some("Qarn Union binds Zedland"), Some("Zedland")), "named as it was the last hour it was held");
-        assert_eq!((words(&owner, "removed:2-0", col::FIGURE_LABEL).as_deref(), words(&owner, "removed:2-0", col::FIGURE).as_deref()), (Some("Removed"), Some(format_day(2).as_str())), "dated the hour it went");
-        assert_eq!(mark(&owner, "removed:2-0"), Some(StateMark::Ended));
-        assert_eq!(words(&owner, REMOVED_SECTION, col::COUNT).as_deref(), Some("1"));
-        let other = card_at("KQB", 2, &mut log);
-        assert!(other.rows.position(&RowKey::from(REMOVED_SECTION)).is_none(), "another country's removed goals are not its own");
-        let quiet = card_at("KQB", 5, &mut log);
-        assert!(quiet.rows.position(&RowKey::from(REMOVED_SECTION)).is_none(), "a country with no removed goals has no Removed section, even after an unread hour");
-        let later = card_at("KQA", 5, &mut log);
-        assert!(matches!(at(&later, REMOVED_SECTION, col::COUNT), Cell::Text(TextValue::Partial { bound: Bound::AtLeast, reason, .. }) if reason.as_str().starts_with(REMOVED_UNSEEN)), "after an hour war goals were not read, the count is a lower bound and says why: {:?}", at(&later, REMOVED_SECTION, col::COUNT));
-        assert!(later.rows.position(&RowKey::from("removed:2-0")).is_some(), "an earlier removal stays listed");
     }
 
     #[test]
