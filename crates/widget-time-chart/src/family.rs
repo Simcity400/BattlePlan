@@ -125,7 +125,8 @@ impl Family for TimeChart {
     }
 
     fn foot(model: &TimeChartModel, state: &ChartState, _: &Ctx<'_>) -> widget_core::frame::Foot {
-        layout::foot(model, state)
+        let tidy = tidied(model, state);
+        layout::foot(model, tidy.as_ref().unwrap_or(state))
     }
 
     fn empty(_: &TimeChartModel, layout: &ChartLayout) -> bool {
