@@ -83,17 +83,17 @@ fn at_least_tile(bps: i64, why: &str) -> Tile {
     }
 }
 
-pub(crate) fn region_names(beside: &Beside<'_>, named: &'static dataset::Descriptor) -> (HashMap<u32, TextValue>, String) {
+pub(crate) fn region_names(beside: &Beside<'_>, named: &'static dataset::Descriptor) -> (HashMap<u32, TextValue>, widget_data::missing::Missing) {
     let mut map = HashMap::new();
     match beside.of(named) {
-        None => return (map, REGION_NAME_ABSENT.to_owned()),
-        Some(Side::Without(why)) => return (map, why.to_string()),
+        None => return (map, widget_data::missing::Missing::whole(REGION_NAME_ABSENT)),
+        Some(Side::Without(why)) => return (map, why.clone()),
         Some(Side::Read(state)) => {
             if let Some(why) = &state.missing {
-                return (map, why.to_string());
+                return (map, why.clone());
             }
             let (Some(region_col), Some(name_col)) = (state.table.column(COL_REGION), state.table.column(COL_NAME)) else {
-                return (map, REGION_NAME_ABSENT.to_owned());
+                return (map, widget_data::missing::Missing::whole(REGION_NAME_ABSENT));
             };
             for row_idx in 0..state.table.len() {
                 let Some(region) = state
@@ -111,7 +111,7 @@ pub(crate) fn region_names(beside: &Beside<'_>, named: &'static dataset::Descrip
             }
         }
     }
-    (map, REGION_NAME_ABSENT.to_owned())
+    (map, widget_data::missing::Missing::whole(REGION_NAME_ABSENT))
 }
 
 fn held_tile(held: &Held) -> Option<Tile> {

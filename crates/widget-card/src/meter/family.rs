@@ -134,9 +134,7 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
     let sub = facts.sub.map(|s| text_of(s, "Detail").spoken);
-    let placed = l.placed(target.row());
-    let sub = sub.filter(|sub| !placed.and_then(|p| p.row.said_sub.as_ref()).is_some_and(|drawn| widget_core::tooltip::Seen::of([drawn]).says(sub)));
-    let seen = placed.map(|p| widget_core::tooltip::Seen::of(&p.row.said).at(model.hour));
+    let seen = l.placed(target.row()).map(|p| p.row.said.clone().at(model.hour));
     let tip = Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture).sub(sub);
     Some(match seen {
         Some(seen) => tip.beyond(&seen),

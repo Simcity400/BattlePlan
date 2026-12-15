@@ -169,15 +169,16 @@ impl Resources {
         self.fields.map(|col| res_in.number(col, slot))
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.keys.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn update_resources(&mut self, res_in: &In<'_>, touched_countries: &mut BTreeSet<u32>) -> (bool, bool) {
@@ -269,7 +270,7 @@ impl Fold for Resources {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!defs_in.complete()).then(|| defs_in.refused("Resources are")))
             .or_else(|| (!res_in.complete()).then(|| res_in.refused("Resources are")));
         if let Some(why) = why {

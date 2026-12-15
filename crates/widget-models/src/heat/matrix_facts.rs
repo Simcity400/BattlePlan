@@ -2,6 +2,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub const FACT_CELL: &str = "cell";
+
 use widget_data::format::{FormatOptions, format_text};
 use widget_data::model::{Cell, RowKey, Table};
 use widget_data::tooltip::{TipRow, TipValue};
@@ -86,6 +88,10 @@ impl CellFacts<'_> {
     }
 
     pub fn tip(&self, label: &str) -> TipRow {
+        self.tip_said(label).about(widget_data::tooltip::Of::field(FACT_CELL))
+    }
+
+    fn tip_said(&self, label: &str) -> TipRow {
         match &self.said {
             Said::Figure(f) => TipRow::of(label, f.text()),
             Said::Word(w) => TipRow::new(label, TipValue::Text((*w).to_owned())),
@@ -246,15 +252,15 @@ impl RowFacts<'_> {
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
-        let margin = self.margin.as_ref().map(|m| TipRow::of(m.label, m.text()));
+        let margin = self.margin.as_ref().map(|m| TipRow::of(m.label, m.text()).about(widget_data::tooltip::Of::field(FACT_CELL)));
         let cap = self.cap.as_ref().map(|c| TipRow::of("Maximum", c.text()));
         match (&margin, &cap) {
             (Some(TipRow { label, value: TipValue::Figure(active), .. }), Some(TipRow { value: TipValue::Figure(maximum), .. })) => {
-                rows.push(TipRow::new(label, TipValue::Figure(format!("{active} / {maximum}"))));
+                rows.push(TipRow::new(label, TipValue::Figure(format!("{active} / {maximum}"))).about(widget_data::tooltip::Of::field(FACT_CELL)));
             }
             _ => rows.extend(margin.into_iter().chain(cap)),
         }
-        rows.extend(self.rest.as_ref().map(|r| TipRow::of(r.label, r.text())));
+        rows.extend(self.rest.as_ref().map(|r| TipRow::of(r.label, r.text()).about(widget_data::tooltip::Of::field(FACT_CELL))));
         if let Some(t) = &self.trailing {
             rows.push(TipRow::of("", t));
         }

@@ -501,7 +501,7 @@ impl Stream for ConstructionLog {
         }
         self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(PROJECTS);
-        let refused = self.holding.refused().map(str::to_owned).or_else(|| (!rows.complete()).then(|| rows.refusal()));
+        let refused = self.holding.refused().cloned().or_else(|| (!rows.complete()).then(|| rows.refusal()));
         if let Some(_) = refused {
             self.stale = true;
             self.out.dark(Dark::Blind(Arc::from("Construction projects are not known at this hour".to_owned())));

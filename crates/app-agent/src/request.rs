@@ -458,7 +458,7 @@ pub fn overview() -> String {
     out.push_str("MCP:\n  mcp                    serve these commands as MCP tools over stdio (--groups to limit them; dev only when named)\n\n");
     out.push_str(
         "Commands that write a file, record, or change the user's window need --confirm: ask the user before adding it.\n\
-Values: a recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i} (i indexes reasons). A missing value is never 0 or blank.\n\
+Values: a recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i} (i indexes reasons). A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\n\
 WHEN is a game hour (12345) or a game date YEAR.MONTH.DAY[.HOUR] (1937.3.14.12).\n\
 Exit: 0 done · 1 failed · 2 usage · 3 refused · 4 unavailable · 5 busy · 6 timeout\n\
 `battleplan-cli COMMAND --help` explains one command; `battleplan-cli schema COMMAND` gives its full contract as JSON.\n",
@@ -529,6 +529,9 @@ mod tests {
         assert!(leading.code == "command.unknown" && leading.message.contains("--version"), "an option before any command is named: {}", leading.message);
         let older = run(&["schema", "--schema-version", "0"]).unwrap_err();
         assert_eq!((older.code.as_str(), older.class), ("schema.older", Class::Failed));
+        let first = run(&["schema", "--schema-version", "1"]).unwrap_err();
+        assert_eq!(first.code, "schema.older", "a client pinning version 1, before list cells were arrays, is refused by name");
+        assert!(run(&["schema", "--schema-version", "2"]).is_ok(), "the version served is accepted");
     }
 
     #[test]

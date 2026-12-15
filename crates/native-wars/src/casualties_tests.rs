@@ -721,7 +721,7 @@ fn a_pair_fought_in_two_wars_drills_by_war_and_one_war_is_named_in_its_hover() {
         row(&a, Some(named), None, "Spanish Civil War", 100),
         row(&a, Some(&b), Some(named), "Beta", 100),
     ]);
-    let sides = [Side::Without(Arc::from("no names")), Side::Read(Arc::new(breakdown))];
+    let sides = [Side::Without("no names".into()), Side::Read(Arc::new(breakdown))];
     let beside = views::Beside::new(view.beside(), &sides);
     let options = view.options([("top".to_owned(), OptionValue::Count(Some(4)))]).unwrap();
     let model = project(&options, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside, 10).unwrap();

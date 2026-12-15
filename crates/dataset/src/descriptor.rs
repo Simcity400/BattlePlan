@@ -20,6 +20,7 @@ pub enum CellKind {
     Value,
     Paint,
     Art,
+    List,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

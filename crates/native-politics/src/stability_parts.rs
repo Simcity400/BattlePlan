@@ -130,7 +130,7 @@ fn utf8(bytes: Option<&[u8]>) -> String {
 
 fn appearance(rows: &In<'_>, fields: [usize; 3], id: u32, tag: &str) -> Result<(String, String, String), String> {
     if !rows.complete() {
-        return Err(rows.refusal());
+        return Err(rows.refusal().to_string());
     }
     let Some(row) = rows.find(u128::from(id)) else { return Ok((String::new(), String::new(), tag.to_owned())) };
     let original = rows.opaque::<Option<Vec<u8>>>(fields[2], row).and_then(Result::ok).flatten().and_then(|bytes| String::from_utf8(bytes).ok()).filter(|text| !text.is_empty()).unwrap_or_else(|| tag.to_owned());
@@ -149,14 +149,15 @@ impl StabilityParts {
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn part(&self, keys: &In<'_>, handle: u32, measure: u8, raw: Option<i64>, country: &Country<'_>) -> Part {
@@ -194,7 +195,7 @@ impl Fold for StabilityParts {
         let (parts, keys, looks) = (at.input(PARTS_IN), at.input(KEYS_IN), at.input(APPEARANCE_IN));
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!parts.complete()).then(|| parts.refusal()))
             .or_else(|| (!keys.complete()).then(|| keys.refusal()));
         if let Some(why) = why {

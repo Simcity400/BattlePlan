@@ -671,8 +671,8 @@ impl Fold for Operatives {
         }
 
         let characters_refusal = (!characters.complete()).then(|| characters.refusal());
-        if characters_refusal != self.characters_refusal {
-            self.characters_refusal = characters_refusal;
+        if characters_refusal.as_ref().map(|m| m.as_str()) != self.characters_refusal.as_deref() {
+            self.characters_refusal = characters_refusal.map(String::from);
             all = true;
         }
         let refusal = if !characters.complete() {
@@ -682,13 +682,13 @@ impl Fold for Operatives {
         } else {
             None
         };
-        if refusal != self.portraits_refusal {
-            self.portraits_refusal = refusal;
+        if refusal.as_ref().map(|m| m.as_str()) != self.portraits_refusal.as_deref() {
+            self.portraits_refusal = refusal.map(String::from);
             all = true;
         }
         let ops_refusal = (!operations.complete()).then(|| operations.refusal());
-        let ops_changed = ops_refusal != self.operations_refusal || !operations.quiet() || operations.moved || !tokens.quiet() || tokens.moved;
-        self.operations_refusal = ops_refusal;
+        let ops_changed = ops_refusal.as_ref().map(|m| m.as_str()) != self.operations_refusal.as_deref() || !operations.quiet() || operations.moved || !tokens.quiet() || tokens.moved;
+        self.operations_refusal = ops_refusal.map(String::from);
 
         let capture_day = at.hour.wrapping_sub(HOUR_EPOCH) / HOURS_PER_DAY;
         let capture_day_changed = self.last_capture_day != Some(capture_day);
@@ -701,13 +701,13 @@ impl Fold for Operatives {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!members.complete()).then(|| members.refused("Operatives are")));
         if let Some(why) = why {
             if !self.refused || members.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
                 self.counted = false;
             }
@@ -748,7 +748,7 @@ impl Fold for Operatives {
         *self = Operatives::new(Arc::clone(&self.names), Arc::clone(&self.definitions));
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

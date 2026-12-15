@@ -19,6 +19,7 @@ use crate::operations_log::{
 const READS: &[Read] = &[Read { dataset: &OPERATIONS_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Espionage Operations";
+pub const EMPTY_UNFILTERED: &str = "No Espionage Operations";
 pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
 pub const ROLE: OptionSpec = OptionSpec {
     name: "role",
@@ -187,7 +188,7 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
     t.counted(page.total, "Operation", "Operations");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY);
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }

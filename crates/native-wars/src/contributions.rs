@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
@@ -177,7 +176,7 @@ pub struct WarContributions {
     factors: Result<Factors, String>,
     participation: [usize; 12],
     history: [usize; 4],
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     told: Scalars,
 }
 
@@ -225,16 +224,17 @@ impl WarContributions {
         self.active_wars.clear();
     }
 
-    fn refuse(&mut self, why: String) {
-        if self.refused.as_deref() == Some(why.as_str()) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.clone());
     }
 
-    fn inputs(&self, at: &Hour<'_>) -> Result<Inputs, String> {
+    fn inputs(&self, at: &Hour<'_>) -> Result<Inputs, widget_data::missing::Missing> {
         let held = at.holders();
         let links = at.input(war_view::LINKS);
         let canonical = self.reader.canonical();
@@ -285,13 +285,13 @@ impl WarContributions {
                 fuel_received: n(&deliveries, h[3], row)?,
             };
             if histories.insert(pair, history).is_some() {
-                return Err(AMBIGUOUS_HISTORY.to_owned());
+                return Err(AMBIGUOUS_HISTORY.into());
             }
         }
         Ok(Inputs { ledgers, histories })
     }
 
-    fn side(&self, inputs: &Result<Inputs, String>, seen: &Seen, own: &[u32], opponents: &[u32]) -> Result<Vec<(Scores, i64)>, String> {
+    fn side(&self, inputs: &Result<Inputs, widget_data::missing::Missing>, seen: &Seen, own: &[u32], opponents: &[u32]) -> Result<Vec<(Scores, i64)>, String> {
         let Inputs { ledgers, histories } = inputs.as_ref().map_err(Clone::clone)?;
         let factors = self.factors.as_ref().map_err(Clone::clone)?;
         let world = &seen.read.world;
@@ -309,7 +309,7 @@ impl WarContributions {
         Ok(scores.into_iter().map(|score| (score, derive::share_of(score.total(false), denominator))).collect())
     }
 
-    fn rows(&mut self, seen: &Seen, inputs: &Result<Inputs, String>, held: &Holders, hour: i32) -> HashMap<WarId, Vec<(u64, u32)>> {
+    fn rows(&mut self, seen: &Seen, inputs: &Result<Inputs, widget_data::missing::Missing>, held: &Holders, hour: i32) -> HashMap<WarId, Vec<(u64, u32)>> {
         let mut active = HashMap::with_capacity(seen.wars.len());
         for war in &seen.wars {
             let shown = war.shown.map(|g| &seen.groups[g].blob);

@@ -368,7 +368,8 @@ impl AirSuperioritySides {
         (name, paint)
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.roster_valid = false;
         self.scores_synced = false;
         self.scores_map.clear();
@@ -384,7 +385,7 @@ impl AirSuperioritySides {
         self.series.dark(Dark::Blind(Arc::from(why.as_str())));
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 
@@ -988,7 +989,7 @@ impl Fold for AirSuperioritySides {
         *self = Self::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.series = series;
         self.refused = true;

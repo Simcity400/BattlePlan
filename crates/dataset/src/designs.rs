@@ -627,7 +627,7 @@ impl Designs {
     fn name_query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (NameQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>) {
         let definitions = self.input(at, DEFINITIONS);
         if !definitions.complete() {
-            return (NameQuery::Failed(definitions.refusal()), None, None);
+            return (NameQuery::Failed(definitions.refusal().to_string()), None, None);
         }
         let Some(slot) = definitions.find(u128::from(variant)) else {
             return (NameQuery::Failed(NOT_NAMED.to_owned()), None, None);
@@ -738,7 +738,7 @@ impl Designs {
     fn query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {
         let definitions = self.input(at, DEFINITIONS);
         if !definitions.complete() {
-            return (DesignQuery::Missing(definitions.refusal()), None, None, None, None);
+            return (DesignQuery::Missing(definitions.refusal().to_string()), None, None, None, None);
         }
         let Some(slot) = definitions.find(u128::from(variant)) else { return (DesignQuery::Missing(NOT_NAMED.to_owned()), None, None, None, None) };
         let variant_cols = self.variant;
@@ -832,7 +832,7 @@ impl Designs {
     fn token_cached(&self, at: &Hour<'_>, token: u32) -> Result<String, String> {
         let lexical = self.input(at, LEXICAL);
         if !lexical.complete() {
-            return Err(lexical.refusal());
+            return Err(lexical.refusal().to_string());
         }
         let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|literal| !literal.is_empty());
         match literal {
@@ -861,7 +861,7 @@ impl Designs {
 
 fn linked(links: &In<'_>, column: usize, raw: u32) -> Result<u32, String> {
     if !links.complete() {
-        return Err(links.refusal());
+        return Err(links.refusal().to_string());
     }
     links.find(u128::from(raw)).and_then(|slot| links.number(column, slot)).and_then(|slot| u32::try_from(slot).ok()).ok_or_else(|| "This country is not known at this hour".to_owned())
 }

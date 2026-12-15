@@ -28,7 +28,12 @@ pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind:
 
 pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
 
-pub const NO_WAR: &str = "The player's country has fought in no war up to this hour, and only its wars are recorded.";
+pub const NO_WAR: &str = "The player's country has fought in no war up to this hour, and only its wars are recorded";
+
+pub fn no_war() -> widget_data::body::Why {
+    widget_data::body::Why::sentence(NO_WAR)
+}
+
 pub fn player_name(slot: Option<u32>, labels: &views::series::Labels) -> Option<String> {
     labels.who(u64::from(slot?)).0.text().map(|name| name.as_str().to_owned())
 }
@@ -228,7 +233,7 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
                 if viewpoint_tag.is_some() && !wars.is_empty() {
                     return Err(unrecorded_here());
                 }
-                return Ok(views::Followed::Absent(NO_WAR.to_owned()));
+                return Ok(views::Followed::Absent(no_war()));
             }
             let main = war_overview::main_war(candidates.iter().map(|(id, grouped)| Candidate {
                 active: grouped.active,

@@ -447,7 +447,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
         table.push(RowKey::from("1/7"), vec![count(Some(1), None, None)]).unwrap();
         table.push(RowKey::from("2/8"), vec![count(Some(2), None, None)]).unwrap();
         let mut state = State::new(table);
-        state.missing = missing.map(Arc::from);
+        state.missing = missing.map(widget_data::missing::Missing::from);
         Arc::new(state)
     };
     let theatre_beside = |missing: Option<&str>| {

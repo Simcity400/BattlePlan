@@ -17,7 +17,7 @@ use recording_format::{Carry, Evidence, Field, FileWriter, FormId, Hour, Join, K
 use recording_writer::{FormTables, Forms, HourIn, Recorded as RecordedTable, RunBegin, Transposer};
 use widget_data::model::{Cell, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_IN_PART, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
 use crate::decl::kept;
 use crate::drive::{Driver, Folding};
 use dataset::{Facts, Instance, Registration};
@@ -346,8 +346,10 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     let reg = registration(base_name).expect("a registered dataset");
     let decl = crate::decl::written_of(base_name).expect("a declared dataset");
     let columns = crate::named::labelled(reg.name(), columns, bytes_of(&values[ATTR_LABELS as usize][at]), &Facts::default()).expect("column labels read");
+    let in_part = values.get(ATTR_IN_PART as usize).is_some_and(|column| matches!(&column[at], OwnedCell::Number(1)));
     let missing = match &values[ATTR_MISSING as usize][at] {
-        OwnedCell::Missing(id) => Some(text(lexicon, *id)),
+        OwnedCell::Missing(id) if in_part => Some(widget_data::missing::Missing::part(text(lexicon, *id))),
+        OwnedCell::Missing(id) => Some(widget_data::missing::Missing::whole(text(lexicon, *id))),
         _ => None,
     };
     let population = cells::population_of(bytes_of(&values[ATTR_POPULATION as usize][at])).expect("population reads");
@@ -376,7 +378,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
         for (_, key, row_cells) in ordered {
             out.push(key, row_cells).expect("a rebuilt row fits");
         }
-        return State { table: out, missing, population };
+        return State { table: out, missing: missing.map(widget_data::missing::Missing::from), population };
     }
     let keys = file.keys(&dir.tables[table]).expect("keys read");
     let name_key = crate::named::naming_of(base_name).and_then(crate::named::Naming::key).map(column_id);
@@ -396,7 +398,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     }
     let mut ordered: Vec<HeldRow> = rows.into_values().collect();
     ordered.sort_by_key(|held| held.rank);
-    State { table: assembled(columns, ordered), missing, population }
+    State { table: assembled(columns, ordered), missing: missing.map(widget_data::missing::Missing::from), population }
 }
 
 fn shown(name: &str, state: &State) -> State {
@@ -1764,7 +1766,7 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, nam
     let columns = cells::columns_of(&read_bytes(&row[ATTR_COLUMNS as usize])).expect("columns read");
     let columns = crate::named::labelled(reg.name(), columns, &read_bytes(&row[ATTR_LABELS as usize]), &Facts::default()).expect("column labels read");
     let missing = match &row[ATTR_MISSING as usize] {
-        recording::Cell::Missing(id) => Some(Arc::from(reader.text(run, *id).expect("the refusal's text"))),
+        recording::Cell::Missing(id) => Some(crate::back::refusal(&reader.text(run, *id).expect("the refusal's text"), row.get(ATTR_IN_PART as usize))),
         _ => None,
     };
     let population = cells::population_of(&read_bytes(&row[ATTR_POPULATION as usize])).expect("population reads");
@@ -2139,6 +2141,11 @@ fn a_stored_form_another_version_wrote_is_refused_as_not_up_to_date_and_never_re
     let decl = crate::decl::decl_of(SERVICE_RECORD).expect("a declared dataset");
     let instance = crate::instances(registration.descriptor()).remove(0);
     let version = registration.descriptor().version;
+    assert_eq!(crate::version_of_dataset(registration), version, "a log form keeps its dataset's version");
+    let chain = crate::decl::written().filter_map(|decl| crate::registration(decl.name)).find(|registration| registration.chain()).expect("a chain dataset");
+    assert_eq!(crate::version_of_dataset(chain), chain.descriptor().version + crate::CHAIN_ATTRIBUTES, "a chain form, whose attributes say whether its refusal is in part, never reads as current from a build that did not write that");
+    let part = |cell: Option<&recording::Cell>| crate::back::refusal("Factories are only partly recorded at this hour", cell).in_part();
+    assert!(part(Some(&recording::Cell::Value(recording::Scalar::Int(1)))) && !part(Some(&recording::Cell::Value(recording::Scalar::Int(0)))) && !part(None), "a stored refusal is in part only when its attribute says so, whatever its words");
     let read = |bytes: Vec<u8>| {
         let reader = recording::Reader::open_with(Arc::new(bytes), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording");
         match crate::windows::log_form(&reader, decl, registration, &instance, &Facts::default()) {
@@ -2286,7 +2293,7 @@ fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_rea
                     let want = match &state.missing {
                         Some(why) if state.table.rows().is_empty() => {
                             refused += 1;
-                            recording::Standing::NotRecorded(Arc::clone(why))
+                            recording::Standing::NotRecorded(Arc::from(why))
                         }
                         _ => recording::Standing::Complete,
                     };

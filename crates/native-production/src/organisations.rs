@@ -96,7 +96,7 @@ pub(crate) fn holder_tag<'a>(holders: &'a Holders, slot: u32) -> Option<&'a str>
 
 pub(crate) fn spell_token(lexical: &In<'_>, col: usize, token: u32) -> Result<Option<String>, String> {
     if !lexical.complete() {
-        return Err(lexical.refusal());
+        return Err(lexical.refusal().to_string());
     }
     let Some(slot) = lexical.find(u128::from(token)) else {
         return Ok(None);
@@ -418,10 +418,11 @@ impl Organisations {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
         self.has_cooldown = false;
         self.has_scripted = false;

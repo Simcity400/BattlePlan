@@ -414,9 +414,34 @@ fn the_dataset_codec_reaches_every_state_alike_by_any_route() {
             row.1 += step - 13;
         }
         rows.push((100 + u32::try_from(step).unwrap(), step));
-        states.push(Arc::new(table(&rows)));
+        let mut state = table(&rows);
+        state.missing = match step % 4 {
+            1 => Some(widget_data::missing::Missing::whole("This was not recorded at this hour")),
+            2 => Some(widget_data::missing::Missing::part("This was only partly recorded at this hour")),
+            3 => Some(widget_data::missing::Missing::part(widget_data::body::Why::sentence("Holders were read in part"))),
+            _ => None,
+        };
+        states.push(Arc::new(state));
     }
     timeline::check_routes(&mut StateCodec::default(), &states).unwrap();
+    let mut codec = StateCodec::default();
+    let mut bytes = Vec::new();
+    for state in &states {
+        bytes.clear();
+        timeline::Codec::encode_full(&mut codec, state, &mut bytes);
+        assert_eq!(timeline::Codec::decode_full(&mut codec, &bytes).unwrap().missing, state.missing, "a refusal keeps whether it was read in part and how its reason ends");
+    }
+}
+
+#[test]
+fn a_table_read_in_part_refuses_in_part_by_its_status_and_never_by_its_words() {
+    use replay_columnar::manifest::Status;
+    let part = crate::fold::refused_as("Factories are", Status::Truncated { missing: 3 });
+    assert!(part.in_part() && part.as_str() == "Factories are only partly recorded at this hour", "{part:?}");
+    for status in [Status::NotRecorded, Status::Complete] {
+        assert!(!crate::fold::refused_as("Factories are", status).in_part(), "{status:?} is not a read in part");
+    }
+    assert!(!widget_data::missing::Missing::from(part.as_str()).in_part(), "the same words given as text are whole: only the status makes a refusal in part");
 }
 
 #[test]
@@ -747,7 +772,7 @@ proptest::proptest! {
                     model.clear();
                 }
                 Edit::Refuse(on) => {
-                    let why: Option<Arc<str>> = on.then(|| Arc::from("refused"));
+                    let why: Option<widget_data::missing::Missing> = on.then(|| widget_data::missing::Missing::from("refused"));
                     cells.refuse(why.clone());
                     rows.refuse(why.clone());
                     direct.refuse(why);
@@ -845,7 +870,7 @@ fn a_cell_shown_cannot_place_is_named_not_dropped() {
 #[test]
 fn a_rejected_cell_delta_preserves_its_missing_reason_and_population() {
     let mut base = table(&[(1, 10), (2, 20)]);
-    base.missing = Some(Arc::from("not recorded at this hour"));
+    base.missing = Some(widget_data::missing::Missing::from("not recorded at this hour"));
     let mut next = table(&[(1, 11), (2, 20)]);
     next.population = crate::rows::Population { unplaced: 2, ..crate::rows::Population::default() };
     let (base, next) = (Arc::new(base), Arc::new(next));
@@ -933,7 +958,11 @@ fn a_complete_table_does_not_witness_a_deleted_slot() {
 
 #[test]
 fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_unknown_holders_and_clears_on_a_gap() {
-    let held = recording(7, |synthetic, hour| {
+    let held = recording(8, |synthetic, hour| {
+        if hour == 7 {
+            synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Snapshot { rows: &[holder("AAA", 1, 3, 70)], partial: Some(1), read: true, sample: replay_journal::synthetic::Sample::FromReadBit }).expect("a holders read in part is written");
+            return;
+        }
         if hour == 3 {
             synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Unavailable { reason: "withheld for the test", read: false, sample: replay_journal::synthetic::Sample::FromReadBit }).unwrap();
             return;
@@ -942,13 +971,13 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
         snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, aaa, 70), holder("BBB", 2, 1, 10), holder("D01", 3, 9, 9)]);
     });
     let mut identities = Identities::default();
-    identities.known(0, 6);
+    identities.known(0, 7);
     identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(4), art: None });
     identities.vacant("D01", 0);
     identities.push("D01", 1, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(5), art: None });
     identities.vacant("D01", 2);
     let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
-    let (states, _) = drive_gapped(&held, &crate::countries::DATASET, &facts, &[], 7, &[5]);
+    let (states, _) = drive_gapped(&held, &crate::countries::DATASET, &facts, &[], 8, &[5]);
     assert_eq!(keys(&states[0]), ["AAA#7", "BBB#1"], "one row per slot holding a country, keyed TAG#slot; a dynamic slot the game has not given a country is no row");
     assert_eq!(text(cell(&states[1], "D01#9", "name")), Some("Delta Republic"), "the dynamic slot is a row while the game's country holds it");
     assert!(!keys(&states[2]).contains(&"D01#9"), "and no row once the slot is vacant again");
@@ -959,6 +988,8 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
     assert_eq!((keys(&states[4]), states[4].missing.is_none()), (vec!["AAA#3", "BBB#1"], true), "the rows come back when the holders do");
     assert!(states[5].missing.as_deref() == Some("no session at this hour") && states[5].table.is_empty(), "a gap clears the table and says why");
     assert_eq!((keys(&states[6]), states[6].missing.is_none()), (vec!["AAA#3", "BBB#1"], true));
+    assert!(states[3].missing.as_ref().is_some_and(|why| !why.in_part()), "holders not read at all refuse the hour whole");
+    assert!(states[7].missing.as_ref().is_some_and(widget_data::missing::Missing::in_part) && states[7].table.is_empty(), "holders read only in part refuse the hour in part, so the diagnostics and agent reads can say so: {:?}", states[7].missing);
 }
 
 fn army_facts() -> Facts {
@@ -1199,7 +1230,7 @@ mod lists {
             let (rail, licence) = (only_slot(&railway), only_slot(&licences));
             let lists = (railway.u32s(route, rail).map(Result::unwrap), licences.u64s(equipment, licence).map(Result::unwrap));
             if hour == 2 {
-                assert!(!market.complete() && market.refusal() == "This was not recorded at this hour", "the market was not recorded at hour 2");
+                assert!(!market.complete() && market.refusal().as_str() == "This was not recorded at this hour", "the market was not recorded at hour 2");
                 let slot = market.find(u128::from(COUNTRY)).expect("the last recorded row is still held");
                 assert_eq!(market.opaque::<SharedMarketPool>(inventory, slot).map(Result::unwrap).as_deref(), Some(&pool(&[(11, 100_000), (12, 500_000)])), "a cell read does not say the table was not recorded: only complete() and refusal() do");
                 seen.push((None, lists));

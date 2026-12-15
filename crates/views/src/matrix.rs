@@ -117,14 +117,14 @@ fn meta(look: &MatrixLook, beside: &Beside<'_>) -> HashMap<u64, (String, Option<
         .collect()
 }
 
-fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, Value>, String> {
+fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, Value>, widget_data::missing::Missing> {
     let state = match beside.of(rank.by) {
         Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(rank.none.to_owned()),
+        Some(Side::Without(why)) => return Err(why.clone()),
+        None => return Err(rank.none.into()),
     };
     if let Some(_) = &state.missing {
-        return Err("Top countries cannot be ranked at this hour".to_owned());
+        return Err("Top countries cannot be ranked at this hour".into());
     }
     let Some(column) = state.table.column(rank.column) else { return Ok(HashMap::new()) };
     let mut out: HashMap<u64, Value> = HashMap::with_capacity(state.table.len());

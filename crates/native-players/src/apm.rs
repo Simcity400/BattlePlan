@@ -538,7 +538,7 @@ impl ApmFold {
     fn withhold(&mut self, why: &str, dark: Dark) {
         self.started = false;
         self.restart();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.withheld = true;
         self.series.dark(dark);
     }

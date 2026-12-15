@@ -1710,7 +1710,7 @@ fn a_band_of_stats_not_recorded_names_whole_stats_and_counts_the_rest() {
     let b = t.figure("b", "Invented Carbine Mk1", Format::Integer).id();
     let names = ["HP", "Supply Use", "Max Speed", "Max Range", "Organization", "Soft Attack", "Hard Attack", "Piercing"];
     t.row("seen").who(stat, Who::named("Reliability")).value(a, known(90)).value(b, known(90));
-    t.row("rest").who(stat, Who::named("8 Stats")).band(&names.join(" \u{b7} ")).value(a, Value::NotRecorded(reason("Not recorded here"))).value(b, Value::NotRecorded(reason("Not recorded here")));
+    t.row("rest").who(stat, Who::named("8 Stats")).band(names.iter().copied()).value(a, Value::NotRecorded(reason("Not recorded here"))).value(b, Value::NotRecorded(reason("Not recorded here")));
     let m = t.build().unwrap().into_model();
     for width in [360.0, 520.0, 2000.0] {
         let d = draw(&kit, &m, None, &TableState::default(), body(width, 200.0));
@@ -1800,6 +1800,11 @@ fn the_model_round_trips_through_its_codec() {
     assert_eq!(TableModel::from_bytes(&l.to_bytes()).unwrap(), l);
     assert!(m.diff(&m).is_empty());
     assert!(m.diff(&m).to_bytes().len() <= 4);
+    let mut t = TableBuilder::new(1);
+    let who = t.who("w", "Who").id();
+    t.row("r").who(who, Who::named("Arvenia")).tips(vec![TipLine::text("Value", tv("a")).of_column("w"), TipLine::text("Note", tv("b")).of_note("w"), TipLine::text("Sub", tv("c")).of_sub(), TipLine::text("Own", tv("d"))]);
+    let said = t.build().unwrap().into_model();
+    assert_eq!(TableModel::from_bytes(&said.to_bytes()).unwrap(), said, "a tip line keeps what it restates through the codec");
 }
 
 #[test]

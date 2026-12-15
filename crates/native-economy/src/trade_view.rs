@@ -147,7 +147,7 @@ fn rounded(mut flows: Flows) -> Flows {
     flows
 }
 
-fn trade_totals(named: &State, beside: &Beside<'_>, since: Option<i32>, until: Option<i32>) -> Result<Flows, String> {
+fn trade_totals(named: &State, beside: &Beside<'_>, since: Option<i32>, until: Option<i32>) -> Result<Flows, widget_data::missing::Missing> {
     let period = crate::totals::Period::of(beside, &TRADE_TOTALS, since, until)?;
     let state = period.end;
     let read = views::pairs::read(state, COL_IC, TRADE_UNREAD)?;

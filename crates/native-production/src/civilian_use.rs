@@ -219,7 +219,8 @@ impl CivilianUse {
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
@@ -227,8 +228,8 @@ impl CivilianUse {
         self.emitted.clear();
         self.keyed.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn read(&self, table: &In<'_>, slot: u32) -> Reading {

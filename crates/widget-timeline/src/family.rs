@@ -230,7 +230,14 @@ pub const ONGOING_SINCE: &str = "Ongoing since";
 
 fn lane_seen(p: &layout::Placed) -> widget_core::tooltip::Seen {
     let (titled, sub) = drawn_whole(p);
-    widget_core::tooltip::Seen::of([titled.then(|| p.spoken.0.clone()), sub.map(str::to_owned)].into_iter().flatten())
+    let mut seen = widget_core::tooltip::Seen::new();
+    if titled {
+        seen.shows(widget_core::tooltip::Of::name(), p.spoken.0.clone());
+    }
+    if let Some(sub) = sub {
+        seen.shows(widget_core::tooltip::Of::field(facts::FACT_DETAIL), sub);
+    }
+    seen
 }
 
 fn drawn_whole(p: &layout::Placed) -> (bool, Option<&str>) {
@@ -278,6 +285,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             let row = model.runs.row(run)?;
             let f = facts::run(model, row)?;
             let (title, named) = f.titled(&lane);
+            let in_detail = !named && f.label.is_some() && f.label == lane.sub_name;
             let end = f.end.map_or(model.hour.saturating_add(1), |e| e.saturating_add(1));
             let anchor = Rect::new(l.x(f.start).max(l.geo.plot.0), band.y0, l.x(end).min(l.geo.plot.1).max(l.x(f.start)), band.y1);
             let mut rows = f.tip_rows(&lane, named, model.hour);
@@ -291,13 +299,18 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             let tip = Tooltip::new(title, None, rows, anchor).sub(Some(f.span()));
             let tip = if named { tip.pictures(lane.flag.or(f.icon).or(lane.icon), lane.pair_flag) } else { tip.art(f.icon.cloned()) };
             Some(match l.placed(target.lane()) {
-                Some(p) => tip.beyond(&lane_seen(p)),
+                Some(p) => {
+                    let mut seen = lane_seen(p);
+                    if in_detail && drawn_whole(p).1.is_some() {
+                        seen.shows(widget_core::tooltip::Of::name(), tip.title.clone());
+                    }
+                    tip.beyond(&seen)
+                }
                 None => tip,
             })
         }
         TimelineTarget::Lane(key) => {
             let title = lane.title();
-            let detail = lane.sub.and_then(|sub| sub.text()).map(|text| text.as_str()).unwrap_or_default();
             let titled = |v: &TipValue| matches!(v, TipValue::Text(s) | TipValue::Figure(s) if *s == title);
             let mut rows: Vec<TipRow> = lane.tip_rows().into_iter().filter(|r| !(r.label == facts::DETAIL && titled(&r.value))).collect();
             let runs: Vec<facts::RunFacts<'_>> = l.index.runs(key).iter().filter_map(|k| model.runs.row(k).and_then(|r| facts::run(model, r))).collect();
@@ -307,20 +320,18 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
                 rows.extend(one.tip_rows(&lane, true, model.hour).into_iter().filter(|r| r.label == facts::DURATION));
             }
             for f in runs.iter().filter(|f| f.ongoing()) {
-                let label = f.label_said().map(|s| s.drawn).filter(|name| {
-                    let in_detail = detail.strip_prefix(name.as_str()).is_some_and(|tail| tail.is_empty() || tail.starts_with(" \u{b7} "));
-                    !name.is_empty() && name != &title && !in_detail
-                });
+                let in_detail = f.label.is_some() && f.label == lane.sub_name;
+                let label = f.label_said().map(|s| s.drawn).filter(|name| !name.is_empty() && name != &title && !in_detail);
                 let began = said(&f.began(), STARTED);
                 let value = match TipValue::of(&began) {
-                    TipValue::Figure(e) if detail.contains(e.as_str()) => continue,
+                    TipValue::Figure(_) if lane.sub.is_some() && lane.names_day(f.start) => continue,
                     TipValue::Figure(e) if label.is_some() => TipValue::Text(format!("{ONGOING_SINCE} {e}")),
                     other => other,
                 };
                 rows.push(TipRow::new(label.as_deref().unwrap_or(ONGOING_SINCE), value));
             }
             let placed = l.placed(key);
-            let dated = |start: i32| placed.and_then(|p| drawn_whole(p).1).is_some_and(|sub| sub.contains(&widget_core::date::format_day(start)) && last.is_none_or(|last| sub.contains(&widget_core::date::format_day(last))));
+            let dated = |start: i32| placed.and_then(|p| drawn_whole(p).1).is_some() && lane.names_day(start) && last.is_none_or(|last| lane.names_day(last));
             let span = first.filter(|&start| (runs.len() > 1 || last.is_some()) && !dated(start)).map(|start| facts::span_said(start, last));
             let tip = Tooltip::new(title, None, rows, band).sub(span).pictures(art, lane.pair_flag);
             Some(match l.placed(key) {

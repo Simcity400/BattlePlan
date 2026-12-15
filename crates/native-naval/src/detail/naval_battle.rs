@@ -907,7 +907,7 @@ impl NavalBattleDetailsFold {
 
     fn resolve_slot(&self, links: &In<'_>, raw: u32) -> Result<u32, String> {
         if !links.complete() {
-            return Err(links.refusal());
+            return Err(links.refusal().to_string());
         }
         let Some(row_slot) = links.find(u128::from(raw)) else {
             return Err("This owner's country is not known".to_owned());
@@ -1208,7 +1208,7 @@ impl Stream for NavalBattleDetailsFold {
                 }
                 (ships, convoys, countries, missing, sunk_costs)
             } else {
-                let why = participants_in.refusal();
+                let why = participants_in.refusal().to_string();
                 ([None, None], [None, None], [Vec::new(), Vec::new()], [Some(why.clone()), Some(why)], Vec::new())
             };
 
@@ -1424,7 +1424,7 @@ impl Stream for NavalBattleDetailsFold {
                 }
                 (countries, missing)
             } else {
-                let why = res_countries_in.refusal();
+                let why = res_countries_in.refusal().to_string();
                 ([Vec::new(), Vec::new()], [Some(why.clone()), Some(why)])
             };
 

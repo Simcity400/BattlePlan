@@ -325,7 +325,7 @@ impl ClockFold {
     fn withhold(&mut self, why: &str) {
         self.pending_hour = None;
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 }
 
@@ -340,7 +340,7 @@ impl Fold for ClockFold {
             self.pending_hour = None;
             self.stretch = None;
             self.shown.clear();
-            self.shown.refuse(Some(why));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             return;
         }
         if !self.commands.recorded() {

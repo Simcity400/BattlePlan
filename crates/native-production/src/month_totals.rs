@@ -359,7 +359,7 @@ impl Fold for MonthTotals {
         self.from = None;
         self.gapped = true;
         self.refused = true;
-        self.shown.refuse(Some(Arc::from(reason)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(reason)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

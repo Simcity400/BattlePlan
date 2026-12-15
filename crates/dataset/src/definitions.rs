@@ -1353,7 +1353,7 @@ impl Lexicon {
 }
 
 fn refusal(tokens: &In<'_>) -> String {
-    tokens.refused("Names are")
+    tokens.refused("Names are").to_string()
 }
 
 const STATE_NAME_NOT_TEXT: &str = "The state's recorded name is not text";

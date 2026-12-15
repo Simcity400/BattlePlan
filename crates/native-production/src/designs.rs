@@ -273,10 +273,11 @@ impl EquipmentDesigns {
             .clone()
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.designs.forget();
         self.variant_owner.clear();
         self.unplaced.clear();
@@ -379,12 +380,12 @@ impl EquipmentDesigns {
             (false, _) => {
                 self.module_keys.clear();
                 self.upgrade_keys.clear();
-                self.customised_err = Some(modules.refusal());
+                self.customised_err = Some(modules.refusal().to_string());
             }
             (_, false) => {
                 self.module_keys.clear();
                 self.upgrade_keys.clear();
-                self.customised_err = Some(upgrades.refusal());
+                self.customised_err = Some(upgrades.refusal().to_string());
             }
         }
         let speed_index = self.speed_index();

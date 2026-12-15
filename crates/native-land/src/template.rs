@@ -42,7 +42,7 @@ pub fn tag(holders: &Holders, slot: u32) -> Option<&str> {
 
 pub fn literal(lexical: &In<'_>, column: usize, token: u32) -> Result<String, String> {
     if !lexical.complete() {
-        return Err(lexical.refusal());
+        return Err(lexical.refusal().to_string());
     }
     let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(column, slot)).map(|bytes| bytes.split(|&b| b == 0).next().unwrap_or_default()).filter(|bytes| !bytes.is_empty());
     let literal = literal.ok_or_else(|| "A name this template uses was not recorded".to_owned())?;

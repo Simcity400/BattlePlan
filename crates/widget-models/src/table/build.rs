@@ -465,8 +465,9 @@ impl RowMut<'_> {
         self.info(|i| i.tips = lines.into())
     }
 
-    pub fn band(self, names: &str) -> Self {
-        self.info(|i| i.band = Some(names.into()))
+    pub fn band<'n>(self, names: impl IntoIterator<Item = &'n str>) -> Self {
+        let names: Arc<[Arc<str>]> = names.into_iter().map(Arc::from).collect();
+        self.info(|i| i.band = Some(names))
     }
 
     pub fn collect(self, into: &str, option: &str) -> Self {
@@ -734,16 +735,21 @@ impl TableBuilder {
     }
 
     pub fn empty(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), unavailable: false });
+        self.spec.empty = Some(Empty { message: message.into(), unavailable: false, unfiltered: None });
+        self
+    }
+
+    pub fn empty_matching(&mut self, matching: &str, unfiltered: &str) -> &mut Self {
+        self.spec.empty = Some(Empty { message: matching.into(), unavailable: false, unfiltered: Some(unfiltered.into()) });
         self
     }
 
     pub fn unavailable(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), unavailable: true });
+        self.spec.empty = Some(Empty { message: message.into(), unavailable: true, unfiltered: None });
         self
     }
 
-    pub fn refused(&mut self, reason: &str) -> &mut Self {
+    pub fn refused(&mut self, reason: impl Into<widget_data::missing::Missing>) -> &mut Self {
         self.spec.refused = Some(reason.into());
         self
     }

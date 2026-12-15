@@ -590,7 +590,7 @@ enum Keys {
     Part(u32),
     Paired { first: u32, second: u32, names: &'static Descriptor },
     Parts { parts: &'static Parts, names: Labels, subject: Result<Subject, crate::Blocked>, lone: bool },
-    Each { parts: &'static Parts, names: Labels, countries: Result<Vec<usize>, Arc<str>> },
+    Each { parts: &'static Parts, names: Labels, countries: Result<Vec<usize>, widget_data::missing::Missing> },
     Ranked { drawn: &'static [Drawn], rank: u32 },
 }
 
@@ -866,13 +866,13 @@ impl Lines {
         }
         let labels = Labels::of(beside);
         let countries = match (labels.why(), labels.tenancy()) {
-            (Some(why), _) => Err(Arc::clone(why)),
-            (None, None) => Err(Arc::from(NO_HISTORY)),
+            (Some(why), _) => Err(why.clone()),
+            (None, None) => Err(NO_HISTORY.into()),
             (None, Some(tenancy)) => {
                 let held: Vec<usize> = chosen.iter().flat_map(|tag| tenancy.countries(tag).iter().copied()).collect();
                 if held.is_empty() {
                     let tags: Vec<&str> = chosen.iter().map(|tag| &**tag).collect();
-                    Err(Arc::from(format!("world.holders holds none of the chosen countries ({}) up to this hour, so their parts cannot be found.", tags.join(", "))))
+                    Err(format!("world.holders holds none of the chosen countries ({}) up to this hour, so their parts cannot be found.", tags.join(", ")).into())
                 } else {
                     Ok(held)
                 }
@@ -2098,7 +2098,7 @@ pub struct MarkerSet {
 
 pub enum LogWindow {
     None,
-    Without(Arc<str>),
+    Without(widget_data::missing::Missing),
     Page(Box<dataset::log_read::Page>),
 }
 
@@ -2118,10 +2118,10 @@ pub fn single_country_tag(options: &Options) -> Option<&str> {
 pub fn log_window(beside: &Beside<'_>, descriptor: &Descriptor, hour: i32) -> LogWindow {
     match beside.window(descriptor) {
         None => LogWindow::None,
-        Some(WindowSide::Without(why)) => LogWindow::Without(Arc::clone(why)),
+        Some(WindowSide::Without(why)) => LogWindow::Without(why.clone()),
         Some(WindowSide::Read(slice)) => match crate::log::page(slice, hour) {
             Ok(page) => LogWindow::Page(Box::new(page)),
-            Err(why) => LogWindow::Without(Arc::from(why)),
+            Err(why) => LogWindow::Without(why.into()),
         },
     }
 }
@@ -2142,9 +2142,9 @@ pub fn log_marker_gaps(page: &dataset::log_read::Page) -> Vec<(i32, Option<i32>,
     out
 }
 
-pub fn without_marker_gap(first: i32, hour: i32, why: &Arc<str>) -> MarkerSet {
+pub fn without_marker_gap(first: i32, hour: i32, why: &str) -> MarkerSet {
     let _ = hour;
-    MarkerSet { markers: Vec::new(), gaps: vec![(first, None, Darkness::Blind, said(why))] }
+    MarkerSet { markers: Vec::new(), gaps: vec![(first, None, Darkness::Blind, said(&Arc::from(why)))] }
 }
 
 fn normalized_gaps(gaps: &[(i32, Option<i32>, Darkness, Arc<str>)], first: i32, hour: i32) -> Vec<(i32, Option<i32>, Darkness, Arc<str>)> {
@@ -2517,7 +2517,7 @@ where
             }
         }
         Some(WindowSide::Without(why)) => {
-            let reason = said(why);
+            let reason = said(&Arc::from(why.as_str()));
             if model.open_marker_gap().is_some_and(|g| g.reason == &*reason) {
                 Ok(())
             } else {

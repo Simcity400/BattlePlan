@@ -716,7 +716,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     );
     let race = &produced_view::RACE;
     let Program::BarsAt(project) = race.program else { panic!("expected bars per hour") };
-    let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without("no types".into())];
     let beside = Beside::new(race.beside(), &sides);
     let state = State::new(Table::new(Vec::new()));
     let at = |path: &[&str], root: usize, options: &[(&str, O)]| {
@@ -743,7 +743,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let line: &[Line] = &[(1, 1, Some(10))];
     let designs: Vec<Design<'_>> = kinds.iter().enumerate().map(|(n, kind)| ("KQA#0", u64::try_from(n).unwrap(), kind.as_str(), kind.as_str(), "Zeqq Treads", ARMOR, false, line)).collect();
     let many = models_table(&[("KQA#0", 1)], &designs);
-    let parts = [Side::Read(Arc::new(many)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let parts = [Side::Read(Arc::new(many)), Side::Read(countries_table()), Side::Without("no types".into())];
     let options = race.options([("hidden".to_owned(), O::Rows(vec![Arc::from(widget_data::legend_toggle::OTHER_ID)]))]).unwrap();
     let without_other = project(&options, &state, &Population::default(), &Beside::new(race.beside(), &parts), BASE_HOUR).unwrap();
     assert_eq!(total(&without_other), format!("Total {} IC", kept * 10), "the world total excludes the same parts as the hidden Other segments");
@@ -798,7 +798,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let mut unknown = original.as_ref().clone();
     let row = unknown.table.position(&RowKey::from("M/KQA#0/d:4")).unwrap();
     unknown.table.set(row, unknown.table.column("reworks").unwrap(), Cell::Empty);
-    let sides = [Side::Read(Arc::new(unknown)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let sides = [Side::Read(Arc::new(unknown)), Side::Read(countries_table()), Side::Without("no types".into())];
     let m = project_ships(&hull, &state, &Population::default(), &Beside::new(ships.beside(), &sides), BASE_HOUR).unwrap();
     assert_eq!(labels(&m), ["New Ships", "Refits"]);
 
@@ -840,7 +840,7 @@ fn a_part_opens_at_two_thirds_stays_open_down_to_sixty_two_percent_and_keeps_its
                 ("KQA#0", 3, "Zq-3", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", false, &gear),
             ],
         );
-        let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+        let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without("no types".into())];
         let options = race.options([]).unwrap().remembering(kept);
         project(&options, &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap()
     };
@@ -869,7 +869,7 @@ fn a_part_opens_at_two_thirds_stays_open_down_to_sixty_two_percent_and_keeps_its
     let mut designs: Vec<Design<'_>> = names.iter().zip(&made).enumerate().map(|(at, (name, made))| ("KQA#0", u64::try_from(at).unwrap() + 1, "Zq", *name, "Zeqq Treads", ARMOR, true, &made[..])).collect();
     designs.push(("KQA#0", 20, "Zq-G", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", false, &gear));
     let state = models_table(&[("KQA#0", 1)], &designs);
-    let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let sides = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without("no types".into())];
     let wide = project(&race.options([]).unwrap().remembering(&none), &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap();
     let mut every: Vec<String> = names.iter().map(|name| format!("Zeqq Treads: {name}")).collect();
     every.insert(0, "Zeqq Gear".to_owned());
@@ -885,7 +885,7 @@ fn a_part_opens_at_two_thirds_stays_open_down_to_sixty_two_percent_and_keeps_its
     let made: Vec<[Line; 1]> = (0..7).map(|at| [(1, 10, Some(70 - 5 * at))]).collect();
     let titles: Vec<String> = (1..=7).map(|n| format!("Zq-{n}")).collect();
     let many: Vec<Design<'_>> = made.iter().zip(&titles).enumerate().map(|(at, (made, title))| ("KQA#0", u64::try_from(at).unwrap() + 1, title.as_str(), "Heavy Tread", "Zeqq Treads", ARMOR, true, &made[..])).collect();
-    let sides = [Side::Read(Arc::new(models_table(&[("KQA#0", 1)], &many))), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let sides = [Side::Read(Arc::new(models_table(&[("KQA#0", 1)], &many))), Side::Read(countries_table()), Side::Without("no types".into())];
     let designs = project(&drilled(&[&armor, "t:heavy_tread", "p:new"]), &empty, &Population::default(), &Beside::new(race.beside(), &sides), BASE_HOUR).unwrap();
     let parts: Vec<_> = designs.rows.columns().iter().filter(|c| c.key.starts_with("part:")).collect();
     assert_eq!(parts.len(), 7, "a country hands every one of its designs, however many; the bars fold what has no room: {:?}", labels(&designs));
@@ -908,7 +908,7 @@ fn an_equipment_widget_saved_on_a_dockyard_type_draws_ships_produced_and_asks_to
     let m = project(&rooted, &empty, &Population::default(), &Beside::new(race.beside(), &named), BASE_HOUR).unwrap();
     assert_eq!(total(&m), "Total 300 IC", "the hull is drawn from dockyard output");
     assert_eq!(m.spec.0.drill.as_ref().unwrap().moved.as_deref(), Some(produced_view::SHIPS.kind), "and the widget asks to become Ships Produced");
-    let unnamed = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let unnamed = [Side::Read(Arc::new(state)), Side::Read(countries_table()), Side::Without("no types".into())];
     let m = project(&rooted, &empty, &Population::default(), &Beside::new(race.beside(), &unnamed), BASE_HOUR);
     assert!(m.is_err() || m.as_ref().is_ok_and(|m| m.spec.0.drill.as_ref().is_some_and(|d| d.moved.is_none())), "while the type is not named it stays what it was saved as");
 }
@@ -935,7 +935,7 @@ fn equipment_produced_counts_rocket_site_output_as_its_lines_total_does_and_ship
     let empty = State::new(Table::new(Vec::new()));
     let drawn = |view: &views::View, models: Side, options: &views::Options| {
         let Program::BarsAt(project) = view.program else { panic!("expected bars per hour") };
-        let sides = [models, Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+        let sides = [models, Side::Read(countries_table()), Side::Without("no types".into())];
         project(options, &empty, &Population::default(), &Beside::new(view.beside(), &sides), BASE_HOUR).unwrap()
     };
     let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().printed();

@@ -114,7 +114,7 @@ pub type Lead = fn(&str, &State, &crate::Beside<'_>) -> Result<Followed<Vec<Stri
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Followed<T> {
     Row(T),
-    Absent(String),
+    Absent(widget_data::body::Why),
 }
 
 #[derive(Clone, Copy, Debug)]

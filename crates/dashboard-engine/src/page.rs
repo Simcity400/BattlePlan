@@ -255,32 +255,32 @@ fn refusal(body: &Body) -> Option<Body> {
 
 fn side(decision: &Decision) -> Option<Sided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(Sided { side: Side::Without(Arc::from(why)), hour: at, next: None, refused: refusal(&decision.body) });
+    let without = |why: widget_core::missing::Missing| Some(Sided { side: Side::Without(why), hour: at, next: None, refused: refusal(&decision.body) });
     match &decision.body {
         Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::table).map(|state| {
             let next = decision.next.as_ref().and_then(Content::table).zip(decision.next_hour).map(|(state, hour)| (Side::Read(Arc::clone(state)), hour));
             Sided { side: Side::Read(Arc::clone(state)), hour: at, next, refused: None }
         }),
-        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
-        Body::OutsideRecording { .. } => without(OUTSIDE),
-        Body::Unavailable { message } => without(message),
-        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
-        Body::NotUpToDate { reason } => without(reason),
-        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        Body::NotRecorded { reason, .. } => without(reason.clone().unwrap_or_else(|| UNREASONED.into())),
+        Body::OutsideRecording { .. } => without(OUTSIDE.into()),
+        Body::Unavailable { message } => without(message.into()),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail.into()),
+        Body::NotUpToDate { reason } => without(reason.into()),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail).into()),
         _ => None,
     }
 }
 
 fn window_side(decision: &Decision) -> Option<WindowSided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(WindowSided { side: WindowSide::Without(Arc::from(why)), hour: at, refused: refusal(&decision.body) });
+    let without = |why: widget_core::missing::Missing| Some(WindowSided { side: WindowSide::Without(why), hour: at, refused: refusal(&decision.body) });
     match &decision.body {
         Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::slice).map(|slice| WindowSided { side: WindowSide::Read(slice.clone()), hour: at, refused: None }),
-        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
-        Body::OutsideRecording { .. } => without(OUTSIDE),
-        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
-        Body::NotUpToDate { reason } => without(reason),
-        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        Body::NotRecorded { reason, .. } => without(reason.clone().unwrap_or_else(|| UNREASONED.into())),
+        Body::OutsideRecording { .. } => without(OUTSIDE.into()),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail.into()),
+        Body::NotUpToDate { reason } => without(reason.into()),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail).into()),
         _ => None,
     }
 }

@@ -804,13 +804,12 @@ pub fn history_window(
 fn light_of(kinds: &[&PieceKind], holders_first: bool) -> Option<Dark> {
     let dark = |kind: &PieceKind| match kind {
         PieceKind::Dark(dark) => Some(dark.clone()),
+        PieceKind::Blind(status) => Some(Dark::Blind(Arc::from(dataset::fold::refusal_of(*status).as_str()))),
         PieceKind::Read(_) => None,
     };
-    let holders = |kind: &PieceKind| {
-        dark(kind).map(|dark| match dark {
-            Dark::Blind(why) => Dark::Blind(Arc::from(Holding::refusal(&why))),
-            gap => gap,
-        })
+    let holders = |kind: &PieceKind| match kind {
+        PieceKind::Blind(status) => Some(Dark::Blind(Arc::from(dataset::fold::refused_as(dataset::fold::COUNTRIES_ARE, *status).as_str()))),
+        other => dark(other),
     };
     let source = kinds.first().copied().and_then(dark);
     let Some(held) = kinds.get(1).copied() else { return source };
@@ -1251,4 +1250,21 @@ pub fn raw_log(on: &OnReader, registration: Registration, instance: &Instance, s
     let first = span.first();
     let window = Window::new(Base::Log(Box::new(cursor.page.clone())), first, hour, Vec::new());
     Ok((Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() }, cursor))
+}
+
+#[cfg(test)]
+mod light_tests {
+    use replay_columnar::manifest::Status;
+
+    use super::{Dark, PieceKind, light_of};
+
+    #[test]
+    fn holders_read_in_part_darken_an_hour_in_the_holders_own_words_from_their_status() {
+        let read = PieceKind::Read(0);
+        let holders = PieceKind::Blind(Status::Truncated { missing: 2 });
+        let said = |dark: Option<Dark>| dark.map(|dark| dark.reason().to_string());
+        assert_eq!(said(light_of(&[&read, &holders], true)), Some(dataset::fold::refused_as(dataset::fold::COUNTRIES_ARE, Status::Truncated { missing: 2 }).to_string()), "the holders' piece says countries, from its status");
+        let source = PieceKind::Blind(Status::NotRecorded);
+        assert_eq!(said(light_of(&[&source, &read], false)), Some(dataset::fold::refusal_of(Status::NotRecorded).to_string()), "a source's own piece says this was");
+    }
 }

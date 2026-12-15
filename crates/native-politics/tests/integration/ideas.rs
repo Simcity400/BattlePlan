@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::{self, DefinitionSource, Definitions};
 use dataset::stream::{Dark, Decoder};
 use dataset::stream_out::HistoryOut;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot, snapshot_in_part};
 use dataset::{Arg, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NameSource, Names, Registration, State};
 use native_politics::advisor_modifiers::{self, ADVISOR_MODIFIERS};
 use native_politics::idea_timelines::{CATEGORY_CHOICES, IDEA_TIMELINE, SPIRIT_HISTORY};
@@ -285,6 +285,10 @@ fn campaign_with(renaming: bool) -> Campaign {
 }
 
 fn campaign_of(renaming: bool, tie: Option<bool>) -> Campaign {
+    campaign_reading(renaming, tie, false)
+}
+
+fn campaign_reading(renaming: bool, tie: Option<bool>, hour_six_in_part: bool) -> Campaign {
     let rec = recording(1, |s, ord| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"QRR".to_vec() }]);
         let slot0 = if ord >= 12 { holder("QRR", 2, 0, QRR) } else { holder("KRR", 0, 0, KRR) };
@@ -312,6 +316,8 @@ fn campaign_of(renaming: bool, tie: Option<bool>) -> Campaign {
         snapshot(s, TableId::LexicalTokens, &tokens);
         if ord != 6 {
             snapshot(s, TableId::ActiveIdeas, &ideas_at(ord));
+        } else if hour_six_in_part {
+            snapshot_in_part(s, TableId::ActiveIdeas, &ideas_at(ord));
         }
         let mut advisors = if (2..12).contains(&ord) { vec![HiredAdvisorRow { country: KRR, ordinal: 0, character: 7, idea: b"synth_adv_kestrel".to_vec(), slot: b"synth_seat_civic".to_vec() }] } else { Vec::new() };
         if let Some(reversed) = tie {
@@ -438,6 +444,9 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::HELD_BEFORE_AT))), (Some(3), Some(0)));
     assert!(active[&5].table.position(&RowKey::from(held(5, "synth_spirit_rain").as_str())).is_none(), "an idea no longer held has no row");
     assert!(active[&6].missing.as_deref().is_some_and(|why| why.starts_with("Ideas are")), "an unread hour is refused, naming why");
+    assert!(active[&6].missing.as_ref().is_some_and(|why| !why.in_part()), "and refused whole");
+    let in_part = states(&campaign_reading(false, None, true), Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    assert!(in_part[&6].missing.as_ref().is_some_and(|why| why.in_part()), "an hour whose ideas were read in part is refused in part: {:?}", in_part[&6].missing);
     assert_eq!(number(cell(&active[&7], &held(7, "synth_spirit_mill"), ideas::SINCE_AT)), Some(3), "a holding read on both sides of an unread hour keeps its start");
     assert_eq!((number(cell(&active[&7], &held(7, "synth_spirit_dawn"), ideas::SINCE_AT)), number(cell(&active[&7], &held(7, "synth_spirit_dawn"), ideas::HELD_BEFORE_AT))), (Some(7), Some(1)), "an idea first seen after an unread hour was held before");
     assert_eq!(active[&10].missing, None, "the first recorded hour after a session gap is not refused");
@@ -522,9 +531,9 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     assert_eq!(at(&id("synth_spirit_rain"), col::SUB), Cell::Empty, "a spirit has no data line");
     assert_eq!(words(&at(national_spirits::SECTION, col::COUNT)), Some(keys.iter().filter(|k| k.starts_with("KRR#")).count().to_string()), "the section counts the spirits");
     assert_eq!(at(&id("synth_spirit_rain"), col::ART), Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))));
-    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(format!("Since {}", widget_data::date::format_day(0))), "by the owner's rule a spirit held at the recording's first read shows that date plain");
+    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(widget_data::date::format_day(0)), "by the owner's rule a spirit held at the recording's first read shows that date plain");
     assert_eq!(words(&at(&id("synth_spirit_mill"), col::TITLE)).as_deref(), Some("Korr Mill Charter"));
-    assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some_and(|f| f.starts_with("Since ")));
+    assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some() && at(&id("synth_spirit_mill"), col::FIGURE_LED) == widget_data::model::Cell::Int(1), "a spirit's day is led by Since");
     assert_eq!(why(&at(&id("synth_mystery"), col::SUB)).as_deref(), Some(ideas::NOT_IN_CONTENT), "an unclassified idea keeps the reason it is listed");
     assert_eq!(at(&id("synth_mystery"), col::TITLE), Cell::Text(TextValue::Known(widget_data::Text::new("synth_mystery").unwrap())), "an idea the localisation does not name shows its raw key, never Not Recorded");
     assert_eq!(at(&id("synth_mystery"), col::ART), Cell::Art(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, "synth_mystery")), "an idea without a picture draws the game's idea placeholder");

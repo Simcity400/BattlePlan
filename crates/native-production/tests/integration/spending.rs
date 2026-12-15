@@ -684,7 +684,7 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     let construction = states(&campaign, &construction::DATASET, &[]);
     let reads = BUILDING_PARTS.beside();
     let named = countries(&campaign);
-    let sides = [Side::Read(Arc::new(named[&6].clone())), Side::Read(Arc::new(construction[&6].clone())), Side::Without(Arc::from("no log"))];
+    let sides = [Side::Read(Arc::new(named[&6].clone())), Side::Read(Arc::new(construction[&6].clone())), Side::Without("no log".into())];
     let new = child_key("construction", "new");
     for laid in [&BUILDING_PARTS, &BUILDING_RING, &BUILDING_MOSAIC] {
         let model = project(laid, &options(laid, &[country("KRR")]), &used[&6], &Beside::new(reads, &sides), 6).unwrap();
@@ -867,7 +867,7 @@ fn spending_and_construction_handed_the_parents_reading_of_the_load_hour_count_i
 fn spending_over_a_range_counts_only_what_was_spent_after_the_range_starts() {
     use native_production::spending_views::{DOCKYARD_PARTS, FACTORY_PARTS};
     let campaign = campaign();
-    let none = || Side::Without(Arc::from("not read"));
+    let none = || Side::Without("not read".into());
     let since = |view: &'static View, from: Option<i64>, more: &[(&str, OptionValue)]| {
         let mut pairs = vec![country("KRR"), ("flow-since", OptionValue::Number(from))];
         pairs.extend(more.iter().cloned());

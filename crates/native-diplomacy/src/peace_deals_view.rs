@@ -11,6 +11,7 @@ use widget_models::table::{TableBuilder, TableModel, Who};
 use crate::peace_log::{self, PEACE_LOG};
 
 pub const EMPTY: &str = "No Matching Peace Deals";
+pub const EMPTY_UNFILTERED: &str = "No Peace Deals";
 const NOT_TEXT: &str = "The log holds no text here";
 
 fn filter(options: &Options) -> Option<Filter> {
@@ -73,7 +74,7 @@ pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Resul
     t.counted(page.total, "Peace Deal", "Peace Deals");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(EMPTY);
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }

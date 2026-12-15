@@ -496,10 +496,10 @@ fn a_meter_note_shows_whole_then_its_short_form_and_is_never_cut() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 900.0, 120.0);
     let row = &placed(&d.layout, "r").row;
-    assert!(row.said.iter().any(|s| s == "+2 a day") && row.said.iter().any(|s| s == "Rail lines"), "a meter records the name, figure and note it draws whole: {:?}", row.said);
+    assert!(row.said.printed().iter().any(|s| s == "+2 a day") && row.said.printed().iter().any(|s| s == "Rail lines"), "a meter records the name, figure and note it draws whole: {:?}", row.said);
     let tip = crate::meter::tooltip(&m, &d.layout, &crate::meter::layout::MeterTarget::Row(widget_core::model::RowKey::from("r"))).expect("a card");
     let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
-    assert!(lines.iter().all(|v| !row.said.contains(v)) && tip.title_seen, "and its card repeats none of them: {lines:?}");
+    assert!(lines.iter().all(|v| !row.said.printed().contains(v)) && tip.title_seen, "and its card repeats none of them: {lines:?}");
     let fallback = drawn_note(long, Some("13K / 16.2K"));
     assert!(fallback.contains(&"13K / 16.2K".to_owned()) && !fallback.iter().any(|t| t.starts_with("13,023")), "a note too wide shows its short form: {fallback:?}");
     assert!(!drawn_note(long, None).iter().any(|t| t.starts_with("13,023")), "a note too wide with no short form is left to the hover");

@@ -130,9 +130,9 @@ fn a_cell_the_row_shows_whole_is_listed_for_what_the_row_cannot_say_and_a_whole_
     t.row("early").who(who, Who::named("Early")).value(a, Value::NotRecorded(label("Before recording"))).value(b, known(2)).value(c, known(3));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
-    let part_row = |label: &str, figure: &str, _: &str| TipRow::new(label, TipValue::Figure(figure.into()));
-    assert_eq!(row_tip(&m, &d, "gap").lines(), [part_row("Actions", "171", gap), part_row("Paused", "4", gap)], "each figure known in part is listed on its own line, with no reason sentence under them");
-    assert_eq!(row_tip(&m, &d, "own").lines(), [part_row("Actions", "20", "Orders unread")]);
+    let part_row = |label: &str, figure: &str, column: &str| TipRow::new(label, TipValue::Figure(figure.into())).about(crate::facts::column_fact(column));
+    assert_eq!(row_tip(&m, &d, "gap").lines(), [part_row("Actions", "171", "a"), part_row("Paused", "4", "b")], "each figure known in part is listed on its own line, with no reason sentence under them");
+    assert_eq!(row_tip(&m, &d, "own").lines(), [part_row("Actions", "20", "a")]);
     let early = row_tip(&m, &d, "early");
     assert!(early.lines().is_empty(), "a missing value the row shows as a dash adds no line, whatever its reason");
     assert!(!tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).unwrap().adds(), "a row that shows every cell whole and exact has no card, only its action plate if it acts");
@@ -242,7 +242,7 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
         .icons(bare, Vec::new())
         .flags(flags, vec![Who::new(TextValue::NotRecorded(reason("Ally unread"))), Who::named("B")])
         .text_note(text, tv("Onward"), "draft")
-        .figure(fleet, Figure::of(Value::NotRecorded(label("Fleet unread"))).tips(vec![TipLine::value("Ships", known(3), Format::Integer).indent().divider()]))
+        .figure(fleet, Figure::of(Value::NotRecorded(label("Fleet unread"))).tips(vec![TipLine::value("Ships", known(3), Format::Integer).indent().divider(), TipLine::value("Docked", known(3), Format::Integer).indent()]))
         .value(swing, known(5));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
@@ -259,7 +259,81 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
     }
     let ships = tip.rows.iter().find(|r| r.label == "Ships").expect("the custom tip row");
     assert!(ships.indent && ships.divider && !ships.strong, "the tooltip carries a line's emphasis as data");
+    assert!(["Ships", "Docked"].iter().all(|label| tip.lines().iter().any(|r| r.label == *label)), "two of a figure's own lines that hold the same number are two facts, both said: {said}");
     assert_eq!(cell_of(p, swing.index()).spoken, "+5", "a signed format is signed once");
+}
+
+#[test]
+fn a_tip_line_that_restates_the_cards_subtitle_or_its_rows_note_is_said_once() {
+    let kit = Kit::new();
+    let nickname = "\u{201c}Jochen\u{201d}";
+    let mut t = TableBuilder::new(1);
+    let ace = t.who("ace", "Ace").id();
+    let kills = t.figure("k", "Kills", Format::Integer).id();
+    t.row("r").who(ace, Who::named("Marseille").note(nickname)).value(kills, known(158)).tips(vec![TipLine::text("Nickname", tv(nickname)).of_note("ace")]);
+    let m = t.build().unwrap().into_model();
+    for width in [3000.0, 160.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(width, 300.0));
+        let tip = row_tip(&m, &d, "r");
+        let said = tip.lines().iter().filter(|r| r.value.printed().0 == nickname).count();
+        let whole = placed(&d, "r").outs.iter().any(|o| o.column == ace.index() && !o.partial);
+        assert_eq!(said, usize::from(!whole), "at {width} px the card says the row's note once, and not at all where the row draws it whole: {}", rows_said(&tip));
+    }
+
+    let mut t = TableBuilder::new(1);
+    let design = t.who("design", "Design").pinned().id();
+    let cost = t.figure("c", "Cost", Format::Integer).id();
+    let kind = "Carrier Fighter III With Drop Tanks";
+    t.row("r").who(design, Who::named("Messerschmitt Bf 109 G-6 Gustav").sub(tv(kind))).value(cost, known(25)).tips(vec![TipLine::text("Equipment", tv(kind)).of_sub()]);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(140.0, 300.0));
+    let tip = row_tip(&m, &d, "r");
+    assert_eq!(tip.sub.as_deref(), Some(kind), "a cut name and subtitle give the subtitle on the card");
+    assert!(!tip.lines().iter().any(|r| r.label == "Equipment"), "so a line restating the subtitle is left out: {}", rows_said(&tip));
+
+    let media_at = |who: Who, tip: TipLine, width: f32| {
+        let mut t = TableBuilder::new(1);
+        let first = t.who("first", "Name").pinned().id();
+        let cost = t.figure("c", "Cost", Format::Integer).id();
+        t.media_rows();
+        t.row("r").who(first, who).value(cost, known(25)).tips(vec![tip]);
+        let m = t.build().unwrap().into_model();
+        let d = draw(&kit, &m, None, &TableState::default(), body(width, 300.0));
+        let out = placed(&d, "r").outs.iter().find(|o| o.column == first.index()).cloned().expect("the first cell");
+        (!out.partial, out.sub_whole, row_tip(&m, &d, "r"))
+    };
+    let media = |who: Who, tip: TipLine| {
+        let (whole, _, tip) = media_at(who, tip, 3000.0);
+        (whole, tip)
+    };
+    let (whole, tip) = media(Who::named("Bf 109 G-6").sub(tv("Fighter III")), TipLine::text("Equipment", tv("Fighter III")).of_sub());
+    assert!(whole && tip.sub.is_none(), "a wide media row draws the name and its subtitle whole, so the card has no subtitle");
+    assert!(!tip.lines().iter().any(|r| r.label == "Equipment"), "and a line restating the subtitle the row draws is left out: {}", rows_said(&tip));
+    let (whole, tip) = media(Who::named("Marseille").note(nickname), TipLine::text("Nickname", tv(nickname)).of_note("first"));
+    assert!(whole, "a wide media row draws the name and its note whole");
+    assert!(!tip.lines().iter().any(|r| r.value.printed().0 == nickname), "so the card does not say the note again: {}", rows_said(&tip));
+    let (whole, tip) = media(Who::named("Bf 109 G-6").sub(tv("Fighter III")).note(nickname), TipLine::text("Nickname", tv(nickname)).of_note("first"));
+    assert!(!whole, "a row that draws the subtitle leaves out its note, so it does not draw the name whole");
+    assert_eq!(tip.lines().iter().filter(|r| r.value.printed().0 == nickname).count(), 1, "and the card says the note once: {}", rows_said(&tip));
+    let (whole, sub_whole, tip) = media_at(Who::named("Messerschmitt Bf 109 G-6 Gustav mit Rüstsatz").sub(tv("Fighter III")), TipLine::text("Equipment", tv("Fighter III")).of_sub(), 260.0);
+    assert!(!whole && sub_whole, "a long name clips while its shorter subtitle fits");
+    assert!(tip.sub.is_none(), "so the card does not give the subtitle the row shows: {:?}", tip.sub);
+    assert!(!tip.lines().iter().any(|r| r.label == "Equipment"), "nor a line restating it: {}", rows_said(&tip));
+}
+
+#[test]
+fn a_pairs_two_sides_are_two_facts_on_its_card_even_at_the_same_number() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("b", "Battle").pinned().id();
+    let place = t.text("p", "Province").id();
+    let divisions = t.pair("dv", "Divisions", Format::Integer, ("Attacker", "Defender")).id();
+    t.row("r").who(who, Who::named("Battle of Munster")).text(place, tv("Munster")).pair(divisions, known(1), known(1), Vec::new());
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 300.0));
+    let tip = row_tip(&m, &d, "r");
+    let sides: Vec<TipRow> = tip.lines().into_iter().filter(|r| r.value.printed().0 == "1").collect();
+    assert_eq!(sides.len(), 2, "a pair out of view lists both sides, though they hold the same number: {}", rows_said(&tip));
 }
 
 #[test]

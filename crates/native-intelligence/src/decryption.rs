@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
@@ -332,15 +331,16 @@ impl DecryptionFold {
         linked.or_else(|| holding.slots_of_id(raw).find(|&s| holding.held(s)))
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.keys.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn update_links(&mut self, links_in: &In<'_>) -> bool {
@@ -437,7 +437,7 @@ impl DecryptionFold {
             let changed = self.strengths_complete || self.strengths_refusal.as_deref() != Some(why.as_str());
             self.strengths.clear();
             self.strengths_complete = false;
-            self.strengths_refusal = Some(why);
+            self.strengths_refusal = Some(why.to_string());
             return changed;
         }
         if inputs.whole || inputs.moved || !self.strengths_complete {
@@ -649,7 +649,7 @@ impl Fold for DecryptionFold {
         self.seen_holding = u64::MAX;
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = Some(why.to_owned());
     }
 

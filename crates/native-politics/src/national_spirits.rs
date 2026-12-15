@@ -36,7 +36,7 @@ fn whole(cell: &Cell) -> Option<i64> {
 
 fn since(row: &[Cell]) -> TextValue {
     match (whole(&row[SINCE_AT]).and_then(|hour| i32::try_from(hour).ok()), whole(&row[HELD_BEFORE_AT])) {
-        (Some(hour), Some(_)) => widget_models::card::named(&format!("Since {}", format_day(hour))),
+        (Some(hour), Some(_)) => widget_models::card::named(&format_day(hour)),
         _ => TextValue::NotRecorded(reason(NO_SINCE)),
     }
 }
@@ -82,7 +82,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         builder.section(SECTION, widget_models::card::named(ACTIVE_SECTION)).tally(widget_models::card::named(&spirits.len().to_string()));
     }
     for (_, _, key, row) in &spirits {
-        let mut item = builder.item(key, text(&row[NAME_AT], NO_NAME)).figure("Since", since(row));
+        let mut item = builder.item(key, text(&row[NAME_AT], NO_NAME)).figure_led("Since", since(row));
         if let Some(kind) = unclassified(row) {
             item = item.sub(kind);
         }

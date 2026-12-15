@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -289,8 +288,8 @@ impl Fold for Exiles {
             }
         }
         let next_deployed_refusal = (!deployed.complete()).then(|| deployed.refusal());
-        let deployed_refusal_changed = next_deployed_refusal != self.deployed_refusal;
-        self.deployed_refusal = next_deployed_refusal;
+        let deployed_refusal_changed = next_deployed_refusal.as_ref().map(|m| m.as_str()) != self.deployed_refusal.as_deref();
+        self.deployed_refusal = next_deployed_refusal.map(String::from);
         if deployed.whole || deployed.moved {
             self.deployed_air = if deployed.complete() {
                 deployed.rows().into_iter().map(|(slot, key)| (key as u32, deployed.number(self.deployed_field, slot).map(|v| v as i32))).collect()
@@ -317,8 +316,8 @@ impl Fold for Exiles {
             all = true;
         }
         let next_slice_refusal = (!slices.complete()).then(|| slices.refusal());
-        if next_slice_refusal != self.slice_refusal {
-            self.slice_refusal = next_slice_refusal;
+        if next_slice_refusal.as_ref().map(|m| m.as_str()) != self.slice_refusal.as_deref() {
+            self.slice_refusal = next_slice_refusal.map(String::from);
             all = true;
         }
         let hour_of = |row: u32| slices.number(self.slice_field, row).and_then(|v| i32::try_from(v).ok());
@@ -346,13 +345,13 @@ impl Fold for Exiles {
         }
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!stability.complete()).then(|| stability.refused("Exile status is")));
         if let Some(why) = why {
             if !self.refused || stability.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
                 self.population = None;
             }
@@ -389,7 +388,7 @@ impl Fold for Exiles {
         *self = Exiles::new();
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

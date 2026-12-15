@@ -306,7 +306,7 @@ pub struct Widget<P: Projection> {
     window_beside: Vec<WindowSide>,
     window_at: Vec<Option<i32>>,
     campaign_windows: Vec<bool>,
-    refused: Vec<Option<Body>>,
+    refused: Vec<Option<(widget_core::missing::Missing, Body)>>,
     pictured: Option<i32>,
     projection: P,
     panel: Panel<P::Family>,
@@ -456,8 +456,8 @@ where
         }
         let count = reads.len();
         let wcount = window_reads.len();
-        let beside = vec![Side::Without(Arc::from(UNSIDED)); count];
-        let window_beside = vec![WindowSide::Without(Arc::from(UNSIDED)); wcount];
+        let beside = vec![Side::Without(UNSIDED.into()); count];
+        let window_beside = vec![WindowSide::Without(UNSIDED.into()); wcount];
         let options = placement.options.clone();
         Box::new(Widget {
             controls,
@@ -709,8 +709,8 @@ where
     }
 
 
-    fn refused_beside(&self, reason: &str) -> Option<Body> {
-        self.refused.iter().flatten().find(|body| matches!(body, Body::NotShown { detail } | Body::NotOverTime { detail } | Body::NotUpToDate { reason: detail } if reason.contains(detail.as_str()))).cloned()
+    fn refused_beside(&self, reason: &widget_core::missing::Missing) -> Option<Body> {
+        self.refused.iter().flatten().find(|(why, body)| reason.as_str() == why.as_str() && matches!(body, Body::NotShown { .. } | Body::NotOverTime { .. } | Body::NotUpToDate { .. })).map(|(_, body)| body.clone())
     }
 
     fn clear(&mut self) {
@@ -1132,7 +1132,10 @@ where
     fn beside(&mut self, at: usize, sided: Sided) {
         let Some(&(false, idx)) = self.side_index.get(at) else { return };
         let Some(held) = self.beside.get_mut(idx) else { return };
-        self.refused[at] = sided.refused;
+        self.refused[at] = match (&sided.side, sided.refused) {
+            (Side::Without(why), Some(body)) => Some((why.clone(), body)),
+            _ => None,
+        };
         let next_changed = !same_next(&self.beside_next[idx], &sided.next);
         let moved = self.beside_at[idx] != sided.hour || next_changed;
         self.beside_at[idx] = sided.hour;
@@ -1163,7 +1166,10 @@ where
     fn beside_window(&mut self, at: usize, sided: WindowSided) {
         let Some(&(true, idx)) = self.side_index.get(at) else { return };
         let Some(held) = self.window_beside.get_mut(idx) else { return };
-        self.refused[at] = sided.refused;
+        self.refused[at] = match (&sided.side, sided.refused) {
+            (WindowSide::Without(why), Some(body)) => Some((why.clone(), body)),
+            _ => None,
+        };
         let moved = self.window_at[idx] != sided.hour;
         self.window_at[idx] = sided.hour;
         if held.same(&sided.side) {

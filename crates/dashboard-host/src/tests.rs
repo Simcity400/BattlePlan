@@ -1389,7 +1389,7 @@ fn a_stamped_table_on_the_same_table_and_sides_restamps_and_any_change_projects_
     assert_eq!(at(124, &first, &alpha), (0, 0, Body::Picture, Some(124)), "the same table and sides at a later hour are the same model stamped with the hour");
     assert_eq!(at(148, &first, &renamed), (1, 3, Body::Picture, Some(148)), "a side that changed is a change");
     assert_eq!(at(172, &second, &renamed), (1, 3, Body::Picture, Some(172)), "a table that changed is a change");
-    assert_eq!(at(196, &gap, &renamed).2, Body::NotRecorded { reason: Some("The army was not read at this hour".to_owned()), span: None }, "a gap is shown as not recorded");
+    assert_eq!(at(196, &gap, &renamed).2, Body::NotRecorded { reason: Some("The army was not read at this hour".into()), span: None }, "a gap is shown as not recorded");
     assert_eq!(at(220, &second, &renamed), (1, 3, Body::Picture, Some(220)), "after the gap the table is projected again, never restamped across it");
 }
 
@@ -1514,7 +1514,7 @@ fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_n
     let outside_frame = page.frame(&outside_clock);
     assert!(outside_frame.requests.is_empty(), "an out-of-recording pin issues no store request");
     page.update(&kit.cx(), &outside_clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.hosted(0).body(), &Body::NotRecorded { reason: Some(dashboard_engine::PINNED_OUTSIDE.to_owned()), span: None });
+    assert_eq!(page.hosted(0).body(), &Body::NotRecorded { reason: Some(dashboard_engine::PINNED_OUTSIDE.into()), span: None });
     assert_eq!(page.hosted(0).frame().time, Some(TimeChip::Pinned { hour: None }));
 
     let mut range_engine = Engine::new();

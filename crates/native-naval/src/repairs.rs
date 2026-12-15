@@ -184,7 +184,8 @@ impl Repairs {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.waiting.clear();
         self.forces.clear();
@@ -193,7 +194,7 @@ impl Repairs {
         self.designs.forget();
         self.places.forget();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 
@@ -350,7 +351,7 @@ impl Fold for Repairs {
         let inputs = [(at.input(BASES), TableId::NavalBases), (at.input(LINKS), TableId::CountryLinks)];
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| inputs.iter().find(|(input, _)| !input.complete()).map(|(input, _)| input.refused("Repair ports are")));
         if let Some(why) = why {
             if !self.refused || holders_in.moved || inputs.iter().any(|(input, _)| input.moved) {

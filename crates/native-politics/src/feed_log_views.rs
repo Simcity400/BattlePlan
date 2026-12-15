@@ -19,7 +19,9 @@ use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
 use crate::feed_view::{COUNTRY_EVENT, EventShown, NEWS_EVENT, picture_of, shown_text};
 
 pub const NO_DECISIONS: &str = "No Matching Decisions";
+pub const NO_DECISIONS_UNFILTERED: &str = "No Decisions";
 pub const NO_CHOICES: &str = "No Matching Events";
+pub const NO_CHOICES_UNFILTERED: &str = "No Events";
 pub const EVENT_DETAIL: &str = crate::feed_view::DETAIL;
 pub const VIEW: &str = "View";
 pub const SINCE_FIRED: &str = "Since Fired";
@@ -472,7 +474,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     t.counted(page.total, "Decision", "Decisions");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(NO_DECISIONS);
+        t.empty_matching(NO_DECISIONS, NO_DECISIONS_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }
@@ -579,7 +581,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     t.counted(page.total, "Event", "Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty(NO_CHOICES);
+        t.empty_matching(NO_CHOICES, NO_CHOICES_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }

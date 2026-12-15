@@ -8,7 +8,7 @@ use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_data::model::{Cell, Valid};
-use widget_data::date::{format_date_time, format_day};
+use widget_data::date::{format_date_time, same_day};
 use widget_data::{Text, TextValue};
 use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
 
@@ -87,7 +87,7 @@ pub fn sinkings_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) 
             _ => Who::new(text(&cells[COL_SHIP])),
         };
         let subject = encode_sinking_subject(sink_hour, OccurrenceId { born: o.born, id: o.id });
-        let later = (format_day(o.born) != format_day(sink_hour)).then(|| TipLine::text(FIRST_RECORDED, first_recorded(o.born)));
+        let later = (!same_day(o.born, sink_hour)).then(|| TipLine::text(FIRST_RECORDED, first_recorded(o.born)));
         t.row(&key)
             .hour(sink_hour)
             .at(date, sink_hour)

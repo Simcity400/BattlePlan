@@ -65,8 +65,8 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
         r = match under {
             Some(port) => r.parent(&port).tips(ship_tips(t, row, &ship)),
             None => r.tips(vec![
-                TipLine::text("Repair policy", text(t, row, ship[6])).divider(),
-                TipLine::value("Ships waiting", value(t, row, c[8]), Format::Integer),
+                TipLine::text("Repair policy", text(t, row, ship[6])).divider().of_column("priority"),
+                TipLine::value("Ships waiting", value(t, row, c[8]), Format::Integer).of_column("waiting"),
             ]),
         };
         r.country(tag);

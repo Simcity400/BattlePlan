@@ -260,7 +260,7 @@ fn on_reader(live: &Live, hour: i32) -> ([TableRead; 3], HistoryRead) {
     let asks: Vec<Ask> = [&LEADER_CAREER, &LEADER_CHOICES, &LEADER_COMMAND_NAMES].iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: live.at(hour), sort: None, rows: None }).collect();
     let mut answers = live.answer(&asks, &generation).into_iter().map(|answer| match answer {
         Ok(answer) => TableRead::Ready(answer.state),
-        Err(refusal) => refused(refusal).map_or_else(|read| read, |why| TableRead::Ready(Arc::new(dataset::State { missing: Some(why), ..dataset::State::default() }))),
+        Err(refusal) => refused(refusal).map_or_else(|read| read, |why| TableRead::Ready(Arc::new(dataset::State { missing: Some(why.into()), ..dataset::State::default() }))),
     });
     let mut next = || answers.next().unwrap_or_else(|| TableRead::Failed(NOT_ANSWERED.to_owned()));
     let tables = [next(), next(), next()];

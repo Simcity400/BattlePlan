@@ -1,6 +1,10 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+pub const FACT_VALUE: &str = "value";
+pub const FACT_FILL: &str = "fill";
+pub const FACT_NOTE: &str = "note";
+
 use widget_data::format::{FormatOptions, format_share_value, format_text};
 use widget_data::model::{Cell, Table};
 use widget_data::tooltip::{TipRow, TipValue};
@@ -343,7 +347,7 @@ impl Facts<'_> {
     }
 
     fn reading_rows(&self) -> Vec<TipRow> {
-        let value = TipRow::of(self.value.label, self.value.text());
+        let value = TipRow::of(self.value.label, self.value.text()).about(widget_data::tooltip::Of::field(FACT_VALUE));
         let max = self.max.text();
         if self.figure == Figure::OfMax && self.max.value().exact().is_some() {
             let of = |figure: String| format!("{figure} / {}", max.unabbreviated);
@@ -366,7 +370,7 @@ impl Facts<'_> {
             None => self.reading_rows(),
         };
         if let Some(f) = self.fill_text().filter(|_| self.chip.is_none()) {
-            rows.push(TipRow::of(FILL, &f));
+            rows.push(TipRow::of(FILL, &f).about(widget_data::tooltip::Of::field(FACT_FILL)));
         }
         for t in self.ticks.iter().filter(|_| self.chip.is_none()) {
             let row = TipRow::of(t.named(), t.at.text());
@@ -377,7 +381,10 @@ impl Facts<'_> {
             };
             rows.push(TipRow { value, ..row });
         }
-        for (label, n) in self.note.into_iter().chain(self.facts.iter().copied()) {
+        if let Some((label, n)) = self.note {
+            rows.push(text_row(label, n).about(widget_data::tooltip::Of::field(FACT_NOTE)));
+        }
+        for &(label, n) in &self.facts {
             rows.push(text_row(label, n));
         }
         rows

@@ -146,6 +146,7 @@ fn retire_state(state: Arc<State>) {
 }
 
 use widget_data::model::{Cell, Codec, CodecError, Column, Model as _, Paint, Reader, Row, RowKey, Table, TableDelta, Writer};
+use widget_data::missing::Missing;
 use widget_data::{Fixed, Format, NumberFormat, Reason, Value};
 
 use crate::{ColumnSpec, Descriptor};
@@ -157,7 +158,7 @@ use crate::rows::Population;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct State {
     pub table: Table,
-    pub missing: Option<Arc<str>>,
+    pub missing: Option<Missing>,
     pub population: Population,
 }
 
@@ -166,18 +167,18 @@ impl State {
         Self { table, missing: None, population: Population::default() }
     }
 
-    pub fn refused(columns: &Table, reason: impl Into<Arc<str>>) -> Self {
+    pub fn refused(columns: &Table, reason: impl Into<Missing>) -> Self {
         Self { table: Table::new(columns.columns().to_vec()), missing: Some(reason.into()), population: Population::default() }
     }
 
-    pub fn with_missing(table: Table, reason: impl Into<Arc<str>>) -> Self {
+    pub fn with_missing(table: Table, reason: impl Into<Missing>) -> Self {
         Self { table, missing: Some(reason.into()), population: Population::default() }
     }
 
     pub fn memory_bytes(&self) -> usize {
         size_of::<Self>()
             .saturating_add(self.table.memory_bytes())
-            .saturating_add(self.missing.as_deref().map_or(0, str::len))
+            .saturating_add(self.missing.as_ref().map_or(0, Missing::memory_bytes))
             .saturating_add(self.population.memory_bytes())
     }
 }
@@ -317,8 +318,31 @@ fn put_full(w: &mut Writer, specs: &[ColumnSpec], state: &State) {
     for row in state.table.rows() {
         put_row(w, &mut seen, &row.key, &row.cells);
     }
-    w.opt(&state.missing, |w, m| w.str(m));
+    put_missing(w, state.missing.as_ref());
     put_population(w, &state.population);
+}
+
+pub fn put_missing(w: &mut Writer, missing: Option<&Missing>) {
+    match missing {
+        None => w.u8(0),
+        Some(m) if !m.in_part() && m.why().end() == widget_data::body::End::Open => {
+            w.u8(1);
+            w.str(m);
+        }
+        Some(m) => {
+            w.u8(2);
+            m.encode(w);
+        }
+    }
+}
+
+pub fn take_missing(r: &mut Reader<'_>) -> Result<Option<Missing>, CodecError> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(Missing::whole(r.str()?))),
+        2 => Missing::decode(r).map(Some),
+        tag => Err(CodecError::BadTag(tag)),
+    }
 }
 
 fn put_population(w: &mut Writer, population: &Population) {
@@ -343,12 +367,12 @@ fn take_full(r: &mut Reader<'_>, specs: &[ColumnSpec]) -> Result<State, CodecErr
         let row = take_row(r, &mut known, width)?;
         table.push(row.key, row.cells).map_err(|_| CodecError::BadNumber)?;
     }
-    let missing = r.opt(Reader::str)?;
+    let missing = take_missing(r)?;
     Ok(State { table, missing, population: take_population(r)? })
 }
 
 struct Delta<'a> {
-    missing: Option<Option<&'a Arc<str>>>,
+    missing: Option<Option<&'a Missing>>,
     population: Option<&'a Population>,
     removed: Vec<usize>,
     inserted: Vec<(usize, &'a RowKey, &'a [Cell])>,
@@ -364,7 +388,7 @@ impl Delta<'_> {
         let mut seen: Seen<'_> = HashMap::with_capacity_and_hasher((self.cells.len() + self.inserted.len() * 4).min(4096), FastHash);
         w.u8(if self.missing.is_some() { MISSING } else { 0 } | if self.population.is_some() { POPULATION } else { 0 });
         if let Some(missing) = self.missing {
-            w.opt(&missing, |w, m| w.str(m));
+            put_missing(w, missing);
         }
         if let Some(population) = self.population {
             put_population(w, population);
@@ -435,7 +459,7 @@ fn apply(state: &mut State, specs: &[ColumnSpec], bytes: &[u8]) -> Result<(), Co
         *state = full;
         return Ok(());
     }
-    let missing = if flags & MISSING != 0 { Some(r.opt(Reader::str)?) } else { None };
+    let missing = if flags & MISSING != 0 { Some(take_missing(&mut r)?) } else { None };
     let population = if flags & POPULATION != 0 { Some(take_population(&mut r)?) } else { None };
     let width = state.table.columns().len();
     let mut removed = Vec::new();
@@ -527,7 +551,7 @@ pub fn changed(bytes: &[u8], width: usize) -> Result<Changed, CodecError> {
     }
     let mut out = Changed { missing: flags & MISSING != 0, population: flags & POPULATION != 0, ..Changed::default() };
     if out.missing {
-        r.opt(Reader::str)?;
+        take_missing(&mut r)?;
     }
     if out.population {
         take_population(&mut r)?;
@@ -560,7 +584,7 @@ pub fn changed(bytes: &[u8], width: usize) -> Result<Changed, CodecError> {
     Ok(out)
 }
 
-fn settle(state: &mut State, missing: Option<Option<Arc<str>>>, population: Option<Population>) {
+fn settle(state: &mut State, missing: Option<Option<Missing>>, population: Option<Population>) {
     if let Some(missing) = missing {
         state.missing = missing;
     }
@@ -641,7 +665,7 @@ impl Backing {
         }
     }
 
-    fn missing(&self) -> &Option<Arc<str>> {
+    fn missing(&self) -> &Option<Missing> {
         match self {
             Backing::Full(s) => &s.missing,
             Backing::Compact(c) => &c.missing,
@@ -680,7 +704,7 @@ pub struct Shown<K> {
     rows: BTreeMap<K, Image>,
     bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>,
     cells: Vec<(K, u32, Cell)>,
-    missing: Option<Option<Arc<str>>>,
+    missing: Option<Option<Missing>>,
     population: Option<Population>,
     reset: Option<Vec<Column>>,
     day: Day<K>,
@@ -799,7 +823,7 @@ struct Day<K> {
     cells: Vec<(K, u32, Was)>,
     marks: Vec<u64>,
     wide: BTreeSet<(K, u32)>,
-    missing: Option<Arc<str>>,
+    missing: Option<Missing>,
     population: Population,
     start: Option<State>,
     reset_day: bool,
@@ -905,7 +929,7 @@ enum DeltaOut<'a> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record, the rows' handles and the output together")]
-fn advance<K: Ord + Copy + Debug>(base: &mut Arc<State>, ids: &mut Vec<K>, row_keys: &mut KeyBloom, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
+fn advance<K: Ord + Copy + Debug>(base: &mut Arc<State>, ids: &mut Vec<K>, row_keys: &mut KeyBloom, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Missing>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
     let rows = base.table.rows();
     let width = base.table.columns().len();
     let mut removed: Vec<usize> = Vec::new();
@@ -1245,7 +1269,7 @@ fn advance<K: Ord + Copy + Debug>(base: &mut Arc<State>, ids: &mut Vec<K>, row_k
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record, the rows' handles and the output together")]
-fn advance_compact<K: Ord + Copy + Debug>(base: &mut CompactStore, ids: &mut Vec<K>, row_keys: &mut KeyBloom, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
+fn advance_compact<K: Ord + Copy + Debug>(base: &mut CompactStore, ids: &mut Vec<K>, row_keys: &mut KeyBloom, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Missing>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
     let width = base.width();
     let mut removed: Vec<usize> = Vec::new();
     let mut inserted: Vec<(K, RowKey, Vec<Cell>)> = Vec::new();
@@ -1822,7 +1846,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         }
     }
 
-    pub fn refuse(&mut self, missing: Option<Arc<str>>) {
+    pub fn refuse(&mut self, missing: Option<Missing>) {
         let held = self.missing.as_ref().map_or(self.backing.missing(), |m| m);
         if *held != missing {
             self.missing = Some(missing);
@@ -2235,7 +2259,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 }
 
-type Header = (Vec<Column>, Option<Arc<str>>, Population, u64, Option<String>);
+type Header = (Vec<Column>, Option<Missing>, Population, u64, Option<String>);
 
 impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
     fn pending(&self) -> bool {
@@ -2246,7 +2270,7 @@ impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
         let next = if self.handles.enabled { self.handles.next } else { self.ids.len() as u64 + 1 };
         handover::bytes(|w| {
             w.list(self.backing.columns(), |w, column| column.encode(w));
-            w.opt(self.backing.missing(), |w, missing| w.str(missing));
+            put_missing(w, self.backing.missing().as_ref());
             put_population(w, self.backing.population());
             w.u64(next);
             w.opt(&self.fault, |w, fault| w.str(fault));
@@ -2322,7 +2346,7 @@ impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
                 }
                 header = Some(handover::read("table header", bytes, |r| {
                     let columns = r.list(Column::decode)?;
-                    let missing = r.opt(Reader::str)?;
+                    let missing = take_missing(r)?;
                     let population = take_population(r)?;
                     let next = r.u64()?;
                     let fault = r.opt(|r| r.str().map(|fault| fault.to_string()))?;

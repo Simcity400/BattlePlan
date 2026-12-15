@@ -28,8 +28,8 @@ pub const DESIGNS_OPTION: OptionSpec = OptionSpec { name: "designs", label: "Des
 
 const READS: &[Read] = &[Read { dataset: &DESIGN_STATS, params: &[] }, Read { dataset: &DESIGNS, params: &[] }, Read { dataset: &STAT_PANELS, params: &[] }, Read { dataset: &COUNTRIES, params: &[] }, Read { dataset: &PRODUCED_MODELS, params: &[] }];
 
-pub const NONE_PRODUCED: &str = "This country has produced no equipment design yet.";
-pub const NO_PAIR: &str = "This country has not yet produced two designs of one kind of equipment.";
+pub const NONE_PRODUCED: &str = "This country has produced no equipment design yet";
+pub const NO_PAIR: &str = "This country has not yet produced two designs of one kind of equipment";
 const LEADING: usize = 2;
 
 pub fn most_produced_of(country: &str, designs: &State, beside: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
@@ -59,20 +59,20 @@ pub fn most_produced_of(country: &str, designs: &State, beside: &Beside<'_>) -> 
         }
     }
     if kinds.is_empty() {
-        return Ok(Followed::Absent(NONE_PRODUCED.to_owned()));
+        return Ok(Followed::Absent(widget_data::body::Why::sentence(NONE_PRODUCED)));
     }
     let mut ranked: Vec<(i64, &str, Vec<(i64, usize, &str)>)> = kinds.into_iter().map(|(kind, (total, made))| (total, kind, made)).collect();
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-    let Some((_, _, mut made)) = ranked.into_iter().find(|(_, _, made)| made.len() >= LEADING) else { return Ok(Followed::Absent(NO_PAIR.to_owned())) };
+    let Some((_, _, mut made)) = ranked.into_iter().find(|(_, _, made)| made.len() >= LEADING) else { return Ok(Followed::Absent(widget_data::body::Why::sentence(NO_PAIR))) };
     made.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     Ok(Followed::Row(made.into_iter().take(LEADING).map(|(.., key)| key.to_owned()).collect()))
 }
 
-fn read<'s>(beside: &Beside<'s>, dataset: &dataset::Descriptor) -> Result<&'s State, String> {
+fn read<'s>(beside: &Beside<'s>, dataset: &dataset::Descriptor) -> Result<&'s State, widget_data::missing::Missing> {
     match beside.of(dataset) {
-        Some(Side::Read(state)) => state.missing.as_ref().map_or(Ok(state.as_ref()), |why| Err(why.to_string())),
-        Some(Side::Without(why)) => Err(why.to_string()),
-        None => Err(NOT_READ.to_owned()),
+        Some(Side::Read(state)) => state.missing.as_ref().map_or(Ok(state.as_ref()), |why| Err(why.clone())),
+        Some(Side::Without(why)) => Err(why.clone()),
+        None => Err(NOT_READ.into()),
     }
 }
 
@@ -193,10 +193,10 @@ mod tests {
         let sides = [Side::Read(Arc::new(produced()))];
         let beside = Beside::new(&reads, &sides);
         assert_eq!(most_produced_of("KQA", &designs(), &beside), Ok(Followed::Row(vec!["KQA#1/501".to_owned(), "KQA#1/503".to_owned()])), "the kind with one produced design gives way to the most produced kind with two; refits and rockets are not produced designs");
-        assert_eq!(most_produced_of("KQB", &designs(), &beside), Ok(Followed::Absent(NO_PAIR.to_owned())), "one produced design is not a comparison");
-        assert_eq!(most_produced_of("KQC", &designs(), &beside), Ok(Followed::Absent(NONE_PRODUCED.to_owned())), "a country that produced nothing says so");
+        assert_eq!(most_produced_of("KQB", &designs(), &beside), Ok(Followed::Absent(widget_data::body::Why::sentence(NO_PAIR))), "one produced design is not a comparison");
+        assert_eq!(most_produced_of("KQC", &designs(), &beside), Ok(Followed::Absent(widget_data::body::Why::sentence(NONE_PRODUCED))), "a country that produced nothing says so");
         assert_eq!(most_produced_of("KQA", &designs(), &Beside::NONE), Ok(Followed::Row(Vec::new())), "without what was produced nothing is guessed");
-        let without = [Side::Without(Arc::from("This recording was made before the recorder kept production by design"))];
+        let without = [Side::Without("This recording was made before the recorder kept production by design".into())];
         assert_eq!(most_produced_of("KQA", &designs(), &Beside::new(&reads, &without)), Ok(Followed::Row(Vec::new())));
 
         let followed = DEFAULT.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some("KQA".into())))]).unwrap();

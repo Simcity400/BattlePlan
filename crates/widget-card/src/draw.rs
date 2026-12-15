@@ -35,22 +35,30 @@ pub enum Field {
 }
 
 impl Field {
+    pub fn of(self) -> widget_core::tooltip::Of {
+        match self {
+            Field::Title | Field::Label => widget_core::tooltip::Of::name(),
+            Field::Sub => widget_core::tooltip::Of::sub(),
+            other => widget_core::tooltip::Of::field(other.name()),
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Field::Flag => "flag",
             Field::Label => "label",
-            Field::Value => "figure",
-            Field::Change => "change",
+            Field::Value => widget_models::card::facts::FACT_HERO_FIGURE,
+            Field::Change => widget_models::card::facts::FACT_CHANGE,
             Field::Title => "title",
             Field::Count => "count",
             Field::Sub => "sub",
             Field::SubArt => "owner flag",
             Field::RowFlag => "row flag",
             Field::Art => "art",
-            Field::Date => "date",
-            Field::Place => "place",
-            Field::Figure => "row figure",
-            Field::State => "state",
+            Field::Date => widget_models::card::facts::FACT_DATE,
+            Field::Place => widget_models::card::facts::FACT_PLACE,
+            Field::Figure => widget_models::card::facts::FACT_FIGURE,
+            Field::State => widget_models::card::facts::FACT_STATE,
             Field::Gutter => "gutter",
             Field::Items => "items",
             Field::Portrait => "portrait",
@@ -84,7 +92,7 @@ pub struct Spoken {
 pub struct HeroDrawn {
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
-    pub said: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -92,7 +100,7 @@ pub struct DrawnRow {
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
-    pub said: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
 }
 
 pub fn reading<'a>(subject: &'a Arc<str>, marks: &'a [Mark]) -> impl Iterator<Item = Drawn> + 'a {
@@ -112,7 +120,7 @@ pub fn reading<'a>(subject: &'a Arc<str>, marks: &'a [Mark]) -> impl Iterator<It
 struct Pen<'a, 'b> {
     cx: &'a Ctx<'b>,
     marks: Vec<Mark>,
-    said: Vec<String>,
+    said: widget_core::tooltip::Seen,
 }
 
 impl Pen<'_, '_> {
@@ -148,7 +156,7 @@ impl Pen<'_, '_> {
             return (x, x);
         }
         if !shaped.truncated {
-            self.said.push(f.drawn.clone());
+            self.said.shows(field.of(), f.drawn.clone());
         }
         let total = shaped.width;
         let x0 = if right { x + width - total } else { x };
@@ -223,7 +231,7 @@ impl Pen<'_, '_> {
 }
 
 pub fn flag(rect: Rect, a: &Art, cx: &Ctx<'_>) -> Vec<Mark> {
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     pen.art(rect, a, widget_core::art::flag_radius(cx), "Flag", Field::Flag, &mut names);
     pen.marks
@@ -236,7 +244,7 @@ pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model
     let mut facts = crate::meter::compose(&model.meters.rows, &cols, &model.meters.spec.0, j);
     let next_cols = next.map(|n| crate::meter::Cols::of(&n.meters.rows));
     let later = next.zip(next_cols.as_ref()).and_then(|(n, c)| n.meters.rows.position(key).map(|k| crate::meter::compose(&n.meters.rows, c, &n.meters.spec.0, k)));
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let cy = span.centre().y;
     let mut x = span.x0;
     if let Some(label) = facts.name {
@@ -252,7 +260,7 @@ pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model
 
 pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, (pw, ph): (f32, f32), size: Size, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let mut x = rect.x0;
     if let Some(a) = p.art {
@@ -358,7 +366,7 @@ pub fn hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> Hero
 
 fn skill_hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let (aw, ah) = if size == Size::Tiny { (st.skill_art_tiny_w, st.skill_art_tiny_h) } else { (st.skill_art_w, st.skill_art_h) };
     let cy = rect.centre().y;
@@ -373,7 +381,7 @@ fn skill_hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> He
 
 fn badge_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let v = facts.value.text();
     let drawn = facts.art.filter(|a| !widget_core::art::missing(a, cx));
     if let Some(a) = drawn {
@@ -400,13 +408,13 @@ fn badge_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
 
 fn figure_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let (x, y) = (rect.x0, rect.y0);
     let w = (rect.width() - st.hero_gap).max(0.0);
     let x1 = x + w;
     let label = cx.fit_whole(facts.label, st.label_font, w);
     if !label.truncated && !label.glyphs.is_empty() {
-        pen.said.push(facts.label.to_owned());
+        pen.said.shows(Field::Label.of(), facts.label.to_owned());
     }
     pen.text(x, y + st.hero_label_y, label, cx.ink(st.label_ink));
     pen.shows(Field::Label, Shown::Exact);
@@ -454,7 +462,7 @@ fn figure_edge(geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> f32 {
 
 fn section(s: &SectionFacts<'_>, slot: Slot, (folded, ruled): (bool, bool), head: Option<(&str, f32)>, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let (x0, x1) = (slot.x0, slot.x1);
     if ruled {
         pen.marks.push(Mark::Fill { rect: Rect::new(x0.round(), 0.0, x1.round(), cx.hairline()), radius: 0.0, ink: cx.ink(st.section_rule) });
@@ -526,7 +534,7 @@ pub fn title_width(geo: &Geo, meter: bool, cx: &Ctx<'_>) -> f32 {
 
 fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
     let bar = if i.meter.is_some() { st.lead_bar_gap + st.lead_bar_height } else { 0.0 };
@@ -557,7 +565,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         let span = (slot.x0, slot.x1);
         let mut row = place(m, later, span, &{ let centre = top + f32::midpoint(st.lead_bar_height, 0.0); Columns { height: centre + centre, ..columns(0.0, 0.0, 0.0) } }, meter_spec, cx);
         bar_only(&mut row);
-        row.said.clear();
+        row.said = widget_core::tooltip::Seen::new();
         pen.marks.push(Mark::Meter(row));
     } else if let Some(f) = i.figure_text() {
         let (start, _) = pen.figure(Rect::new(x, mid - f32::midpoint(art, 0.0), right, mid + f32::midpoint(art, 0.0)), &f, (st.lead_figure_font, cx.ink(st.hero_ink)), Field::Figure, true);
@@ -581,7 +589,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
 
 fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let mid = f32::midpoint(slot.height, 0.0);
     let mut x = slot.x0;
@@ -615,7 +623,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let note_lines = note.as_ref().map(|n| note_lines(n, title_width(geo, has_meter, cx), cx)).unwrap_or_default();
     let note_h = if note_lines.is_empty() { 0.0 } else { note_height(note.as_ref().expect("lines come from a note"), title_width(geo, has_meter, cx), cx) };
     let height = slot.height - note_h;
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let stacked = has_meter && geo.stacked;
     let mid = if stacked { f32::midpoint(height, 0.0) - st.title_up } else { f32::midpoint(height, 0.0) };
@@ -654,7 +662,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     }
     let mut printed = String::new();
     if geo.figure_w > 0.0 {
-        if let Some(f) = i.figure_text().map(|f| crate::facts::under_head(f, head)) {
+        if let Some(f) = i.figure_shown(head.is_some()) {
             let _ = pen.figure(Rect::new(right - geo.figure_w, 0.0, right, height), &f, (st.figure_font, cx.ink(st.figure_ink)), Field::Figure, true);
             printed = f.drawn;
         }
@@ -665,7 +673,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             let bar_y = height - st.lead_pad_bottom;
             let mut row = place(m, later, (x, right), &columns(0.0, geo.item_meter_figure, bar_y + bar_y), meter_spec, cx);
             item_meter(&mut row);
-            pen.said.extend(row.said.iter().cloned());
+            pen.said.extend(&row.said);
             if printed.is_empty() {
                 printed.clone_from(&row.spoken.printed);
             }
@@ -675,7 +683,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             let span = (right - geo.meter_w, right);
             let mut row = place(m, later, span, &columns(0.0, geo.item_meter_figure, height), meter_spec, cx);
             item_meter(&mut row);
-            pen.said.extend(row.said.iter().cloned());
+            pen.said.extend(&row.said);
             if printed.is_empty() {
                 printed.clone_from(&row.spoken.printed);
             }
@@ -700,7 +708,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         let block_h = if two { titles_h + st.wrap_line_gap + sub_lh } else { titles_h };
         let y0 = mid - f32::midpoint(block_h, 0.0);
         if lines.last().is_some_and(|line| !line.truncated) {
-            pen.said.push(title_fmt.drawn.clone());
+            pen.said.shows(Field::Title.of(), title_fmt.drawn.clone());
         }
         for (k, line) in lines.into_iter().enumerate() {
             let cy = y0 + f32::midpoint(title_lh, 0.0) + k as f32 * (title_lh + st.wrap_line_gap);
@@ -780,7 +788,7 @@ fn fit(l: &ListFacts<'_>, room: f32, cx: &Ctx<'_>) -> usize {
 
 fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let cy = f32::midpoint(height, 0.0);
     gutter(&mut pen, l.gutter, geo, cy);
     let (x, x1) = geo.span;
@@ -801,7 +809,7 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
         let said = l.items_text(shown);
         let text = cx.fit_whole(&said, st.list_font, room);
         if !text.truncated && !text.glyphs.is_empty() {
-            pen.said.push(said);
+            pen.said.shows(Field::Items.of(), said);
         }
         pen.text(x, cy, text, cx.ink(st.list_ink));
         pen.shows(Field::Items, Shown::Exact);
@@ -823,13 +831,13 @@ pub fn meter_columns(m: &crate::meter::Facts<'_>, meter_spec: &crate::meter::Met
 }
 
 fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
-    let mut pen = Pen { cx, marks: Vec::new(), said: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     gutter(&mut pen, r.gutter, geo, f32::midpoint(height, 0.0));
     let columns = meter_columns(&r.meter, meter_spec, geo, height, cx);
     let row = place(&mut r.meter, later, geo.span, &columns, meter_spec, cx);
     let printed = row.spoken.printed.clone();
     let unshown = row.unshown.iter().map(|a| (crate::facts::picture_label(), a.clone())).collect();
-    pen.said.extend(row.said.iter().cloned());
+    pen.said.extend(&row.said);
     pen.marks.push(Mark::Meter(row));
     pen.divider((geo.x0, geo.x1), height);
     DrawnRow { marks: pen.marks, spoken: Spoken { name: r.name(), printed, spoken: r.speech() }, unshown, said: pen.said }

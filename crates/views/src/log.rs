@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use widget_data::missing::Missing;
 use dataset::Descriptor;
 use dataset::log::Filter;
 use dataset::log_read::Page;
@@ -119,7 +120,7 @@ pub fn stamped(project: Project, options: &Options, page: &Page, beside: &Beside
 pub enum Chosen {
     Ready(Options, Option<Filter>),
     Waiting,
-    Refused(Arc<str>),
+    Refused(Missing),
 }
 
 fn started(specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Option<Options> {
@@ -146,15 +147,15 @@ pub fn chosen(program: &LogProgram, specs: &[OptionSpec], options: &Options, bes
     }
     let state = match beside.of(&dataset::holders::HOLDERS) {
         None => return Chosen::Waiting,
-        Some(Side::Without(why)) => return Chosen::Refused(Arc::clone(why)),
+        Some(Side::Without(why)) => return Chosen::Refused(why.clone()),
         Some(Side::Read(state)) => state,
     };
     if let Some(why) = &state.missing {
-        return Chosen::Refused(Arc::clone(why));
+        return Chosen::Refused(why.clone());
     }
     let table = &state.table;
     let (Some(tag_col), Some(slot_col)) = (table.column(dataset::TAG.key), table.column(dataset::holders::SLOT.key)) else {
-        return Chosen::Refused(Arc::from(NO_HOLDERS));
+        return Chosen::Refused(Missing::whole(NO_HOLDERS));
     };
     let mut held: Held = tags.map(|tag| (Arc::clone(tag), Vec::new())).collect();
     for row in 0..table.rows().len() {
@@ -189,11 +190,11 @@ pub fn asked(program: &LogProgram, specs: &[OptionSpec], options: &Options, besi
     }
 }
 
-pub fn options_for(program: &LogProgram, specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Result<Options, String> {
+pub fn options_for(program: &LogProgram, specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Result<Options, Missing> {
     match chosen(program, specs, options, beside) {
         Chosen::Ready(options, _) => Ok(options),
-        Chosen::Waiting => Err(WAITING.to_owned()),
-        Chosen::Refused(why) => Err(why.to_string()),
+        Chosen::Waiting => Err(Missing::whole(WAITING)),
+        Chosen::Refused(why) => Err(why),
     }
 }
 
@@ -205,7 +206,6 @@ pub fn project(program: &LogProgram, specs: &[OptionSpec], options: &Options, sl
 
 pub const CLEAR_FILTER: &str = "Clear Filter";
 pub const CLEAR_SEARCH: &str = "Clear Search";
-const MATCHING: &str = "No Matching ";
 
 fn clearing(program: &LogProgram, options: &Options) -> Option<(&'static str, Vec<Arc<str>>)> {
     let filtered = (program.filter)(options)?;
@@ -238,10 +238,10 @@ pub fn matched(program: &LogProgram, options: &Options, beside: &Beside<'_>, mod
             let _ = (tags, beside);
             Err(Blocked::NoMatch(ask))
         }
-        None => match empty.message.strip_prefix(MATCHING) {
-            Some(rest) => {
+        None => match empty.unfiltered.clone() {
+            Some(message) => {
                 let mut unfiltered = model.into_model();
-                unfiltered.spec.0.empty = Some(widget_models::table::Empty { message: Arc::from(format!("No {rest}")), ..empty });
+                unfiltered.spec.0.empty = Some(widget_models::table::Empty { message, unfiltered: None, ..empty });
                 Valid::new(unfiltered).map_err(crate::not_built)
             }
             None => Ok(model),
@@ -364,8 +364,8 @@ mod tests {
 
         assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::NONE), Chosen::Waiting, "before the holders answer, the log waits");
         assert_eq!(asked(&ONE, &[], &chooser("KQA"), &Beside::NONE), Some(Filter::new(1, [])), "and reads no row while it waits");
-        let refused = [Side::Without(Arc::from("The holder history was not read"))];
-        assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::new(READS, &refused)), Chosen::Refused(Arc::from("The holder history was not read")));
+        let refused = [Side::Without(widget_data::missing::Missing::whole("The holder history was not read"))];
+        assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::new(READS, &refused)), Chosen::Refused(widget_data::missing::Missing::whole("The holder history was not read")));
     }
 
     #[test]
@@ -374,7 +374,7 @@ mod tests {
         let empty = |_: Option<&str>| {
             let mut b = widget_models::table::TableBuilder::new(0);
             b.who("item", "Battle");
-            b.empty("No Matching Battles");
+            b.empty_matching("No Matching Battles", "No Battles");
             b.build().unwrap()
         };
         let holders = [Side::Read(crate::tests::holders_state(&[("KQA", 7, 0, None, "Kaqa", 1)]))];

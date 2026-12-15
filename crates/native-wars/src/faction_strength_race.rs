@@ -64,7 +64,7 @@ pub fn chosen(options: &Options) -> Measure {
 fn faction_labels(beside: &Beside<'_>) -> Labels {
     match beside.of(&FACTION_NAMES) {
         Some(Side::Read(names)) => Labels::read(names),
-        Some(Side::Without(why)) => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::clone(why)))),
+        Some(Side::Without(why)) => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), why.clone()))),
         None => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::from(NO_FACTIONS)))),
     }
 }
