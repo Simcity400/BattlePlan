@@ -100,14 +100,14 @@ pub fn rank_width(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, 
 fn widest_text_width(model: &TableModel, column: usize, rows: impl Iterator<Item = usize>, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let name = cx.ty(st.name_font);
-    let mut seen: std::collections::HashSet<(u8, &str, &str, &str)> = std::collections::HashSet::new();
+    let mut seen: std::collections::HashSet<(std::mem::Discriminant<TableCell>, &str, &str, &str)> = std::collections::HashSet::new();
     let mut widest = 0.0f32;
     for i in rows {
         let cell = model.rows.cell(i, column);
         let shown = match cell {
-            TableCell::Text(tv, note) => (0, tv.text().map_or("", Text::as_str), note.as_ref().map_or("", Text::as_str), ""),
-            TableCell::Who(w) => (1, w.name.text().map_or("", Text::as_str), w.note.as_ref().map_or("", Text::as_str), w.sub.as_ref().and_then(TextValue::text).map_or("", Text::as_str)),
-            TableCell::Status(s) => (2, s.word.text().map_or("", Text::as_str), "", ""),
+            TableCell::Text(tv, note) => (std::mem::discriminant(cell), tv.text().map_or("", Text::as_str), note.as_ref().map_or("", Text::as_str), ""),
+            TableCell::Who(w) => (std::mem::discriminant(cell), w.name.text().map_or("", Text::as_str), w.note.as_ref().map_or("", Text::as_str), w.sub.as_ref().and_then(TextValue::text).map_or("", Text::as_str)),
+            TableCell::Status(s) => (std::mem::discriminant(cell), s.word.text().map_or("", Text::as_str), "", ""),
             _ => continue,
         };
         if !seen.insert(shown) {
