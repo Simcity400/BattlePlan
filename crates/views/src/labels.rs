@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use widget_data::missing::Missing;
 use std::sync::Arc;
 
 use dataset::{Descriptor, State};
@@ -231,7 +232,8 @@ enum Kind {
 #[derive(Clone, Debug, Default)]
 pub struct Labels {
     state: Option<Arc<State>>,
-    why: Option<Arc<str>>,
+    country_colours: Option<crate::CountryColours>,
+    why: Option<Missing>,
     slots: HashMap<u64, usize>,
     many: HashMap<u64, Vec<usize>>,
     source: Option<&'static str>,
@@ -255,14 +257,14 @@ impl Labels {
     pub fn of(beside: &Beside<'_>) -> Labels {
         if let Some(side) = beside.of(&dataset::holders::HOLDERS) {
             return match side {
-                Side::Without(why) => Labels { why: Some(Arc::clone(why)), kind: Kind::Holders, ..Labels::default() },
-                Side::Read(state) => Labels { kind: Kind::Holders, ..Labels::read(state) },
+                Side::Without(why) => Labels { why: Some(why.clone()), kind: Kind::Holders, ..Labels::default() },
+                Side::Read(state) => Labels { kind: Kind::Holders, country_colours: beside.country_colours.cloned(), ..Labels::read(state) },
             };
         }
         match beside.of(&dataset::countries::COUNTRIES) {
-            None => Labels { why: Some(Arc::from(UNNAMED)), ..Labels::default() },
-            Some(Side::Without(why)) => Labels { why: Some(Arc::clone(why)), kind: Kind::Countries, ..Labels::default() },
-            Some(Side::Read(state)) => Labels { kind: Kind::Countries, ..Labels::read(state) },
+            None => Labels { why: Some(Missing::whole(UNNAMED)), ..Labels::default() },
+            Some(Side::Without(why)) => Labels { why: Some(why.clone()), kind: Kind::Countries, ..Labels::default() },
+            Some(Side::Read(state)) => Labels { kind: Kind::Countries, country_colours: beside.country_colours.cloned(), ..Labels::read(state) },
         }
     }
 
@@ -272,8 +274,8 @@ impl Labels {
         }
         let source = Some(labels.name);
         match beside.of(labels) {
-            None => Labels { why: Some(Arc::from(format!("This chart reads no names from {}, so its lines are not named.", labels.name))), source, ..Labels::default() },
-            Some(Side::Without(why)) => Labels { why: Some(Arc::clone(why)), source, ..Labels::default() },
+            None => Labels { why: Some(Missing::whole(format!("This chart reads no names from {}, so its lines are not named.", labels.name))), source, ..Labels::default() },
+            Some(Side::Without(why)) => Labels { why: Some(why.clone()), source, ..Labels::default() },
             Some(Side::Read(state)) => Labels { source, ..Labels::read(state) },
         }
     }
@@ -284,7 +286,7 @@ impl Labels {
 
     pub fn read(state: &Arc<State>) -> Labels {
         if let Some(why) = &state.missing {
-            return Labels { why: Some(Arc::clone(why)), ..Labels::default() };
+            return Labels { why: Some(why.clone()), ..Labels::default() };
         }
         if let Some(tenancy) = Tenancy::read(&state.table) {
             let mut slots: HashMap<u64, usize> = HashMap::new();
@@ -298,10 +300,10 @@ impl Labels {
                     slots.insert(stint.slot, stint.row);
                 }
             }
-            return Labels { state: Some(Arc::clone(state)), why: None, slots, many, source: None, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)), or: None };
+            return Labels { state: Some(Arc::clone(state)), slots, many, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)), ..Labels::default() };
         }
         let slots = state.table.rows().iter().enumerate().filter_map(|(at, row)| Some((slot_of(&row.key)?, at))).collect();
-        Labels { state: Some(Arc::clone(state)), why: None, slots, many: HashMap::new(), source: None, kind: Kind::Other, tenancy: None, or: None }
+        Labels { state: Some(Arc::clone(state)), slots, ..Labels::default() }
     }
 
     pub fn tenancy(&self) -> Option<&Tenancy> {
@@ -312,7 +314,7 @@ impl Labels {
         self.kind == Kind::Countries && self.tenancy.is_none()
     }
 
-    pub(crate) fn why(&self) -> Option<&Arc<str>> {
+    pub(crate) fn why(&self) -> Option<&Missing> {
         self.why.as_ref()
     }
 
@@ -324,10 +326,8 @@ impl Labels {
             Some(Cell::Text(text)) => text.clone(),
             _ => TextValue::NotRecorded(reason(NO_NAME)),
         };
-        let paint = match cell(dataset::PAINT.key) {
-            Some(Cell::Paint(paint)) => Some(*paint),
-            _ => None,
-        };
+        let paint = widget_data::series::country_paint(self.country_colours.as_ref(), t.rows()[row].key.as_str())
+            .or_else(|| cell(dataset::PAINT.key).and_then(Cell::paint));
         let art = match cell(dataset::ART.key) {
             Some(Cell::Art(art)) => Some(art.clone()),
             _ => None,
@@ -349,6 +349,19 @@ impl Labels {
             (None, None) => reason(if self.state.is_some() { NOT_HELD } else { UNNAMED }),
         };
         TextValue::NotRecorded(why)
+    }
+
+    pub fn looks(&self) -> Vec<(String, String, Option<Arc<str>>)> {
+        self.slots.values().filter_map(|&row| {
+            let (name, _, art) = self.cells(row);
+            Some((self.tag_of(row), name.text()?.as_str().to_owned(), art.map(|art| art.handle)))
+        }).collect()
+    }
+
+    pub fn name_ranks(&self) -> Vec<(i64, u32)> {
+        let mut named: Vec<(String, u64)> = self.slots.iter().filter_map(|(&slot, &row)| Some((self.cells(row).0.text()?.as_str().to_lowercase(), slot))).collect();
+        named.sort_unstable();
+        named.into_iter().enumerate().filter_map(|(rank, (_, slot))| Some((i64::try_from(slot).ok()?, u32::try_from(rank).ok()?))).collect()
     }
 
     pub fn shared(&self, slot: u64) -> bool {

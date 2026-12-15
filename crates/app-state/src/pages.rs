@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, OptionValue, PageId, PagesDocument, Placement, PlacementId, PresetEntry, PresetId, ViewRef, DEFAULT_LAYOUT, NEW_PAGE};
+use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, OptionValue, PageId, PagesDocument, Placement, PlacementId, PresetEntry, PresetId, ViewRef};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +67,9 @@ pub enum PagesEvent {
     Save(SaveAs),
     #[serde(skip)]
     Change(PlacementId, Change),
-    AddRooted { source: PlacementId, root: Vec<String>, title: String },
+    AddRooted { source: PlacementId, root: Vec<String> },
+    #[serde(skip)]
+    AddDrawn(Box<Placement>),
     Collect { source: PlacementId, kind: String, option: String, key: String },
     #[serde(skip)]
     CommitAll,
@@ -106,6 +108,7 @@ impl Kind for PagesEvent {
             PagesEvent::Save(_) => "save",
             PagesEvent::Change(..) => "change",
             PagesEvent::AddRooted { .. } => "add-rooted",
+            PagesEvent::AddDrawn(_) => "add-drawn",
             PagesEvent::Collect { .. } => "collect",
             PagesEvent::CommitAll => "commit-all",
             PagesEvent::AddPreset(_) => "add-preset",
@@ -144,7 +147,21 @@ pub struct Pages {
 
 impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
-        let document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
+        let mut document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
+        catalogue.own_names(&mut document);
+        let placements = document.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            if placement.view.kind == "military-factory-spending"
+                && let Some(chosen) = placement.options.remove("equipment")
+            {
+                placement.options.entry("scope".to_owned()).or_insert(chosen);
+            }
+            for (name, value) in placement.options.iter_mut().chain(&mut placement.aside) {
+                if matches!(name.as_str(), "decimals" | "icDecimals" | "fuelDecimals" | "digits") && matches!(value, OptionValue::Count(Some(3..=5))) {
+                    *value = OptionValue::Count(Some(2));
+                }
+            }
+        }
         let static_presets = catalogue.presets.len();
         Pages { doc: document, edits: BTreeMap::new(), eras: BTreeMap::new(), task: PageTask::Idle, catalogue, static_presets }
     }
@@ -154,7 +171,7 @@ impl Pages {
     }
 
     pub fn at_defaults(&self) -> bool {
-        self.edits.is_empty() && self.doc == self.catalogue.document()
+        self.edits.keys().all(|page| !self.dirty(page)) && self.doc.pages == self.catalogue.document().pages
     }
 
     pub fn catalogue(&self) -> &Catalogue {
@@ -176,7 +193,7 @@ impl Pages {
             let Some(saved) = self.doc.page(page) else { continue };
             let current = saved.current;
             out.retain(|held| !(held.page == *page && held.layout == current));
-            let layout = Layout { id: current, name: String::new(), placements: draft.clone(), alignment: crate::compare::Alignment::Calendar };
+            let layout = Layout { id: current, name: None, placements: draft.clone(), alignment: crate::compare::Alignment::Calendar };
             let drafted = PagesDocument { pages: vec![layout::Page { id: page.clone(), label: saved.label.clone(), layouts: vec![layout], current }], shown: page.clone() };
             out.extend(self.catalogue.overriding(&drafted, key));
         }
@@ -242,7 +259,15 @@ impl Pages {
     }
 
     pub fn unsaved(&self) -> Vec<(PageId, String)> {
-        self.document().pages.iter().filter(|page| self.dirty(&page.id)).map(|page| (page.id.clone(), page.label.clone())).collect()
+        self.document().pages.iter().filter(|page| self.dirty(&page.id)).map(|page| (page.id.clone(), self.label(page).to_owned())).collect()
+    }
+
+    pub fn label<'a>(&'a self, page: &'a layout::Page) -> &'a str {
+        self.catalogue.page_label(page)
+    }
+
+    pub fn title<'a>(&'a self, placement: &'a Placement) -> std::borrow::Cow<'a, str> {
+        self.catalogue.title(placement)
     }
 
     pub fn check(&self, id: PlacementId, change: &Change) -> Result<(), Refusal> {
@@ -325,17 +350,17 @@ impl Pages {
             }
             PagesEvent::AddPage => {
                 let edits = self.edits.clone();
-                let page = doc.add_page(NEW_PAGE);
+                let page = doc.add_page();
                 doc.shown = page.clone();
                 let outcome = self.edited(doc, edits);
                 if outcome.applied() {
-                    self.task = PageTask::Renaming { page, label: NEW_PAGE.into() };
+                    self.task = PageTask::Renaming { label: self.catalogue.built_in_label(&page).to_owned(), page };
                 }
                 outcome
             }
             PagesEvent::BeginRename(page) => {
                 let Some(entry) = doc.page(&page) else { return Outcome::refuse(NO_PAGE) };
-                self.task = PageTask::Renaming { label: entry.label.clone(), page };
+                self.task = PageTask::Renaming { label: self.catalogue.page_label(entry).to_owned(), page };
                 Outcome::none()
             }
             PagesEvent::MovePage(page, shift) => {
@@ -401,10 +426,10 @@ impl Pages {
                 Outcome::none()
             }
             (PageTask::Renaming { page, label }, PagesEvent::Confirm) => {
-                let label = label.trim().to_owned();
                 self.task = PageTask::Idle;
-                match doc.page_mut(&page) {
-                    Some(entry) if !label.is_empty() && entry.label != label => {
+                let label = (!label.trim().is_empty()).then(|| self.catalogue.own_label(&page, &label));
+                match (doc.page_mut(&page), label) {
+                    (Some(entry), Some(label)) if entry.label != label => {
                         entry.label = label;
                         self.save(doc)
                     }
@@ -462,13 +487,18 @@ impl Pages {
         self.added(|placements| catalogue.preset_placement(&id, layout::fresh_placement(placements), None).ok_or_else(|| Refusal(layout::unknown_preset(&id))))
     }
 
-    fn added_rooted(&mut self, source: PlacementId, root: Vec<String>, title: String) -> Outcome<PagesEffect> {
+    fn added_rooted(&mut self, source: PlacementId, root: Vec<String>) -> Outcome<PagesEffect> {
         let catalogue = self.catalogue.clone();
         self.added(|placements| {
             let from = placements.iter().find(|placed| placed.id == source).ok_or_else(|| Refusal::new(NO_WIDGET))?;
             let cell = catalogue.default_cell(&from.view).unwrap_or(from.cell);
-            Ok(Placement { id: layout::fresh_placement(placements), root: root.clone(), title: Some(title.clone()), cell, ..from.clone() })
+            Ok(Placement { id: layout::fresh_placement(placements), root: root.clone(), title: None, cell, ..from.clone() })
         })
+    }
+
+    fn added_drawn(&mut self, drawn: Placement) -> Outcome<PagesEffect> {
+        let cell = self.catalogue.default_cell(&drawn.view).unwrap_or(drawn.cell);
+        self.added(|placements| Ok(Placement { id: layout::fresh_placement(placements), cell, ..drawn.clone() }))
     }
 
     fn collected(&mut self, source: PlacementId, kind: &str, option: String, key: String) -> Outcome<PagesEffect> {
@@ -540,12 +570,12 @@ impl Pages {
                 let at = doc.pages.iter().position(|entry| entry.id == page).expect("the shown page exists");
                 let alignment = doc.pages[at].layout().alignment.clone();
                 let id = doc.fresh_page();
-                let layout = Layout { id: LayoutId(1), name: DEFAULT_LAYOUT.into(), placements: draft, alignment };
-                doc.pages.insert(at + 1, layout::Page { id: id.clone(), label: NEW_PAGE.into(), layouts: vec![layout], current: LayoutId(1) });
+                let layout = Layout { id: LayoutId(1), name: None, placements: draft, alignment };
+                doc.pages.insert(at + 1, layout::Page { id: id.clone(), label: None, layouts: vec![layout], current: LayoutId(1) });
                 doc.shown = id.clone();
                 let outcome = self.edited(doc, edits);
                 if outcome.applied() {
-                    self.task = PageTask::Renaming { page: id, label: NEW_PAGE.into() };
+                    self.task = PageTask::Renaming { label: self.catalogue.built_in_label(&id).to_owned(), page: id };
                 }
                 outcome
             }
@@ -662,13 +692,15 @@ impl Pages {
                 | PagesEvent::ResetOverrides(_)
                 | PagesEvent::Change(..)
                 | PagesEvent::AddRooted { .. }
+                | PagesEvent::AddDrawn(_)
         );
         if panel_open && structural {
             return Outcome::Ignored(Ignored::NotNow);
         }
         match (edit, event) {
             (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages | PagesEvent::ResetOverrides(_))) => self.page_event(event),
-            (_, PagesEvent::AddRooted { source, root, title }) => self.added_rooted(source, root, title),
+            (_, PagesEvent::AddRooted { source, root }) => self.added_rooted(source, root),
+            (_, PagesEvent::AddDrawn(drawn)) => self.added_drawn(*drawn),
             (_, PagesEvent::Collect { source, kind, option, key }) => self.collected(source, &kind, option, key),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
             (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),

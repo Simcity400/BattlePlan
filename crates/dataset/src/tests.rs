@@ -172,7 +172,7 @@ proptest! {
     fn a_state_delta_rebuilds_the_next_state(a in rows(), b in rows(), refused in any::<bool>(), unplaced in 0u32..4, floor in any::<bool>(), same in any::<bool>()) {
         let base = Arc::new(State::new(table(&a)));
         let mut next = State::new(table(if same { &a } else { &b }));
-        if refused { next.missing = Some(Arc::from("refused")); }
+        if refused { next.missing = Some(widget_data::missing::Missing::from("refused")); }
         next.population = crate::rows::Population { refused: floor.then(|| Reason::new("a holder is not known").unwrap()), unplaced, breakdown: None };
         let next = Arc::new(next);
         let mut codec = StateCodec::default();

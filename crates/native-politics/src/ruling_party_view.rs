@@ -7,6 +7,7 @@ use widget_data::model::{Cell, Paint, Table, Valid};
 use widget_data::{Bound, Text, TextValue};
 use widget_models::time_chart::{Form, TimeChartModel};
 
+use crate::country_leaders::{COUNTRY_LEADERS, IDEOLOGY, LEADER, PARTY};
 use crate::government_changes::{self, COL_COUNTRY, COL_DATE, COL_IDEOLOGY, GOVERNMENT_CHANGES};
 use crate::parties::{ABSENT, PARTIES, TOKEN};
 use crate::ruling_parties::{RULING_PARTIES, run_part, run_slot};
@@ -15,13 +16,11 @@ const POPULARITY_GAME_DECIMALS: u8 = 2;
 
 const LOOK: Look = Look { measure: "Party Popularity", format: Format::RecordedPercent(POPULARITY_GAME_DECIMALS), decimals: 5, step: true, absent: ABSENT };
 
-const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Share, area: true, drawn: &[] };
+const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Stacked, area: true, drawn: &[] };
+const WHOLE: i128 = 100;
 
 pub const UNIT: &str = "Popularity";
 pub const NOT_LISTED: &str = "This ideology was not recorded at this hour, so its game name is shown";
-pub const ELECTION: &str = "Election markers are not drawn because the recording keeps only each country's last election";
-pub const LEADER_CHANGE: &str = "Leader change markers are not drawn because the recording does not keep leaders over time";
-pub const REFUSED: [&str; 2] = [ELECTION, LEADER_CHANGE];
 pub const RULING: &str = "Ruling Party";
 const RESTEPPED: &str = "A government change enters the chosen country's chart, so the chart is projected again";
 
@@ -33,6 +32,7 @@ const READS: &[Read] = &[
     Read { dataset: &PARTIES, params: &[] },
     Read { dataset: &GOVERNMENT_CHANGES, params: &[] },
     Read { dataset: &RULING_PARTIES, params: &[] },
+    Read { dataset: &COUNTRY_LEADERS, params: &[] },
 ];
 
 fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
@@ -102,15 +102,28 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     MarkerSet { markers: out, gaps }
 }
 
-fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    if series::single_country_tag(options).is_some() {
-        for refused in REFUSED {
-            widget_data::missing::met(refused, None, None);
-        }
+pub fn summary(options: &Options, beside: &Beside<'_>) -> Option<std::sync::Arc<str>> {
+    let tag = series::single_country_tag(options)?;
+    let Some(Side::Read(state)) = beside.of(&COUNTRY_LEADERS) else { return None };
+    if state.missing.is_some() {
+        return None;
     }
+    let table = &state.table;
+    let row = dataset::rows::holders(table, tag).find_map(|key| table.position(key))?;
+    let parts: Vec<&str> = [LEADER, IDEOLOGY, PARTY]
+        .into_iter()
+        .filter_map(|column| table.column(column))
+        .filter_map(|column| table.cell(row, column).text().and_then(TextValue::text).map(|text| text.as_str()))
+        .collect();
+    (!parts.is_empty()).then(|| std::sync::Arc::from(parts.join(" \u{b7} ")))
+}
+
+fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let mut model = series::chart_marked(&LOOK, &lines(options, beside), slice, hour, &markers(options, slice, beside, hour))?.into_model();
+    model.spec.0.summary = summary(options, beside);
     model.spec.0.ruled = true;
     model.spec.0.soft = true;
+    model.spec.0.axis.full = Some(widget_data::Fixed::integer(WHOLE));
     Valid::new(model).map_err(views::not_built)
 }
 
@@ -138,6 +151,10 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         };
         gov_moved || ruling_moved
     };
+    if model.spec().summary != summary(options, beside) {
+        *model = charted(options, slice, beside, hour)?;
+        return Ok(());
+    }
     if marker_moved {
         let held = model.markers.len();
         let now = markers(options, slice, beside, hour);

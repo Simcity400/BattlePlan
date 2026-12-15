@@ -244,7 +244,7 @@ fn naval_losses_lines_draw_the_chosen_count_for_each_country() {
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("naval-losses", "lines", "Naval Losses", "Lines", "Navy"));
     let Program::TimeChart(stepping) = view.program else { panic!("expected a time chart") };
     let both_lost = (stepping.project)(&view.options([]).unwrap(), &slice, &beside, 1).unwrap();
-    assert_eq!(both_lost.spec.0.measure.as_ref(), "Ships and Convoys Lost");
+    assert_eq!(both_lost.spec.0.measure.as_ref(), "Ships And Convoys Lost");
     let keys: Vec<String> = both_lost.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(keys, ["KRR".to_owned(), "MNN".to_owned()], "a line is a country through its slots");
 
@@ -521,9 +521,8 @@ fn naval_losses_race_and_lines_wire_period_kind_attribution_and_split() {
     let Program::Bars(bind_fn) = race.program else { panic!("expected bars program") };
     let split_model = project_population(&bind_fn(&month_opts), &by_hour[&(FEB + 1)].table, &bar_pop(&by_hour[&(FEB + 1)]), FEB + 1).unwrap();
     let value_col = split_model.rows.column(widget_models::bars::col::VALUE).unwrap();
-    assert_eq!(split_model.rows.columns()[value_col].label.as_ref(), "Ships and Convoys Lost");
+    assert_eq!(split_model.rows.columns()[value_col].label.as_ref(), "Ships And Convoys Lost");
     assert_eq!(split_model.spec.0.unit.as_deref(), Some("Ships And Convoys"));
-    assert_eq!(split_model.spec.0.info, None, "the race carries no footnote under its bars");
     let split_labels: Vec<&str> = split_model
         .rows
         .columns()
@@ -628,8 +627,7 @@ fn naval_sunk_classes_canonicalises_orders_reconciles_and_projects_mix_in_runnin
     assert_eq!((mix_sources[0].params.get("attribution"), mix_sources[0].params.get("period")), (Some("lost"), Some("running")));
     let both_model = project_population(&bind_fn(&mix_both), &h_feb1.table, &bar_pop(h_feb1), FEB + 1).unwrap();
     let both_whole = both_model.rows.column(widget_models::bars::col::WHOLE).unwrap();
-    assert_eq!(both_model.rows.columns()[both_whole].label.as_ref(), "Ships and Convoys Lost");
-    assert_eq!(both_model.spec.0.info, None, "nor does the mix");
+    assert_eq!(both_model.rows.columns()[both_whole].label.as_ref(), "Ships And Convoys Lost");
     let both_parts: Vec<&str> = both_model
         .rows
         .columns()
@@ -764,7 +762,7 @@ fn run_row(kind: u8, from: i32) -> NavalLossTotalRow {
 fn naval_losses_and_ship_classes_carry_across_a_load() {
     let carried = loaded_campaign(false);
     let losses = states(&carried, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(5));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(5));
     assert_eq!(
         [4, 9].map(|hour| cell(&losses[&hour], "KRR#0", "lost:ships").clone()),
         [count(4), at_least(8, &first_hour)],

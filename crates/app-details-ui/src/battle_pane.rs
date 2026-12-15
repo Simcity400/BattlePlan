@@ -14,7 +14,7 @@ use app_details::details::battle::{Country, Held, Hit, Section};
 use app_details::details::battle_rows::BattleRows;
 use app_details::details::land_battle::CourseState;
 use app_details::details::naval_battle::DetailState;
-use app_details::missing::{BUSY, DASH};
+use app_details::missing::{BUSY, BLANK_VALUE};
 use app_details::details::battle_pane::*;
 use crate::parts::{Align, half, twice};
 
@@ -38,6 +38,8 @@ pub struct Out {
 #[derive(Clone)]
 enum Line {
     Pair(String, String),
+    Side(usize, String, String),
+    Country(String, Option<Arc<str>>),
     Bar { label: String, value: String, share: f32, colour: Color, icon: Option<Icon> },
     Rule,
     Heading(String),
@@ -179,10 +181,11 @@ impl Pen<'_, '_> {
     fn row(&mut self, key: Key, label: &str, values: Sides<String>) {
         let height = self.c.battle_row_height;
         let top = self.y;
-        let room = half(self.width() - self.c.battle_row_label_width);
-        self.put(key.child("a"), &values[0], self.c.battle_row_font, ColourRole::TextPrimary, self.x0, top, height, Align::Start, Some(room));
-        self.put(key.child("b"), &values[1], self.c.battle_row_font, ColourRole::TextPrimary, self.x1, top, height, Align::End, Some(room));
-        self.put(key.child("l"), label, TypeRole::Body, ColourRole::TextSecondary, half(self.x0 + self.x1), top, height, Align::Middle, Some(self.c.battle_row_label_width));
+        let room = half((self.width() - self.c.battle_row_label_width).max(0.0));
+        let left = self.put(key.child("a"), &values[0], self.c.battle_row_font, ColourRole::TextPrimary, self.x0, top, height, Align::Start, Some(room));
+        let right = self.put(key.child("b"), &values[1], self.c.battle_row_font, ColourRole::TextPrimary, self.x1, top, height, Align::End, Some(room));
+        let label_room = (self.width() - twice(left.max(right) + self.c.battle_tile_gap)).max(0.0);
+        self.put(key.child("l"), label, TypeRole::Body, ColourRole::TextSecondary, half(self.x0 + self.x1), top, height, Align::Middle, Some(label_room));
         let bounds = Rect::new(self.x0, top, self.x1, top + height);
         self.node(key, egui::accesskit::Role::Row, label, Some(format!("{ATTACKER} {}, {DEFENDER} {}", values[0], values[1])), bounds);
         self.y += height;
@@ -205,18 +208,16 @@ impl Pen<'_, '_> {
         let top = self.y;
         self.rule(Key::of(("battle fold rule", section as u8)), top);
         let mid_h = height;
-        let mut x = self.x0;
-        if let Some((labels, chosen)) = segments {
-            x = self.segments(section, labels, chosen, top, mid_h);
+        let start = if let Some((labels, chosen)) = segments {
+            self.segments(section, labels, chosen, top, mid_h)
         } else {
-            let w = self.put(Key::of(("battle fold title", section as u8)), title, self.c.battle_fold_font, ColourRole::TextPrimary, x, top, mid_h, Align::Start, None);
-            x += w;
+            let w = self.put(Key::of(("battle fold title", section as u8)), title, self.c.battle_fold_font, ColourRole::TextPrimary, self.x0, top, mid_h, Align::Start, None);
             if let Some(count) = &count {
-                x += self.c.battle_dot_size;
-                let w = self.put(Key::of(("battle fold count", section as u8)), count, TypeRole::Data, ColourRole::TextTertiary, x, top, mid_h, Align::Start, None);
-                x += w;
+                let x = self.x0 + w + self.c.battle_dot_size;
+                self.put(Key::of(("battle fold count", section as u8)), count, TypeRole::Data, ColourRole::TextTertiary, x, top, mid_h, Align::Start, None);
             }
-        }
+            self.x0
+        };
         let chevron = self.c.battle_chevron_size;
         let chev = Rect::new(self.x1 - chevron, top + half(mid_h - chevron), self.x1, top + half(mid_h + chevron));
         if self.visible(chev.y0, chev.y1) {
@@ -224,7 +225,11 @@ impl Pen<'_, '_> {
             let icon = if open { widget_core::icons::Icon::ChevronDown } else { widget_core::icons::Icon::ChevronRight };
             widget_core::icons::draw_marks(self.b, Key::of(("battle fold chevron", section as u8)), chev, icon, colour);
         }
-        let toggle = Rect::new(x.max(self.x0), top, self.x1, top + height);
+        let toggle = Rect::new(start.max(self.x0), top, self.x1, top + height);
+        if self.hovered(toggle) {
+            let band = self.ink(self.c.row_hover_band);
+            self.b.rect(Key::of(("battle fold hover", section as u8)), toggle, &RectStyle::fill(band).radius(self.tokens.radius.get(self.c.control_radius)));
+        }
         self.hits.push((toggle, Hit::Fold(section)));
         self.node(app_details::details::battle::key(Hit::Fold(section)), egui::accesskit::Role::Button, title, Some(if open { "Open".into() } else { "Closed".into() }), toggle);
         self.y += height;
@@ -383,6 +388,7 @@ pub fn lay(b: &mut SceneBuilder, rect: Rect, input: &Input<'_>, tokens: &Tokens,
     }
     pen.end_fold();
     let content_height = pen.y - start + c.battle_pane_pad_top + c.battle_pane_pad_bottom;
+    pen.kit.scrollbar(pen.b, rect, held.scroll, content_height);
     if let Some(card) = pen.card.take() {
         draw_card(&mut pen, &card, rect);
     }
@@ -398,13 +404,13 @@ fn draw_overflow(pen: &mut Pen<'_, '_>, menu: &Overflow, view: Rect) {
     let pad = c.widget_menu_pad;
     let row = c.widget_menu_row_height;
     let widest = menu.items.iter().map(|(_, label)| pen.shape(label, c.button_font, None).width).fold(0.0_f32, f32::max);
-    let width = (widest + twice(pad + c.widget_menu_row_pad_x) + c.widget_menu_icon_size + c.tab_gap).max(c.widget_menu_min_width).min(view.width());
+    let width = (widest + twice(pad + c.widget_menu_row_pad_x) + c.widget_menu_icon_size + c.widget_menu_row_gap).min(view.width());
     let height = twice(pad) + row * menu.items.len() as f32;
     let x0 = menu.anchor.x0.min(view.x1 - width).max(view.x0);
     let below = menu.anchor.y1 + c.tab_track_pad;
     let y0 = if below + height <= view.y1 { below } else { (menu.anchor.y0 - c.tab_track_pad - height).max(view.y0) };
     let rect = Rect::new(x0, y0, x0 + width, y0 + height);
-    crate::plate::plate(pen.b, Key::of(("battle overflow menu", menu.section as u8)), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), true);
+    crate::plate::plate(pen.b, Key::of(("battle overflow menu", menu.section as u8)), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), scene_style::FloatingSurface::Menu, true);
     pen.hits.push((rect, Hit::Pane));
     let kit = pen.kit;
     let mut y = y0 + pad;
@@ -428,7 +434,7 @@ struct Names {
 }
 
 fn names(slots: Sides<&[u32]>, countries: &dyn Fn(u32) -> Option<Country>) -> Names {
-    let resolved: Sides<Vec<Country>> = slots.map(|slots| slots.iter().map(|&slot| countries(slot).unwrap_or(Country { name: format!("{DASH} {slot}"), art: None })).collect());
+    let resolved: Sides<Vec<Country>> = slots.map(|slots| slots.iter().map(|&slot| countries(slot).unwrap_or(Country { name: String::new(), art: None })).collect());
     Names {
         lead: [resolved[0].first().cloned(), resolved[1].first().cloned()],
         more: [resolved[0].len().saturating_sub(1), resolved[1].len().saturating_sub(1)],
@@ -455,12 +461,13 @@ fn names_block(pen: &mut Pen<'_, '_>, names: &Names, won: Option<usize>) {
             }
             x += dir * (w + half(c.battle_dot_size));
         }
-        let name = names.lead[side].as_ref().map_or(DASH, |country| country.name.as_str());
-        let room = (half(pen.width()) - (x - if right { pen.x1 } else { pen.x0 }).abs() - c.battle_split_label_width).max(0.0);
+        let name = names.lead[side].as_ref().map_or(BLANK_VALUE, |country| country.name.as_str());
+        let more = (names.more[side] > 0).then(|| format!("+{}", names.more[side]));
+        let count_w = more.as_ref().map_or(0.0, |n| pen.shape(n, TypeRole::Data, None).width + half(c.battle_dot_size));
+        let room = ((x - half(pen.x0 + pen.x1)).abs() - count_w - c.battle_dot_size).max(0.0);
         let w = pen.put(Key::of(("battle side name", side as u8)), name, TypeRole::BodyStrong, ColourRole::TextPrimary, x, top, line, if right { Align::End } else { Align::Start }, Some(room));
         x += dir * (w + half(c.battle_dot_size));
-        if names.more[side] > 0 {
-            let more = format!("+{}", names.more[side]);
+        if let Some(more) = more {
             pen.put(Key::of(("battle side more", side as u8)), &more, TypeRole::Data, ColourRole::TextTertiary, x, top, line, if right { Align::End } else { Align::Start }, None);
         }
         let role_top = top + line;
@@ -485,8 +492,9 @@ fn names_block(pen: &mut Pen<'_, '_>, names: &Names, won: Option<usize>) {
             value = format!("{value}; {WON}");
         }
         pen.node(Key::of(("battle side access", side as u8)), egui::accesskit::Role::Group, role, Some(value), bounds);
-        if names.more[side] > 0 && pen.hovered(bounds) {
-            pen.card = Some(Card { anchor: bounds, icon: None, title: role.to_owned(), subtitle: None, lines: names.all[side].iter().map(|name| Line::Pair(name.clone(), String::new())).collect() });
+        if pen.hovered(bounds) && (names.more[side] > 0 || pen.shape(name, TypeRole::BodyStrong, None).width > room) {
+            let lines = names.all[side].iter().zip(&names.flags[side]).map(|(name, flag)| Line::Country(name.clone(), flag.clone())).collect();
+            pen.card = Some(Card { anchor: bounds, icon: None, title: role.to_owned(), subtitle: None, lines });
         }
     }
     pen.y += twice(line) + half(c.battle_dot_size);
@@ -500,7 +508,7 @@ fn hero(pen: &mut Pen<'_, '_>, label: &str, values: Sides<Option<i64>>, shown: S
     let wa = pen.put(Key::of("battle hero a"), &shown[0], c.battle_hero_font, ColourRole::TextPrimary, pen.x0, top, height, Align::Start, Some(room));
     let wb = pen.put(Key::of("battle hero b"), &shown[1], c.battle_hero_font, ColourRole::TextPrimary, pen.x1, top, height, Align::End, Some(room));
     let mid = Rect::new(pen.x0 + wa + twice(c.battle_dot_size), top, pen.x1 - wb - twice(c.battle_dot_size), top + height);
-    let label_h = half(height);
+    let label_h = if matches!(values, [Some(a), Some(b)] if a + b > 0) { half(height) } else { height };
     pen.put(Key::of("battle hero label"), label, TypeRole::Body, ColourRole::TextSecondary, half(mid.x0 + mid.x1), top, label_h, Align::Middle, Some(mid.width()));
     if let [Some(a), Some(b)] = values
         && a + b > 0
@@ -536,7 +544,7 @@ fn known<T: Copy>(figure: &Figure<T>) -> Option<T> {
 }
 
 fn shown<T: Copy>(figure: Option<T>, fmt: impl Fn(T) -> String) -> String {
-    figure.map_or_else(|| DASH.to_owned(), fmt)
+    figure.map_or_else(|| BLANK_VALUE.to_owned(), fmt)
 }
 
 fn waiting(pen: &mut Pen<'_, '_>, why: Option<&str>, retry: bool) {
@@ -561,7 +569,7 @@ fn land(pen: &mut Pen<'_, '_>, input: &Input<'_>) {
     let course = match &held.land_course {
         CourseState::Ready(course) => course,
         CourseState::Wanted | CourseState::Loading => return waiting(pen, None, false),
-        CourseState::Missing(_) => return waiting(pen, Some(app_details::missing::NOT_RECORDED), false),
+        CourseState::Missing(_) => return waiting(pen, Some(app_details::missing::BLANK_VALUE), false),
         CourseState::Failed(why) => return waiting(pen, Some(&format!("{COURSE_UNREAD} {why}")), true),
     };
     let hour = input.hour;
@@ -749,19 +757,19 @@ fn course_chart(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, rows: Option<&
     if let Some(at) = hover_hour(pen, area, &plot, upto) {
         hover_line(pen, Section::Course as u8, area, &plot, at);
         let labels = [CASUALTIES, PER_DAY, MEN, DIVISIONS, PROGRESS];
-        let fmt = |value: Option<f64>| value.map_or_else(|| DASH.to_owned(), |v| if percent { format!("{}%", v.round() as i64) } else { whole(v.round() as i64) });
+        let fmt = |value: Option<f64>| value.map_or_else(|| BLANK_VALUE.to_owned(), |v| if percent { widget_data::format::percent_text(v.round() as i64) } else { whole(v.round() as i64) });
         let mut lines = Vec::new();
         if percent {
-            lines.push(Line::Pair(ATTACKER.to_owned(), fmt(at_hour(&all[0].points, at))));
+            lines.push(Line::Side(0, ATTACKER.to_owned(), fmt(at_hour(&all[0].points, at))));
             if let Some(forces) = rows.and_then(|rows| rows.land.last_at(at)).and_then(|held| held.sides.as_ref().ok()) {
                 for (side, role) in [ATTACKER, DEFENDER].iter().enumerate() {
-                    let value = forces[side].organisation.as_ref().map_or_else(|_| DASH.to_owned(), |&org| fixed5(org));
-                    lines.push(Line::Pair(format!("{role} {ORGANISATION}"), value));
+                    let value = forces[side].organisation.as_ref().map_or_else(|_| BLANK_VALUE.to_owned(), |&org| fixed5(org));
+                    lines.push(Line::Side(side, format!("{role} {ORGANISATION}"), value));
                 }
             }
         } else {
             for (side, role) in [ATTACKER, DEFENDER].iter().enumerate() {
-                lines.push(Line::Pair((*role).to_owned(), fmt(at_hour(&all[side].points, at))));
+                lines.push(Line::Side(side, (*role).to_owned(), fmt(at_hour(&all[side].points, at))));
             }
         }
         pen.card = Some(Card { anchor: Rect::new(x_of(area, &plot, f64::from(at)), area.y0, x_of(area, &plot, f64::from(at)) + 1.0, area.y1), icon: None, title: format!("{} · {}", labels[usize::from(chosen.min(COURSE_PROGRESS))], hour_of(at)), subtitle: None, lines });
@@ -815,7 +823,7 @@ fn equipment(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, held: &Held, hour
         return;
     }
     let Some(eq) = eq else {
-        pen.note(Key::of("battle eq none"), DASH);
+        pen.note(Key::of("battle eq none"), BLANK_VALUE);
         return;
     };
     for side in 0..2 {
@@ -823,7 +831,7 @@ fn equipment(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, held: &Held, hour
         let line = pen.c.battle_row_height;
         side_heading(pen, Key::of(("battle eq side", side as u8)), side, role);
         let Ok(list) = &eq.sides[side] else {
-            pen.note(Key::of(("battle eq missing", side as u8)), DASH);
+            pen.note(Key::of(("battle eq missing", side as u8)), BLANK_VALUE);
             continue;
         };
         let mut by_ic: Vec<_> = list.iter().collect();
@@ -847,7 +855,7 @@ fn equipment(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, held: &Held, hour
             let top = pen.y;
             let r = Rect::new(pen.x0, top, pen.x1, top + line);
             let units = fixed5(item.amount_raw);
-            let ic = item.ic_fixed5.map_or_else(|| DASH.to_owned(), fixed5);
+            let ic = item.ic_fixed5.map_or_else(|| BLANK_VALUE.to_owned(), fixed5);
             let k = Key::of(("battle eq row", side as u8, at));
             let w_ic = twice(pen.c.battle_axis_width);
             pen.put(k.child("ic"), &ic, TypeRole::FigureStrong, ColourRole::TextPrimary, pen.x1, top, line, Align::End, Some(w_ic));
@@ -905,15 +913,15 @@ fn forces(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i
     playhead(pen, Section::Forces as u8, area, &plot, hour);
     if let Some(at) = hover_hour(pen, area, &plot, hour) {
         hover_line(pen, Section::Forces as u8, area, &plot, at);
-        let lines = (0..2).map(|side| Line::Pair([ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| DASH.to_owned(), |v| whole(v.round() as i64)))).collect();
+        let lines = (0..2).map(|side| Line::Side(side, [ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| BLANK_VALUE.to_owned(), |v| whole(v.round() as i64)))).collect();
         let x = x_of(area, &plot, f64::from(at));
         pen.card = Some(Card { anchor: Rect::new(x, area.y0, x + 1.0, area.y1), icon: None, title: format!("{} · {}", labels[usize::from(chosen)], hour_of(at)), subtitle: None, lines });
     }
     let now = rows.land.last_at(hour).and_then(|held| held.sides.as_ref().ok());
-    let value = |side: usize, strength: bool| now.and_then(|sides| if strength { sides[side].strength.as_ref().ok() } else { sides[side].organisation.as_ref().ok() }).map_or_else(|| DASH.to_owned(), |&v| fixed5(v));
+    let value = |side: usize, strength: bool| now.and_then(|sides| if strength { sides[side].strength.as_ref().ok() } else { sides[side].organisation.as_ref().ok() }).map_or_else(|| BLANK_VALUE.to_owned(), |&v| fixed5(v));
     pen.row(Key::of("battle row org now"), ORGANISATION_NOW, [value(0, false), value(1, false)]);
     pen.row(Key::of("battle row str now"), STRENGTH_NOW, [value(0, true), value(1, true)]);
-    let low = |side: usize| rows.land.lowest_organisation(hour, side).map_or_else(|| DASH.to_owned(), |low| format!("{} · {}", fixed5(low.value), short_day(low.hour)));
+    let low = |side: usize| rows.land.lowest_organisation(hour, side).map_or_else(|| BLANK_VALUE.to_owned(), |low| format!("{} · {}", fixed5(low.value), short_day(low.hour)));
     pen.row(Key::of("battle row org low"), LOWEST_ORGANISATION, [low(0), low(1)]);
     pen.gap();
 }
@@ -931,9 +939,9 @@ fn reinforcements(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>,
         return;
     }
     let Some(rows) = rows else { return waiting(pen, rows_note(held).as_deref(), false) };
-    let committed = [0, 1].map(|side| rows.land.committed_ever(hour, side).map_or_else(|| DASH.to_owned(), |n| whole(n as i64)));
+    let committed = [0, 1].map(|side| rows.land.committed_ever(hour, side).map_or_else(|| BLANK_VALUE.to_owned(), |n| whole(n as i64)));
     pen.row(Key::of("battle row committed"), DIVISIONS_COMMITTED, committed);
-    let reserve = [0, 1].map(|side| rows.land.most_in_reserve(hour, side).map_or_else(|| DASH.to_owned(), |(n, _)| whole(n as i64)));
+    let reserve = [0, 1].map(|side| rows.land.most_in_reserve(hour, side).map_or_else(|| BLANK_VALUE.to_owned(), |(n, _)| whole(n as i64)));
     pen.row(Key::of("battle row reserve"), MOST_IN_RESERVE, reserve);
     let end = held.clock.as_ref().map_or(hour, |clock| clock.span().last).max(start + 1);
     let line = pen.c.battle_row_height;
@@ -974,7 +982,7 @@ fn tactics(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: 
         let shares = rows.land.tactic_shares(hour, side);
         let total: u32 = shares.iter().map(|share| share.hours).sum();
         if shares.is_empty() {
-            pen.note(Key::of(("battle tactic none", side as u8)), DASH);
+            pen.note(Key::of(("battle tactic none", side as u8)), BLANK_VALUE);
         }
         let shown = pen.shown_rows(Section::Tactics, side as u8, TACTIC_ROWS);
         for (at, share) in shares.iter().take(shown).enumerate() {
@@ -1018,7 +1026,7 @@ fn swatch(tokens: &Tokens, swatch: Swatch) -> RectStyle {
 
 fn weather(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i32) {
     let days = rows.map(|rows| rows.weather.days(hour)).unwrap_or_default();
-    let count = (!days.is_empty()).then(|| format!("{} {DAYS}", whole(days.len() as i64)));
+    let count = (!days.is_empty()).then(|| format!("{} {}", whole(days.len() as i64), if days.len() == 1 { DAY } else { DAYS }));
     if !pen.fold(Section::Weather, WEATHER, count, None, held.is_open(Section::Weather)) {
         return;
     }
@@ -1054,8 +1062,11 @@ fn weather(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: 
         }
         if pen.hovered(r) {
             let label = match &day.condition {
-                Ok(code) => codes.iter().find(|known| known.value == *code).map_or(DASH, |known| known.label).to_owned(),
-                Err(why) => why.clone(),
+                Ok(code) => codes.iter().find(|known| known.value == *code).map_or(BLANK_VALUE, |known| known.label).to_owned(),
+                Err(why) => {
+                    app_details::missing::met("Battle Weather", why, None);
+                    BLANK_VALUE.to_owned()
+                }
             };
             pen.card = Some(Card { anchor: r, icon: None, title: day_label(day.day), subtitle: None, lines: vec![Line::Pair(label, String::new())] });
         }
@@ -1080,10 +1091,7 @@ fn weather(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: 
         pen.put(Key::of(("battle weather label", at as u8)), &label, TypeRole::Body, ColourRole::TextSecondary, x + mark + pen.c.battle_dot_size, top, line, Align::Start, None);
         x += w;
     }
-    if missing > 0 {
-        let label = format!("{} {}", app_details::missing::NOT_RECORDED, missing);
-        pen.put(Key::of("battle weather missing"), &label, TypeRole::Body, ColourRole::TextTertiary, x, pen.y, line, Align::Start, None);
-    }
+    let _ = (missing, x);
     pen.y += line;
     pen.node(Key::of("battle weather"), egui::accesskit::Role::Group, WEATHER, Some(codes.iter().enumerate().filter(|(at, _)| counts[*at] > 0).map(|(at, code)| format!("{} {}", code.label, counts[at])).collect::<Vec<_>>().join(", ")), Rect::new(pen.x0, top, pen.x1, pen.y));
     pen.gap();
@@ -1095,7 +1103,7 @@ fn naval(pen: &mut Pen<'_, '_>, input: &Input<'_>) {
     let detail = match &held.naval_detail {
         DetailState::Ready(detail) => detail,
         DetailState::Wanted | DetailState::Loading => return waiting(pen, None, false),
-        DetailState::Missing(_) => return waiting(pen, Some(app_details::missing::NOT_RECORDED), false),
+        DetailState::Missing(_) => return waiting(pen, Some(app_details::missing::BLANK_VALUE), false),
         DetailState::Failed(why) => return waiting(pen, Some(&format!("{} {why}", app_details::details::naval_battle::DETAIL_UNREAD)), true),
     };
     let hour = input.hour;
@@ -1151,7 +1159,7 @@ fn ships_chart(pen: &mut Pen<'_, '_>, held: &Held, detail: &NavalBattleDetail, h
     playhead(pen, Section::Ships as u8, area, &plot, hour);
     if let Some(at) = hover_hour(pen, area, &plot, hour) {
         hover_line(pen, Section::Ships as u8, area, &plot, at);
-        let lines = (0..2).map(|side| Line::Pair([ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| DASH.to_owned(), |v| whole(v.round() as i64)))).collect();
+        let lines = (0..2).map(|side| Line::Side(side, [ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| BLANK_VALUE.to_owned(), |v| whole(v.round() as i64)))).collect();
         let x = x_of(area, &plot, f64::from(at));
         pen.card = Some(Card { anchor: Rect::new(x, area.y0, x + 1.0, area.y1), icon: None, title: format!("{} · {}", labels[usize::from(chosen)], hour_of(at)), subtitle: None, lines });
     }
@@ -1166,7 +1174,7 @@ fn lane_icon(lane: usize, c: &ChromeStyle) -> Option<Icon> {
 }
 
 fn lane_name(rows: &BattleRows, lane: usize) -> String {
-    rows.lane_names.get(lane).cloned().flatten().map_or_else(|| native_naval::battle_ships::LANE_KEYS.get(lane).map_or_else(|| DASH.to_owned(), |key| (*key).to_owned()), |name| title_words(&name))
+    rows.lane_names.get(lane).cloned().flatten().map_or_else(|| native_naval::battle_ships::LANE_KEYS.get(lane).map_or_else(|| BLANK_VALUE.to_owned(), |key| (*key).to_owned()), |name| title_words(&name))
 }
 
 fn damage_chart(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, names: &Names, hour: i32, start: i32) {
@@ -1248,7 +1256,7 @@ fn sources(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: 
     let Some(rows) = rows else { return waiting(pen, rows_note(held).as_deref(), false) };
     let latest = rows.naval.upto(hour).iter().rev().find_map(|held| held.sides.as_ref().ok().copied());
     let Some(sides) = latest else {
-        return pen.note(Key::of("battle sources none"), DASH);
+        return pen.note(Key::of("battle sources none"), BLANK_VALUE);
     };
     let most = (0..5).flat_map(|lane| [sides[0].received[lane], sides[1].received[lane]]).max().unwrap_or(1).max(1);
     let line = pen.c.battle_row_height;
@@ -1290,7 +1298,7 @@ fn hull(ship: &Ship, c: &ChromeStyle, large: bool) -> Option<Icon> {
 }
 
 fn ship_name(ship: &Ship) -> String {
-    ship.name.clone().unwrap_or_else(|| if ship.convoy { CONVOY.to_owned() } else { DASH.to_owned() })
+    ship.name.clone().unwrap_or_else(|| if ship.convoy { CONVOY.to_owned() } else { BLANK_VALUE.to_owned() })
 }
 
 fn ship_list(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i32, section: Section) {
@@ -1324,10 +1332,9 @@ fn ship_list(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour
             x += pen.c.battle_hull_width + pen.c.battle_dot_size;
             let name = ship_name(ship);
             let sub = if sunk {
-                let by = ship.sunk_by.clone().unwrap_or_else(|| DASH.to_owned());
-                format!("{} · {by}", ship.sunk.map_or_else(|| DASH.to_owned(), short_hour))
+                [ship.sunk.map(short_hour), ship.sunk_by.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ")
             } else {
-                ship.class.clone().unwrap_or_else(|| DASH.to_owned())
+                ship.class.clone().unwrap_or_else(|| BLANK_VALUE.to_owned())
             };
             let right_w = pen.c.battle_ship_right_width;
             pen.put(k.child("name"), &name, TypeRole::DataStrong, ColourRole::TextPrimary, x, top + line * pen.c.battle_list_name_top_ratio, line * pen.c.battle_list_name_ratio, Align::Start, Some((pen.x1 - right_w - x).max(0.0)));
@@ -1384,7 +1391,7 @@ fn mix_bar(pen: &mut Pen<'_, '_>, key: Key, ship: &Ship, rect: Rect) {
 
 fn ship_card(pen: &Pen<'_, '_>, rows: &BattleRows, ship: &Ship, side: usize, anchor: Rect) -> Card {
     let role = [ATTACKER, DEFENDER][side];
-    let subtitle = format!("{role} · {}", ship.class.clone().unwrap_or_else(|| DASH.to_owned()));
+    let subtitle = ship.class.as_ref().map_or_else(|| role.to_owned(), |class| format!("{role} · {class}"));
     let mut lines = Vec::new();
     if ship.sunk.is_some() {
         lines.push(Line::Pair(HIT_POINTS.to_owned(), SUNK.to_owned()));
@@ -1406,14 +1413,14 @@ fn ship_card(pen: &Pen<'_, '_>, rows: &BattleRows, ship: &Ship, side: usize, anc
         let most = from.first().map_or(1, |entry| entry.damage.max(1));
         for entry in from.into_iter().take(SOURCE_SHIPS) {
             let source = rows.naval.source(entry.source);
-            let name = source.map_or_else(|| DASH.to_owned(), ship_name);
+            let name = source.map_or_else(|| BLANK_VALUE.to_owned(), ship_name);
             let colour = source.map_or(pen.sides[1 - side], |source| pen.sides[usize::from(source.side.min(1))]);
             lines.push(Line::Bar { label: name, value: tenths(entry.damage), share: entry.damage as f32 / most as f32, colour, icon: source.and_then(|source| hull(source, pen.c, false)) });
         }
     }
     if let Some(by) = &ship.sunk_by {
         lines.push(Line::Rule);
-        lines.push(Line::Pair(SUNK_BY.to_owned(), ship.sunk.map_or_else(|| DASH.to_owned(), short_hour)));
+        lines.push(Line::Pair(SUNK_BY.to_owned(), ship.sunk.map_or_else(|| BLANK_VALUE.to_owned(), short_hour)));
         lines.push(Line::Pair(by.clone(), String::new()));
     }
     Card { anchor, icon: hull(ship, pen.c, true), title: ship_name(ship), subtitle: Some((subtitle, pen.sides[side])), lines }
@@ -1440,7 +1447,7 @@ fn fleet(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i3
     playhead(pen, Section::Fleet as u8, area, &plot, hour);
     if let Some(at) = hover_hour(pen, area, &plot, hour) {
         hover_line(pen, Section::Fleet as u8, area, &plot, at);
-        let lines = (0..2).map(|side| Line::Pair([ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| DASH.to_owned(), |v| format!("{}%", v.round() as i64)))).collect();
+        let lines = (0..2).map(|side| Line::Side(side, [ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| BLANK_VALUE.to_owned(), |v| widget_data::format::percent_text(v.round() as i64)))).collect();
         let x = x_of(area, &plot, f64::from(at));
         pen.card = Some(Card { anchor: Rect::new(x, area.y0, x + 1.0, area.y1), icon: None, title: format!("{} · {}", labels[usize::from(chosen)], hour_of(at)), subtitle: None, lines });
     }
@@ -1448,40 +1455,57 @@ fn fleet(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i3
     let (first, last) = (fought.first(), fought.last());
     let span = |share: fn(&native_naval::battle_ships::FleetSide) -> Option<i64>, side: usize| match (first.and_then(|s| share(&s[side])), last.and_then(|s| share(&s[side]))) {
         (Some(a), Some(b)) => format!("{} \u{2192} {}", percent(a), percent(b)),
-        _ => DASH.to_owned(),
+        _ => BLANK_VALUE.to_owned(),
     };
     pen.row(Key::of("battle row fleet org"), ORGANISATION, [span(|s| s.organisation_share(), 0), span(|s| s.organisation_share(), 1)]);
     pen.row(Key::of("battle row fleet str"), STRENGTH, [span(|s| s.strength(), 0), span(|s| s.strength(), 1)]);
-    let hp = |side: usize| last.map_or_else(|| DASH.to_owned(), |s| format!("{} / {}", fixed5(s[side].hit_points), fixed5(s[side].maximum)));
+    let hp = |side: usize| last.map_or_else(|| BLANK_VALUE.to_owned(), |s| format!("{} / {}", fixed5(s[side].hit_points), fixed5(s[side].maximum)));
     pen.row(Key::of("battle row fleet hp"), HIT_POINTS, [hp(0), hp(1)]);
     pen.gap();
 }
 
 fn draw_card(pen: &mut Pen<'_, '_>, card: &Card, pane: Rect) {
     let c = pen.c;
-    let width = c.battle_card_width.min(pane.width() - twice(c.battle_dot_size));
-    let pad = c.battle_card_pad;
+    let pad = c.tooltip_pad_x;
     let line = c.battle_row_height;
+    let marker = c.battle_mark_size + c.tooltip_mark_gap;
+    let flag = c.battle_flag_width + c.tooltip_mark_gap;
+    let measure = |label: &str, role| pen.text.width(label, &pen.tokens.type_scale.get(role));
+    let pair = |label: &str, value: &str| {
+        measure(label, TypeRole::Body) + if value.is_empty() { 0.0 } else { c.tooltip_value_gap + measure(value, TypeRole::DataStrong) }
+    };
+    let title = measure(&card.title, TypeRole::BodyStrong);
+    let subtitle = card.subtitle.as_ref().map_or(0.0, |(text, _)| marker + measure(text, TypeRole::Label));
+    let head_width = title.max(subtitle) + card.icon.as_ref().map_or(0.0, |icon| icon.width + c.battle_card_icon_gap);
+    let widest = card.lines.iter().map(|item| match item {
+        Line::Rule => 0.0,
+        Line::Heading(label) => measure(label, TypeRole::Label),
+        Line::Country(name, _) => flag + measure(name, TypeRole::Body),
+        Line::Pair(label, value) => pair(label, value),
+        Line::Side(_, label, value) => marker + pair(label, value),
+        Line::Bar { label, value, icon, .. } => pair(label, value) + icon.as_ref().map_or(0.0, |icon| icon.width + c.tooltip_mark_gap),
+    }).fold(head_width, f32::max);
+    let width = (widest.ceil() + twice(pad)).min(c.battle_card_width).min((pane.width() - twice(c.battle_dot_size)).max(0.0));
     let head = if card.icon.is_some() { c.battle_hull_large_height.max(twice(line)) } else if card.subtitle.is_some() { twice(line) } else { line };
     let body: f32 = card.lines.iter().map(|l| match l {
         Line::Rule => c.battle_dot_size,
-        Line::Bar { .. } => line + c.battle_bar_height,
+        Line::Bar { share, .. } if *share > 0.0 => line + c.battle_bar_height,
         _ => line,
     }).sum();
-    let height = twice(pad) + head + c.battle_dot_size + body;
+    let height = twice(c.tooltip_pad_y) + head + c.tooltip_row_gap + body;
     let room_above = card.anchor.y0 - pane.y0;
     let y = if room_above >= height + c.battle_dot_size { card.anchor.y0 - height - c.battle_dot_size } else { (card.anchor.y1 + c.battle_dot_size).min(pane.y1 - height).max(pane.y0) };
-    let px = pen.pointer.map_or(card.anchor.x0, |[x, _]| x);
-    let x = (px - half(width)).clamp(pane.x0 + c.battle_dot_size, (pane.x1 - width - c.battle_dot_size).max(pane.x0));
+    let x0 = pane.x0 + c.battle_dot_size;
+    let x = (card.anchor.centre().x - half(width)).clamp(x0, (pane.x1 - width - c.battle_dot_size).max(x0));
     let plate = Rect::new(x, y, x + width, y + height);
     let radius = pen.tokens.radius.get(c.overlay_radius);
-    let (fill, edge) = (pen.ink(c.overlay_plate), pen.ink(c.overlay_edge));
-    pen.b.rect(Key::of("battle card plate"), plate, &RectStyle::fill(fill).radius(radius).stroke(c.control_stroke, edge));
+    pen.b.rect(Key::of("battle card ground"), plate, &RectStyle::fill(pen.ink(ColourRole::SurfaceCanvas)).radius(radius));
+    crate::plate::plate(pen.b, Key::of("battle card plate"), plate, pen.tokens, radius, scene_style::FloatingSurface::Hover, true);
     let saved = (pen.x0, pen.x1, pen.view);
     pen.x0 = plate.x0 + pad;
     pen.x1 = plate.x1 - pad;
     pen.view = plate;
-    let mut top = plate.y0 + pad;
+    let mut top = plate.y0 + c.tooltip_pad_y;
     let mut tx = pen.x0;
     if let Some(icon) = &card.icon {
         pen.icon(Key::of("battle card icon"), icon, tx, top, head);
@@ -1493,9 +1517,9 @@ fn draw_card(pen: &mut Pen<'_, '_>, card: &Card, pane: Rect) {
         let mark = c.battle_mark_size;
         let sy = top + title_h;
         pen.b.rect(Key::of("battle card mark"), Rect::new(tx, sy + half(title_h - mark), tx + mark, sy + half(title_h + mark)), &RectStyle::fill(*colour).radius(pen.c.battle_mark_radius));
-        pen.put(Key::of("battle card subtitle"), subtitle, TypeRole::Label, c.overlay_quiet_ink, tx + mark + c.battle_dot_size, sy, title_h, Align::Start, Some((pen.x1 - tx - mark).max(0.0)));
+        pen.put(Key::of("battle card subtitle"), subtitle, TypeRole::Label, c.overlay_quiet_ink, tx + marker, sy, title_h, Align::Start, Some((pen.x1 - tx - marker).max(0.0)));
     }
-    top += head + c.battle_dot_size;
+    top += head + c.tooltip_row_gap;
     for (at, l) in card.lines.iter().enumerate() {
         let k = Key::of(("battle card line", at as u16));
         match l {
@@ -1508,27 +1532,42 @@ fn draw_card(pen: &mut Pen<'_, '_>, card: &Card, pane: Rect) {
                 pen.put(k, text, TypeRole::Label, c.overlay_quiet_ink, pen.x0, top, line, Align::Start, None);
                 top += line;
             }
-            Line::Pair(label, value) => {
+            Line::Country(name, handle) => {
+                if let Some(handle) = handle {
+                    let icon = Icon { handle: Arc::clone(handle), width: c.battle_flag_width, height: c.battle_flag_height, tinted: false };
+                    pen.icon(k.child("flag"), &icon, pen.x0, top, line);
+                }
+                pen.put(k, name, TypeRole::Body, c.overlay_ink, pen.x0 + flag, top, line, Align::Start, Some((pen.width() - flag).max(0.0)));
+                top += line;
+            }
+            Line::Pair(label, value) | Line::Side(_, label, value) => {
+                let mut lx = pen.x0;
+                if let Line::Side(side, ..) = l {
+                    let size = c.battle_mark_size;
+                    let rect = Rect::from_size(lx, top + half(line - size), size, size);
+                    pen.b.rect(k.child("side"), rect, &RectStyle::fill(pen.sides[*side]).radius(c.battle_mark_radius));
+                    lx += marker;
+                }
                 let negative = value == SUNK;
-                pen.put(k.child("v"), value, TypeRole::DataStrong, if negative { c.negative_ink } else { c.overlay_ink }, pen.x1, top, line, Align::End, None);
-                let room = pen.width() - pen.shape(value, TypeRole::DataStrong, None).width - c.battle_dot_size;
-                pen.put(k.child("l"), label, TypeRole::Body, c.overlay_quiet_ink, pen.x0, top, line, Align::Start, Some(room.max(0.0)));
+                let used = pen.put(k.child("v"), value, TypeRole::DataStrong, if negative { c.negative_ink } else { c.overlay_ink }, pen.x1, top, line, Align::End, Some((pen.x1 - lx).max(0.0)));
+                let room = pen.x1 - lx - used - if value.is_empty() { 0.0 } else { c.tooltip_value_gap };
+                pen.put(k.child("l"), label, TypeRole::Body, c.overlay_quiet_ink, lx, top, line, Align::Start, Some(room.max(0.0)));
                 top += line;
             }
             Line::Bar { label, value, share, colour, icon } => {
                 let mut lx = pen.x0;
                 if let Some(icon) = icon {
                     pen.icon(k.child("icon"), icon, lx, top, line);
-                    lx += icon.width + half(c.battle_dot_size);
+                    lx += icon.width + c.tooltip_mark_gap;
                 }
-                pen.put(k.child("v"), value, TypeRole::DataStrong, c.overlay_ink, pen.x1, top, line, Align::End, None);
-                pen.put(k.child("l"), label, TypeRole::Body, c.overlay_quiet_ink, lx, top, line, Align::Start, Some((pen.width() * c.battle_card_label_ratio).max(0.0)));
+                let used = pen.put(k.child("v"), value, TypeRole::DataStrong, c.overlay_ink, pen.x1, top, line, Align::End, Some((pen.x1 - lx).max(0.0)));
+                pen.put(k.child("l"), label, TypeRole::Body, c.overlay_quiet_ink, lx, top, line, Align::Start, Some((pen.x1 - lx - used - c.tooltip_value_gap).max(0.0)));
                 top += line;
                 if *share > 0.0 {
                     let bar = Rect::new(pen.x0, top, pen.x1, top + c.battle_bar_height - 1.0);
                     pen.bar(k.child("bar"), bar, *share, *colour, false);
+                    top += c.battle_bar_height;
                 }
-                top += c.battle_bar_height;
             }
         }
     }

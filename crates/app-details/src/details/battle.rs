@@ -21,9 +21,9 @@ pub const LAND: &str = native_land::battles_log_view::DETAIL;
 pub const NAVAL: &str = native_naval::battles_log_view::DETAIL;
 pub const SINKING: &str = native_naval::sinkings_log_view::DETAIL;
 pub const SIZE: (f32, f32) = (1080.0, 709.0);
-pub const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
-pub const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
-pub const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
+pub const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true };
+pub const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true };
+pub const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true };
 
 pub const DAY: i32 = 24;
 pub const PLAY_SECONDS: f64 = 12.0;
@@ -34,7 +34,7 @@ pub const SINKING_TITLE: &str = "Ship Sunk";
 pub const NOT_A_BATTLE: &str = "That row names no battle the window can open.";
 pub const MAP_OTHER_WINDOW: &str = "Showing In Another Battle Window";
 pub const MAP_WAITS: &str = "Campaign Map Loading";
-pub const MAP_PLACE: &str = crate::missing::LOCATION_UNKNOWN;
+pub const MAP_PLACE: &str = crate::missing::BLANK_VALUE;
 pub const BATTLE_TIME: &str = "Battle Time";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
@@ -47,7 +47,6 @@ pub const BATTLE_WINDOW: &str = "Battle Window";
 pub const ATTACKER_WON: &str = "Attacker Won";
 pub const DEFENDER_WON: &str = "Defender Won";
 pub const WITHIN_HOUR: &str = "Fought Within The Hour";
-pub const NO_GAME_WINDOW: &str = "The game began and ended this battle within the hour, so it has no battle window to show.";
 pub const NOT_A_LOG: &str = "The battle links were not read as a log";
 pub const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
 pub const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
@@ -305,8 +304,8 @@ pub const NO_ANSWER: &str = "The recording gave no answer for this battle's log"
 pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
     let instance = descriptor.instance(descriptor.defaults());
     let limit = ask.limit;
-    let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter, shallow: false };
-    let request = dashboard_live::Request { source: 0, hour, generation: 0, serial: 0, window: Some(views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) }) };
+    let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter, shallow: false, feed_kinds: None, sift: Default::default() };
+    let request = dashboard_live::Request { source: 0, hour, generation: 0, stretch: 0, serial: 0, window: Some(views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) }) };
     let wanted = dashboard_live::Wanted::of([request.serial]);
     let delivery = logs.deliver(&[(instance, request)], &wanted).into_iter().next().ok_or(NO_ANSWER)?;
     match delivery.found {
@@ -906,14 +905,12 @@ impl Held {
     pub fn battle_note(&self) -> Option<String> {
         let selection = match &self.link {
             Link::Wanted | Link::Asked => return Some(crate::missing::BUSY.into()),
-            Link::Refused(why) => return Some(why.clone()),
+            Link::Refused(_) => return Some(crate::missing::BLANK_VALUE.into()),
             Link::Ready(selection) => selection,
         };
-        let Some(hour) = self.shown_hour() else { return Some(crate::missing::NOT_RECORDED.into()) };
+        let Some(hour) = self.shown_hour() else { return Some(crate::missing::BLANK_VALUE.into()) };
         match selection.battle_tab_refusal(hour) {
-            Some(_) if selection.within_hour => Some(NO_GAME_WINDOW.to_owned()),
-            Some(_) if selection.selection_at(hour).is_err() => Some(crate::missing::HOUR_MISSING.to_owned()),
-            Some(_) => Some(crate::missing::NOT_RECORDED.to_owned()),
+            Some(_) => Some(crate::missing::BLANK_VALUE.to_owned()),
             None => self.note.clone(),
         }
     }
@@ -921,7 +918,7 @@ impl Held {
     pub fn hour_text(&self, hour: i32) -> String {
         let date = widget_data::date::format_date_time(hour);
         if in_gap(&self.gaps, hour) {
-            format!("{date} · {}", crate::missing::RECORDING_GAP)
+            format!("{date} · {}", widget_data::body::STATE_NOT_RECORDED)
         } else if self.selection().is_some_and(|selection| selection.within_hour) {
             format!("{date} · {WITHIN_HOUR}")
         } else {
@@ -1554,6 +1551,12 @@ impl Battles {
         Ok(())
     }
 
+    pub fn scrollbar(&self, id: DetailId, styles: &scene_style::FamilyStyles) -> Option<widget_core::list::Rail> {
+        let held = self.held.get(&id).filter(|held| held.overflow.is_none())?;
+        let laid = held.laid.as_ref()?;
+        widget_core::list::Rail::inset_down(laid.pane?.translate(held.rect.x0, held.rect.y0), held.scroll, laid.content_height, styles)
+    }
+
     pub fn at(&self, details: &Details, px: [f32; 2]) -> Option<(usize, DetailId, Hit)> {
         details.windows().iter().enumerate().rev().find_map(|(index, window)| {
             let held = self.held.get(&window.id)?;
@@ -1832,7 +1835,7 @@ mod tests {
         let branch = opened.recording.branches[0].id;
         let logs = opened.native.live(branch).unwrap();
         for kind in [BattleKind::Land, BattleKind::Naval] {
-            let page = read_log(&logs, links(kind), 10, Ask { offset: 0, limit: 50, filter: None }).unwrap_or_else(|why| panic!("{kind:?}: the battle log is read through the reader: {why}"));
+            let page = read_log(&logs, links(kind), 10, Ask { offset: 0, limit: 50, filter: None, sift: Default::default() }).unwrap_or_else(|why| panic!("{kind:?}: the battle log is read through the reader: {why}"));
             assert_eq!((page.hour, page.total, page.rows.len()), (10, 0, 0), "{kind:?}: the campaign records no battle");
             let gaps = format!("{:?}", page.gaps);
             assert!(gaps.contains("not available") && gaps.contains("first: 0, last: 10"), "{kind:?}: hours without recorded combats are named, never an empty log: {gaps}");
@@ -1867,9 +1870,9 @@ mod tests {
         assert_eq!(held.gaps, vec![HourSpan { first: 111, last: 115 }], "the hour the battle ended is its end, not a gap");
         held.clock.as_mut().unwrap().seek(113.0);
         assert!(in_gap(&held.gaps, 113));
-        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::HOUR_MISSING));
+        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::BLANK_VALUE));
         assert!(!held.wants_view(), "no read is asked for an hour the battle was not recorded");
-        assert_eq!(held.hour_text(113), format!("{} · {}", widget_data::date::format_date_time(113), crate::missing::RECORDING_GAP));
+        assert_eq!(held.hour_text(113), format!("{} · {}", widget_data::date::format_date_time(113), widget_data::body::STATE_NOT_RECORDED));
         assert_eq!(held.hour_text(131), widget_data::date::format_date_time(131));
         held.clock.as_mut().unwrap().seek(120.0);
         assert!(held.wants_view());
@@ -1881,7 +1884,7 @@ mod tests {
     }
 
     #[test]
-    fn a_battle_fought_within_the_hour_says_so_and_asks_for_no_hour_it_never_had() {
+    fn a_battle_fought_within_the_hour_says_so_and_asks_for_no_hour_it_never_had_and_never_why() {
         let mut chosen = selection(BattleKind::Land);
         chosen.live_spans = Vec::new();
         chosen.start_hour = 131;
@@ -1893,12 +1896,12 @@ mod tests {
         held.linked(Ok(chosen.clone()));
         assert!(held.gaps.is_empty(), "the recording read the battle's only hour and the one before it");
         assert_eq!(held.hour_text(131), format!("{} · {WITHIN_HOUR}", widget_data::date::format_date_time(131)));
-        assert_eq!(held.battle_note().as_deref(), Some(NO_GAME_WINDOW), "the game area says why the game has no window, never that data is missing");
+        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::BLANK_VALUE), "the game area has no window to show and says nothing about why");
         assert!(!held.wants_view());
         chosen.within_hour = false;
         held.linked(Ok(chosen));
         assert_eq!(held.gaps, vec![HourSpan { first: 131, last: 131 }], "a result after an hour the recording did not read is not known to be short");
-        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::HOUR_MISSING));
+        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::BLANK_VALUE));
     }
 
     #[test]

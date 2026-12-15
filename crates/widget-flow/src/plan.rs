@@ -44,6 +44,7 @@ pub struct Plan {
     pub entries: Vec<Entry>,
     pub links: Vec<Link>,
     pub unsure: Vec<(Side, Reason)>,
+    pub cut: Option<u32>,
 }
 
 impl Plan {
@@ -79,7 +80,7 @@ fn unread_edge(m: &FlowModel, cols: &Cols, ix: &Index, i: usize, side: Side) -> 
     })
 }
 
-fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side, limit: usize, top: Option<u32>) -> (Vec<Entry>, Option<Reason>) {
+fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side, limit: usize, top: Option<u32>, opened: u16) -> (Vec<Entry>, Option<Reason>, Option<usize>) {
     let t = &m.nodes;
     let mut ranked: Vec<(usize, Fixed, Option<Reason>)> = Vec::new();
     let mut held: Vec<usize> = Vec::new();
@@ -109,8 +110,8 @@ fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side,
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| key(a.0).as_str().cmp(key(b.0).as_str())));
     held.sort_by(|a, b| key(*a).as_str().cmp(key(*b).as_str()));
     let figure = |i: usize| &reads[i].figure;
-    let placed = if top.is_some() && !ranks_zero(Direction::Descending, ranked.iter().map(|r| figure(r.0))) { ranked.iter().take_while(|r| holds_place([figure(r.0)])).count() } else { ranked.len() };
-    let keep_with = |reserved: usize| {
+    let keep_of = |ranked: &[(usize, Fixed, Option<Reason>)], reserved: usize| {
+        let placed = if top.is_some() && !ranks_zero(Direction::Descending, ranked.iter().map(|r| figure(r.0))) { ranked.iter().take_while(|r| holds_place([figure(r.0)])).count() } else { ranked.len() };
         let limit = limit.saturating_sub(reserved).max(1);
         let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() };
         match (top, &unread) {
@@ -118,31 +119,49 @@ fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side,
             _ => shown,
         }
     };
-    let mut keep = keep_with(held.len());
-    if ranked[keep..].iter().any(|(i, _, _)| pinned(*i)) {
-        keep = keep_with(held.len() + ranked.iter().filter(|(i, _, _)| pinned(*i)).count());
+    let kept = |ranked: &[(usize, Fixed, Option<Reason>)], held: usize| {
+        let keep = keep_of(ranked, held);
+        if ranked[keep..].iter().any(|(i, _, _)| pinned(*i)) { keep_of(ranked, held + ranked.iter().filter(|(i, _, _)| pinned(*i)).count()) } else { keep }
+    };
+    for _ in 0..opened {
+        let keep = kept(&ranked, held.len());
+        let folded: Vec<(usize, Fixed, Option<Reason>)> = ranked[keep..].iter().filter(|(i, _, _)| !pinned(*i)).cloned().collect();
+        if folded.is_empty() {
+            break;
+        }
+        ranked = folded;
+        held.clear();
     }
+    let keep = kept(&ranked, held.len());
     let unsure = (keep < ranked.len()).then(|| unread.clone().or_else(|| ranked[keep..].iter().find_map(|(_, _, b)| b.clone()))).flatten();
     let alone = |i: usize| Entry { end: End::Node(key(i).clone()), side, members: vec![key(i).clone()] };
     let (added, folded): (Vec<usize>, Vec<usize>) = ranked[keep..].iter().map(|(i, _, _)| *i).partition(|&i| pinned(i));
     let mut entries: Vec<Entry> = ranked[..keep].iter().map(|(i, _, _)| alone(*i)).chain(added.into_iter().map(alone)).collect();
+    let cut = (!folded.is_empty() && opened == 0).then_some(keep);
     if !folded.is_empty() {
         entries.push(Entry { end: End::Others(side), side, members: folded.into_iter().map(|i| key(i).clone()).collect() });
     }
     entries.extend(held.into_iter().map(alone));
-    (entries, unsure)
+    (entries, unsure, cut)
 }
 
-pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: usize, top: Option<u32>) -> Plan {
+pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: usize, top: Option<u32>, opened: Option<(Side, u16)>) -> Plan {
     let mut unsure = Vec::new();
-    let (mut entries, why) = lane(m, cols, ix, reads, Side::Left, limit, top);
+    let pages = |side: Side| opened.filter(|(open, _)| *open == side).map_or(0, |(_, pages)| pages);
+    let (mut entries, why, left_cut) = lane(m, cols, ix, reads, Side::Left, limit, top, pages(Side::Left));
     unsure.extend(why.map(|r| (Side::Left, r)));
     if m.spec.0.form == Form::Centred {
-        entries.extend(lane(m, cols, ix, reads, Side::Centre, usize::MAX, None).0);
+        entries.extend(lane(m, cols, ix, reads, Side::Centre, usize::MAX, None, 0).0);
     }
-    let (right, why) = lane(m, cols, ix, reads, Side::Right, limit, top);
+    let (right, why, right_cut) = lane(m, cols, ix, reads, Side::Right, limit, top, pages(Side::Right));
     entries.extend(right);
     unsure.extend(why.map(|r| (Side::Right, r)));
+    let cut = left_cut.max(right_cut).and_then(|n| u32::try_from(n).ok());
+    let links = linked(m, cols, &entries);
+    Plan { entries, links, unsure, cut }
+}
+
+fn linked(m: &FlowModel, cols: &Cols, entries: &[Entry]) -> Vec<Link> {
     let mut of: HashMap<&RowKey, usize> = HashMap::new();
     for (p, e) in entries.iter().enumerate() {
         for k in &e.members {
@@ -162,7 +181,42 @@ pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: 
         Some(c) => (x.at.1 != c).cmp(&(y.at.1 != c)).then_with(|| if x.at.1 == c { x.at.0.cmp(&y.at.0) } else { x.at.1.cmp(&y.at.1) }),
         None => x.at.1.cmp(&y.at.1).then_with(|| x.at.0.cmp(&y.at.0)),
     });
-    Plan { entries, links, unsure }
+    links
+}
+
+pub fn ends_of(plan: &Plan) -> Vec<End> {
+    plan.entries.iter().map(|e| e.end.clone()).collect()
+}
+
+fn same_set(a: &[End], b: &[End]) -> bool {
+    let sorted = |ends: &[End]| {
+        let mut ends = ends.to_vec();
+        ends.sort_unstable();
+        ends
+    };
+    a.len() == b.len() && sorted(a) == sorted(b)
+}
+
+pub fn in_order(plan: Plan, order: &[End], m: &FlowModel, cols: &Cols) -> Plan {
+    if plan.entries.iter().map(|e| &e.end).eq(order.iter()) || !same_set(&ends_of(&plan), order) {
+        return plan;
+    }
+    let rank: HashMap<&End, usize> = order.iter().enumerate().map(|(i, e)| (e, i)).collect();
+    let mut entries = plan.entries;
+    entries.sort_by_key(|e| rank.get(&e.end).copied().unwrap_or(usize::MAX));
+    Plan { links: linked(m, cols, &entries), entries, ..plan }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Order {
+    pub ends: Vec<End>,
+}
+
+pub fn settled_order(was: Option<&Order>, natural: &[End], playing: bool) -> Order {
+    match was.filter(|o| playing && same_set(&o.ends, natural)) {
+        Some(was) => was.clone(),
+        None => Order { ends: natural.to_vec() },
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1813,6 +1813,7 @@ fn clock(hour: i32, signal: i64) -> Clock {
         campaign_id: Owned::default(),
         speed: 4,
         tick_busy: 0,
+        start: None,
     }
 }
 

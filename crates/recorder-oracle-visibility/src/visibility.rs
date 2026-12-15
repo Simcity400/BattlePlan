@@ -4,15 +4,6 @@ use std::{
     io,
 };
 
-use engine_native_parts::{
-    cair_base_access_relation,
-    cattache_relation,
-    cdocking_rights_relation,
-    cmilitary_access_relation,
-    coffer_air_base_access_relation,
-    coffer_docking_rights_relation,
-    coffer_military_access_relation,
-};
 use content_reader_save::Save;
 use replay_data::{rows::RelationLinkRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -63,20 +54,23 @@ pub fn compare_links(
 ) -> io::Result<()> {
     let rows = complete::<tables::RelationLinks>(frame)?;
     compare_transport_subject_access(frame, rows, report);
-    let spelling = |token: u32| {
-        tokens.get(&token).copied().ok_or_else(|| {
+    let spelling = |token: engine_reference_values::fixed_tokens::FixedToken| {
+        let spelling = tokens.get(&token.id()).copied().ok_or_else(|| {
             invalid(format!(
-                "the recorded lexical dictionary has no spelling for relation type {token:#x}"
+                "the recorded lexical dictionary has no spelling for relation type {:#x}",
+                token.id()
             ))
-        })
+        })?;
+        token.verify(spelling).map_err(invalid)?;
+        Ok::<_, io::Error>(spelling)
     };
-    let attache = spelling(cattache_relation::TYPE)?;
-    let air = spelling(cair_base_access_relation::TYPE)?;
-    let offered_air = spelling(coffer_air_base_access_relation::TYPE)?;
-    let access = spelling(cmilitary_access_relation::TYPE)?;
-    let offered_access = spelling(coffer_military_access_relation::TYPE)?;
-    let docking = spelling(cdocking_rights_relation::TYPE)?;
-    let offered_docking = spelling(coffer_docking_rights_relation::TYPE)?;
+    let attache = spelling(engine_reference_values::fixed_tokens::FixedToken::AttacheRelation)?;
+    let air = spelling(engine_reference_values::fixed_tokens::FixedToken::AirBaseAccessRelation)?;
+    let offered_air = spelling(engine_reference_values::fixed_tokens::FixedToken::OfferAirBaseAccessRelation)?;
+    let access = spelling(engine_reference_values::fixed_tokens::FixedToken::MilitaryAccessRelation)?;
+    let offered_access = spelling(engine_reference_values::fixed_tokens::FixedToken::OfferMilitaryAccessRelation)?;
+    let docking = spelling(engine_reference_values::fixed_tokens::FixedToken::DockingRightsRelation)?;
+    let offered_docking = spelling(engine_reference_values::fixed_tokens::FixedToken::OfferDockingRightsRelation)?;
     let mut expected: BTreeMap<(&[u8], &[u8]), u8> = BTreeMap::new();
     for relation in &save.relation_tuples {
         let kind = relation.kind.as_slice();

@@ -21,12 +21,6 @@ pub struct Marks<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoticePress {
-    Action,
-    Dismiss,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusPress {
     Press(kit_ui::Press),
     Dismiss,
@@ -143,12 +137,6 @@ impl<'u> Menu<'u> {
 
     pub fn filler(&mut self) {
         self.add(grow(Style::default()), Kind::Box);
-    }
-
-    pub fn style_last(&mut self, f: impl FnOnce(&mut Style)) {
-        if let Some(node) = self.nodes.last_mut() {
-            f(&mut node.style);
-        }
     }
 
     pub fn prev_rect(&self, key: Id) -> Option<egui::Rect> {
@@ -269,13 +257,7 @@ impl<'u> Menu<'u> {
         let sense = if self.quiet > 0 { Sense::hover() } else { sense };
         let at = self.put(id, style, Kind::Hit { id, look, live: Live::default() });
         let response = self.interact(id, sense);
-        let live = Live {
-            hovered: response.hovered(),
-            pressed: response.is_pointer_button_down_on(),
-            focused: chrome_controls::focus::ring(&response),
-            lit: false,
-            dim: !sense.senses_click() && !sense.senses_drag(),
-        };
+        let live = Live::from_response(&response, !sense.senses_click() && !sense.senses_drag());
         if let Kind::Hit { live: held, .. } = &mut self.nodes[at].kind {
             *held = live;
         }
@@ -293,6 +275,25 @@ impl<'u> Menu<'u> {
         let rect = self.shown_rect(key);
         let response = self.surface().interact(rect, key, Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+        if response.layer_id.order != egui::Order::Tooltip && response.hovered() && self.clipped_label(&self.nodes[at]).is_some() {
+            kit_ui::on_hover_tooltip(response, &self.kit, text, true);
+        }
+    }
+
+    fn clipped_label<'a>(&self, node: &'a Node) -> Option<&'a str> {
+        let Kind::Text { text, role, lines: Lines::One, .. } = &node.kind else { return None };
+        let placed = self.prev.get(node.key)?;
+        (self.width(text, *role) > placed.rect.width().ceil()).then_some(text.as_str())
+    }
+
+    pub(super) fn reveal_label(&self, response: Response) -> Response {
+        if response.layer_id.order != egui::Order::Tooltip
+            && (response.hovered() || response.has_focus())
+            && let Some(text) = self.nodes.iter().rev().take_while(|node| node.key != response.id).find_map(|node| self.clipped_label(node))
+        {
+            return kit_ui::reason_tip(response, &self.kit, text);
+        }
+        response
     }
 
     pub fn light(&mut self, id: Id, lit: bool) {
@@ -312,7 +313,15 @@ impl<'u> Menu<'u> {
     }
 
     pub fn wrapped(&mut self, text: &str, role: TypeRole, ink: ColourRole) {
-        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(usize::MAX), dim: self.quiet > 0 });
+        self.lines(text, role, ink, usize::MAX);
+    }
+
+    pub fn lines(&mut self, text: &str, role: TypeRole, ink: ColourRole, most: usize) {
+        self.multiline(text, role, ink, Lines::Wrap(most));
+    }
+
+    pub fn multiline(&mut self, text: &str, role: TypeRole, ink: ColourRole, lines: Lines) {
+        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines, dim: self.quiet > 0 });
         self.speak(at, text);
     }
 
@@ -377,10 +386,6 @@ impl<'u> Menu<'u> {
         self.add(Style { position: Position::Absolute, ..Default::default() }, Kind::Span { from, to, height, role, round });
     }
 
-    pub fn text_at(&mut self, text: &str, role: TypeRole, ink: ColourRole, left: f32) {
-        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(left), right: auto(), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: false });
-    }
-
     pub fn rule(&mut self) {
         let c = &self.kit.c;
         let (stroke, pad, inset) = (self.kit.hairline(), c.menu_separator_pad_y, c.menu_separator_inset_x);
@@ -391,6 +396,9 @@ impl<'u> Menu<'u> {
     }
 
     pub fn separator(&mut self) {
+        if self.nodes.last().is_some_and(|node| node.parent == self.stack.last().copied() && matches!(node.kind, Kind::Rule)) {
+            return;
+        }
         self.rule();
     }
 
@@ -476,33 +484,6 @@ impl<'u> Menu<'u> {
         })
     }
 
-    pub fn notice_row(&mut self, id: Id, tone: kit_ui::Severity, text: &str, action: Option<&str>, dismissible: bool) -> Option<NoticePress> {
-        let spacing = self.kit.menu;
-        let c = self.kit.c;
-        let ink = match tone {
-            kit_ui::Severity::Warning => c.warning_mark,
-            kit_ui::Severity::Error => c.negative_ink,
-        };
-        let mut pressed = None;
-        self.boxed(Style { padding: pad(spacing.pad_x, spacing.pad_y), align_items: AlignItems::FLEX_START, ..row(spacing.gap) }, |m| {
-            m.icon(Icon::Alert, spacing.icon, ink, false);
-            m.boxed(grow(column(c.menu_item_gap)), |m| {
-                m.said(text, TypeRole::Body, c.overlay_ink, egui::accesskit::Role::Alert);
-                if let Some(action) = action {
-                    m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..row(0.0) }, |m| {
-                        if m.button_as(id.with("action"), ButtonKind::Secondary, ButtonSize::Small, None, action, true).clicked() {
-                            pressed = Some(NoticePress::Action);
-                        }
-                    });
-                }
-            });
-            if dismissible && m.icon_button(id.with("dismiss"), Icon::Close, crate::chrome::DISMISS, false, chrome_controls::Availability::Open).clicked() {
-                pressed = Some(NoticePress::Dismiss);
-            }
-        });
-        pressed
-    }
-
     pub fn status(&mut self, id: Id, shown: &kit_ui::Status<'_>) -> Option<kit_ui::Press> {
         match self.status_row(id, shown, false) {
             Some(StatusPress::Press(press)) => Some(press),
@@ -520,23 +501,33 @@ impl<'u> Menu<'u> {
         };
         let mut pressed = None;
         let spacing = self.kit.menu;
-        self.boxed(Style { padding: pad(spacing.pad_x, spacing.pad_y), align_items: AlignItems::FLEX_START, ..row(spacing.gap) }, |m| {
+        let busy = shown.tone == StatusTone::Busy;
+        let align_items = if busy { AlignItems::CENTER } else { AlignItems::FLEX_START };
+        self.boxed(Style { padding: pad(spacing.pad_x, spacing.pad_y), align_items, ..row(spacing.gap) }, |m| {
             if let Some(ink) = mark {
                 m.icon(Icon::Alert, spacing.icon, ink, false);
+            } else if busy {
+                m.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Spinner { reduced: m.kit.reduced });
+                if !m.kit.reduced {
+                    m.ctx().request_repaint();
+                }
             }
             m.boxed(grow(column(c.menu_item_gap)), |m| {
                 let sense = if shown.reason.is_some() { Sense::hover() | Sense::focusable_noninteractive() } else { Sense::hover() };
                 let (title, ()) = m.hit(id.with("title"), Look::Bare, sense, Style { align_items: AlignItems::BASELINE, ..row(spacing.gap) }, |m, _| {
-                    m.text(shown.title, TypeRole::BodyStrong, c.overlay_ink);
+                    m.label(shown.title, TypeRole::BodyStrong, c.overlay_ink, false);
                     if let Some(quantity) = shown.quantity {
                         m.text(quantity, TypeRole::Label, c.overlay_quiet_ink);
                     }
                 });
                 let spoken = shown.spoken();
                 title.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, spoken.as_str()));
-                let alert = shown.tone == StatusTone::Error;
                 m.ctx().accesskit_node_builder(title.id, |node| {
-                    node.set_role(if alert { egui::accesskit::Role::Alert } else { egui::accesskit::Role::Status });
+                    node.set_role(match shown.tone {
+                        StatusTone::Error => egui::accesskit::Role::Alert,
+                        StatusTone::Busy => egui::accesskit::Role::ProgressIndicator,
+                        StatusTone::Warning | StatusTone::Quiet => egui::accesskit::Role::Status,
+                    });
                     node.set_label(spoken.as_str());
                     if let Some(reason) = shown.reason {
                         node.set_description(reason);
@@ -570,23 +561,21 @@ impl<'u> Menu<'u> {
         pressed
     }
 
-    pub fn accent_note(&mut self, icon: Icon, text: &str) {
-        let spacing = self.kit.menu;
-        let c = self.kit.c;
-        let radius = self.kit.tokens.radius.get(c.control_radius);
-        let at = self.add(Style { padding: pad(c.settings_row_pad_x, c.settings_row_pad_y), ..row(c.notice_gap) }, Kind::Plate { fill: Some((c.placeholder_band, 1.0)), line: Some((c.guide_line, c.edit_line_opacity)), width: c.control_stroke, radius });
-        self.inside(at, |m| {
-            m.icon(icon, spacing.icon, c.guide_line, false);
-            m.boxed(grow(column(0.0)), |m| m.wrapped(text, TypeRole::Body, c.overlay_ink));
-        });
-    }
-
     pub fn reveal_key(&mut self, key: Id) -> bool {
         let Some(scroll) = self.scrolls.last().copied() else { return true };
         let (Some(placed), Some(view)) = (self.prev.get(key), self.prev.scroll(scroll)) else { return false };
         let rect = placed.rect;
         let centred = view.offset + f32::midpoint(rect.y0 + rect.y1, 0.0) - f32::midpoint(view.view.y0 + view.view.y1, 0.0);
         set_offset(&self.ctx(), scroll, centred.clamp(0.0, (view.content - view.view.height()).max(0.0)));
+        self.ctx().request_repaint();
+        true
+    }
+
+    pub fn reveal_top(&mut self, key: Id) -> bool {
+        let Some(scroll) = self.scrolls.last().copied() else { return true };
+        let (Some(placed), Some(view)) = (self.prev.get(key), self.prev.scroll(scroll)) else { return false };
+        let top = view.offset + placed.rect.y0 - view.view.y0;
+        set_offset(&self.ctx(), scroll, top.clamp(0.0, (view.content - view.view.height()).max(0.0)));
         self.ctx().request_repaint();
         true
     }

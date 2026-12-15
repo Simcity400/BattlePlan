@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -246,8 +245,8 @@ impl Fold for Elections {
             }
         }
         let next_refusal = (!counters.complete()).then(|| counters.refusal());
-        let refusal_changed = next_refusal != self.counters_refusal;
-        self.counters_refusal = next_refusal;
+        let refusal_changed = next_refusal.as_ref().map(|m| m.as_str()) != self.counters_refusal.as_deref();
+        self.counters_refusal = next_refusal.map(String::from);
         if counters.whole || counters.moved || counters.rewitnessed() {
             self.owned = counters
                 .rows()
@@ -277,12 +276,12 @@ impl Fold for Elections {
         if refusal_changed {
             all = true;
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!politics.complete()).then(|| politics.refused("Politics are")));
+        let why = holding.refused().cloned().or_else(|| (!politics.complete()).then(|| politics.refused("Politics are")));
         if let Some(why) = why {
             if !self.refused || politics.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
                 self.unplaced = None;
             }
@@ -314,7 +313,7 @@ impl Fold for Elections {
         *self = Elections::new();
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

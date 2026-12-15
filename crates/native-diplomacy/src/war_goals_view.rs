@@ -5,7 +5,7 @@ use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_models::card::{CardBuilder, CardModel, StateMark};
-use widget_data::date::format_day;
+use widget_data::date::{format_day, format_game_day};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Fixed, Format, TextValue, Value};
 
@@ -23,6 +23,16 @@ pub const NO_COMPLETION_DATE: &str = "No completion date";
 
 pub const HELD_SECTION: &str = "held";
 pub const JUSTIFYING_SECTION: &str = "justifying";
+pub const USED_SECTION: &str = "used";
+pub const EXPIRED_SECTION: &str = "expired";
+
+fn section_of(shown: GoalState) -> (u8, &'static str, &'static str) {
+    match shown {
+        GoalState::InUse => (1, USED_SECTION, "Used"),
+        GoalState::Expired => (2, EXPIRED_SECTION, "Expired"),
+        GoalState::AtWar | GoalState::Ready | GoalState::Unknown => (0, HELD_SECTION, "Held"),
+    }
+}
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &WAR_GOALS, params: &[] }, LABELS];
@@ -91,10 +101,6 @@ fn missing(why: &str) -> TextValue {
     TextValue::NotRecorded(reason(why))
 }
 
-pub fn days_left(completion: i32, hour: i32) -> i64 {
-    (i64::from(completion) - i64::from(hour)).max(0).saturating_add(23) / 24
-}
-
 fn state_of(row: &[Cell], c: &Columns, hour: i32) -> (GoalState, Option<String>) {
     let war = value(&row[c.at_war]);
     let at_war = match whole(&war) {
@@ -130,13 +136,18 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
             goals.push((shown, why, key, row));
         }
     }
-    goals.sort_by_key(|(shown, ..)| *shown);
+    goals.sort_by_key(|(shown, ..)| (section_of(*shown).0, *shown));
     let mut builder = CardBuilder::new(hour, "Justified", Format::Integer);
     builder.strong_titles().meter_figure(widget_models::meter::Figure::OfMax);
-    if !goals.is_empty() {
-        builder.section(HELD_SECTION, known("Held")).tally(known(&goals.len().to_string()));
-    }
+    let counts: Vec<u8> = goals.iter().map(|(shown, ..)| section_of(*shown).0).collect();
+    let mut opened = None;
     for (shown, why, key, row) in goals {
+        let (rank, section, label) = section_of(shown);
+        if opened != Some(rank) {
+            opened = Some(rank);
+            let count = counts.iter().filter(|&&other| other == rank).count();
+            builder.section(section, known(label)).tally(known(&count.to_string()));
+        }
         let item = decorate(builder.item(key, title(row, &c)), row, &c);
         let expires = value(&row[c.expires]);
         let expiry = whole(&expires).ok().and_then(|hour| i32::try_from(hour).ok());
@@ -151,7 +162,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         match shown {
             GoalState::AtWar => item.state(StateMark::Running, known("At War")),
             GoalState::Ready => item.state(StateMark::Waiting, known("Ready")),
-            GoalState::InUse => item.state(StateMark::Running, known("In Use")),
+            GoalState::InUse => item.state(StateMark::Ended, known("Used")),
             GoalState::Expired => item.state(StateMark::Ended, known("Expired")),
             GoalState::Unknown => item,
         };
@@ -166,7 +177,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         let completion = whole(&completes).ok().and_then(|hour| i32::try_from(hour).ok());
         let item = decorate(builder.item(key, title(row, &c)), row, &c).meter(paid, cost);
         let item = match (&paused, completion) {
-            (Ok(0), Some(completion)) => item.figure("Due", known(&format!("Due {}", format_day(due(completion, hour))))),
+            (Ok(0), Some(completion)) => item.figure_led("Due", known(&format_game_day(completion))),
             (Ok(0), None) if matches!(completes, Value::NotApplicable(_)) => item.figure("Due", known(NO_COMPLETION_DATE)),
             (Ok(0), None) => item.figure("Due", missing(COST_NOT_RECORDED)),
             (Ok(_), _) => item,
@@ -179,14 +190,9 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         };
     }
     if rows.is_empty() {
-        builder.list("none", None, Vec::new(), known(NONE));
+        builder.empty(NONE);
     }
     builder.build().map_err(views::not_built)
-}
-
-fn due(completion: i32, hour: i32) -> i32 {
-    let days = days_left(completion, hour).saturating_mul(24);
-    hour.saturating_add(i32::try_from(days).unwrap_or(i32::MAX))
 }
 
 pub fn paid(progress: &Value, cost: &Value) -> (Value, Value) {
@@ -293,8 +299,8 @@ mod tests {
 
         let owner = baked.card(Some("KQA"), 0).unwrap();
         let keys: Vec<&str> = owner.rows.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(keys, [HELD_SECTION, "KQA#0/goal/1", "KQA#0/goal/0", "KQA#0/goal/2"], "held goals sit under their section, a goal at war before a ready one");
-        assert_eq!(words(&owner, HELD_SECTION, col::COUNT).as_deref(), Some("3"));
+        assert_eq!(keys, [HELD_SECTION, "KQA#0/goal/1", "KQA#0/goal/0", USED_SECTION, "KQA#0/goal/2"], "goals sit under their state's section, a goal at war before a ready one, a used goal under Used");
+        assert_eq!((words(&owner, HELD_SECTION, col::COUNT).as_deref(), words(&owner, USED_SECTION, col::COUNT).as_deref()), (Some("2"), Some("1")), "each section counts its own goals, so a used goal is never counted as held");
         assert_eq!(mark(&owner, "KQA#0/goal/1"), Some(StateMark::Running));
         assert_eq!(words(&owner, "KQA#0/goal/1", col::STATE).as_deref(), Some("At War"));
         assert_eq!(words(&owner, "KQA#0/goal/1", col::TITLE).as_deref(), Some("Qarn Union binds Zedland"), "a kind whose name takes the actor and target is filled with both");
@@ -323,14 +329,20 @@ mod tests {
         assert!(matches!(paid(&ten, &Value::Zero).1, Value::NotRecorded(why) if why.as_str() == COST_NOT_RECORDED));
         let paying = baked.card(Some("KQB"), 1).unwrap();
         assert_eq!(mark(&paying, "KQB#1/justify/0"), Some(StateMark::Running));
-        assert!(words(&paying, "KQB#1/justify/0", col::FIGURE).is_some_and(|due| due.starts_with("Due ")), "a justification being paid is due on a date");
+        let led = paying.rows.position(&widget_data::model::RowKey::from("KQB#1/justify/0")).zip(paying.rows.column(col::FIGURE_LED)).map(|(row, column)| paying.rows.cell(row, column).clone());
+        assert!(words(&paying, "KQB#1/justify/0", col::FIGURE).is_some() && led == Some(widget_data::model::Cell::Int(1)), "a justification being paid is due on a date, its label leading it");
+        for hour in [3, 4] {
+            let with_end = baked.card(Some("KQB"), hour).unwrap();
+            assert_eq!(words(&with_end, "KQB#1/justify/0", col::FIGURE), Some(format_day(40 * 24)), "a recorded deadline stays put as the clock advances");
+        }
 
         let unread = baked.card(Some("KQA"), 4).unwrap();
         assert!(reason_of(&unread, "KQA#0/goal/1", col::FIGURE).is_some_and(|why| why.starts_with("Whether the two countries are at war is")), "war not read is said, not guessed");
         assert_eq!(at(&unread, "KQA#0/goal/1", col::STATE_MARK), &Cell::Empty);
 
+        assert_eq!(words(&owner, "KQA#0/goal/2", col::STATE).as_deref(), Some("Used"), "a goal spent and not at war with its target reads Used, never In Use beside a war long over");
         let none = baked.card(Some("KQD"), 0).unwrap();
-        assert_eq!(words(&none, "none", col::NONE).as_deref(), Some(NONE));
+        assert_eq!(none.spec.0.empty.as_ref().map(|e| e.label().to_owned()).as_deref(), Some(NONE), "a country holding no war goals says so as the body's state");
         assert_eq!(baked.card(Some("KZZ"), 0).err(), Some(views::common::country_absent()));
         assert!(baked.card(Some("KQA"), 2).err().is_some_and(|why| why.to_string().starts_with("War goals are")));
     }

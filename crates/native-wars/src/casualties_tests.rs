@@ -233,6 +233,18 @@ fn casualty_totals_show_each_countrys_current_and_departed_identities_hour_by_ho
 }
 
 #[test]
+fn an_hour_whose_casualties_were_not_read_leaves_a_country_at_war_with_no_one_at_exactly_none() {
+    let last = i32::try_from(HOURS).unwrap() - 1;
+    let unbroken = Campaign { stretches: vec![(0, 0, last)], ..campaign(ORDINARY) };
+    let registration = Registration::Chain(&casualty_totals::DATASET);
+    let hours = dataset_fixtures::states(&unbroken, registration, &defaults(registration));
+    assert!(hours[&101].missing.is_some(), "the fixture refuses the hours whose casualties are missing");
+    for column in ["taken", "dealt", "unknown"] {
+        assert_eq!(cell(&hours[&110], &key(7), column), Some(&known(0)), "hours whose tables were refused are not a gap: a war relation outlives them and is read after them, so none is still none: {column}");
+    }
+}
+
+#[test]
 fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&casualty_totals::DATASET);
     assert_eq!(stored(registration, Variant { ids: 9000, ..ORDINARY }), stored(registration, ORDINARY), "totals are named through their slots and deterministic ordinals, so other ids on the same slots store the same bytes");
@@ -452,7 +464,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     by_dealt.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let expected: Vec<String> = by_dealt.into_iter().take(3).map(|(_, k)| k).collect();
     assert_eq!(keys(&model.rows), expected, "the countries that dealt the most casualties first, as the footer says");
-    assert_eq!((model.spec.0.order, model.spec.0.foot.as_deref(), model.spec.0.ratio), (Some(widget_models::bars::Head::Right), Some("Top 3 By Casualties Dealt"), Some((widget_models::bars::RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS))));
+    assert_eq!((model.spec.0.order, widget_data::frame::said(&model.spec.0.foot).as_str(), model.spec.0.ratio), (Some(widget_models::bars::Head::Right), "Top 3 By Casualties Dealt", Some((widget_models::bars::RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS))));
     let (left, right) = (model.rows.column(widget_models::bars::col::LEFT).unwrap(), model.rows.column(widget_models::bars::col::RIGHT).unwrap());
     assert_eq!(model.rows.cell(0, left).value().and_then(Value::measured), Some(Fixed::from(taken(0, 10))), "casualties taken on the left");
     assert_eq!(model.rows.cell(0, right).value().and_then(Value::measured), Some(Fixed::from(dealt(0, 10))), "casualties dealt on the right");
@@ -490,10 +502,14 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     }
 
     let state_75 = &totals[&75];
-    let all_75 = crate::casualties::BUTTERFLY.options([("top".to_owned(), OptionValue::Count(Some(20)))]).unwrap();
+    let colours = Arc::new([("W03#3".to_owned(), [30, 90, 160])].into());
+    let all_75 = crate::casualties::BUTTERFLY.options([("top".to_owned(), OptionValue::Count(Some(20)))]).unwrap().with_country_colours(Some(colours));
     let model_75 = butterfly(&all_75, state_75, &dataset::rows::population(state_75), &empty_beside, 75).unwrap();
-    assert!(model_75.rows.position(&RowKey::from("W03#3")).is_some(), "live W03 is shown");
-    assert!(model_75.rows.position(&RowKey::from("W03#3@59")).is_some(), "departed W03 is shown");
+    let paint = model_75.rows.column(widget_models::bars::col::PAINT).unwrap();
+    for key in ["W03#3", "W03#3@59"] {
+        let row = model_75.rows.position(&RowKey::from(key)).unwrap();
+        assert_eq!(model_75.rows.cell(row, paint).paint(), Some(widget_data::Paint::rgb([30, 90, 160])), "{key} uses the campaign colour");
+    }
     assert_ne!(bar_name(&model_75, "W03#3"), bar_name(&model_75, "W03#3@59"), "live and departed W03 are disambiguated");
     assert!(bar_name(&model_75, "W03#3@59").contains("(to "), "departed W03 carries its departure date: {}", bar_name(&model_75, "W03#3@59"));
 
@@ -535,7 +551,7 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     let b_unknown = butterfly(&unknown(&crate::casualties::BUTTERFLY), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     let r_unknown = race(&unknown(&crate::casualties::RACE), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     assert_eq!(keys(&b_unknown.rows), ["KAA#0", "KBB#1", "KCC#2"], "unknown attackers add to casualties taken, so the butterfly still ranks by dealt");
-    assert_eq!((b_unknown.spec.0.order, b_unknown.spec.0.foot.as_deref()), (Some(widget_models::bars::Head::Right), Some("Top 10 By Casualties Dealt")), "the footer and the arrow name the dealt head the rows are ranked by");
+    assert_eq!((b_unknown.spec.0.order, widget_data::frame::said(&b_unknown.spec.0.foot).as_str()), (Some(widget_models::bars::Head::Right), "Top 10 By Casualties Dealt"), "the footer and the arrow name the dealt head the rows are ranked by");
     assert_eq!(keys(&r_unknown.rows), ["KBB#1", "KCC#2", "KAA#0"], "with unknown attackers shown the race still ranks by attributed taken");
     let value = r_unknown.rows.column(widget_models::bars::col::VALUE).unwrap();
     assert_eq!(r_unknown.rows.cell(1, value).value().and_then(Value::measured), Some(Fixed::from(1_300)), "and KCC's bar shows its taken with the unknown share added");
@@ -705,7 +721,7 @@ fn a_pair_fought_in_two_wars_drills_by_war_and_one_war_is_named_in_its_hover() {
         row(&a, Some(named), None, "Spanish Civil War", 100),
         row(&a, Some(&b), Some(named), "Beta", 100),
     ]);
-    let sides = [Side::Without(Arc::from("no names")), Side::Read(Arc::new(breakdown))];
+    let sides = [Side::Without("no names".into()), Side::Read(Arc::new(breakdown))];
     let beside = views::Beside::new(view.beside(), &sides);
     let options = view.options([("top".to_owned(), OptionValue::Count(Some(4)))]).unwrap();
     let model = project(&options, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside, 10).unwrap();

@@ -357,7 +357,7 @@ fn balance_of_power_view_shows_signed_balance_named_from_content_empty_for_count
     let missing_beside = Beside::new(view.beside(), &missing_sides);
     let missing_model = (stepping.project)(&chosen, &slice_full, &missing_beside, 10).unwrap();
     assert_eq!(missing_model.spec().bands.len(), 0);
-    assert_eq!(missing_model.marker_gap_spans().len(), 1, "unrecorded balance ranges surface honestly in the marker lane");
+    assert!(missing_model.marker_gap_spans().is_empty(), "unrecorded balance ranges are not a gap in the recording, so the marker lane draws none");
 }
 
 struct Scripted(Names);

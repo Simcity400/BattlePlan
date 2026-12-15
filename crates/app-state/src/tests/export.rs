@@ -61,7 +61,7 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                     3 => ExportEvent::ResetFraming,
                     _ => ExportEvent::Reframe(Gesture { from: Place { x: 1.0, z: 1.0, height: 300.0 }, drag: None, notches: (pick % 3) as i32 - 1, at: [0.0, 0.0], frame: [1920, 1080] }),
                 },
-                13 if pick % 4 == 1 => ExportEvent::Drilled((pick % 8 == 1).then(|| crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() })),
+                13 if pick % 4 == 1 => ExportEvent::Drilled((pick % 8 == 1).then(|| crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into(), drawn: None })),
                 13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT, hour: (pick % 3) as i32 * 200, span: None, reader: None, map: Box::default() },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
             }
@@ -100,7 +100,7 @@ fn a_picture_is_first_set_to_the_playhead_and_a_video_to_the_whole_history() {
 
 #[test]
 fn a_widget_export_keeps_the_drill_it_was_opened_with_and_another_target_takes_none() {
-    let land = crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() };
+    let land = crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into(), drawn: None };
     let mut export = Export::default();
     export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Widget(PageId("overview".into()), PlacementId(3)), framed: crate::export::Framed::default() });
     assert_eq!(export.step(ExportEvent::Drilled(Some(land.clone()))), Outcome::none());
@@ -524,4 +524,35 @@ fn a_framing_s_thumbnail_is_a_still_of_that_camera_at_its_date() {
     assert_eq!((still.framed.camera.mode, still.framed.place, still.config.date_stamp), (CameraMode::Fixed, Some(place), false), "the row shows the framing's own camera, with no chrome");
     assert_eq!(still.framed.layout.template, Template::MapOnly);
     assert_eq!(still.config.check(still.extent), Ok(()));
+}
+
+#[test]
+fn continuous_seeking_lets_a_running_preview_finish_and_coalesces_to_the_latest_hour() {
+    let mut export = Export::default();
+    export.step(configure(0));
+    export.step(ExportEvent::Seek(20));
+    let [ExportEffect::RenderPreview { token: first, ref job }] = export.step(ExportEvent::Preview).effects()[..] else { panic!("first preview") };
+    assert_eq!(job.preview_hour(), 20);
+
+    for hour in [40, 80, 120] {
+        assert_eq!(export.step(ExportEvent::Seek(hour)), Outcome::none());
+        assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Rendering(token), .. } if *token == first), "seeking to {hour} keeps the compatible in-flight render");
+    }
+
+    let [ExportEffect::RenderPreview { token: second, ref job }] = export.step(ExportEvent::PreviewShown { token: first }).effects()[..] else {
+        panic!("finishing the first render accepts it and immediately starts one coalesced render for the latest hour")
+    };
+    assert_ne!(second, first);
+    assert_eq!(job.preview_hour(), 120);
+
+    export.step(ExportEvent::Seek(200));
+    export.step(ExportEvent::Seek(120));
+    assert_eq!(export.step(ExportEvent::PreviewShown { token: second }), Outcome::none(), "seeking away and back to the rendered hour finishes without a redundant render");
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Shown, .. }));
+
+    export.step(ExportEvent::Seek(260));
+    let [ExportEffect::RenderPreview { token: third, .. }] = export.step(ExportEvent::Preview).effects()[..] else { panic!("third preview") };
+    export.step(ExportEvent::Edit(ExportConfig { fps: Fps::Thirty, ..ExportConfig::new(EXTENT) }));
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Stale, .. }), "an incompatible edit invalidates the running render");
+    assert_eq!(export.step(ExportEvent::PreviewShown { token: third }), Outcome::Ignored(Ignored::Stale));
 }

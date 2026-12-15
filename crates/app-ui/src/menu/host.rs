@@ -13,6 +13,7 @@ use crate::components::{self as kit_ui, CloseReason, Kit, PopoverConfig, Popover
 struct Session {
     opened_at: f64,
     last_frame: u64,
+    opening_size: Option<Vec2>,
     opener: Option<Id>,
 }
 
@@ -99,12 +100,46 @@ fn fill(ctx: &egui::Context, at: usize, sheet: Sheet) {
     });
 }
 
+pub(crate) fn hover_backdrop(ctx: &egui::Context, kit: &Kit, response: &egui::Response) {
+    let rect = response.rect;
+    let id = response.layer_id.id;
+    let mut laid = Laid::default();
+    laid.size = (rect.width(), rect.height());
+    laid.items.push(super::Placed { key: id, kind: super::Kind::Box, rect: scene_marks::Rect::new(0.0, 0.0, rect.width(), rect.height()), clip: None });
+    let slot = reserve(ctx);
+    fill(ctx, slot, Sheet {
+        id,
+        origin: (rect.min.x, rect.min.y),
+        laid: Arc::new(laid),
+        opacity: 1.0,
+        radius: Some(kit.c.tooltip_radius),
+        surface: scene_style::FloatingSurface::Hover,
+        elevation: Some(kit.c.tooltip_elevation),
+        scrim: None,
+        layer: response.layer_id,
+    });
+}
+
+pub(crate) fn clear_hover_backdrop(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|data| {
+        if let Some(mut shown) = data.get_temp::<Shown>(shown_id()) {
+            for slot in &mut shown.sheets {
+                if slot.as_ref().is_some_and(|sheet| sheet.id == id) {
+                    *slot = None;
+                }
+            }
+            data.insert_temp(shown_id(), shown);
+        }
+    });
+}
+
 pub fn sheets(ctx: &egui::Context) -> Vec<Sheet> {
     let pass = ctx.cumulative_pass_nr();
     let live: Vec<Sheet> = ctx.data(|data| data.get_temp::<Shown>(shown_id())).filter(|shown| shown.pass.saturating_add(1) >= pass).map(|shown| shown.sheets.into_iter().flatten().collect()).unwrap_or_default();
     let mut out = ghosts(ctx);
     out.retain(|ghost| !live.iter().any(|sheet| sheet.id == ghost.id));
     out.extend(live);
+    out.sort_by_key(|sheet| sheet.layer.order);
     out
 }
 
@@ -216,17 +251,15 @@ pub fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {
     ctx.data(|data| data.get_temp::<Arc<Laid>>(laid_id(id)))
 }
 
-fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::LayerId) {
+fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::LayerId, row: f32) {
     let Some(at) = ctx.pointer_hover_pos() else { return };
-    let (shifted, wheel) = ctx.input(|input| (input.modifiers.shift, input.smooth_scroll_delta));
-    let sideways = if shifted && wheel.x.abs() <= f32::EPSILON { wheel.y } else { wheel.x };
-    let delta = if shifted { 0.0 } else { wheel.y };
+    let Vec2 { x: sideways, y: delta } = ctx.input(|input| kit_ui::wheel_delta(input, row, prev.size.1));
     if (delta.abs() <= f32::EPSILON && sideways.abs() <= f32::EPSILON) || ctx.layer_id_at(at) != Some(layer) {
         return;
     }
-    let (x, y) = (at.x - origin.x, at.y - origin.y);
-    let inside = |view: &scene_marks::Rect| x >= view.x0 && x <= view.x1 && y >= view.y0 && y <= view.y1;
-    let across = prev.scrolls.iter().filter(|s| inside(&s.view) && s.across > s.view.width() + 1.0).min_by(|a, b| (a.view.width() * a.view.height()).total_cmp(&(b.view.width() * b.view.height())));
+    let point = scene_marks::Point::new(at.x - origin.x, at.y - origin.y);
+    let inside = |id| prev.shown(id).is_some_and(|view| view.contains(point));
+    let across = prev.scrolls.iter().rev().find(|s| inside(s.id) && s.across > s.view.width());
     if let (Some(scrolled), true) = (across, sideways.abs() > f32::EPSILON) {
         let most = (scrolled.across - scrolled.view.width()).max(0.0);
         super::build::set_offset(ctx, super::layout::across_id(scrolled.id), (scrolled.offset_across - sideways).clamp(0.0, most));
@@ -237,12 +270,24 @@ fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::Laye
     if delta.abs() <= f32::EPSILON {
         return;
     }
-    let target = prev.scrolls.iter().filter(|s| inside(&s.view) && s.content > s.view.height() + 1.0).min_by(|a, b| (a.view.width() * a.view.height()).total_cmp(&(b.view.width() * b.view.height())));
+    let target = prev.scrolls.iter().rev().find(|s| {
+        inside(s.id) && if delta > 0.0 { s.offset > 0.0 } else { s.offset < s.content - s.view.height() }
+    });
     if let Some(scrolled) = target {
         let most = (scrolled.content - scrolled.view.height()).max(0.0);
         super::build::set_offset(ctx, scrolled.id, (scrolled.offset - delta).clamp(0.0, most));
         ctx.input_mut(|input| input.smooth_scroll_delta.y = 0.0);
         ctx.request_repaint();
+    }
+}
+
+fn drag_rails(ctx: &egui::Context, prev: &Laid, kit: &Kit, origin: egui::Pos2) {
+    for (scroll, rail) in prev.rails(&kit.frame) {
+        if let Some(response) = ctx.read_response(scroll.with("scrollbar"))
+            && let Some(offset) = kit_ui::rail_offset(&response, &rail, origin)
+        {
+            super::build::set_offset(ctx, scroll, offset);
+        }
     }
 }
 
@@ -257,6 +302,7 @@ pub struct Surface<'a> {
     pub interactable: bool,
     pub scrim: bool,
     pub radius: Option<RadiusRole>,
+    pub material: scene_style::FloatingSurface,
     pub elevation: Option<scene_style::ElevationRole>,
 }
 
@@ -269,14 +315,44 @@ pub struct Hosted<R> {
     pub origin: egui::Pos2,
 }
 
-pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: PopoverScope, opacity: f32, place: impl FnOnce(Vec2) -> egui::Pos2, add: impl FnOnce(&mut Menu<'_>) -> R) -> Hosted<R> {
+pub fn notice<R>(ctx: &egui::Context, kit: &Kit, id: Id, bounds: egui::Rect, anchor: egui::Align2, opacity: f32, add: impl FnOnce(&mut Menu<'_>) -> R) -> Hosted<R> {
+    let kit = kit.floating().compact();
+    let c = kit.c;
+    let pad = Vec2::new((c.notice_pad_x - kit.menu.pad_x).max(0.0), (c.notice_pad_y - kit.menu.pad_y).max(0.0));
+    let shape = Surface {
+        id,
+        label: "",
+        order: egui::Order::Middle,
+        padding: pad,
+        width: None,
+        min_width: 0.0,
+        max_height: Some(bounds.height()),
+        interactable: true,
+        scrim: false,
+        radius: Some(c.overlay_radius),
+        material: scene_style::FloatingSurface::Menu,
+        elevation: None,
+    };
+    let place = |size| anchor.align_size_within_rect(size, bounds).min;
+    let hosted = surface(ctx, &kit, &shape, PopoverScope::opened(false, false), opacity, place, |m| {
+        let width = (bounds.width().min(c.modal_width) - pad.x - pad.x).max(0.0);
+        m.boxed(Style { max_size: Size { width: length(width), height: auto() }, ..super::build::column(c.menu_item_gap) }, add)
+    });
+    kit_ui::record_active_popover(ctx, id, false);
+    hosted
+}
+
+pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: PopoverScope, opacity: f32, place: impl Fn(Vec2) -> egui::Pos2, add: impl FnOnce(&mut Menu<'_>) -> R) -> Hosted<R> {
     let c = kit.c;
     let prev = if scope.just_opened { Arc::new(Laid::default()) } else { last_laid(ctx, surface.id).unwrap_or_default() };
     let estimated = if prev.size.0 > 0.0 { Vec2::new(prev.size.0, prev.size.1) } else { Vec2::new(surface.width.unwrap_or(surface.min_width.max(c.menu_width)), c.popover_initial_extent) };
     let viewport = ctx.content_rect();
     let origin = place(estimated);
     let layer = egui::LayerId::new(surface.order, surface.id);
-    wheel(ctx, &prev, origin, layer);
+    if surface.interactable {
+        wheel(ctx, &prev, origin, layer, kit.menu.row_height);
+        drag_rails(ctx, &prev, kit, origin);
+    }
     let slot = reserve(ctx);
     let pad = surface.padding;
     let root = Style {
@@ -302,6 +378,12 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
         let mut menu = Menu::new(ui, kit.clone(), scope, surface.id.with("menu root"), root, Arc::clone(&prev), origin);
         let inner = menu.scroll(surface.id.with("menu scroll"), (max_h - pad.y - pad.y).max(0.0), add);
         let (nodes, scope) = menu.finish();
+        if surface.interactable {
+            for (scroll, rail) in prev.rails(&kit.frame) {
+                let rect = super::egui_rect(rail.hit(kit.frame.click_slop)).translate(origin.to_vec2());
+                ui.interact(rect, scroll.with("scrollbar"), egui::Sense::CLICK | egui::Sense::DRAG);
+            }
+        }
         (inner, nodes, scope)
     });
     let (inner, nodes, scope) = area.inner;
@@ -312,10 +394,11 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     if moved || (laid.size.0 - estimated.x).abs() > 1.0 || (laid.size.1 - estimated.y).abs() > 1.0 {
         ctx.request_repaint();
     }
+    let origin = if surface.interactable && surface.order != egui::Order::Middle { origin } else { place(Vec2::new(laid.size.0, laid.size.1)) };
     let rect = egui::Rect::from_min_size(origin, Vec2::new(laid.size.0, laid.size.1));
     ctx.data_mut(|data| data.insert_temp(laid_id(surface.id), Arc::clone(&laid)));
     let scrim = surface.scrim.then(|| super::from_egui(viewport));
-    fill(ctx, slot, Sheet { id: surface.id, origin: (origin.x, origin.y), laid: Arc::clone(&laid), opacity, radius: surface.radius, elevation: surface.elevation, scrim, layer });
+    fill(ctx, slot, Sheet { id: surface.id, origin: (origin.x, origin.y), laid: Arc::clone(&laid), opacity, radius: surface.radius, surface: surface.material, elevation: surface.elevation, scrim, layer });
     let overlay = if surface.scrim { kit_ui::Overlay::Modal } else { kit_ui::Overlay::Popover };
     kit_ui::record_active(ctx, surface.id, surface.interactable.then_some(overlay));
     Hosted { inner, rect, scope, layer, laid, origin }
@@ -375,22 +458,30 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         }
     };
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
+    let opening_size = previous.filter(|_| !just_opened).and_then(|session| session.opening_size);
+    let fixed_top = opening_size.map(|size| kit_ui::popover_placement(&c, config.anchor, size, viewport, config.align).y);
+    let mut max_height = config.max_height;
+    if let Some(top) = fixed_top {
+        let available = viewport.bottom() - c.popover_edge - top;
+        max_height = Some(max_height.unwrap_or(available).min(available).max(0.0));
+    }
     let shape = Surface {
         id: config.id,
         label: config.label,
         order: config.order,
         padding: config.padding.unwrap_or(Vec2::splat(kit.menu.popover_pad)),
         width: config.width,
-        min_width: config.min_width.unwrap_or(c.widget_menu_min_width),
-        max_height: config.max_height,
+        min_width: config.min_width.unwrap_or(c.widget_menu_min_width).max(opening_size.map_or(0.0, |size| size.x)),
+        max_height,
         interactable: true,
         scrim: false,
         radius: Some(c.overlay_radius),
+        material: scene_style::FloatingSurface::Menu,
         elevation: None,
     };
     let place = |estimated: Vec2| {
         let base = kit_ui::popover_placement(&c, config.anchor, estimated, viewport, config.align);
-        egui::pos2(base.x, base.y + offset_y)
+        egui::pos2(base.x, fixed_top.unwrap_or(base.y) + offset_y)
     };
     let walked = if just_opened { None } else { tabbed(ctx, egui::LayerId::new(config.order, config.id)) };
     let Hosted { inner, rect, scope, .. } = surface(ctx, &kit, &shape, scope, opacity, place, add);
@@ -421,7 +512,8 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
             ctx.memory_mut(|memory| memory.request_focus(target));
         }
     } else {
-        ctx.data_mut(|data| data.insert_temp(session_key, Session { opened_at, last_frame: frame_nr, opener }));
+        let opening_size = config.expand_in_place.then(|| opening_size.unwrap_or_else(|| rect.size()));
+        ctx.data_mut(|data| data.insert_temp(session_key, Session { opened_at, last_frame: frame_nr, opening_size, opener }));
         kit_ui::record_active_popover(ctx, config.id, true);
     }
     PopoverResponse { inner, rect, closed, close_reason }

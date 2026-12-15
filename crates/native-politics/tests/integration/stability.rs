@@ -325,6 +325,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         Some(Answer::Listed { value: widget_data::Value::NotRecorded(why), .. }) if why.as_str().contains("Stability")
     ));
 
+    assert_eq!(model.spec().point, Some(widget_data::drill::Sibling::new("factors", &[])), "a point on one country's chart opens what made up its stability and war support at that hour");
     let axis = &model.spec().axis;
     assert_eq!((axis.min.map(Fixed::approx_f64), axis.max.map(Fixed::approx_f64)), (Some(0.0), Some(100.0)), "stability and war support run 0 to 100%");
     let compared = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("MNN")]))]).unwrap();
@@ -340,12 +341,9 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         ],
         "chosen countries are compared, each with stability and war support in its own colour, war support drawn as its comparison"
     );
+    assert_eq!(comparison.spec().point, None, "a comparison has no one country to open");
     let axis = &comparison.spec().axis;
     assert_eq!((axis.min.map(Fixed::approx_f64), axis.max.map(Fixed::approx_f64)), (Some(0.0), Some(100.0)), "a comparison keeps the axis");
-    let detail = native_politics::stability_view::DETAIL;
-    assert_eq!((model.spec().detail.as_deref(), model.spec().subject.as_deref()), (Some(detail), Some("KRR")), "a mark opens the chosen country's stability drill");
-    assert_eq!((comparison.spec().detail.as_deref(), comparison.spec().subject.as_deref()), (Some(detail), Some("KRR,MNN")), "a mark of several countries names them all, so the window offers those drawn at its hour");
-
     let switched = |stability: bool, war: bool, scale: &str| {
         let options = view
             .options([
@@ -439,16 +437,15 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         "a member that joins, then leads, an existing faction joined it, and its leadership is not a founding"
     );
     assert!(marked(&(stepping.project)(&compared, &slice_full, &marked_beside, 10).unwrap()).is_empty(), "two countries compared carry no markers");
-    assert_eq!(stability_markers::REFUSED, [stability_markers::ENEMY_CAPITULATION, stability_markers::WARS]);
 
-    let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without(Arc::from("Ideas are not known at this hour")), Side::Without(Arc::from("Focus is not known at this hour")), Side::Without(Arc::from("Factions are not known at this hour"))];
+    let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without("Ideas are not known at this hour".into()), Side::Without("Focus is not known at this hour".into()), Side::Without("Factions are not known at this hour".into())];
     let blind = (stepping.project)(&chosen, &slice_full, &Beside::with_windows(&MARKER_TABLES, &unread, &MARKER_WINDOWS, &windows), 10).unwrap();
     assert_eq!(
         marked(&blind),
         [(7, String::new(), Some(stability_markers::FACTION_FOUNDED.to_owned())), (9, String::new(), Some(stability_markers::FACTION_LEFT.to_owned()))],
         "an idea whose names are not read cannot be told a law or an advisor, and a faction whose names are not read is not named"
     );
-    assert_eq!(blind.marker_gap_spans().iter().map(|g| (g.first, g.last)).collect::<Vec<_>>(), [(0, None)], "an unread name or focus list leaves the whole lane a gap");
+    assert!(blind.marker_gap_spans().is_empty(), "an unread name or focus list is not a gap in the recording, so the lane draws none");
 
     let mut read_nine = dataset::chart_read::read(&mut source, None, 0, 9, 0).unwrap();
     let nine_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_nine.gains)
@@ -493,4 +490,58 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         (stepping.step)(&chosen, &Slice { window: six, through: 10 }, &Beside::with_windows(&MARKER_TABLES, &tables, &MARKER_WINDOWS, &marker_windows(6, 10)), &mut early_marked, &ten, 10).is_err(),
         "a faction run of the chosen country opening between the hours sends the chart back to be projected again"
     );
+}
+
+#[test]
+fn stability_factors_group_each_measures_parts_under_its_total_largest_effect_first() {
+    use native_politics::stability_parts::{self, STABILITY_PARTS};
+    use widget_models::bars::col;
+
+    let view: &View = &stability_view::FACTORS;
+    let Program::Stamped(views::Stamped::Bars(program)) = view.program else { panic!("stability/factors is a per-hour bars view") };
+    let mut table = Table::new(STABILITY_PARTS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let effect = |raw: i128| Cell::Value(Value::known(Fixed::new(raw, 4).unwrap()));
+    let parts = [
+        ("0/0/term:base", "Base value", 1, effect(4_330)),
+        ("0/0/line:party", "Party popularity", 0, effect(928)),
+        ("0/0/total", "Total", stability_parts::TOTAL, effect(5_258)),
+        ("0/1/term:base", "Base value", 1, effect(10_000)),
+        ("0/1/line:tension", "World tension", 0, effect(2_762)),
+        ("0/1/clamp", "Range Limit", 3, effect(-3_262)),
+        ("0/1/total", "Total", stability_parts::TOTAL, effect(10_000)),
+        ("1/0/total", "Total", stability_parts::TOTAL, Cell::Value(Value::NotRecorded(Reason::label(stability_parts::UNRECORDED).unwrap()))),
+    ];
+    for (key, name, kind, value) in parts {
+        let measure = if key.as_bytes()[2] == b'0' { 0 } else { 1 };
+        let whole = |n: i64| Cell::Value(Value::known(Fixed::integer(i128::from(n))));
+        table.push(RowKey::from(key), vec![text(name), whole(measure), whole(kind), text(key), value]).unwrap();
+    }
+    let state = State::new(table);
+    let sides = [Side::Read(country_labels())];
+    let beside = Beside::new(view.beside(), &sides);
+    let of = |tag: &str| program(&view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap(), &state, &state.population, &beside, 0).unwrap();
+
+    let model = of("KRR");
+    let name = model.rows.column(col::NAME).unwrap();
+    let rows: Vec<(&str, Option<&str>)> = model.rows.rows().iter().enumerate().map(|(at, row)| (row.key.as_str(), model.rows.cell(at, name).text().and_then(TextValue::text).map(|t| t.as_str()))).collect();
+    assert_eq!(
+        rows,
+        [
+            ("Stability", Some("Stability \u{b7} 52.58%")),
+            ("0/0/term:base", Some("Base value")),
+            ("0/0/line:party", Some("Party popularity")),
+            ("War Support", Some("War Support \u{b7} 100%")),
+            ("0/1/term:base", Some("Base value")),
+            ("0/1/clamp", Some("Range Limit")),
+            ("0/1/line:tension", Some("World tension")),
+        ],
+        "each measure is headed by its total, then its factors, the largest effect either way first"
+    );
+    let clamp = model.rows.cell(5, model.rows.column(col::VALUE).unwrap()).value().and_then(Value::measured);
+    assert_eq!(clamp, Some(Fixed::new(-3_262, 4).unwrap()), "an effect keeps its sign");
+
+    let unread = of("MNN");
+    let keys: Vec<&str> = unread.rows.rows().iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys, ["Stability", "1/0/total"], "a measure whose factors were not recorded keeps one row that says so");
+    assert!(matches!(unread.rows.cell(1, unread.rows.column(col::VALUE).unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == stability_parts::UNRECORDED));
 }

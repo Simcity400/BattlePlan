@@ -237,6 +237,11 @@ impl MarkGround {
         out
     }
 
+    pub fn steps_beside(&self, base: Srgb8) -> Vec<Srgb8> {
+        let (apart, alike): (Vec<Srgb8>, Vec<Srgb8>) = self.steps(base).into_iter().partition(|&step| distance(step, base, Vision::Normal) >= self.apart);
+        apart.into_iter().chain(alike).collect()
+    }
+
     pub fn contrast(&self, srgb: Srgb8) -> f32 {
         self.every.map_or(f32::MAX, |spans| Against::new(&spans).worst(Colour::opaque(srgb)) as f32)
     }

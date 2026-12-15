@@ -174,7 +174,7 @@ fn players_apm_keeps_running_totals_per_country_and_a_rate_over_the_last_unpause
     assert_eq!(value(nineteen, QRL, ORDERS.key), gap(Fixed::integer(2)), "a new stretch starts its totals again");
     assert_eq!(value(nineteen, KRR, ORDERS.key), gap(Fixed::integer(1)), "the seam hour 18 is unobserved, so the new stretch is partial");
     assert_eq!(lines.at(19, QRL), Held::Missing(Arc::from(UNPAUSED.window_short)), "a new stretch starts its minute again");
-    let unclear = format!("{GAP} {}", unattributed(1));
+    let unclear = format!("{GAP}\n{}", unattributed(1));
     assert!(
         matches!(value(&decoded[&20], QRL, EAPM.key), Value::Partial { reason, bound: Bound::Partial, .. } if reason.as_str() == unclear),
         "an unresolved order leaves the rate shown, named as a bound, not withheld"
@@ -248,14 +248,13 @@ fn eapm_is_one_widget_with_a_graph_and_a_table_named_through_world_countries() {
     keys.sort_unstable();
     assert_eq!(keys, ["KRR#5", "QRL#6"], "rows are keyed by world.countries");
     for column in [EAPM.key, ORDERS.key, PAUSED.key, PLAYED.key] {
-        let at = model.column(column).unwrap_or_else(|| panic!("the table shows {column}, the paused actions included"));
-        assert!(model.spec().looks[at].hint.is_some(), "{column} explains itself in its header");
+        model.column(column).unwrap_or_else(|| panic!("the table shows {column}, the paused actions included"));
     }
     let head = |m: &widget_models::table::TableModel| m.columns()[m.column(EAPM.key).unwrap()].label.to_string();
-    assert_eq!((head(&model), model.spec().foot_unit.as_deref()), ("eAPM".to_owned(), Some("eAPM Since The Stretch Began")), "the table ranks the rate since the stretch began and says so beside it");
+    assert_eq!((head(&model), model.spec().foot_unit.as_deref()), ("eAPM".to_owned(), Some("eAPM Since This History Began")), "the table ranks the rate since the stretch began and says so beside it");
     let paused_on = || vec![(INCLUDE_PAUSED.name.to_owned(), OptionValue::Toggle(true))];
     let counted = project(&TABLE.options(paused_on()).unwrap(), &decoded[&11], &Population::default(), &beside, 11).unwrap();
-    assert_eq!((head(&counted), counted.spec().foot_unit.as_deref()), ("APM".to_owned(), Some("APM Since The Stretch Began")), "with paused orders counted it is plain APM, at the head and in the foot");
+    assert_eq!((head(&counted), counted.spec().foot_unit.as_deref()), ("APM".to_owned(), Some("APM Since This History Began")), "with paused orders counted it is plain APM, at the head and in the foot");
     let graph = |given: Vec<(String, OptionValue)>| native_players::eapm::graph_basis(&GRAPH.options(given).unwrap());
     assert_eq!(graph(Vec::new()), "eAPM \u{b7} Rate Over The Last Minute Of Play", "the graph plots a rolling minute on real time");
     assert_eq!(graph(vec![(TIME.name.to_owned(), OptionValue::Choice("game".into()))]), "eAPM \u{b7} Each Game Hour's Own Rate");
@@ -267,7 +266,6 @@ fn eapm_is_one_widget_with_a_graph_and_a_table_named_through_world_countries() {
     keys.sort_unstable();
     assert_eq!(keys, ["KRR#5:0", "KRR#5:1", "QRL#6:2"], "each player of a co-op country has a row");
     let at = model.column(PLAYER.key).expect("the players table names each player");
-    assert!(model.spec().looks[at].hint.is_some());
     assert!(!model.spec().looks[at].hideable, "co-op players share a country, so the player's name is part of what tells rows apart and never hides for room");
     assert!(project(&TABLE.options(Vec::new()).unwrap(), &states(&command_campaign(&[(0, 0)], |_| Some(vec![]), &[command_session(7, 1)], &[], 4), Registration::Chain(&DATASET), &instance())[&0], &Population::default(), &beside, 0).is_err());
 }

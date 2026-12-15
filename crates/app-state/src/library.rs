@@ -256,6 +256,8 @@ impl Job {
 pub struct Finished {
     pub warning: Option<String>,
     pub flags: Option<Flags>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,7 +383,7 @@ impl Machine for Edits {
             (_, EditsEvent::Do(job)) => self.run(job),
             (Task::Running { job, .. }, EditsEvent::Done { result, .. }) => {
                 self.task = match result {
-                    Ok(Finished { warning, flags }) => {
+                    Ok(Finished { warning, flags, .. }) => {
                         if let Some(flags) = flags {
                             self.flags = flags;
                             self.written = true;
@@ -427,9 +429,6 @@ impl Machine for Edits {
     }
 }
 
-pub const FIRST_SHELF: usize = 10;
-pub const MORE_SHELF: usize = 25;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Enter {
     Show(crate::session::Role),
@@ -456,7 +455,6 @@ pub struct Found {
     pub searching: bool,
     pub open: Vec<crate::session::Role>,
     pub library: Vec<usize>,
-    pub more: bool,
     pub sole: Option<Sole>,
 }
 
@@ -465,14 +463,12 @@ fn matches(needle: &str, name: &str, path: Option<&Path>) -> bool {
     name.to_lowercase().contains(needle) || path.is_some_and(|path| path.file_name().is_some_and(has) || path.parent().and_then(Path::file_name).is_some_and(has))
 }
 
-pub fn find(query: &str, open: &[(crate::session::Role, &str, Option<&Path>)], library: &[(&str, &Path)], settled: bool, shelf: usize) -> Found {
+pub fn find(query: &str, open: &[(crate::session::Role, &str, Option<&Path>)], library: &[(&str, &Path)], settled: bool) -> Found {
     let needle = query.trim().to_lowercase();
     let searching = !needle.is_empty();
     let unopened = library.iter().enumerate().filter(|(_, (_, path))| !open.iter().any(|(_, _, held)| *held == Some(*path)));
     if !searching {
-        let unopened: Vec<usize> = unopened.map(|(at, _)| at).collect();
-        let more = unopened.len() > shelf;
-        return Found { searching, open: open.iter().map(|(role, ..)| *role).collect(), library: unopened.into_iter().take(shelf).collect(), more, sole: None };
+        return Found { searching, open: open.iter().map(|(role, ..)| *role).collect(), library: unopened.map(|(at, _)| at).collect(), sole: None };
     }
     let found_open: Vec<_> = open.iter().filter(|(_, name, path)| matches(&needle, name, *path)).collect();
     let found_library: Vec<_> = unopened.filter(|(_, (name, path))| matches(&needle, name, Some(path))).collect();
@@ -482,5 +478,5 @@ pub fn find(query: &str, open: &[(crate::session::Role, &str, Option<&Path>)], l
         ([], [(_, (name, path))]) => Some(Sole { enter: Enter::Open(path.to_path_buf()), name: (*name).to_owned() }),
         _ => None,
     };
-    Found { searching, open: found_open.iter().map(|(role, ..)| *role).collect(), library: found_library.iter().map(|(at, _)| *at).collect(), more: false, sole }
+    Found { searching, open: found_open.iter().map(|(role, ..)| *role).collect(), library: found_library.iter().map(|(at, _)| *at).collect(), sole }
 }

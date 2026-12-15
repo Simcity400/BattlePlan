@@ -56,8 +56,7 @@ use viewer_native_gui::native_gui::{
 mod tests;
 
 const FIXED5_SCALE: f64 = 100_000.0;
-const UNSELECTED_POLICY: u32 = 0x4c17;
-const NOT_RECORDED_VALUE: &str = super::DASH;
+const NOT_RECORDED_VALUE: &str = super::BLANK_VALUE;
 const DETAIL_WINDOW_NAME: &str = "industrial_organisation_detail_window";
 const POLICY_WINDOW_NAME: &str = "industrial_organisation_policy_window";
 const TREE_STEP_X: i32 = 88;
@@ -547,8 +546,16 @@ pub fn extract_details(
     let spell_list = |tokens: &[u32]| -> Vec<Spelled> {
         tokens.iter().map(|&token| spell_token(lexical, token)).collect()
     };
-    let policy = (row.state.policy != UNSELECTED_POLICY)
-        .then(|| spell_token(lexical, row.state.policy));
+    let unselected = engine_executable::fixed_tokens::FixedToken::Unselected;
+    let proven = lexical
+        .as_ref()
+        .ok()
+        .map(|rows| spell(rows, unselected.id()).is_some_and(|text| unselected.spells(text.as_bytes())));
+    let policy = match proven {
+        Some(false) => Some(Spelled::Unspelled { token: row.state.policy, reason: unselected.mismatch().to_owned() }),
+        Some(true) if row.state.policy == unselected.id() => None,
+        _ => Some(spell_token(lexical, row.state.policy)),
+    };
     OrganisationDetails {
         funds_raw: row.state.funds_raw,
         size: row.state.size,
@@ -1236,7 +1243,7 @@ fn modifier_item(loc: &Loc<'_>, name_key: &str, value: &str) -> String {
 }
 
 fn format_points_line(loc: &Loc<'_>, value_str: &str) -> String {
-    loc.fill("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS", &[("VALUE", value_str)])
+    loc.fill("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS", &[("VALUE", value_str)]).trim_end().to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1626,7 +1633,7 @@ fn configure_detail_main(
                 if let Some(btn) = find_direct(root, "open_policies_window/open_policies") {
                     tooltips.insert(
                         btn.path.clone(),
-                        GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![reason] },
+                        GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![reason] },
                     );
                 }
             } else if let Some(Spelled::Text(policy_token)) = &details.policy {
@@ -1753,7 +1760,7 @@ fn configure_detail_main(
                 "open_policies_window/click_to_open_policies_text",
                 NOT_RECORDED_VALUE.to_owned(),
             );
-            let missing_tip = GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
+            let missing_tip = GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![format!(
                     "Not recorded: organisation details are unavailable at this hour ({reason})."
                 )] };
             for path in [
@@ -2032,9 +2039,9 @@ fn compose_funds_progressbar(
                     plan.text(
                         "funds_progressbar/threshold",
                         "Size-up threshold",
-                        Err(missing.clone()),
+                        Err(missing),
                     );
-                    format!("{:.0} / {NOT_RECORDED_VALUE}\n{missing}", progress.funds.max(0.0))
+                    format!("{:.0} / {NOT_RECORDED_VALUE}", progress.funds.max(0.0))
                 }
             };
             (
@@ -2073,6 +2080,8 @@ fn compose_funds_progressbar(
         overrides.insert(bar.path.clone(), tooltip);
     }
     plan.sub_windows.push(ComposedSubWindow {
+        labels: Default::default(),
+        views: Default::default(),
         before_part: holder.before,
         parts: holder.place(pos, &pb_layout),
         regions: holder.place_regions(pos, &pb_layout.regions),
@@ -2189,6 +2198,8 @@ impl<'a> BonusRows<'a> {
                 overrides.insert(template.path.clone(), tip);
             }
             plan.sub_windows.push(ComposedSubWindow {
+                labels: Default::default(),
+                views: Default::default(),
                 before_part: holder.before,
                 parts: holder.place(place, &layout),
                 regions: holder.place_regions(place, &layout.regions),
@@ -2231,7 +2242,7 @@ fn compose_aggregated_bonuses(
             );
             rows.modifier(
                 NOT_RECORDED_VALUE.to_owned(),
-                Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![missing.clone()] }),
+                Some(GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![missing.clone()] }),
                 Some(missing),
             )?;
         }
@@ -2332,7 +2343,7 @@ fn compose_aggregated_bonuses(
                                         let missing = format!("Not shown: this bonus cannot be described ({reason}).");
                                         rows.modifier(
                                             NOT_RECORDED_VALUE.to_owned(),
-                                            Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![missing.clone()] }),
+                                            Some(GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![missing.clone()] }),
                                             Some(missing),
                                         )?;
                                     }
@@ -2350,7 +2361,7 @@ fn compose_aggregated_bonuses(
                     );
                     rows.modifier(
                         NOT_RECORDED_VALUE.to_owned(),
-                        Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![missing.clone()] }),
+                        Some(GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![missing.clone()] }),
                         Some(missing),
                     )?;
                 }
@@ -2380,6 +2391,8 @@ fn push_line_segment(
         set_frame_by_name(instance, ctx.icon_tpl, "icon", frame);
     })?;
     plan.sub_windows.push(ComposedSubWindow {
+        labels: Default::default(),
+        views: Default::default(),
         before_part: ctx.holder.before,
         parts: ctx.holder.place(pos, &layout),
         regions: Vec::new(),
@@ -2542,6 +2555,7 @@ fn push_tree_scroll_regions(
             continue;
         };
         plan.extra_regions.push(GameWindowRegion {
+            label: None,
             path: axis.key.clone(),
             rect: viewport_rect,
             clip: None,
@@ -2593,6 +2607,7 @@ fn push_tree_scroll_regions(
             continue;
         };
         plan.extra_regions.push(GameWindowRegion {
+            label: None,
             path: format!("{}:scrollbar/{}", axis.key, region.path),
             rect: region.rect,
             clip: region.clip.map(|[left, top, right, bottom]| {
@@ -2925,6 +2940,8 @@ fn compose_trait_tree(
     }
 
     plan.sub_windows.push(ComposedSubWindow {
+        labels: Default::default(),
+        views: Default::default(),
         before_part: tree_before,
         parts: tree_parts,
         regions: tree_regions,
@@ -2982,6 +2999,8 @@ fn compose_trait_tree(
                 plan.text(&format!("mio_header:{idx}"), "Tree header", Ok(label));
             }
             plan.sub_windows.push(ComposedSubWindow {
+                labels: Default::default(),
+                views: Default::default(),
                 before_part: tree_before,
                 parts,
                 regions: Vec::new(),
@@ -3272,6 +3291,8 @@ fn compose_trait_tree(
         }
 
         plan.sub_windows.push(ComposedSubWindow {
+            labels: Default::default(),
+            views: Default::default(),
             before_part: tree_before,
             parts: traits_box.place(px, &trait_layout),
             regions: traits_box.place_regions(px, &trait_layout.regions),
@@ -3308,6 +3329,8 @@ fn compose_trait_tree(
                     set_sprite_by_name(instance, icon_tpl, "icon", badge_sprite);
                 })?;
                 plan.sub_windows.push(ComposedSubWindow {
+                    labels: Default::default(),
+                    views: Default::default(),
                     before_part: tree_before,
                     parts: traits_box.place([start_x + b_idx as i32 * 22, badge_y], &b_layout),
                     regions: Vec::new(),
@@ -3365,7 +3388,7 @@ fn history_row_text(entry: &HistoryEntry, kind: &HistoryKind, loc: &Loc<'_>) -> 
         Ok(name) => (name.clone(), None, None),
         Err(reason) => (
             NOT_RECORDED_VALUE.to_owned(),
-            Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![reason.clone()] }),
+            Some(GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![reason.clone()] }),
             Some(reason.clone()),
         ),
     };
@@ -3437,21 +3460,18 @@ fn compose_history_list(
             let layout = layout_window(item_tpl, resources, viewport, |instance| {
                 hide_by_name(instance, item_tpl, "equipment_icon");
                 set_text_by_name(instance, item_tpl, "equipment_name", NOT_RECORDED_VALUE.to_owned());
-                set_text_by_name(
-                    instance,
-                    item_tpl,
-                    "equipment_archetype_name",
-                    "Not recorded".to_owned(),
-                );
-                set_text_by_name(instance, item_tpl, "flavor_fact", reason.clone());
+                set_text_by_name(instance, item_tpl, "equipment_archetype_name", String::new());
+                set_text_by_name(instance, item_tpl, "flavor_fact", String::new());
                 disable_by_name(instance, item_tpl, "upgrade_variant_button");
             })?;
             let mut overrides = BTreeMap::new();
             overrides.insert(
                 item_tpl.path.clone(),
-                GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![reason.clone()] },
+                GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![reason.clone()] },
             );
             plan.sub_windows.push(ComposedSubWindow {
+                labels: Default::default(),
+                views: Default::default(),
                 before_part: holder.before,
                 parts: holder.place(place, &layout),
                 regions: holder.place_regions(place, &layout.regions),
@@ -3595,6 +3615,8 @@ fn compose_history_list(
                     overrides.insert(item_tpl.path.clone(), tooltip);
                 }
                 plan.sub_windows.push(ComposedSubWindow {
+                    labels: Default::default(),
+                    views: Default::default(),
                     before_part: holder.before,
                     parts: holder.place(place, &layout),
                     regions: holder.place_regions(place, &layout.regions),
@@ -3751,13 +3773,15 @@ fn compose_policy_list(
             if let Some(btn) = find_direct(item_tpl, "background_button") {
                 overrides.insert(
                     btn.path.clone(),
-                    GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![missing] },
+                    GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![missing] },
                 );
             }
             let Some(place) = plan.list_rows(list_el, holder, &[size], resources)?[0] else {
                 return Ok(());
             };
             plan.sub_windows.push(ComposedSubWindow {
+                labels: Default::default(),
+                views: Default::default(),
                 before_part: holder.before,
                 parts: holder.place(place, &layout),
                 regions: holder.place_regions(place, &layout.regions),
@@ -3842,10 +3866,12 @@ fn compose_policy_list(
                     if let Some(btn) = find_direct(item_tpl, "background_button") {
                         overrides.insert(
                             btn.path.clone(),
-                            GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![reason] },
+                            GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![reason] },
                         );
                     }
                     plan.sub_windows.push(ComposedSubWindow {
+                        labels: Default::default(),
+                        views: Default::default(),
                         before_part: holder.before,
                         parts: holder.place(place, &layout),
                         regions: holder.place_regions(place, &layout.regions),
@@ -3967,6 +3993,8 @@ fn compose_policy_list(
                     );
                 }
                 plan.sub_windows.push(ComposedSubWindow {
+                    labels: Default::default(),
+                    views: Default::default(),
                     before_part: holder.before,
                     parts: holder.place(place, &layout),
                     regions: holder.place_regions(place, &layout.regions),

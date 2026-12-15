@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use playback_clock::Extent;
 use serde::{Deserialize, Serialize};
 
-use crate::document::Document;
+use crate::document::{Document, Stored};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -594,7 +595,11 @@ pub struct Faction {
 pub struct Notes {
     pub name: Option<String>,
     pub flag: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pins: BTreeSet<PathBuf>,
     pub factions: BTreeMap<String, Faction>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub country_colours: Arc<BTreeMap<String, [u8; 3]>>,
     pub joins: Joins,
     pub aircraft: Option<String>,
     #[serde(default)]
@@ -671,7 +676,9 @@ pub struct CampaignNotes {
 pub enum NoteEdit {
     Rename(RecordingId, String),
     Flag(RecordingId, Option<String>),
+    Pin(RecordingId, PathBuf, bool),
     Faction(RecordingId, String, Faction),
+    CountryColour(RecordingId, String, Option<[u8; 3]>),
     Join(RecordingId, String, Option<String>),
     Aircraft(RecordingId, Option<String>),
     #[serde(skip)]
@@ -690,6 +697,18 @@ pub const NAME_A_SET: &str = "Enter a name for the colour set.";
 impl Document for CampaignNotes {
     const NAME: &'static str = "campaign notes";
     const VERSION: u32 = 1;
+
+    fn read(bytes: &[u8]) -> serde_json::Result<Stored<Self>> {
+        serde_json::from_slice(bytes)
+    }
+
+    fn write(stored: &Stored<Self>, out: &mut dyn std::io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer_pretty(out, stored)
+    }
+
+    fn json(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(self)
+    }
 
     fn check(&self) -> Result<(), Refusal> {
         let mut ids = std::collections::BTreeSet::new();
@@ -714,8 +733,16 @@ impl CampaignNotes {
         self.campaigns.get(recording)
     }
 
+    pub fn pinned(&self, recording: &RecordingId, path: &Path) -> bool {
+        self.of(recording).is_some_and(|notes| notes.pins.contains(path))
+    }
+
     pub fn colour(&self, recording: &RecordingId, identity: &str) -> Option<Rgb> {
         self.of(recording).and_then(|notes| notes.factions.get(identity)).and_then(|faction| faction.colour).or_else(|| self.shared.get(identity).copied())
+    }
+
+    pub fn country_colours(&self, recording: &RecordingId) -> Option<&Arc<BTreeMap<String, [u8; 3]>>> {
+        self.of(recording).map(|notes| &notes.country_colours).filter(|colours| !colours.is_empty())
     }
 
     fn campaign(&mut self, id: RecordingId, change: impl FnOnce(&mut Notes)) {
@@ -731,6 +758,21 @@ impl CampaignNotes {
         match edit {
             NoteEdit::Rename(id, name) => next.campaign(id, |notes| notes.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty())),
             NoteEdit::Flag(id, flag) => next.campaign(id, |notes| notes.flag = flag.filter(|tag| !tag.trim().is_empty())),
+            NoteEdit::Pin(id, path, pinned) => next.campaign(id, |notes| {
+                if pinned {
+                    notes.pins.insert(path);
+                } else {
+                    notes.pins.remove(&path);
+                }
+            }),
+            NoteEdit::CountryColour(id, holder, colour) => next.campaign(id, |notes| {
+                let colours = Arc::make_mut(&mut notes.country_colours);
+                if let Some(rgb) = colour {
+                    colours.insert(holder, rgb);
+                } else {
+                    colours.remove(&holder);
+                }
+            }),
             NoteEdit::Faction(id, identity, faction) => next.campaign(id, |notes| {
                 if faction == Faction::default() {
                     notes.factions.remove(&identity);

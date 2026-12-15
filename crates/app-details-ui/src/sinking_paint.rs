@@ -1,5 +1,5 @@
 use app_details::details::naval_battle::{BATTLE_NOT_AVAILABLE, DetailsLaid, READING_SINKING, SINKING_HEADING, SinkingState, TRY_AGAIN};
-use app_details::missing::DASH;
+use app_details::missing::BLANK_VALUE;
 use scene_marks::{ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
 use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole, TypeStyle};
 
@@ -55,7 +55,7 @@ pub fn lay(
     let styles = tokens.styles();
     let c = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
-    let pad = tokens.space.get(SpaceRole::Sm);
+    let pad = c.battle_pane_pad_x;
     let gap = tokens.space.get(SpaceRole::Xs);
     let body_style = tokens.type_scale.get(TypeRole::Body);
     let strong_style = tokens.type_scale.get(TypeRole::BodyStrong);
@@ -96,37 +96,32 @@ pub fn lay(
         }
     };
 
-    let mut y = body.y0 + pad - scroll;
+    let mut y = body.y0 + c.battle_pane_pad_top - scroll;
     let start_y = y;
     let row_h = c.battle_detail_row_height;
 
-    let banner_h = row_h + row_h + if retryable { c.battle_retry_height + gap } else { 0.0 } + pad + pad;
+    let banner_h = row_h + if retryable { row_h + c.battle_retry_height + gap } else { 0.0 };
     let banner = Rect::new(inner_x, y, inner_x + inner_w, y + banner_h);
     if banner.y1 > body.y0 && banner.y0 < body.y1 {
-        b.rect(
-            Key::of("sinking unlinked banner"),
-            banner,
-            &RectStyle::fill(ink(ColourRole::FillControl)).radius(half(pad)).stroke(c.control_stroke, ink(ColourRole::HairlineStrong)),
-        );
-        let head = text.shape(BATTLE_NOT_AVAILABLE, &strong_style, Some((inner_w - pad - pad).max(0.0)));
+        let head = text.shape(BATTLE_NOT_AVAILABLE, &strong_style, Some(inner_w));
         b.text(
             Key::of("sinking unlinked title"),
-            Point::new(inner_x + pad, widget_core::ctx::baseline(y + pad, row_h, &head)),
+            Point::new(inner_x, widget_core::ctx::baseline(y, row_h, &head)),
             &head,
             ink(ColourRole::TextPrimary),
         );
         if retryable {
-            let why_shaped = text.shape(reason, &body_style, Some((inner_w - pad - pad).max(0.0)));
+            let why_shaped = text.shape(reason, &body_style, Some(inner_w));
             b.text(
                 Key::of("sinking unlinked reason"),
-                Point::new(inner_x + pad, widget_core::ctx::baseline(y + pad + row_h, row_h, &why_shaped)),
+                Point::new(inner_x, widget_core::ctx::baseline(y + row_h, row_h, &why_shaped)),
                 &why_shaped,
                 ink(ColourRole::TextSecondary),
             );
         }
     }
     let retry_rect = if retryable {
-        Some(draw_retry_button(b, inner_x + pad, y + pad + row_h + row_h + gap, c, pad, &strong_style, tokens, text, &mut nodes))
+        Some(draw_retry_button(b, inner_x, y + row_h + row_h + gap, c, pad, &strong_style, tokens, text, &mut nodes))
     } else {
         None
     };
@@ -156,13 +151,13 @@ pub fn lay(
         let country_of = |slot: Option<u32>| -> (String, bool) {
             match slot {
                 Some(s) => (resolve_country(s).unwrap_or_else(|| format!("Slot {s}")), false),
-                None => (DASH.to_owned(), true),
+                None => (BLANK_VALUE.to_owned(), true),
             }
         };
         let text_of = |val: &Option<String>| -> (String, bool) {
             match val {
                 Some(v) => (v.clone(), false),
-                None => (DASH.to_owned(), true),
+                None => (BLANK_VALUE.to_owned(), true),
             }
         };
         let (ship_v, ship_miss) = text_of(&summary.ship);
@@ -183,23 +178,17 @@ pub fn lay(
         for (idx, (label, val, missing)) in rows.into_iter().enumerate() {
             let r = Rect::new(inner_x, y, inner_x + inner_w, y + row_h);
             if r.y1 > body.y0 && r.y0 < body.y1 {
-                b.rect(
-                    Key::of(("sinking fact bg", idx)),
-                    r,
-                    &RectStyle::fill(ink(ColourRole::FillControl)).radius(half(pad)).stroke(c.control_stroke, ink(ColourRole::Hairline)),
-                );
                 let lbl = text.shape(label, &label_style, None);
                 b.text(
                     Key::of(("sinking fact lbl", idx)),
-                    Point::new(r.x0 + pad, widget_core::ctx::baseline(r.y0, row_h, &lbl)),
+                    Point::new(r.x0, widget_core::ctx::baseline(r.y0, row_h, &lbl)),
                     &lbl,
                     ink(ColourRole::TextSecondary),
                 );
-                let vx = r.x0 + c.battle_figure_width;
-                let vs = text.shape(&val, &body_style, Some((r.x1 - vx - pad).max(0.0)));
+                let vs = text.shape(&val, &body_style, Some((inner_w - lbl.width - c.tooltip_value_gap).max(0.0)));
                 b.text(
                     Key::of(("sinking fact val", idx)),
-                    Point::new(vx, widget_core::ctx::baseline(r.y0, row_h, &vs)),
+                    Point::new(r.x1 - vs.width, widget_core::ctx::baseline(r.y0, row_h, &vs)),
                     &vs,
                     ink(if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
                 );
@@ -213,11 +202,13 @@ pub fn lay(
                 value: Some(val),
                 bounds: r,
             });
-            y += row_h + gap;
+            y += row_h;
         }
     }
 
-    let content_height = (y + pad - start_y).max(0.0);
+    let content_height = (y + c.battle_pane_pad_top + c.battle_pane_pad_bottom - start_y).max(0.0);
+    let kit = crate::parts::Kit { tokens, styles: &styles, text };
+    kit.scrollbar(b, body, scroll, content_height);
     b.set_clip(ClipId::WIDGET);
     DetailsLaid { content_height, retry_rect, nodes }
 }

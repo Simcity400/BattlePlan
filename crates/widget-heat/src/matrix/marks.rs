@@ -1,16 +1,13 @@
 use scene_marks::{Color, Corners, Key, Node, Paint, Point, Rect, RectStyle, Role};
 use widget_core::art::{flag, flag_alone};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::icons::{self, Icon};
 use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide};
-use widget_core::paint::{focus_ring, lift_plate, ramp_id};
+use widget_core::paint::{drawn_stamp, focus_ring, lift_plate, ramp_id, rect_bits};
 use widget_core::states::{Nothing, nothing};
 
 use crate::legend;
-use crate::matrix::layout::{ADD, CellLook, MatrixLayout, MatrixState, MatrixTarget, PlacedRow, parts_state, ramp_kind};
+use crate::matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget, PlacedRow, parts_state, ramp_kind};
 use crate::matrix::model::MatrixModel;
-
-pub const REMOVE: &str = "Remove";
 
 pub fn table_key() -> Key {
     Key::of(("heat-matrix", "table"))
@@ -24,12 +21,28 @@ fn body_slot() -> Key {
     Key::of("body")
 }
 
+#[derive(Clone, Copy)]
 struct Clips {
     cells: Rect,
     heads: Rect,
     cols: Rect,
     margin: Option<Rect>,
     rows: Rect,
+}
+
+impl Clips {
+    fn between(self, (y0, y1): (f32, f32)) -> Self {
+        let cut = |r: Rect| Rect::new(r.x0, y0.max(r.y0), r.x1, y1.min(r.y1).max(y0.max(r.y0)));
+        Clips { cells: cut(self.cells), heads: cut(self.heads), cols: self.cols, margin: self.margin.map(cut), rows: cut(self.rows) }
+    }
+
+    fn stamp(&self) -> impl std::hash::Hash {
+        (rect_bits(self.cells), rect_bits(self.heads), self.margin.map(rect_bits))
+    }
+}
+
+fn home(l: &MatrixLayout, p: &PlacedRow) -> f32 {
+    p.index as f32 * l.geo.ch
 }
 
 fn clips(l: &MatrixLayout) -> Clips {
@@ -81,7 +94,7 @@ fn enter_slot(out: &mut Out<MatrixTarget>, key: Key, clip: Rect) {
 fn slides(m: &MatrixModel, l: &MatrixLayout, out: &mut Out<MatrixTarget>) {
     let g = &l.geo;
     let (left, top) = (g.grid.x0 - l.scroll_x, g.grid.y0 - l.scroll_y);
-    let beyond_rows = g.rows_extent;
+    let beyond_rows = g.extent_y;
     let beyond_cols = g.extent_x;
     let right = l.scroll_x + g.grid.width() + g.cw;
     let below = l.scroll_y + g.grid.height() + g.ch;
@@ -97,11 +110,12 @@ fn slides(m: &MatrixModel, l: &MatrixLayout, out: &mut Out<MatrixTarget>) {
         let new_row = l.entered_rows.contains(&p.key);
         let enter = new_row.then(|| (Point::new(0.0, beyond_rows), widget_core::out::UNSCALED));
         let leave = Some(Leave { x: None, y: Some(leaves_down(p.key.as_str(), None)), fit: None });
-        out.slide(Slide { key: row_slot(p.key.as_str()), at: Point::new(0.0, p.y), offset: Point::new(0.0, top - p.y), enter, leave, opacity: 1.0 });
+        let home = home(l, p);
+        out.slide(Slide { key: row_slot(p.key.as_str()), at: Point::new(0.0, home), offset: Point::new(0.0, top - home), enter, leave, opacity: 1.0 });
         for (c, cell) in l.columns.iter().zip(&p.cells) {
             let shrink = l.shrink.as_ref().filter(|(r, col, _)| *r == p.key && *col == cell.column).map(|(.., bar)| {
                 let grown = Slide::growing(cell_slot(p.key.as_str(), &cell.column), *bar, cell.rect);
-                grown.enter.map(|(t, s)| (Point::new(t.x - left + c.x, t.y - top + p.y), s))
+                grown.enter.map(|(t, s)| (Point::new(t.x - left + c.x, t.y - top + home), s))
             });
             let enter = match shrink.flatten() {
                 Some(e) => Some(e),
@@ -109,7 +123,7 @@ fn slides(m: &MatrixModel, l: &MatrixLayout, out: &mut Out<MatrixTarget>) {
                 None => l.entered_columns.contains(&cell.column).then(|| (Point::new(beyond_cols, p.y), widget_core::out::UNSCALED)),
             };
             let leave = Some(Leave { x: Some(leaves_right(&cell.column, Some(column_slot(&cell.column)))), y: Some(leaves_down(p.key.as_str(), Some(row_slot(p.key.as_str())))), fit: None });
-            out.slide(Slide { key: cell_slot(p.key.as_str(), &cell.column), at: Point::new(c.x, p.y), offset: Point::new(left - c.x, top - p.y), enter, leave, opacity: 1.0 });
+            out.slide(Slide { key: cell_slot(p.key.as_str(), &cell.column), at: Point::new(c.x, home), offset: Point::new(left - c.x, top - home), enter, leave, opacity: 1.0 });
         }
     }
     out.still();
@@ -154,60 +168,52 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     let c = clips(l);
     out.clock(m.hour);
     out.node(Node::new(table_key(), Role::Table, g.grid).clocked());
-    out.group(Key::of(("heat-matrix", "chrome")), l.chrome, |out| chrome(l, cx, out));
-    rails(l, &c, cx, out);
+    out.group(Key::of(("heat-matrix", "chrome")), l.chrome, |out| chrome(m, l, cx, out));
+    let rows = c.rows.with_y(g.grid.y0, g.grid.y1);
+    widget_core::frame::row_rail(Key::of(("heat-matrix", "rail", "down")), rows, l.scroll_y, &l.rows(model), cx, out);
+    widget_core::frame::column_rail(Key::of(("heat-matrix", "rail", "across")), g.grid, l.scroll_x, g.extent_x - g.grid.width(), cx, out);
     lift(model, l, state, &c, cx, out);
     out.group(Key::of(("heat-matrix", "under")), l.overlay, |out| under(model, l, state, &c, cx, out));
     slides(m, l, out);
     out.group(Key::of(("heat-matrix", "columns")), l.heads, |out| columns(l, &c, cx, out));
+    let kept = l.visible.iter().find(|p| p.held).map(|p| (g.grid.y0 - l.scroll_y + p.y, g.ch));
+    let beside = c.between(widget_core::list::beside_held(kept, (c.cells.y0, c.cells.y1)));
     for p in &l.visible {
-        out.group(Key::of(("heat-matrix", "row", p.key.as_str())), p.stamp, |out| row(l, p, &c, cx, out));
-    }
-    if let Some((top, text)) = &l.add {
-        let hovered = state.list.hover == Some(MatrixTarget::Add);
-        let ink = if hovered { cx.ink(cx.styles.heat_matrix.name_ink) } else { cx.ink(cx.styles.heat_matrix.muted_ink) };
-        let r = Rect::new(g.body.x0, *top, g.body.x0 + text.width, top + g.ch);
-        let stamp = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            ([r.x0, r.y0, r.x1, r.y1, c.rows.x0, c.rows.y0, c.rows.x1, c.rows.y1].map(f32::to_bits), ink.0).hash(&mut h);
-            scene_marks::Stamp::of(h.finish())
-        };
-        out.group(Key::of(("heat-matrix", "add-group")), stamp, |out| {
-            enter(out, "heads", c.rows);
-            out.b.text(Key::of(("heat-matrix", "add")), Point::new(g.body.x0, baseline(*top, g.ch, text)), text, ink);
-            out.area(MatrixTarget::Add, r);
-            out.b.node_in(Node::new(Key::of(("heat-matrix", "add-node")), Role::Button, r).name(ADD.to_owned()), table_key());
-            leave(out);
-        });
+        let clips = if p.held { c } else { beside };
+        let followed = m.spec.0.followed.as_ref() == Some(&p.key);
+        out.group(Key::of(("heat-matrix", "row", p.key.as_str())), drawn_stamp((p.stamp, clips.stamp(), followed)), |out| row(l, p, followed, &clips, cx, out));
     }
     out.group(Key::of(("heat-matrix", "over")), l.overlay, |out| over(model, l, state, &c, cx, out));
 }
 
-fn rails(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
-    let (g, f) = (&l.geo, &cx.styles.frame);
-    leave(out);
-    if let Some(rail) = widget_core::list::rail(c.rows, (l.scroll_y, l.whole, g.extent_y), f) {
-        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "down")), (rail, l.chrome), cx, out);
-    }
-    if let Some(rail) = widget_core::list::rail_across(c.cells, (l.scroll_x, g.grid.width(), g.extent_x), f) {
-        widget_core::frame::rail(Key::of(("heat-matrix", "rail", "across")), (rail, l.chrome), cx, out);
-    }
-}
-
-fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
+fn chrome(model: &MatrixModel, l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let st = &cx.styles.heat_matrix;
     let g = &l.geo;
     leave(out);
-    if let Some((x, t)) = &l.margin_head {
-        out.b.text(Key::of(("heat-matrix", "margin-head")), Point::new(x.round(), baseline(g.top, st.column_head_height, t)), t, cx.ink(st.muted_ink));
+    let ink = cx.ink(st.muted_ink);
+    if let Some((head, rect)) = model.spec.0.margin.as_ref().zip(l.margin_head_rect()) {
+        let key = Key::of(("heat-matrix", "margin-head"));
+        if let Some((x, t)) = &l.margin_head {
+            out.b.text(key, Point::new(x.round(), baseline(g.top, st.column_head_height, t)), t, ink);
+        }
+        out.b.node_in(Node::new(key.child("node"), Role::ColumnHeader, rect).name(head.header.to_string()), table_key());
+        if let Some((x, t)) = &l.rest_head {
+            out.b.text(key.child("rest"), Point::new(x.round(), baseline(g.top, st.column_head_height, t)), t, ink);
+        }
+    }
+    for (n, (x, t)) in l.axes.iter().enumerate() {
+        out.b.text(Key::of(("heat-matrix", "axis", n)), Point::new(x.round(), baseline(g.top, st.column_head_height, t)), t, ink);
+    }
+    if let Some(m) = g.margin {
+        let x = (m.x0 + f32::midpoint(st.margin_gap, 0.0)).round();
+        out.b.rect(Key::of(("heat-matrix", "margin-rule")), Rect::new(x, g.top, x + cx.hairline(), g.grid.y1), &RectStyle::fill(cx.ink(st.margin_rule)));
     }
     legend::draw(out, Key::of(("heat-matrix", "legend")), &l.legend_marks.marks, cx);
     for (rect, id, hidden) in &l.legend_marks.hits {
         let key = Key::of(("heat-matrix", "legend-entry", &**id));
         out.area(MatrixTarget::Legend(id.clone()), *rect);
         let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { widget_core::paint::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
-        out.node(widget_core::legend_toggle::node(key, *rect, &l.legend_marks.spoken(label, id), *hidden));
+        out.node(widget_core::legend_toggle::node(key, *rect, &l.legend_marks.spoken(label, id), id, *hidden));
     }
 }
 
@@ -233,32 +239,41 @@ fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget
 fn cell_style(look: &CellLook, l: &MatrixLayout, radius: f32, cx: &Ctx<'_>) -> Option<RectStyle> {
     let st = &cx.styles.heat_matrix;
     match look {
-        CellLook::Ramp { t, .. } => Some(RectStyle::paint(Paint::Ramp { ramp: ramp_id(ramp_kind(l)), t: *t, alpha: 1.0 }).radius(radius)),
-        CellLook::Fill(colour) => Some(RectStyle::fill(*colour).radius(radius)),
+        CellLook::Ramp { t, .. } => Some(RectStyle::paint(Paint::Ramp { ramp: ramp_id(ramp_kind(l)), t: *t, alpha: 1.0 }).grained().radius(radius)),
+        CellLook::Fill(colour) => Some(RectStyle::fill(*colour).grained().radius(radius)),
         CellLook::Track => Some(RectStyle::fill(cx.ink(st.track_ground)).radius(radius)),
         CellLook::Missing => Some(RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius)),
-        CellLook::Empty => Some(RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(st.empty_mark))),
-        CellLook::Own | CellLook::Nothing => None,
+        CellLook::Empty => Some(RectStyle::fill(cx.ink(st.blank_ground)).radius(radius)),
+        CellLook::Nothing | CellLook::Own => None,
     }
 }
 
-fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
+fn row(l: &MatrixLayout, p: &PlacedRow, followed: bool, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let st = &cx.styles.heat_matrix;
     let g = &l.geo;
     let rk = p.key.as_str();
     let k = |part: &'static str| Key::of(("heat-matrix", rk, part));
     let radius = cell_radius(cx);
     let row_band = (p.y, g.ch);
+    if followed {
+        enter_slot(out, row_slot(rk), c.rows);
+        let band = Rect::new(g.body.x0, p.y, c.rows.x1, p.y + g.ch);
+        out.b.rect(k("followed"), band, &RectStyle::fill(cx.ink(st.selected_band)).radius(cx.radius(scene_style::RadiusRole::Control)));
+        out.b.rect(k("followed-edge"), Rect::new(band.x0, band.y0, band.x0 + st.selected_edge, band.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
+    }
     enter_slot(out, row_slot(rk), c.heads);
     if let Some((r, a)) = &p.art {
-        flag(out, k("art"), *r, a, cx);
+        if a.is_flag() && !g.names.named() {
+            flag_alone(out, k("art"), *r, a, cx);
+        } else {
+            flag(out, k("art"), *r, a, cx);
+        }
     }
     if let Some((x, t, ink)) = &p.name {
         out.b.text(k("name"), Point::new(x.round(), baseline(row_band.0, row_band.1, t)), t, *ink);
     }
     let head = Rect::new(g.body.x0, p.y, g.grid.x0, p.y + g.ch);
     out.area(MatrixTarget::Row(p.key.clone()), head);
-    out.area(MatrixTarget::Remove(p.key.clone()), Rect::from_size(p.remove.x0, p.y + p.remove.y0, p.remove.width(), p.remove.height()));
     let row_node = Node::new(k("node"), Role::Row, head).name(p.spoken.0.clone()).value(p.spoken.1.clone(), p.spoken.2.clone());
     out.b.node_in(row_node, table_key());
     if let (Some(m), Some(clip)) = (&p.margin, c.margin) {
@@ -266,6 +281,9 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
         out.b.set_clip(cl);
         if let Some((x, t)) = &m.text {
             out.b.text(k("margin-text"), Point::new(x.round(), baseline(row_band.0, row_band.1, t)), t, cx.ink(st.name_ink));
+        }
+        if let Some((x, t)) = &m.rest {
+            out.b.text(k("rest-text"), Point::new(x.round(), baseline(row_band.0, row_band.1, t)), t, cx.ink(st.muted_ink));
         }
         out.area(MatrixTarget::Margin(p.key.clone()), Rect::new(clip.x0, p.y, clip.x1, p.y + g.ch));
     }
@@ -289,16 +307,18 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
             _ => {}
         }
         out.area(target, cell.rect);
-        if cell.partial {
-            let d = st.own_dot;
-            let dot = Rect::from_size((cell.rect.x1 - d - st.cell_gap).round(), (cell.rect.y0 + st.cell_gap).round(), d, d);
-            out.b.rect(ck.child("partial"), dot, &RectStyle::fill(cx.ink(st.partial_mark)).radius(d));
-        }
         if let Some((tx, text, ink)) = &cell.label {
             out.b.text(ck.child("label"), Point::new(*tx, baseline(cell.rect.y0, cell.rect.height(), text)), text, *ink);
         }
         let node = Node::new(ck.child("node"), if cell.drills { Role::Button } else { Role::Cell }, cell.rect).name(cell.name.clone()).value(cell.printed.clone(), cell.spoken.clone());
         out.b.node_in(node, table_key());
+    }
+    if followed && !p.cells.is_empty() {
+        enter_slot(out, row_slot(rk), c.rows);
+        let half = f32::midpoint(st.cell_gap, 0.0);
+        let end = (g.grid.x0 + g.extent_x - l.scroll_x).min(c.cells.x1);
+        let ring = Rect::new(c.cells.x0 + half, p.y + half, end - half, p.y + g.ch - half);
+        out.b.rect(k("followed-ring"), ring, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(st.hover_stroke, cx.ink(st.selected_edge_mark)));
     }
     leave(out);
 }
@@ -315,8 +335,8 @@ fn lit(model: &MatrixModel, l: &MatrixLayout, target: &MatrixTarget) -> (Option<
     match target {
         MatrixTarget::Column(c) => (None, col_x(model, l, c)),
         MatrixTarget::Cell(r, c) => (row_y(model, l, r), col_x(model, l, c)),
-        MatrixTarget::Row(r) | MatrixTarget::Margin(r) | MatrixTarget::Remove(r) => (row_y(model, l, r), None),
-        MatrixTarget::Add | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => (None, None),
+        MatrixTarget::Row(r) | MatrixTarget::Margin(r) => (row_y(model, l, r), None),
+        MatrixTarget::Part(_) | MatrixTarget::Legend(_) => (None, None),
     }
 }
 
@@ -343,28 +363,17 @@ fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, 
     if state.dragging() {
         return;
     }
-    let shown = [(state.list.pinned.clone(), st.selected_band), (state.list.hover.clone().filter(|h| state.list.pinned.as_ref() != Some(h)), st.hover_band)];
-    for (n, (target, role)) in shown.iter().enumerate() {
-        let Some(t) = target.as_ref() else { continue };
-        let colour = cx.ink(*role);
-        let k = Key::of(("heat-matrix", "hover-band", n));
+    if let Some(t) = state.list.hover.as_ref().or(state.list.focus.as_ref().filter(|_| state.list.keyboard)) {
+        let colour = cx.ink(st.hover_band);
+        let k = Key::of(("heat-matrix", "hover-band"));
         let (y, x) = lit(model, l, t);
-        let edge = (n == 0).then(|| RectStyle::fill(cx.ink(st.selected_edge_mark)));
         if let Some(y) = y {
             enter(out, "heads", c.rows);
             out.b.rect(k.child("across"), Rect::new(g.body.x0, y, c.rows.x1, y + g.ch), &RectStyle::fill(colour).radius(radius));
-            if let Some(edge) = &edge {
-                out.b.rect(k.child("edge"), Rect::new(g.body.x0, y, g.body.x0 + st.selected_edge, y + g.ch), edge);
-            }
         }
         if let Some(x) = x {
-            enter(out, "cells", c.cells);
-            out.b.rect(k.child("down"), Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), &RectStyle::fill(colour));
             enter(out, "cols", c.cols);
             out.b.rect(k.child("top"), Rect::new(x, g.top, x + g.cw, g.grid.y0), &RectStyle::fill(colour).radius(radius).corners(Corners::ROUND_TOP));
-            if let Some(edge) = &edge {
-                out.b.rect(k.child("top edge"), Rect::new(x, g.top, x + g.cw, g.top + st.selected_edge), edge);
-            }
         }
     }
     leave(out);
@@ -373,31 +382,22 @@ fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, 
 fn over(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let st = &cx.styles.heat_matrix;
     let g = &l.geo;
-    let radius = cell_radius(cx);
     let half = f32::midpoint(st.cell_gap, 0.0);
     let cell_rect = |row: &widget_core::model::RowKey, column: &str| {
         let (y, x) = (row_y(model, l, row)?, col_x(model, l, column)?);
         Some(Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half))
     };
-    for (n, t) in [&state.list.pinned, &state.list.hover].iter().enumerate() {
-        if let Some(MatrixTarget::Cell(row, column)) = t
-            && let Some(r) = cell_rect(row, column)
-        {
+    if let Some(t) = state.list.hover.as_ref().or(state.list.focus.as_ref().filter(|_| state.list.keyboard)).filter(|_| !state.dragging()) {
+        let band = RectStyle::fill(cx.ink(st.hover_band));
+        let (y, x) = lit(model, l, t);
+        if let Some(x) = x {
             enter(out, "cells", c.cells);
-            let ink = cx.ink(st.hover_mark).with_alpha(st.hover_mark_opacity);
-            out.b.rect(Key::of(("heat-matrix", "outline", n)), r, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(st.hover_stroke, ink));
+            out.b.rect(Key::of(("heat-matrix", "lit-column")), Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), &band);
         }
-    }
-    if !state.dragging()
-        && let Some(row) = state.list.hover.as_ref().and_then(MatrixTarget::row)
-        && let Some(p) = l.placed(row)
-    {
-        enter(out, "heads", c.heads);
-        let rect = Rect::from_size(p.remove.x0, p.y + p.remove.y0, p.remove.width(), p.remove.height());
-        let hot = state.list.hover == Some(MatrixTarget::Remove(row.clone()));
-        let ink = if hot { cx.ink(st.name_ink) } else { cx.ink(st.muted_ink) };
-        icons::draw(out, Key::of(("heat-matrix", "remove")), rect, Icon::Close, ink);
-        out.b.node_in(Node::new(Key::of(("heat-matrix", "remove-node")), Role::Button, rect).name(format!("{REMOVE} {}", p.spoken.0)), table_key());
+        if let Some(y) = y {
+            enter(out, "heads", c.cells);
+            out.b.rect(Key::of(("heat-matrix", "lit-row")), Rect::new(c.cells.x0, y, c.cells.x1, y + g.ch), &band);
+        }
     }
     if state.list.keyboard
         && let Some(t) = &state.list.focus
@@ -409,13 +409,13 @@ fn over(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, c
                     focus_ring(out, Key::of(("heat-matrix", "focus")), r, cx);
                 }
             }
-            MatrixTarget::Row(row) | MatrixTarget::Margin(row) | MatrixTarget::Remove(row) => {
+            MatrixTarget::Row(row) | MatrixTarget::Margin(row) => {
                 if let Some(y) = row_y(model, l, row) {
                     enter(out, "heads", c.heads);
                     focus_ring(out, Key::of(("heat-matrix", "focus")), Rect::new(g.body.x0, y, g.grid.x0, y + g.ch), cx);
                 }
             }
-            MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => {}
+            MatrixTarget::Column(_) | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => {}
         }
     }
     leave(out);

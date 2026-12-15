@@ -53,6 +53,14 @@ fn shown_in(m: &LanesModel, l: &LanesLayout, lane: &str, fact: &str) -> Option<S
 fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activity_an_empty_track() {
     let kit = Kit::new();
     let s = jan_1936();
+    let opening = |hour| {
+        let mut b = LanesBuilder::new(hour, (s, hour), Scale::sequential(Format::Integer));
+        b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(70)));
+        let m = b.build().unwrap();
+        draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(720.0, 220.0)).layout
+    };
+    let (first, next) = (opening(s), opening(s + 1));
+    assert!(first.playhead.from < next.playhead.from && next.playhead.from < next.geo.plot.x1, "the first hour fills only its part of the day");
     let m = convoy(119);
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(720.0, 220.0));
     assert_eq!(shown_in(&m, &d.layout, "10", &format!("run {s}")), Some(Shown::Exact));
@@ -64,15 +72,16 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_leave_hours_without_activi
     assert_eq!(hole("10", s + 48), Some(TileLook::Hatch), "a recording gap is hatched");
     assert_eq!(hole("11", s + 72), Some(TileLook::Track), "an hour a lane has no run for is an empty track, never hatched Not recorded");
     let gap = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("10"), s + 48)).unwrap();
-    assert_eq!(gap.rows[0].label, widget_core::missing::RECORDING_GAP);
+    assert_eq!(gap.rows[0].label, widget_core::body::STATE_NOT_RECORDED);
     assert!(matches!(&gap.rows[0].value, TipValue::Text(t) if !t.contains("paused")), "the gap names its dates, not its cause: {:?}", gap.rows);
     let ro = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("10"))).unwrap();
-    assert!(matches!(&ro.rows[0].value, TipValue::Partial { figure, .. } if figure == "40"), "{:?}", ro.rows);
+    assert_eq!(ro.rows[0].value, TipValue::Figure("40 %".into()), "a partial readout is its plain figure: {:?}", ro.rows);
     assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Exact));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
-    assert_eq!(other.rows[0].value, TipValue::Text(crate::lanes::facts::IDLE.into()), "an hour no run covers reads as no activity");
-    assert_eq!(d.layout.placed(&RowKey::from("11")).unwrap().spoken.1, "None", "and its value column says None, never the dash of a reading not recorded");
-    assert!(d.layout.legend.states.iter().any(|e| e.label == crate::legend::NO_ACTIVITY), "the legend keys the empty track");
+    assert_eq!(other.rows[0].value, crate::lanes::facts::idle_tip(), "an hour no run covers is blank, and its card leaves the row out");
+    let idle = &d.layout.placed(&RowKey::from("11")).unwrap().spoken;
+    assert_eq!((idle.1.as_str(), idle.2.as_str()), ("", ""), "and its value column is blank, never None or a dash");
+    assert!(!d.layout.legend.states.iter().any(|e| e.label.is_empty() || e.label == "None"), "the legend keys no empty track");
     let nodes = d.scene.semantics();
     let item = nodes.iter().find(|n| n.role == Role::ListItem && n.name == "English Channel").expect("a lane node");
     assert_eq!(item.value.as_ref().map(|v| v.printed.as_str()), Some("40"));
@@ -107,7 +116,7 @@ fn scored(hour: i32, drilled: bool) -> Valid<LanesModel> {
     if hour > 119 {
         b.score("10", s + 120, None, known(900), known(0));
     }
-    let channel = widget_core::drill::Into { ids: vec![Arc::from("10")], name: Arc::from("English Channel"), title: Arc::from("English Channel Air Superiority") };
+    let channel = widget_core::drill::Into { ids: vec![Arc::from("10")], name: Arc::from("English Channel"), title: Arc::from("English Channel Air Superiority"), view: None };
     match drilled {
         true => b.drill(widget_core::Drillable { trail: vec![channel], ..widget_core::Drillable::default() }).ships(known(0), known(452)),
         false => b.drill(widget_core::Drillable { parts: vec![(Arc::from("10"), channel)], ..widget_core::Drillable::default() }),
@@ -204,11 +213,12 @@ fn every_missing_state_a_tile_can_report_draws_a_different_scene_and_a_partial_o
     };
     let (exact, sh) = scene(&one(known(40)));
     assert_eq!(sh, Some(Shown::Exact));
-    for v in [partial(40), at_least(40)] {
-        let (other, sh) = scene(&one(v.clone()));
-        assert_eq!(sh, Some(Shown::Exact));
-        assert_eq!(other, exact, "{v:?} draws as an exact 40");
-    }
+    let (other, sh) = scene(&one(partial(40)));
+    assert_eq!(sh, Some(Shown::Exact));
+    assert_eq!(other, exact, "a figure read in part draws as an exact 40");
+    let (bounded, sh) = scene(&one(at_least(40)));
+    assert_eq!(sh, Some(Shown::Exact));
+    assert_ne!(bounded, exact, "a lower bound draws its figure and a plus");
     for (v, want) in [(unread(), Shown::Missing), (Value::NotApplicable(reason("No convoys")), Shown::Exact)] {
         let (other, sh) = scene(&one(v));
         assert_eq!(sh, Some(want));
@@ -253,12 +263,17 @@ fn a_categorical_lane_takes_its_legend_from_the_model() {
         let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
         b.category(Category::on_ramp("contested", "Contested Control", crate::Ramp::Diverging, Fixed::from_i64(5, 1).unwrap()));
         b.lane("r", LaneHead::named("North Sea")).run("r", s, None, Tile::Category("contested".into()));
-        let d = draw::<HeatLanes>(&kit, &b.build().unwrap(), None, &LanesState::default(), body(600.0, 200.0));
+        let m = b.build().unwrap();
+        let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(600.0, 200.0));
         let tile = d.layout.visible[0].done.iter().chain(&d.layout.visible[0].live).find_map(|t| if let TileLook::Fill(c) = t.look { Some(c) } else { None });
         let colour = tile.unwrap_or_else(|| panic!("{mode:?}: a category on a ramp is one colour, not a shade of the ramp: {:?}", d.layout.visible[0].live));
         let at = kit.tokens.marks.contrast(scene_style::Srgb8::new(colour.r(), colour.g(), colour.b()));
         assert!(at >= scene_style::mark_floor(), "{mode:?}: the contested fill clears only {at:.2} against the panel");
         assert!(matches!(d.layout.legend.entries[0].look, crate::legend::Sample::Fill(c) if c == colour), "{mode:?}: its swatch is the same colour");
+        for target in [LaneTarget::Lane("r".into()), LaneTarget::Run("r".into(), s)] {
+            let tip = super::family::tooltip(&m, &d.layout, &target).unwrap();
+            assert_eq!(tip.rows[0].swatch, Some(widget_core::paint::Swatch::Legend(colour, widget_core::paint::Pattern::Solid)));
+        }
     }
     for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
         let kit = Kit::of(mode);
@@ -304,7 +319,7 @@ fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
 }
 
 #[test]
-fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one() {
+fn a_region_name_is_whole_or_cut_after_a_whole_word_and_a_country_name_beside_its_flag_is_whole_or_left_out() {
     let kit = Kit::new();
     let s = jan_1936();
     let names = ["Strait of Gibraltar Approaches", "Western Mediterranean Sea", "Bay of Biscay"];
@@ -331,25 +346,34 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
         }
     }
     assert!(cut > 0, "some width is narrow enough to shorten a name");
-    let mut flagged = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
-    for (tag, name) in [("GDW", "Grand Duchy of the Western Marches and the Northern Coastal Isles"), ("VES", "Vessin")] {
-        flagged.lane(tag, LaneHead::named(name).art(widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)));
-        flagged.run(tag, s, None, level(known(40)));
-    }
-    let flagged = flagged.build().unwrap();
-    let mut bare = 0;
-    for w in [520.0, 360.0, 300.0, 280.0, 250.0, 220.0, 200.0, 180.0] {
-        let d = draw::<HeatLanes>(&kit, &flagged, None, &LanesState::default(), body(w, 220.0));
-        let named: Vec<String> = d.layout.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect();
-        let long = "Grand Duchy of the Western Marches and the Northern Coastal Isles";
-        for t in &named {
-            let kept = t.trim_end_matches('\u{2026}');
-            assert!(t.is_empty() || t == long || t == "Vessin" || (t.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} px a country's name {t:?} is whole or cut after a whole word");
+    let st = &kit.styles.heat_lanes;
+    let flagged = |pairs: &[(&str, &str)]| {
+        let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        for &(tag, name) in pairs {
+            b.lane(tag, LaneHead::named(name).art(widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)));
+            b.run(tag, s, None, level(known(40)));
         }
-        assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px one lane is named and another shows its flag alone: {named:?}");
-        bare += usize::from(named.iter().any(|t| t.ends_with('\u{2026}')));
+        b.build().unwrap()
+    };
+    let countries = flagged(&[("KOR", "Korrland of the Upper Valleys"), ("VES", "Vessin")]);
+    let said = |l: &LanesLayout| -> Vec<String> { l.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect() };
+    let (mut named_at, mut bare_at) = (0, 0);
+    for w in [1400.0, 900.0, 520.0, 360.0, 280.0, 220.0, 180.0] {
+        let d = draw::<HeatLanes>(&kit, &countries, None, &LanesState::default(), body(w, 220.0));
+        let named = said(&d.layout);
+        assert!(named.iter().all(|t| t.is_empty() || ["Korrland of the Upper Valleys", "Vessin"].iter().any(|n| widget_core::testing::beside_flag(t, n))), "at {w} px a country name beside its flag is whole or cut after a word: {named:?}");
+        assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px the lanes are named together or show their flags alone together: {named:?}");
+        let beside = d.layout.geo.name_x1 <= d.layout.geo.plot.x0;
+        if named.iter().all(String::is_empty) {
+            assert!(!beside || d.layout.geo.name_x1 - d.layout.geo.body.x0 <= st.flag_w + st.flag_gap + st.remove_size + st.pad + 0.5, "at {w} px flags alone keep no empty name column, so the lanes have the room");
+            bare_at += 1;
+        } else {
+            named_at += 1;
+        }
     }
-    assert!(bare > 0, "some width shortens the long name rather than dropping Vessin's with it");
+    assert!(named_at > 0, "a frame with room names its flags: {named_at} named, {bare_at} alone");
+    let unnamed = HeatLanes::layout(&countries, None, &LanesState::default(), body(1400.0, 220.0), &kit.cx().naming(false));
+    assert!(said(&unnamed).iter().all(String::is_empty), "with country names off the flags stand alone however wide the frame");
     let tile = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(520.0, 220.0)).layout.geo.name_x1;
     let wide = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(1600.0, 600.0));
     for p in &wide.layout.visible {
@@ -357,8 +381,9 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
         let t: String = t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
         assert!(names.contains(&t.as_str()), "a wide frame has room for every lane's whole name: {t:?}");
     }
-    assert!(wide.layout.geo.plot.width() >= kit.styles.frame.plot_keep_width, "and its plot keeps its reading width");
-    assert!(tile > body(520.0, 220.0).x0 + kit.styles.heat_lanes.name_width, "a tile's name column grows past its standard width toward its longest name while the plot keeps its least");
+    assert!(wide.layout.geo.plot.width() >= kit.styles.frame.time_plot_least, "and its plot keeps its least");
+    let tile_plot = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(520.0, 220.0)).layout.geo.plot.width();
+    assert!(tile > body(520.0, 220.0).x0 && tile_plot >= kit.styles.frame.time_plot_least - 1.0, "a tile's name column grows toward its longest name while the plot keeps its least");
 }
 
 #[test]
@@ -434,22 +459,19 @@ fn gap_hours_have_no_run_target() {
     let got = d.scene.hit(Point::new(x, y)).and_then(|k| d.picture.target(k));
     assert_eq!(got, Some(Target::Body(LaneTarget::Hole(RowKey::from("a"), s + 4))), "an hour inside a gap is the gap's, not the run's");
     let tip = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("a"), s + 4)).unwrap();
-    assert_eq!(tip.rows[0].label, widget_core::missing::RECORDING_GAP);
+    assert_eq!(tip.rows[0].label, widget_core::body::STATE_NOT_RECORDED, "a gap hour says Not Recorded, with its span and no reason");
     assert_eq!(shown_in(&m, &d.layout, "a", &format!("hole {}", s + 4)), Some(Shown::Missing));
     let inside = at(5);
     let d = draw::<HeatLanes>(&kit, &inside, None, &LanesState::default(), body(640.0, 300.0));
     let ro = crate::lanes::family::tooltip(&inside, &d.layout, &LaneTarget::Readout(RowKey::from("a"))).unwrap();
-    assert_eq!(ro.rows[0].value, TipValue::NotRecorded(paused.into()), "the displayed hour inside a gap reads as the gap");
-    assert_eq!(d.layout.visible[0].spoken.1, widget_core::missing::RECORDING_GAP);
+    assert_eq!(ro.rows[0].value, TipValue::Text(widget_core::body::STATE_NOT_RECORDED.into()), "the displayed hour inside a gap reads as the gap, with no reason");
+    assert_eq!(d.layout.visible[0].spoken.1, widget_core::body::STATE_NOT_RECORDED);
     let part = "Air superiority was read in part at a load.";
     let mut b = LanesBuilder::new(s + 5, (s, s + 9), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
     b.gap(s + 4, s + 5, widget_core::model::Darkness::Blind, reason(part));
     b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(70)));
     let m = b.build().unwrap();
-    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
-    let tip = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("a"), s + 4)).unwrap();
-    assert!(tip.rows[0].label == widget_core::missing::READ_IN_PART && matches!(&tip.rows[0].value, TipValue::Text(t) if t.ends_with(part)), "hours read in part are no gap and say why: {:?}", tip.rows[0]);
-    assert_eq!((d.layout.visible[0].spoken.1.as_str(), d.layout.visible[0].spoken.2.clone()), (widget_core::missing::READ_IN_PART, format!("{}. {part}", widget_core::missing::READ_IN_PART)));
+    assert!(m.spec.0.gaps.is_empty(), "hours read in part are no gap and draw no mark");
 }
 
 #[test]
@@ -493,11 +515,27 @@ fn parts_readout_names_the_largest_part() {
     let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
     b.category(Category::new("red", "Red", Some(Paint::Series(0)))).category(Category::new("blue", "Blue", Some(Paint::Series(1))));
     let share = |n: i128| Value::known(Fixed::new(n, 2).unwrap());
-    b.lane("a", LaneHead::named("A")).run("a", s, None, Tile::Parts(Arc::from([(Arc::from("red"), share(75)), (Arc::from("blue"), share(25))])));
+    b.lane("a", LaneHead::named("A")).run("a", s, None, Tile::Parts(Arc::from([(Arc::from("blue"), share(25)), (Arc::from("red"), share(75))])));
+    b.lane("b", LaneHead::named("B")).run("b", s, None, Tile::Parts(Arc::from([(Arc::from("blue"), unread())])));
     let m = b.build().unwrap();
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
     let lane = &d.layout.visible[0];
     assert!(lane.spoken.1.starts_with("Red"), "the readout names the largest part: {:?}", lane.spoken.1);
+    let mut layout = d.layout;
+    layout.hover = Some((s, layout.geo.x(s)));
+    let tip = super::family::tooltip(&m, &layout, &LaneTarget::Run("a".into(), s)).unwrap();
+    assert!(matches!(&tip.rows[0].value, TipValue::Text(t) if t.contains("Red") && t.contains("75%")), "the crosshair follows the largest share: {:?}", tip.rows);
+    let crate::legend::Sample::Fill(red) = layout.legend.entries[0].look else { panic!("the red category has a fill") };
+    assert_eq!(tip.rows[0].swatch, Some(widget_core::paint::Swatch::Legend(red, widget_core::paint::Pattern::Solid)));
+    assert!(matches!(&tip.rows[1].value, TipValue::NotRecorded));
+    assert_eq!(shown_in(&m, &layout, "b", "readout"), Some(Shown::Missing));
+
+    let mut filtered = m.into_model();
+    filtered.spec.0.hidden.push(Arc::from("red"));
+    let d = draw::<HeatLanes>(&kit, &filtered, None, &LanesState::default(), body(640.0, 300.0));
+    assert_eq!(d.layout.visible[0].spoken.1, "Blue");
+    let tip = super::family::tooltip(&filtered, &d.layout, &LaneTarget::Readout("a".into())).unwrap();
+    assert!(matches!(&tip.rows[0].value, TipValue::Text(t) if t.contains("Blue") && t.contains("25%")));
 }
 
 #[derive(Clone, Debug)]
@@ -636,7 +674,7 @@ fn steps_of(spec: Spec, changes: &[(Change, Vec<(u8, f32, f32)>)], with_next: bo
         }
         plan.push((s, revision, size, gives, pokes.clone(), names));
     }
-    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::Pin, widget_core::Nav::Activate];
+    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::Escape, widget_core::Nav::Activate];
     let build = |s: &Spec, names: &[String]| {
         let mut m = model_of(s);
         if !names.is_empty() && !m.lanes.is_empty() {
@@ -751,9 +789,9 @@ proptest! {
             let now = crate::lanes::facts::at_hour(&m, &runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
             let gap = crate::lanes::facts::gap_at(&m, m.hour).is_some();
             if now.is_none() && !gap {
-                prop_assert_eq!(v.printed, crate::lanes::facts::IDLE_MARK, "no reading at the playhead is no activity, never Not recorded");
+                prop_assert_eq!((v.printed.as_str(), v.spoken.as_str()), ("", crate::lanes::facts::IDLE), "no reading at the playhead leaves the value empty and is spoken as no activity, never Not recorded");
             } else if let Some(t) = now.as_ref().filter(|_| !gap) {
-                prop_assert!(v.printed == t.printed() || v.printed == crate::lanes::facts::IDLE_MARK || v.printed.contains("ecorded"));
+                prop_assert!(v.printed == t.printed(&m.spec.0.hidden).0 || v.printed.is_empty());
             }
         }
     }
@@ -814,13 +852,13 @@ proptest! {
                     prop_assert!(matches!(&got, Some(Target::Body(LaneTarget::Hole(..)))), "{got:?} inside the gap {:?}", gap);
                     if let Some(Target::Body(t)) = got {
                         let tip = crate::lanes::family::tooltip(&m, &d.layout, &t).unwrap();
-                        prop_assert_eq!(tip.rows[0].label.as_str(), widget_core::missing::RECORDING_GAP);
+                        prop_assert_eq!(tip.rows[0].label.as_str(), widget_core::body::STATE_NOT_RECORDED);
                         prop_assert!(matches!(tip.rows[0].value, TipValue::Text(_)), "{:?}", tip.rows);
                     }
                 }
                 if inside {
                     let n = nodes.iter().find(|n| n.role == Role::ListItem && n.name == p.spoken.0).and_then(|n| n.value.clone()).unwrap();
-                    prop_assert_eq!(n.printed.as_str(), widget_core::missing::RECORDING_GAP, "the lane's node at an hour inside a gap says the gap");
+                    prop_assert_eq!(n.printed.as_str(), widget_core::body::STATE_NOT_RECORDED, "the lane's node at an hour inside a gap says the gap");
                 }
             }
         }
@@ -897,7 +935,7 @@ fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
     let readout_plain = |p: &Panel<HeatLanes>| {
         let tip = p.tooltip().ok_or("no tooltip")?;
         match &tip.rows[0].value {
-            TipValue::Partial { figure, .. } if figure == "40" => Ok(()),
+            TipValue::Figure(figure) if figure == "40 %" => Ok(()),
             other => Err(format!("{other:?}")),
         }
     };
@@ -916,7 +954,7 @@ fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
         if done_has && live_has { Ok(()) } else { Err(format!("{:?}", (&lane.done, &lane.live))) }
     };
     let facts = [
-        Expected { name: "the readout of a partial run keeps its typed reason in the tooltip", steps: vec![step(first.clone(), Vec::new()), step(first.clone(), vec![Poke::Move(at)])], holds: &readout_plain },
+        Expected { name: "the readout of a partial run is its plain figure in the tooltip", steps: vec![step(first.clone(), Vec::new()), step(first.clone(), vec![Poke::Move(at)])], holds: &readout_plain },
         Expected { name: "a recording gap is hatched in every lane", steps: vec![step(first.clone(), Vec::new())], holds: &gap_hatched },
         Expected { name: "a closed run becomes finished and its successor is the open one", steps: vec![step(first, Vec::new()), step(convoy(140), Vec::new())], holds: &later },
     ];
@@ -948,6 +986,11 @@ fn a_live_run_tile_is_picked_where_it_is_drawn_mid_tween() {
     assert_eq!(hit.target, Target::Body(run), "halfway to the next reading the tile reaches past its start, and that part is the run");
     let posed_x1 = f32::midpoint(tile.from.x1, tile.to.x1);
     assert!((hit.rect.x1 - posed_x1).abs() < 1e-3, "the hit is the tile as drawn: {} against {posed_x1}", hit.rect.x1);
+    let at = Point::new(x, y);
+    let _ = p.pointer_move(&cx, at);
+    let _ = p.press(&cx, at, widget_core::Button::Primary);
+    assert!(p.release(&cx, at, widget_core::Button::Primary).is_empty(), "a run without a drill leaves playback alone");
+    assert_eq!(p.tooltip().and_then(|tip| tip.click), None);
 }
 
 #[test]
@@ -1120,7 +1163,7 @@ fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share
     assert_eq!(ph.date.label, "1 Jan 1940");
     assert!(ph.rect.x1 <= rest.layout.geo.plot.x1, "playhead chip stays within the plot column");
     assert!(!rest.layout.gap_bridges.is_empty(), "shared recording gap bridges across visible lanes");
-    let clear = kit.styles.heat_lanes.date_chip_clear;
+    let clear = kit.styles.date_chip.clear;
     for t in &rest.layout.ticks {
         assert!(t.x + t.text.width <= ph.rect.x0 - clear || t.x >= ph.rect.x1 + clear, "axis tick overlaps playhead chip");
     }
@@ -1167,7 +1210,7 @@ fn three_regions() -> Valid<LanesModel> {
 }
 
 #[test]
-fn a_lane_dragged_down_saves_the_order_its_cross_removes_it_and_add_region_opens_the_picker() {
+fn a_lane_dragged_down_saves_the_order_and_its_cross_removes_it() {
     use widget_core::{Button, Hit, Input, Intent};
     let kit = Kit::new();
     let cx = kit.cx();
@@ -1200,16 +1243,76 @@ fn a_lane_dragged_down_saves_the_order_its_cross_removes_it_and_add_region_opens
             assert_eq!(intents, [Intent::Rows { option: crate::PICKS.into(), keys: keys(&["1", "3"]) }], "removing a lane picks the remaining regions, in their order");
         }
     }
-    let (top, text) = l.add.as_ref().expect("+ Add Region ends the lanes");
-    let add = Rect::new(l.geo.body.x0, l.geo.rows_top + top, l.geo.body.x0 + text.width, l.geo.rows_top + top + kit.styles.heat_lanes.add_height);
-    let mut state = LanesState::default();
-    for input in [Input::Press { at: add.centre(), over: hit(LaneTarget::Add, add), button: Button::Primary }, Input::Release { at: add.centre(), over: hit(LaneTarget::Add, add), button: Button::Primary }] {
-        let (next, intents) = HeatLanes::reduce(&m, l, &state, &input, &cx);
-        state = next;
-        if matches!(input, Input::Release { .. }) {
-            assert_eq!(intents, [Intent::Control(widget_core::FrameControl::Measure)], "+ Add Region opens the Regions picker");
-        }
+    assert_eq!(l.geo.extent, l.geo.lanes_extent, "the lanes end at their last lane");
+}
+
+#[test]
+fn the_date_card_leads_with_the_pointed_lane_then_the_active_ones_and_folds_the_rest_and_the_value_column_is_headed_now() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 30, (s, s + 30), Scale::sequential(Format::Integer));
+    for i in 0..9 {
+        b.lane(&format!("{i}"), LaneHead::named(&format!("Sea Zone {i}")));
     }
+    for i in [2, 5, 7] {
+        b.run(&format!("{i}"), s, None, level(known(10 * i64::from(i))));
+    }
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(720.0, 420.0));
+    let lane = d.layout.placed(&RowKey::from("8")).unwrap();
+    let mut state = LanesState::default();
+    state.at = Some(Point::new(d.layout.geo.x(s + 10) + 0.5, d.layout.geo.rows_top + lane.top + f32::midpoint(lane.height, 0.0)));
+    let d = draw::<HeatLanes>(&kit, &m, None, &state, body(720.0, 420.0));
+    let tip = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Lane(RowKey::from("8"))).unwrap();
+    let labels: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
+    let fold = kit.styles.heat_lanes.tip_lane_count as usize;
+    assert_eq!((labels[0], tip.rows[0].strong), ("Sea Zone 8", true), "the pointed lane leads, strong");
+    assert_eq!(labels[1..4], ["Sea Zone 2", "Sea Zone 5", "Sea Zone 7"], "then the lanes with something to say");
+    assert!(fold >= 3, "the test names three distinct readings");
+    assert_eq!(labels[4..], ["5 Others"], "the lanes that share a reading fold into one line counting them");
+    assert_eq!(tip.rows[4].value, crate::lanes::facts::idle_tip(), "and share the blank reading");
+    assert_eq!(d.layout.now.as_ref().map(|t| t.text.glyphs.len()), Some(crate::lanes::facts::NOW.chars().count()), "the value column is headed Now");
+    assert!(d.layout.now.as_ref().is_some_and(|t| t.x >= d.layout.geo.plot.x1), "over the value column, clear of the time axis");
+    let band = d.layout.geo.now_band.expect("a legend on top carries the head");
+    assert!(band.y1 <= d.layout.geo.rows_top && band.x0 >= d.layout.geo.plot.x1, "Now heads the value column at the top, on the legend's row");
+}
+
+#[test]
+fn a_folded_legend_keys_the_categories_its_drawn_lanes_show_before_the_rest() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+    let names = ["Clear", "Arctic Water", "Light Rain", "Snow", "Heavy Rain", "Sandstorm", "Blizzard"];
+    for (slot, name) in names.iter().enumerate() {
+        b.category(Category::new(&name.to_lowercase(), name, Some(Paint::Series(u8::try_from(slot).unwrap()))));
+    }
+    b.lane("a", LaneHead::named("Northwestern Iberia")).run("a", s, Some(s + 9), Tile::Category("blizzard".into())).run("a", s + 10, None, Tile::Category("clear".into()));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(270.0, 200.0));
+    let shown: Vec<&str> = d.layout.legend_marks.hits.iter().filter(|(_, id, _)| !widget_core::legend_toggle::is_more(id)).filter_map(|(_, id, _)| d.layout.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map(|e| e.label.as_str())).collect();
+    assert!(d.layout.legend_marks.hits.iter().any(|(_, id, _)| widget_core::legend_toggle::is_more(id)), "the narrow legend folds");
+    assert_eq!(shown[..2], ["Clear", "Blizzard"], "the categories the lane shows lead, in the model's order");
+}
+
+#[test]
+fn a_trailing_window_lays_its_axis_on_whole_days_so_the_ticks_hold_still_as_the_hours_pass() {
+    let kit = Kit::new();
+    let s = jan_1936() + 24 * 40;
+    let at = |hour: i32| {
+        let mut b = LanesBuilder::new(hour, (hour - 24 * 30, hour), Scale::sequential(Format::Integer));
+        b.lane("a", LaneHead::named("Bay Of Biscay")).run("a", hour - 24 * 30, None, level(known(70)));
+        let m = b.build().unwrap();
+        draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(720.0, 220.0)).layout
+    };
+    let (a, b) = (at(s + 9), at(s + 10));
+    assert_eq!((a.geo.start, a.geo.end), (s - 24 * 30, s + 23), "from the start of the window's first day to the end of its last");
+    assert_eq!((b.geo.start, b.geo.end, &b.ticks), (a.geo.start, a.geo.end, &a.ticks), "an hour later the axis and its ticks have not moved");
+    let mut state = LanesState::default();
+    state.at = Some(Point::new(a.geo.x(s - 24 * 30 + 2) + 0.5, a.geo.rows_top + 4.0));
+    let mut b = LanesBuilder::new(s + 9, (s + 9 - 24 * 30, s + 9), Scale::sequential(Format::Integer));
+    b.lane("a", LaneHead::named("Bay Of Biscay")).run("a", s + 9 - 24 * 30, None, level(known(70)));
+    let m = b.build().unwrap();
+    assert!(draw::<HeatLanes>(&kit, &m, None, &state, body(720.0, 220.0)).layout.hover.is_none(), "the hours before the window read nothing");
 }
 
 #[test]
@@ -1293,11 +1396,17 @@ fn more_opens_the_legend_to_every_category_each_one_hideable_and_fewer_folds_it_
     let shut = at(&LanesState::default());
     let ids = |d: &crate::kit_tests::Drawn<HeatLanes>| d.layout.legend_marks.hits.iter().map(|(_, h, _)| h.clone()).collect::<Vec<Arc<str>>>();
     assert!(ids(&shut).iter().any(|h| &**h == MORE_ID) && ids(&shut).len() < names.len(), "a full legend folds behind +N More");
+    let tip = shut.layout.legend_marks.more_tip().expect("More lists its categories");
+    assert!(tip.rows.iter().any(|row| row.label.starts_with("Weather Kind") && row.swatch.is_some()));
+    let collapsed = shut.scene.semantics().into_iter().find(|n| n.role == Role::Button && n.name.starts_with(&tip.title)).unwrap();
+    assert_eq!(collapsed.value.as_ref().map(|v| v.printed.as_str()), Some("Collapsed"));
+    assert_eq!(collapsed.pressed, None, "More opens the list rather than toggling a series");
     let (open, intents) = press(&LanesState::default(), MORE_ID);
     assert!(open.legend_open && intents.is_empty(), "More opens the legend and changes no option");
     let opened = at(&open);
     assert!((0..names.len()).all(|i| ids(&opened).iter().any(|h| **h == *format!("c{i}"))), "every category is in the opened legend, each one a toggle");
-    assert!(opened.scene.semantics().iter().any(|n| n.role == Role::Button && n.name == widget_core::paint::FEWER), "and Fewer folds it");
+    let expanded = opened.scene.semantics().into_iter().find(|n| n.role == Role::Button && n.name == widget_core::paint::FEWER).unwrap();
+    assert_eq!(expanded.value.as_ref().map(|v| v.printed.as_str()), Some("Expanded"));
     let (shut_again, _) = press(&open, MORE_ID);
     assert!(!shut_again.legend_open, "Fewer folds it back");
 }
@@ -1352,6 +1461,7 @@ fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and
     let top = scored(140, false);
     let d = draw::<HeatLanes>(&kit, &top, None, &LanesState::default(), body(640.0, 260.0));
     assert!(d.layout.detail.is_none(), "the top level draws no detail");
+    assert!(d.layout.visible.iter().find(|l| l.key == RowKey::from("10")).is_some_and(|l| l.cue.as_ref().is_some_and(|(_, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>() == widget_core::paint::DRILL_CUE)), "a lane that drills shows the cue at rest");
     let rect = d.layout.lane_rect(&top, &RowKey::from("10")).unwrap();
     let hit = Some(Hit { target: LaneTarget::Lane(RowKey::from("10")), rect, local: Point::new(0.0, 0.0) });
     let mut state = LanesState::default();
@@ -1364,7 +1474,14 @@ fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and
     assert!(matches!(&drilled[..], [Intent::Drill(into)] if &*into.title == "English Channel Air Superiority" && into.ids == [Arc::from("10")]), "a click on a lane drills into its region: {drilled:?}");
     let hover = (s + 10, d.layout.geo.x(s + 10));
     let card = crate::lanes::family::tooltip(&top, &crate::LanesLayout { hover: Some(hover), ..d.layout }, &LaneTarget::Lane(RowKey::from("10"))).unwrap();
-    assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
+    assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 % · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
+    let control = crate::lanes::model::Score { lane: RowKey::from("10"), start: s, end: None, friendly: known(1_200), enemy: known(3_896) };
+    let said = |state: &str, score: &crate::lanes::model::Score| crate::lanes::scores::state_and_share(state, score);
+    assert_eq!(said("Enemy", &control).as_deref(), Some("Enemy · Share 76%"), "a controlled cell says its state once, then that side's share of the score");
+    assert_eq!(said("Contested", &control).as_deref(), Some("Contested · Enemy 76%"), "a contested cell names the side whose share it gives");
+    let fixed = |raw: i64| widget_core::Value::known(Fixed::from_i64(raw, 5).unwrap());
+    assert_eq!(said("Friendly", &crate::lanes::model::Score { friendly: fixed(250_000), enemy: fixed(0), ..control.clone() }).as_deref(), Some("Friendly · Share 100%"), "a one-sided score of mixed decimals still gives its share");
+    assert_eq!(said("Contested", &crate::lanes::model::Score { friendly: known(0), enemy: known(0), ..control }), None, "no score, no share");
 
     let m = scored(140, true);
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));
@@ -1375,9 +1492,9 @@ fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and
     assert!((tallest - detail.plot.height() / 2.0).abs() < 0.5, "the peak fills its half");
     assert_eq!(detail.missing.len(), 1, "the unrecorded enemy score is hatched");
     assert_eq!(detail.ships.as_ref().map(|(.., said)| said.clone()), Some(format!("Ships At {}: 0 Own · 452 Enemy", widget_core::date::format_day(m.hour))));
-    assert!(d.layout.add.is_none(), "a drilled region adds no region");
     assert_eq!(d.layout.placed(&RowKey::from("10")).unwrap().remove, Rect::default(), "and cannot be removed");
     assert_eq!(HeatLanes::drillable(&m).map(|d| d.trail.len()), Some(1));
+    assert_eq!(HeatLanes::natural(&m, &d.layout, &LanesState::default()), Some(widget_core::natural::Natural::FILLS), "its scores fill the body down to the time axis, so the foot stays under them, never on them");
 }
 
 fn regions(drilled: bool) -> Valid<LanesModel> {
@@ -1385,7 +1502,7 @@ fn regions(drilled: bool) -> Valid<LanesModel> {
     let hour = s + 140;
     let mut b = LanesBuilder::new(hour, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
     b.scored("Air Score");
-    let into = |k: &str, n: &str| widget_core::drill::Into { ids: vec![Arc::from(k)], name: Arc::from(n), title: Arc::from(format!("{n} Air Superiority")) };
+    let into = |k: &str, n: &str| widget_core::drill::Into { ids: vec![Arc::from(k)], name: Arc::from(n), title: Arc::from(format!("{n} Air Superiority")), view: None };
     let lanes: &[(&str, &str)] = if drilled { &[("2", "Belarus")] } else { &[("1", "Northern France"), ("2", "Belarus"), ("3", "Novgorod")] };
     for (k, n) in lanes {
         b.lane(k, LaneHead::named(n));
@@ -1480,12 +1597,56 @@ fn a_lane_name_column_grows_to_its_longest_name_before_the_plot_shrinks_below_it
         b.run(&k, s, None, level(known(40)));
     }
     let m = b.build().unwrap();
-    let st = &kit.styles.heat_lanes;
     for w in [560.0, 420.0, 360.0] {
         let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(w, 220.0));
         let plot = d.layout.geo.plot.width();
         let cut: Vec<String> = d.layout.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()).filter(|t| t.ends_with('\u{2026}')).collect();
-        assert!(cut.is_empty() || plot <= st.plot_min + 1.0, "at {w} px a name is cut ({cut:?}) while the plot keeps {plot} pt, more than its least {}", st.plot_min);
-        assert!(plot >= st.plot_min - 1.0 || d.layout.geo.stacked, "at {w} px the plot keeps its least width: {plot}");
+        let least = kit.styles.frame.time_plot_least;
+        assert!(cut.is_empty() || plot <= least + 1.0, "at {w} px a name is cut ({cut:?}) while the plot keeps {plot} pt, more than its least {least}");
+        assert!(plot >= least - 1.0 || d.layout.geo.stacked, "at {w} px the plot keeps its least width: {plot}");
+    }
+}
+
+#[test]
+fn a_reading_the_shown_decimals_would_cut_to_a_bound_prints_its_exact_figure_in_the_hover() {
+    let format = widget_core::Format::Number(widget_core::NumberFormat::new(1).signed());
+    let tiny = widget_core::fact::printed(&Value::known(Fixed::new(-4_000, 5).unwrap()), &format);
+    assert!(tiny.unabbreviated.contains('<'), "one decimal cuts it to a bound: {}", tiny.unabbreviated);
+    assert_eq!(crate::lanes::facts::exact_where_cut(&tiny).unabbreviated, format!("{}0.04", widget_core::format::MINUS));
+    let plain = widget_core::fact::printed(&Value::known(Fixed::new(-122_831, 5).unwrap()), &format);
+    assert_eq!(crate::lanes::facts::exact_where_cut(&plain).unabbreviated, plain.unabbreviated, "a reading the shown decimals hold keeps its shown form");
+}
+
+#[test]
+fn the_hover_card_leads_with_the_lane_under_the_pointer_floating_or_docked() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let least = kit.styles.details.pane_least_lines_count as usize;
+    let s = jan_1936();
+    for readings in [[70, 40, 55, 20], [70, 70, 40, 70]] {
+        let mut b = LanesBuilder::new(s + 140, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
+        for ((k, n), v) in [("1", "Northern France"), ("2", "Belarus"), ("3", "Novgorod"), ("4", "Karelia")].into_iter().zip(readings) {
+            b.lane(k, LaneHead::named(n));
+            b.run(k, s, None, level(known(v)));
+        }
+        let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (1100.0, 300.0));
+        p.set_body(widget_core::Body::Picture);
+        p.set_model(b.build().unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &widget_core::Clock::still(0.0));
+        let l = p.layout().unwrap();
+        let lane = l.placed(&RowKey::from("3")).unwrap();
+        let tile = lane.done.first().or(lane.live.first()).unwrap().rect.to;
+        let at = Point::new(tile.centre().x, tile.centre().y + lane.top + l.geo.rows_top - l.scroll);
+        let _ = p.pointer_move(&cx, at);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &widget_core::Clock::still(0.0));
+        let floating = p.tooltip().expect("a hover card");
+        let held = LaneTarget::Lane(RowKey::from("1"));
+        let docked = HeatLanes::details(p.model().unwrap(), p.layout().unwrap(), p.state(), Some(&held), least).expect("a docked card");
+        for (how, tip) in [("floating", floating), ("docked over a card held from the first lane", docked)] {
+            assert_eq!((tip.rows[0].label.as_str(), tip.rows[0].strong), ("Novgorod", true), "{readings:?} {how}: the lane under the pointer leads the card, marked as the hovered lane: {:?}", tip.rows);
+            assert_eq!(tip.rows[0].value, TipValue::Figure(format!("{} %", readings[2])), "and its figure carries the view's unit");
+        }
     }
 }

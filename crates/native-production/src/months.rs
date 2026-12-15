@@ -27,7 +27,7 @@ const fn ic(key: &'static str, label: &'static str, meaning: &'static str) -> Co
 
 pub static MONTHS: Descriptor = Descriptor {
     name: "production.spending-months",
-    version: 4,
+    version: 5,
     title: "Production spending by month",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 new, 1 refits, 2 repairs, 3 purpose not recorded, 4 converted)",
@@ -35,7 +35,7 @@ pub static MONTHS: Descriptor = Descriptor {
         ic("new", "New", "IC spent this game month on new equipment of the scope's kind: each design's recorded ProductionTotals.spent at the hour less its value at the last hour of the month before, five decimals"),
         ic("refit", "Refits", "IC spent this game month on refits, counted as the new part is"),
         ic("repair", "Repairs", "Dockyard IC spent on repairs this game month: each hour's recorded DockyardRepairRates total rate summed from the month's first hour (or the stretch's first hour), a twenty-fourth of the daily rate per hour, rounded to the nearest hundred-thousandth of an IC; dockyards only"),
-        ic("unrecorded", "Purpose Not Recorded", "IC spent this game month whose purpose the recording does not hold, counted as the new part is"),
+        ic("unrecorded", widget_data::missing::BLANK_VALUE, "IC spent this game month whose purpose the recording does not hold, counted as the new part is"),
         ic("converted", "Converted", "IC spent this game month on converting equipment, counted as the new part is"),
     ],
     cadence: Cadence::Hourly,
@@ -52,7 +52,7 @@ pub const SCOPE: ParamSpec = ParamSpec {
 };
 
 pub const ABSENT: &str = "Nothing of this kind was spent this month";
-const STRETCH_START: &str = "The month began before this stretch of the recording while the recording was already counting spending, so the spending earlier in the month is not known";
+const STRETCH_START: &str = "The month began before this history while the recording was already counting spending, so the spending earlier in the month is not known";
 const RESTARTED: &str = "The recording restarted counting spending during the month, so this month's spending is not known";
 const BASE_MISSING: &str = "Spending at the end of the month before was not recorded, so this month's spending is not known";
 const UNRESOLVED: &str = "Some designs\u{2019} equipment kinds are not recorded, so this month's spending is not known exactly";
@@ -74,7 +74,10 @@ pub const INPUTS: &[Input] = &[
     Input { table: TableId::ProductionCountryTotals, columns: &["spent"], keyed: true },
     Input { table: TableId::ProductionCoverage, columns: &["observation_since", "spending_unknown_from", "spending_reason"], keyed: true },
     Input { table: TableId::DockyardRepairRates, columns: &["rate"], keyed: false },
+    dataset::campaign::INPUT,
 ];
+
+pub(crate) const CAMPAIGN_AT: usize = INPUTS.len() - 1;
 
 pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &MONTHS,
@@ -481,11 +484,10 @@ impl Counting {
         }
     }
 
-    fn darken(&mut self, why: String) -> Arc<str> {
-        let why: Arc<str> = Arc::from(why);
+    fn darken(&mut self, why: widget_data::missing::Missing) -> widget_data::missing::Missing {
         self.last.clear();
         self.last_ctx.clear();
-        self.last_all = Some(Arc::clone(&why));
+        self.last_all = Some(Arc::from(why.as_str()));
         self.invalidate_tally();
         why
     }
@@ -765,7 +767,7 @@ impl Counting {
         changed
     }
 
-    pub fn hour(&mut self, at: &Hour<'_>) -> Result<(&Tally, bool), Arc<str>> {
+    pub fn hour(&mut self, at: &Hour<'_>) -> Result<(&Tally, bool), widget_data::missing::Missing> {
         self.last_hour = Some(at.hour);
         let rebuilding = std::mem::take(&mut self.rebuilding);
         if at.fresh {
@@ -791,7 +793,7 @@ impl Counting {
             self.tally_dirty = true;
         }
         if let Some(why) = self.holding.refused() {
-            let why = why.to_owned();
+            let why = why.clone();
             return Err(self.darken(why));
         }
         for input in [TOTALS, COUNTRIES, COVERAGE] {
@@ -1056,7 +1058,7 @@ impl Stream for Months {
         match self.counting.hour(at).map(|(_, changed)| changed) {
             Err(why) => {
                 self.was_dark = true;
-                self.out.dark(Dark::Blind(why));
+                self.out.dark(Dark::Blind(Arc::from(why.as_str())));
             }
             Ok(changed) => {
                 self.out.lit();

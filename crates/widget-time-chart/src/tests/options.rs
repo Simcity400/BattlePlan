@@ -5,11 +5,11 @@ fn said(kit: &Kit, m: &TimeChartModel, hover: i32) -> (Vec<String>, Option<Vec<T
     let state = ChartState { hover: Some(hover), ..ChartState::default() };
     let d = draw(kit, m, None, &state, 700.0, 300.0);
     let nodes = d.scene.semantics().into_iter().map(|n| format!("{:?} {:?} {:?}", n.role, n.name, n.value)).collect();
-    let tip = crate::tooltip(m, &d.layout, &ChartTarget::Hour(hover)).map(|t| t.rows.into_iter().map(|r| (r.label, format!("{:?}", r.value), r.exact, r.hour)).collect());
+    let tip = crate::tooltip(m, &d.layout, &ChartTarget::Hour(hover)).map(|t| t.rows.into_iter().map(|r| (r.label, format!("{:?}", r.value), r.hour)).collect());
     (nodes, tip)
 }
 
-type TipRowText = (String, String, Option<String>, Option<i32>);
+type TipRowText = (String, String, Option<i32>);
 
 fn with(m: &TimeChartModel, edit: impl FnOnce(&mut crate::ChartSpec)) -> TimeChartModel {
     let mut m = m.clone();
@@ -80,7 +80,6 @@ fn a_log_axis_with_a_value_at_or_below_zero_leaves_it_a_gap_and_the_hover_still_
     let start = H1936 + 12;
     let d = draw(&kit, &m, None, &ChartState { hover: Some(start), ..ChartState::default() }, 800.0, 300.0);
     assert_eq!(d.layout.scale, Scale::Log, "values above zero are shown, so the axis stays log and a zero or a -10 leaves a gap");
-    assert!(d.layout.log_refused.is_none(), "so there is no refusal to say");
     assert!(y_ticks(&d.layout).iter().all(|t| *t > 0.0), "the log axis has no tick at or below zero: {:?}", y_ticks(&d.layout));
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(start)).unwrap();
     assert!(matches!(&tip.rows[0].value, TipValue::Figure(t) if t.starts_with('0')), "the zero is read out, not dropped: {:?}", tip.rows[0].value);
@@ -88,7 +87,6 @@ fn a_log_axis_with_a_value_at_or_below_zero_leaves_it_a_gap_and_the_hover_still_
     let zoom = ChartState { zoom: Some(Zoom::Window(start + 540 * 24, head)), ..ChartState::default() };
     let d = draw(&kit, &m, None, &zoom, 800.0, 300.0);
     assert_eq!(d.layout.scale, Scale::Log, "a window whose every value is above zero is drawn on the log axis");
-    assert!(d.layout.log_refused.is_none());
     assert!(y_ticks(&d.layout).iter().all(|t| *t > 0.0), "{:?}", y_ticks(&d.layout));
 }
 

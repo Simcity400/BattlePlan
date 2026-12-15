@@ -2,7 +2,6 @@ use replay_data::cadence::{Cadence, STAGGER_PERIOD, cadence};
 use replay_data::rows::facility_operand as kinds;
 use replay_data::rows::{ProjectFacilityOperand, ProjectHistoryRow, ProjectProgramRow, Recorded, ScientistDailyRow, TableId};
 
-use crate::projects::COMPLETION_MARKER;
 
 pub const VISIBILITY_STATE: &str = "Scientist retained visibility-template state is unavailable";
 pub const VISIBILITY_ORIGIN: &str = "Scientist visibility: nonempty retained role has no recorded authored origin";
@@ -17,8 +16,8 @@ pub const UNREAD_AT_CHOICE: &str = "The project was not read at the choice hour,
 pub const UNPROVEN_PROJECT: &str = "The project read at the choice hour is not proven to be this one";
 pub const OTHER_OWNER: &str = "The project's owner is not this country at this iteration's hour";
 
-pub fn is_completion(row: &ProjectHistoryRow) -> bool {
-    row.prototype_reward_handle == COMPLETION_MARKER && row.option_handle == COMPLETION_MARKER
+pub fn is_completion(row: &ProjectHistoryRow, marker: u32) -> bool {
+    row.prototype_reward_handle == marker && row.option_handle == marker
 }
 
 pub fn history_of(rows: &[ProjectHistoryRow], owner: u32, project: u32) -> Vec<&ProjectHistoryRow> {
@@ -27,9 +26,9 @@ pub fn history_of(rows: &[ProjectHistoryRow], owner: u32, project: u32) -> Vec<&
     mine
 }
 
-pub fn attempts<'r>(history: &[&'r ProjectHistoryRow]) -> Vec<(bool, &'r ProjectHistoryRow)> {
-    let current = history.iter().rposition(|row| is_completion(row)).map_or(0, |at| at + 1);
-    history.iter().enumerate().filter(|(_, row)| !is_completion(row)).map(|(at, row)| (at < current, *row)).collect()
+pub fn attempts<'r>(history: &[&'r ProjectHistoryRow], marker: u32) -> Vec<(bool, &'r ProjectHistoryRow)> {
+    let current = history.iter().rposition(|row| is_completion(row, marker)).map_or(0, |at| at + 1);
+    history.iter().enumerate().filter(|(_, row)| !is_completion(row, marker)).map(|(at, row)| (at < current, *row)).collect()
 }
 
 pub struct ChoiceHour<'f> {
@@ -40,7 +39,7 @@ pub struct ChoiceHour<'f> {
     pub owned: bool,
 }
 
-pub fn same_project(listing: &[&ProjectHistoryRow], chosen: &ProjectHistoryRow, definition: u32, then: &ChoiceHour<'_>) -> Result<(), &'static str> {
+pub fn same_project(listing: &[&ProjectHistoryRow], chosen: &ProjectHistoryRow, definition: u32, then: &ChoiceHour<'_>, marker: u32) -> Result<(), &'static str> {
     if !then.owned {
         return Err(OTHER_OWNER);
     }
@@ -53,7 +52,7 @@ pub fn same_project(listing: &[&ProjectHistoryRow], chosen: &ProjectHistoryRow, 
     let clicked = listing.iter().position(|row| row.ordinal == chosen.ordinal).ok_or(UNPROVEN_PROJECT)?;
     let count = then.history.len();
     let between = if clicked < count { clicked + 1..count } else { count..clicked };
-    let restarted = listing.get(between).unwrap_or_default().iter().any(|row| is_completion(row));
+    let restarted = listing.get(between).unwrap_or_default().iter().any(|row| is_completion(row, marker));
     if then.history.len() > listing.len() || then.history.iter().zip(listing).any(|(then, now)| then != now) || restarted {
         return Err(UNPROVEN_PROJECT);
     }
@@ -148,6 +147,8 @@ mod tests {
     use super::*;
     use replay_data::rows::{ProjectScientistAssignment, ScientistTemplateOrigin};
 
+    const COMPLETION_MARKER: u32 = 99;
+
     fn choice(ordinal: u32, date: i32) -> ProjectHistoryRow {
         ProjectHistoryRow { owner: 9, project: 3, ordinal, prototype_reward_handle: 41, option_handle: 42, date, ..Default::default() }
     }
@@ -160,24 +161,24 @@ mod tests {
     fn a_projects_iterations_split_at_its_last_completion_and_a_choice_is_proven_only_by_its_own_hours_reads() {
         let rows = vec![choice(0, 2), completion(1, 3), choice(2, 5), ProjectHistoryRow { owner: 9, project: 4, ..choice(0, 1) }, choice(3, 6)];
         let listing = history_of(&rows, 9, 3);
-        let split: Vec<(bool, u32)> = attempts(&listing).into_iter().map(|(earlier, row)| (earlier, row.ordinal)).collect();
+        let split: Vec<(bool, u32)> = attempts(&listing, COMPLETION_MARKER).into_iter().map(|(earlier, row)| (earlier, row.ordinal)).collect();
         assert_eq!(split, [(true, 0), (false, 2), (false, 3)], "a choice before the last completion is an earlier attempt's; the completion itself is no iteration");
         let half = ProjectHistoryRow { option_handle: 42, ..completion(1, 3) };
-        assert!(!is_completion(&half), "a completion names the marker as both reward and option");
+        assert!(!is_completion(&half, COMPLETION_MARKER), "a completion names the marker as both reward and option");
 
         fn then(history: &[ProjectHistoryRow], read: (i32, i32), definition: u32, owned: bool) -> ChoiceHour<'_> {
             ChoiceHour { definition: Some(definition), projects_read: Some(read.0), history_read: Some(read.1), history: history.iter().collect(), owned }
         }
         let all = [choice(0, 2), completion(1, 3), choice(2, 5), choice(3, 6)];
         let listed: Vec<&ProjectHistoryRow> = all.iter().collect();
-        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (5, 5), 77, true)), Ok(()));
-        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (4, 5), 77, true)), Err(UNREAD_AT_CHOICE));
-        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (5, 4), 77, true)), Err(UNPROVEN_PROJECT));
-        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (5, 5), 78, true)), Err(UNPROVEN_PROJECT));
-        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (5, 5), 77, false)), Err(OTHER_OWNER));
-        assert_eq!(same_project(&listed, &all[0], 77, &then(&all[..2], (2, 2), 77, true)), Err(UNPROVEN_PROJECT), "a completion after the choice within its own hour's history restarts the project");
+        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (5, 5), 77, true), COMPLETION_MARKER), Ok(()));
+        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (4, 5), 77, true), COMPLETION_MARKER), Err(UNREAD_AT_CHOICE));
+        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (5, 4), 77, true), COMPLETION_MARKER), Err(UNPROVEN_PROJECT));
+        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (5, 5), 78, true), COMPLETION_MARKER), Err(UNPROVEN_PROJECT));
+        assert_eq!(same_project(&listed, &all[2], 77, &then(&all[..3], (5, 5), 77, false), COMPLETION_MARKER), Err(OTHER_OWNER));
+        assert_eq!(same_project(&listed, &all[0], 77, &then(&all[..2], (2, 2), 77, true), COMPLETION_MARKER), Err(UNPROVEN_PROJECT), "a completion after the choice within its own hour's history restarts the project");
         let rewritten = [ProjectHistoryRow { option_handle: 43, ..choice(0, 2) }];
-        assert_eq!(same_project(&listed, &all[3], 77, &then(&rewritten, (6, 6), 77, true)), Err(UNPROVEN_PROJECT), "a history the listing does not continue is another attempt's");
+        assert_eq!(same_project(&listed, &all[3], 77, &then(&rewritten, (6, 6), 77, true), COMPLETION_MARKER), Err(UNPROVEN_PROJECT), "a history the listing does not continue is another attempt's");
     }
 
     #[test]

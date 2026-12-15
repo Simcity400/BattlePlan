@@ -22,7 +22,7 @@ pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of
 pub const MEDALS: ColumnSpec = ColumnSpec::new("medals", CellKind::Value, "On a division's row, the recorded medal total of its history; on an award row, how many times that medal was awarded").label("Medals").unit("Medals");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Manpower-normalised division experience, fixed-point with five decimals").label("Experience").decimals(5);
 pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name from NMilitary.UNIT_EXP_LEVELS and localisation").label("Level");
-pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "The game's count of the men the division has lost, as its panel shows Casualties taken").label("Casualties Taken").unit("Casualties");
+pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "The game's count of the men the division has lost, as its panel shows Casualties taken").label("Casualties").unit("Casualties");
 
 pub const COLUMNS: [ColumnSpec; 10] = [PARENT, NAME, TEMPLATE, COUNTER, COUNTRY, FLAG, MEDALS, EXPERIENCE, LEVEL_NAME, CASUALTIES];
 
@@ -258,7 +258,7 @@ impl Decorated {
                 let why = if status.complete() {
                     "The division's status was not read at this hour".to_owned()
                 } else {
-                    status.refused("The division's status is")
+                    (status.refused("The division's status is")).to_string()
                 };
                 division_name::text_or_partial(Err(why), || template_name.text().map(|t| t.as_str().to_owned()))
             }
@@ -272,7 +272,7 @@ impl Decorated {
         let experience_raw = match status_slot {
             Some(slot) => status.number(self.status[3], slot).ok_or_else(|| EXPERIENCE_MISSING.to_owned()),
             None if status.complete() => Err(EXPERIENCE_MISSING.to_owned()),
-            None => Err(status.refused("The division's experience is")),
+            None => (Err(status.refused("The division's experience is"))).map_err(String::from),
         };
         let manpower_read = match land_inputs.find(u128::from(division)).filter(|&slot| land_inputs.witnessed(slot)) {
             Some(slot) => match land_inputs.opaque::<Vec<DivisionManpowerContributor>>(self.manpower, slot) {
@@ -281,7 +281,7 @@ impl Decorated {
                 None => Err(MANPOWER_MISSING.to_owned()),
             },
             None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
-            None => Err(land_inputs.refused("The division's manpower is")),
+            None => (Err(land_inputs.refused("The division's manpower is"))).map_err(String::from),
         };
         let (experience, _, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
         let [_, _, flag, tag] = country.cells.clone();
@@ -359,14 +359,15 @@ impl Decorated {
         Population { refused: (unplaced > 0).then(|| reason(UNPLACED)), unplaced, breakdown: None }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.child_counts.clear();
         self.unplaced.clear();
         self.templates.clear();
         self.by_template.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -442,7 +443,7 @@ impl Fold for Decorated {
                 dirty.extend(self.by_template.get(&(key as u64)).into_iter().flatten().copied());
             }
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| {
+        let why = holding.refused().cloned().or_else(|| {
             [(divisions, TableId::Divisions), (history, TableId::DivisionHistory)]
                 .into_iter()
                 .find(|(table, _)| !table.complete())

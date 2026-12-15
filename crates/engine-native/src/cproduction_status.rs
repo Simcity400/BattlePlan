@@ -2,6 +2,7 @@
 use crate::cequipment_variant;
 pub mod equipment_license;
 pub mod equipment_line;
+pub mod equipment_modules;
 
 use engine_native_memory::{
     Memory,

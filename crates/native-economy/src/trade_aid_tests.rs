@@ -155,7 +155,7 @@ fn hour(at: u32) -> i32 {
 }
 
 #[test]
-fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at_zero() {
+fn lend_lease_balance_sums_each_countrys_histories_and_lists_every_other_held_country_at_zero() {
     use crate::lend_lease_balance::{DATASET, FUEL_RECEIVED, FUEL_SENT, INDUSTRY_RECEIVED, INDUSTRY_SENT, LEND_LEASE_BALANCE};
     let campaign = campaign();
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &LEND_LEASE_BALANCE.instance(LEND_LEASE_BALANCE.defaults()));
@@ -163,19 +163,19 @@ fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at
     let h0 = at(&states, 0);
     assert_eq!(h0.missing, None);
     let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["KRR#0", "MNN#1", "PQQ#2"], "every held slot with a history or a roster place; the stray link's slot 7 holds no tag");
+    assert_eq!(keys, ["KRR#0", "MNN#1", "PQQ#2"], "every held slot; the stray link's slot 7 holds no tag");
     assert_eq!(cell(h0, "KRR#0", "name"), &known("Korr Republic"));
     assert_eq!(cell(h0, "KRR#0", INDUSTRY_SENT), &value(600_000, 5), "KRR's two histories summed");
     assert_eq!(cell(h0, "KRR#0", FUEL_SENT), &value(3_000_000, 5));
     assert_eq!(cell(h0, "KRR#0", INDUSTRY_RECEIVED), &Cell::Value(Value::known(Fixed::ZERO)));
     assert_eq!(cell(h0, "PQQ#2", INDUSTRY_RECEIVED), &value(100_000, 5));
     assert_eq!(cell(h0, "PQQ#2", FUEL_RECEIVED), &value(3_000_000, 5));
-    assert_eq!(cell(h0, "MNN#1", INDUSTRY_SENT), &Cell::Value(Value::known(Fixed::ZERO)), "on a war roster without a history: a recorded zero");
+    assert_eq!(cell(h0, "MNN#1", INDUSTRY_SENT), &Cell::Value(Value::known(Fixed::ZERO)), "without a history: a recorded zero");
     for key in [INDUSTRY_RECEIVED, INDUSTRY_SENT, FUEL_RECEIVED, FUEL_SENT] {
         let format = &h0.table.columns()[h0.table.column(key).unwrap()].format;
-        assert_eq!(format, &widget_data::Format::Number(widget_data::NumberFormat::new(2).fixed()), "{key}: one precision down the column, 8,000.00 beside 2,419.71");
+        assert_eq!(format, &widget_data::Format::Number(widget_data::NumberFormat::new(2).fixed()), "{key}: the stored format keeps its two-place setting");
     }
-    assert_eq!(h0.population.unplaced, 3, "the unlinked history, the unlinked roster entry and the unheld slot 7");
+    assert_eq!(h0.population.unplaced, 2, "the unlinked history and the history on the unheld slot 7");
     assert!(h0.population.refused.as_ref().is_some_and(|why| why.as_str().contains("1 lend-lease histories name a country with no identity")));
 
     assert_eq!(cell(at(&states, MOVED), "KRR#0", INDUSTRY_SENT), &value(800_000, 5));
@@ -186,11 +186,10 @@ fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at
 
     let rosters = at(&states, ROSTERS_GONE);
     assert_eq!(rosters.missing, None);
-    assert!(rosters.table.position(&RowKey::from("MNN#1")).is_none(), "without the rosters a country with no history is not known to have none");
-    assert!(rosters.population.refused.as_ref().is_some_and(|why| why.as_str().contains("Wars are not recorded")));
+    assert_eq!(cell(rosters, "MNN#1", INDUSTRY_SENT), &Cell::Value(Value::known(Fixed::ZERO)), "the totals are the histories' sums, so a country with none holds zero whether or not its wars were read");
 
     let handed = at(&states, HANDOVER);
-    assert!(handed.table.position(&RowKey::from("QRR#1")).is_some(), "the roster's country is named by who holds its slot at the hour");
+    assert!(handed.table.position(&RowKey::from("QRR#1")).is_some(), "a country is named by who holds its slot at the hour");
     assert!(at(&states, 23).missing.is_none());
 }
 
@@ -210,12 +209,12 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     assert_eq!(industry.spec.0.form, widget_models::bars::Form::Paired);
     let spec = &industry.spec.0;
     assert_eq!((spec.ratio, spec.order, spec.name_header.as_deref()), (Some((widget_models::bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), Some(widget_models::bars::Head::Left), Some("Country")), "received against sent has no better side, so its ratio is not coloured");
-    assert_eq!((spec.foot.as_deref(), spec.unit.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
+    assert_eq!((spec.foot.is_empty(), spec.top, spec.unit.as_deref()), (true, Some(10), Some("Industry")), "the widget words its foot from the Top it draws and the side it is drawn by");
     assert_eq!(side(&industry, "KRR#0", bars_col::RIGHT), value(600_000, 5), "industry is the default measure, sent on the right");
     assert_eq!(side(&industry, "PQQ#2", bars_col::LEFT), value(100_000, 5), "received on the left");
     let format = &industry.rows.columns()[industry.rows.column(bars_col::RIGHT).unwrap()].format;
     let shown = |raw: i128| widget_data::format::format_shown(widget_data::Fixed::new(raw, 5).unwrap(), format).unwrap();
-    assert_eq!([shown(800_000_000), shown(157_009_000), shown(2_465_960_000)], ["8,000.00", "1,570.09", "24,659.60"], "one quantity shows one precision at every magnitude; the hover keeps every recorded digit");
+    assert_eq!([shown(800_000_000), shown(157_009_000), shown(2_465_960_000)], ["8,000", "1,570", "24,659"], "large totals display whole units");
 
     let fuel = project(&BALANCE_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("fuel")))]).unwrap());
     assert_eq!(side(&fuel, "KRR#0", bars_col::RIGHT), value(3_000_000, 5));

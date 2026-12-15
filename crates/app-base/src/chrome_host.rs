@@ -4,11 +4,11 @@ use std::sync::{Arc, OnceLock};
 use app_state::app::App;
 use app_state::layout::{Placement, PlacementId, ViewRef};
 use app_state::pages::{Edit, Panel};
-use app_state::session::Branch;
+use app_state::session::{Branch, Role};
 use scene_style::{ChromeStyle, FamilyStyles, Tokens};
 
 use crate::draw_pass::PreparedPass;
-use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, Spot, UpdatingRecording};
+use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, SaveUpgrade, Spot};
 
 pub type Pixels = [u32; 2];
 
@@ -18,6 +18,8 @@ pub const DISMISS: &str = "Dismiss";
 pub const CANCEL: &str = "Cancel";
 pub const RESET: &str = "Reset";
 pub const OPEN_RECORDING: &str = "Open A Recording…";
+pub const WRONG_FILE_TYPE: &str = "This file isn’t a BattlePlan recording.";
+pub use recording_format::refused::{DEVELOPMENT_BUILD, NEWER_FORMAT, NOT_A_RECORDING};
 pub const RECORDING_GAPS: &str = "Recording Gaps";
 pub const IMPORT_THEME: &str = "Import A Theme…";
 pub const EXPORT_THEME: &str = "Export…";
@@ -53,6 +55,10 @@ pub fn inset(metrics: app_state::layout::GridMetrics) -> f32 {
 
 pub fn grid_width(view_width: f32, metrics: app_state::layout::GridMetrics) -> f32 {
     (view_width - inset(metrics) - inset(metrics)).max(0.0).round()
+}
+
+pub fn tooltip_id(at: usize) -> egui::Id {
+    egui::Id::new(("tooltip", at))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -141,10 +147,10 @@ pub struct Shown<'a> {
     pub map_loading: Option<String>,
     pub page_note: Option<PageNote>,
     pub map_pane_cut: Option<String>,
-    pub pin_calendar: Option<&'a crate::ui_types::PinCalendar>,
-    pub updating: Option<&'a UpdatingRecording>,
+    pub upgrades: BTreeMap<Role, SaveUpgrade>,
     pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
+    pub grid_inset: f32,
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
     pub tooltips: &'a [(widget_data::Tooltip, egui::Rect, egui::Rect)],
@@ -211,6 +217,8 @@ pub struct Inspected {
 
 pub trait ChromeHost: PreparedPass {
     fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat);
+    fn set_native_texture(&mut self, device: &wgpu::Device, id: Option<egui::TextureId>, view: &wgpu::TextureView) -> egui::TextureId;
+    fn free_native_texture(&mut self, id: egui::TextureId);
     fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool);
     fn pop_out(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> Box<dyn ChromeHost>;
     fn refont(&mut self, families: &scene_text::Families);
@@ -220,6 +228,7 @@ pub trait ChromeHost: PreparedPass {
     fn tokens(&self) -> Tokens;
     fn reduced(&self) -> bool;
     fn header_flag_size(&self) -> egui::Vec2;
+    fn card_printed(&self, tip: &widget_core::Tooltip) -> Vec<(String, String)>;
     fn any_popover_open(&self) -> bool;
     fn plate_holds_escape(&self) -> bool;
     fn note_input(&self, events: &[egui::Event]);
@@ -228,6 +237,7 @@ pub trait ChromeHost: PreparedPass {
     fn scroll_by(&mut self, points: f32);
     fn expansion(&self) -> Option<crate::ui_types::Expansion>;
     fn focus_search(&mut self);
+    fn dismiss_archive(&mut self);
     fn find(&self, label: &str) -> Option<egui::Pos2>;
     fn timeline_span(&self) -> Option<playback_clock::Extent>;
     fn cover(&self, label: &str, at: egui::Pos2) -> Option<&'static str>;
@@ -238,7 +248,7 @@ pub trait ChromeHost: PreparedPass {
     fn refresh_layout(&mut self, shown: &Shown<'_>, size: Pixels, pixels_per_point: f32, zoom: f32);
     fn moving(&self) -> bool;
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: Pixels, scale: (f32, f32), focused: bool) -> Out;
-    fn main_rect(&self) -> Option<scene_marks::Rect>;
+    fn main_corner(&self) -> f32;
     fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
     fn drawn_bounds(&self) -> Option<scene_marks::Rect>;

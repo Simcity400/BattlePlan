@@ -26,8 +26,12 @@ struct LegacyContent {
     user_dir: Option<PathBuf>,
 }
 
+pub fn game_installed(path: &Path) -> bool {
+    path.is_absolute() && GameExecutable::find(path).is_some()
+}
+
 fn valid_game(path: PathBuf) -> Option<PathBuf> {
-    (path.is_absolute() && GameExecutable::find(&path).is_some()).then_some(path)
+    game_installed(&path).then_some(path)
 }
 
 fn valid_user(path: PathBuf) -> Option<PathBuf> {
@@ -327,7 +331,9 @@ mod tests {
         std::fs::write(steam.join("steamapps").join("libraryfolders.vdf"), format!("\"libraryfolders\" {{ \"0\" {{ \"path\" \"{escaped}\" }} }}")).unwrap();
 
         assert_eq!(game_in_steam_roots(std::slice::from_ref(&steam)), None, "a folder without the game executable is rejected");
+        assert!(!game_installed(&game));
         write_exe(&game);
+        assert!(game_installed(&game));
         assert_eq!(game_in_steam_roots(&[steam]), Some(game), "a valid game executable in a VDF library is found");
 
         let _ = std::fs::remove_dir_all(&root);

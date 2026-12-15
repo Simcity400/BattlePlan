@@ -16,6 +16,7 @@ use crate::headless::{Driver, Woken};
 use crate::shell::{Gpu, Shell};
 
 pub const COMMAND: &str = "session-host";
+pub const NO_GPU: u8 = 3;
 pub const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 
 struct Options {
@@ -29,11 +30,13 @@ struct Options {
     keep: bool,
     profile: Option<PathBuf>,
     profile_user: Option<PathBuf>,
+    game: Option<PathBuf>,
+    user: Option<PathBuf>,
 }
 
 fn options(args: Vec<OsString>) -> Result<Options, String> {
     let mut args = args.into_iter().map(|arg| arg.into_string().map_err(|arg| format!("{} is not Unicode", arg.to_string_lossy())));
-    let mut out = Options { id: sessions::DEFAULT.into(), agent: PathBuf::new(), run: 0, size: DEFAULT_SIZE, scale: 1.0, scheme: None, idle: 15, keep: false, profile: None, profile_user: None };
+    let mut out = Options { id: sessions::DEFAULT.into(), agent: PathBuf::new(), run: 0, size: DEFAULT_SIZE, scale: 1.0, scheme: None, idle: 15, keep: false, profile: None, profile_user: None, game: None, user: None };
     while let Some(flag) = args.next() {
         let flag = flag?;
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -52,6 +55,8 @@ fn options(args: Vec<OsString>) -> Result<Options, String> {
             "--keep" => out.keep = true,
             "--from-profile" => out.profile = Some(PathBuf::from(value()?)),
             "--profile-user" => out.profile_user = Some(PathBuf::from(value()?)),
+            "--game" => out.game = Some(PathBuf::from(value()?)),
+            "--user" => out.user = Some(PathBuf::from(value()?)),
             other => return Err(format!("session-host has no option {other}")),
         }
     }
@@ -92,12 +97,18 @@ pub fn main(args: Vec<OsString>) -> u8 {
     let run = options.run;
     let keep = Arc::new(AtomicBool::new(options.keep));
     let kept = Arc::clone(&keep);
-    let hosted = std::thread::Builder::new().name("battleplan session".into()).stack_size(crate::window::FRAME_STACK).spawn(move || host(&options, &kept)).map_err(|error| error.to_string()).and_then(|thread| thread.join().map_err(|_| "the session stopped unexpectedly".to_owned())).and_then(|done| done);
+    let hosted = std::thread::Builder::new()
+        .name("battleplan session".into())
+        .stack_size(crate::window::FRAME_STACK)
+        .spawn(move || host(&options, &kept))
+        .map_err(|error| Unhosted::from(error.to_string()))
+        .and_then(|thread| thread.join().map_err(|_| Unhosted::from("the session stopped unexpectedly".to_owned())))
+        .and_then(|done| done);
     let code = match hosted {
         Ok(()) => 0,
-        Err(why) => {
+        Err(Unhosted { why, exit }) => {
             eprintln!("battleplan-cli session-host: {why}");
-            1
+            exit
         }
     };
     if code == 0 && !keep.load(Ordering::Acquire) {
@@ -117,12 +128,18 @@ fn copy_profile(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-struct Headless {
-    shell: Shell,
-    driver: Driver,
-    scale: f32,
-    out: PathBuf,
-    id: String,
+pub struct Headless {
+    pub(super) shell: Shell,
+    pub(super) driver: Driver,
+    pub(super) scale: f32,
+    pub(super) out: PathBuf,
+    pub(super) id: String,
+}
+
+impl Headless {
+    pub(super) fn drawing(&self) -> bool {
+        self.driver.drawing
+    }
 }
 
 impl Frames for Headless {
@@ -142,8 +159,32 @@ impl Frames for Headless {
         self.driver.shot(&self.shell)
     }
 
-    fn popout_shot(&mut self) -> Result<app_capture::Shot, String> {
-        self.driver.popout_shot(&self.shell)
+    fn shot_region(&mut self, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
+        self.driver.shot_region(&self.shell, clip)
+    }
+
+    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String> {
+        if self.driver.popout.is_none() {
+            return Ok(None);
+        }
+        self.driver.popout_shot(&self.shell).map(Some)
+    }
+
+    fn set_drawing(&mut self, on: bool) {
+        self.driver.drawing = on;
+    }
+
+    fn draw_once(&mut self) -> Result<(), String> {
+        let (mut app, mut events) = (Vec::new(), Vec::new());
+        self.driver.draw_once(&mut self.shell, &mut app, &mut events)
+    }
+
+    fn wait_wake(&self, within: Duration) {
+        self.driver.woken.wait(within);
+    }
+
+    fn as_headless_mut(&mut self) -> Option<&mut Headless> {
+        Some(self)
     }
 
     fn resize(&mut self, size: [u32; 2], scale: Option<f32>) -> Result<(), String> {
@@ -264,7 +305,18 @@ fn serve(mut listener: Listener, asks: Sender<Option<Call>>, serving: Arc<Mutex<
     }
 }
 
-fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
+struct Unhosted {
+    why: String,
+    exit: u8,
+}
+
+impl From<String> for Unhosted {
+    fn from(why: String) -> Self {
+        Unhosted { why, exit: 1 }
+    }
+}
+
+fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), Unhosted> {
     let folder = sessions::run_folder(&sessions::folder(&options.agent, &options.id), options.run);
     let data = folder.join("data");
     let out = folder.join("out");
@@ -276,14 +328,15 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
         copy_profile(profile, &chosen.config().map_err(|error| error.to_string())?)?;
     }
     let saved = super::settings_of(&chosen)?.folders;
-    let detected = if saved.game.is_none() || options.profile_user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
-    let user = options.profile_user.clone().or(detected.user);
-    let args = crate::args::Args { data: Some(data), headless: true, game: saved.game.is_none().then_some(detected.game).flatten(), user, ..crate::args::Args::default() };
+    let user = options.user.clone().or_else(|| options.profile_user.clone());
+    let game = options.game.clone().or_else(|| saved.game.clone());
+    let detected = if game.is_none() || user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
+    let args = crate::args::Args { data: Some(data), headless: true, game: options.game.clone().or_else(|| saved.game.is_none().then_some(detected.game).flatten()), user: user.or(detected.user), ..crate::args::Args::default() };
     let (folders, set_aside) = crate::entry::folders(&args, chosen)?;
     let overrides = crate::entry::overrides(&args, set_aside);
     viewer_runtime::parallel::name_shared_pool();
     let instance = viewer::embed::instance();
-    let gpu = Gpu::new(&instance, None, None)?;
+    let gpu = Gpu::new(&instance, None, None).map_err(|why| Unhosted { why, exit: NO_GPU })?;
     let info = gpu.map.adapter.get_info();
     let gpu_json = json!({ "adapter": info.name, "backend": format!("{:?}", info.backend).to_lowercase(), "software": info.device_type == wgpu::DeviceType::Cpu });
     let woken = Woken::default();
@@ -299,12 +352,12 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
         let mut app = vec![event];
         let mut held = driver;
         held.turn(&mut shell, 0.0, &mut app, &mut events)?;
-        return run(options, keep, Headless { shell, driver: held, scale: options.scale, out, id: options.id.clone() }, gpu_json);
+        return Ok(run(options, keep, Headless { shell, driver: held, scale: options.scale, out, id: options.id.clone() }, gpu_json)?);
     }
-    run(options, keep, Headless { shell, driver, scale: options.scale, out, id: options.id.clone() }, gpu_json)
+    Ok(run(options, keep, Headless { shell, driver, scale: options.scale, out, id: options.id.clone() }, gpu_json)?)
 }
 
-fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) -> Result<(), String> {
+fn run(options: &Options, keep: &Arc<AtomicBool>, mut frames: Headless, gpu: Value) -> Result<(), String> {
     let pipe = sessions::pipe_name(&options.agent, &options.id).map_err(|failure| failure.message)?;
     let listener = Listener::bind(&pipe).map_err(|error| format!("{pipe}: {error}"))?;
     let (asks, asked) = mpsc::channel();
@@ -331,7 +384,7 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         stop_if_idle: true,
     };
     sessions::write(&folder, &record).map_err(|error| format!("{}: {error}", folder.display()))?;
-    let mut operator = Operator::new(frames);
+    let mut operator = Operator::new(&mut frames);
     let idle = (options.idle > 0).then(|| Duration::from_secs(options.idle.saturating_mul(60)));
     let mut last = Instant::now();
     let mut pipe_lost = false;
@@ -373,11 +426,10 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         reply.session = Some(options.id.clone());
         asked.finish(reply.into_envelope(&command));
         last = Instant::now();
-        if operator.frames.shell.exiting() {
+        if operator.frames.view().exiting() {
             break;
         }
     }
-    let Operator { frames, .. } = operator;
     let Headless { mut shell, .. } = frames;
     let ended = shell.end(Vec::new(), Vec::new());
     shell.shutdown();

@@ -43,7 +43,7 @@ impl TextMeasure for MonoMeasure {
                 width += advance;
             }
         }
-        ShapedText { glyphs, width, ascent: style.size * self.em, descent: style.size * self.em * self.em, truncated, pills: Vec::new() }
+        ShapedText { glyphs, width, ascent: style.size * self.em, descent: style.size * self.em * self.em, truncated, ..ShapedText::default() }
     }
 }
 
@@ -164,6 +164,10 @@ where
     set.lock().unwrap().insert(key);
     Ok(())
 }
+pub fn beside_flag(shown: &str, whole: &str) -> bool {
+    shown == whole || shown.strip_suffix('\u{2026}').is_some_and(|kept| !kept.is_empty() && whole.strip_prefix(kept).is_some_and(|rest| rest.starts_with([' ', '-'])))
+}
+
 pub fn acts_through_intents<S>(before: &S, after: &S) -> Option<String> {
     let _ = (before, after);
     None
@@ -480,7 +484,7 @@ where
         let turn = Point::new(0.0, if k & 1 == 0 { h } else { -h });
         match kind {
             Seq::Arrows => return vec![Poke::Key(Nav::Down), Poke::Key(Nav::Down), Poke::Key(Nav::Up)],
-            Seq::Keys => return vec![Poke::Key(Nav::End), Poke::Key(Nav::Pin), Poke::Leave],
+            Seq::Keys => return vec![Poke::Key(Nav::End), Poke::Key(Nav::Escape), Poke::Leave],
             _ => {}
         }
         let rects: Vec<Rect> = self.kept.semantics().iter().map(|n| n.bounds).chain(self.kept.layout().map(self.kit.targets).unwrap_or_default()).filter(|r| r.width() > 0.0 && r.height() > 0.0).collect();
@@ -875,6 +879,7 @@ mod tests {
         static DRIFT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
         static WRAP: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
         static TYPE: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, 0.0)) };
+        static BODY: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0)) };
     }
 
     struct Sized;
@@ -886,8 +891,9 @@ mod tests {
         type Target = u8;
         type Hover = ();
 
-        fn layout(_: &(), _: Option<&()>, _: &u32, _: Rect, cx: &Ctx<'_>) -> f32 {
+        fn layout(_: &(), _: Option<&()>, _: &u32, body: Rect, cx: &Ctx<'_>) -> f32 {
             LAID.with(|laid| laid.set(laid.get() + 1));
+            BODY.with(|laid| laid.set(body));
             TYPE.with(|ty| ty.set((cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size)));
             cx.tokens.scale.factor()
         }
@@ -898,6 +904,10 @@ mod tests {
             let drift = DRIFT.with(std::cell::Cell::get) * (scale - 1.0);
             let wrapped = WRAP.with(std::cell::Cell::get).filter(|(above, _)| *scale > *above).map_or(0.0, |(_, line)| line);
             (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale))
+        }
+
+        fn rows_in(_: &(), _: &f32, room: Rect) -> Option<u32> {
+            Some(room.width() as u32)
         }
 
         fn reduce(_: &(), _: &f32, state: &u32, _: &Input<u8>, _: &Ctx<'_>) -> (u32, Vec<Intent>) {
@@ -914,139 +924,6 @@ mod tests {
 
         fn drawn(_: &(), _: &f32) -> Vec<crate::fact::Drawn> {
             Vec::new()
-        }
-    }
-
-    #[test]
-    fn the_fit_factor_is_solved_on_a_change_of_frame_shape_or_zoom_and_never_on_an_unchanged_frame() {
-        bare_frame();
-        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
-        let styles = FamilyStyles::at(Scale::ONE);
-        let text = MonoMeasure { em: 0.5 };
-        let cx = Ctx::new(&tokens, &styles, &text, 0);
-        let rules = crate::natural::Rules::of(&styles.frame);
-        let subject = Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
-        let laid = || LAID.with(std::cell::Cell::get);
-        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), subject, (520.0, 300.0));
-        panel.set_body(Body::Picture);
-        panel.set_state(5);
-        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
-        panel.rebuild(&cx, scene_marks::Fades::NONE);
-        let fit = panel.fit();
-        assert!(fit > 1.0 && fit * 300.0 <= 520.0 && fit * 100.0 <= 300.0, "sparse content grows to its frame: {fit}");
-        assert_eq!(fit, rules.next(1.0, 520.0 / 300.0), "the tighter axis sets the factor");
-        assert_eq!(*panel.layout().unwrap(), fit, "the body is laid at the factor it settled on");
-
-        let (solves, before) = (panel.solves(), laid());
-        for _ in 0..30 {
-            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
-            panel.rebuild(&cx, scene_marks::Fades::NONE);
-        }
-        assert_eq!(panel.solves(), solves, "unchanged frames solve nothing and resolve no styles");
-        assert_eq!(laid() - before, 30, "each unchanged frame lays the body out once");
-
-        let (before, mut moved) = (laid(), 0);
-        for step in 1..=12 {
-            let was = panel.fit();
-            panel.resize((520.0 + 20.0 * step as f32, 300.0 + 10.0 * step as f32));
-            panel.rebuild(&cx, scene_marks::Fades::NONE);
-            moved += u32::from(panel.fit() != was);
-        }
-        assert!(moved > 0);
-        assert_eq!(laid() - before, 12 + moved, "a resize eases the factor from the natural size it holds and lays the content once, and the drawn content once more at a moved factor as its motion's origin");
-        assert!(panel.fit() > fit, "a larger frame scales the content up: {} after {fit}", panel.fit());
-
-        let solves = panel.solves();
-        panel.set_state(40);
-        panel.rebuild(&cx, scene_marks::Fades::NONE);
-        assert!(panel.fit() <= rules.chart_max, "content that would scroll at one grows no more than a chart: {}", panel.fit());
-        assert!(panel.solves() > solves, "a change of shape is solved");
-
-        panel.set_state(5);
-        panel.rebuild(&cx, scene_marks::Fades::NONE);
-        assert!(panel.fit() > 1.0);
-        panel.set_body(Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false });
-        panel.rebuild(&cx, scene_marks::Fades::NONE);
-        assert_eq!(panel.fit(), 1.0, "a state message keeps its size");
-
-        panel.set_body(Body::Picture);
-        panel.set_state(0);
-        panel.rebuild(&cx, scene_marks::Fades::NONE);
-        assert_eq!(panel.fit(), 1.0, "a body that says nothing keeps its size");
-        panel.set_state(5);
-
-        panel.set_body(Body::Picture);
-        panel.set_zoom(1.5);
-        panel.rebuild(&cx, scene_marks::Fades::NONE);
-        let zoomed = panel.fit();
-        assert!(zoomed > 1.0 && *panel.layout().unwrap() == 1.5 * zoomed, "zoom multiplies the fit factor: {zoomed}");
-        assert!(1.5 * zoomed * 300.0 <= panel.size().0, "zoomed content still fits");
-
-        DRIFT.with(|drift| drift.set(6.0));
-        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
-        panel.set_body(Body::Picture);
-        panel.set_state(5);
-        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
-        panel.rebuild(&cx, scene_marks::Fades::NONE);
-        let (settled, solves, before) = (panel.fit(), panel.solves(), laid());
-        for _ in 0..5 {
-            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
-            panel.rebuild(&cx, scene_marks::Fades::NONE);
-        }
-        assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "content whose natural size rounds a pixel apart at a scale settles in the frame that changed, so the next unchanged frame re-lays nothing");
-
-        DRIFT.with(|drift| drift.set(0.0));
-        let mut sibling: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
-        sibling.set_body(Body::Picture);
-        sibling.set_state(5);
-        sibling.set_model(crate::model::Valid::new(()).unwrap(), None);
-        sibling.rebuild(&cx, scene_marks::Fades::NONE);
-        assert_eq!(sibling.fit(), fit, "a sibling panel at the same shape shares the same fit factor");
-        let light = Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE);
-        let light_cx = Ctx::new(&light, &styles, &text, 1);
-        sibling.rebuild(&light_cx, scene_marks::Fades::NONE);
-        assert_eq!(*sibling.layout().unwrap(), fit, "a theme revision keeps the fit factor while re-resolving tokens");
-        WRAP.with(|wrap| wrap.set(Some((1.6, 100.0))));
-        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
-        panel.set_body(Body::Picture);
-        panel.set_state(5);
-        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
-        panel.rebuild(&cx, scene_marks::Fades::NONE);
-        let (settled, solves, before) = (panel.fit(), panel.solves(), laid());
-        assert!(settled > 1.0 && settled * 200.0 <= 300.0, "content whose title wraps above a scale settles where it fits, not where it wraps and overflows: {settled}");
-        for _ in 0..5 {
-            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
-            panel.rebuild(&cx, scene_marks::Fades::NONE);
-        }
-        assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "a factor that wraps the content and overflows is never grown back to, so the next unchanged frame re-lays nothing");
-    }
-
-    #[test]
-    fn a_fitted_body_grows_its_type_to_at_most_one_and_a_half_titles_and_gives_the_rest_of_the_factor_to_its_geometry() {
-        bare_frame();
-        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
-        let styles = FamilyStyles::at(Scale::ONE);
-        let text = MonoMeasure { em: 0.5 };
-        let cx = Ctx::new(&tokens, &styles, &text, 90_004);
-        let title = cx.ty(styles.frame.title_font).size;
-        let ceiling = title * styles.frame.fit_type_title_ratio;
-        let at_one = (cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size);
-        assert!(at_one.0 < ceiling && at_one.2 > ceiling, "the rule has a role below its ceiling and one above it to show");
-        for zoom in [1.0, 1.5] {
-            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 900.0));
-            panel.set_body(Body::Picture);
-            panel.set_state(1);
-            panel.set_zoom(zoom);
-            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
-            panel.rebuild(&cx, scene_marks::Fades::NONE);
-            let fit = panel.fit();
-            assert!(fit * at_one.0 > ceiling, "the frame scales the body past the ceiling: {fit}");
-            assert_eq!(*panel.layout().unwrap(), zoom * fit, "geometry takes the whole factor");
-            let (body, large, hero) = TYPE.with(std::cell::Cell::get);
-            let close = |a: f32, b: f32| (a - b).abs() < 0.01;
-            assert!(close(body, zoom * ceiling), "body type stops at {} titles, times the user's zoom: {body} at fit {fit} and zoom {zoom}", styles.frame.fit_type_title_ratio);
-            assert!(close(large, zoom * ceiling.max(at_one.1)), "a larger role stops at the same ceiling: {large}");
-            assert!(close(hero, zoom * at_one.2), "a role already above the ceiling keeps its size and grows only with zoom: {hero}");
         }
     }
 
@@ -1077,6 +954,112 @@ mod tests {
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         assert!(fills.body_rect().is_some_and(|b| b.width() > 4800.0), "a body that fills its frame keeps the whole width");
+        use crate::natural::{Plate, Room};
+        let room = Room { details: None, ..Room::of((1600.0, 860.0), false, 12.0, &styles) };
+        let mut expanded: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        expanded.set_body(Body::Picture);
+        expanded.set_state(5);
+        expanded.set_model(crate::model::Valid::new(()).unwrap(), None);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        let Some(plate @ Plate::Column(width)) = expanded.plate(room) else { panic!("an expanded body with a width of its own and nothing beside it lies in a column: {:?}", expanded.plate(room)) };
+        expanded.set_plate(Some(plate));
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        let body = expanded.body_rect().expect("a laid body");
+        assert!((body.centre().x - 800.0).abs() < 1.0 && body.width() <= width, "the column sits centred on the plate with its header and foot, never at its top left: {body:?}");
+        assert_eq!(expanded.plate(room), Some(plate), "laid in its column it measures the same plate again, so it never flips");
+        assert_eq!(expanded.rows_in(), Some(1600), "a program that cuts its rows to the room is offered the plate's room, not its column's, so a matrix can still grow");
+        expanded.set_state(0);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(expanded.plate(room), Some(Plate::Whole), "a body that says nothing fills the plate");
+    }
+
+    #[test]
+    fn expanded_short_content_moves_to_the_middle_without_losing_height_and_a_grow_lowered_for_overflow_holds() {
+        use crate::natural::Plate;
+        bare_frame();
+        let (tokens, styles) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE));
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_007);
+        let expanded = |rows: u32| {
+            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+            panel.set_body(Body::Picture);
+            panel.set_state(rows);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.set_plate(Some(Plate::Whole));
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel
+        };
+        let whole = expanded(2).body_rect().expect("a laid frame");
+        let laid = BODY.with(std::cell::Cell::get);
+        assert!(laid.y0 > whole.y0 && (laid.height() - whole.height()).abs() < 1.0, "two rows sit lower on the plate, laid in a body as tall as the plate's, so what reads the body's height decides as it did at the top: {laid:?} in {whole:?}");
+        let rows = (whole.height() / 20.0).floor() as u32 + 1;
+        WRAP.with(|wrap| wrap.set(Some((1.2, -25.0))));
+        let mut flipping = expanded(rows);
+        let held = *flipping.layout().expect("laid");
+        flipping.rebuild(&cx, scene_marks::Fades::NONE);
+        WRAP.with(|wrap| wrap.set(None));
+        assert_eq!(held, 1.0, "rows that overflow at their own size but fit once grown and rewrapped settle at their own size instead of flipping without end");
+        assert_eq!(*flipping.layout().expect("laid"), held, "and stay there");
+    }
+
+    struct Charted;
+
+    impl Family for Charted {
+        type Model = ();
+        type State = ();
+        type Layout = Rect;
+        type Target = u8;
+        type Hover = ();
+
+        fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+            body
+        }
+
+        fn marks(_: &(), _: &Rect, _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+        fn natural(_: &(), _: &Rect, _: &()) -> Option<crate::natural::Natural> {
+            Some(crate::natural::Natural::chart(0.5))
+        }
+
+        fn reduce(_: &(), _: &Rect, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+            ((), Vec::new())
+        }
+
+        fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+            None
+        }
+
+        fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+            None
+        }
+
+        fn drawn(_: &(), _: &Rect) -> Vec<crate::fact::Drawn> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_chart_lent_as_a_pane_keeps_its_aspect_down_a_tall_window_while_a_tile_keeps_its_height() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_005);
+        let laid = |pane: bool| {
+            let mut panel: Panel<Charted> = Panel::new(FrameContent { pane, ..FrameContent::default() }, Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 2400.0));
+            panel.set_body(Body::Picture);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            *panel.layout().expect("a laid body")
+        };
+        let pane = laid(true);
+        assert!((pane.height() - 800.0).abs() < 1.0, "a companion chart under a tall expanded widget stops at half its width, not 2,400 points down: {pane:?}");
+        assert!(laid(false).height() > 2000.0, "a tile the user made tall keeps its whole height");
     }
 
     struct Keyed;
@@ -1134,13 +1117,12 @@ mod tests {
     }
 
     #[test]
-    fn live_zoom_factors_are_never_evicted_and_die_with_their_last_panel() {
+    fn a_live_zoom_is_never_evicted_and_its_panels_share_one_token_set() {
         bare_frame();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
         let styles = FamilyStyles::at(Scale::ONE);
         let text = MonoMeasure { em: 0.5 };
         let cx = Ctx::new(&tokens, &styles, &text, 90_001);
-        let rules = crate::natural::Rules::of(&styles.frame);
         let make = |zoom: f32| {
             let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
             panel.set_body(Body::Picture);
@@ -1151,22 +1133,12 @@ mod tests {
             panel
         };
 
-        let mut panels: Vec<Panel<Sized>> = (0..52).map(|i| make(0.55 + 0.025 * i as f32)).collect();
+        let panels: Vec<Panel<Sized>> = (0..52).map(|i| make(0.55 + 0.025 * i as f32)).collect();
         let first_zoom = panels[0].zoom();
         let first_ptr = panels[0].zoomed_ptr().expect("zoomed panel holds a shared entry");
 
         let sibling = make(first_zoom);
-        assert_eq!(sibling.solves(), 0, "the oldest live panel's factor stays in the cache even after more than 48 other factors");
-        assert_eq!(sibling.zoomed_ptr(), Some(first_ptr), "sibling shares the live panel's Arc<Zoomed>");
-
-        panels.remove(0);
-        drop(sibling);
-        for extra in 0..=rules.kept {
-            let _ = make(2.1 + 0.03 * extra as f32);
-        }
-
-        let rebuilt = make(first_zoom);
-        assert_eq!(rebuilt.solves(), 1, "once its last panel drops and recent trial slots turn over, the factor dies with it");
+        assert_eq!(sibling.zoomed_ptr(), Some(first_ptr), "the oldest live panel's zoom stays in the cache past 48 other zooms, and a sibling shares its token set");
     }
 
     #[test]
@@ -1182,8 +1154,6 @@ mod tests {
         panel.set_zoom(1.35);
         panel.set_model(crate::model::Valid::new(()).unwrap(), None);
         panel.rebuild(&cx, scene_marks::Fades::NONE);
-        let settled = panel.fit();
-        assert!(settled > 1.0);
 
         let measure = panel.measuring();
         let before = LAID.with(std::cell::Cell::get);

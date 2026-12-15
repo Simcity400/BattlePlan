@@ -7,7 +7,7 @@ mod plates;
 
 pub use apply::{Buffer, PatchError};
 pub use art::ArtError;
-pub use backdrop::{BackdropImage, BackdropSpec, Light, PassStats};
+pub use backdrop::{BackdropImage, BackdropSpec, Light, MainGround, PassStats};
 pub use lens::{Bend, Lens, LensFill, Sheen, Specular};
 pub use plates::{Plate, ShellGlass};
 pub use scene_style::GlassTier;
@@ -545,7 +545,7 @@ impl Renderer {
                 storage_entry(6, wgpu::ShaderStages::VERTEX),
                 storage_entry(7, wgpu::ShaderStages::VERTEX),
                 storage_entry(8, wgpu::ShaderStages::FRAGMENT),
-                texture_entry(9, wgpu::TextureViewDimension::D2Array, false),
+                texture_entry(9, wgpu::TextureViewDimension::D2Array, true),
                 texture_entry(10, wgpu::TextureViewDimension::D2Array, true),
                 storage_entry(11, wgpu::ShaderStages::FRAGMENT),
                 wgpu::BindGroupLayoutEntry {

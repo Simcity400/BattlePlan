@@ -31,6 +31,7 @@ use crate::pool::{InFrame, Pool};
 
 pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
 pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
+pub const FILE_JOB: &str = "file job";
 pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
 pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
@@ -41,6 +42,8 @@ pub const HELD_BY_SCRIPT: &str = "held by the script";
 pub const UNFINISHED: &str = "BattlePlan stopped waiting at its closing deadline for";
 pub use app_base::publish::UNCONFIRMED_BY_SCRIPT;
 pub const FINISH_SECONDS: u64 = 10;
+#[cfg(not(windows))]
+const EXIT_GPU_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 pub type Pixels = [u32; 2];
 
 fn undrawn(what: &str, why: &app_capture::capture::CaptureError) -> String {
@@ -123,6 +126,7 @@ impl SharedKnown {
 
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
+    pub interactive: bool,
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
     pub library: Option<PathBuf>,
@@ -146,6 +150,7 @@ impl Window {
     }
 }
 
+#[derive(Clone)]
 pub struct Gpu {
     pub map: embed::Gpu,
     pub format: wgpu::TextureFormat,
@@ -383,7 +388,7 @@ struct StartupPrewarm {
     want_groups: bool,
 }
 
-type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
+pub(crate) type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
 
 fn load_prewarmed_art(reader: &Arc<Reader>, art_folders: (PathBuf, PathBuf, PathBuf, io::Guard)) -> PrewarmedArt {
     let (game, user, cache, guard) = art_folders;
@@ -451,13 +456,13 @@ fn prewarm_analytics(
     };
 
     let ppp = prewarm.ppp.max(0.5);
-    let logical_w = (prewarm.size[0] as f32 / ppp - prewarm.sidebar_width).max(320.0);
+    let logical_w = (prewarm.size[0] as f32 / ppp - prewarm.sidebar_width - crate::arrange::inset(prewarm.grid)).max(320.0);
     let logical_h = (prewarm.size[1] as f32 / ppp - 48.0).max(240.0);
     let grid_w = crate::arrange::grid_width(logical_w, prewarm.grid) as u32;
     let arrangement = app_state::layout::arranged(&prewarm.placements, grid_w, prewarm.grid, |placement| prewarm.catalogue.least_rows(&placement.view));
     let inset = crate::arrange::inset(prewarm.grid);
     let area = scene_marks::Rect::new(0.0, 0.0, logical_w * ppp, (logical_h + 240.0) * ppp);
-    let (gx, gy) = (inset * ppp, inset * ppp);
+    let (gx, gy) = (inset * ppp, 0.0);
     let rects: BTreeMap<app_state::layout::PlacementId, scene_marks::Rect> = arrangement
         .widgets
         .iter()
@@ -577,18 +582,24 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
+    Skipped { generation: u64, ask: u64, requests: Vec<dashboard_engine::Request> },
     Groups { role: Role, reader: std::sync::Weak<io::Reader>, branch: u64, result: crate::groups::Held },
     Watching { folder: PathBuf, result: Result<Option<crate::watch::Watcher>, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
+    InvalidGame,
     Fonts(Option<Arc<scene_text::Catalogue>>),
-    PickedRecording(Option<PathBuf>),
+    LastResortFonts,
+    PickedRecording { path: Option<PathBuf>, replace_failed: Option<(Role, PathBuf)> },
+    #[cfg(windows)]
+    RecorderPanel(Result<(), String>),
     Detected(crate::detect::Detected),
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<crate::theme_file::Pixels, String> },
+    Forgotten(Result<(), String>),
     Art(crate::art::Done),
     Held,
     CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
-    GameSettings { user: PathBuf, result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
+    GameSettings { asked: (PathBuf, Option<PathBuf>), result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
     VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, picker: bool, result: Result<(Arc<[crate::header::Country]>, (i32, i32)), String> },
@@ -605,12 +616,10 @@ pub enum Done {
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
-    TableWindow(crate::details::table_windows::Delivered),
     ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip, links: Vec<(usize, crate::details::projects::Link)> },
-    ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<crate::details::reading::Handle>> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
-    ExportPreviewed { token: Token, result: Result<crate::export::Previewed, String> },
+    ExportPreviewed { token: Token, result: Result<crate::export::PreviewTexture, String>, render_ms: f64 },
     ExportUnits { key: ExportUnitsKey, units: Vec<app_base::ui_types::UnitChoice> },
     ExportNeed { id: u64, need: Result<app_base::export_plan::Need, String> },
     ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
@@ -621,7 +630,7 @@ pub enum Done {
     ExportProbed(Option<String>),
     EncodersProbed { backend: app_state::settings::ExportBackend, found: app_base::chrome_host::Encoders },
     EncoderPicked(Option<PathBuf>),
-    ExportSummarized { job: Box<Option<app_state::export::Job>>, summary: Option<video_export::schedule::ScheduleSummary> },
+    ExportSummarized { key: Option<ExportSummaryKey>, summary: Option<video_export::schedule::ScheduleSummary> },
     ExportRevealed(Result<(), String>),
     TabWarmed { id: u64, key: (RecordingId, u64, i32), page: app_state::layout::PageId, completed: bool },
 }
@@ -666,6 +675,40 @@ pub struct ExportSource {
 
 type ExportUnitsKey = (ExportSource, u32, i32, i32);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportSummaryKey {
+    recording: RecordingId,
+    branch: u64,
+    output: app_state::export::Output,
+    from: i32,
+    to: i32,
+    fps: app_state::export::Fps,
+    loop_fps: u32,
+    hours_per_second_bits: u64,
+    skip_gaps: bool,
+    cut_card_bits: u64,
+    seam: app_state::export::Seam,
+}
+
+impl ExportSummaryKey {
+    fn of(job: &app_state::export::Job) -> Self {
+        let c = job.config;
+        Self {
+            recording: job.recording.clone(),
+            branch: job.branch,
+            output: c.output,
+            from: c.from,
+            to: c.to,
+            fps: c.fps,
+            loop_fps: c.loop_fps,
+            hours_per_second_bits: c.hours_per_second.to_bits(),
+            skip_gaps: c.skip_gaps,
+            cut_card_bits: c.cut_card_seconds.to_bits(),
+            seam: c.seam,
+        }
+    }
+}
+
 struct SizeProbe {
     key: app_state::export::Job,
     id: u64,
@@ -700,7 +743,7 @@ struct OpeningProgress {
     token: Token,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     rx: std::sync::mpsc::Receiver<replay::campaign::recorded::UpdateProgress>,
-    latest: Option<app_base::ui_types::UpdatingRecording>,
+    latest: Option<app_base::ui_types::SaveUpgrade>,
 }
 
 fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<RefreshSignal> {
@@ -730,7 +773,8 @@ struct AnalyticsRefresh {
     from_revision: String,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     rx: std::sync::mpsc::Receiver<RefreshSignal>,
-    latest: app_base::ui_types::UpdatingRecording,
+    upgrade: app_base::ui_types::SaveUpgrade,
+    waiting: bool,
     work: RefreshWork,
 }
 
@@ -877,8 +921,26 @@ pub enum Turn {
     DeviceLost,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WheelOwner {
+    Widget(app_state::layout::PlacementId),
+    Page,
+}
+
+fn wheel_owner(held: Option<(WheelOwner, u64)>, now_ms: u64, gesture_ms: u64, over: Option<app_state::layout::PlacementId>) -> Option<WheelOwner> {
+    let (owner, last) = held?;
+    if now_ms.saturating_sub(last) > gesture_ms {
+        return None;
+    }
+    match owner {
+        WheelOwner::Widget(placement) if over != Some(placement) => None,
+        owner => Some(owner),
+    }
+}
+
 #[derive(Default)]
 struct Routing {
+    wheel: Option<(WheelOwner, u64)>,
     event: Option<egui::Event>,
     hovered: Option<Surface>,
     pointer: Option<egui::Pos2>,
@@ -889,6 +951,7 @@ struct Routing {
     widget_focus: Option<app_state::layout::PlacementId>,
     widget_open: Option<(app_state::layout::PlacementId, widget_core::FrameControl)>,
     drag: Option<(app_state::details::DetailId, egui::Pos2)>,
+    detail_scroll: Option<(app_state::details::DetailId, widget_core::list::RailDrag)>,
     pressed: Option<(app_state::details::DetailId, crate::details::Part)>,
     typed_key: Option<char>,
     shortcut_text: Option<char>,
@@ -903,7 +966,17 @@ struct LiveLaneState {
     clock_hour: i32,
     clock_speed: f64,
     ema_sec: f64,
+    reads: dashboard_engine::cadence::Reads,
     queue: Vec<LiveBatch>,
+}
+
+impl LiveLaneState {
+    fn follow(&mut self, hour: i32, speed: f64) {
+        (self.clock_hour, self.clock_speed) = (hour, speed);
+        if speed <= 0.0 {
+            self.reads.forget();
+        }
+    }
 }
 
 struct LiveBatch {
@@ -965,7 +1038,7 @@ pub struct Shell {
     folders: Folders,
     pub(crate) counts: Counts,
     routing: Routing,
-    central: egui::Rect,
+    pub(crate) central: egui::Rect,
     pub(crate) pixels_per_point: f32,
     size: [u32; 2],
     visible: bool,
@@ -990,8 +1063,8 @@ pub struct Shell {
     dev_theme_rev: u64,
     restyle_key: Option<(u64, bool, bool, u32, u64)>,
     arrangement_version: u64,
-    arrangement_cache: Option<(u64, u32, Option<(app_state::layout::PlacementId, app_state::layout::Cell)>, u64, Arc<app_state::layout::Arrangement>)>,
-    rects_cache: Option<(u64, scene_marks::Rect, u32, Option<(app_state::layout::PlacementId, app_state::layout::Rect)>, BTreeMap<app_state::layout::PlacementId, scene_marks::Rect>)>,
+    arrangement_cache: Option<(u64, u32, Option<crate::arrange::Lift>, u64, Arc<app_state::layout::Arrangement>)>,
+    rects_cache: Option<(u64, scene_marks::Rect, u32, BTreeMap<app_state::layout::PlacementId, scene_marks::Rect>)>,
     presets_loaded: Option<(Role, usize)>,
     presets_asked: Option<(Role, usize)>,
     caches_releasing: std::collections::HashSet<usize>,
@@ -1016,9 +1089,14 @@ pub struct Shell {
     exporting: Option<Exporting>,
     export_held: Option<(Token, Box<crate::export::Held>)>,
     export_source: Option<ExportSource>,
-    export_shot: Option<(Token, app_capture::Shot, i32)>,
-    export_texture: Option<(egui::TextureHandle, app_base::ui_types::ExportPreview)>,
-    backdrop_pixels: Option<crate::theme_file::Pixels>,
+    export_shot: Option<(Token, crate::export::PreviewTexture)>,
+    export_texture: Option<(wgpu::Texture, egui::TextureId, app_base::ui_types::ExportPreview)>,
+    export_preview_worker: Option<crate::export::PreviewWorker>,
+    export_preview_gen: u64,
+    export_preview_render_ms: Option<f64>,
+    paused_analytics_for_export: bool,
+    backdrop_pixels: Vec<crate::theme_file::Pixels>,
+    main_rect: Option<scene_marks::Rect>,
     map_still: Option<MapStillHeld>,
     battle_art: Vec<scene_marks::ArtId>,
     picking: bool,
@@ -1026,7 +1104,7 @@ pub struct Shell {
     export_jobs: u64,
     previews: crate::export::Previews,
     export_counts: Option<(u64, f64)>,
-    export_summary: Option<(app_state::export::Job, Option<video_export::schedule::ScheduleSummary>)>,
+    export_summary: Option<(ExportSummaryKey, Option<video_export::schedule::ScheduleSummary>)>,
     export_bands: Vec<app_base::ui_types::Band>,
     export_thumbs: Vec<(app_state::export::KeyFraming, Option<egui::TextureHandle>)>,
     export_thumb_busy: bool,
@@ -1053,7 +1131,7 @@ pub struct Shell {
     pub(crate) art: crate::art::Art,
     cache: Option<CacheMeasure>,
     pub(crate) game_settings: crate::map_settings::GameSettings,
-    game_asked: Option<PathBuf>,
+    game_asked: Option<(PathBuf, Option<PathBuf>)>,
     pub(crate) visual_mods: crate::map_mods::Mods,
     mods_asked: u64,
     map_framed: f64,
@@ -1097,11 +1175,13 @@ pub struct Shell {
     lift: Option<crate::arrange::Lift>,
     raised: Option<app_state::layout::PlacementId>,
     reserved: Option<app_state::layout::PlacementId>,
+    plate: Option<(app_state::layout::PlacementId, Option<widget_core::natural::Plate>)>,
+    silent: Option<app_state::layout::Placement>,
+    room: Option<(app_state::layout::PlacementId, (u32, u32), u32)>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
     pub(crate) details: crate::details::Host,
-    menus: BTreeMap<app_state::details::DetailId, Vec<MenuItem>>,
     aircraft: crate::details::aircraft::AircraftPicker,
     battles: crate::details::battle::Battles,
     naval_hover: app_state::details::Reads<game_model::naval_battle::NavalBattleDetail>,
@@ -1130,34 +1210,20 @@ pub struct Shell {
     battle_pressed: Option<(app_state::details::DetailId, crate::details::battle::Hit)>,
     games: crate::details::game::Games,
     leaders: crate::details::leaders::Leaders,
-    tables: crate::details::table_windows::TableWindows,
     leader_pressed: Option<(app_state::details::DetailId, crate::details::leaders::Hit)>,
-    pin_calendar: Option<app_base::ui_types::PinCalendar>,
     reader_windows: crate::details::reader::Readers,
-    army: crate::details::army::Army,
-    army_pressed: Option<(app_state::details::DetailId, crate::details::army::Hit)>,
     gpu_recycle: GpuRecycle,
     last_trim: std::time::Instant,
     cache_writer: Option<std::thread::JoinHandle<()>>,
+    keep_shared_caches: bool,
     exit: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum MenuItem {
-    Seek(i32),
-    Disabled,
-    Settings(app_state::layout::PlacementId),
-}
-
-pub const MENU: &str = "menu";
-pub const JUMP_TO: &str = "Jump To";
-pub const OUTSIDE_BRANCH: &str = "Outside this branch’s recorded dates";
 pub const WIDGET_SETTINGS: &str = "Widget Settings";
-const MENU_SIZE: (f32, f32) = (260.0, 120.0);
 
 fn restored<T: Document>(path: &Path) -> Restored<T> {
     match std::fs::read(path) {
-        Ok(bytes) => app_state::notice::restored(serde_json::from_slice::<Version>(&bytes).map_err(|error| error.to_string()), || serde_json::from_slice::<Stored<T>>(&bytes).map_err(|error| error.to_string())),
+        Ok(bytes) => app_state::notice::restored(serde_json::from_slice::<Version>(&bytes).map_err(|error| error.to_string()), || T::read(&bytes).map_err(|error| error.to_string())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Restored::Missing,
         Err(error) => Restored::Unreadable(app_state::notice::Unreadable::Damaged(error.to_string())),
     }
@@ -1253,6 +1319,29 @@ fn pixels(rect: egui::Rect, pixels_per_point: f32) -> scene_marks::Rect {
     scene_marks::Rect::new(r.min.x.round(), r.min.y.round(), r.max.x.round(), r.max.y.round())
 }
 
+#[cfg(test)]
+#[test]
+fn auto_detection_fills_only_unset_locations_before_opening_the_first_replay() {
+    let mut chosen = app_state::settings::Folders { game: Some("custom".into()), recordings: Some("archive".into()), ..Default::default() };
+    let found = crate::detect::Detected { game: Some("steam".into()), user: Some("documents".into()) };
+    let mut known = SharedKnown::default();
+    apply_detected(&mut chosen, found, &mut known);
+    assert_eq!(chosen.game.as_deref(), Some(Path::new("custom")));
+    assert_eq!(chosen.user.as_deref(), Some(Path::new("documents")));
+    assert_eq!(known.detected_user, chosen.user);
+    assert_eq!(chosen.recordings.as_deref(), Some(Path::new("archive")));
+}
+
+fn apply_detected(chosen: &mut app_state::settings::Folders, found: crate::detect::Detected, known: &mut SharedKnown) {
+    if chosen.game.is_none() {
+        chosen.game = found.game;
+    }
+    if chosen.user.is_none() {
+        known.detected_user.clone_from(&found.user);
+        chosen.user = found.user;
+    }
+}
+
 fn safe_detected(found: crate::detect::Detected, roots: &[PathBuf], session: &app_state::settings::Folders) -> crate::detect::Detected {
     let safe = |path: PathBuf, pick: fn(&mut app_state::settings::Folders, PathBuf)| {
         let mut check = app_state::settings::Folders::default();
@@ -1292,7 +1381,6 @@ pub struct PreparedShell {
     updates: crate::update_host::UpdateHost,
     shared_known: SharedKnown,
     shared_notice: Option<String>,
-    auto_detected: crate::detect::Detected,
     resumed_location: Option<Location>,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_session: Option<crate::dev_session::DevSession>,
@@ -1322,6 +1410,17 @@ impl Shell {
         pixels_per_point: f32,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<PreparedShell, String> {
+        Self::prepare_with(folders, overrides, size, pixels_per_point, wake, None)
+    }
+
+    fn prepare_with(
+        folders: Folders,
+        overrides: &Overrides,
+        size: [u32; 2],
+        pixels_per_point: f32,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        shared_text: Option<Arc<TextSystem>>,
+    ) -> Result<PreparedShell, String> {
         dashboard_base::stamps::span("startup: rayon pool", viewer_runtime::parallel::name_shared_pool);
         let settings_began = dashboard_base::stamps::began();
         let documents = &folders.documents;
@@ -1331,7 +1430,7 @@ impl Shell {
         let session_folders = app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() };
         let shared_read = folders.shared.read();
         let mut settings_restored: Restored<app_state::settings::Settings> = restored(&documents.settings);
-        let (shared_known, shared_notice) = match &shared_read {
+        let (mut shared_known, shared_notice) = match &shared_read {
             Ok(read) => {
                 for warning in &read.warnings {
                     eprintln!("battleplan: {warning}");
@@ -1347,30 +1446,32 @@ impl Shell {
                 saved.folders.recordings.clone_from(&shared_folders.recordings);
             }
             Restored::Missing => {
-                let mut fresh = app_state::settings::Settings::default();
+                let mut fresh = app_state::settings::Settings { review_folders: overrides.interactive, ..Default::default() };
                 fresh.folders.user.clone_from(&shared_folders.user);
                 fresh.folders.recordings.clone_from(&shared_folders.recordings);
                 settings_restored = Restored::Read(fresh);
             }
             Restored::Unreadable(_) => {}
         }
+        if !folders.explicit_data && let Restored::Read(saved) = &mut settings_restored {
+            let chosen = &mut saved.folders;
+            if session_folders.game.is_none() && chosen.game.as_deref().is_some_and(|game| !crate::detect::game_installed(game)) {
+                chosen.game = None;
+            }
+            let need_game = chosen.game.is_none() && session_folders.game.is_none();
+            let need_user = chosen.user.is_none() && session_folders.user.is_none();
+            if need_game || need_user {
+                let mut found = dashboard_base::stamps::span("startup: detect folders", || safe_detected(crate::detect::detect_folders(documents.settings.parent()), &folders.roots, &session_folders));
+                found.game = found.game.filter(|_| need_game);
+                found.user = found.user.filter(|_| need_user);
+                apply_detected(chosen, found, &mut shared_known);
+            }
+        }
         let saved_folders = match &settings_restored {
             Restored::Read(saved) => saved.folders.without(&overrides.set_aside),
             Restored::Missing | Restored::Unreadable(_) => app_state::settings::Folders::default(),
         };
         let effective_folders = session_folders.over(&saved_folders);
-        let auto_detected = if !folders.explicit_data
-            && matches!(&settings_restored, Restored::Missing | Restored::Read(_))
-            && (effective_folders.game.is_none() || effective_folders.user.is_none())
-        {
-            let found = dashboard_base::stamps::span("startup: detect folders", || safe_detected(crate::detect::detect_folders(documents.settings.parent()), &folders.roots, &session_folders));
-            crate::detect::Detected {
-                game: found.game.filter(|_| effective_folders.game.is_none()),
-                user: found.user.filter(|_| effective_folders.user.is_none()),
-            }
-        } else {
-            crate::detect::Detected::default()
-        };
         let held = match overrides.dev_session.as_deref().map(crate::dev_session::read).transpose() {
             Ok(held) => held.flatten(),
             Err(why) => {
@@ -1379,8 +1480,7 @@ impl Shell {
             }
         };
         let resumed = held.filter(|_| overrides.launch.is_none()).and_then(|held| Some((held.launch()?, held)));
-        let content_ready = (effective_folders.game.is_some() || auto_detected.game.is_some())
-            && (effective_folders.user.is_some() || auto_detected.user.is_some());
+        let content_ready = effective_folders.game.is_some() && effective_folders.user.is_some();
         let start = Start {
             catalogue: dashboard_base::stamps::span("startup: catalogue", crate::catalogue::build),
             pages: restored(&documents.layouts),
@@ -1407,7 +1507,7 @@ impl Shell {
             crate::style::built_in(settings, look.mode)
         });
         let styled = crate::style::styled(&theme, ppp)?.typed(look.typography);
-        let text = Arc::new(dashboard_base::stamps::span("fonts: text system", text_system));
+        let text = shared_text.unwrap_or_else(|| Arc::new(dashboard_base::stamps::span("fonts: text system", text_system)));
         if look.families.iter().any(Option::is_some) {
             text.choose(look.families.clone());
         }
@@ -1450,8 +1550,8 @@ impl Shell {
                     let role_used = role == shown_role || placements.iter().any(|p| app.role_for(p.reads) == role);
                     let mut art_folders = (role == shown_role)
                         .then(|| {
-                            let game = effective_folders.game.clone().or_else(|| auto_detected.game.clone())?;
-                            let user = effective_folders.user.clone().or_else(|| auto_detected.user.clone())?;
+                            let game = effective_folders.game.clone()?;
+                            let user = effective_folders.user.clone()?;
                             let guard = io::Guard(
                                 crate::publish::Protection::of(vec![path.clone()], &app.in_use(), app.session())
                                     .asking(app.asked_folders(), app.session(), &folders.roots),
@@ -1526,7 +1626,6 @@ impl Shell {
             updates,
             shared_known,
             shared_notice,
-            auto_detected,
             resumed_location,
             dev,
             dev_session,
@@ -1563,7 +1662,6 @@ impl Shell {
             updates,
             shared_known,
             shared_notice,
-            auto_detected,
             resumed_location,
             dev,
             dev_session,
@@ -1731,7 +1829,12 @@ impl Shell {
             export_source: None,
             export_shot: None,
             export_texture: None,
-            backdrop_pixels: None,
+            export_preview_worker: None,
+            export_preview_gen: 0,
+            export_preview_render_ms: None,
+            paused_analytics_for_export: false,
+            backdrop_pixels: Vec::new(),
+            main_rect: None,
             map_still: None,
             battle_art: Vec::new(),
             picking: false,
@@ -1805,11 +1908,13 @@ impl Shell {
             lift: None,
             raised: None,
             reserved: None,
+            silent: None,
+            plate: None,
+            room: None,
             updates,
             cursor_grab: None,
             map_cursor: egui::CursorIcon::Default,
             details: crate::details::Host::default(),
-            menus: BTreeMap::new(),
             aircraft: crate::details::aircraft::AircraftPicker::default(),
             battles: crate::details::battle::Battles::default(),
             naval_hover: app_state::details::Reads::default(),
@@ -1838,15 +1943,12 @@ impl Shell {
             battle_pressed: None,
             games: crate::details::game::Games::default(),
             leaders: crate::details::leaders::Leaders::default(),
-            tables: crate::details::table_windows::TableWindows::default(),
             reader_windows: crate::details::reader::Readers::default(),
-            army: crate::details::army::Army::default(),
-            army_pressed: None,
             leader_pressed: None,
             gpu_recycle: GpuRecycle::default(),
             last_trim: std::time::Instant::now(),
             cache_writer,
-            pin_calendar: None,
+            keep_shared_caches: false,
             exit: false,
             gpu,
         };
@@ -1862,22 +1964,11 @@ impl Shell {
         if let Some(location) = resumed_location {
             shell.act(AppEvent::Go(location));
         }
-        if !auto_detected.is_empty() {
-            let mut next = shell.app.settings().value().clone();
-            if next.folders.game.is_none() {
-                next.folders.game = auto_detected.game;
-            }
-            if next.folders.user.is_none() {
-                shell.shared_known.detected_user.clone_from(&auto_detected.user);
-                next.folders.user = auto_detected.user;
-            }
-            shell.act(AppEvent::Settings(next));
-        }
         if let Some(text) = shared_notice {
             shell.post(About::Fact(SHARED_FOLDERS.into()), text, Dismissal::ByUser);
         }
-        if let app_state::settings::Backdrop::Image(name) = &shell.look.theme.style.backdrop {
-            shell.check_backdrop(name.clone());
+        for name in shell.look.theme.images().map(str::to_owned).collect::<Vec<_>>() {
+            shell.check_backdrop(name);
         }
         Ok(shell)
     }
@@ -1887,9 +1978,63 @@ impl Shell {
         Self::assemble(prepared, gpu, None, size, pixels_per_point)
     }
 
+    pub(crate) fn shared_text() -> Arc<TextSystem> {
+        Arc::new(text_system())
+    }
+
+    pub(crate) fn new_shared(
+        gpu: Gpu,
+        folders: Folders,
+        overrides: &Overrides,
+        size: [u32; 2],
+        pixels_per_point: f32,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        text: Arc<TextSystem>,
+    ) -> Result<Self, String> {
+        let prepared = Self::prepare_with(folders, overrides, size, pixels_per_point, wake, Some(text))?;
+        Self::assemble(prepared, gpu, None, size, pixels_per_point)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "pre-opened recording state shared across headless widget workers")]
+    pub(crate) fn seed_opened(
+        &mut self,
+        recording: app_state::session::Recording,
+        reader: Arc<Reader>,
+        branch: u64,
+        hour: i32,
+        countries: Option<(Arc<[crate::header::Country]>, (i32, i32))>,
+        groups: Option<crate::groups::Held>,
+        art: Option<PrewarmedArt>,
+        presets: Vec<app_state::layout::PresetEntry>,
+        guard: Vec<PathBuf>,
+    ) {
+        self.keep_shared_caches = true;
+        self.guard_agent_open(reader.path(), Arc::new(move |folder: &Path| !guard.iter().any(|kept| crate::publish::overlaps(folder, kept))));
+        let launch = app_state::app::Launch { recording: reader.path(), joins: Default::default(), branch: Some(branch), hour: Some(hour), camera: None };
+        let mut queue = VecDeque::new();
+        let mut opened = None;
+        if let Outcome::Applied(effects) = self.app.step(AppEvent::Launch(Box::new(launch))) {
+            for effect in effects {
+                match effect {
+                    AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => {
+                        opened = Some((role, token));
+                    }
+                    other => self.execute(other, &mut queue),
+                }
+            }
+        }
+        if let Some((role, token)) = opened {
+            let warmed = Prewarmed { branch, hour, countries, groups, deliveries: Vec::new(), art_loader: None };
+            self.reply(Done::Opened { role, token, result: Ok(Box::new((recording, Arc::clone(&reader), Some(warmed), art))) });
+            self.presets_loaded = Some((role, Arc::as_ptr(&reader) as usize));
+            self.app.set_recording_presets(presets);
+        }
+        self.drain(queue);
+    }
+
     fn dress(&mut self) {
         let mut look = app_capture::look(&self.tokens);
-        look.backdrop = crate::style::backdrop(&self.tokens, crate::style::backdrop_image(&self.look.theme, self.look.mode, self.backdrop_pixels.as_ref()));
+        look.backdrop = self.backdrop_spec();
         look.dress(&mut self.renderer);
         load_ramps(&mut self.renderer, &self.tokens);
     }
@@ -1911,7 +2056,25 @@ impl Shell {
     }
 
     pub fn in_flight(&self) -> u64 {
-        self.pool.in_flight()
+        self.pool.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
+    }
+
+    fn drain_export_preview_done(&mut self) {
+        if let Some(worker) = &self.export_preview_worker {
+            for done in worker.finished() {
+                self.held.push(Done::ExportPreviewed { token: done.token, result: done.result, render_ms: done.render_ms });
+            }
+        }
+    }
+
+    fn clear_export_texture(&mut self) {
+        if let Some((_, id, _)) = self.export_texture.take() {
+            self.chrome.free_native_texture(id);
+        }
+    }
+
+    pub(crate) fn still(&self) -> bool {
+        !self.redraw && !self.dashboard.turning() && !self.chrome.moving()
     }
 
     pub fn settle(&mut self) {
@@ -1921,6 +2084,10 @@ impl Shell {
                 None => break,
             }
         }
+        if let Some(worker) = &self.export_preview_worker {
+            worker.wait_idle();
+        }
+        self.drain_export_preview_done();
         self.gpu_recycle.wait_retire();
         self.renderer.release_page_cache();
         content_reader_layers::release_playback_caches();
@@ -1936,6 +2103,16 @@ impl Shell {
         engine_heap::purge_all();
     }
 
+    pub fn release_all_caches(&mut self) {
+        self.tab_prewarm.reset(None);
+        self.renderer.release_page_cache();
+        content_reader_layers::release_playback_caches();
+        for reader in self.readers.values() {
+            reader.native().release_all_caches();
+        }
+        recording::release_scratch();
+    }
+
     pub fn fail_jobs(&mut self, jobs: u32) {
         self.pool.fail_next(jobs);
     }
@@ -1943,6 +2120,7 @@ impl Shell {
     pub fn scramble(&mut self, seed: u64) {
         self.settle();
         self.held.extend(self.pool.finished());
+        self.drain_export_preview_done();
         let mut state = seed;
         for at in (1..self.held.len()).rev() {
             state = state.wrapping_mul(SCRAMBLE_MULTIPLIER).wrapping_add(SCRAMBLE_INCREMENT);
@@ -1967,6 +2145,12 @@ impl Shell {
         self.cancel_opening();
         self.join_analytics_refreshes();
         self.previews.close();
+        if let Some(mut worker) = self.export_preview_worker.take() {
+            worker.shutdown();
+            for done in worker.finished() {
+                self.held.push(Done::ExportPreviewed { token: done.token, result: done.result, render_ms: done.render_ms });
+            }
+        }
         let unfinished = match self.app.leaving() {
             app_state::leaving::Leaving::Going { unfinished, .. } => unfinished.unfinished(),
             _ => String::new(),
@@ -2031,6 +2215,13 @@ impl Shell {
                         break;
                     }
                 }
+                Done::Skipped { generation, ask: arrived, requests } => {
+                    self.dashboard.skipped(generation, &requests);
+                    outstanding.retain(|ask| *ask != arrived);
+                    if outstanding.is_empty() {
+                        break;
+                    }
+                }
                 other => self.held.push(other),
             }
         }
@@ -2044,11 +2235,21 @@ impl Shell {
 
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
-        self.updates.shutdown();
+        self.previews.close();
+        if let Some(mut worker) = self.export_preview_worker.take() {
+            worker.shutdown();
+        }
+        self.clear_export_texture();
+        self.export_shot = None;
+        if !self.keep_shared_caches {
+            self.updates.shutdown();
+        }
         self.gpu_recycle.shutdown();
         if let Some(writer) = self.cache_writer.take() {
             let _ = writer.join();
         }
+        #[cfg(not(windows))]
+        let _ = self.gpu.device().poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(EXIT_GPU_WAIT) });
     }
 
     pub fn turn(&mut self, input: FrameInput, window: &Window, target: impl FnOnce(&Gpu) -> Option<wgpu::SurfaceTexture>) -> (Turn, FrameOutput, Option<wgpu::SurfaceTexture>) {
@@ -2105,8 +2306,21 @@ impl Shell {
         let output = self.frame(input, None);
         self.prewarmed.clear();
         self.prewarmed_art = None;
+        self.find_last_resort_fonts();
         self.first_frame_drawn = true;
         (Turn::Hidden, output)
+    }
+
+    fn find_last_resort_fonts(&mut self) {
+        if !self.first_frame_drawn && scene_text::cjk_faces_ready().is_none() {
+            self.pool.run(
+                || {
+                    dashboard_base::stamps::span("fonts: find system CJK", scene_text::cjk_faces);
+                    Done::LastResortFonts
+                },
+                |why| panicked("system CJK fonts", why, Done::Held),
+            );
+        }
     }
 
     fn saw(&mut self, window: &Window) {
@@ -2119,6 +2333,7 @@ impl Shell {
 
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
         self.held.extend(self.pool.finished());
+        self.drain_export_preview_done();
         self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
@@ -2260,10 +2475,6 @@ impl Shell {
         self.gpu.mark_lost(why);
     }
 
-    pub fn needs_gpu(&self) -> bool {
-        self.gpu.lost().is_some()
-    }
-
     pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
         let (gpu, cache) = self.gpu_recycle.poll()?;
         if self.map.is_open() {
@@ -2304,8 +2515,6 @@ impl Shell {
         self.battles.forget();
         self.games.forget();
         self.leaders.forget();
-        self.tables.forget();
-        self.army.forget();
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
@@ -2317,6 +2526,12 @@ impl Shell {
     }
 
     pub fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
+        self.previews.cancel_superseded(&app_state::export::Exporting::Idle, None);
+        if let Some(worker) = &self.export_preview_worker {
+            worker.clear_sync();
+        }
+        self.export_shot = None;
+        self.export_texture = None;
         self.chrome.replace_device(gpu.device(), gpu.format);
         self.chrome_art.clear();
         self.header_shield.clear();
@@ -2352,14 +2567,20 @@ impl Shell {
         self.overlaying = None;
         self.export_texture = None;
         self.map_still = None;
-        self.tables.forget();
-        self.army.forget();
         self.gpu_timer = crate::headless::draw::GpuFrameTimer::new(gpu.device(), gpu.queue());
         shader_pipeline::artwork::share_device(gpu.device().clone(), gpu.queue().clone());
         let prev_shared = shader_pipeline::gpu::share_instance(gpu.instance().clone());
         let old = std::mem::replace(&mut self.gpu, gpu);
         self.redraw = true;
         self.dress();
+        let rerender = match self.app.export().state() {
+            app_state::export::Exporting::Configuring { preview: app_state::export::Preview::Whole | app_state::export::Preview::RenderingWhole(_), .. } => Some(ExportEvent::PreviewWhole),
+            app_state::export::Exporting::Configuring { preview: app_state::export::Preview::Shown | app_state::export::Preview::Rendering(_), .. } => Some(ExportEvent::Preview),
+            _ => None,
+        };
+        if let Some(event) = rerender {
+            self.drain([AppEvent::Export(event)].into());
+        }
         Ok((old, prev_shared))
     }
 
@@ -2480,19 +2701,23 @@ impl Shell {
             app_state::settings::ThemeEditor::Editing { .. } => crate::settings_page::DraftRefused { dark: crate::style::theme(&settings, scene_style::Mode::Dark).err(), light: crate::style::theme(&settings, scene_style::Mode::Light).err() },
             _ => crate::settings_page::DraftRefused::default(),
         };
-        if self.look.theme.style.backdrop != look.theme.style.backdrop {
+        let grounds = |theme: &app_state::settings::Theme| (theme.style.backdrop.clone(), theme.style.main.as_ref().map(|main| main.backdrop.clone()));
+        if grounds(&self.look.theme) != grounds(&look.theme) {
             let clear = About::Fact(BACKDROP_CLEAR.into());
-            if look.theme.style.backdrop == app_state::settings::Backdrop::Clear {
+            let cleared = look.theme.style.backdrop == app_state::settings::Backdrop::Clear || look.theme.style.main.as_ref().is_some_and(|main| main.backdrop == app_state::settings::Backdrop::Clear);
+            if cleared {
                 self.post(clear, NO_CLEAR_BACKDROP.into(), Dismissal::BySender);
             } else {
                 self.drain([AppEvent::Notice(NoticeEvent::End(clear))].into());
             }
-            match &look.theme.style.backdrop {
-                app_state::settings::Backdrop::Image(name) => self.check_backdrop(name.clone()),
-                _ => {
-                    self.backdrop_pixels = None;
-                    self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(BACKDROP_IMAGE.into())))].into());
-                }
+            let wanted: Vec<String> = look.theme.images().map(str::to_owned).collect();
+            self.backdrop_pixels.retain(|held| wanted.contains(&held.name));
+            if wanted.is_empty() {
+                self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(BACKDROP_IMAGE.into())))].into());
+            }
+            let missing: Vec<String> = wanted.into_iter().filter(|name| !self.backdrop_pixels.iter().any(|held| held.name == *name)).collect();
+            for name in missing {
+                self.check_backdrop(name);
             }
         }
         let theme = match crate::style::theme(&settings, look.mode) {
@@ -2509,6 +2734,9 @@ impl Shell {
         let styled = styled.typed(look.typography);
         if self.look.families != look.families {
             self.chrome.refont(&look.families);
+            if let Some(chrome) = &mut self.popout_chrome {
+                chrome.refont(&look.families);
+            }
             self.text.choose(look.families.clone());
         }
         self.look = look;
@@ -2517,6 +2745,9 @@ impl Shell {
         self.measures = scene_controls::runtime::Measures::of(&self.tokens, &self.styles);
         self.revision = self.revision.wrapping_add(1);
         self.chrome.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
+        if let Some(chrome) = &mut self.popout_chrome {
+            chrome.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
+        }
         self.map.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
         self.dress();
         self.redraw = true;
@@ -2591,9 +2822,7 @@ impl Shell {
         self.hover_reads_pass();
         self.games_pass();
         self.leaders_pass();
-        self.tables_pass();
         self.reader_windows_pass();
-        self.army_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         self.passes.end(Pass::Panes);
         self.keys_pass();
@@ -2683,7 +2912,7 @@ impl Shell {
             }
             self.passes.end(Pass::Dashboard);
         }
-        if !self.map.loading() && !self.analytics_refreshes.is_empty() {
+        if !self.map.loading() && !self.analytics_refreshes.is_empty() && matches!(self.app.export().state(), app_state::export::Exporting::Idle) {
             self.start_next_refresh();
         }
         if self.opening.values().any(|entry| entry.latest.is_some()) || !self.analytics_refreshes.is_empty() {
@@ -2723,6 +2952,7 @@ impl Shell {
         if target.is_some() {
             self.prewarmed.clear();
             self.prewarmed_art = None;
+            self.find_last_resort_fonts();
             self.first_frame_drawn = true;
             dashboard_base::stamps::first("first frame drawn");
         }
@@ -2731,10 +2961,13 @@ impl Shell {
         let entry = self.meter.entry(mode).or_default();
         *entry = (entry.0 + 1, entry.1 + frame_cpu_ns, entry.2.max(frame_cpu_ns));
         let mut out = out;
+        if analytics && out.cursor_icon == egui::CursorIcon::Default && self.dashboard.column_resize_cursor() {
+            out.cursor_icon = egui::CursorIcon::ResizeHorizontal;
+        }
         if matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && out.cursor_icon == egui::CursorIcon::Default {
             out.cursor_icon = self.map_cursor;
         }
-        if self.last_trim.elapsed() >= std::time::Duration::from_millis(1000) {
+        if !self.keep_shared_caches && self.last_trim.elapsed() >= std::time::Duration::from_millis(1000) {
             self.last_trim = std::time::Instant::now();
             engine_heap::return_freed();
             recording::spawn_broadcast_workers(engine_heap::return_freed);
@@ -2856,10 +3089,13 @@ impl Shell {
                         self.caches_releasing.insert(ptr);
                         let branch_id = branch.id;
                         let reader_bg = Arc::clone(&reader);
+                        let keep_caches = self.keep_shared_caches;
                         self.pool.run(
                             move || {
                                 let presets = reader_bg.idea_presets(branch_id);
-                                reader_bg.release_content_caches();
+                                if !keep_caches {
+                                    reader_bg.release_content_caches();
+                                }
                                 Done::IdeaPresets { key, presets }
                             },
                             move |_| Done::IdeaPresets { key, presets: Vec::new() },
@@ -2874,7 +3110,8 @@ impl Shell {
         let playing_analytics = self.app.location() == Location::Analytics
             && (self.app.sample().is_some_and(|sample| sample.playing)
                 || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. }));
-        if *self.app.leaving() == app_state::leaving::Leaving::Staying
+        if !self.keep_shared_caches
+            && *self.app.leaving() == app_state::leaving::Leaving::Staying
             && self.first_frame_drawn
             && !self.first_pictures_pending()
             && self.in_flight() == 0
@@ -2939,7 +3176,7 @@ impl Shell {
         let diagnostics = on_diagnostics.then(|| self.diagnostics());
         let (_, arrangement) = self.shown_arrangement();
         let inset = crate::arrange::inset(self.grid);
-        let grid_height = arrangement.height + inset + inset;
+        let grid_height = arrangement.height;
         self.dashboard.offer_views(match self.app.frames() {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::View, .. } => Some(*placement),
             _ => None,
@@ -2951,14 +3188,10 @@ impl Shell {
         let aircraft_status = self.app.map().feedback().aircraft.as_ref();
         let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
         let windows = if self.details_shown() {
-            let mut windows = self.details.access(self.app.details(), self.pixels_per_point, &self.reader_windows, |id, row| {
-                self.menus.get(&id).and_then(|items| items.get(row)).is_some_and(|item| *item != MenuItem::Disabled)
-            });
+            let mut windows = self.details.access(self.app.details(), self.pixels_per_point, &self.reader_windows);
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.games.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.leaders.access(self.app.details(), self.pixels_per_point));
-            windows.extend(self.tables.access(self.app.details(), self.pixels_per_point));
-            windows.extend(self.army.access(self.app.details(), self.pixels_per_point));
             windows
         } else {
             Vec::new()
@@ -2978,20 +3211,15 @@ impl Shell {
             encoders: encoders.as_ref(),
             version: app_update::current_version(),
             grid_height,
+            grid_inset: inset,
             semantics: self.seen.frames(),
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
             map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
-            pin_calendar: self.pin_calendar.as_ref(),
             map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-            page_note: self.analytics_page_note().or_else(|| {
-                self.dashboard
-                    .page_note()
-                    .filter(|_| self.app.page() == app_state::app::Location::Analytics)
-                    .map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() })
-            }),
-            updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
+            page_note: self.page_note(),
+            upgrades: self.save_upgrades(),
             map_tile: match self.app.map_place() {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                 _ => None,
@@ -3002,7 +3230,7 @@ impl Shell {
             widget_country_name: &|placement, tag| self.dashboard.country_name(self.app.role_for(placement.reads), placement, tag),
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 page: app_state::layout::Room::new(crate::arrange::grid_width(self.central.width(), self.grid), self.grid),
-                origin: self.central.min + egui::vec2(inset, inset - self.dashboard.offset() / self.pixels_per_point),
+                origin: self.central.min + egui::vec2(inset, -self.dashboard.offset() / self.pixels_per_point),
             }),
             unavailable: &self.unavailable,
             map_still: self.map_still.as_ref().map(|held| &held.shown),
@@ -3039,6 +3267,7 @@ impl Shell {
         self.drawn_zoom = zoom;
         let out = self.chrome.run(&shown, events, self.size, self.window_ppp, zoom, dt, focused);
         self.central = out.central;
+        self.follow_main_ground();
         self.dashboard.scroll((out.scroll * self.pixels_per_point).round(), &mut self.renderer);
         if let Some(delay) = out.repaint {
             self.due_for("chrome repaint", delay);
@@ -3101,13 +3330,6 @@ impl Shell {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
-                Act::PinDossier { id, hour } => {
-                    self.pin_calendar = None;
-                    if let Some(hour) = hour {
-                        self.leaders.pin_at(id, hour);
-                    }
-                    self.redraw = true;
-                }
                 Act::CopyText(text) => {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
@@ -3161,14 +3383,10 @@ impl Shell {
                         self.press_battle(id, hit);
                     } else if let Some(hit) = self.leaders.hit_of(id, key) {
                         self.press_leader(id, hit);
-                    } else if let Some(hit) = self.army.hit_of(id, key) {
-                        self.press_army(id, hit);
                     } else if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
                     } else if let Some(hit) = self.games.hit_of(id, key) {
                         self.press_game(id, hit, None);
-                    } else if let Some(effects) = self.tables.activate(id, key) {
-                        self.table_effects(id, effects);
                     }
                 }
                 Act::Aircraft(action) => {
@@ -3193,19 +3411,47 @@ impl Shell {
                     }
                 }
                 Act::PickTheme => self.pool.run(|| Done::Chosen { job: crate::io::pick_file(crate::settings_page::IMPORT_THEME, "json").map(|from| app_state::files::Job::ImportTheme { from }) }, |why| panicked("file picker", why, Done::Chosen { job: None })),
-                Act::PickImage => self.pool.run(
-                    || Done::Chosen { job: crate::io::pick_file(crate::settings_page::STORE_IMAGE, "png").map(|from| app_state::files::Job::StoreImage { from, use_for: app_state::files::ImageUse::Backdrop }) },
+                Act::PickImage(use_for) => self.pool.run(
+                    move || Done::Chosen { job: crate::io::pick_file(crate::settings_page::STORE_IMAGE, "png").map(|from| app_state::files::Job::StoreImage { from, use_for }) },
                     |why| panicked("file picker", why, Done::Chosen { job: None }),
                 ),
+                Act::ForgetImage(name) => {
+                    let draft = self.app.theme().draft().is_some_and(|draft| draft.images().any(|held| held == name));
+                    if !draft && !self.app.settings().value().uses_image(&name) {
+                        let data = self.folders.data.clone();
+                        self.pool.run(move || Done::Forgotten(crate::theme_file::forget(&data, &name)), |why| Done::Forgotten(Err(why)));
+                    }
+                }
                 Act::PickExport(theme) => {
                     let name = format!("{}.json", theme.name);
                     self.pool.run(move || Done::Chosen { job: crate::io::pick_save(crate::settings_page::EXPORT_THEME, &name).map(|to| app_state::files::Job::ExportTheme { theme, to }) }, |why| panicked("file picker", why, Done::Chosen { job: None }));
                 }
-                Act::PickRecording => self.pool.run(|| Done::PickedRecording(crate::io::pick_file(crate::chrome::OPEN_RECORDING, replay_files::recording_files::EXTENSION)), |why| panicked("file picker", why, Done::PickedRecording(None))),
-                Act::PickFolder(folder) => {
-                    let start = folder.get(self.app.settings().value()).cloned();
-                    self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
+                Act::UpdateAndReopen(role) => {
+                    use app_state::update::{Offer, Updating};
+                    let (Updating::Downloaded { version, offer: Offer::Update }
+                        | Updating::InstallFailed { version, offer: Offer::Update, .. }) = self.app.update().state() else { continue };
+                    let Some(app_state::session::Campaign::Failed { path, why, .. }) = self.app.campaigns().slot(role).map(app_state::session::Slot::state) else { continue };
+                    if why == app_base::chrome_host::NEWER_FORMAT {
+                        let request = (version.clone(), path.clone());
+                        self.act(AppEvent::Leave(app_state::leaving::Leave::Restart));
+                        if matches!(self.app.leaving(), app_state::leaving::Leaving::Asking { .. }) {
+                            self.updates.reopen = Some(request);
+                        }
+                    }
                 }
+                Act::PickRecording { replace_failed } => {
+                    let replace_failed = replace_failed.and_then(|role| Some((role, self.app.campaigns().slot(role)?.path()?.clone())));
+                    self.pool.run(
+                        move || Done::PickedRecording {
+                            path: crate::io::pick_file(crate::chrome::OPEN_RECORDING, replay_files::recording_files::EXTENSION),
+                            replace_failed,
+                        },
+                        |why| panicked("file picker", why, Done::PickedRecording { path: None, replace_failed: None }),
+                    );
+                }
+                #[cfg(windows)]
+                Act::OpenRecorder => self.pool.run(|| Done::RecorderPanel(crate::recorder_launch::open_panel()), |why| Done::RecorderPanel(Err(why))),
+                Act::PickFolder(folder) => self.pick_folder(folder),
                 Act::PickEncoder => self.pool.run(move || Done::EncoderPicked(crate::io::pick_program(crate::settings_page::FFMPEG_PATH)), |why| panicked("file picker", why, Done::EncoderPicked(None))),
                 Act::DetectFolders => {
                     let config_dir = self.folders.documents.settings.parent().map(Path::to_path_buf);
@@ -3225,9 +3471,6 @@ impl Shell {
             }
         }
         if lift != self.lift {
-            if let Some(lifted) = lift.as_ref().filter(|lifted| self.lift.as_ref().is_none_or(|held| held.placement != lifted.placement)) {
-                self.dashboard.raise(lifted.placement, &mut self.renderer);
-            }
             self.lift = lift;
             self.redraw = true;
         }
@@ -3255,20 +3498,15 @@ impl Shell {
                 encoders: encoders.as_ref(),
                 version: app_update::current_version(),
                 grid_height,
+                grid_inset: inset,
                 semantics: self.seen.frames(),
                 app: &self.app,
                 map: map.as_ref(),
                 map_refused: self.map.refused.as_deref(),
                 map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
-                pin_calendar: self.pin_calendar.as_ref(),
                 map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-                page_note: self.analytics_page_note().or_else(|| {
-                    self.dashboard
-                        .page_note()
-                        .filter(|_| self.app.page() == app_state::app::Location::Analytics)
-                        .map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() })
-                }),
-                updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
+                page_note: self.page_note(),
+                upgrades: self.save_upgrades(),
                 map_tile: match self.app.map_place() {
                     Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                     _ => None,
@@ -3279,7 +3517,7 @@ impl Shell {
                 widget_country_name: &|placement, tag| self.dashboard.country_name(self.app.role_for(placement.reads), placement, tag),
                 cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                     page: app_state::layout::Room::new(crate::arrange::grid_width(self.central.width(), self.grid), self.grid),
-                    origin: self.central.min + egui::vec2(inset, inset - self.dashboard.offset() / self.pixels_per_point),
+                    origin: self.central.min + egui::vec2(inset, -self.dashboard.offset() / self.pixels_per_point),
                 }),
                 unavailable: &self.unavailable,
                 map_still: self.map_still.as_ref().map(|held| &held.shown),
@@ -3356,9 +3594,9 @@ impl Shell {
     fn refresh_dashboard_art(&mut self, sample: &playback_clock::Sample) {
         let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
         let collected = self.collected();
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details()).collecting(&collected);
         let pool = dashboard_engine::Pool { text: &*self.text, art: &self.art };
-        if let Err(why) = self.dashboard.update(&cx, pool, &clock, 0.0, scene_marks::Fades::NONE, 0.0, self.look.reduced, u64::MAX, &mut self.renderer) {
+        if let Err(why) = self.dashboard.update(&cx, pool, &clock, 0.0, scene_marks::Fades::NONE, (0.0, 0.0), self.look.reduced, u64::MAX, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }
     }
@@ -3384,16 +3622,7 @@ impl Shell {
         let preloaded = self.prewarmed_art.take().filter(|(warm_set, ..)| *warm_set == set);
         if let Some(set) = self.art.show(Some(set)) {
             let token = self.art.token();
-            if set.game.is_none() || set.user.is_none() {
-                let queue = self.gpu.queue().clone();
-                if let Some(why) = self.art.reply(
-                    crate::art::Done::Read { token, result: Err(crate::art::NO_GAME_FOLDER.to_owned()), cpu_ns: 0 },
-                    &mut self.renderer,
-                    &queue,
-                ) {
-                    self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
-                }
-            } else if let Some((_, result, cpu_ns)) = preloaded {
+            if let Some((_, result, cpu_ns)) = preloaded {
                 let queue = self.gpu.queue().clone();
                 if let Some(why) = self.art.reply(crate::art::Done::Read { token, result, cpu_ns }, &mut self.renderer, &queue) {
                     self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
@@ -3405,7 +3634,8 @@ impl Shell {
                     let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                         (_, _, Some(why)) => Err(why),
                         (Some(game), Some(user), None) => Ok(held.native().scoped(|| crate::art::read_native(held.native().recorded(), game, user, &cache))),
-                        (_, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
+                        (None, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
+                        (_, None, None) => Err(crate::art::NO_USER_FOLDER.to_owned()),
                     };
                     Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
                 }, move |why| Done::Art(crate::art::Done::Read { token, result: Err(why), cpu_ns: 0 }));
@@ -3426,16 +3656,20 @@ impl Shell {
                 }
             }
         }
+        self.load_wanted_art();
+    }
+
+    fn load_wanted_art(&mut self) {
         let mut wanted_handles = self.dashboard.wanted_art();
         wanted_handles.extend(self.frame_wants.iter().cloned());
         wanted_handles.extend(self.leaders.wanted_art());
-        wanted_handles.extend(self.tables.wanted_art());
-        wanted_handles.extend(self.army.wanted_art());
+        wanted_handles.extend(self.details.wanted_art());
         wanted_handles.extend(self.battles.wanted_art());
         let wanted = self.art.wanted(wanted_handles);
         let queue = self.gpu.queue().clone();
         self.art.register(&mut self.renderer, &queue);
-        if let Some(loader) = self.art.loader() {
+        let loader = self.art.loader();
+        if loader.is_some() || !wanted.is_empty() {
             let token = self.art.token();
             let sync_first = !self.first_frame_drawn && self.held_pool.is_none() && !wanted.is_empty();
             let mut pending: std::collections::HashSet<(Arc<str>, scene_marks::ArtSize)> = if sync_first {
@@ -3444,10 +3678,10 @@ impl Shell {
                 std::collections::HashSet::new()
             };
             for (handle, size) in wanted {
-                let (loader, failed) = (Arc::clone(&loader), Arc::clone(&handle));
+                let (loader, failed, data, largest) = (loader.clone(), Arc::clone(&handle), self.folders.data.clone(), self.largest_image());
                 self.pool.run(move || {
                     let started = platform::meter::thread_cpu_ns();
-                    let result = crate::art::dispatch(&*loader, &handle, size);
+                    let result = crate::art::load(loader.as_deref(), (&data, largest), &handle, size);
                     Done::Art(crate::art::Done::Loaded { token, handle, size, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
                 }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable::new(why)), cpu_ns: 0 }));
             }
@@ -3556,6 +3790,32 @@ impl Shell {
         read_for(self.countries.get(&scope.role), &scope).map(|stored| (stored, scope.hour))
     }
 
+    pub(crate) fn needs_countries_table(&self) -> bool {
+        let Some(role) = self.app.campaigns().shown_role() else { return false };
+        if !matches!(self.app.followed(role), app_state::country::Followed::Player) {
+            return false;
+        }
+        let Some((_, branch)) = self.app.campaigns().shown() else { return false };
+        if branch.player_slot.is_none() {
+            return false;
+        }
+        self.readers.get(&role).is_some_and(|reader| reader.cached_countries(branch.id).is_none())
+    }
+
+    pub(crate) fn player_country_at(&self, hour: i32) -> Option<String> {
+        let role = self.app.campaigns().shown_role()?;
+        match self.app.followed(role) {
+            app_state::country::Followed::Country { tag, .. } | app_state::country::Followed::Gone { tag, .. } => Some(tag.to_owned()),
+            app_state::country::Followed::Player => {
+                let (_, branch) = self.app.campaigns().shown()?;
+                let slot = branch.player_slot?;
+                let reader = self.readers.get(&role)?;
+                let countries = reader.cached_countries(branch.id)?;
+                countries.table.ok()?.held_tag(slot, hour).map(str::to_owned)
+            }
+        }
+    }
+
     fn await_startup_open_and_list(&mut self) {
         let wait_list = self.opening.is_empty() && self.app.campaigns().shown().is_none() && self.startup_listing;
         if self.opening.is_empty() && !wait_list {
@@ -3631,7 +3891,10 @@ impl Shell {
     }
 
     fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
-        let (scope, reader) = self.country_scope()?;
+        let Some((scope, reader)) = self.country_scope() else {
+            self.load_wanted_art();
+            return None;
+        };
         self.art_pass(&reader);
         let (role, hour) = (scope.role, scope.hour);
         let failed_here = self.countries_failed.get(&role).filter(|(at, _)| *at == scope).map(|(_, why)| why.clone());
@@ -3673,7 +3936,7 @@ impl Shell {
         let mut flag = match &shown_art {
             None => None,
             Some(Some(art)) => self.chrome_texture(art, header_size),
-            Some(None) if self.art.loader().is_none() => Some(Err(crate::art::NO_GAME_FOLDER.to_owned())),
+            Some(None) if self.art.loader().is_none() => self.art.trouble().map(Err),
             Some(None) => Some(Err(crate::header::NO_FLAG.to_owned())),
         };
         let chosen_flag = self.app.campaigns().shown().and_then(|(recording, _)| self.app.edits().flag(&recording.id)).map(str::to_owned);
@@ -3716,7 +3979,11 @@ impl Shell {
                     let (art, failed) = (Arc::clone(art), Arc::clone(art));
                     self.pool.run(move || Done::HeaderShield { source, size, result: loader.shield(&art).map(|image| crate::shield_flag::fit(image, size)).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderShield { source, art: failed, size, result: Err(why) });
                 }
-                None if self.art.without_folders() => self.header_shield_done(source, Arc::clone(art), size, Err(crate::art::NO_GAME_FOLDER.to_owned())),
+                None if self.art.without_folders() => {
+                    if let Some(why) = self.art.trouble() {
+                        self.header_shield_done(source, Arc::clone(art), size, Err(why));
+                    }
+                }
                 None => self.header_shield.clear(),
             }
         }
@@ -3742,7 +4009,7 @@ impl Shell {
             held.used = frame;
             return held.shown.as_ref().map(|result| result.as_ref().map(egui::TextureHandle::id).map_err(Clone::clone));
         }
-        let Some(loader) = self.art.loader() else { return Some(Err(crate::art::NO_GAME_FOLDER.to_owned())) };
+        let Some(loader) = self.art.loader() else { return self.art.trouble().map(Err) };
         self.chrome_art.insert(key, ChromeArt { shown: None, used: frame });
         let (art, failed) = (Arc::clone(art), Arc::clone(art));
         self.pool.run(move || Done::ChromeArt { source, size, result: crate::art::dispatch(&*loader, &art, size).map_err(|unavailable| unavailable.reason), art }, move |why| Done::ChromeArt { source, art: failed, size, result: Err(why) });
@@ -3807,7 +4074,23 @@ impl Shell {
         Some(crate::arrange::RowChoices { placement, options, groups, countries, hour, within })
     }
 
+    fn pick_folder(&mut self, folder: crate::settings_page::Folder) {
+        let start = folder.get(self.app.settings().value()).cloned();
+        self.pool.run(move || {
+            let game = folder == crate::settings_page::Folder::Game;
+            let title = if game { dashboard_core::config::MISSING_GAME } else { folder.label() };
+            let path = crate::io::pick_folder(title, start.as_deref());
+            if game && path.as_deref().is_some_and(|path| !crate::detect::game_installed(path)) {
+                return Done::InvalidGame;
+            }
+            Done::Picked { folder, path }
+        }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
+    }
+
     fn act(&mut self, event: AppEvent) {
+        if matches!(event, AppEvent::Leave(_) | AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)) {
+            self.updates.reopen = None;
+        }
         if self.trace
             && let AppEvent::Pages(pages) = &event
         {
@@ -3835,6 +4118,12 @@ impl Shell {
         egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
     }
 
+    pub(crate) fn hover_lines(&self) -> Option<(widget_core::Tooltip, Vec<(String, String)>)> {
+        let (tip, ..) = self.tooltips().into_iter().next()?;
+        let lines = self.chrome.card_printed(&tip);
+        Some((tip, lines))
+    }
+
     fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)> {
         self.dashboard
             .tooltips()
@@ -3855,8 +4144,7 @@ impl Shell {
 
     fn shown_arrangement(&mut self) -> (u64, Arc<app_state::layout::Arrangement>) {
         let width = crate::arrange::grid_width(self.central.width(), self.grid) as u32;
-        let lift = self.lift.as_ref().map(|lift| (lift.placement, lift.cell));
-        let key = (self.app.changes(), width, lift);
+        let key = (self.app.changes(), width, self.lift);
         if let Some((changes, w, held_lift, version, cached)) = &self.arrangement_cache
             && (*changes, *w, *held_lift) == key
         {
@@ -3924,15 +4212,21 @@ impl Shell {
     }
 
     fn follow_game_settings(&mut self) {
-        let Some(user) = self.app.folders().user else { return };
-        if self.game_settings.read.as_ref() == Some(&user) || self.game_asked.as_ref() == Some(&user) {
+        let folders = self.app.folders();
+        let Some(user) = folders.user else { return };
+        let asked = (user, folders.game);
+        if self.game_settings.read.as_ref() == Some(&asked) || self.game_asked.as_ref() == Some(&asked) {
             return;
         }
-        self.game_asked = Some(user.clone());
-        let asked = user.clone();
+        self.game_asked = Some(asked.clone());
+        let failed = asked.clone();
         self.pool.run(
-            move || Done::GameSettings { result: dashboard_core::map_settings::read_game(&user).map_err(|error| error.to_string()), map_scale: viewer::embed::game_map_scale(&user), user },
-            move |why| Done::GameSettings { user: asked, result: Err(why.clone()), map_scale: (1.0, Some(why)) },
+            move || {
+                let (user, game) = (&asked.0, asked.1.as_deref());
+                let result = dashboard_core::map_settings::read_installed(user, game).map_err(|error| error.to_string());
+                Done::GameSettings { map_scale: viewer::embed::game_map_scale(user, game), result, asked }
+            },
+            move |why| Done::GameSettings { asked: failed, result: Err(why.clone()), map_scale: (1.0, Some(why)) },
         );
     }
 
@@ -4043,7 +4337,7 @@ impl Shell {
         let map_ppp = self.window_ppp;
         self.map.interface_scale(self.app.settings().value().map.map_scale.map(|scale| f32::from(scale) / 100.0));
         let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing, apart: false, reveal: 0.0, text: 1.0 });
+        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing, apart: false, reveal: 0.0, corner: 0.0, text: 1.0 });
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
@@ -4173,7 +4467,14 @@ impl Shell {
         self.map.canvas(egui::Color32::from_rgb(canvas.srgb.r, canvas.srgb.g, canvas.srgb.b));
         self.map.set_tile(matches!(at, MapAt::Tile { .. }));
         let reveal = if self.look.reduced { 0.0 } else { self.measures.page_turn };
-        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, text: 1.0 });
+        let corner = match at {
+            MapAt::Page if !apart => {
+                let hairline = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).hairline();
+                (self.chrome.main_corner() * self.pixels_per_point - hairline).max(0.0)
+            }
+            _ => 0.0,
+        };
+        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, corner, text: 1.0 });
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
@@ -4256,7 +4557,8 @@ impl Shell {
             .filter(|role| *role != shown && self.readers.contains_key(role))
             .filter_map(|role| {
                 let (recording, branch) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown)?;
-                Some(crate::dashboard::Track { role, recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id, extent: branch.extent, offset: compare.offset(role) })
+                let country_colours = self.app.notes().value().country_colours(&recording.id).cloned();
+                Some(crate::dashboard::Track { role, recording: recording.id.clone(), country_colours, revision: recording.revision.clone(), branch: branch.id, extent: branch.extent, offset: compare.offset(role) })
             })
             .collect()
     }
@@ -4317,8 +4619,7 @@ impl Shell {
         ] {
             if items.is_empty() {
                 let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.clock_hour = clock_hour;
-                state.clock_speed = clock_speed;
+                state.follow(clock_hour, clock_speed);
                 continue;
             }
             let mut by_hour: Vec<((u64, i32), Vec<(Instance, dashboard_engine::Request)>)> = Vec::new();
@@ -4332,8 +4633,7 @@ impl Shell {
             }
             let spawn = {
                 let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.clock_hour = clock_hour;
-                state.clock_speed = clock_speed;
+                state.follow(clock_hour, clock_speed);
                 let fast_enough = state.ema_sec < 0.008;
                 state.queue.retain(|entry| entry.items.iter().any(|(_, r)| entry.wanted.wants(r)));
                 for ((req_gen, hour), group) in by_hour {
@@ -4392,44 +4692,46 @@ impl Shell {
                 self.pool.run_each(lane_name.to_owned(), move |emit| {
                     let guard = &mut guard;
                     loop {
-                        let next = {
-                            let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        let (next, refused) = {
+                            let mut held = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            let state = &mut *held;
+                            let playing = state.clock_speed > 0.0;
+                            let mut refused: Vec<(u64, u64, Vec<dashboard_engine::Request>)> = Vec::new();
                             for entry in &mut state.queue {
-                                entry.items.retain(|(_, r)| entry.wanted.wants(r));
+                                let mut behind = Vec::new();
+                                entry.items.retain(|(_, r)| {
+                                    let kept = entry.wanted.wants(r);
+                                    if kept && playing && state.reads.behind(entry.page_gen, r) {
+                                        behind.push(r.clone());
+                                        return false;
+                                    }
+                                    kept
+                                });
+                                if !behind.is_empty() {
+                                    refused.push((entry.page_gen, if entry.items.is_empty() { entry.ask } else { 0 }, behind));
+                                }
                             }
                             state.queue.retain(|entry| !entry.items.is_empty());
-                            let lead = if state.clock_speed > 0.0 && state.ema_sec >= 0.005 {
-                                (state.clock_speed * state.ema_sec).ceil() as i32
-                            } else {
-                                0
-                            };
-                            let reachable_hour = state.clock_hour.saturating_add(lead);
-                            let best = state
-                                .queue
-                                .iter()
-                                .enumerate()
-                                .max_by(|(_, a), (_, b)| {
-                                    let a_paused = a.req_gen == 0;
-                                    let b_paused = b.req_gen == 0;
-                                    let a_reach = a_paused || a.hour >= reachable_hour;
-                                    let b_reach = b_paused || b.hour >= reachable_hour;
-                                    a_paused
-                                        .cmp(&b_paused)
-                                        .then_with(|| a.page_gen.cmp(&b.page_gen))
-                                        .then_with(|| a.req_gen.cmp(&b.req_gen))
-                                        .then_with(|| a_reach.cmp(&b_reach))
-                                        .then_with(|| if a_reach { b.hour.cmp(&a.hour) } else { a.hour.cmp(&b.hour) })
-                                })
-                                .map(|(i, _)| i);
-                            match best {
-                                Some(i) => state.queue.swap_remove(i),
+                            let queued: Vec<dashboard_engine::cadence::Queued> = state.queue.iter().map(|e| dashboard_engine::cadence::Queued { paused: e.req_gen == 0, page: e.page_gen, generation: e.req_gen, hour: e.hour }).collect();
+                            let next = dashboard_engine::cadence::next_read(&queued, state.clock_hour, state.clock_speed, state.ema_sec).map(|i| state.queue.swap_remove(i));
+                            match &next {
+                                Some(next) if playing => {
+                                    for (_, request) in &next.items {
+                                        state.reads.read(next.page_gen, request);
+                                    }
+                                }
+                                Some(_) => {}
                                 None => {
                                     state.active = false;
                                     guard.0 = None;
-                                    return;
                                 }
                             }
+                            (next, refused)
                         };
+                        for (generation, ask, requests) in refused {
+                            emit(Done::Skipped { generation, ask, requests });
+                        }
+                        let Some(next) = next else { return };
                         let started = std::time::Instant::now();
                         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match next.reader.live(next.branch) {
                             Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &next.items, &next.wanted)),
@@ -4455,34 +4757,40 @@ impl Shell {
         waits
     }
 
-    fn companion(&mut self, expansion: Option<app_base::ui_types::Expansion>, gap: f32) -> Option<(app_state::layout::Placement, scene_marks::Rect)> {
-        let wanted = expansion.filter(|expansion| expansion.grow >= 1.0 && expansion.others <= 0.0).and_then(|expansion| {
-            let expanded = self.app.pages().placement(expansion.placement)?.clone();
-            let view = crate::catalogue::companion(&expanded.view)?;
-            Some((expanded, view))
-        });
-        let room = wanted.as_ref().and_then(|(expanded, _)| self.dashboard.companion_room(expanded.id, gap));
-        let id = wanted.as_ref().map(|(expanded, _)| expanded.id);
-        if let Some(old) = self.reserved.filter(|&old| Some(old) != id) {
-            self.dashboard.set_reserve(old, None);
-        }
-        if let Some(id) = id {
-            self.dashboard.set_reserve(id, room);
-        }
-        self.reserved = id;
-        let (expanded, view) = wanted?;
-        room?;
-        let band = self.dashboard.band(expanded.id)?;
-        let mut companion = self.app.pages().catalogue().placement(&view, crate::dashboard::COMPANION, None)?;
-        for (name, value) in &expanded.options {
-            if let Some(held) = companion.options.get_mut(name) {
-                held.clone_from(value);
+    fn lent(&self, placement: app_state::layout::PlacementId) -> Option<app_state::layout::Placement> {
+        let expanded = self.app.pages().placement(placement)?;
+        let drilling = self.dashboard.drilling(expanded.id).unwrap_or_default();
+        let shown = drilling.steps.last().and_then(|step| step.view.as_ref()).map_or_else(|| expanded.view.clone(), |sibling| app_state::layout::ViewRef { kind: expanded.view.kind.clone(), view: sibling.view.to_string() });
+        crate::catalogue::lent(self.app.pages().catalogue(), expanded, &shown, drilling.country(), crate::dashboard::COMPANION)
+    }
+
+    fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, area: scene_marks::Rect, gap: f32) -> Option<(app_state::layout::Placement, scene_marks::Rect)> {
+        use widget_core::natural::{Pane, Plate, Room};
+        let Some(expansion) = expansion else {
+            self.plate = None;
+            self.silent = None;
+            if let Some(old) = self.reserved.take() {
+                self.dashboard.set_plate(old, None);
             }
+            return None;
+        };
+        let lent = self.lent(expansion.placement).filter(|lent| self.silent.as_ref() != Some(lent));
+        if let Some(lent) = lent.as_ref().filter(|lent| self.reserved == Some(expansion.placement) && self.dashboard.says_nothing(lent.id)) {
+            self.silent = Some(lent.clone());
         }
-        companion.countries = expanded.countries.clone();
-        companion.reads = expanded.reads;
-        companion.title = crate::catalogue::find(&view).map(|shown| crate::catalogue::view_label(shown).to_owned());
-        Some((companion, band))
+        let lent = lent.filter(|lent| self.silent.as_ref() != Some(lent));
+        let room = Room::of((area.width(), area.height()), lent.is_some(), gap, &self.styles);
+        let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
+        let plate = held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held));
+        self.plate = Some((expansion.placement, plate));
+        let settled = expansion.grow >= 1.0 && expansion.others <= 0.0;
+        let given = plate;
+        if let Some(old) = self.reserved.filter(|&old| old != expansion.placement) {
+            self.dashboard.set_plate(old, None);
+        }
+        self.dashboard.set_plate(expansion.placement, given);
+        self.reserved = Some(expansion.placement);
+        given.and_then(Plate::reserve).filter(|(_, pane)| settled && *pane == Pane::Lent).and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)))
     }
 
     fn dashboard_source(&mut self, role: Role, hour: i32, grouped: bool) -> Option<crate::export::Source> {
@@ -4523,47 +4831,46 @@ impl Shell {
         let (arrangement_version, arrangement) = self.shown_arrangement();
         let ppp = self.pixels_per_point;
         let inset = crate::arrange::inset(self.grid);
-        let lift_key = self.lift.as_ref().map(|lift| (lift.placement, lift.rect));
-        let rects_key = (arrangement_version, area, ppp.to_bits(), lift_key);
-        let base_rects = if let Some((ptr, a, p, l, cached)) = &self.rects_cache
-            && (*ptr, *a, *p, *l) == rects_key
+        let rects_key = (arrangement_version, area, ppp.to_bits());
+        let base_rects = if let Some((ptr, a, p, cached)) = &self.rects_cache
+            && (*ptr, *a, *p) == rects_key
         {
             cached
         } else {
-            let (gx, gy) = (area.x0 + inset * ppp, area.y0 + inset * ppp);
+            let (gx, gy) = (area.x0 + inset * ppp, area.y0);
             let placed = |r: app_state::layout::Rect| scene_marks::Rect::new((gx + r.x * ppp).round(), (gy + r.y * ppp).round(), (gx + (r.x + r.w) * ppp).round(), (gy + (r.y + r.h) * ppp).round());
-            let mut rects: BTreeMap<_, _> = arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect))).collect();
-            if let Some(lift) = &self.lift {
-                let r = lift.rect;
-                let (x0, y0) = ((gx + r.x * ppp).round(), (gy + r.y * ppp).round());
-                let held = self.app.arrangement().widgets.into_iter().find(|arranged| arranged.id == lift.placement && arranged.rect.w == r.w && arranged.rect.h == r.h).map(|arranged| placed(arranged.rect));
-                let (w, h) = held.map_or(((r.w * ppp).round(), (r.h * ppp).round()), |base| (base.width(), base.height()));
-                rects.insert(lift.placement, scene_marks::Rect::new(x0, y0, x0 + w, y0 + h));
-            }
-            self.rects_cache = Some((rects_key.0, rects_key.1, rects_key.2, rects_key.3, rects));
-            &self.rects_cache.as_ref().expect("just cached").4
+            let rects = arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect))).collect();
+            self.rects_cache = Some((rects_key.0, rects_key.1, rects_key.2, rects));
+            &self.rects_cache.as_ref().expect("just cached").3
         };
-        let expansion = self.chrome.expansion().filter(|expansion| base_rects.contains_key(&expansion.placement));
-        let picking = matches!(crate::arrange::editing(&self.app), Some((_, app_state::pages::Panel::Picker { .. })));
+        let edit = crate::arrange::editing(&self.app);
+        let expansion = self.chrome.expansion().filter(|expansion| edit.is_none() && base_rects.contains_key(&expansion.placement));
+        let picking = matches!(edit, Some((_, app_state::pages::Panel::Picker { .. })));
         let mut owned_rects = (expansion.is_some() || picking).then(|| base_rects.clone());
-        if let Some(expansion) = expansion
+        let tile = expansion.and_then(|expansion| owned_rects.as_ref()?.get(&expansion.placement).copied());
+        let (edge, offset) = (inset * ppp, self.dashboard.offset());
+        let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + offset, area.x1 - edge, area.y1 + offset).round();
+        let companion = self.expanded_plate(expansion.filter(|_| tile.is_some()), full, inset * ppp);
+        let solo = if let Some(expansion) = expansion
             && let Some(rects) = owned_rects.as_mut()
-            && let Some(tile) = rects.get(&expansion.placement).copied()
+            && let Some(tile) = tile
         {
-            let (edge, offset) = (inset * ppp, self.dashboard.offset());
-            let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + edge + offset, area.x1 - edge, area.y1 - edge + offset);
             let at = |from: f32, to: f32| (from + (to - from) * expansion.grow).round();
-            rects.insert(expansion.placement, scene_marks::Rect::new(at(tile.x0, full.x0), at(tile.y0, full.y0), at(tile.x1, full.x1), at(tile.y1, full.y1)));
+            let viewport = scene_marks::Rect::new(at(tile.x0, full.x0), at(tile.y0, full.y0), at(tile.x1, full.x1), at(tile.y1, full.y1));
+            let layout = scene_marks::Rect::from_size(viewport.x0, viewport.y0, full.width(), full.height());
+            rects.insert(expansion.placement, layout);
+            if let Some((_, band)) = &companion {
+                rects.insert(crate::dashboard::COMPANION, *band);
+            }
             if self.raised != Some(expansion.placement) {
                 self.dashboard.raise(expansion.placement, &mut self.renderer);
             }
-        }
+            Some(crate::dashboard::Solo { placement: expansion.placement, others: expansion.others, viewport })
+        } else {
+            None
+        };
         self.raised = expansion.map(|expansion| expansion.placement);
-        self.dashboard.set_solo(expansion.map(|expansion| (expansion.placement, expansion.others)), &mut self.renderer);
-        let companion = if picking { None } else { self.companion(expansion, inset * ppp) };
-        if let (Some((_, band)), Some(rects)) = (&companion, owned_rects.as_mut()) {
-            rects.insert(crate::dashboard::COMPANION, *band);
-        }
+        self.dashboard.set_solo(solo, &mut self.renderer);
         let picked = match self.app.frames() {
             app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, placement, .. } => self.app.pages().placement(*placement).map(|placed| placed.reads),
             _ => None,
@@ -4620,6 +4927,20 @@ impl Shell {
         } else {
             std::borrow::Cow::Borrowed(self.app.pages().placements())
         };
+        let drawn_by = self.dashboard.drawn_by();
+        let placements: std::borrow::Cow<'_, [app_state::layout::Placement]> = if drawn_by.is_empty() {
+            placements
+        } else {
+            let drawn = |placement: &app_state::layout::Placement| drawn_by.iter().find(|(id, _)| *id == placement.id).and_then(|(_, step)| crate::catalogue::drawn(self.app.pages().catalogue(), placement, step.view.as_ref()?));
+            std::borrow::Cow::Owned(placements.iter().map(|placement| drawn(placement).unwrap_or_else(|| placement.clone())).collect())
+        };
+        let settled = expansion.filter(|expansion| expansion.grow >= 1.0 && expansion.others <= 0.0).map(|expansion| (expansion.placement, (full.width() as u32, full.height() as u32)));
+        self.room = match (settled, self.room) {
+            (Some((placement, area)), Some(held)) if (held.0, held.1) == (placement, area) => Some(held),
+            (Some((placement, area)), _) => self.dashboard.rows_in(placement).map(|rows| (placement, area, rows)),
+            (None, _) => None,
+        };
+        let room = self.room.map(|(placement, _, rows)| (placement, rows));
         let catalogue = self.app.pages().catalogue();
         let editing = crate::arrange::editing(&self.app).is_some();
         let expanded = self.app.expanded();
@@ -4628,6 +4949,9 @@ impl Shell {
             _ => None,
         };
         let shown = crate::dashboard::Shown {
+            widgets: &catalogue.widgets,
+            icons: &self.app.settings().value().widget_icons,
+            country_colours: self.app.notes().value().country_colours(&recording),
             placements: &placements,
             page: self.app.pages().shown(),
             recording: &recording,
@@ -4639,22 +4963,33 @@ impl Shell {
             editing,
             expanded,
             cut,
+            room,
             compared: &compared,
         };
-        let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").4);
+        let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").3);
         let header_reads = self.header_reads(&placements);
         if self.dashboard.holds(&shown) && header_reads == self.header_reads {
-            self.dashboard.show_held(rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer);
+            self.dashboard.show_held(rects, area, arrangement.height * ppp, &mut self.renderer);
         } else {
             let source = |placement: &app_state::layout::Placement| sources.get(&self.app.role_for(placement.reads));
             let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, source, editing);
+            crate::export::with_icons(&mut presentations, &placements, &self.app.settings().value().widget_icons);
             for (id, presentation) in presentations.iter_mut().filter(|_| !editing) {
                 let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
                 presentation.expand = Some(expand);
                 presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
-                presentation.expand_note = (cut == Some(*id)).then(|| self.map.pane_cut_note()).flatten();
+                presentation.room = room.filter(|(placement, _)| placement == id).map(|(_, rows)| rows);
                 if cut == Some(*id) {
-                    presentation.counted = self.map.pane_cut_foot().map(|text| widget_core::frame::Scope { text, note: None });
+                    presentation.counted = self.map.pane_cut_foot();
+                }
+            }
+            for (id, presentation) in presentations.iter_mut() {
+                if let Some((_, step)) = drawn_by.iter().find(|(drawn, _)| drawn == id) {
+                    presentation.views = None;
+                    presentation.country = None;
+                    presentation.dated = step.view.as_ref().is_some_and(|sibling| sibling.hour.is_some());
+                } else {
+                    presentation.over_time = self.app.pages().placement(*id).and_then(|entry| crate::catalogue::over_time(&entry.view)).map(|view| view.view);
                 }
             }
             if let Some(presentation) = presentations.get_mut(&crate::dashboard::COMPANION) {
@@ -4699,6 +5034,7 @@ impl Shell {
                 }
             }
             let content = Content {
+                country_colours: shown.country_colours.cloned(),
                 page: self.app.pages().shown().clone(),
                 placements: placements.to_vec(),
                 effective_options,
@@ -4716,7 +5052,7 @@ impl Shell {
                 let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
                 self.dashboard.hover(None, &cx);
             }
-            if let Err(why) = self.dashboard.show(content, &rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer) {
+            if let Err(why) = self.dashboard.show(content, rects, area, arrangement.height * ppp, &mut self.renderer) {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 return;
             }
@@ -4764,8 +5100,7 @@ impl Shell {
             } else if pass == 0 {
                 for lane in [&self.live_tables, &self.live_walked, &self.live_windows] {
                     let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    state.clock_hour = clock_hour;
-                    state.clock_speed = clock_speed;
+                    state.follow(clock_hour, clock_speed);
                 }
             }
             waits.extend(self.compared_asks(&clock));
@@ -4787,7 +5122,7 @@ impl Shell {
                 self.answered_in_frame(&waits, budget);
             }
             let collected = self.collected();
-            let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
+            let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details()).collecting(&collected);
             let pool = dashboard_engine::Pool { text: &*self.text, art: &self.art };
             if pass == 0 {
                 self.passes.end(Pass::Dashboard);
@@ -4797,8 +5132,7 @@ impl Shell {
             } else {
                 crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns())
             };
-            let turn = if reduced { 0.0 } else { self.measures.page_turn };
-            self.dashboard.set_bar_occupied(self.analytics_page_note().is_some());
+            let turn = if reduced { (0.0, 0.0) } else { (self.measures.page_turn, self.measures.page_turn_hold) };
             let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, turn, reduced, budget, &mut self.renderer);
             if let Err(why) = updated {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
@@ -4832,8 +5166,10 @@ impl Shell {
         if self.tab_prewarm.key.as_ref() != Some(&key) {
             self.tab_prewarm.reset(Some(key.clone()));
         }
-        let idle_ok = self.first_frame_drawn
+        let idle_ok = !self.keep_shared_caches
+            && self.first_frame_drawn
             && self.app.location() == Location::Analytics
+            && matches!(self.app.export().state(), app_state::export::Exporting::Idle)
             && !matches!(self.app.frames(), app_state::frame::Frames::Open { .. })
             && !clock.playing
             && !self.dashboard.turning()
@@ -4884,7 +5220,7 @@ impl Shell {
         let grid_w = crate::arrange::grid_width(logical_w, grid) as u32;
         let inset = crate::arrange::inset(grid);
         let area = scene_marks::Rect::new(0.0, 0.0, logical_w * ppp, (logical_h + 240.0) * ppp);
-        let (gx, gy) = (inset * ppp, inset * ppp);
+        let (gx, gy) = (inset * ppp, 0.0);
         for page_id in candidates {
             let Some(placements) = self.app.pages().placements_of(&page_id).map(|p| p.to_vec()) else {
                 self.tab_prewarm.warmed.insert(page_id);
@@ -4990,10 +5326,8 @@ impl Shell {
         let shown = self.details_shown();
         let windows = if shown { self.details.order(self.app.details(), size) } else { Vec::new() };
         let leader_windows = if shown { self.leaders.order(self.app.details(), size) } else { Vec::new() };
-        let table_windows = if shown { self.tables.order(self.app.details(), size) } else { Vec::new() };
-        let army_windows = if shown { self.army.order(self.app.details(), size) } else { Vec::new() };
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
-        let page = analytics.then(|| self.main_pixels()).flatten();
+        let page = analytics.then(|| self.central_pixels()).flatten();
         let ppp = self.pixels_per_point;
         let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
         let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
@@ -5031,7 +5365,7 @@ impl Shell {
         for id in order {
             if let Some((_, widget, clip)) = windows.iter().find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
-            } else if let Some((_, widget, clip)) = leader_windows.iter().chain(&table_windows).chain(&army_windows).find(|(window, ..)| *window == id) {
+            } else if let Some((_, widget, clip)) = leader_windows.iter().find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
             } else if let Some((widget, clip, game, map)) = frames.remove(&id) {
                 let game = game.and_then(|body| pass_of.remove(&id).map(|pass| (pass as &mut dyn PreparedPass, body)));
@@ -5185,12 +5519,6 @@ impl Shell {
             self.maximised = maximised;
             self.redraw = true;
         }
-    }
-
-    fn main_pixels(&self) -> Option<crate::headless::draw::PixelClip> {
-        let main = self.chrome.main_rect()?;
-        let area = pixels(egui::Rect::from_min_max(egui::pos2(main.x0, main.y0), egui::pos2(main.x1, main.y1)), self.pixels_per_point);
-        (area.width() >= 1.0 && area.height() >= 1.0).then(|| crate::headless::draw::PixelClip { x: area.x0.max(0.0) as u32, y: area.y0.max(0.0) as u32, width: area.width() as u32, height: area.height() as u32 })
     }
 
     fn paint_frame(&mut self, dt: f64) {
@@ -5411,11 +5739,6 @@ impl Shell {
         self.frame_wants.extend(wants);
     }
 
-    pub fn popout_reply(&mut self, event: app_state::map::PopOutEvent) {
-        self.drain([AppEvent::PopOut(event)].into());
-        self.redraw = true;
-    }
-
     pub fn popout_awaits(&self, token: Token) -> bool {
         app_state::Machine::awaiting(self.app.popout()).contains(&token)
     }
@@ -5438,19 +5761,23 @@ impl Shell {
         let text = Arc::clone(&self.text);
         let chrome = self.popout_chrome.get_or_insert_with(|| {
             let mut chrome = self.chrome.pop_out(self.gpu.device(), self.gpu.format);
+            if self.look.families.iter().any(Option::is_some) {
+                chrome.refont(&self.look.families);
+            }
             chrome.measure_with(text as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
             chrome
         });
-        let ours = chrome.drawn_bounds();
+        chrome.note_input(&events);
+        let ctx = chrome.context().clone();
         let chrome_takes_escape = chrome.plate_holds_escape();
-        let over_ours = |at: egui::Pos2| ours.is_some_and(|rect| at.x >= rect.x0 && at.x <= rect.x1 && at.y >= rect.y0 && at.y <= rect.y1);
+        let over_ours = |at: egui::Pos2| ctx.layer_id_at(at).is_some_and(|layer| layer.order != egui::Order::Background);
         let full_screen_keys = self.app.keymap().chords(Shortcut::FullScreen).to_vec();
+        let mut over_chrome = ctx.pointer_latest_pos().is_some_and(over_ours);
         let popout_menus = chrome.has_menus();
         let mut playback_events = Vec::new();
         let mut map_events = Vec::new();
         let mut chrome_events = Vec::with_capacity(events.len());
         for event in events {
-            let mut handled = false;
             if frame.focused
                 && !popout_menus
                 && !self.map.holds_playback_keys()
@@ -5469,14 +5796,19 @@ impl Shell {
                         _ => {}
                     }
                 }
-                handled = true;
-            }
-            if handled {
                 continue;
             }
-            let pointer = match &event {
-                egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => Some(*at),
-                _ => None,
+            let for_chrome = match &event {
+                egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => {
+                    let was_over = std::mem::replace(&mut over_chrome, over_ours(*at));
+                    if over_chrome && !was_over {
+                        map_events.push(egui::Event::PointerGone);
+                    }
+                    over_chrome
+                }
+                egui::Event::MouseWheel { .. } => over_chrome,
+                egui::Event::AccessKitActionRequest(_) => true,
+                _ => false,
             };
             if full_screen && escape(&event) {
                 if chrome_takes_escape {
@@ -5485,7 +5817,7 @@ impl Shell {
                 }
                 self.escape_to_map(FullScreen::PopOut);
             }
-            if open && !pointer.is_some_and(over_ours) && !crate::input::names_key(&event, &full_screen_keys) {
+            if open && !for_chrome && !crate::input::names_key(&event, &full_screen_keys) {
                 map_events.push(in_map_points(event.clone(), interface));
             }
             chrome_events.push(event);
@@ -5499,6 +5831,7 @@ impl Shell {
         let flag = self.chrome.campaign_flag();
         let plate = crate::chrome::PopOutShown {
             app: &self.app,
+            time: self.time,
             map: (!self.app.map().closed()).then(|| self.app.map().state()),
             loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
             pane_cut: self.map.pane_cut_note(),
@@ -5510,15 +5843,17 @@ impl Shell {
             maximised: frame.maximised,
         };
         let Some(chrome) = self.popout_chrome.as_mut() else { return crate::popout::PopOutOutput::default() };
-        let out = chrome.run_popout(&plate, chrome_events, frame.size, (frame.pixels_per_point, interface), frame.focused);
+        let mut out = chrome.run_popout(&plate, chrome_events, frame.size, (frame.pixels_per_point, interface), frame.focused);
         self.popout_central = out.central;
         if let Some(delay) = out.repaint {
-            self.due_for("popout chrome", delay);
+            self.due_for("pop-out repaint", delay);
         }
         for act in out.acts {
             match act {
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::PopOut, MapEvent::Retry)),
+                Act::PickFolder(folder) => self.pick_folder(folder),
                 Act::App(event) => self.act(*event),
+                Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
                 Act::Window(ask) => self.popout_window_asks.push(ask),
                 _ => {}
             }
@@ -5530,6 +5865,9 @@ impl Shell {
         let bar = if full_screen { 0 } else { bar.min(frame.size[1].saturating_sub(1)) };
         let area = embed::Area { x: 0, y: bar, width: frame.size[0], height: frame.size[1] - bar };
         self.map_pass(self.app.sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
+        if open && !over_chrome && out.platform.cursor_icon == egui::CursorIcon::Default {
+            out.platform.cursor_icon = self.map_cursor;
+        }
         self.paint_popout_menus(frame.size, chrome_ppp);
         let mut output = crate::popout::PopOutOutput { platform: Some(out.platform), drawn: false };
         let apart = full_screen && crate::overlay_window::NATIVE;
@@ -6132,11 +6470,15 @@ impl Shell {
     }
 
     fn details_pass(&mut self, location: Location) {
+        if let Some(hour) = self.app.sample().map(|sample| sample.hour())
+            && self.app.details().windows().iter().any(|window| window.clock == app_state::details::Clock::Playhead && window.hour != hour)
+        {
+            self.act(AppEvent::Details(DetailsEvent::Playhead(hour)));
+        }
         let viewport = app_state::details::Area::new(self.central.min.x, self.central.min.y, self.central.width(), self.central.height());
         if viewport.w > 0.0 && viewport.h > 0.0 && self.app.details().viewport() != Some(viewport) && matches!(location, Location::Map | Location::Analytics) {
             self.act(AppEvent::Details(DetailsEvent::Viewport(viewport)));
         }
-        self.menus.retain(|id, _| self.app.details().window(*id).is_some());
         let view = pixels(self.central, self.pixels_per_point);
         let countries = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let country_rev = countries.as_ref().map_or(0, |list| (list.as_ptr() as usize as u64) ^ (list.len() as u64));
@@ -6147,7 +6489,8 @@ impl Shell {
                 .find(|country| country.slot == slot)
                 .map(|country| crate::details::battle::Country { name: country.display_name().unwrap_or(&country.tag).to_owned(), art: country.art.clone() })
         };
-        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, self.measures.detail_row, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &cx, self.pixels_per_point, &self.reader_windows).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
             self.battles.set_reduced(self.look.reduced);
             self.battles.sync(
@@ -6181,11 +6524,9 @@ impl Shell {
                     self.pixels_per_point,
                     self.revision,
                     &|tag: &str| countries.as_deref()?.iter().find(|country| country.tag == tag).map(|country| country.display_name().unwrap_or(&country.tag).to_owned()),
-                    |window, held| crate::details::leaders::plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, shown, pages),
+                    |window, held| crate::details::leaders::plan_pin(&held.subject, window.clock == app_state::details::Clock::Playhead, held.hour, window.from, window_shown, shown, pages),
                 )
-            })
-            .and_then(|()| self.tables.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision))
-            .and_then(|()| self.army.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision));
+            });
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
         }
@@ -6200,231 +6541,20 @@ impl Shell {
     }
 
     pub fn detail_census(&self) -> crate::details::Census {
-        let (rows, battles, games, leaders, tables, army) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census(), self.tables.census(), self.army.census());
+        let (rows, battles, games, leaders) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census());
         crate::details::Census {
-            windows: rows.windows + battles.windows + games.windows + leaders.windows + tables.windows + army.windows,
-            targets: rows.targets + battles.targets + games.targets + leaders.targets + tables.targets + army.targets,
-            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes + tables.gpu_bytes + army.gpu_bytes,
-            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes + tables.cpu_bytes + army.cpu_bytes,
+            windows: rows.windows + battles.windows + games.windows + leaders.windows,
+            targets: rows.targets + battles.targets + games.targets + leaders.targets,
+            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes,
+            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes,
         }
-    }
-
-    fn tables_pass(&mut self) {
-        if !self.details_shown() {
-            return;
-        }
-        let branch = self.app.campaigns().shown().map(|(_, branch)| branch.id);
-        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native());
-        let handle = |_: &app_state::details::Window| native.zip(branch).and_then(|(native, branch)| native.live(branch).ok()).map(|live| crate::details::reading::Handle::over(&live));
-        let mut retired = Vec::new();
-        let jobs = self.tables.follow(self.app.details(), &mut retired, &handle);
-        for widget in retired {
-            let _ = self.renderer.remove_widget(widget);
-        }
-        for job in jobs {
-            let refused = job.refusal();
-            self.pool.run(move || Done::TableWindow(job.run()), move |why| Done::TableWindow(refused(why)));
-        }
-    }
-
-    fn table_effects(&mut self, id: app_state::details::DetailId, effects: Vec<crate::details::table_windows::Effect>) {
-        use crate::details::table_windows::Effect;
-        for effect in effects {
-            match effect {
-                Effect::Raise => {
-                    for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
-                        self.act(AppEvent::Details(DetailsEvent::Close(popup)));
-                    }
-                    self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-                }
-                Effect::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
-                Effect::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
-                Effect::ToChrome => self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
-                Effect::Home => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-                Effect::Grab => self.routing.drag = self.routing.pointer.map(|at| (id, at)),
-                Effect::Release => self.routing.drag = None,
-                Effect::Drag { dx, dy } => {
-                    if let Some((dragged, from)) = self.routing.drag.filter(|(dragged, _)| *dragged == id) {
-                        self.routing.drag = Some((dragged, from + egui::vec2(dx, dy)));
-                    }
-                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
-                }
-                Effect::Open { from, link } => self.open_child(id, from, link),
-            }
-        }
-        self.redraw = true;
-    }
-
-    fn army_pass(&mut self) {
-        if !self.details_shown() {
-            return;
-        }
-        let playhead = self.app.sample().map(|sample| sample.hour());
-        for want in self.army.follow(self.app.details(), playhead, &mut self.renderer) {
-            self.read_army(want);
-        }
-    }
-
-    fn read_army(&mut self, want: crate::details::army::Wanted) {
-        let Some(role) = self.app.campaigns().shown_role() else { return };
-        let Some((_, branch)) = self.app.campaigns().shown() else { return };
-        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
-        let (id, ticket, kind, branch_id, held) = (want.id, want.ticket, want.kind, branch.id, self.army.live_of(want.id));
-        self.pool.run(
-            move || {
-                let live = match held {
-                    Some(live) => Ok(live),
-                    None => reader.native().live(branch_id).map(|live| Arc::new(crate::details::reading::Handle::over(&live))),
-                };
-                match live {
-                    Ok(live) => Done::ArmyDetail { id, ticket, result: crate::details::army::read_detail(live.live(), &kind), live: Some(live) },
-                    Err(why) => Done::ArmyDetail { id, ticket, result: app_state::details::Read::Failed(why), live: None },
-                }
-            },
-            move |why| Done::ArmyDetail { id, ticket, result: app_state::details::Read::Failed(why), live: None },
-        );
-    }
-
-    fn press_army(&mut self, id: app_state::details::DetailId, hit: crate::details::army::Hit) {
-        use crate::details::army::Hit;
-        match hit {
-            Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
-            Hit::Follow => {
-                let playhead = self.app.sample().map(|sample| sample.hour());
-                self.army.toggle_follow(id, playhead);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Scope => {
-                self.army.toggle_scope(id);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Measure(measure) => {
-                self.army.set_size_measure(id, measure);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Retry => {
-                self.army.retry(id);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Title | Hit::Body => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
-        }
-        self.redraw = true;
-    }
-
-    fn table_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
-        let dragging = self.routing.drag.filter(|(dragged, _)| *dragged == id).map(|(_, from)| from);
-        let effects = self.tables.input(self.app.details(), id, event, self.pixels_per_point, self.measures.detail_row, dragging);
-        self.table_effects(id, effects);
-    }
-
-    fn army_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::army::Hit> {
-        self.army.at(self.app.details(), px).filter(|(_, over, _)| *over == id).map(|(_, _, hit)| hit)
-    }
-
-    fn army_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
-        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
-            && let Some(held) = self.army.get_mut(id)
-        {
-            held.keys = false;
-        }
-        use crate::details::army::Hit;
-        let ppp = self.pixels_per_point;
-        let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
-        match event {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-                let hit = self.army_hit(id, px(*pos));
-                self.army_pressed = hit.map(|hit| (id, hit));
-                if hit == Some(Hit::Title) {
-                    self.routing.drag = Some((id, *pos));
-                }
-            }
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
-                self.routing.drag = None;
-                let hit = self.army_hit(id, px(*pos));
-                if let Some((pressed, at)) = self.army_pressed.take()
-                    && pressed == id
-                    && hit == Some(at)
-                    && !matches!(at, Hit::Title | Hit::Body)
-                {
-                    self.press_army(id, at);
-                }
-            }
-            egui::Event::PointerMoved(at) => {
-                if let Some((dragged, from)) = self.routing.drag
-                    && dragged == id
-                {
-                    let delta = *at - from;
-                    self.routing.drag = Some((id, *at));
-                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
-                    self.redraw = true;
-                }
-            }
-            egui::Event::MouseWheel { unit, delta, .. } => {
-                let step = self.measures.dossier_line;
-                let by = match unit {
-                    egui::MouseWheelUnit::Point => -delta.y * ppp,
-                    egui::MouseWheelUnit::Line => -delta.y * step,
-                    egui::MouseWheelUnit::Page => -delta.y * self.app.details().window(id).map_or(step, |window| window.rect.h * ppp),
-                };
-                self.army.scroll_by(id, by);
-                self.redraw = true;
-            }
-            egui::Event::Key { key, pressed: true, modifiers, .. } => self.army_key(id, *key, *modifiers),
-            _ => {}
-        }
-    }
-
-    fn army_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
-        use crate::details::army::Hit;
-        use egui::Key;
-        let nudge = app_state::details::NUDGE;
-        let step = self.measures.dossier_line;
-        let focus = self.army.get(id).and_then(|held| held.focus);
-        match key {
-            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
-            Key::Tab => {
-                let inside = self.army.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
-                if !inside {
-                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
-                }
-            }
-            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
-                let (dx, dy) = match key {
-                    Key::ArrowLeft => (-nudge, 0.0),
-                    Key::ArrowRight => (nudge, 0.0),
-                    Key::ArrowUp => (0.0, -nudge),
-                    _ => (0.0, nudge),
-                };
-                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
-            }
-            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-            Key::ArrowDown => {
-                self.army.scroll_by(id, step);
-            }
-            Key::ArrowUp => {
-                self.army.scroll_by(id, -step);
-            }
-            Key::Home => self.army.scroll_to(id, 0.0),
-            Key::End => {
-                self.army.scroll_by(id, f32::MAX / 4.0);
-            }
-            Key::Enter | Key::Space => {
-                if let Some(hit) = focus.filter(|hit| !matches!(hit, Hit::Title | Hit::Body)) {
-                    self.press_army(id, hit);
-                }
-            }
-            _ => {}
-        }
-        self.redraw = true;
     }
 
     fn leaders_pass(&mut self) {
         if !self.details_shown() {
             return;
         }
-        let playhead = self.app.sample().map(|sample| sample.hour());
-        for want in self.leaders.follow(self.app.details(), playhead, &mut self.renderer) {
+        for want in self.leaders.follow(self.app.details(), &mut self.renderer) {
             self.read_leader(want);
         }
     }
@@ -6440,6 +6570,8 @@ impl Shell {
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
             self.pool.run(
                 move || {
+                    let _unheld = reader.unheld.enter();
+                    let _within = widget_core::missing::within(title);
                     let (handle, facts, links) = crate::details::reader::run(&job, || reader.native().live(branch));
                     Done::ReaderWindow { id, ticket, handle, facts, links }
                 },
@@ -6468,10 +6600,10 @@ impl Shell {
 
     fn pin_leader(&mut self, id: app_state::details::DetailId) {
         let Some(window) = self.app.details().window(id).cloned() else { return };
-        let Some((subject, following, hour)) = self.leaders.get(id).map(|held| (held.subject.clone(), held.following, held.hour)) else { return };
+        let Some((subject, hour)) = self.leaders.get(id).map(|held| (held.subject.clone(), held.hour)) else { return };
         let plan = crate::details::leaders::plan_pin(
             &subject,
-            following,
+            window.clock == app_state::details::Clock::Playhead,
             hour,
             window.from,
             self.app.details().shown(),
@@ -6500,20 +6632,12 @@ impl Shell {
 
     fn press_leader(&mut self, id: app_state::details::DetailId, hit: crate::details::leaders::Hit) {
         use crate::details::leaders::{Hit, Menu};
-        if !matches!(hit, Hit::Time | Hit::Gear | Hit::Columns(_)) {
+        if !matches!(hit, Hit::Gear | Hit::Columns(_)) {
             self.leaders.close_menu(id);
         }
         match hit {
             Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
-            Hit::Time => self.leaders.toggle_menu(id, Menu::Time),
             Hit::Gear => self.leaders.toggle_menu(id, Menu::Gear),
-            Hit::Live => {
-                if self.leaders.get(id).is_some_and(|held| !held.following) {
-                    let playhead = self.app.sample().map(|sample| sample.hour());
-                    self.leaders.toggle_follow(id, playhead);
-                }
-            }
-            Hit::PinDate => self.open_pin_calendar(id),
             Hit::Columns(columns) => {
                 self.leaders.close_menu(id);
                 if self.app.settings().value().windows.dossier_columns != columns {
@@ -6538,17 +6662,6 @@ impl Shell {
             self.act(AppEvent::Details(DetailsEvent::Raise(id)));
         }
         self.redraw = true;
-    }
-
-    fn open_pin_calendar(&mut self, id: app_state::details::DetailId) {
-        let Some((_, branch)) = self.app.campaigns().shown() else { return };
-        let Some(chip) = self.leaders.hit_rect(id, crate::details::leaders::Hit::Time) else { return };
-        let Some(hour) = self.leaders.get(id).map(|held| held.hour) else { return };
-        let Some(window) = self.leaders.hit_rect(id, crate::details::leaders::Hit::Title) else { return };
-        let ppp = self.pixels_per_point;
-        let points = |r: scene_marks::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 / ppp, r.y0 / ppp), egui::pos2(r.x1 / ppp, r.y1 / ppp));
-        let gaps = branch.gaps.iter().map(|gap| (gap.first, gap.last)).collect();
-        self.pin_calendar = Some(app_base::ui_types::PinCalendar { id, chip: points(chip), window: points(window), hour, first: branch.extent.first, last: branch.extent.last, gaps });
     }
 
     fn leader_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::leaders::Hit> {
@@ -6693,46 +6806,34 @@ impl Shell {
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
-        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some();
-        if !native && crate::details::army::is_size_endpoint(&endpoint) {
-            self.show_country(native_land::detail::army_size::tag_of_subject(&subject));
-            return;
-        }
         let Some(spec) = crate::details::spec(&endpoint).filter(|_| !self.withheld_details().contains(&endpoint.as_str())) else {
             self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
             return;
         };
-        let facts = match (&open.facts, spec.facts) {
-            (Some(facts), _) => Some(Arc::clone(facts)),
-            (None, false) => None,
-            (None, true) => {
-                self.post(About::Fact(DETAIL.into()), crate::details::NOTHING_TO_SHOW.into(), Dismissal::ByUser);
-                return;
-            }
-        };
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
-        let sample = self.app.sample();
+        let playhead = self.app.sample().map(|sample| sample.hour());
         let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
-        let hour = open
-            .hour
-            .or_else(|| facts.as_ref().and_then(|facts| facts.hour))
-            .or_else(|| match source_time {
-                Some(app_state::layout::TimeMode::Pin(pinned)) => Some(pinned),
-                Some(app_state::layout::TimeMode::Campaign) => Some(branch.extent.last),
-                _ => None,
-            })
-            .or_else(|| sample.map(|sample| sample.hour()))
-            .unwrap_or(branch.extent.first);
-        let leader_follow = (endpoint == crate::details::leaders::DETAIL).then(|| {
-            let (playing, playhead) = sample.map_or((false, hour), |s| (s.playing, s.hour()));
-            crate::details::leaders::opens_following(source_time, hour, playing, playhead)
-        });
-        if let Some(follow) = leader_follow
+        let clock = match source_time {
+            None | Some(app_state::layout::TimeMode::Follow) if !crate::details::keeps_its_hour(&endpoint) => app_state::details::Clock::Playhead,
+            _ => app_state::details::Clock::Fixed,
+        };
+        let pinned = match source_time {
+            Some(app_state::layout::TimeMode::Pin(pinned)) => Some(pinned),
+            Some(app_state::layout::TimeMode::Campaign) => Some(branch.extent.last),
+            Some(app_state::layout::TimeMode::Range { to, .. }) => Some(to),
+            _ => None,
+        };
+        let hour = match clock {
+            app_state::details::Clock::Playhead => playhead,
+            app_state::details::Clock::Fixed => open.hour.or(pinned).or(playhead),
+        }
+        .unwrap_or(branch.extent.first);
+        if endpoint == crate::details::leaders::DETAIL
             && let Some(p) = placement
             && let Some(existing) = self.leaders.find_for_widget(self.app.details(), p)
         {
-            self.leaders.switch_commander(existing, subject, Some(hour), Some(follow));
+            self.leaders.switch_commander(existing, subject);
             self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
             self.redraw = true;
             return;
@@ -6746,33 +6847,15 @@ impl Shell {
             Some(placement) => app_state::details::Origin::Widget { placement, key: scene_marks::Key::of(subject.as_str()).0 },
             None => app_state::details::Origin::Chrome,
         };
-        let title = match (facts.as_ref(), crate::details::battle::title_for(&endpoint), endpoint.as_str()) {
-            (Some(facts), _, _) => facts.title.clone(),
-            (None, Some(title), _) => title.to_owned(),
-            (None, None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
-            (None, None, crate::details::army::SIZE_DETAIL) => crate::details::army::SIZE_TITLE.to_owned(),
-            (None, None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::table_windows::title(&endpoint)).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
+        let title = match (crate::details::battle::title_for(&endpoint), endpoint.as_str()) {
+            (Some(title), _) => title.to_owned(),
+            (None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
+            (None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
-        let branch_last = branch.extent.last;
-        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false };
+        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false, clock };
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+        self.dashboard.hover(None, &cx);
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if let Some(follow) = leader_follow
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            self.leaders.set_initial_follow(window.id, follow);
-        }
-        if crate::details::army::is_size_endpoint(&endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            let (playing, playhead) = sample.map_or((false, hour), |s| (s.playing, s.hour()));
-            let opening = crate::details::army::plan_size_open(placement.and_then(|p| self.app.pages().placement(p)), hour, playing, playhead, branch_last);
-            self.army.set_initial_size(window.id, opening);
-        }
-        if let Some(facts) = facts
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, facts);
-        }
         if crate::details::reader::hosted(&endpoint)
             && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
         {
@@ -6781,57 +6864,21 @@ impl Shell {
         self.redraw = true;
     }
 
-    fn open_menu(&mut self, placement: app_state::layout::PlacementId, at: Option<(i32, i32)>, hour: i32) {
-        let Some((recording, branch)) = self.app.campaigns().shown() else { return };
-        let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
-        let date = widget_core::date::format_date_time(hour);
-        let in_coverage = hour >= branch.extent.first && hour <= branch.extent.last;
-        let (jump_row, jump_item) = if in_coverage {
-            (widget_core::TipRow::new(format!("{JUMP_TO} {date}"), widget_core::TipValue::Text(String::new())), MenuItem::Seek(hour))
-        } else {
-            (widget_core::TipRow::new(format!("{JUMP_TO} {date}"), widget_core::TipValue::NotApplicable(OUTSIDE_BRANCH.into())), MenuItem::Disabled)
-        };
-        let rows = vec![
-            jump_row,
-            widget_core::TipRow::new(WIDGET_SETTINGS, widget_core::TipValue::Text(String::new())),
-        ];
-        let source = at.map(|(x, y)| {
-            let point = self.points(self.dashboard.scrolled(scene_marks::Rect::new(x as f32, y as f32, x as f32 + 1.0, y as f32 + 1.0)));
-            app_state::details::Area::new(point.min.x, point.min.y, 1.0, 1.0)
-        });
-        let subject = format!("{}@{hour}", placement.0);
-        let opening = app_state::details::Opening {
-            endpoint: MENU.into(),
-            subject: subject.clone(),
-            title: date,
-            from: app_state::details::Origin::Widget { placement, key: 0 },
-            source,
-            size: MENU_SIZE,
-            fit: app_state::details::Fit::Popup,
-            shown,
-            hour,
-            stamp: self.dashboard.generation(),
-            parent: None,
-            pauses: false,
-            playing: false,
-        };
-        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if let Some(id) = self.app.details().windows().iter().find(|window| window.endpoint == MENU && window.subject == subject).map(|window| window.id) {
-            self.details.adopt(id, Arc::new(widget_core::Tooltip::new(WIDGET_SETTINGS, None, rows, scene_marks::Rect::new(0.0, 0.0, 0.0, 0.0))));
-            self.menus.insert(id, vec![jump_item, MenuItem::Settings(placement)]);
-            self.details.focus(id, Some(crate::details::Part::Row(usize::from(!in_coverage))));
-        }
-        self.redraw = true;
-    }
-
     fn open_child(&mut self, parent: app_state::details::DetailId, from: scene_marks::Key, link: crate::details::projects::Link) {
         let Some(spec) = crate::details::spec(link.endpoint) else { return };
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
-        let opening = crate::details::child_opening_from(parent, from, &link, spec, shown, self.dashboard.generation());
+        let mut opening = crate::details::child_opening_from(parent, from, &link, spec, shown, self.dashboard.generation());
+        if let Some(above) = self.app.details().window(parent) {
+            opening.clock = above.clock;
+            if above.clock == app_state::details::Clock::Playhead {
+                opening.hour = above.hour;
+            }
+        }
+        let hour = opening.hour;
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == link.hour) {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, link.hour)));
+        if let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == hour) {
+            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
         }
         self.redraw = true;
     }
@@ -6841,21 +6888,7 @@ impl Shell {
         match part {
             Part::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
             Part::Row(at) => {
-                if let Some(item) = self.menus.get(&id).and_then(|items| items.get(at)).cloned() {
-                    self.act(AppEvent::Details(DetailsEvent::Close(id)));
-                    match item {
-                        MenuItem::Seek(hour) => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))),
-                        MenuItem::Disabled => {}
-                        MenuItem::Settings(placement) => self.act(AppEvent::Frames(app_state::frame::FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
-                    }
-                } else if let Some((open, from)) = self.app.details().windows().iter().find(|window| window.id == id).and_then(|window| Some((crate::details::drill::pick(&window.endpoint, self.details.facts(id)?, at)?, window.from))) {
-                    self.act(AppEvent::Details(DetailsEvent::Close(id)));
-                    let placement = match from {
-                        app_state::details::Origin::Widget { placement, .. } => Some(placement),
-                        _ => None,
-                    };
-                    self.open_detail(placement, open);
-                } else if let Some(link) = self.reader_windows.link(id, at).cloned() {
+                if let Some(link) = self.reader_windows.link(id, at).cloned() {
                     self.open_child(id, crate::details::layout::key(Part::Row(at)), link);
                 } else {
                     self.details.focus(id, Some(part));
@@ -6865,6 +6898,40 @@ impl Shell {
             Part::Title | Part::Body => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
         }
         self.redraw = true;
+    }
+
+    fn scroll_detail(&mut self, id: app_state::details::DetailId, event: &egui::Event) -> bool {
+        let ppp = self.pixels_per_point;
+        let point = |p: egui::Pos2| scene_marks::Point::new(p.x * ppp, p.y * ppp);
+        let at = match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
+                self.routing.detail_scroll = None;
+                let rail = self.details.scrollbar(id, &self.styles)
+                    .or_else(|| self.leaders.scrollbar(id, &self.styles))
+                    .or_else(|| self.battles.scrollbar(id, &self.styles));
+                let at = point(*pos);
+                let Some(rail) = rail.filter(|rail| rail.hit(self.measures.detail_scroll_pad).contains(at)) else { return false };
+                self.routing.detail_scroll = Some((id, rail.grab(at)));
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                at
+            }
+            egui::Event::PointerMoved(at) => point(*at),
+            egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } | egui::Event::PointerGone => {
+                return self.routing.detail_scroll.take_if(|(dragged, _)| *dragged == id).is_some();
+            }
+            _ => return false,
+        };
+        let Some((_, drag)) = self.routing.detail_scroll.filter(|(dragged, _)| *dragged == id) else { return false };
+        let scroll = drag.offset(at);
+        if let Some(held) = self.battles.get_mut(id) {
+            held.scroll_by(scroll - held.scroll);
+        } else if self.leaders.has(id) {
+            self.leaders.scroll_to(id, scroll);
+        } else {
+            self.details.scroll_to(id, scroll);
+        }
+        self.redraw = true;
+        true
     }
 
     fn detail_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
@@ -6902,8 +6969,16 @@ impl Shell {
                     self.routing.drag = Some((id, *at));
                     self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
                     self.redraw = true;
+                } else {
+                    let over = self.details.at(self.app.details(), px(*at)).filter(|(over, part)| *over == id && match part {
+                        Part::Close => true,
+                        Part::Row(row) => self.reader_windows.link(id, *row).is_some(),
+                        Part::Title | Part::Body => false,
+                    });
+                    self.redraw |= self.details.hover(over);
                 }
             }
+            egui::Event::PointerGone => self.redraw |= self.details.hover(None),
             egui::Event::MouseWheel { unit, delta, .. } => {
                 let line = self.measures.detail_row;
                 let by = match unit {
@@ -6926,7 +7001,6 @@ impl Shell {
         let rows = self.details.facts(id).map_or(0, |facts| facts.rows.len());
         let line = self.measures.detail_row;
         let focused = self.details.focused(id);
-        let menu = self.menus.contains_key(&id);
         match key {
             Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
             Key::Tab if modifiers.shift => self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
@@ -6960,9 +7034,6 @@ impl Shell {
                     _ => rows - 1,
                 };
                 self.details.focus(id, Some(Part::Row(at)));
-                if !menu {
-                    self.details.scroll_to(id, (at as f32 - 2.0).max(0.0) * line);
-                }
             }
             Key::PageDown | Key::PageUp => {
                 let page = self.app.details().window(id).map_or(line, |window| window.rect.h * self.pixels_per_point - 2.0 * line);
@@ -7145,6 +7216,7 @@ impl Shell {
                 match over {
                     Some(widget) if self.map.is_open() && self.app.map_place() == Some(MapSurface::Widget(widget.placement)) && self.dashboard.map_body(widget.placement).is_some_and(|body| body.contains(scene_marks::Point::new(px[0], px[1]))) => Surface::Map(2),
                     Some(widget) => Surface::Widget(widget.placement),
+                    None if self.app.expanded().is_none() && at.x >= self.central.right() - crate::arrange::inset(self.grid) => Surface::Chrome,
                     None => Surface::Dashboard,
                 }
             }
@@ -7158,9 +7230,7 @@ impl Shell {
         let battles = self.battles.at(details, px).map(|(index, id, _)| (index, id));
         let games = self.games.at(details, px).map(|(index, id, _)| (index, id));
         let leaders = self.leaders.at(details, px).map(|(index, id, _)| (index, id));
-        let tables = self.tables.at(details, px);
-        let army = self.army.at(details, px).map(|(index, id, _)| (index, id));
-        rows.into_iter().chain(battles).chain(games).chain(leaders).chain(tables).chain(army).max_by_key(|(index, _)| *index).map(|(_, id)| id)
+        rows.into_iter().chain(battles).chain(games).chain(leaders).max_by_key(|(index, _)| *index).map(|(_, id)| id)
     }
 
     fn deliver(&mut self, to: Surface, event: egui::Event) {
@@ -7257,11 +7327,10 @@ impl Shell {
             Surface::Dashboard | Surface::Widget(_) => {
                 self.widget_input(to, &event);
             }
+            Surface::Detail(id) if self.scroll_detail(id, &event) => {}
             Surface::Detail(id) if self.battles.has(id) => self.battle_input(id, &event),
             Surface::Detail(id) if self.games.has(id) => self.game_input(id, &event),
             Surface::Detail(id) if self.leaders.has(id) => self.leader_input(id, &event),
-            Surface::Detail(id) if self.tables.has(id) => self.table_input(id, &event),
-            Surface::Detail(id) if self.army.has(id) => self.army_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
     }
@@ -7383,16 +7452,24 @@ impl Shell {
                 }
             }
             egui::Event::MouseWheel { unit, delta, .. } => {
-                if let Some(at) = self.routing.pointer
+                let placement = focused.map(|over| self.dashboard.widgets()[over].placement);
+                let held = wheel_owner(self.routing.wheel, time_ms, self.measures.wheel_gesture_ms, placement);
+                if held != Some(WheelOwner::Page)
+                    && let Some(at) = self.routing.pointer
                     && let Some(over) = focused
                 {
                     let rect = self.dashboard.widgets()[over].rect;
                     let converted = widget_wheel_delta(*unit, *delta, ppp, self.measures.table_row, self.dashboard.zoom_of(over), rect);
                     let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: converted, step: widget_wheel_step(*unit, *delta) };
                     let handled = self.dashboard.input(over, &cx, input);
-                    used_wheel = handled.used;
+                    used_wheel = handled.used || held.is_some();
                     intents.extend(handled.intents);
                 }
+                let owner = match placement.filter(|_| used_wheel) {
+                    Some(placement) => WheelOwner::Widget(placement),
+                    None => WheelOwner::Page,
+                };
+                self.routing.wheel = Some((owner, time_ms));
             }
             egui::Event::Key { key: egui::Key::F10, pressed: true, modifiers, .. } if modifiers.shift => {
                 if let Some(widget) = focused.and_then(|at| self.dashboard.widgets().get(at)) {
@@ -7516,16 +7593,6 @@ impl Shell {
         }
     }
 
-    fn show_country(&mut self, tag: &str) {
-        if let Some(role) = self.app.campaigns().shown_role() {
-            let found = self.countries_shown().and_then(|((_, list), _)| list.iter().find(|country| country.tag == tag).map(|country| country.slot));
-            match found {
-                Some(slot) => self.act(AppEvent::Header(role, app_state::country::HeaderEvent::Pick { tag: tag.to_owned(), slot })),
-                None => self.post(About::Fact(crate::header::HEADER.into()), format!("{tag} isn’t in this recording at this date."), Dismissal::ByUser),
-            }
-        }
-    }
-
     fn intents(&mut self, from: Option<usize>, intents: Vec<widget_core::Intent>) {
         use app_state::frame::FramesEvent;
         let placement = from.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement);
@@ -7539,18 +7606,11 @@ impl Shell {
                 continue;
             }
             match classify_intent(intent) {
-                IntentAction::Seek(hour) => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))),
                 IntentAction::Copy(text) => {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
-                IntentAction::ShowCountry(tag) => self.show_country(&tag),
                 IntentAction::OpenDetail(open) => self.open_detail(placement, open),
-                IntentAction::Menu { at, hour } => match (placement, hour) {
-                    (Some(placement), Some(hour)) => self.open_menu(placement, at, hour),
-                    (Some(placement), None) => self.act(AppEvent::Frames(FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
-                    (None, _) => {}
-                },
                 IntentAction::Announce(text) => {
                     self.announcement = Some(text);
                     self.redraw = true;
@@ -7561,22 +7621,26 @@ impl Shell {
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, popover)));
                     }
                 }
+                IntentAction::ChooseColumns => {
+                    if let Some(placement) = placement {
+                        self.icon_menu = None;
+                        app_base::table_choices::reveal_columns(self.chrome.context(), placement);
+                        self.act(AppEvent::Frames(FramesEvent::Open(placement, app_state::frame::Popover::Settings)));
+                    }
+                }
                 IntentAction::Choose => {
                     if let Some((placement, entry)) = placement.and_then(|placement| Some((placement, self.app.pages().placement(placement)?))) {
                         self.icon_menu = None;
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, choose_popover(&entry.view))));
                     }
                 }
-                IntentAction::OpenIconMenu { at } => {
+                IntentAction::OpenIconMenu { at: (x, y) } => {
                     if let (Some(index), Some(placement)) = (from, placement)
                         && let Some(widget) = self.dashboard.widgets().get(index)
                         && let Some(entry) = self.app.pages().placement(placement)
                     {
                         let rect = self.points(self.dashboard.shown_rect(widget));
-                        let anchor = match at {
-                            Some((x, y)) => egui::pos2(rect.min.x + x as f32 / self.pixels_per_point, rect.min.y + y as f32 / self.pixels_per_point),
-                            None => egui::pos2(rect.min.x + 18.0, rect.min.y + self.measures.header / self.pixels_per_point),
-                        };
+                        let anchor = egui::pos2(rect.min.x + x as f32 / self.pixels_per_point, rect.min.y + y as f32 / self.pixels_per_point);
                         self.icon_menu = Some(crate::popovers::IconMenu {
                             placement,
                             anchor,
@@ -7671,6 +7735,21 @@ impl Shell {
         }, |_| Done::Held);
     }
 
+    fn backdrop_spec(&self) -> scene_render::BackdropSpec {
+        let spec = crate::style::backdrop(&self.tokens, &app_state::look::ground(&self.look.theme), &self.backdrop_pixels, self.pixels_per_point);
+        crate::style::with_main(spec, &self.look.theme, &self.backdrop_pixels, self.main_rect, self.pixels_per_point)
+    }
+
+    fn follow_main_ground(&mut self) {
+        let rect = (self.look.theme.style.main.is_some() && self.central.is_positive()).then(|| pixels(self.central, self.pixels_per_point));
+        if rect != self.main_rect {
+            self.main_rect = rect;
+            let spec = self.backdrop_spec();
+            self.renderer.set_backdrop(spec);
+            self.redraw = true;
+        }
+    }
+
     fn largest_image(&self) -> u32 {
         self.gpu.device().limits().max_texture_dimension_2d
     }
@@ -7695,6 +7774,7 @@ impl Shell {
             Some((role, shown, crate::export::Follow::at(&self.app, role)))
         });
         crate::export::SessionProfile {
+            notes: self.app.notes().value().clone(),
             pages: self.app.pages().clone(),
             header,
             settings,
@@ -7714,6 +7794,7 @@ impl Shell {
             return Err(NOT_OPEN.into());
         }
         let chosen = crate::export::Chosen {
+            notes: self.app.notes().value(),
             pages: self.app.pages(),
             settings: self.app.settings().value(),
             mode: self.look.mode,
@@ -7725,7 +7806,8 @@ impl Shell {
             profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
             folders: self.app.folders(),
             map: self.map_settings(),
-            backdrop: self.backdrop_pixels.as_ref(),
+            backdrop: &self.backdrop_pixels,
+            data: Some(&self.folders.data),
         };
         let mut inputs = crate::export::Inputs::of(job, &chosen)?;
         if role != shown && let Some((reference, _)) = self.app.campaigns().shown() {
@@ -7880,22 +7962,21 @@ impl Shell {
                 let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.export_art(&reader), Arc::clone(&self.published));
                 let at = job.preview_hour();
                 self.export_jobs += 1;
-                let work = video_export::Work { job: self.export_jobs, generation: 1 };
+                let work = video_export::Work { job: self.export_jobs, generation: self.export_jobs };
                 let queued = self.previews.queue(token);
-                self.pool.run_named(
-                    "export preview".to_owned(),
-                    move || {
-                        let previewed = (|| {
-                            let preview = queued.start()?;
-                            let recipe = crate::export::freeze(inputs, &reader)?;
-                            let art = art();
-                            let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
-                            crate::export::previewed(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(at))
-                        })();
-                        Done::ExportPreviewed { token, result: previewed }
-                    },
-                    move |why| Done::ExportPreviewed { token, result: Err(why) },
-                );
+                let worker = self.export_preview_worker.get_or_insert_with(|| crate::export::PreviewWorker::spawn(Arc::clone(&self.wake)));
+                worker.submit(crate::export::PreviewTask {
+                    token,
+                    queued,
+                    inputs,
+                    reader,
+                    device,
+                    text,
+                    art: Box::new(art),
+                    published,
+                    work,
+                    hour: at,
+                });
             }
             ExportEffect::Start { token, job } => {
                 let job = *job;
@@ -7920,7 +8001,7 @@ impl Shell {
                             let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: video_export::WorkerCommand::this_executable().ok(), control: &control, work };
                             crate::export::run(&run, &mut watch).map_err(|stopped| match stopped {
                                 crate::export::Stopped::Cancelled => (crate::export::CANCELLED.to_owned(), None),
-                                crate::export::Stopped::Failed { why, partial } => (why, partial),
+                                crate::export::Stopped::Failed { why, partial, .. } => (why, partial),
                             })
                         });
                         Done::Exported { token, result }
@@ -8007,7 +8088,7 @@ impl Shell {
         }
         self.export_source = source;
         self.export_shot = None;
-        self.export_texture = None;
+        self.clear_export_texture();
         self.export_counts = None;
         self.export_summary = None;
         self.export_bands.clear();
@@ -8023,7 +8104,7 @@ impl Shell {
         let configuring = match self.app.export().state() {
             Exporting::Configuring { job, preview, .. } => Some((job.clone(), !matches!(preview, app_state::export::Preview::Failed(_)))),
             Exporting::Running { .. } | Exporting::Saving { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } => {
-                let kept = self.export_texture.as_ref().map(|(_, preview)| *preview);
+                let kept = self.export_texture.as_ref().map(|(_, _, preview)| *preview);
                 return (kept, self.export_counts);
             }
             Exporting::Idle => None,
@@ -8036,29 +8117,40 @@ impl Shell {
         self.export_units_for(&job);
         self.export_need_for(&job);
         self.export_thumbs_for(&job);
-        if output.moving() && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != job) {
-            self.export_summary = Some((job.clone(), None));
+        let summary_key = ExportSummaryKey::of(&job);
+        if output.moving() && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != summary_key) {
+            self.export_summary = Some((summary_key.clone(), None));
             if let Some(reader) = self.export_reader(&job) {
                 self.pool.run(
                     move || {
                         let summary = crate::export::summary(&job, &reader).ok();
-                        Done::ExportSummarized { job: Box::new(Some(job)), summary }
+                        Done::ExportSummarized { key: Some(summary_key), summary }
                     },
-                    |_| Done::ExportSummarized { job: Box::default(), summary: None },
+                    |_| Done::ExportSummarized { key: None, summary: None },
                 );
             }
         }
         if output == app_state::export::Output::Video && self.export_encoder.is_none() {
             self.export_probe();
         }
-        if let Some((token, shot, hour)) = self.export_shot.take() {
-            let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
-            let texture = self.chrome.context().load_texture(format!("export preview {token:?}"), image, egui::TextureOptions::LINEAR);
-            let preview = app_base::ui_types::ExportPreview { texture: texture.id(), size: [shot.width, shot.height], hour };
-            self.export_texture = Some((texture, preview));
+        if let Some((_, rendered)) = self.export_shot.take() {
+            let view = rendered.texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let existing = self.export_texture.as_ref().map(|(_, id, _)| *id);
+            let id = self.chrome.set_native_texture(self.gpu.device(), existing, &view);
+            let preview = app_base::ui_types::ExportPreview { texture: id, size: rendered.size, hour: rendered.hour };
+            self.export_texture = Some((rendered.texture, id, preview));
+            self.export_preview_gen += 1;
         }
-        let preview = self.export_texture.as_ref().filter(|_| shown).map(|(_, preview)| *preview);
+        let preview = self.export_texture.as_ref().filter(|_| shown).map(|(_, _, preview)| *preview);
         (preview, self.export_counts)
+    }
+
+    pub(crate) fn export_preview_shown(&self) -> Option<(i32, u64)> {
+        self.export_texture.as_ref().map(|(_, _, preview)| (preview.hour, self.export_preview_gen))
+    }
+
+    pub(crate) fn export_preview_render_ms(&self) -> Option<f64> {
+        self.export_preview_render_ms
     }
 
     fn protection(&self) -> crate::publish::Protection {
@@ -8085,39 +8177,28 @@ impl Shell {
         !self.analytics_refreshes.is_empty()
     }
 
-    fn analytics_page_note(&self) -> Option<app_base::chrome_host::PageNote> {
-        let role = self.app.campaigns().shown_role()?;
-        let entry = self.analytics_refreshes.get(&role)?;
-        if self.app.page() == app_state::app::Location::Analytics && self.dashboard.updating_tiles(role) == 1 {
-            return None;
-        }
-        let reason = if entry.latest.waiting {
-            app_details::native::ANALYTICS_WAITING
-        } else {
-            app_details::native::ANALYTICS_UPDATING
-        };
-        let value = if entry.latest.quantity.is_empty() {
-            reason.to_owned()
-        } else {
-            format!("{}\n{reason}", entry.latest.quantity)
-        };
-        Some(app_base::chrome_host::PageNote {
-            title: widget_core::body::UPDATING_ANALYTICS.to_owned(),
-            value: Some(value),
-            progress: entry.latest.progress,
-        })
+    fn page_note(&self) -> Option<app_base::chrome_host::PageNote> {
+        self.dashboard
+            .page_note()
+            .filter(|_| self.app.page() == app_state::app::Location::Analytics)
+            .map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() })
+    }
+
+    fn save_upgrades(&self) -> BTreeMap<Role, app_base::ui_types::SaveUpgrade> {
+        self.analytics_refreshes.iter().map(|(&role, entry)| (role, entry.upgrade))
+            .chain(self.opening.iter().filter_map(|(&role, entry)| Some((role, entry.latest?))))
+            .collect()
     }
 
     fn analytics_updating_for(&self, role: Role) -> Option<(Option<String>, String)> {
         let entry = self.analytics_refreshes.get(&role)?;
-        let progress = (!entry.latest.quantity.is_empty()).then(|| entry.latest.quantity.clone());
-        let reason = if entry.latest.waiting {
+        let reason = if entry.waiting {
             app_details::native::ANALYTICS_WAITING
         } else {
             app_details::native::ANALYTICS_UPDATING
         }
         .to_owned();
-        Some((progress, reason))
+        Some((None, reason))
     }
 
     fn sync_dashboard_analytics_updating(&mut self, shown_role: Role) {
@@ -8171,13 +8252,8 @@ impl Shell {
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
         });
-        let latest = app_base::ui_types::UpdatingRecording {
-            quantity: String::new(),
-            hover: Some(if waiting { app_details::native::ANALYTICS_WAITING } else { app_details::native::ANALYTICS_UPDATING }.to_owned()),
-            progress: None,
-            waiting,
-        };
-        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, rx, latest, work: RefreshWork::Queued(pending) });
+        let upgrade = app_base::ui_types::SaveUpgrade { progress: None };
+        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, rx, upgrade, waiting, work: RefreshWork::Queued(pending) });
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
@@ -8302,10 +8378,32 @@ impl Shell {
                 self.export_need = None;
             }
             self.previews.cancel_superseded(state, self.export_need.as_ref().map(|probe| probe.id));
+            if !matches!(state, app_state::export::Exporting::Configuring { .. })
+                && let Some(worker) = &self.export_preview_worker
+            {
+                worker.clear();
+            }
             if let app_state::export::Exporting::Configuring { preview, .. } = state
                 && !matches!(preview, app_state::export::Preview::Shown | app_state::export::Preview::Whole)
             {
                 self.export_counts = None;
+            }
+            let export_active = matches!(state, app_state::export::Exporting::Configuring { .. } | app_state::export::Exporting::Running { .. });
+            if export_active {
+                if !self.analytics_refreshes.is_empty() {
+                    self.paused_analytics_for_export = true;
+                    self.cancel_all_analytics_refreshes();
+                }
+            } else if self.paused_analytics_for_export {
+                self.paused_analytics_for_export = false;
+                let readers: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
+                for (role, reader) in readers {
+                    match reader.native().recorded().views {
+                        replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
+                        replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                        _ => {}
+                    }
+                }
             }
         }
         self.reap_cancelled_refreshes();
@@ -8531,6 +8629,15 @@ impl Shell {
         while let Some(event) = queue.pop_front() {
             self.step(event, &mut queue);
         }
+        if !self.app.export().behind()
+            && let app_state::export::Exporting::Configuring { job, preview: app_state::export::Preview::Stale, .. } = self.app.export().state()
+            && job.framed.viewport.is_some()
+        {
+            self.step(AppEvent::Export(ExportEvent::Preview), &mut queue);
+            while let Some(event) = queue.pop_front() {
+                self.step(event, &mut queue);
+            }
+        }
         self.protect();
     }
 
@@ -8724,6 +8831,17 @@ impl Shell {
             },
             AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
             AppEffect::PopOut(ask) => {
+                if matches!(ask, app_state::map::PopOutEffect::Drop { .. }) {
+                    self.popout_chrome = None;
+                    self.popout_central = egui::Rect::ZERO;
+                    self.popout_window_asks.clear();
+                    if let Some((id, _)) = self.popout_menu_scene.take() {
+                        let _ = self.renderer.remove_widget(id);
+                    }
+                    if self.full_screen == Some(FullScreen::PopOut) {
+                        self.set_full_screen(None);
+                    }
+                }
                 self.popout_asks.push(ask);
                 self.redraw = true;
             }
@@ -8748,6 +8866,11 @@ impl Shell {
                 }));
             }
             AppEffect::Map(_, MapEffect::Configure { token, generation, camera }) => self.map.configure(token, generation, camera),
+            AppEffect::Map(_, MapEffect::PointerGone) => {
+                self.map.input(egui::Event::PointerGone);
+                self.map_cursor = egui::CursorIcon::Default;
+                self.redraw = true;
+            }
             AppEffect::Map(_, MapEffect::Destroy { token }) => {
                 let Some(teardown) = self.map.destroy_async(token) else { return };
                 for reader in self.readers.values() {
@@ -8866,12 +8989,7 @@ impl Shell {
                 latest = Some(update);
             }
             if let Some(update) = latest {
-                entry.latest = Some(app_base::ui_types::UpdatingRecording {
-                    quantity: update.quantity(),
-                    hover: update.hover_stale_names(),
-                    progress: update.fraction(),
-                    waiting: false,
-                });
+                entry.latest = Some(app_base::ui_types::SaveUpgrade { progress: update.fraction() });
                 self.redraw = true;
             }
         }
@@ -8882,21 +9000,13 @@ impl Shell {
             while let Some(signal) = next_refresh_signal(&entry.rx) {
                 match signal {
                     RefreshSignal::Waiting => {
-                        entry.latest = app_base::ui_types::UpdatingRecording {
-                            quantity: String::new(),
-                            hover: Some(app_details::native::ANALYTICS_WAITING.to_owned()),
-                            progress: None,
-                            waiting: true,
-                        };
+                        entry.upgrade.progress = None;
+                        entry.waiting = true;
                         changed = true;
                     }
                     RefreshSignal::Progress(update) => {
-                        entry.latest = app_base::ui_types::UpdatingRecording {
-                            quantity: update.quantity(),
-                            hover: update.hover_stale_names(),
-                            progress: update.fraction(),
-                            waiting: false,
-                        };
+                        entry.upgrade.progress = update.fraction();
+                        entry.waiting = false;
                         changed = true;
                     }
                     RefreshSignal::Done(result) => {
@@ -8924,13 +9034,15 @@ impl Shell {
         if let Some((token, progress)) = progressed {
             self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
         }
+        self.drain_export_preview_done();
         let mut done = std::mem::take(&mut self.held);
         done.extend(self.pool.finished());
         let received = !done.is_empty();
         for one in done {
             self.reply(one);
         }
-        if received && self.pool.in_flight() == 0 {
+        let configuring_export = matches!(self.app.export().state(), app_state::export::Exporting::Configuring { .. });
+        if received && self.pool.in_flight() == 0 && !self.keep_shared_caches && !configuring_export {
             content_reader_layers::release_playback_caches();
         }
         let update_events: VecDeque<AppEvent> = self.updates.take_events().into_iter().map(AppEvent::Update).collect();
@@ -8999,10 +9111,14 @@ impl Shell {
                     if let Some(art_loader) = art_loader {
                         self.prewarmed_art = Some(art_loader);
                     }
-                    match reader.native().recorded().views {
-                        replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
-                        replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
-                        _ => self.cancel_analytics_refresh(role),
+                    if self.keep_shared_caches {
+                        self.cancel_analytics_refresh(role);
+                    } else {
+                        match reader.native().recorded().views {
+                            replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
+                            replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                            _ => self.cancel_analytics_refresh(role),
+                        }
                     }
                 } else {
                     self.counts.readers_stale += 1;
@@ -9092,21 +9208,42 @@ impl Shell {
                     },
                     other => other,
                 };
+                let failed = match &event {
+                    FilesEvent::NotDone { why, .. } => self.app.files().job().map(|job| (app_state::files::failure(job), why.clone())),
+                    _ => None,
+                };
                 self.step(AppEvent::Files(event), &mut queue);
+                if let Some((title, why)) = failed.filter(|_| self.app.location() != Location::Settings(app_state::app::Section::Appearance)) {
+                    self.post(About::Fact(FILE_JOB.into()), format!("{title} {why}"), Dismissal::ByUser);
+                }
                 self.pump();
             }
             Done::Chosen { job: Some(job) } => self.act(AppEvent::Files(FilesEvent::Start(job))),
             Done::Chosen { job: None } => {}
-            Done::PickedRecording(Some(path)) => self.act(AppEvent::Open(path)),
-            Done::PickedRecording(None) => {}
+            Done::PickedRecording { path: Some(path), replace_failed } => {
+                self.chrome.dismiss_archive();
+                self.act(AppEvent::Open(path));
+                if let Some((role, old)) = replace_failed
+                    && matches!(self.app.campaigns().slot(role).map(|slot| slot.state()), Some(Campaign::Failed { path, .. }) if path == &old)
+                {
+                    self.act(AppEvent::Campaign(role, CampaignEvent::Close));
+                }
+            }
+            Done::PickedRecording { path: None, .. } => {}
+            #[cfg(windows)]
+            Done::RecorderPanel(Ok(())) => self.act(AppEvent::Notice(NoticeEvent::End(About::Fact(crate::recorder_launch::RECORDER.into())))),
+            #[cfg(windows)]
+            Done::RecorderPanel(Err(why)) => self.post(About::Fact(crate::recorder_launch::RECORDER.into()), why, Dismissal::ByUser),
+            Done::Forgotten(Ok(())) => {}
+            Done::Forgotten(Err(why)) => self.post(About::Fact(BACKDROP_IMAGE.into()), why, Dismissal::ByUser),
             Done::Backdrop { name, result } => {
                 let about = About::Fact(BACKDROP_IMAGE.into());
-                let shown = self.look.theme.style.backdrop == app_state::settings::Backdrop::Image(name);
+                let shown = self.look.theme.images().any(|held| held == name) && !self.backdrop_pixels.iter().any(|held| held.name == name);
                 match result {
                     _ if !shown => {}
                     Err(why) => self.post(about, why, Dismissal::BySender),
                     Ok(pixels) => {
-                        self.backdrop_pixels = Some(pixels);
+                        self.backdrop_pixels.push(pixels);
                         self.drain([AppEvent::Notice(NoticeEvent::End(about))].into());
                         self.dress();
                         self.redraw = true;
@@ -9143,11 +9280,29 @@ impl Shell {
                 dashboard_base::stamps::first("first answers applied");
                 self.dashboard.arrived(generation, deliveries);
             }
+            Done::Skipped { generation, requests, .. } => self.dashboard.skipped(generation, &requests),
+            Done::InvalidGame => self.post(About::Fact(app_state::app::FOLDER_REFUSED.into()), dashboard_core::config::MISSING_GAME.into(), Dismissal::ByUser),
             Done::Picked { folder, path: Some(path) } => {
+                if folder == crate::settings_page::Folder::Game {
+                    let refused = About::Fact(app_state::app::FOLDER_REFUSED.into());
+                    if self.app.notices().about(&refused).is_some_and(|notice| notice.text == dashboard_core::config::MISSING_GAME) {
+                        queue.push_back(AppEvent::Notice(NoticeEvent::Dismiss(refused)));
+                    }
+                }
                 let next = folder.with(self.app.settings().value(), Some(path));
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::LastResortFonts => {
+                let families = self.look.families.clone();
+                dashboard_base::stamps::span("fonts: refont with system CJK", || {
+                    self.chrome.refont(&families);
+                    if let Some(chrome) = &mut self.popout_chrome {
+                        chrome.refont(&families);
+                    }
+                });
+                self.redraw = true;
+            }
             Done::Fonts(catalogue) => {
                 self.installed = catalogue.map_or(Installed::Unasked, Installed::Ready);
                 self.redraw = true;
@@ -9158,21 +9313,17 @@ impl Shell {
                     self.post(About::Fact(DETECT.into()), FOLDERS_NOT_FOUND.into(), Dismissal::ByUser);
                 } else {
                     let mut next = self.app.settings().value().clone();
-                    let mut changed = false;
-                    if let Some(game) = safe.game
-                        && next.folders.game.as_ref() != Some(&game)
-                    {
-                        next.folders.game = Some(game);
-                        changed = true;
+                    let rescan = next.folders.game.is_some() && next.folders.user.is_some();
+                    if (rescan || next.folders.game.is_none()) && safe.game.is_some() {
+                        next.folders.game = safe.game;
                     }
-                    if let Some(user) = safe.user
-                        && next.folders.user.as_ref() != Some(&user)
-                    {
-                        next.folders.user = Some(user);
-                        changed = true;
+                    if (rescan || next.folders.user.is_none()) && safe.user.is_some() {
+                        next.folders.user = safe.user;
                     }
-                    if changed {
+                    if next.folders != self.app.settings().value().folders {
                         self.step(AppEvent::Settings(next), &mut queue);
+                    } else if !rescan {
+                        self.post(About::Fact(DETECT.into()), FOLDERS_NOT_FOUND.into(), Dismissal::ByUser);
                     }
                 }
             }
@@ -9189,11 +9340,11 @@ impl Shell {
                 self.visual_mods.take(folders, asked, result);
                 self.redraw = true;
             }
-            Done::GameSettings { user, result, map_scale } => {
-                if self.game_asked.as_ref() == Some(&user) {
+            Done::GameSettings { asked, result, map_scale } => {
+                if self.game_asked.as_ref() == Some(&asked) {
                     self.game_asked = None;
                 }
-                self.game_settings.take(user, result, map_scale);
+                self.game_settings.take(asked, result, map_scale);
                 self.redraw = true;
             }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
@@ -9286,18 +9437,9 @@ impl Shell {
                     self.redraw = true;
                 }
             }
-            Done::TableWindow(delivered) => {
-                self.tables.delivered(delivered);
-                self.redraw = true;
-            }
             Done::ReaderWindow { id, ticket, handle, facts, links } => {
                 if self.reader_windows.loaded(id, ticket, handle, links) {
                     self.details.replace(id, Arc::new(facts));
-                    self.redraw = true;
-                }
-            }
-            Done::ArmyDetail { id, ticket, result, live } => {
-                if self.army.loaded(id, ticket, result, live) {
                     self.redraw = true;
                 }
             }
@@ -9337,13 +9479,15 @@ impl Shell {
                     self.redraw = true;
                 }
             }
-            Done::ExportPreviewed { token, result } => match result {
+            Done::ExportPreviewed { token, result, render_ms } => match result {
                 Ok(preview) => {
                     if self.step(AppEvent::Export(ExportEvent::PreviewShown { token }), &mut queue).is_none() {
                         self.sync_export_source();
-                        self.export_bands = preview.bands;
-                        self.export_shot = Some((token, preview.shot, preview.hour));
+                        self.export_bands = preview.bands.clone();
                         self.export_counts = Some(preview.counts);
+                        self.export_shot = Some((token, preview));
+                        self.export_preview_render_ms = Some(render_ms);
+                        self.redraw = true;
                     }
                 }
                 Err(why) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),
@@ -9377,9 +9521,9 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::EncoderPicked(None) => {}
-            Done::ExportSummarized { job, summary } => {
-                if let (Some(job), Some((counted, held))) = (*job, self.export_summary.as_mut())
-                    && *counted == job
+            Done::ExportSummarized { key, summary } => {
+                if let (Some(key), Some((counted, held))) = (key, self.export_summary.as_mut())
+                    && *counted == key
                 {
                     *held = summary;
                 }
@@ -9452,9 +9596,6 @@ impl Shell {
         self.renderer.memory()
     }
 
-    pub fn widget_count(&self) -> usize {
-        self.dashboard.widgets().len()
-    }
 }
 
 type CountriesRead = BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>;
@@ -9466,7 +9607,7 @@ fn chosen_country(followed: app_state::country::Followed<'_>, list: &[crate::hea
     {
         return Some(holder.clone());
     }
-    Some(crate::header::Country { selectable: true, tag: tag.to_owned(), slot, name: None, name_missing: None, art: None })
+    Some(crate::header::Country { selectable: true, tag: tag.to_owned(), slot, name: None, name_missing: None, art: None, colour: None })
 }
 
 fn answered(read: &mut CountriesRead, scope: CountryScope, list: Option<Arc<[crate::header::Country]>>) {
@@ -9513,11 +9654,11 @@ pub(crate) fn multi_country_chip(
     {
         if tags.len() > 1 {
             let count = u32::try_from(tags.len()).unwrap_or(u32::MAX);
-            return Some(widget_core::CountryChip { label: format!("{count} Countries"), art: Some(widget_core::Icon::Globe.art()), count: Some(count), shown: None });
+            return Some(widget_core::CountryChip { label: format!("{count} Countries"), art: Some(widget_core::Icon::Globe.art()), count: Some(count), shown: None, pinned: false });
         }
         let (name, art, present) = lookup(&tags[0]);
         let label = if present { name } else { format!("{name} · Not at this date") };
-        return Some(widget_core::CountryChip { label, art: if present { art } else { None }, count: None, shown: None });
+        return Some(widget_core::CountryChip { label, art: if present { art } else { None }, count: None, shown: None, pinned: false });
     }
     let top_limit = entry
         .options
@@ -9534,7 +9675,7 @@ pub(crate) fn multi_country_chip(
         Some(n) => format!("Top {n}"),
         None => EVERY_COUNTRY.to_owned(),
     };
-    Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()), count: top_limit, shown: None })
+    Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()), count: top_limit, shown: None, pinned: false })
 }
 
 fn escape(event: &egui::Event) -> bool {
@@ -9557,17 +9698,16 @@ fn saved<T>(token: Token, result: Result<Option<String>, String>) -> SaveEvent<T
     }
 }
 
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum IntentAction {
-    Seek(i32),
     Copy(String),
-    ShowCountry(Arc<str>),
     OpenDetail(widget_core::family::Open),
-    Menu { at: Option<(i32, i32)>, hour: Option<i32> },
     Announce(String),
     OpenPopover(app_state::frame::Popover),
+    ChooseColumns,
     Choose,
-    OpenIconMenu { at: Option<(i32, i32)> },
+    OpenIconMenu { at: (i32, i32) },
     Retry,
     ShowDetails(String),
     Rows(Arc<str>, Vec<Arc<str>>),
@@ -9587,6 +9727,7 @@ fn picked(set: &widget_core::body::Set, kind: Option<views::OptionKind>) -> Opti
         (Set::Every, views::OptionKind::Countries) => OptionValue::Countries(Vec::new()),
         (Set::Every, views::OptionKind::Row(_)) => OptionValue::Row(None),
         (Set::Every, views::OptionKind::Rows(_)) => OptionValue::Rows(Vec::new()),
+        (Set::Every, views::OptionKind::Text { .. }) => OptionValue::Text(String::new()),
         _ => return None,
     })
 }
@@ -9601,16 +9742,14 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
     use widget_core::body::Action;
     use widget_core::{FrameControl, Intent};
     match intent {
-        Intent::Seek { hour } => IntentAction::Seek(hour),
         Intent::Copy { text } => IntentAction::Copy(text),
-        Intent::ShowCountry { tag } => IntentAction::ShowCountry(tag),
         Intent::OpenDetail(open) => IntentAction::OpenDetail(open),
         Intent::Announce(text) => IntentAction::Announce(text),
         Intent::Drill(_) => IntentAction::ChromeOnly,
         Intent::Rows { option, keys } => IntentAction::Rows(option, keys),
         Intent::Collect { into, option, key } => IntentAction::Collect { into, option, key },
-        Intent::Menu { at, subject, .. } if subject.as_deref() == Some("icon") => IntentAction::OpenIconMenu { at },
-        Intent::Menu { at, hour, .. } => IntentAction::Menu { at, hour },
+        Intent::ChooseColumns => IntentAction::ChooseColumns,
+        Intent::IconMenu { at } => IntentAction::OpenIconMenu { at },
         Intent::Control(control) => match control {
             FrameControl::Menu => IntentAction::OpenPopover(Popover::Settings),
             FrameControl::Country => IntentAction::OpenPopover(Popover::Countries),
@@ -9719,7 +9858,6 @@ impl Shell {
         }
         let (device, queue, format) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone(), self.gpu.format);
         let service = self.games.bind(&device, &queue, format);
-        let campaign = self.app.sample().map(|sample| sample.hour());
         let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
         let reading = if any_game_window {
             self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native()).and_then(|native| native.on_reader().ok())
@@ -9728,11 +9866,12 @@ impl Shell {
         };
         let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
         let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
-        let steps = self.games.follow(self.app.details(), &mut self.renderer, campaign, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
+        let steps = self.games.follow(self.app.details(), &mut self.renderer, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
         for step in steps {
             match step {
                 Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
                 Step::Move { id, dx, dy } => self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy })),
+                Step::Resize { id, rect } => self.act(AppEvent::Details(DetailsEvent::Resize { id, rect })),
                 Step::Compose(job) => self.compose_game(job, Arc::clone(&service)),
             }
         }
@@ -9768,7 +9907,8 @@ impl Shell {
                 let result = guard.check(&cache).map_err(GameWindowError::refused).and_then(|()| {
                     let native = reader.native();
                     let reading = native.on_reader().map_err(GameWindowError::refused)?;
-                    let inputs = Inputs { reading, game: game_dir, user: user_dir, cache, service, art };
+                    let definitions = native.facts(job.asked.branch).ok().map(|facts| Arc::clone(&facts.definitions));
+                    let inputs = Inputs { reading, game: game_dir, user: user_dir, cache, service, art, definitions };
                     native.scoped(|| game::run(&job, &inputs, kind))
                 });
                 Done::GameComposed(Reply { id, epoch, hour, scale, result })
@@ -9779,12 +9919,11 @@ impl Shell {
 
     fn press_game(&mut self, id: app_state::details::DetailId, hit: crate::details::game::Hit, at: Option<[f32; 2]>) {
         use crate::details::game::{Hit, Press};
-        let campaign = self.app.sample().map(|sample| sample.hour());
         let pressed = self.games.get_mut(id).map_or(Press::Nothing, |held| {
-            if !matches!(hit, Hit::Title | Hit::Body | Hit::Notes) {
+            if hit != Hit::Body {
                 held.focus = Some(hit);
             }
-            held.press(hit, campaign, at)
+            held.press(hit, at)
         });
         match pressed {
             Press::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -9816,9 +9955,10 @@ impl Shell {
                 self.games.pressed = hit.map(|hit| (id, hit));
                 let at = self.games.get(id).and_then(|held| held.at_point(px(*pos)));
                 let thumb = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.thumb_at(hit)));
+                let drags = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.drags(hit)));
                 match hit {
-                    Some(Hit::Title) if *button == egui::PointerButton::Primary => self.routing.drag = Some((id, *pos)),
                     Some(hit) if thumb && *button == egui::PointerButton::Primary => self.press_game(id, hit, at),
+                    Some(_) if drags && *button == egui::PointerButton::Primary => self.routing.drag = Some((id, *pos)),
                     _ => {}
                 }
             }
@@ -9835,7 +9975,7 @@ impl Shell {
                     && hit == Some(down)
                     && *button == egui::PointerButton::Primary
                     && !thumb
-                    && matches!(down, Hit::Close | Hit::Follow | Hit::Region(_))
+                    && matches!(down, Hit::Close | Hit::Region(_))
                 {
                     self.press_game(id, down, at);
                 }
@@ -9880,9 +10020,9 @@ impl Shell {
         let nudge = app_state::details::NUDGE;
         let focus = self.games.get(id).and_then(|held| held.focus);
         let pressable = self.games.get(id).zip(focus).is_some_and(|(held, focus)| match focus {
-            Hit::Close | Hit::Follow => true,
+            Hit::Close => true,
             Hit::Region(at) => held.regions().get(at).is_some_and(|region| actionable(region) && region.scroll.as_ref().is_none_or(|scroll| scroll.control != viewer::game_windows::GameWindowScrollControl::List)),
-            Hit::Title | Hit::Body | Hit::Notes => false,
+            Hit::Body => false,
         });
         match key {
             Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
@@ -9927,6 +10067,21 @@ impl Drop for Shell {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    #[test]
+    fn a_wheel_gesture_keeps_the_owner_it_started_with_until_it_pauses_or_leaves_the_widget() {
+        use super::{WheelOwner, wheel_owner};
+        let (chart, table) = (app_state::layout::PlacementId(1), app_state::layout::PlacementId(2));
+        assert_eq!(wheel_owner(None, 1_000, 350, Some(chart)), None, "a first turn has no owner yet");
+        let zooming = Some((WheelOwner::Widget(chart), 1_000));
+        assert_eq!(wheel_owner(zooming, 1_200, 350, Some(chart)), Some(WheelOwner::Widget(chart)), "a chart zoomed to its limit keeps the wheel, so the page stays still");
+        assert_eq!(wheel_owner(zooming, 1_351, 350, Some(chart)), None, "after a pause the next turn is a new gesture");
+        assert_eq!(wheel_owner(zooming, 1_200, 350, Some(table)), None, "over another widget the gesture is new");
+        let scrolling = Some((WheelOwner::Page, 1_000));
+        assert_eq!(wheel_owner(scrolling, 1_200, 350, Some(chart)), Some(WheelOwner::Page), "a page scroll passing over a chart keeps scrolling the page");
+        assert_eq!(wheel_owner(scrolling, 1_200, 350, None), Some(WheelOwner::Page));
+        assert_eq!(wheel_owner(scrolling, 1_400, 350, Some(chart)), None);
+    }
 
     fn picker_still() -> super::MapStillHeld {
         let selection = app_state::session::Selection { recording: super::RecordingId("campaign".into()), revision: "saved".into(), branch: 2, joins: Default::default() };
@@ -10010,7 +10165,7 @@ mod tests {
     }
 
     fn list(tag: &str) -> Arc<[crate::header::Country]> {
-        Arc::from([crate::header::Country { selectable: true, tag: tag.into(), slot: 3, name: None, name_missing: None, art: None }])
+        Arc::from([crate::header::Country { selectable: true, tag: tag.into(), slot: 3, name: None, name_missing: None, art: None, colour: None }])
     }
 
     fn shown(read: &super::CountriesRead, at: &super::CountryScope) -> Option<(i32, String)> {
@@ -10063,15 +10218,12 @@ mod tests {
         use widget_core::body::{Action, Retry};
         use widget_core::{FrameControl, Intent};
         let cases = [
-            (Intent::Seek { hour: 42 }, IntentAction::Seek(42)),
             (Intent::Copy { text: "row".into() }, IntentAction::Copy("row".into())),
-            (Intent::ShowCountry { tag: Arc::from("ZZA") }, IntentAction::ShowCountry(Arc::from("ZZA"))),
             (Intent::OpenDetail(widget_core::family::Open::new("war", "w1")), IntentAction::OpenDetail(widget_core::family::Open::new("war", "w1"))),
             (Intent::Announce("spoken".into()), IntentAction::Announce("spoken".into())),
-            (Intent::Menu { at: None, subject: None, hour: None }, IntentAction::Menu { at: None, hour: None }),
-            (Intent::Menu { at: Some((12, 18)), subject: Some(Arc::from("icon")), hour: None }, IntentAction::OpenIconMenu { at: Some((12, 18)) }),
-            (Intent::Menu { at: Some((3, 4)), subject: None, hour: Some(48) }, IntentAction::Menu { at: Some((3, 4)), hour: Some(48) }),
+            (Intent::IconMenu { at: (12, 18) }, IntentAction::OpenIconMenu { at: (12, 18) }),
             (Intent::Control(FrameControl::Menu), IntentAction::OpenPopover(Popover::Settings)),
+            (Intent::ChooseColumns, IntentAction::ChooseColumns),
             (Intent::Control(FrameControl::Country), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),
             (Intent::Control(FrameControl::ViewMenu), IntentAction::OpenPopover(Popover::View)),
@@ -10211,7 +10363,8 @@ mod tests {
                 from_revision: recording.revision,
                 cancel: Arc::clone(&cancel),
                 rx,
-                latest: app_base::ui_types::UpdatingRecording { quantity: String::new(), hover: None, progress: None, waiting: false },
+                upgrade: app_base::ui_types::SaveUpgrade { progress: None },
+                waiting: false,
                 work: super::RefreshWork::Running(handle),
             },
         );

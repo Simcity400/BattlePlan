@@ -28,6 +28,10 @@ const PHASES: [(Phase, &str); 11] = [
 ];
 
 fn child(mode: &str, phase: &str, ordinal: usize) -> Output {
+    child_range(mode, phase, ordinal, ordinal)
+}
+
+fn child_range(mode: &str, phase: &str, ordinal: usize, last: usize) -> Output {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     let run = std::env::temp_dir().join(format!(
         "hoi4-collector-allocation-{}-{}",
@@ -50,6 +54,7 @@ fn child(mode: &str, phase: &str, ordinal: usize) -> Output {
             "BATTLEPLAN_COLLECTOR_ALLOCATION_ORDINAL",
             ordinal.to_string(),
         )
+        .env("BATTLEPLAN_COLLECTOR_ALLOCATION_LAST", last.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -686,7 +691,9 @@ fn concurrent_commits_preserve_one_correlated_failure_snapshot() {
 
 #[test]
 fn checked_allocation_sweep_stops_once_and_preserves_prefix() {
-    let mut cases = Vec::new();
+    const BATCH: usize = 16;
+    let mut batches = Vec::new();
+    let mut cases = 0;
     for (_, name) in PHASES {
         for changed_loads in [false, true] {
             if changed_loads && !matches!(name, "spool" | "encode" | "map") {
@@ -701,7 +708,10 @@ fn checked_allocation_sweep_stops_once_and_preserves_prefix() {
             successful(&baseline, mode, name, usize::MAX);
             let count = observed_allocations(&baseline);
             println!("{mode} allocation sweep {name}: {count} allocation attempts");
-            cases.extend((1..=count).map(|ordinal| (mode, name, ordinal)));
+            cases += count;
+            for first in (1..=count).step_by(BATCH) {
+                batches.push((mode, name, first, count.min(first + BATCH - 1)));
+            }
         }
     }
     let next = AtomicUsize::new(0);
@@ -711,23 +721,24 @@ fn checked_allocation_sweep_stops_once_and_preserves_prefix() {
             scope.spawn(|| {
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(&(mode, name, ordinal)) = cases.get(index) else {
+                    let Some(&(mode, name, first, last)) = batches.get(index) else {
                         break;
                     };
-                    let output = child(mode, name, ordinal);
-                    successful(&output, mode, name, ordinal);
-                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                    if done.is_multiple_of(100) {
-                        println!("collector-checked-sweep-progress={done}/{}", cases.len());
-                    }
+                    let output = child_range(mode, name, first, last);
+                    successful(&output, mode, name, first);
+                    let checked = String::from_utf8_lossy(&output.stdout)
+                        .matches("collector-allocation-count=")
+                        .count();
+                    assert_eq!(checked, last - first + 1, "{mode}/{name}/{first}..={last}");
+                    completed.fetch_add(checked, Ordering::Relaxed);
                 }
             });
         }
     });
     let output = child("pre-publication", "spool", usize::MAX);
     successful(&output, "pre-publication", "spool", usize::MAX);
-    assert_eq!(completed.load(Ordering::Relaxed), cases.len());
-    println!("collector-checked-sweep-total={}", cases.len());
+    assert_eq!(completed.load(Ordering::Relaxed), cases);
+    println!("collector-checked-sweep-total={cases}");
 }
 
 #[test]
@@ -769,7 +780,7 @@ fn a_campaign_set_aside_with_a_pending_gap_commits_under_its_own_name() {
 #[test]
 #[ignore = "launched only by allocation-failure parent tests"]
 fn allocation_safety_child() {
-    synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKEN_IDS).enter();
+    synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKENS).enter();
     let mode = std::env::var("BATTLEPLAN_COLLECTOR_ALLOCATION_TEST")
         .unwrap();
     let phase = Phase::parse(
@@ -827,21 +838,32 @@ fn allocation_safety_child() {
         ),
         "sites" | "sites-load" => {
             collector_memory::terminal::observe_counted(Some(record_site));
-            let outcome = exercise_pipeline(phase, ordinal, mode == "sites-load", false).unwrap();
+            let [first, repeated] = [ordinal, 0].map(|attempt| {
+                let outcome = exercise_pipeline(phase, attempt, mode == "sites-load", false).unwrap();
+                validate(&outcome, false);
+                let sites = std::mem::take(&mut *SITES.lock().unwrap());
+                assert_eq!(sites.len() as u64, outcome.checked);
+                sites
+            });
             collector_memory::terminal::observe_counted(None);
-            validate(&outcome, false);
-            let sites = SITES.lock().unwrap();
-            assert_eq!(sites.len() as u64, outcome.checked);
-            let sites = sites.iter().map(|site| format!("{site:016x}"));
+            assert_eq!(first, repeated, "reusing a child changed the spool allocation sites");
+            let sites = first.iter().map(|site| format!("{site:016x}"));
             println!(
                 "collector-allocation-sites={}",
                 sites.collect::<Vec<_>>().join(",")
             );
         }
         "checked" | "checked-load" => {
-            let outcome = exercise_pipeline(phase, ordinal, mode == "checked-load", false).unwrap();
-            validate(&outcome, ordinal != usize::MAX);
-            println!("collector-allocation-count={}", outcome.checked);
+            let last = std::env::var("BATTLEPLAN_COLLECTOR_ALLOCATION_LAST")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            for attempt in ordinal..=last {
+                eprintln!("checking {mode}/{phase:?}/{attempt}");
+                let outcome = exercise_pipeline(phase, attempt, mode == "checked-load", false).unwrap();
+                validate(&outcome, attempt != usize::MAX);
+                println!("collector-allocation-count={}", outcome.checked);
+            }
         }
         _ => panic!("unknown allocation-test mode"),
     }
@@ -1728,7 +1750,7 @@ fn exercise_pipeline(
     let reached = REACHED.load(Ordering::Relaxed);
     let disk_witness = read_witness(&witness_file)?;
     collector_memory::terminal::clear_handle();
-    collector_memory::terminal::inject(Phase::Bootstrap, u64::MAX);
+    collector_memory::terminal::inject_any(&[], u64::MAX);
     collector_memory::terminal::reset();
     let (prefix_hours, attempted_hour_committed) =
         recovered_hours(&root, last_attempted_hour, first.as_ref())?;

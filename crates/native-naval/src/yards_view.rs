@@ -93,9 +93,7 @@ pub fn withheld(population: &Population, what: &str) -> Option<String> {
     }
 }
 
-pub fn plural(n: i128, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
+pub use widget_data::format::counted as plural;
 
 pub fn bar_figure(v: Value) -> Figure {
     match &v {

@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::io;
 use std::ops::{Range, RangeInclusive};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
-use recording_format::{Birth, ColumnKind, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
+use recording_format::{AmendEntry, Birth, ColumnKind, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
 
 use crate::facts::{FactPack, Pack};
 use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, Undo, VALUE, Words};
@@ -15,16 +16,94 @@ use crate::source::{
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
 use recording_format::marks::{READ, READS, WHOLE};
 
+const LOG_BLOCK_CACHE_CAP: usize = 64;
+const LOG_BLOCK_CACHE_BYTES: usize = 4 << 20;
+const AMENDMENT_CACHE_CAP: usize = 64;
+const AMENDMENT_CACHE_BYTES: usize = 2 << 20;
+
+type BlockKey = (RunId, TableId, u64);
+
+fn log_rows_bytes(rows: &recording_format::LogRows) -> usize {
+    let planes: usize = rows
+        .fields
+        .iter()
+        .map(|p| p.numbers.capacity() * std::mem::size_of::<i64>() + p.states.as_ref().map_or(0, Vec::capacity))
+        .sum();
+    std::mem::size_of::<recording_format::LogRows>()
+        + rows.born.capacity() * std::mem::size_of::<Hour>()
+        + rows.keys.capacity() * std::mem::size_of::<Key>()
+        + rows.kinds.capacity() * std::mem::size_of::<ColumnKind>()
+        + rows.fields.capacity() * std::mem::size_of::<recording_format::log::Plane>()
+        + planes
+        + rows.heap.capacity()
+        + rows.spans.capacity() * std::mem::size_of::<(u32, u32)>()
+}
+
+fn amendments_bytes(a: &recording_format::Amendments) -> usize {
+    std::mem::size_of::<recording_format::Amendments>()
+        + a.hours.capacity() * std::mem::size_of::<Hour>()
+        + a.rows.capacity() * std::mem::size_of::<u64>()
+        + a.fields.capacity() * std::mem::size_of::<u16>()
+        + a.states.as_ref().map_or(0, Vec::capacity)
+        + a.numbers.capacity() * std::mem::size_of::<i64>()
+        + a.kinds.capacity() * std::mem::size_of::<ColumnKind>()
+        + a.heap.capacity()
+        + a.spans.capacity() * std::mem::size_of::<(u32, u32)>()
+}
+
+struct BlockLru<T> {
+    entries: Vec<(BlockKey, Arc<T>, usize)>,
+    bytes: usize,
+}
+
+impl<T> Default for BlockLru<T> {
+    fn default() -> Self {
+        Self { entries: Vec::new(), bytes: 0 }
+    }
+}
+
+impl<T> BlockLru<T> {
+    fn get(&mut self, key: BlockKey) -> Option<Arc<T>> {
+        let pos = self.entries.iter().position(|(k, ..)| *k == key)?;
+        let entry = self.entries.remove(pos);
+        let value = Arc::clone(&entry.1);
+        self.entries.push(entry);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: BlockKey, value: Arc<T>, size: usize, cap_entries: usize, cap_bytes: usize) {
+        if let Some(pos) = self.entries.iter().position(|(k, ..)| *k == key) {
+            let removed = self.entries.remove(pos);
+            self.bytes = self.bytes.saturating_sub(removed.2);
+        }
+        if size > cap_bytes {
+            return;
+        }
+        while !self.entries.is_empty() && (self.entries.len() >= cap_entries || self.bytes.saturating_add(size) > cap_bytes) {
+            let removed = self.entries.remove(0);
+            self.bytes = self.bytes.saturating_sub(removed.2);
+        }
+        self.bytes = self.bytes.saturating_add(size);
+        self.entries.push((key, value, size));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.bytes = 0;
+    }
+}
+
 pub(crate) struct File {
     file: Arc<RecordingFile>,
     revision: Revision,
     runs: Vec<RunInfo>,
     dirs: Vec<RunDir>,
     facts: Facts,
-    touched: Mutex<HashMap<(RunId, TableId), Vec<Touched>>>,
+    log_blocks: Mutex<BlockLru<recording_format::LogRows>>,
+    amendments: Mutex<BlockLru<recording_format::Amendments>>,
+    release_gen: AtomicU64,
 }
-
-type Touched = (u64, Arc<recording_format::LogRows>);
 
 fn refused(error: recording_format::Refused) -> Refused {
     Refused::new(error.name(), error.to_string())
@@ -147,8 +226,8 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
         })
         .collect();
     tables.sort_by_key(|table| table.table);
-    let parent = dir.start.join.map(|join| Parent { run: join.parent, hour: join.hour, evidence: evidence(join.evidence), carried: join.carried });
-    let candidates = dir.start.candidates.iter().map(|candidate| Parent { run: candidate.parent, hour: candidate.hour, evidence: evidence(candidate.evidence), carried: false }).collect();
+    let parent = dir.start.join.map(|join| Parent { run: join.parent, hour: join.hour, evidence: evidence(join.evidence), carried: join.carried, rereads: false });
+    let candidates = dir.start.candidates.iter().map(|candidate| Parent { run: candidate.parent, hour: candidate.hour, evidence: evidence(candidate.evidence), carried: false, rereads: false }).collect();
     RunInfo {
         id: dir.run,
         first: dir.start.first,
@@ -160,6 +239,23 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
         candidates,
         spool_branch: dir.start.branch,
         tables,
+    }
+}
+
+fn mark_rereads(file: &RecordingFile, runs: &mut [RunInfo], dirs: &[RunDir], at: usize) {
+    let child = &dirs[at];
+    let rereads = |parent: &Parent| {
+        let found = runs.binary_search_by_key(&parent.run, |held| held.id).ok();
+        found.is_some_and(|parent_at| crate::links::rereads(file, &dirs[parent_at], child, parent.hour))
+    };
+    let parent = runs[at].parent.as_ref().map(rereads);
+    let candidates: Vec<bool> = runs[at].candidates.iter().map(rereads).collect();
+    let run = &mut runs[at];
+    if let (Some(held), Some(rereads)) = (run.parent.as_mut(), parent) {
+        held.rereads = rereads;
+    }
+    for (held, rereads) in run.candidates.iter_mut().zip(candidates) {
+        held.rereads = rereads;
     }
 }
 
@@ -284,6 +380,7 @@ impl File {
             .collect();
         let mut runs = Vec::with_capacity(file.runs().len());
         let mut dirs = Vec::with_capacity(file.runs().len());
+        let mut fresh = Vec::new();
         for &listed in file.runs() {
             if let Some(&old) = reused.get(&listed) {
                 runs.push(previous.runs[old].clone());
@@ -294,9 +391,22 @@ impl File {
             let lexicon = file.lexicon(&dir).map_err(refused)?;
             runs.push(run_info(&dir, &lexicon, forms));
             dirs.push(dir);
+            fresh.push(runs.len() - 1);
+        }
+        for at in fresh {
+            mark_rereads(&file, &mut runs, &dirs, at);
         }
         let facts = facts(&file)?;
-        Ok(File { file: Arc::new(file), revision, runs, dirs, facts, touched: Mutex::new(HashMap::new()) })
+        Ok(File {
+            file: Arc::new(file),
+            revision,
+            runs,
+            dirs,
+            facts,
+            log_blocks: Mutex::new(BlockLru::default()),
+            amendments: Mutex::new(BlockLru::default()),
+            release_gen: AtomicU64::new(0),
+        })
     }
 
     pub fn open(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
@@ -312,8 +422,20 @@ impl File {
             runs.push(run_info(&dir, &lexicon, forms));
             dirs.push(dir);
         }
+        for at in 0..runs.len() {
+            mark_rereads(&file, &mut runs, &dirs, at);
+        }
         let facts = facts(&file)?;
-        Ok(File { file: Arc::new(file), revision, runs, dirs, facts, touched: Mutex::new(HashMap::new()) })
+        Ok(File {
+            file: Arc::new(file),
+            revision,
+            runs,
+            dirs,
+            facts,
+            log_blocks: Mutex::new(BlockLru::default()),
+            amendments: Mutex::new(BlockLru::default()),
+            release_gen: AtomicU64::new(0),
+        })
     }
 
     fn dir(&self, run: RunId) -> io::Result<&RunDir> {
@@ -332,19 +454,41 @@ impl File {
     }
 
     fn blocks(&self, run: RunId, table: TableId, wanted: &[&LogBlockEntry]) -> io::Result<Vec<Arc<recording_format::LogRows>>> {
-        let held = self.touched.lock().unwrap_or_else(PoisonError::into_inner).get(&(run, table)).cloned().unwrap_or_default();
-        let mut now: Vec<Touched> = Vec::with_capacity(wanted.len());
+        let mut out = Vec::with_capacity(wanted.len());
         for block in wanted {
-            let offset = block.extent.offset;
-            let rows = match held.iter().find(|(at, _)| *at == offset) {
-                Some((_, rows)) => Arc::clone(rows),
-                None => Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?),
+            let key = (run, table, block.extent.offset);
+            let gen_before = self.release_gen.load(Ordering::Acquire);
+            let cached = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key);
+            let rows = match cached {
+                Some(rows) => rows,
+                None => {
+                    let rows = Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?);
+                    let size = log_rows_bytes(&rows);
+                    let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
+                    if self.release_gen.load(Ordering::Acquire) == gen_before {
+                        cache.insert(key, Arc::clone(&rows), size, LOG_BLOCK_CACHE_CAP, LOG_BLOCK_CACHE_BYTES);
+                    }
+                    rows
+                }
             };
-            now.push((offset, rows));
+            out.push(rows);
         }
-        let rows = now.iter().map(|(_, rows)| Arc::clone(rows)).collect();
-        self.touched.lock().unwrap_or_else(PoisonError::into_inner).insert((run, table), now);
-        Ok(rows)
+        Ok(out)
+    }
+
+    fn amendments_block(&self, run: RunId, table: TableId, entry: &AmendEntry, column_kinds: &[ColumnKind]) -> io::Result<Arc<recording_format::Amendments>> {
+        let key = (run, table, entry.extent.offset);
+        let gen_before = self.release_gen.load(Ordering::Acquire);
+        if let Some(decoded) = self.amendments.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+            return Ok(decoded);
+        }
+        let decoded = Arc::new(self.file.amendments(entry, column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?);
+        let size = amendments_bytes(&decoded);
+        let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.release_gen.load(Ordering::Acquire) == gen_before {
+            cache.insert(key, Arc::clone(&decoded), size, AMENDMENT_CACHE_CAP, AMENDMENT_CACHE_BYTES);
+        }
+        Ok(decoded)
     }
 }
 
@@ -1010,7 +1154,7 @@ impl Source for File {
         }
         let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
         for entry in held.amendments.iter().filter(|entry| entry.low < rows.end && entry.high >= rows.start) {
-            let decoded = self.file.amendments(entry, &column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?;
+            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
             for at in 0..decoded.len() {
                 let row = decoded.rows[at];
                 if !rows.contains(&row) {
@@ -1023,6 +1167,88 @@ impl Source for File {
         }
         out.amendments.sort_by_key(|amendment| amendment.hour);
         Ok(out)
+    }
+
+    fn log_through(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        let (_, held) = self.table(run, table)?;
+        let kinds = &self.info(run, table)?.kinds;
+        let columns = kinds.len();
+        if rows.start >= rows.end {
+            return Ok((Vec::new(), Vec::new(), columns));
+        }
+        let wanted: Vec<&LogBlockEntry> = held
+            .log_blocks
+            .iter()
+            .filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start && block.first <= through)
+            .collect();
+        let cap: usize = wanted
+            .iter()
+            .map(|block| {
+                let start = block.first_row.max(rows.start);
+                let end = (block.first_row + u64::from(block.rows)).min(rows.end);
+                usize::try_from(end.saturating_sub(start)).unwrap_or(0)
+            })
+            .sum();
+        let mut out_rows = Vec::with_capacity(cap);
+        let mut out_cells = Vec::with_capacity(cap.saturating_mul(columns));
+        for decoded in self.blocks(run, table, &wanted)? {
+            for at in 0..decoded.rows() {
+                let row = decoded.first_row + at as u64;
+                if !rows.contains(&row) || decoded.born[at] > through {
+                    continue;
+                }
+                out_rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
+                for (field, &kind) in kinds.iter().enumerate() {
+                    let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
+                    out_cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
+                }
+            }
+        }
+        if out_rows.is_empty() || held.amendments.is_empty() {
+            return Ok((out_rows, out_cells, columns));
+        }
+        let first_row = out_rows[0].row;
+        let last_row = out_rows[out_rows.len() - 1].row;
+        let contiguous = out_rows.len() as u64 == (last_row - first_row + 1);
+        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
+        let mut seen_low: Vec<u64> = vec![0u64; out_rows.len()];
+        let mut seen_high: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
+        for entry in held
+            .amendments
+            .iter()
+            .rev()
+            .filter(|entry| entry.first <= through && entry.low <= last_row && entry.high >= first_row)
+        {
+            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
+            let end = decoded.through(through);
+            for at in (0..end).rev() {
+                let row = decoded.rows[at];
+                if row < first_row || row > last_row {
+                    continue;
+                }
+                let index = if contiguous {
+                    (row - first_row) as usize
+                } else {
+                    match out_rows.binary_search_by_key(&row, |held| held.row) {
+                        Ok(index) => index,
+                        Err(_) => continue,
+                    }
+                };
+                let field = decoded.fields[at];
+                let Some(&kind) = kinds.get(usize::from(field)) else { continue };
+                if field < 64 {
+                    let bit = 1u64 << field;
+                    if seen_low[index] & bit != 0 {
+                        continue;
+                    }
+                    seen_low[index] |= bit;
+                } else if !seen_high.insert((index, field)) {
+                    continue;
+                }
+                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))?;
+            }
+        }
+        Ok((out_rows, out_cells, columns))
     }
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>> {
@@ -1047,7 +1273,42 @@ impl Source for File {
     fn has_amendments(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<bool> {
         let dir = self.dir(run)?;
         let Some(held) = dir.table(table) else { return Ok(false) };
-        Ok(held.amendments.iter().any(|entry| entry.first <= *hours.end() && entry.last >= *hours.start()))
+        let (first, last) = (*hours.start(), *hours.end());
+        if first > last {
+            return Ok(false);
+        }
+        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
+        for entry in held.amendments.iter().filter(|entry| entry.first <= last && entry.last >= first) {
+            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
+            let at = decoded.hours.partition_point(|&h| h < first);
+            if decoded.hours.get(at).is_some_and(|&h| h <= last) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn amended_rows(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Option<Vec<(u64, u16)>>> {
+        let dir = self.dir(run)?;
+        let Some(held) = dir.table(table) else { return Ok(Some(Vec::new())) };
+        let (first, last) = (*hours.start(), *hours.end());
+        let mut out = Vec::new();
+        if first > last {
+            return Ok(Some(out));
+        }
+        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
+        for entry in held.amendments.iter().filter(|entry| entry.first <= last && entry.last >= first) {
+            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
+            let mut at = decoded.hours.partition_point(|&h| h < first);
+            while let Some(&h) = decoded.hours.get(at) {
+                if h > last {
+                    break;
+                }
+                out.push((decoded.rows[at], decoded.fields[at]));
+                at += 1;
+            }
+        }
+        Ok(Some(out))
     }
 
     fn marks(&self, run: RunId) -> io::Result<Option<Marks>> {
@@ -1060,6 +1321,21 @@ impl Source for File {
 
     fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, Refused> {
         Ok(Arc::new(File::open_from_previous(self, file)?))
+    }
+
+    fn cache_bytes(&self) -> usize {
+        self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).bytes
+            + self.amendments.lock().unwrap_or_else(PoisonError::into_inner).bytes
+    }
+
+    fn cache_cap_bytes(&self) -> usize {
+        LOG_BLOCK_CACHE_BYTES + AMENDMENT_CACHE_BYTES
+    }
+
+    fn release_inactive_caches(&self) {
+        self.release_gen.fetch_add(1, Ordering::AcqRel);
+        self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.amendments.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 

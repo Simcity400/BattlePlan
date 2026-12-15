@@ -4,7 +4,7 @@ use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
 use dataset::log::{Birth, LogOut};
 use dataset::keyed::NameKey;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset, handover};
 use replay_data::rows::{DivisionDeletionDisposition as Disposition, DivisionEventRow, EquipmentDestructionCause as Cause, NameOperands, TableId, TagHolderRow};
@@ -36,7 +36,7 @@ pub const fn country_kind(slot: u64, kind: u64) -> u64 {
 
 pub static DIVISION_LOG: Descriptor = Descriptor {
     name: "land.division-log",
-    version: 4,
+    version: 5,
     title: "Division log",
     shape: Shape::Log,
     key: "One occurrence for every recorded division creation, loss, transfer or disappearance in DivisionEvents, ordered by hour and event key",
@@ -174,7 +174,7 @@ pub fn place_of_key(key: &NameKey) -> Option<Option<PlaceQuery>> {
 pub fn place_name(query: Option<&PlaceQuery>, names: &Names, definitions: &Definitions) -> TextValue {
     match query {
         Some(query) => query.name(names, definitions),
-        None => TextValue::NotRecorded(reason(NO_PLACE)),
+        None => TextValue::NotRecorded(label(NO_PLACE)),
     }
 }
 
@@ -236,7 +236,7 @@ pub fn place_query(province: Option<u32>, tables: &PlaceTables<'_>) -> Option<Pl
         state,
         state_custom: state_custom.map(<[u8]>::to_vec),
         state_owner: state_owner.map(<[u8]>::to_vec),
-        provinces_refusal,
+        provinces_refusal: provinces_refusal.map(String::from),
     })
 }
 
@@ -430,8 +430,8 @@ impl Stream for DivisionLog {
             let killer_cell = match killer_slot {
                 Some(slot) => Cell::Int(i64::from(slot)),
                 None if matched.is_some_and(|n| n > 1) => Cell::Text(TextValue::NotRecorded(reason(MULTIPLE_DEATHS))),
-                None if matched.is_some() => Cell::Text(TextValue::NotRecorded(reason("Killer not recorded"))),
-                None => Cell::Value(Value::NotApplicable(reason(NO_ATTACKER))),
+                None if matched.is_some() => Cell::Text(TextValue::NotRecorded(label("Killer not recorded"))),
+                None => Cell::Value(Value::NotApplicable(label(NO_ATTACKER))),
             };
             let country_cell = match owner_slot {
                 Some(slot) => Cell::Int(i64::from(slot)),

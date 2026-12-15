@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use replay_data::rows::{CharacterRoleTraitRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, Recorded, ScientistDailyRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
 use widget_data::date::format_date_time;
+use widget_data::format::{MAX_DISPLAY_DECIMALS, RationalOptions, format_rational, format_rational_nearest};
 use widget_data::model::{Cell, RowKey};
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
-use widget_data::{Reason, TextValue};
+use widget_data::TextValue;
 
 use super::Spec;
 use super::game_text::{Described, ProjectAt, Text};
@@ -20,7 +21,7 @@ pub const ENTITY: &str = "research:entity";
 pub const ENDPOINTS: [&str; 3] = [PROJECT, TECHNOLOGY, ENTITY];
 
 const fn spec(endpoint: &'static str, size: (f32, f32)) -> Spec {
-    Spec { endpoint, size, fit: Fit::Anchored, pauses: false, facts: false }
+    Spec { endpoint, size, fit: Fit::Anchored, pauses: false }
 }
 pub const SPECS: [Spec; 3] = [spec(PROJECT, (440.0, 600.0)), spec(TECHNOLOGY, (400.0, 440.0)), spec(ENTITY, (380.0, 440.0))];
 
@@ -66,7 +67,6 @@ pub const DELAYED: &str = "Delayed unassignment, days left";
 pub const SPEED: &str = "Research Speed";
 pub const RESEARCH_BONUS: &str = "research bonus";
 pub const EFFECTS: &str = "Effects";
-pub const WITHHELD: &str = "Withheld Clauses";
 pub const TECHNOLOGY_LINK: &str = "Technology";
 
 const PROGRAM_REFERENCE: u32 = 83;
@@ -110,12 +110,9 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
     })
 }
 
-fn why(text: &str) -> Reason {
-    dataset::rows::reason(text)
-}
-
 fn dash(reason: &str) -> TipValue {
-    TipValue::NotRecorded(why(reason))
+    widget_data::missing::met(reason, None, None);
+    TipValue::NotRecorded
 }
 
 fn text(value: impl Into<String>) -> TipValue {
@@ -132,18 +129,19 @@ fn indented(row: TipRow) -> TipRow {
 
 fn missing_text(missing: &Missing) -> String {
     match missing {
-        Missing::Gap { first, last } => format!("{} · {} – {}", crate::missing::RECORDING_GAP, format_date_time(*first), format_date_time(*last)),
-        Missing::Refused(reason) => reason.clone(),
+        Missing::Gap { .. } => widget_data::body::STATE_NOT_RECORDED.to_owned(),
+        Missing::Refused(_) => crate::missing::BLANK_VALUE.to_owned(),
     }
 }
 
 pub fn missing(title: &str, hour: i32, reason: &str) -> Tooltip {
-    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::NOT_RECORDED, dash(reason))], NOWHERE)
+    let _ = reason;
+    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::BLANK_VALUE, text(String::new()))], NOWHERE)
 }
 
 fn gap_or_missing(title: &str, hour: i32, missing_read: &Missing) -> Tooltip {
     match missing_read {
-        Missing::Gap { first, last } => Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::RECORDING_GAP, text(format!("{} – {}", format_date_time(*first), format_date_time(*last))))], NOWHERE),
+        Missing::Gap { .. } => Tooltip::new(title, Some(hour), vec![TipRow::new(widget_data::body::STATE_NOT_RECORDED, text(String::new()))], NOWHERE),
         Missing::Refused(reason) => missing(title, hour, reason),
     }
 }
@@ -156,11 +154,21 @@ pub fn named(names: &dataset::Names, key: &str) -> TipValue {
     }
 }
 
+fn option_label(names: &dataset::Names, option: &content_reader_military::special_projects::PrototypeOption) -> String {
+    let localised = |key: &str| names.get(key).map(|name| name.filter(|name| !name.trim().is_empty()));
+    let key = option.name.as_deref().unwrap_or(&option.token);
+    let described = || option.description.as_deref().map_or(Ok(None), localised);
+    match localised(key).and_then(|name| name.map_or_else(described, |name| Ok(Some(name)))) {
+        Ok(Some(label)) => label,
+        Ok(None) => option.token.clone(),
+        Err(why) => plain(&dash(&why)),
+    }
+}
+
 fn plain(value: &TipValue) -> String {
     match value {
         TipValue::Text(text) | TipValue::Figure(text) => text.clone(),
-        TipValue::Partial { figure, .. } => figure.clone(),
-        _ => widget_data::missing::DASH.to_owned(),
+        _ => widget_data::missing::BLANK_VALUE.to_owned(),
     }
 }
 
@@ -178,11 +186,8 @@ fn token_name(frame: &DecodedFrame, names: &dataset::Names, token: u32) -> TipVa
 }
 
 pub fn research_number(raw: i64) -> String {
-    let magnitude = i128::from(raw).unsigned_abs();
-    let rounded = (magnitude * 10 + 50_000) / 100_000;
-    let (whole, tenth) = (rounded / 10, rounded % 10);
-    let sign = if raw < 0 && rounded != 0 { widget_data::format::MINUS.to_string() } else { String::new() };
-    if tenth == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{tenth}") }
+    let options = RationalOptions { max_decimals: 1, ..RationalOptions::default() };
+    format_rational_nearest(i128::from(raw), 100_000, options).expect("an i64 research amount fits at tenths")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,10 +304,6 @@ pub fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i
         }
     }
     flush(shown, &mut line);
-    if let Some((reason, _)) = described.withheld.iter().next() {
-        let count: usize = described.withheld.values().sum();
-        shown.push(indented(TipRow::new(WITHHELD, TipValue::Partial { figure: count.to_string(), reason: why(reason) })));
-    }
 }
 
 fn row_of<'a>(state: &'a State, key: &str) -> Option<(usize, &'a [Cell])> {
@@ -350,7 +351,7 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
         }
         _ => {
             if let Some(value) = cell_value(&state, at, native_research::projects::COL_PROGRESS) {
-                shown.push(TipRow::new(PROGRESS, TipValue::Figure(format!("{}%", plain(&value)))));
+                shown.push(TipRow::new(PROGRESS, TipValue::Figure(widget_data::format::percent_text(plain(&value)))));
             }
         }
     }
@@ -358,15 +359,16 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
     let frame = match handle.rows(&[(hour, tables.as_slice())]).pop() {
         Some(Ok(frame)) => frame,
         Some(Err(missing_read)) => {
-            shown.push(TipRow::new(crate::missing::NOT_RECORDED, dash(&missing_text(&missing_read))));
+            shown.push(TipRow::new(missing_text(&missing_read), text(String::new())));
             return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links);
         }
         None => return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links),
     };
-    let hours: Vec<i32> = frame
-        .complete::<tables::ProjectHistory>()
-        .map(|rows| {
-            let mut hours: Vec<i32> = native_research::detail::project::attempts(&native_research::detail::project::history_of(rows, subject.owner, subject.local)).into_iter().map(|(_, row)| row.date).collect();
+    let hours: Vec<i32> = completion_marker(&frame)
+        .ok()
+        .and_then(|marker| frame.complete::<tables::ProjectHistory>().ok().map(|rows| (marker, rows)))
+        .map(|(marker, rows)| {
+            let mut hours: Vec<i32> = native_research::detail::project::attempts(&native_research::detail::project::history_of(rows, subject.owner, subject.local), marker).into_iter().map(|(_, row)| row.date).collect();
             hours.sort_unstable();
             hours.dedup();
             hours
@@ -422,7 +424,7 @@ fn dossier(shown: &mut Shown, reads: &Reads<'_>, names: &dataset::Names, content
     shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_date_time(read)))));
     let project: Option<ProjectRow> = frame.complete::<tables::Projects>().ok().and_then(|rows| rows.iter().find(|row| row.owner == subject.owner && row.local_id == subject.local).cloned());
     let Some(project) = project else {
-        shown.push(TipRow::new(crate::missing::NOT_RECORDED, dash(NO_ROW)));
+        shown.push(TipRow::new(crate::missing::BLANK_VALUE, text(String::new())));
         return;
     };
     let token = spelled(frame, project.definition_id);
@@ -513,8 +515,7 @@ fn pending(
                 shown.push(indented(TipRow::new(plain(&named(names, description)), text(""))));
             }
             for option in &reward.options {
-                let key = option.name.clone().unwrap_or_else(|| option.token.clone());
-                shown.push(TipRow::new(OPTION, named(names, &key)).strong());
+                shown.push(TipRow::new(OPTION, text(option_label(names, option))).strong());
                 match content {
                     Ok(content) => effects_rows(shown, &content.project_output(frame, subject.slot, at.clone(), &option.output), subject.slot, hour),
                     Err(why) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
@@ -546,7 +547,11 @@ fn iterations(
         Ok(rows) => native_research::detail::project::history_of(rows, project.owner, project.local_id),
         Err(why) => return shown.push(indented(TipRow::new(ITERATIONS, dash(&why.to_string())))),
     };
-    let split = native_research::detail::project::attempts(&listing);
+    let marker = match completion_marker(frame) {
+        Ok(marker) => marker,
+        Err(why) => return shown.push(indented(TipRow::new(ITERATIONS, dash(&why)))),
+    };
+    let split = native_research::detail::project::attempts(&listing, marker);
     let (earlier, current): (Vec<_>, Vec<_>) = split.into_iter().partition(|(earlier, _)| *earlier);
     let list = |shown: &mut Shown, rows: Vec<(bool, &ProjectHistoryRow)>| {
         for (_, row) in rows {
@@ -556,20 +561,21 @@ fn iterations(
                 (Ok(reward_token), Ok(catalog), Ok(token)) => catalog.reward_named(token, reward_token).ok(),
                 _ => None,
             };
-            let label = match (&reward, authored) {
+            let (reward_name, option_name) = match (&reward, authored) {
                 (Ok(_), Some(found)) => {
                     let reward_name = plain(&named(names, found.name.as_deref().unwrap_or(&found.token)));
                     let option_name = option.as_ref().map_or_else(
                         |why| plain(&dash(why)),
-                        |option| {
-                            let name = found.options.iter().find(|candidate| candidate.token.eq_ignore_ascii_case(option)).and_then(|candidate| candidate.name.clone()).unwrap_or_else(|| option.clone());
-                            plain(&named(names, &name))
-                        },
+                        |option| found.options.iter().find(|candidate| candidate.token.eq_ignore_ascii_case(option)).map_or_else(|| plain(&named(names, option)), |candidate| option_label(names, candidate)),
                     );
-                    format!("{reward_name} · {option_name}")
+                    (reward_name, option_name)
                 }
-                _ => format!("{} · {}", reward.as_ref().map_or_else(|why| plain(&dash(why)), |reward| plain(&named(names, reward))), option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option)))),
+                _ => (
+                    reward.as_ref().map_or_else(|why| plain(&dash(why)), |reward| plain(&named(names, reward))),
+                    option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option))),
+                ),
             };
+            let label = if reward_name == option_name { reward_name } else { format!("{reward_name} · {option_name}") };
             shown.push(indented(TipRow::new(format_date_time(row.date), text(label))));
             let chosen = match (authored, &option) {
                 (Some(found), Ok(option)) => chosen(found, option),
@@ -619,7 +625,17 @@ fn choice_proven(then: &DecodedFrame, listing: &[&ProjectHistoryRow], row: &Proj
         history: native_research::detail::project::history_of(history, project.owner, project.local_id),
         owned: owners_of(then, slot).contains(&project.owner),
     };
-    same_project(listing, row, project.definition_id, &hour).map_err(str::to_owned)
+    same_project(listing, row, project.definition_id, &hour, completion_marker(then)?).map_err(str::to_owned)
+}
+
+fn completion_marker(frame: &DecodedFrame) -> Result<u32, String> {
+    let marker = engine_executable::fixed_tokens::FixedToken::Unselected;
+    let rows = frame.complete::<tables::LexicalTokens>().map_err(|why| why.to_string())?;
+    let at = rows
+        .binary_search_by_key(&marker.id(), |row| row.token)
+        .map_err(|_| marker.unproven().to_owned())?;
+    marker.verify(&rows[at].literal)?;
+    Ok(marker.id())
 }
 
 fn scopes(frame: &DecodedFrame, row: &ProjectHistoryRow) -> dashboard_effects::effect_description::IterationScopes {
@@ -723,7 +739,7 @@ fn scientists(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, o
         let held = match &traits {
             Ok(rows) => {
                 let named: Vec<String> = rows.iter().filter(|row| row.character == character && row.kind == CharacterRoleTraitRow::SCIENTIST).flat_map(|row| row.tokens.iter().map(|&token| plain(&token_name(frame, names, token)))).collect();
-                if named.is_empty() { text(widget_data::missing::DASH) } else { text(named.join(", ")) }
+                if named.is_empty() { text(widget_data::missing::BLANK_VALUE) } else { text(named.join(", ")) }
             }
             Err(why) => dash(&why.to_string()),
         };
@@ -750,13 +766,8 @@ fn breakthroughs(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names
 }
 
 pub fn breakthrough(points: i32) -> String {
-    let whole = points / 10_000;
-    let rest = (points % 10_000).unsigned_abs();
-    if rest == 0 {
-        return whole.to_string();
-    }
-    let sign = if points < 0 && whole == 0 { widget_data::format::MINUS.to_string() } else { String::new() };
-    format!("{sign}{whole}.{}", format!("{rest:04}").trim_end_matches('0'))
+    let options = RationalOptions { max_decimals: MAX_DISPLAY_DECIMALS, ..RationalOptions::default() };
+    format_rational(i128::from(points), 10_000, options).expect("the breakthrough scale is positive")
 }
 
 fn facilities(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, owners: &[u32]) {
@@ -855,9 +866,6 @@ fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
     };
     let sheet = super::game_text::scoped(&content, || dashboard_base::entity_stats::entity_stats(&content.catalogue, kind, token));
     let mut rows = vec![TipRow::new(title, named(&handle.facts().names, token))];
-    if let Some(why) = &sheet.unavailable {
-        rows.push(TipRow::new(crate::missing::NOT_RECORDED, dash(why)));
-    }
     for stat in &sheet.stats {
         let label = runs_text(&stat.label);
         let value = runs_text(&stat.value);
@@ -865,10 +873,6 @@ fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
         if let Some(source) = &stat.source {
             rows.push(indented(TipRow::new(source.clone(), text(""))));
         }
-    }
-    if let Some((reason, _)) = sheet.refusals.iter().next() {
-        let count: usize = sheet.refusals.values().sum();
-        rows.push(TipRow::new(WITHHELD, TipValue::Partial { figure: count.to_string(), reason: why(reason) }));
     }
     Tooltip::new(title, Some(hour), rows, NOWHERE)
 }
@@ -886,4 +890,22 @@ fn runs_text(runs: &[GameRun]) -> String {
         .trim_end_matches(':')
         .trim()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use content_reader_military::special_projects::PrototypeOption;
+
+    #[test]
+    fn a_reward_option_is_named_by_its_name_then_its_description_and_otherwise_by_its_own_id_never_its_reward() {
+        let mut names = dataset::Names::default();
+        names.insert("sp_reward_option_named", "Push Through");
+        names.insert("sp_reward_option_careful_desc", "Proceed with care and lose less of the prototype.");
+        let option = |token: &str, name: Option<&str>, description: Option<&str>| PrototypeOption { token: token.to_owned(), name: name.map(str::to_owned), description: description.map(str::to_owned), ..PrototypeOption::default() };
+        assert_eq!(super::option_label(&names, &option("named", Some("sp_reward_option_named"), Some("sp_reward_option_careful_desc"))), "Push Through");
+        assert_eq!(super::option_label(&names, &option("careful", None, Some("sp_reward_option_careful_desc"))), "Proceed with care and lose less of the prototype.", "most options carry only a description in the game's text");
+        assert_eq!(super::option_label(&names, &option("sp_option_second", None, Some("sp_option_second_desc"))), "sp_option_second", "an option with no text of its own is told apart from its siblings by its recorded id");
+        assert_eq!(super::option_label(&names, &option("sp_option_third", Some("sp_unlocalised_name"), None)), "sp_option_third", "a name key with no text is told by the option's recorded id, never shown as a localisation key");
+        assert_eq!(super::option_label(&names, &option("sp_option_fourth", Some("sp_unlocalised_name"), Some("sp_unlocalised_desc"))), "sp_option_fourth");
+    }
 }

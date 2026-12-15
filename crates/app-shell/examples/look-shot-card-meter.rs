@@ -56,7 +56,7 @@ struct State {
     #[serde(default)]
     hover_x: Option<f32>,
     #[serde(default)]
-    pin: Option<usize>,
+    focus: Option<usize>,
     #[serde(default)]
     missing: bool,
     #[serde(default)]
@@ -283,7 +283,7 @@ fn shoot_card(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     let subject = Subject { subject: "this card".into(), things: "rows".into(), loading_label: None, pinned: true };
     let mut panel: Panel<Card> = Panel::new(frame(spec), subject, size);
     let built = card_model(spec, cfg, state.missing, state.empty)?;
-    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, why: None } } } else { Body::Picture });
+    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None } } } else { Body::Picture });
     panel.set_model(built, None);
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));
@@ -299,13 +299,12 @@ fn shoot_card(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     if let Some(at) = pointer {
         panel.pointer_move(&cx, at);
     }
-    if let Some(row) = state.pin {
+    if let Some(row) = state.focus {
         panel.focus(&cx, true);
         panel.key(&cx, Nav::Home, widget_core::Mods::default(), 0);
         for _ in 0..row {
             panel.key(&cx, Nav::Down, widget_core::Mods::default(), 0);
         }
-        panel.key(&cx, Nav::Pin, widget_core::Mods::default(), 0);
     }
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));
@@ -386,7 +385,7 @@ fn shoot_meter(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state
     let subject = Subject { subject: "these meters".into(), things: "meters".into(), loading_label: None, pinned: true };
     let mut panel: Panel<Meters> = Panel::new(frame(spec), subject, size);
     let built = meter_model(spec, cfg, state.missing, state.empty)?;
-    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, why: None } } } else { Body::Picture });
+    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None } } } else { Body::Picture });
     panel.set_model(built, None);
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));
@@ -402,13 +401,12 @@ fn shoot_meter(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state
     if let Some(at) = pointer {
         panel.pointer_move(&cx, at);
     }
-    if let Some(row) = state.pin {
+    if let Some(row) = state.focus {
         panel.focus(&cx, true);
         panel.key(&cx, Nav::Home, widget_core::Mods::default(), 0);
         for _ in 0..row {
             panel.key(&cx, Nav::Down, widget_core::Mods::default(), 0);
         }
-        panel.key(&cx, Nav::Pin, widget_core::Mods::default(), 0);
     }
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));

@@ -17,6 +17,7 @@ pub struct PlacedGlyph {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ShapedText {
     pub glyphs: Vec<PlacedGlyph>,
+    pub number: bool,
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,
@@ -76,10 +77,10 @@ impl Unrecorded {
 
     pub const fn spoken(self) -> &'static str {
         match self {
-            Self::Name => "name not recorded",
-            Self::Adjective => "adjective not recorded",
-            Self::Value => "value not recorded",
-            Self::Text => "text not recorded",
+            Self::Name => "name",
+            Self::Adjective => "adjective",
+            Self::Value => "value",
+            Self::Text => "text",
         }
     }
 
@@ -176,14 +177,14 @@ mod tests {
     use crate::{Color, GlyphId, Key, Node, Pill, PlacedGlyph, Point, Rect, Role, SceneBuilder, ShapedText};
 
     #[test]
-    fn a_text_reads_its_unrecorded_parts_and_says_them_in_words() {
+    fn a_text_reads_its_unrecorded_parts_and_says_them_by_kind() {
         assert_eq!(parts("Elect \u{2039}text\u{203a}"), [Part::Text("Elect "), Part::Unrecorded(Unrecorded::Text)]);
         assert_eq!(parts("\u{2039}adjective\u{203a}\u{2039}value\u{203a}"), [Part::Unrecorded(Unrecorded::Adjective), Part::Unrecorded(Unrecorded::Value)]);
         assert_eq!(parts("Vessin \u{2039}motto\u{203a} Day"), [Part::Text("Vessin \u{2039}motto\u{203a} Day")], "an angle-quoted word of no known kind is the game's own text");
         for kind in Unrecorded::ALL {
             assert_eq!(parts(kind.token()), [Part::Unrecorded(kind)]);
         }
-        assert_eq!(spoken("Eliminate \u{2039}name\u{203a} Guerrillas"), "Eliminate name not recorded Guerrillas");
+        assert_eq!(spoken("Eliminate \u{2039}name\u{203a} Guerrillas"), "Eliminate name Guerrillas");
         assert!(matches!(spoken("Eliminate Guerrillas"), std::borrow::Cow::Borrowed(_)), "a whole text is spoken as it is");
         let text = "Elect \u{2039}text\u{203a}!";
         assert_eq!(super::cuts(text), [0, 1, 2, 3, 4, 5, 6, 6 + Unrecorded::Text.token().len()], "a text is cut before or after a part, never inside it");
@@ -212,8 +213,8 @@ mod tests {
         let inks: Vec<u32> = records[1..].iter().map(|r| r.color).collect();
         assert_eq!(inks, [white.0, white.0, ink.0, ink.0], "the pill's glyphs take the quiet ink and the rest keep the text's");
         let node = &build.nodes[0].node;
-        assert_eq!(node.name, "Elect text not recorded", "a reader hears the part named as not recorded");
+        assert_eq!(node.name, "Elect text", "a reader hears the part by its kind, never that it is missing");
         let value = node.value.as_ref().expect("a value");
-        assert_eq!((value.printed.as_str(), value.spoken.as_str()), (said, "Elect text not recorded"));
+        assert_eq!((value.printed.as_str(), value.spoken.as_str()), (said, "Elect text"));
     }
 }

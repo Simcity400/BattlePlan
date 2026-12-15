@@ -10,7 +10,7 @@ use crate::command_power::{ABSENT, CEILING_PART, COMMAND_POWER, POINTS, VALUE_PA
 
 pub const MAXIMUM: OptionSpec = OptionSpec { name: "ceiling", label: "Maximum", kind: OptionKind::Toggle { default: true } };
 pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
-pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::decimals(0) };
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, chart::WINDOW, MAXIMUM, AREA, chart::END_LABELS, DECIMALS, chart::FROM, chart::TO, chart::LOG, chart::LINES_LEGEND, chart::HIDDEN];
 
 const BOTH_AREA: Parts = Parts { area: true, drawn: &[(VALUE_PART, Role::Primary), (CEILING_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };

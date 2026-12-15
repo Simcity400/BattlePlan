@@ -231,8 +231,12 @@ fn choosing_another_history_reopens_the_clock_and_keeps_the_hour_when_it_can() {
     let mut app = start();
     let role = open(&mut app, 0);
     app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    let (recording, current) = app.campaigns().shown().unwrap();
+    assert_eq!(app.history_destination(current), None);
+    let destination = app.history_destination(recording.branch(0).unwrap());
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     let sample = app.sample().unwrap();
+    assert_eq!(destination, Some(sample.hour()));
     assert_eq!((sample.branch, sample.hour()), (0, 0), "hour 130 is outside branch 0, so the clock starts it at its first hour");
     app.step(AppEvent::Playback(PlaybackEvent::Seek(40)));
     assert_eq!(app.step(AppEvent::Playback(PlaybackEvent::Seek(130))), Outcome::refuse(crate::playback::OUTSIDE_BRANCH));
@@ -264,14 +268,20 @@ fn a_finished_rename_lists_the_library_again_so_an_open_campaign_follows_its_fil
     let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
     app.step(AppEvent::Library(LibraryEvent::Listed { token, entries: vec![Entry { id: recording.id.clone(), path: path(0), name: recording.name.clone(), unread: None }] }));
     let rename = Job::Rename { recording: recording.id.clone(), path: path(0), name: "Plan Z".into() };
+    app.step(AppEvent::Note(crate::session::NoteEdit::Pin(recording.id.clone(), path(0), true)));
+    assert!(app.notes().value().pinned(&recording.id, &path(0)));
+    assert!(!app.notes().value().pinned(&recording.id, &path(1)), "another recording of the same campaign is a separate shortcut");
     let effects = app.step(AppEvent::Edits(EditsEvent::Do(rename.clone()))).effects();
     let [AppEffect::Edits(EditsEffect::Run { token, job })] = &effects[..] else { panic!("{effects:?}") };
     assert_eq!(*job, rename);
-    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: None }) })).effects();
+    let renamed = PathBuf::from("/recordings/Plan Z (2).battleplan");
+    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: None, renamed: Some(renamed.clone()) }) })).effects();
+    assert!(app.notes().value().pinned(&recording.id, &renamed), "the pin follows the actual destination chosen on disk");
+    assert!(!app.notes().value().pinned(&recording.id, &path(0)));
     assert!(matches!(&effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "the renamed file is found by listing the folder again: {effects:?}");
     let effects = app.step(AppEvent::Edits(EditsEvent::Do(Job::Flag { recording: recording.id, tag: Some("GER".into()) }))).effects();
     let [AppEffect::Edits(EditsEffect::Run { token, .. })] = &effects[..] else { panic!("{effects:?}") };
-    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: Some(Default::default()) }) })).effects();
+    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: Some(Default::default()), renamed: None }) })).effects();
     assert!(effects.is_empty(), "a flag change lists nothing: {effects:?}");
 }
 
@@ -839,23 +849,30 @@ fn an_imported_theme_opens_as_a_draft_and_cannot_take_a_built_in_name() {
 }
 
 #[test]
-fn a_stored_backdrop_image_becomes_the_backdrop_and_a_failed_store_is_named() {
+fn a_stored_backdrop_image_joins_the_library_becomes_the_chosen_ground_and_a_failed_store_is_named() {
     use crate::files::{failure, FilesEffect, FilesEvent, ImageUse, Job};
+    use crate::settings::{Backdrop, StoredImage};
     let mut app = start();
-    let job = Job::StoreImage { from: "sky.png".into(), use_for: ImageUse::Backdrop };
-    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job.clone()))).effects()[..] else { panic!() };
+    let job = |use_for| Job::StoreImage { from: "/pictures/sky.png".into(), use_for };
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job(ImageUse::Backdrop)))).effects()[..] else { panic!() };
     app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "Not an image.".into() }));
-    assert_eq!(failure(&job), "Couldn’t keep that image.");
+    assert_eq!(failure(&job(ImageUse::Backdrop)), "Couldn’t keep that image.");
     let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Retry)).effects()[..] else { panic!() };
-    let effects = app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() })).effects();
-    assert!(effects.is_empty(), "with no theme open the image is kept but not used: {effects:?}");
-    assert!(matches!(app.files().state(), crate::files::Files::Failed { why, .. } if why == crate::files::NO_THEME_OPEN));
-    app.step(AppEvent::Files(FilesEvent::Dismiss));
-    let draft = crate::look::built_in_theme(crate::look::built_in("lagoon").unwrap());
-    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: crate::settings::Half::Light }));
-    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job))).effects()[..] else { panic!() };
     app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() }));
-    assert_eq!(app.theme().draft().map(|theme| theme.style.backdrop.clone()), Some(crate::settings::Backdrop::Image("img-1".into())), "the image becomes the edited theme's backdrop");
+    assert_eq!(app.settings().value().backdrops, [StoredImage { name: "img-1".into(), label: "sky".into() }], "with no theme open the image is kept in the library, named by its file");
+    assert!(app.notices().about(&crate::notice::About::Fact("kept image img-1".into())).is_some(), "and the user is told it wasn't used");
+    let draft = crate::look::built_in_theme(crate::look::built_in("lagoon").unwrap());
+    let window = draft.style.backdrop.clone();
+    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: crate::settings::Half::Light }));
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job(ImageUse::MainBackdrop)))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-2".into() }));
+    let style = app.theme().draft().map(|theme| (theme.style.backdrop.clone(), theme.style.main.as_ref().map(|main| main.backdrop.clone()))).unwrap();
+    assert_eq!(style, (window, Some(Backdrop::Image("img-2".into()))), "an image asked for the main view becomes its own ground and leaves the window's alone");
+    assert_eq!(app.settings().value().backdrops.len(), 2);
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job(ImageUse::Backdrop)))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-2".into() }));
+    assert_eq!(app.theme().draft().map(|theme| theme.style.backdrop.clone()), Some(Backdrop::Image("img-2".into())), "the image becomes the window's backdrop too");
+    assert_eq!(app.settings().value().backdrops.len(), 2, "an image already in the library isn't listed twice");
 }
 
 #[test]
@@ -1079,8 +1096,17 @@ fn opening_a_replay_waits_for_the_detected_game_folders_before_creating_the_map(
 
 #[test]
 fn a_folder_setting_is_taken_only_after_its_check_and_a_refused_one_is_named_and_not_saved() {
+    use crate::map::{MapEffect, MapEvent, MapSurface};
     use crate::settings::Folders;
     let (mut app, _) = started(PathSyntax::Unix, Folders::default());
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let create = |effects: &[AppEffect]| effects.iter().find_map(|effect| match effect {
+        AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token),
+        _ => None,
+    });
+    let token = create(&opened).expect("opening the map");
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::NotCreated { token, why: "Game folder unavailable".into() }));
     let mut next = app.settings().value().clone();
     next.folders.user = Some(PathBuf::from("/data/parent"));
     let effects = app.step(AppEvent::Settings(next.clone())).effects();
@@ -1102,7 +1128,14 @@ fn a_folder_setting_is_taken_only_after_its_check_and_a_refused_one_is_named_and
     let stepped = app.step(AppEvent::Settings(next)).effects();
     let effects = checked(&mut app, stepped);
     assert_eq!(app.settings().value().folders.recordings, Some(PathBuf::from("/recordings")));
+    assert!(!app.notices().shown().iter().any(|notice| notice.text == why), "a successful folder check clears the last refusal");
     assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Settings(SaveEffect::Write { .. }))) && effects.iter().any(|effect| matches!(effect, AppEffect::Library(LibraryEffect::List { .. }))), "an accepted folder is saved and used: {effects:?}");
+    assert_eq!(app.map().kind(), "failed");
+    let mut next = app.settings().value().clone();
+    next.folders.game = Some("/games/hearts".into());
+    next.folders.user = Some("/docs/hearts".into());
+    let stepped = app.step(AppEvent::Settings(next)).effects();
+    assert!(create(&checked(&mut app, stepped)).is_some(), "the corrected paths reopen the failed map");
 }
 
 #[test]
@@ -1621,7 +1654,7 @@ fn an_undo_made_on_one_layout_cannot_write_into_the_layout_saved_from_it() {
     let token = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     app.step(AppEvent::Pages(PagesEvent::Back));
-    assert_eq!(app.pages().document().shown().label, crate::layout::NEW_PAGE);
+    assert_eq!(app.pages().label(app.pages().document().shown()), crate::layout::NEW_PAGE);
     assert_eq!(app.frames().kind(), "resting", "the undo belonged to the first layout");
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
     assert_eq!(app.pages().placements()[0].zoom, 100, "the new layout keeps its own settings");
@@ -1941,6 +1974,10 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let options = |app: &App| app.pages().placements().iter().find(|placement| placement.id == id).unwrap().options.clone();
     let held = |pairs: &[(&str, OptionValue)]| pairs.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect::<BTreeMap<_, _>>();
     let on = |value: &str| OptionValue::Choice(value.into());
+
+    let fresh = catalogue.placement(&score("race"), id, None).unwrap();
+    let switched = catalogue.changed(&fresh, Change::View(score("lines"))).unwrap();
+    assert_eq!(catalogue.reset_target(&switched).as_ref(), Some(&switched), "defaults held for another view give the user nothing to reset");
 
     set(&mut app, Change::Option("split".into(), OptionValue::Toggle(true)));
     set(&mut app, Change::Option("mode".into(), on("total")));
@@ -2329,7 +2366,7 @@ fn the_pop_out_open_over_a_dashboard_page_with_a_map_tile_leaves_the_tile_a_plat
 
 #[test]
 fn the_pop_out_closed_by_the_os_lost_with_its_monitor_or_across_a_device_loss_returns_or_keeps_the_one_map() {
-    use crate::map::{MapEvent, MapSurface, PopOutEffect, PopOutEvent, Shows};
+    use crate::map::{MapEffect, MapEvent, MapSurface, PopOutEffect, PopOutEvent, Shows};
     let mut app = start();
     open(&mut app, 0);
     let Some(token) = app.map().awaiting().first().copied() else { panic!("{:?}", app.map()) };
@@ -2338,11 +2375,13 @@ fn the_pop_out_closed_by_the_os_lost_with_its_monitor_or_across_a_device_loss_re
     window_made(&mut app, &popping);
     let os = app.step(AppEvent::PopOut(PopOutEvent::Close)).effects();
     assert!(os.iter().any(|e| matches!(e, AppEffect::PopOut(PopOutEffect::Drop { .. }))), "the window's own close button drops it: {os:?}");
+    assert!(os.contains(&AppEffect::Map(MapSurface::PopOut, MapEffect::PointerGone)), "the returned map forgets the pop-out hover without waiting for another mouse move: {os:?}");
     assert_eq!((app.map_place(), made_and_dropped(&os)), (Some(MapSurface::Page), (0, 0)));
     let popping = app.step(AppEvent::PopOut(PopOutEvent::Open)).effects();
     let window = window_made(&mut app, &popping);
     let lost = app.step(AppEvent::PopOut(PopOutEvent::Lost { token: window, why: "The window can’t be drawn any more.".into() })).effects();
     assert!(lost.iter().any(|e| matches!(e, AppEffect::PopOut(PopOutEffect::Drop { .. }))), "{lost:?}");
+    assert!(lost.contains(&AppEffect::Map(MapSurface::PopOut, MapEffect::PointerGone)));
     assert_eq!((app.popout().kind(), app.map_place(), made_and_dropped(&lost)), ("failed", Some(MapSurface::Page), (0, 0)), "the map comes home and the window's failure is shown there");
     assert_eq!(app.map_shows(MapSurface::Page), Shows::Live);
     let again = app.step(AppEvent::PopOut(PopOutEvent::Retry)).effects();

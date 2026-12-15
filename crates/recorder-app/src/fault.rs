@@ -70,11 +70,12 @@ pub enum Fix {
     Again,
     ChooseFolder,
     ShowFolder,
-    OpenBattlePlan,
+    BrowseUser,
     Refresh,
     ShowFiles,
     Dismiss,
     OpenSettings,
+    CheckForUpdates,
     Download,
     Restart,
     Switch,
@@ -84,13 +85,14 @@ impl Fix {
     pub fn label(self) -> &'static str {
         match self {
             Fix::Again => "Try Again",
-            Fix::ChooseFolder => "Change Folder",
+            Fix::ChooseFolder => "Choose Folder",
             Fix::ShowFolder => "Show Folder",
-            Fix::OpenBattlePlan => "Open BattlePlan",
+            Fix::BrowseUser => "Browse…",
             Fix::Refresh => "Refresh Recordings",
             Fix::ShowFiles => "Show Files",
             Fix::Dismiss => "Dismiss",
             Fix::OpenSettings => "Open Settings",
+            Fix::CheckForUpdates => "Check For Updates",
             Fix::Download => "Download",
             Fix::Restart => "Restart To Update",
             Fix::Switch => "Restart To Switch",
@@ -98,10 +100,18 @@ impl Fix {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    StoppedEarly,
+    HoursNotRecorded,
+    NotConnected,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub tone: Tone,
     pub title: String,
+    pub problem: Option<Problem>,
     pub quantity: Option<String>,
     pub fix: Option<Fix>,
     pub reason: Option<String>,
@@ -110,7 +120,15 @@ pub struct Notice {
 
 impl Notice {
     pub fn new(tone: Tone, title: impl Into<String>) -> Self {
-        Self { tone, title: title.into(), quantity: None, fix: None, reason: None, details: None }
+        Self { tone, title: title.into(), problem: None, quantity: None, fix: None, reason: None, details: None }
+    }
+
+    pub fn is(&self, problem: Problem) -> bool {
+        self.problem == Some(problem)
+    }
+
+    pub fn problem(self, problem: Problem) -> Self {
+        Self { problem: Some(problem), ..self }
     }
 
     pub fn failed(title: impl Into<String>) -> Self {

@@ -292,6 +292,16 @@ fn palette_neighbours_stay_apart_and_only_three_slots_may_touch() {
 }
 
 #[test]
+fn a_series_slot_keeps_its_hue_in_both_schemes() {
+    let [dark, light] = [Mode::Dark, Mode::Light].map(|mode| Theme::built_in(mode).series().colours().to_vec());
+    for (slot, (d, l)) in dark.iter().zip(&light).enumerate() {
+        let (a, b) = (d.srgb.oklch().h, l.srgb.oklch().h);
+        let turn = (a - b).rem_euclid(360.0).min((b - a).rem_euclid(360.0));
+        assert!(turn <= 12.0, "slot {slot} is hue {a:.0} in the dark scheme and {b:.0} in the light one");
+    }
+}
+
+#[test]
 fn a_palette_with_neighbours_too_alike_is_refused_by_name() {
     let mut series = APPROVED_DARK.series();
     series[5] = series[4];
@@ -1181,6 +1191,17 @@ fn glass_follows_widget_surfaces_and_chrome_glass_the_app_s_own() {
         assert_eq!(recipe(&chrome, surface), recipe(&plain, surface), "chrome glass leaves {surface:?} alone");
     }
 
+    let floating = at(Appearance { opacity: [91, 50, 81, 100], ..Appearance::REFERENCE });
+    assert_eq!(floating.materials, plain.materials);
+    assert_eq!(stronger.floating_materials, plain.floating_materials);
+    let menu = floating.floating_material(FloatingSurface::Menu);
+    let hover = floating.floating_material(FloatingSurface::Hover);
+    let popup = floating.floating_material(FloatingSurface::Popup);
+    let dialog = floating.floating_material(FloatingSurface::Dialog);
+    assert_eq!((menu.tint.alpha, hover.tint.alpha, popup.tint.alpha, dialog.tint.alpha), (0.91, 0.5, 0.81, 1.0));
+    assert_eq!((dialog.blur, dialog.flat_tint.alpha, dialog.window), (0.0, 1.0, [0.0, 1.0]));
+    assert!(hover.window[1] < menu.window[1] && hover.legible && menu.legible);
+
     let solid = at(Appearance { glass: 100.0, chrome_glass: 100.0, ..Appearance::REFERENCE });
     for surface in GlassSurface::ALL {
         let glass = recipe(&solid, surface);
@@ -1221,7 +1242,7 @@ fn the_corner_scale_scales_every_radius_role_but_a_round_one() {
             assert_eq!(double.material(surface).radius, double.radius.get(spec.radius), "the {surface:?} material follows the radius");
             assert_eq!(Material { radius: plain.material(surface).radius, ..double.material(surface) }, plain.material(surface), "radius changes nothing else in the {surface:?} material");
         }
-        assert_eq!(Tokens { radius: plain.radius, focus_ring: plain.focus_ring, appearance: plain.appearance, materials: plain.materials, ..double }, plain, "radius changes nothing else");
+        assert_eq!(Tokens { radius: plain.radius, focus_ring: plain.focus_ring, appearance: plain.appearance, materials: plain.materials, floating_materials: plain.floating_materials, ..double }, plain, "radius changes nothing else");
     }
 }
 
@@ -1318,6 +1339,10 @@ fn a_passing_joint_glass_request_is_preserved() {
     let base = Theme::dark();
     let mut colour = *base.colour();
     colour.surface_canvas = Colour::opaque(hex("#b0b0b0"));
+    colour.glass_chrome = Colour::new(hex("#0f1114"), 0.824);
+    colour.glass_chrome_flat = Colour::new(hex("#0f1114"), 0.97);
+    colour.fill_control_hover = Colour::new(hex("#f1f3f7"), 0.08);
+    colour.text_tertiary = Colour::opaque(hex("#a3b0bd"));
     let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.3)];
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
@@ -1356,6 +1381,26 @@ fn spring_step_preserves_zero_dt_and_lands_after_complete_decay() {
     assert_eq!(Spring::settling_in(0.4).step(moving, -3.0, 0.0), moving);
     let decayed = Spring::settling_in(1e-37).step(Follower { position: 0.0, velocity: 0.0 }, 40.0, 1.0 / 60.0);
     assert_eq!(decayed, Follower { position: 40.0, velocity: 0.0 }, "a spring that has fully decayed is on its target");
+    for target in [896.0_f32, 33_554.5, -1_024.25, 0.5] {
+        let short = Follower { position: f32::from_bits(target.to_bits() - 1), velocity: 0.0 };
+        let mut f = short;
+        for _ in 0..600 {
+            f = Spring::settling_in(0.4).step(f, target, 1.0 / 60.0);
+        }
+        assert_eq!(f, Follower { position: target, velocity: 0.0 }, "a spring one float short of {target} lands on it rather than resting a float away for ever");
+    }
+    let starting = Spring::settling_in(0.4).step(Follower { position: 240.0, velocity: 0.0 }, 816.0, 1e-7);
+    assert_eq!(starting.position, 240.0, "a step too short to show leaves a starting spring where it was");
+    assert!(starting.velocity > 0.0, "and gathers speed rather than jumping to its target: {starting:?}");
+    for settle in [0.12_f32, 0.2, 0.3, 0.4, 0.6] {
+        for (from, target) in [(240.0_f32, 816.0_f32), (0.0, 896.0), (816.0, 240.0), (-3.0, 1.0), (1.0, 0.0), (12_000.0, 33_554.5)] {
+            let mut f = Follower { position: from, velocity: 0.0 };
+            for _ in 0..1_200 {
+                f = Spring::settling_in(settle).step(f, target, 1.0 / 60.0);
+            }
+            assert_eq!(f, Follower { position: target, velocity: 0.0 }, "a spring from {from} to {target} over {settle}s lands rather than parking where the float grid holds it");
+        }
+    }
 }
 
 #[test]
@@ -1429,7 +1474,8 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
         let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
         assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
         match canvas {
-            "#1e1e2e" | "#202020" | "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
+            "#1e1e2e" | "#202020" => assert!(matches!(err, ThemeError::MarkRoleBelowGate { ratio, min, .. } if ratio < min), "{canvas}: {err}"),
+            "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
             "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
             _ => unreachable!(),
         }

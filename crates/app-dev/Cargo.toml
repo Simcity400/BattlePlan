@@ -87,6 +87,7 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-syn = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
 viewer-playback = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }

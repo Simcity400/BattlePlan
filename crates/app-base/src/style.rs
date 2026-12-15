@@ -7,15 +7,53 @@ use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens, TypeFamily};
 pub use chrome_controls::style::{chrome_fill, egui_style, paint, text_format, visuals};
 pub use chrome_controls::text::{colour, family_name, font_id, font_of, rich_text, styled_text};
 
-pub fn backdrop_veil(contrast: u8, glass: u8) -> f32 {
-    let along = |value: u8, range: std::ops::RangeInclusive<u8>| f32::from(value.clamp(*range.start(), *range.end()) - range.start()) / f32::from((range.end() - range.start()).max(1));
-    chrome_controls::style::backdrop_veil(f32::midpoint(along(contrast, app_state::look::CONTRAST), along(glass, app_state::look::GLASS)))
+pub fn backdrop_image(ground: &app_state::settings::Ground, pixels: &[crate::theme_file::Pixels], pixels_per_point: f32) -> Option<scene_render::BackdropImage> {
+    let app_state::settings::Backdrop::Image(name) = &ground.backdrop else { return None };
+    pixels.iter().find(|held| held.name == *name).map(|held| scene_render::BackdropImage {
+        name: held.name.clone(),
+        size: held.size,
+        rgba: Arc::clone(&held.rgba),
+        dim: app_state::look::dim_share(ground.image.dim),
+        blur: f32::from(ground.image.blur) * pixels_per_point,
+    })
 }
 
-pub fn backdrop_image(theme: &app_state::settings::Theme, mode: Mode, pixels: Option<&crate::theme_file::Pixels>) -> Option<scene_render::BackdropImage> {
-    let app_state::settings::Backdrop::Image(name) = &theme.style.backdrop else { return None };
-    let half = theme.half(if mode == Mode::Dark { app_state::settings::Half::Dark } else { app_state::settings::Half::Light });
-    pixels.filter(|held| held.name == *name).map(|held| scene_render::BackdropImage { name: held.name.clone(), size: held.size, rgba: Arc::clone(&held.rgba), veil: backdrop_veil(half.contrast, theme.style.glass) })
+fn lit(ground: &app_state::settings::Ground) -> bool {
+    ground.backdrop == app_state::settings::Backdrop::Ambient
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageGround {
+    pub lit: bool,
+    pub image: Option<scene_render::BackdropImage>,
+}
+
+impl Default for PageGround {
+    fn default() -> Self {
+        Self { lit: true, image: None }
+    }
+}
+
+impl PageGround {
+    pub fn of(ground: &app_state::settings::Ground, pixels: &[crate::theme_file::Pixels]) -> Self {
+        Self { lit: lit(ground), image: backdrop_image(ground, pixels, 1.0) }
+    }
+
+    pub fn spec(&self, tokens: &Tokens, pixels_per_point: f32) -> scene_render::BackdropSpec {
+        let mut spec = scene_render::BackdropSpec::ambient(&tokens.backdrop_lit(true), tokens.glass_saturation);
+        spec.lit = self.lit;
+        spec.image = self.image.clone().map(|image| scene_render::BackdropImage { blur: image.blur * pixels_per_point, ..image });
+        spec
+    }
+}
+
+pub fn backdrop(tokens: &Tokens, ground: &app_state::settings::Ground, pixels: &[crate::theme_file::Pixels], pixels_per_point: f32) -> scene_render::BackdropSpec {
+    PageGround::of(ground, pixels).spec(tokens, pixels_per_point)
+}
+
+pub fn with_main(mut spec: scene_render::BackdropSpec, theme: &app_state::settings::Theme, pixels: &[crate::theme_file::Pixels], rect: Option<scene_marks::Rect>, pixels_per_point: f32) -> scene_render::BackdropSpec {
+    spec.main = theme.style.main.as_ref().zip(rect).map(|(main, rect)| scene_render::MainGround { rect: [rect.x0, rect.y0, rect.x1, rect.y1], lit: lit(main), image: backdrop_image(main, pixels, pixels_per_point) });
+    spec
 }
 
 pub fn divider(box_px: scene_marks::Rect, hairline: f32) -> scene_marks::Rect {
@@ -25,15 +63,6 @@ pub fn divider(box_px: scene_marks::Rect, hairline: f32) -> scene_marks::Rect {
     } else {
         scene_marks::Rect::new(x1 - hairline, box_px.y0.round(), x1, y1)
     }
-}
-
-pub fn backdrop(tokens: &Tokens,image: Option<scene_render::BackdropImage>) -> scene_render::BackdropSpec {
-    let mut spec = app_capture::look(tokens).backdrop;
-    if tokens.appearance.backdrop == scene_style::BackdropStyle::Solid {
-        spec.lights.clear();
-    }
-    spec.image = image;
-    spec
 }
 
 pub fn fonts() -> egui::FontDefinitions {
@@ -97,6 +126,7 @@ pub fn fonts_for(families: &scene_text::Families, catalogue: Option<&scene_text:
     for family in [TypeFamily::Diagnostics, TypeFamily::Figures] {
         fonts.families.insert(FontFamily::Name(family_name(family).into()), lead(&chosen[family.index()], mono));
     }
+    chrome_controls::text::last_resort_fonts(&mut fonts, scene_text::cjk_faces_ready().unwrap_or_default().iter().map(|face| (face.name.as_str(), (*face.data).as_ref(), face.index)));
     fonts
 }
 
@@ -111,20 +141,25 @@ pub fn typography(settings: &Settings, families: &scene_text::Families) -> scene
 }
 
 pub fn theme_mode(settings: &Settings, system_dark: bool) -> Mode {
-    match settings.appearance.scheme {
+    let wanted = match settings.appearance.scheme {
         app_state::settings::Scheme::Light => Mode::Light,
         app_state::settings::Scheme::Dark => Mode::Dark,
         app_state::settings::Scheme::System if system_dark => Mode::Dark,
         app_state::settings::Scheme::System => Mode::Light,
-    }
+    };
+    app_state::look::shown_mode(settings, wanted)
+}
+
+fn chosen_by(theme: Theme, settings: &Settings) -> Theme {
+    theme.with_smooth_numbers(settings.appearance.smooth_numbers).with_raw_recorded(settings.appearance.country_colours == app_state::settings::CountryColours::Raw)
 }
 
 pub fn built_in(settings: &Settings, mode: Mode) -> Theme {
-    app_state::look::fallback(mode, settings.appearance.chart_motion)
+    chosen_by(app_state::look::fallback(mode, settings.appearance.chart_motion), settings)
 }
 
 pub fn theme(settings: &Settings, mode: Mode) -> Result<Theme, String> {
-    app_state::look::resolve(settings, mode)
+    app_state::look::resolve(settings, mode).map(|theme| chosen_by(theme, settings))
 }
 
 pub fn reduced(settings: &Settings, system_reduced: bool) -> bool {
@@ -214,18 +249,6 @@ mod tests {
             let id = egui::FontId::new(12.0, family.clone());
             assert!(ctx.fonts_mut(|f| f.has_glyphs(&id, "German Reich \u{2192} Greater Italy \u{203a} \u{2265}")), "{family:?} draws the pair arrow in hover cards");
         }
-    }
-
-    #[test]
-    fn an_image_backdrop_is_veiled_more_as_contrast_and_glass_rise() {
-        let c = FamilyStyles::at(Scale::new(1.0).expect("a unit scale")).chrome;
-        let (low, high) = (*app_state::look::CONTRAST.start(), *app_state::look::CONTRAST.end());
-        let (clear, frosted) = (*app_state::look::GLASS.start(), *app_state::look::GLASS.end());
-        assert_eq!(backdrop_veil(low, clear), c.backdrop_image_veil_min_opacity);
-        assert_eq!(backdrop_veil(high, frosted), c.backdrop_image_veil_max_opacity);
-        let reference = backdrop_veil(app_state::look::REFERENCE_CONTRAST, 78);
-        assert!(c.backdrop_image_veil_min_opacity < reference && reference < c.backdrop_image_veil_max_opacity, "{reference}");
-        assert!(backdrop_veil(high, clear) > backdrop_veil(low, clear) && backdrop_veil(low, frosted) > backdrop_veil(low, clear));
     }
 
     #[test]

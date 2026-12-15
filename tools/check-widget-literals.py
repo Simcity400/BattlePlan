@@ -32,7 +32,7 @@ Controls come from one kit: scene-controls draws their faces without egui, chrom
 focus, access, density and the egui painters, and its retained adapter is crates/app-ui/src/menu/
 controls.rs (KIT names it, its painter and the module that declares its marks). In the app's UI
 crates (CONTROL_CRATES), outside tests and outside the kit, the gate counts per file: an egui
-control constructor (checkbox, radio, slider, combo box, selectable label), a retained control
+control constructor (button, checkbox, radio, slider, combo box, selectable label), a retained control
 look or mark (`Look::Row`, `Look::Segment`, `Kind::Switch {`...), and a read of a control's own
 size token (`field_height`, `switch_width`, `popover_action_size`...), which is how an ad-hoc
 row or control sizes itself; sizes come from the kit's metrics (scene_controls::metrics). Every
@@ -83,8 +83,13 @@ KIT = {
 }
 CONTROL_CRATES = ("app-ui", "app-base", "app-shell", "app-details", "app-details-ui", "recorder-app")
 CONTROL_HELP = "draw it with the controls kit (scene-controls and chrome-controls, or the retained adapter in crates/app-ui/src/menu/controls.rs)"
-CONTROL_CALL = re.compile(r"\bui\.(?:checkbox|radio|radio_value|selectable_label|selectable_value|toggle_value)\s*\(|\begui::(?:Checkbox|RadioButton|Slider|ComboBox|DragValue|SelectableLabel)\b|\begui::Button::selectable\b")
-CONTROL_LOOK = re.compile(r"\bLook::(?:Row|Button|Segment|Ghost|Field|Refused|Slider|Search|Nav|Swatch)\b|\b(?:Kind|Mark)::(?:Switch|Thumb)\s*\{")
+CONTROL_CALL = re.compile(
+    r"\bui\.(?:button|small_button|menu_button|checkbox|radio|radio_value|selectable_label|selectable_value|toggle_value)\s*\("
+    r"|\begui::(?:Checkbox|RadioButton|Slider|ComboBox|DragValue|SelectableLabel)\b"
+    r"|\begui::Button::(?:new|selectable|image|image_and_text)\b"
+)
+FLOATING_PLATE = re.compile(r"\bRectStyle::fill\(\s*(?:[\w.]+\.)?ink\(\s*[\w.]+\.overlay_plate\b|\bchrome_controls::menu::plate\s*\(")
+CONTROL_LOOK = re.compile(r"\bLook::(?:Row|Button|Segment|Ghost|Field|Refused|Slider|Search|Nav|NavItem|Swatch)\b|\b(?:Kind|Mark)::(?:Switch|Thumb)\s*\{")
 CONTROL_SIZE = re.compile(
     r"\.(?:field_height|field_pad_x|button_small_height|button_small_pad_x|switch_width|switch_height|switch_knob_size|switch_knob_inset"
     r"|segment_height|segment_track_pad|settings_row_min_height|settings_row_tight_height|widget_settings_row_height"
@@ -97,7 +102,7 @@ def control_findings(text):
     code = mask_rust(text)
     skip = test_spans(code)
     found = []
-    for pattern, kind in ((CONTROL_CALL, "egui control"), (CONTROL_LOOK, "control look"), (CONTROL_SIZE, "control size")):
+    for pattern, kind in ((CONTROL_CALL, "egui control"), (CONTROL_LOOK, "control look"), (CONTROL_SIZE, "control size"), (FLOATING_PLATE, "floating plate")):
         for m in pattern.finditer(code):
             if any(a <= m.start() < b for a, b in skip):
                 continue

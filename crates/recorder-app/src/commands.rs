@@ -115,6 +115,7 @@ pub fn recorder_settings() -> Result<SettingsView, Fault> {
 pub struct SettingsPatch {
     pub record_every_campaign: Option<bool>,
     pub auto_save: Option<bool>,
+    pub show_after_save: Option<bool>,
     pub start_with_windows: Option<bool>,
     pub start_with_replay: Option<bool>,
 }
@@ -131,6 +132,7 @@ pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<Set
             };
             set(&mut settings.record_every_campaign, patch.record_every_campaign);
             set(&mut settings.auto_save, patch.auto_save);
+            set(&mut settings.show_after_save, patch.show_after_save);
             set(&mut settings.start_with_replay, patch.start_with_replay);
         })
     })?;
@@ -162,6 +164,25 @@ pub fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, ne
 
 pub type Pick<'a> = &'a dyn Fn(&str, &Path) -> Option<PathBuf>;
 
+pub fn choose_user_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, Fault> {
+    let (folders, _, _) = shared_folders();
+    let current = folders.user.or_else(|| recorder::controller::resolve_user_directory().ok()).unwrap_or_default();
+    let Some(folder) = pick("Choose the Hearts of Iron IV Paradox user folder", &current) else {
+        return Ok(None);
+    };
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err(Fault::new(Cause::Missing, folder.display().to_string()));
+    }
+    let store = Store::process().map_err(|error| Fault::new(Cause::Unknown, error.to_string()))?;
+    let receipt = host.recorder().admit(What::Change)?;
+    let applied = receipt.carry(|| store.change(|shared| {
+        shared.user = Some(folder);
+        Ok(())
+    })).map_err(|error| path_fault(&error, &store.path))?;
+    host.recorder().settings_changed();
+    Ok(Some(SettingsView { warning: applied.warning, ..recorder_settings()? }))
+}
+
 pub fn choose_recordings_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, Fault> {
     let (folders, default, _) = shared_folders();
     let current = folders.effective_recordings(&default);
@@ -171,6 +192,7 @@ pub fn choose_recordings_folder(host: &Host, pick: Pick<'_>) -> Result<Option<Se
     let store = Store::process().map_err(|error| Fault::new(Cause::Unknown, error.to_string()))?;
     let receipt = host.recorder().admit(What::Change)?;
     let applied = receipt.carry(|| store.choose_recordings(folder)).map_err(|error| Fault::io(&error, format!("{}: {error}", store.path.display())))?;
+    host.recorder().settings_changed();
     recordings_changed(host);
     let view = recorder_settings()?;
     Ok(Some(SettingsView { warning: applied.warning, ..view }))

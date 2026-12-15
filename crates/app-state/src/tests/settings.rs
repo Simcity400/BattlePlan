@@ -7,7 +7,7 @@ fn theme(id: &str, name: &str, accent: &str) -> Theme {
     let mut theme = crate::look::built_in_theme(crate::look::reference());
     theme.id = id.into();
     theme.name = name.into();
-    theme.dark.accent = accent.into();
+    theme.dark.as_deref_mut().unwrap().accent = accent.into();
     theme
 }
 
@@ -21,6 +21,12 @@ fn settings(n: u32) -> Settings {
 #[test]
 fn settings_round_trip_and_refuse_an_unknown_version() {
     let mut value = Settings::default().with_theme(theme("dusk", "Dusk", "#ff8800"), None);
+    assert!(value.map.muted, "the map starts silent");
+    value.map.muted = false;
+    let saved = serde_json::to_string(&crate::document::Stored(value.clone())).unwrap();
+    let older = saved.replacen("\"muted\":false,", "", 1);
+    let read: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
+    assert!(read.0.map.muted, "a settings file with no audio preference starts silent");
     value.folders.game = Some("game".into());
     super::document::unknown_version_is_refused_by_name(value);
 }
@@ -40,10 +46,12 @@ fn the_recordings_and_user_folders_live_in_the_shared_store_and_leave_the_settin
 fn a_settings_document_holding_dropped_appearance_fields_restores_without_them() {
     let value = Settings::default();
     let text = serde_json::to_string(&crate::document::Stored(value.clone())).unwrap();
-    let old = text.replacen("\"chart_motion\":", "\"header_flag\":\"Large\",\"country_colours\":\"Fixed\",\"chart_motion\":", 1);
+    let old = text.replacen("\"smooth_numbers\":true,", "\"header_flag\":\"Large\",", 1);
     assert_ne!(old, text);
     let restored: crate::document::Stored<Settings> = serde_json::from_str(&old).unwrap();
     assert_eq!(restored.0, value);
+    let earlier = |stored: &str| serde_json::from_str::<crate::document::Stored<Settings>>(&text.replacen("\"country_colours\":\"Fixed\"", &format!("\"country_colours\":\"{stored}\""), 1)).unwrap().0.appearance.country_colours;
+    assert_eq!((earlier("Fixed"), earlier("Raw")), (crate::settings::CountryColours::Adjusted, crate::settings::CountryColours::Raw), "a choice earlier builds saved reads as the choice it was");
 }
 
 #[test]
@@ -164,27 +172,63 @@ fn the_theme_editor_holds_one_draft_and_saves_only_a_change() {
 }
 
 #[test]
+fn removing_the_edited_variant_moves_to_the_other_and_a_theme_keeps_at_least_one() {
+    use crate::document::Document;
+    use crate::settings::{no_variant, NO_VARIANT};
+    let mut editor = ThemeEditor::Closed;
+    let both = theme("dusk", "Dusk", "#111111");
+    editor.step(ThemeEvent::Begin { base: Some(both.clone()), draft: both.clone(), half: Half::Light });
+    let dark_only = both.with_half(Half::Light, None);
+    assert!(editor.step(ThemeEvent::Edit(dark_only.clone())).applied());
+    assert_eq!(editor.half(), Some(Half::Dark), "with its light variant gone the editor edits the dark one");
+    assert_eq!(editor.step(ThemeEvent::Half(Half::Light)), Outcome::refuse(no_variant(Half::Light)), "a variant the theme lacks can't be edited until it is added");
+    assert_eq!(editor.step(ThemeEvent::Edit(dark_only.with_half(Half::Dark, None))), Outcome::refuse(NO_VARIANT));
+    assert_eq!(editor.step(ThemeEvent::Save).effects(), [ThemeEffect::Save { theme: dark_only.clone(), replacing: Some("dusk".into()) }]);
+    let mut opened = ThemeEditor::Closed;
+    opened.step(ThemeEvent::Begin { base: None, draft: dark_only.clone(), half: Half::Light });
+    assert_eq!(opened.half(), Some(Half::Dark), "a one-variant theme opens on the variant it has");
+    let saved = Settings::default().with_theme(dark_only.clone(), None);
+    assert_eq!(saved.check(), Ok(()));
+    assert_eq!(Settings::default().with_theme(dark_only.with_half(Half::Dark, None), None).check().unwrap_err().0, format!("The theme “Dusk”: {NO_VARIANT}"));
+    let chosen = Settings { appearance: crate::settings::Appearance { theme: "dusk".into(), ..saved.appearance.clone() }, ..saved };
+    assert_eq!(crate::look::shown_mode(&chosen, scene_style::Mode::Light), scene_style::Mode::Dark, "a dark-only theme keeps the app dark whatever the scheme");
+    let text = serde_json::to_string(&crate::document::Stored(chosen.clone())).unwrap();
+    assert!(!text.contains("\"light\""), "a missing variant isn't written: {text}");
+    assert_eq!(serde_json::from_str::<crate::document::Stored<Settings>>(&text).unwrap().0, chosen);
+}
+
+#[test]
 fn a_theme_s_style_round_trips_and_is_refused_by_name_outside_what_the_app_draws() {
     use crate::document::{Document, Stored};
-    use crate::settings::{Backdrop, Corner, CornerRole, Panels, Pattern};
+    use crate::settings::{Backdrop, Corner, CornerRole, Panels, Pattern, SurfaceOpacity};
     let mut atlas = crate::look::built_in_theme(crate::look::built_in("atlas").unwrap());
     atlas.id = "theme-1".into();
     atlas.name = "Atlas Copy".into();
     atlas.style.backdrop = Backdrop::Image("abc.png".into());
-    atlas.dark.colours.insert("negative".into(), "rgba(200,40,40,0.9)".into());
-    atlas.light.series.insert(19, "#123456".into());
+    atlas.style.opacity = SurfaceOpacity { menus: 93, hovers: 50, popups: 75, dialogs: 100 };
+    atlas.dark.as_deref_mut().unwrap().colours.insert("negative".into(), "rgba(200,40,40,0.9)".into());
+    atlas.light.as_deref_mut().unwrap().series.insert(19, "#123456".into());
     assert_eq!((atlas.style.pattern, atlas.style.panels, atlas.style.fonts.titles.as_str()), (Pattern::Contours, Panels::Flat, "Fraunces"));
     let value = Settings::default().with_theme(atlas.clone(), None);
     let text = serde_json::to_string(&Stored(value.clone())).unwrap();
     assert_eq!(serde_json::from_str::<Stored<Settings>>(&text).unwrap().0, value);
+    let mut older = serde_json::to_value(&atlas.style).unwrap();
+    older.as_object_mut().unwrap().remove("opacity");
+    let style: crate::settings::ThemeStyle = serde_json::from_value(older).unwrap();
+    assert_eq!(style.opacity, SurfaceOpacity::default());
     let refused = |edit: &dyn Fn(&mut Theme)| {
         let mut bad = atlas.clone();
         edit(&mut bad);
         Settings::default().with_theme(bad, None).check().unwrap_err().0
     };
     assert_eq!(refused(&|theme| theme.style.glass = 20), "The theme “Atlas Copy”: glass runs from 40 to 100");
+    assert_eq!(refused(&|theme| theme.style.opacity.hovers = 49), "The theme “Atlas Copy”: hover opacity runs from 50% to 100%");
+    assert_eq!(refused(&|theme| theme.style.opacity.dialogs = 101), "The theme “Atlas Copy”: dialog opacity runs from 50% to 100%");
     assert_eq!(refused(&|theme| theme.style.corners.scale = 201), "The theme “Atlas Copy”: the corner scale runs from 0% to 200%");
     assert_eq!(refused(&|theme| theme.style.corners = theme.style.corners.with(CornerRole::Chip, Corner::Points(29))), "The theme “Atlas Copy”: Chips And Buttons corners run from 0 to 28 points, or round");
+    assert_eq!(refused(&|theme| theme.style.image.dim = 91), "The theme “Atlas Copy”: the backdrop image dim runs from 0% to 90%");
+    assert_eq!(refused(&|theme| theme.style.main = Some(crate::settings::Ground { backdrop: Backdrop::Image("../outside.png".into()), image: Default::default() })), "The theme “Atlas Copy”: the main view’s backdrop image “../outside.png” isn’t one BattlePlan stored");
+    assert_eq!(refused(&|theme| theme.style.main = Some(crate::settings::Ground { backdrop: Backdrop::Solid, image: crate::settings::ImageLook { dim: 10, blur: 41 } })), "The theme “Atlas Copy”: the main view’s backdrop image blur runs from 0 to 40 px");
     assert_eq!(value.without_theme("theme-1").themes, Vec::new());
     let chosen = Settings { appearance: crate::settings::Appearance { theme: "theme-1".into(), ..value.appearance.clone() }, ..value };
     assert_eq!(chosen.without_theme("theme-1").appearance.theme, crate::settings::DEFAULT_THEME, "deleting the chosen theme goes back to BattlePlan");

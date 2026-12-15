@@ -82,7 +82,9 @@ pub struct WindowSided {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Presentation {
     pub title: Option<String>,
+    pub short: Option<String>,
     pub icon: Option<widget_core::Art>,
+    pub icon_ink: Option<scene_marks::Color>,
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
     pub measure: Option<String>,
@@ -90,17 +92,20 @@ pub struct Presentation {
     pub zoom: u16,
     pub editing: bool,
     pub time_static: bool,
+    pub footers: bool,
     pub table: Option<widget_models::table::Saved>,
     pub exported: Option<widget_core::Exported>,
     pub expand: Option<widget_core::Expand>,
     pub expand_key: Option<String>,
-    pub expand_note: Option<String>,
     pub counted: Option<widget_core::frame::Scope>,
     pub campaign: Option<String>,
     pub root: Vec<String>,
     pub drill: Vec<String>,
     pub folded: Vec<String>,
     pub pane: bool,
+    pub over_time: Option<&'static str>,
+    pub dated: bool,
+    pub room: Option<u32>,
 }
 
 impl Presentation {
@@ -110,6 +115,7 @@ impl Presentation {
 }
 
 pub const DETACHED_JOBS: usize = 2;
+pub const KEPT_JOBS: usize = 2 * DETACHED_JOBS;
 const INLINE_BUDGET_NS: u64 = 400_000;
 
 #[derive(Clone, Copy, Debug)]
@@ -136,7 +142,7 @@ impl Cost {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false }
+        Self { title: None, short: None, icon: None, icon_ink: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
     }
 }
 
@@ -159,11 +165,19 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
-    fn companion_room(&self, _gap: f32) -> Option<widget_core::natural::Reserve> {
+    fn plate(&self, _room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
         None
     }
 
-    fn set_reserve(&mut self, _reserve: Option<widget_core::natural::Reserve>) {}
+    fn set_plate(&mut self, _plate: Option<widget_core::natural::Plate>) {}
+
+    fn says_nothing(&self) -> bool {
+        false
+    }
+
+    fn rows_in(&self) -> Option<u32> {
+        None
+    }
 
     fn band(&self) -> Option<Rect> {
         None
@@ -223,9 +237,11 @@ pub trait Hosted: Send {
 
     fn settled(&self, decision: &Decision) -> bool;
 
-    fn late(&mut self, frames: u64) -> bool;
-
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool;
+
+    fn style_stale(&self, _cx: &Ctx<'_>) -> bool {
+        false
+    }
 
     fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted>;
 
@@ -285,6 +301,10 @@ pub trait Hosted: Send {
 
     fn table_saved(&self) -> Option<widget_models::table::Saved> {
         None
+    }
+
+    fn column_resize_cursor(&self) -> bool {
+        false
     }
 
     fn hovered_table_detail(&self) -> Option<(std::sync::Arc<str>, std::sync::Arc<str>, u64, Option<i32>)> {

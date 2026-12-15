@@ -2,16 +2,16 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::fixed::{Fixed, Ratio};
-use crate::missing::{BUSY, DASH, NOT_RECORDED};
+use crate::missing::{BUSY, BLANK_VALUE};
 use crate::value::{Reason, TextValue, Value};
 
-pub const NOT_APPLICABLE_LABEL: &str = "None";
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
-pub const NOT_APPLICABLE_SPOKEN: &str = NOT_APPLICABLE_LABEL;
-pub const AT_LEAST: &str = "At least";
+pub const AT_LEAST: &str = "+";
 pub const MINUS: char = '\u{2212}';
 pub const DEFAULT_PERCENT_DECIMALS: u8 = 1;
+pub const MAX_DISPLAY_DECIMALS: u8 = 2;
+pub const PERCENT_SIGN: &str = "%";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FormatError {
@@ -106,6 +106,29 @@ pub enum Format {
     Number(NumberFormat),
 }
 
+pub const PERCENT_POINTS: f64 = 100.0;
+const RATIO_PADDED_BELOW: i128 = 1_000;
+
+impl Format {
+    pub fn full(&self) -> Option<Fixed> {
+        match self {
+            Format::Share => Some(Fixed::integer(1)),
+            Format::Progress | Format::RecordedPercent(_) | Format::WholePercent | Format::Percent2 => Some(Fixed::integer(100)),
+            Format::Number(n) if n.percent == Percent::Fraction => Some(Fixed::integer(1)),
+            Format::Number(n) if n.percent == Percent::Points => Some(Fixed::integer(100)),
+            _ => None,
+        }
+    }
+
+    pub fn is_percent(&self) -> bool {
+        match self {
+            Format::Percent2 | Format::Progress | Format::RecordedPercent(_) | Format::Share | Format::WholePercent => true,
+            Format::Number(number) => number.percent != Percent::No,
+            Format::Integer | Format::Decimal1 | Format::Amount | Format::Width | Format::ClockSeconds | Format::Date => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FormatOptions<'a> {
     pub figure: Option<&'a str>,
@@ -149,8 +172,6 @@ pub struct Formatted {
     pub unabbreviated: String,
     pub exact: String,
     pub spoken: String,
-    pub reason: Option<Reason>,
-    pub at_least: bool,
 }
 
 impl Formatted {
@@ -219,10 +240,7 @@ impl Decimal {
             let (whole, fraction) = padded.split_at(padded.len() - scale);
             (whole.to_owned(), fraction.to_owned())
         };
-        let mut fraction: String = fraction.chars().take(decimals).collect();
-        while fraction.len() < decimals {
-            fraction.push('0');
-        }
+        let fraction = fraction.chars().take(decimals).collect();
         Cut {
             negative: self.negative,
             zero,
@@ -232,12 +250,15 @@ impl Decimal {
     }
 
     fn whole_digits(&self) -> usize {
-        let cut = self.cut(0);
-        if cut.whole == "0" { 0 } else { cut.whole.len() }
+        if self.digits == "0" { 0 } else { self.digits.len().saturating_add_signed(-(self.scale as isize)) }
+    }
+
+    fn display_decimals(&self, requested: u8) -> usize {
+        if self.whole_digits() > 3 { 0 } else { usize::from(requested.min(MAX_DISPLAY_DECIMALS)) }
     }
 }
 
-fn group(digits: &str) -> String {
+fn group_digits(digits: &str) -> String {
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, c) in digits.chars().enumerate() {
         if at > 0 && (digits.len() - at) % 3 == 0 {
@@ -246,6 +267,56 @@ fn group(digits: &str) -> String {
         out.push(c);
     }
     out
+}
+
+pub fn grouped(n: impl Into<u128>) -> String {
+    group_digits(&n.into().to_string())
+}
+
+pub fn grouped_signed(n: impl Into<i128>) -> String {
+    let n = n.into();
+    let digits = grouped(n.unsigned_abs());
+    if n < 0 { format!("{MINUS}{digits}") } else { digits }
+}
+
+fn figure_key(text: &str) -> Option<String> {
+    let text = text.trim();
+    let digits = text.strip_prefix(['+', '-', MINUS]).unwrap_or(text);
+    let sign = &text[..text.len() - digits.len()];
+    let number = digits.find(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.')).map_or(digits, |end| &digits[..end]);
+    let unit = &digits[number.len()..];
+    if !number.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let plain: String = number.chars().filter(|c| *c != ',').collect();
+    let plain = if plain.contains('.') { plain.trim_end_matches('0').trim_end_matches('.') } else { &plain };
+    Some(format!("{sign}{plain}{unit}"))
+}
+
+pub fn same_figure(a: &str, b: &str) -> bool {
+    a == b || figure_key(a).is_some_and(|key| Some(key) == figure_key(b))
+}
+
+pub const POINTS: &str = "pp";
+
+pub fn format_points(value: Fixed, format: &Format) -> Result<String, FormatError> {
+    let shown = format_shown(value, format)?;
+    Ok(match shown.strip_suffix(PERCENT_SIGN) {
+        Some(points) => format!("{points} {POINTS}"),
+        None => shown,
+    })
+}
+
+pub fn percent_text(number: impl fmt::Display) -> String {
+    format!("{number}{PERCENT_SIGN}")
+}
+
+pub fn plural<'a, N: PartialEq + From<u8>>(n: N, one: &'a str, many: &'a str) -> &'a str {
+    if n == N::from(1) { one } else { many }
+}
+
+pub fn counted<N: Copy + PartialEq + From<u8> + fmt::Display>(n: N, one: &str, many: &str) -> String {
+    format!("{n} {}", plural(n, one, many))
 }
 
 fn smallest_step(decimals: usize) -> String {
@@ -258,22 +329,16 @@ fn smallest_step(decimals: usize) -> String {
 
 struct Style<'a> {
     decimals: usize,
-    fixed: bool,
     signed: bool,
     percent: bool,
     suffix: &'a str,
 }
 
 fn render(cut: Cut, style: Style<'_>) -> String {
-    let pct = if style.percent { "%" } else { "" };
+    let pct = if style.percent { PERCENT_SIGN } else { "" };
     let suffix = style.suffix;
     if cut.zero {
-        let zero = if style.fixed && style.decimals > 0 {
-            format!("0.{}", "0".repeat(style.decimals))
-        } else {
-            "0".to_owned()
-        };
-        return format!("{zero}{pct}{suffix}");
+        return format!("0{pct}{suffix}");
     }
     let sign = if cut.negative {
         MINUS.to_string()
@@ -285,21 +350,17 @@ fn render(cut: Cut, style: Style<'_>) -> String {
     if cut.whole == "0" && cut.fraction.bytes().all(|b| b == b'0') {
         return format!("{sign}<{}{pct}{suffix}", smallest_step(style.decimals));
     }
-    let fraction = if style.fixed {
-        cut.fraction.as_str()
-    } else {
-        cut.fraction.trim_end_matches('0')
-    };
+    let fraction = cut.fraction.trim_end_matches('0');
     let point = if fraction.is_empty() { "" } else { "." };
-    format!("{sign}{}{point}{fraction}{pct}{suffix}", group(&cut.whole))
+    format!("{sign}{}{point}{fraction}{pct}{suffix}", group_digits(&cut.whole))
 }
 
-fn plain(decimal: &Decimal, decimals: usize) -> String {
+fn plain(decimal: &Decimal, requested: u8) -> String {
+    let decimals = decimal.display_decimals(requested);
     render(
         decimal.cut(decimals),
         Style {
             decimals,
-            fixed: false,
             signed: false,
             percent: false,
             suffix: "",
@@ -313,7 +374,6 @@ fn all_digits(decimal: &Decimal, signed: bool, percent: bool, suffix: &str) -> S
         decimal.cut(decimals),
         Style {
             decimals,
-            fixed: false,
             signed,
             percent,
             suffix,
@@ -348,7 +408,6 @@ fn rational_cut(numerator: i128, denominator: i128, decimals: usize) -> Result<C
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RationalOptions<'a> {
     pub max_decimals: u8,
-    pub fixed: bool,
     pub signed: bool,
     pub percent: bool,
     pub unit: Option<&'a str>,
@@ -358,18 +417,25 @@ fn unit_suffix(unit: Option<&str>) -> String {
     unit.map(|unit| format!(" {unit}")).unwrap_or_default()
 }
 
+fn rational_decimals(numerator: i128, denominator: i128, requested: u8) -> u8 {
+    if numerator.unsigned_abs() >= denominator.unsigned_abs().saturating_mul(1_000) {
+        0
+    } else {
+        requested.min(MAX_DISPLAY_DECIMALS)
+    }
+}
+
 pub fn format_rational(
     numerator: i128,
     denominator: i128,
     options: RationalOptions<'_>,
 ) -> Result<String, FormatError> {
-    let decimals = usize::from(options.max_decimals);
+    let decimals = usize::from(rational_decimals(numerator, denominator, options.max_decimals));
     let suffix = unit_suffix(options.unit);
     Ok(render(
         rational_cut(numerator, denominator, decimals)?,
         Style {
             decimals,
-            fixed: options.fixed,
             signed: options.signed,
             percent: options.percent,
             suffix: &suffix,
@@ -377,11 +443,44 @@ pub fn format_rational(
     ))
 }
 
+pub fn format_ratio_padded(numerator: i128, denominator: i128, decimals: u8) -> Result<String, FormatError> {
+    let text = format_rational_nearest(numerator, denominator, RationalOptions { max_decimals: decimals, ..RationalOptions::default() })?;
+    if text.starts_with('<') || numerator >= denominator.saturating_mul(RATIO_PADDED_BELOW) {
+        return Ok(text);
+    }
+    Ok(padded(text, decimals))
+}
+
+fn fraction_digits(text: &str) -> usize {
+    text.rsplit_once('.').map_or(0, |(_, fraction)| fraction.chars().take_while(char::is_ascii_digit).count())
+}
+
+fn padded(text: String, decimals: u8) -> String {
+    let held = fraction_digits(&text);
+    match usize::from(decimals).saturating_sub(held) {
+        0 => text,
+        more => format!("{text}{}{}", if held == 0 { "." } else { "" }, "0".repeat(more)),
+    }
+}
+
+pub fn format_padded(value: Fixed, decimals: u8) -> Result<String, FormatError> {
+    format_shown(value, &Format::Number(NumberFormat::new(decimals))).map(|text| padded(text, decimals))
+}
+
+pub fn shown_decimals(value: Fixed, format: &Format) -> Option<usize> {
+    format_shown(value, format).ok().map(|text| fraction_digits(&text))
+}
+
+pub fn shared_decimals(value: Fixed, format: &Format, shared: &Shared) -> Option<usize> {
+    format_shared(value, format, shared).ok().map(|text| fraction_digits(&text))
+}
+
 pub fn format_rational_nearest(numerator: i128, denominator: i128, options: RationalOptions<'_>) -> Result<String, FormatError> {
     if denominator <= 0 {
         return Err(FormatError::NonPositiveDenominator);
     }
-    let step = 10_i128.checked_pow(u32::from(options.max_decimals)).ok_or(FormatError::Overflow)?;
+    let decimals = rational_decimals(numerator, denominator, options.max_decimals);
+    let step = 10_i128.pow(u32::from(decimals));
     let scaled = numerator.checked_mul(step).ok_or(FormatError::Overflow)?;
     let rounded = scaled.checked_abs().and_then(|magnitude| magnitude.checked_add(denominator / 2)).ok_or(FormatError::Overflow)? / denominator * scaled.signum();
     if rounded == 0 && numerator != 0 { format_rational(numerator, denominator, options) } else { format_rational(rounded, step, options) }
@@ -417,42 +516,23 @@ pub fn format_exact_rational(
         } else {
             String::new()
         };
-        let pct = if percent { "%" } else { "" };
+        let pct = if percent { PERCENT_SIGN } else { "" };
         return Ok(format!(
             "{sign}{}/{denominator}{pct}{}",
             raw.unsigned_abs(),
             unit_suffix(unit)
         ));
     }
-    format_rational(
-        raw,
-        denominator,
-        RationalOptions {
-            max_decimals: twos.max(fives),
-            fixed: false,
-            signed,
-            percent,
-            unit,
-        },
-    )
+    let decimals = usize::from(twos.max(fives));
+    Ok(render(
+        rational_cut(raw, denominator, decimals)?,
+        Style { decimals, signed, percent, suffix: &unit_suffix(unit) },
+    ))
 }
 
 pub fn format_scaled_percent(raw: i128, scale: i128, signed: bool) -> Result<String, FormatError> {
-    let decimals = if scale > 1 {
-        (scale - 1).to_string().len()
-    } else {
-        0
-    };
-    Ok(render(
-        rational_cut(raw, scale, decimals)?,
-        Style {
-            decimals,
-            fixed: false,
-            signed,
-            percent: true,
-            suffix: "",
-        },
-    ))
+    let options = RationalOptions { max_decimals: MAX_DISPLAY_DECIMALS, signed, percent: true, unit: None };
+    format_rational(raw, scale, options)
 }
 
 pub fn format_share_ratio(numerator: i128, denominator: i128) -> Result<String, FormatError> {
@@ -463,48 +543,71 @@ pub fn format_share_ratio(numerator: i128, denominator: i128) -> Result<String, 
         return Err(FormatError::ShareOutOfRange);
     }
     if numerator == 0 {
-        return Ok("0%".to_owned());
+        return Ok(percent_text(0));
     }
     if numerator == denominator {
-        return Ok("100%".to_owned());
+        return Ok(percent_text(100));
     }
-    let scaled = |by: i128| numerator.checked_mul(by).ok_or(FormatError::Overflow);
-    if scaled(1000)? < denominator {
-        return Ok("<0.1%".to_owned());
+    let hundred = numerator.checked_mul(100).ok_or(FormatError::Overflow)?;
+    let doubled = hundred.checked_mul(2).and_then(|h| h.checked_add(denominator)).ok_or(FormatError::Overflow)?;
+    let doubled_whole = denominator.checked_mul(2).ok_or(FormatError::Overflow)?;
+    Ok(whole_share(hundred < denominator, doubled / doubled_whole))
+}
+
+pub fn prints_whole_share(numerator: i128, denominator: i128) -> bool {
+    match (numerator.checked_mul(100), denominator.checked_mul(2)) {
+        _ if numerator == 0 || numerator == denominator => true,
+        (Some(hundred), Some(doubled_whole)) if denominator > 0 && hundred >= denominator => hundred.checked_mul(2).and_then(|h| h.checked_add(denominator)).is_some_and(|doubled| doubled / doubled_whole < 100),
+        _ => false,
     }
-    if scaled(10)? >= denominator {
-        let whole = scaled(100)? / denominator;
-        return Ok(format!("{}%", whole.min(99)));
+}
+
+pub fn whole_percents(fractions: &[f64]) -> Option<Vec<u32>> {
+    let raw: Vec<f64> = fractions.iter().map(|f| f * 100.0).collect();
+    if (raw.iter().sum::<f64>() - 100.0).abs() > 1e-6 {
+        return None;
     }
-    let tenths = (scaled(1000)? / denominator).clamp(1, 99);
-    Ok(format!("{}.{}%", tenths / 10, tenths % 10))
+    let mut said: Vec<u32> = raw.iter().map(|r| r.floor() as u32).collect();
+    let mut by_remainder: Vec<usize> = (0..raw.len()).collect();
+    by_remainder.sort_by(|&a, &b| (raw[b] - raw[b].floor()).total_cmp(&(raw[a] - raw[a].floor())).then(a.cmp(&b)));
+    for &k in by_remainder.iter().take(100usize.saturating_sub(said.iter().sum::<u32>() as usize)) {
+        said[k] += 1;
+    }
+    Some(said)
+}
+
+fn whole_share(below_one: bool, rounded: i128) -> String {
+    match rounded {
+        _ if below_one => format!("<{}", percent_text(1)),
+        100.. => format!(">{}", percent_text(99)),
+        n => percent_text(n),
+    }
 }
 
 const COMPACT_TIERS: [(i32, usize, char); 4] =
     [(12, 13, 'T'), (9, 10, 'B'), (6, 7, 'M'), (3, 4, 'K')];
 
-fn compact_of(decimal: &Decimal, signed: bool, unit: &str) -> Option<String> {
+fn compact_of(decimal: &Decimal, signed: bool, unit: &str, significant_digits: usize) -> Option<String> {
     let digits = decimal.whole_digits();
     let (exp, _, letter) = COMPACT_TIERS
         .into_iter()
         .find(|(_, least, _)| digits >= *least)?;
     let in_tier = digits - exp as usize;
-    let decimals = match in_tier {
-        3.. => 0,
-        2 => 1,
-        _ => 2,
-    };
+    let decimals = significant_digits.saturating_sub(in_tier);
     let suffix = format!("{letter}{unit}");
     Some(render(
         decimal.clone().shifted(-exp).cut(decimals),
         Style {
             decimals,
-            fixed: false,
             signed,
             percent: false,
             suffix: &suffix,
         },
     ))
+}
+
+pub fn narrow_count(value: Fixed) -> Option<String> {
+    compact_of(&Decimal::of(value), false, "", 2)
 }
 
 pub fn format_compact_rational(
@@ -546,7 +649,6 @@ pub fn format_compact_rational(
         rational_cut(numerator, scaled, decimals)?,
         Style {
             decimals,
-            fixed: false,
             signed: options.signed,
             percent: false,
             suffix: &suffix,
@@ -588,24 +690,17 @@ pub fn format_share(share: Fixed) -> Result<String, FormatError> {
 
 pub fn format_part_share(share: f64) -> String {
     let pct = share * 100.0;
-    if pct <= 0.0 {
-        "0%".to_owned()
+    if pct.is_nan() || pct <= 0.0 {
+        percent_text(0)
     } else if pct >= 99.995 {
-        "100%".to_owned()
-    } else if pct >= 99.5 {
-        ">99%".to_owned()
-    } else if pct >= 10.0 {
-        format!("{}%", pct.round().min(99.0))
-    } else if pct >= 1.0 {
-        let tenths = (pct * 10.0).round() / 10.0;
-        if tenths >= 10.0 { "10%".to_owned() } else { format!("{tenths:.1}%") }
+        percent_text(100)
     } else {
-        "<1%".to_owned()
+        whole_share(pct < 1.0, pct.round() as i128)
     }
 }
 
 pub fn format_whole_percent(fraction: f64) -> String {
-    format!("{:.0}%", (fraction * 100.0).clamp(0.0, 999.0))
+    percent_text(format_args!("{:.0}", (fraction * 100.0).clamp(0.0, 999.0)))
 }
 
 pub fn format_progress(fraction: Fixed) -> String {
@@ -614,19 +709,21 @@ pub fn format_progress(fraction: Fixed) -> String {
 
 fn progress_points(points: &Decimal) -> String {
     if points.negative || points.digits == "0" {
-        return "0%".to_owned();
+        return percent_text(0);
     }
-    format!("{}%", points.cut(0).whole)
+    percent_text(points.cut(0).whole)
 }
 
 pub fn format_recorded_percent(value: Fixed, decimals: u8, signed: bool) -> String {
-    let decimal = Decimal::of(value);
-    let decimals = usize::from(decimals);
+    percent_cut(&Decimal::of(value), decimals, signed)
+}
+
+fn percent_cut(decimal: &Decimal, requested: u8, signed: bool) -> String {
+    let decimals = decimal.display_decimals(requested);
     render(
         decimal.cut(decimals),
         Style {
             decimals,
-            fixed: false,
             signed,
             percent: true,
             suffix: "",
@@ -635,47 +732,41 @@ pub fn format_recorded_percent(value: Fixed, decimals: u8, signed: bool) -> Stri
 }
 
 pub fn format_shown(value: Fixed, format: &Format) -> Result<String, FormatError> {
+    shown_to(value, format, MAX_DISPLAY_DECIMALS)
+}
+
+fn shown_to(value: Fixed, format: &Format, limit: u8) -> Result<String, FormatError> {
     let decimal = Decimal::of(value);
     Ok(match format {
         Format::Integer => plain(&decimal, 0),
-        Format::Decimal1 | Format::Width => plain(&decimal, 1),
+        Format::Decimal1 | Format::Width => plain(&decimal, limit.min(1)),
         Format::Progress => progress_points(&decimal),
         Format::ClockSeconds => clock(value),
         Format::Date => day_of(value)?,
         Format::Share => format_share(value)?,
-        Format::RecordedPercent(decimals) => format_recorded_percent(value, *decimals, false),
-        Format::Percent2 => render(
-            decimal.cut(2),
-            Style {
-                decimals: 2,
-                fixed: !value.is_zero(),
-                signed: false,
-                percent: true,
-                suffix: "",
-            },
-        ),
+        Format::RecordedPercent(decimals) => percent_cut(&decimal, limit.min(*decimals), false),
+        Format::Percent2 => percent_cut(&decimal, MAX_DISPLAY_DECIMALS, false),
         Format::WholePercent => {
             if value.is_negative() || value.is_zero() {
-                "0%".to_owned()
+                percent_text(0)
             } else if value >= Fixed::integer(100) {
-                "100%".to_owned()
+                percent_text(100)
             } else {
-                percent_cut(&decimal, 0, true)
+                percent_cut(&decimal, 0, false)
             }
         }
-        Format::Amount => plain(&decimal, 2),
+        Format::Amount => plain(&decimal, limit),
         Format::Number(number) => {
             let decimal = if number.percent == Percent::Fraction {
                 decimal.shifted(2)
             } else {
                 decimal
             };
-            let decimals = usize::from(number.decimals);
+            let decimals = decimal.display_decimals(limit.min(number.decimals));
             render(
                 decimal.cut(decimals),
                 Style {
                     decimals,
-                    fixed: number.fixed,
                     signed: number.signed,
                     percent: number.percent != Percent::No,
                     suffix: &number.suffix(),
@@ -688,19 +779,6 @@ pub fn format_shown(value: Fixed, format: &Format) -> Result<String, FormatError
 fn day_of(hour: Fixed) -> Result<String, FormatError> {
     let hour = i32::try_from(hour.trunc()).map_err(|_| FormatError::Overflow)?;
     Ok(crate::date::format_day(hour))
-}
-
-fn percent_cut(decimal: &Decimal, decimals: usize, percent: bool) -> String {
-    render(
-        decimal.cut(decimals),
-        Style {
-            decimals,
-            fixed: false,
-            signed: false,
-            percent,
-            suffix: "",
-        },
-    )
 }
 
 pub fn format_exact(value: Fixed, format: &Format) -> Result<String, FormatError> {
@@ -736,33 +814,22 @@ pub fn format_exact(value: Fixed, format: &Format) -> Result<String, FormatError
     })
 }
 
+fn compact_text(value: Fixed, format: &Format) -> Option<String> {
+    if value.trunc().unsigned_abs() < 1_000 {
+        return None;
+    }
+    match format {
+        Format::Integer | Format::Decimal1 | Format::Amount | Format::Width => compact_of(&Decimal::of(value), false, "", 3),
+        Format::Number(number) if number.percent == Percent::No => compact_of(&Decimal::of(value), number.signed, &number.suffix(), 3),
+        _ => None,
+    }
+}
+
 pub fn format_compact(value: Fixed, format: &Format) -> Result<Compact, FormatError> {
-    let text = format_shown(value, format)?;
     let exact = format_exact(value, format)?;
-    let (signed, unit) = match format {
-        Format::Integer | Format::Decimal1 | Format::Amount | Format::Width => {
-            (false, String::new())
-        }
-        Format::Number(number) if number.percent == Percent::No => (number.signed, number.suffix()),
-        _ => {
-            return Ok(Compact {
-                text,
-                exact,
-                compacted: false,
-            });
-        }
-    };
-    Ok(match compact_of(&Decimal::of(value), signed, &unit) {
-        Some(compact) => Compact {
-            text: compact,
-            exact,
-            compacted: true,
-        },
-        None => Compact {
-            text,
-            exact,
-            compacted: false,
-        },
+    Ok(match compact_text(value, format) {
+        Some(text) => Compact { text, exact, compacted: true },
+        None => Compact { text: format_shown(value, format)?, exact, compacted: false },
     })
 }
 
@@ -773,14 +840,12 @@ pub fn shorter_forms(value: Fixed, format: &Format) -> Vec<String> {
     {
         let decimal = Decimal::of(value);
         let suffix = number.suffix();
-        for decimals in (0..usize::from(number.decimals)).rev() {
-            candidates.push(render(decimal.cut(decimals), Style { decimals, fixed: number.fixed, signed: number.signed, percent: false, suffix: &suffix }));
+        for decimals in (0..decimal.display_decimals(number.decimals)).rev() {
+            candidates.push(render(decimal.cut(decimals), Style { decimals, signed: number.signed, percent: false, suffix: &suffix }));
         }
     }
-    if let Ok(compact) = format_compact(value, format)
-        && compact.compacted
-    {
-        candidates.push(compact.text);
+    if let Some(text) = compact_text(value, format) {
+        candidates.push(text);
     }
     let mut longest = format_shown(value, format).map_or(usize::MAX, |shown| shown.chars().count());
     candidates
@@ -799,92 +864,130 @@ pub fn shorter_forms(value: Fixed, format: &Format) -> Vec<String> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Shared {
     decimals: Option<u8>,
-    compact: Option<u8>,
+    compact: bool,
+    suffixed: Option<u8>,
+    padded: bool,
 }
 
 impl Shared {
     pub fn compacted(&self) -> bool {
-        self.compact.is_some()
+        self.compact
     }
 
     pub fn fewer(&self) -> Option<Shared> {
-        let decimals = self.decimals.filter(|d| *d > 0)?;
-        Some(Shared { decimals: Some(decimals - 1), ..*self })
-    }
-}
-
-struct Parts {
-    decimal: Decimal,
-    signed: bool,
-    percent: bool,
-    suffix: String,
-    trims: bool,
-    compacts: bool,
-}
-
-fn parts(value: Fixed, format: &Format) -> Option<Parts> {
-    let decimal = Decimal::of(value);
-    let plain = |trims: bool| Parts { decimal: decimal.clone(), signed: false, percent: false, suffix: String::new(), trims, compacts: true };
-    Some(match format {
-        Format::Integer => plain(false),
-        Format::Decimal1 | Format::Width | Format::Amount => plain(true),
-        Format::RecordedPercent(_) => Parts { percent: true, compacts: false, ..plain(true) },
-        Format::Number(number) => Parts {
-            decimal: if number.percent == Percent::Fraction { decimal.shifted(2) } else { decimal },
-            signed: number.signed,
-            percent: number.percent != Percent::No,
-            suffix: number.suffix(),
-            trims: !number.fixed,
-            compacts: number.percent == Percent::No,
-        },
-        _ => return None,
-    })
-}
-
-fn shown_decimals(value: Fixed, format: &Format) -> usize {
-    format_shown(value, format).ok().and_then(|shown| shown.split_once('.').map(|(_, fraction)| fraction.chars().take_while(char::is_ascii_digit).count())).unwrap_or(0)
-}
-
-fn compacted(parts: &Parts) -> Option<(i32, char, usize)> {
-    let digits = parts.decimal.whole_digits();
-    let (exp, _, letter) = COMPACT_TIERS.into_iter().find(|(_, least, _)| parts.compacts && digits >= *least)?;
-    let decimals = match digits - exp as usize {
-        3.. => 0,
-        2 => 1,
-        _ => 2,
-    };
-    Some((exp, letter, decimals))
-}
-
-fn needed(decimal: &Decimal, decimals: usize) -> usize {
-    decimal.cut(decimals).fraction.trim_end_matches('0').len()
-}
-
-pub fn shared_form(values: impl IntoIterator<Item = Fixed>, format: &Format, compact: bool) -> Shared {
-    let mut decimals = 0;
-    let mut compact_decimals: Option<usize> = None;
-    for value in values {
-        decimals = decimals.max(shown_decimals(value, format));
-        if let Some(parts) = parts(value, format)
-            && let Some((exp, _, most)) = compacted(&parts)
-        {
-            let need = needed(&parts.decimal.clone().shifted(-exp), most);
-            compact_decimals = Some(compact_decimals.map_or(need, |held| held.max(need)));
+        match self.suffixed {
+            Some(decimals) => Some(Shared { suffixed: Some(decimals.checked_sub(1)?), ..*self }),
+            None => Some(Shared { decimals: Some(self.decimals?.checked_sub(1)?), ..*self }),
         }
     }
-    Shared { decimals: parts(Fixed::ZERO, format).filter(|p| p.trims).map(|_| decimals as u8), compact: compact_decimals.filter(|_| compact).map(|d| d as u8) }
+}
+
+const SET_SIGNIFICANT: usize = 3;
+const MOST_SIGNIFICANT: usize = 4;
+
+pub fn set_forms(values: &[Fixed], format: &Format) -> Vec<Shared> {
+    let declared = shared_form(format, false);
+    let most = declared.decimals.map(|limit| values.iter().map(|v| decimal_of(*v, format).cut(usize::from(limit)).fraction.trim_end_matches('0').len()).max().unwrap_or(0));
+    let first = Shared { decimals: most.map(|n| u8::try_from(n).unwrap_or(MAX_DISPLAY_DECIMALS)).or(declared.decimals), padded: most.is_some(), ..declared };
+    let percent = matches!(format, Format::RecordedPercent(_) | Format::Percent2) || matches!(format, Format::Number(number) if number.percent != Percent::No);
+    let full = std::iter::successors(Some(first), Shared::fewer).take(if percent { 1 } else { usize::MAX });
+    let compact = set_compact(values, format).into_iter().flat_map(|first| std::iter::successors(Some(first), Shared::fewer));
+    full.chain(compact).collect()
+}
+
+fn decimal_of(value: Fixed, format: &Format) -> Decimal {
+    match format {
+        Format::Number(number) if number.percent == Percent::Fraction => Decimal::of(value).shifted(2),
+        _ => Decimal::of(value),
+    }
+}
+
+fn at_decimals(value: Fixed, format: &Format, decimals: usize) -> Option<String> {
+    let (signed, percent, suffix) = match format {
+        Format::Decimal1 | Format::Width | Format::Amount => (false, false, String::new()),
+        Format::RecordedPercent(_) | Format::Percent2 => (false, true, String::new()),
+        Format::Number(number) => (number.signed, number.percent != Percent::No, number.suffix()),
+        _ => return None,
+    };
+    let cut = decimal_of(value, format).cut(decimals);
+    let pct = if percent { PERCENT_SIGN } else { "" };
+    if !cut.zero && cut.whole == "0" && cut.fraction.bytes().all(|b| b == b'0') {
+        return Some(render(cut, Style { decimals, signed, percent, suffix: &suffix }));
+    }
+    let sign = if cut.negative && !cut.zero { MINUS.to_string() } else if signed && !cut.zero { "+".to_owned() } else { String::new() };
+    let point = if decimals == 0 { "" } else { "." };
+    Some(format!("{sign}{}{point}{:0<decimals$}{pct}{suffix}", group_digits(&cut.whole), cut.fraction))
+}
+
+fn tier_of(digits: usize) -> Option<usize> {
+    COMPACT_TIERS.iter().position(|&(_, least, _)| digits >= least)
+}
+
+fn set_compact(values: &[Fixed], format: &Format) -> Option<Shared> {
+    let compactable = match format {
+        Format::Integer | Format::Decimal1 | Format::Amount | Format::Width => true,
+        Format::Number(number) => number.percent == Percent::No,
+        _ => false,
+    };
+    if !compactable {
+        return None;
+    }
+    let large: Vec<(i32, Decimal)> = values.iter().map(|v| Decimal::of(*v)).filter_map(|m| tier_of(m.whole_digits()).map(|at| (COMPACT_TIERS[at].0, m))).collect();
+    let in_tier = |(exp, m): &(i32, Decimal)| m.whole_digits().saturating_sub(usize::try_from(*exp).unwrap_or(0));
+    let widest = large.iter().map(in_tier).max()?;
+    let wanted = large.iter().map(|m| SET_SIGNIFICANT.saturating_sub(in_tier(m))).max().unwrap_or(0).min(MOST_SIGNIFICANT.saturating_sub(widest)).min(usize::from(MAX_DISPLAY_DECIMALS));
+    let needed = |decimals: usize| large.iter().any(|(exp, m)| m.clone().shifted(-exp).cut(decimals).fraction.ends_with(|c: char| c != '0'));
+    let decimals = (0..=wanted).rev().find(|&d| d == 0 || needed(d)).unwrap_or(0);
+    Some(Shared { compact: true, suffixed: Some(u8::try_from(decimals).unwrap_or(MAX_DISPLAY_DECIMALS)), ..shared_form(format, false) })
+}
+
+fn tiered(value: Fixed, format: &Format, (exp, letter): (i32, char), decimals: usize) -> String {
+    let (signed, unit) = match format {
+        Format::Number(number) => (number.signed, number.suffix()),
+        _ => (false, String::new()),
+    };
+    if value.is_zero() {
+        return format!("0{unit}");
+    }
+    let cut = Decimal::of(value).shifted(-exp).cut(decimals);
+    let suffix = format!("{letter}{unit}");
+    if cut.whole == "0" && cut.fraction.bytes().all(|b| b == b'0') {
+        return render(cut, Style { decimals, signed, percent: false, suffix: &suffix });
+    }
+    let sign = if cut.negative { MINUS.to_string() } else if signed { "+".to_owned() } else { String::new() };
+    let point = if decimals == 0 { "" } else { "." };
+    format!("{sign}{}{point}{:0<decimals$}{suffix}", group_digits(&cut.whole), cut.fraction)
+}
+
+pub fn shared_form(format: &Format, compact: bool) -> Shared {
+    let decimals = match format {
+        Format::Decimal1 | Format::Width => Some(1),
+        Format::Amount => Some(2),
+        Format::RecordedPercent(n) => Some(*n),
+        Format::Number(number) if !number.fixed => Some(number.decimals),
+        _ => None,
+    };
+    Shared { decimals: decimals.map(|n| n.min(MAX_DISPLAY_DECIMALS)), compact, suffixed: None, padded: false }
 }
 
 pub fn format_shared(value: Fixed, format: &Format, shared: &Shared) -> Result<String, FormatError> {
-    let Some(parts) = parts(value, format).filter(|_| !value.is_zero()) else { return format_shown(value, format) };
-    let (decimal, decimals, suffix) = match shared.compact.zip(compacted(&parts)) {
-        Some((wanted, (exp, letter, most))) => (parts.decimal.clone().shifted(-exp), usize::from(wanted).min(most), format!("{letter}{}", parts.suffix)),
-        None => match shared.decimals.filter(|_| parts.trims) {
-            Some(decimals) => (parts.decimal, usize::from(decimals), parts.suffix),
-            None => return format_shown(value, format),
-        },
-    };
-    Ok(render(decimal.cut(decimals), Style { decimals, fixed: true, signed: parts.signed, percent: parts.percent, suffix: &suffix }))
+    if let (true, Some(suffixed)) = (shared.compact, shared.suffixed) {
+        let whole = Decimal::of(value).whole_digits();
+        if let Some(at) = tier_of(whole) {
+            let (exp, _, letter) = COMPACT_TIERS[at];
+            return Ok(tiered(value, format, (exp, letter), usize::from(suffixed)));
+        }
+        return shown_to(value, format, shared.decimals.unwrap_or(MAX_DISPLAY_DECIMALS));
+    }
+    if shared.compact && let Some(text) = compact_text(value, format) {
+        return Ok(text);
+    }
+    let decimals = shared.decimals.unwrap_or(MAX_DISPLAY_DECIMALS);
+    match shared.padded.then(|| at_decimals(value, format, usize::from(decimals))).flatten() {
+        Some(text) if text.contains('<') => format_shown(value, format),
+        Some(text) => Ok(text),
+        None => shown_to(value, format, decimals),
+    }
 }
 
 pub fn listed(names: &[String]) -> Option<String> {
@@ -897,15 +1000,6 @@ pub fn listed(names: &[String]) -> Option<String> {
     }
 }
 
-pub fn unpadded(shown: &str) -> String {
-    let Some((whole, rest)) = shown.split_once('.') else { return shown.to_owned() };
-    let digits = rest.chars().take_while(char::is_ascii_digit).count();
-    let (fraction, tail) = rest.split_at(digits);
-    let fraction = fraction.trim_end_matches('0');
-    let point = if fraction.is_empty() { "" } else { "." };
-    format!("{whole}{point}{fraction}{tail}")
-}
-
 fn met(reason: &Reason, options: &FormatOptions<'_>) {
     crate::missing::met_reason(reason, None);
     if let Some(figure) = options.figure {
@@ -913,29 +1007,27 @@ fn met(reason: &Reason, options: &FormatOptions<'_>) {
     }
 }
 
-fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted {
+fn missing(look: Look, drawn: &str, spoken: &str) -> Formatted {
     Formatted {
         look,
         drawn: drawn.to_owned(),
         unabbreviated: drawn.to_owned(),
         exact: drawn.to_owned(),
         spoken: spoken.to_owned(),
-        reason: Some(reason.clone()),
-        at_least: false,
     }
 }
 
 fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
     met(reason, options);
-    missing(Look::NotRecorded, DASH, NOT_RECORDED, reason)
+    missing(Look::NotRecorded, BLANK_VALUE, BLANK_VALUE)
 }
 
-fn not_applicable(reason: &Reason) -> Formatted {
-    missing(Look::NotApplicable, NOT_APPLICABLE_LABEL, NOT_APPLICABLE_SPOKEN, reason)
+fn not_applicable(_: &Reason) -> Formatted {
+    missing(Look::NotApplicable, BLANK_VALUE, BLANK_VALUE)
 }
 
-fn pending(reason: &Reason) -> Formatted {
-    missing(Look::Pending, BUSY, PENDING_SPOKEN, reason)
+fn pending() -> Formatted {
+    missing(Look::Pending, BUSY, PENDING_SPOKEN)
 }
 
 fn figure(look: Look, (drawn, unabbreviated): (String, String), exact: String, partial: Option<(&Reason, &FormatOptions<'_>)>) -> Formatted {
@@ -948,8 +1040,6 @@ fn figure(look: Look, (drawn, unabbreviated): (String, String), exact: String, p
         unabbreviated,
         spoken: exact.clone(),
         exact,
-        reason: partial.map(|(reason, _)| reason.clone()),
-        at_least: false,
     }
 }
 
@@ -960,12 +1050,8 @@ pub fn format_value(
 ) -> Result<Formatted, FormatError> {
     let drawn = |value: Fixed| -> Result<(String, String), FormatError> {
         let shown = format_shown(value, format)?;
-        let whole = match format {
-            Format::RecordedPercent(_) => format_exact(value, format)?,
-            Format::Number(number) if number.fixed => Some(format_exact(value, format)?).filter(|exact| exact.chars().count() > shown.chars().count()).unwrap_or_else(|| shown.clone()),
-            _ => shown.clone(),
-        };
-        Ok(if options.compact { (format_compact(value, format)?.text, whole) } else { (shown, whole) })
+        let drawn = if options.compact { compact_text(value, format).unwrap_or_else(|| shown.clone()) } else { shown.clone() };
+        Ok((drawn, shown))
     };
     Ok(match value {
         Value::Known(known) => {
@@ -981,14 +1067,27 @@ pub fn format_value(
             let text = format_shown(Fixed::ZERO, format)?;
             figure(Look::Zero, (text.clone(), text.clone()), text, None)
         }
-        Value::Partial { value, reason, bound } => Formatted {
-            at_least: *bound == crate::Bound::AtLeast && !matches!(format, Format::Date),
-            ..figure(Look::Figure, drawn(*value)?, format_exact(*value, format)?, Some((reason, options)))
-        },
+        Value::Partial { value, reason, bound } => {
+            let formatted = figure(Look::Figure, drawn(*value)?, format_exact(*value, format)?, Some((reason, options)));
+            match bound {
+                crate::Bound::AtLeast if !matches!(format, Format::Date) => at_least(formatted),
+                _ => formatted,
+            }
+        }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
-        Value::Pending(reason) => pending(reason),
+        Value::Pending(_) => pending(),
     })
+}
+
+fn at_least(formatted: Formatted) -> Formatted {
+    Formatted {
+        drawn: format!("{}{AT_LEAST}", formatted.drawn),
+        unabbreviated: format!("{}{AT_LEAST}", formatted.unabbreviated),
+        exact: format!("{}{AT_LEAST}", formatted.exact),
+        spoken: format!("{} or more", formatted.spoken),
+        ..formatted
+    }
 }
 
 fn said_share(formatted: Formatted) -> Formatted {
@@ -1018,14 +1117,14 @@ pub fn format_share_value(
             let (drawn, exact) = texts(known.get())?;
             said_share(figure(Look::Figure, (drawn.clone(), drawn), exact, None))
         }
-        Value::Zero => figure(Look::Zero, ("0%".to_owned(), "0%".to_owned()), "0%".to_owned(), None),
+        Value::Zero => figure(Look::Zero, (percent_text(0), percent_text(0)), percent_text(0), None),
         Value::Partial { value, reason, .. } => {
             let (drawn, exact) = texts(*value)?;
             said_share(figure(Look::Figure, (drawn.clone(), drawn), exact, Some((reason, options))))
         }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
-        Value::Pending(reason) => pending(reason),
+        Value::Pending(_) => pending(),
     })
 }
 
@@ -1045,19 +1144,19 @@ pub fn format_text(value: &TextValue, options: &FormatOptions<'_>) -> Formatted 
         ),
         TextValue::NotRecorded(reason) => not_recorded(reason, options),
         TextValue::NotApplicable(reason) => not_applicable(reason),
-        TextValue::Pending(reason) => pending(reason),
+        TextValue::Pending(_) => pending(),
     }
 }
 
 pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
     match tag.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason, at_least: false },
+        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned() },
         _ => name,
     }
 }
 
 pub fn share_samples() -> impl Iterator<Item = String> {
-    [(1, 1), (99, 100), (99, 1000)].into_iter().filter_map(|(n, d)| format_share_ratio(n, d).ok())
+    [(1, 1), (99, 100), (995, 1000), (1, 1000)].into_iter().filter_map(|(n, d)| format_share_ratio(n, d).ok())
 }
 
 pub fn compact_samples(bound: f64) -> impl Iterator<Item = f64> {
@@ -1070,29 +1169,22 @@ pub fn compact_samples(bound: f64) -> impl Iterator<Item = f64> {
 pub fn widest_sample(format: &Format) -> String {
     match format {
         Format::WholePercent | Format::Progress | Format::Share | Format::RecordedPercent(_) => {
-            "100%".to_owned()
+            percent_text(100)
         }
         Format::Amount => "999.99".to_owned(),
         Format::Width => "99.9".to_owned(),
         Format::ClockSeconds => "99:59:59".to_owned(),
         Format::Date => crate::date::WIDEST_DAY.to_owned(),
         Format::Decimal1 => "999.9".to_owned(),
-        Format::Percent2 => "100.00%".to_owned(),
-        Format::Integer => "9,999,999".to_owned(),
-        Format::Number(number) if number.percent != Percent::No => "100.00%".to_owned(),
-        Format::Number(number) => {
-            let fraction = if number.decimals > 0 {
-                format!(".{}", "9".repeat(usize::from(number.decimals.min(2))))
-            } else {
-                String::new()
-            };
-            format!("9,999,999{fraction}{}", number.suffix())
-        }
+        Format::Percent2 => percent_text("100.00"),
+        Format::Integer => grouped(9_999_999_u32),
+        Format::Number(number) if number.percent != Percent::No => percent_text("100.00"),
+        Format::Number(number) => format!("{}{}", grouped(9_999_999_u32), number.suffix()),
     }
 }
 
 pub fn clamp_decimals(chosen: Option<i64>, scale: u8) -> u8 {
-    chosen.map_or(0, |chosen| chosen.clamp(0, i64::from(scale)) as u8)
+    chosen.map_or(0, |chosen| chosen.clamp(0, i64::from(scale.min(MAX_DISPLAY_DECIMALS))) as u8)
 }
 
 #[cfg(test)]

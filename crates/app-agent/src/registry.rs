@@ -228,8 +228,9 @@ impl Command {
 
     pub fn effect_line(&self) -> String {
         if self.unstable() {
-            return match self.confirm {
-                Confirm::Always => "Effect: records the game standalone into --out (developer tool, unstable). Needs --confirm: ask the user before adding it; refused while the tray app is recording.".into(),
+            return match self.effect {
+                Effect::Records => "Effect: records the game standalone into --out (developer tool, unstable). Needs --confirm: ask the user before adding it; refused while the tray app is recording.".into(),
+                Effect::WritesFile => "Effect: writes into the --out folder (developer tool, unstable). Needs --confirm: ask the user before adding it.".into(),
                 _ => "Effect: a developer tool (unstable: no JSON stability promise).".into(),
             };
         }
@@ -385,6 +386,14 @@ pub fn defs() -> Value {
             obj(&[("notRecorded", int())]),
             obj(&[("notApplicable", int())]),
             obj(&[("pending", int())]),
+            { "type": "array", "items": { "anyOf": [
+                { "type": "string" },
+                obj(&[("partial", s()), ("reason", int())]),
+                obj(&[("atLeast", s()), ("reason", int())]),
+                obj(&[("notRecorded", int())]),
+                obj(&[("notApplicable", int())]),
+                obj(&[("pending", int())]),
+            ]}},
         ]},
         "Node": obj(&[("ref", s()), ("role", s()), ("name", s()), ("value?", s()), ("box", arr(num())), ("depth", int()), ("actions?", strings()), ("state?", strings())]),
         "Ui": obj(&[("generation", int()), ("size", arr(num())), ("nodes", arr(reference("Node"))), ("truncated", boolean()), ("next?", s())]),
@@ -494,6 +503,86 @@ fn dev(name: &'static str, summary: &'static str, notes: &'static str, example: 
 
 const UNSTABLE: &str = "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.";
 
+pub const WIDGET_STATES: &[&str] = &["default", "compact", "hover", "expanded", "playing"];
+
+fn widgets() -> Command {
+    Command {
+        name: "dev widgets",
+        group: Group::Dev,
+        summary: "Pictures every dashboard widget, or the ones named, in every state: one folder of crops per widget, an index and a manifest.",
+        effect: Effect::WritesFile,
+        confirm: Confirm::Always,
+        runs: Runs::Here,
+        args: vec![
+            RECORDING,
+            Arg::flag("out", Kind::Path, "the folder to write: new or empty, or an earlier run's with --overwrite").required(),
+            CONFIRM,
+            Arg::switch("overwrite", "replace the files an earlier run wrote into --out"),
+            Arg::flag("hour", Kind::When, "the hour pictured in every state (default a week before the history's last, so playback has room)"),
+            Arg::flag("also-hour", Kind::When, "another hour, pictured in default, hover and expanded").repeated(),
+            Arg::flag("country", Kind::Text, "another header country by tag, pictured in default, hover and expanded").repeated(),
+            Arg::flag("page", Kind::Text, "only this page, by id or title").repeated(),
+            Arg::flag("widget", Kind::Text, "only this widget: PAGE/N or its exact title").repeated(),
+            Arg::flag("scheme", Kind::Choice(&["dark", "light"]), "colour schemes (default dark, light); the first pictures every state").repeated(),
+            Arg::flag("state", Kind::Choice(WIDGET_STATES), "states pictured (default all)").repeated(),
+            Arg::flag("size", Kind::Text, "WxH frame (default 1920x1080); pages grow taller until every widget shows"),
+            Arg::flag("scale", Kind::Number, "pixels per point (default 1)"),
+            Arg::flag("parallel", Kind::Int, "headless sessions at once (default 6)"),
+            BRANCH,
+            Arg::flag("game", Kind::Path, "the game install, read for art only (default found as Settings > Folders finds it)"),
+            Arg::flag("user", Kind::Path, "the Paradox user folder, read for art only (default found the same way)"),
+        ],
+        actions: &[],
+        result: || obj(&[
+            ("out", s()), ("index", s()), ("manifest", s()), ("widgets", int()), ("files", int()), ("seconds", num()), ("sessions", int()),
+            ("hour", time()), ("recording", obj(&[("path", s()), ("rebuiltCopy", boolean())])),
+            ("unpictured", arr(obj(&[("widget", s()), ("title", s()), ("file", s()), ("reason", s())]))), ("unpicturedTotal", int()),
+        ]),
+        errors: errors!(
+            RECORDING_ERRORS,
+            [
+                ("confirm.required", Class::Refused, "writing --out needs --confirm; ask the user first"),
+                ("path.exists", Class::Refused, "--out holds files; add --overwrite to replace an earlier run's"),
+                ("path.protected", Class::Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"),
+                ("path.isRecording", Class::Refused, "--out is a recording"),
+                ("write.failed", Class::Failed, "a file could not be written"),
+                ("hour.outside", Class::Usage, "the hour is outside the history"),
+                ("branch.unknown", Class::Usage, "the recording holds no such history"),
+                ("page.unknown", Class::Usage, "no page has that id or title"),
+                ("widget.unknown", Class::Usage, "no widget is PAGE/N or has that title"),
+                ("session.failedToStart", Class::Failed, "no headless session could start; details name its log"),
+                ("request.cancelled", Class::Failed, "the caller cancelled the run"),
+            ],
+        ),
+        notes: "Developer tool: no JSON stability promise; the reply is one envelope marked \"unstable\": true.\n\
+Each widget gets <out>/<page>-<nn>-<title>/ holding <state>[-<frame>][-<view>]-<scheme>.png: default and compact (every widget at its least size) in each scheme, \
+hover-a and hover-b (the pointer at 40%,30% and 50%,55% of the widget, with its card) in each scheme, expanded (the whole frame) and playing-a and playing-b \
+(2.5 s into playback and 0.7 s later) in the first scheme. Each --country and --also-hour adds default, hover-a and expanded in the first scheme, named by the \
+tag or the date. index.md says what each file shows; manifest.json lists every widget (page, placement, title, kind, view) and file (state, scheme, country, hour).\n\
+A widget-state that failed, showed loading, waiting or its spinner, lay outside the frame or was still moving when pictured is listed under unpictured with the reason, never left as a blank picture.\n\
+The recording is never written: one whose analytics are stale for this build is pictured from a rebuilt copy in the agent folder.\n\
+Pages run as jobs in --parallel headless sessions; every page with both schemes, one extra country and every state (114 widgets, about 1,600 files) took 2.5 minutes on a 16-core machine with an RTX 5090.",
+        example: "dev widgets spain.battleplan --out C:\\review\\widgets --country ENG --confirm",
+    }
+}
+
+fn widgets_job() -> Command {
+    Command {
+        name: "dev widgets-job",
+        group: Group::Hidden,
+        summary: "One page of a `dev widgets` run, inside the headless session that pictures it.",
+        effect: Effect::DrivesApp,
+        confirm: Confirm::Never,
+        runs: Runs::App,
+        args: vec![Arg::flag("plan", Kind::Text, "the job, as `dev widgets` writes it").required(), SESSION],
+        actions: &[],
+        result: any,
+        errors: errors!(SESSION_ERRORS),
+        notes: "",
+        example: "dev widgets-job --plan {} --session widgets-1",
+    }
+}
+
 fn developer() -> Vec<Command> {
     let mut record = dev(
         "dev record",
@@ -525,6 +614,8 @@ fn developer() -> Vec<Command> {
         dev("dev oracle", "Runs recorder oracle cases.", UNSTABLE, "dev oracle spain.battleplan spain.hoi4 --hour 1000"),
         dev("dev movement-oracle", "Runs the movement oracle.", UNSTABLE, "dev movement-oracle --report movement.json"),
         dev("dev ship-name-witness", "Runs the ship-name witness.", UNSTABLE, "dev ship-name-witness --paused --hour 1000 --branch 0"),
+        widgets(),
+        widgets_job(),
     ]
 }
 
@@ -652,7 +743,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 obj(&[("format", s()), ("csv", s())]),
             ]}),
             errors: errors!(DATA_ERRORS, [("session.replyTooLarge", Class::Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS, SESSION_ERRORS),
-            notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
+            notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
             example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10",
         },
         Command {
@@ -893,9 +984,9 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::App,
             args: act(vec![TARGET, ROLE, WITHIN]),
             actions: &[],
-            result: || settled(vec![("target", any()), ("tooltip", opt(obj(&[("title", s()), ("rows", arr(obj(&[("label", s()), ("value", any())])))])))]),
+            result: || settled(vec![("target", any()), ("tooltip", opt(obj(&[("title", s()), ("rows", arr(obj(&[("label", s()), ("value", s())])))])))]),
             errors: errors!(UI_ERRORS, SESSION_ERRORS),
-            notes: "A widget's hover card comes back in full with typed values; a control has no card, and its accessible name and value (from `app ui`) say what it is.",
+            notes: "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is.",
             example: "app hover \"Manpower\" --role chart",
         },
         Command {

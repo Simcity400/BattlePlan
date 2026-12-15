@@ -12,7 +12,6 @@ use crate::project::{Domain, Projection, Stack};
 pub enum Target<T> {
     Frame(FrameControl),
     Action(Action),
-    Note(Arc<str>),
     Body(T),
 }
 
@@ -115,6 +114,7 @@ pub struct Ranked {
     pub leave: Option<f32>,
     pub up: Key,
     pub down: Key,
+    pub tie: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -486,6 +486,7 @@ pub struct Out<T> {
     touched: usize,
     pub(crate) foot_words: Vec<(String, scene_style::TypeStyle, scene_marks::ShapedText)>,
     pub(crate) lit: Option<crate::states::Lit>,
+    pub(crate) rails: Vec<crate::list::Rail>,
 }
 
 impl<T: Hash + Clone> Default for Out<T> {
@@ -511,6 +512,7 @@ impl<T: Hash + Clone> Out<T> {
             touched: 0,
             foot_words: Vec::new(),
             lit: None,
+            rails: Vec::new(),
         }
     }
 
@@ -528,6 +530,7 @@ impl<T: Hash + Clone> Out<T> {
 
     pub fn begin(&mut self) {
         self.b.clear();
+        self.rails.clear();
         let p = &mut self.picture;
         p.moving.clear();
         p.slides.clear();
@@ -669,10 +672,6 @@ impl<T: Hash + Clone> Out<T> {
         self.hit_any(Target::Action(action), rect)
     }
 
-    pub(crate) fn hit_note(&mut self, note: Arc<str>, rect: Rect) -> Key {
-        self.hit_any(Target::Note(note), rect)
-    }
-
     fn record(&mut self, d: Declaration) {
         if let Some(c) = &mut self.capture {
             c.declared.push(d.clone());
@@ -737,6 +736,10 @@ impl<T: Hash + Clone> Out<T> {
         self.record(Declaration::Ranked(ranked));
         let hidden = Transform::IDENTITY.with_opacity(0.0);
         RankedSlots { up: self.b.slot(ranked.up, hidden), down: self.b.slot(ranked.down, hidden) }
+    }
+
+    pub fn ordered(&mut self, ranked: Ranked) {
+        self.record(Declaration::Ranked(ranked));
     }
 
     pub fn length(&mut self, key: Key, length: Tween<f32>) {
@@ -847,9 +850,6 @@ impl<T: Hash + Clone> Out<T> {
                 }
                 Target::Action(action) => {
                     self.picture.targets.insert(key, Target::Action(action));
-                }
-                Target::Note(note) => {
-                    self.picture.targets.insert(key, Target::Note(note));
                 }
                 Target::Body(()) => {}
             }

@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
+use widget_data::missing::Missing;
 use dataset::Descriptor;
 use dataset::log::Filter;
 use dataset::log_read::Page;
+use dataset::log_sift::{Order, Search, Sift};
+use widget_data::Direction;
 use widget_data::model::Valid;
 use widget_data::{TextValue, Value};
 use widget_models::table::{TableBuilder, TableModel};
@@ -25,10 +28,60 @@ const PROMOTED_STEP: &str = "This log window gained a newly matching row on step
 
 pub type Project = fn(&Options, &Page, &Beside<'_>, i32) -> Result<Valid<TableModel>, crate::Blocked>;
 
+pub type Sifting = fn(&Options, &Beside<'_>) -> Sift;
+
 #[derive(Clone, Copy)]
 pub struct LogProgram {
     pub project: Project,
     pub filter: fn(&Options) -> Option<Filter>,
+    pub sift: Sifting,
+}
+
+pub const SEARCH: OptionSpec = OptionSpec { name: "search", label: "Search", kind: OptionKind::Text { max: 120 } };
+pub const ORDER: &str = "sort";
+pub const DATE: &str = "date";
+pub const REVERSED: OptionSpec = OptionSpec { name: "reversed", label: "Reverse Order", kind: OptionKind::Toggle { default: false } };
+
+pub fn searched(options: &Options, _: &Beside<'_>) -> Sift {
+    Sift { search: Search::new(options.text(SEARCH.name)), ..Sift::default() }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Sort {
+    pub choice: &'static str,
+    pub shown: &'static str,
+    pub stored: usize,
+    pub descending: bool,
+    pub countries: bool,
+}
+
+fn sort_of<'a>(sorts: &'a [Sort], options: &Options) -> Option<&'a Sort> {
+    let chosen = options.choice(ORDER);
+    sorts.iter().find(|sort| sort.choice == chosen)
+}
+
+pub fn ordered(sorts: &[Sort], options: &Options, beside: &Beside<'_>) -> Option<Order> {
+    let sort = sort_of(sorts, options)?;
+    let reversed = options.toggle(REVERSED.name);
+    if sort.choice == DATE && !reversed {
+        return None;
+    }
+    let order = Order::new(u8::try_from(sort.stored).ok()?, sort.descending != reversed);
+    Some(if sort.countries { order.ranked(crate::labels::Labels::of(beside).name_ranks()) } else { order })
+}
+
+pub fn stored(t: &mut TableBuilder, sorts: &[Sort], options: &Options) {
+    let reversed = options.toggle(REVERSED.name);
+    let sort = sort_of(sorts, options);
+    let direction = |descending: bool| if descending != reversed { Direction::Descending } else { Direction::Ascending };
+    let columns = sorts.iter().map(|sort| (Arc::from(sort.shown), Arc::from(sort.choice))).collect();
+    let stored = widget_models::table::Stored { option: Arc::from(ORDER), reverse: Arc::from(REVERSED.name), reversed, columns };
+    t.stored(stored, sort.map(|sort| (sort.shown, direction(sort.descending))));
+    t.by_date(sort.is_none_or(|sort| sort.choice == DATE));
+}
+
+pub fn sifted(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> Sift {
+    (program.sift)(options, beside)
 }
 
 fn logged(gains: &[(i32, Gain)]) -> impl Iterator<Item = (i32, &[dataset::log::Entry])> {
@@ -67,7 +120,7 @@ pub fn stamped(project: Project, options: &Options, page: &Page, beside: &Beside
 pub enum Chosen {
     Ready(Options, Option<Filter>),
     Waiting,
-    Refused(Arc<str>),
+    Refused(Missing),
 }
 
 fn started(specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Option<Options> {
@@ -94,15 +147,15 @@ pub fn chosen(program: &LogProgram, specs: &[OptionSpec], options: &Options, bes
     }
     let state = match beside.of(&dataset::holders::HOLDERS) {
         None => return Chosen::Waiting,
-        Some(Side::Without(why)) => return Chosen::Refused(Arc::clone(why)),
+        Some(Side::Without(why)) => return Chosen::Refused(why.clone()),
         Some(Side::Read(state)) => state,
     };
     if let Some(why) = &state.missing {
-        return Chosen::Refused(Arc::clone(why));
+        return Chosen::Refused(why.clone());
     }
     let table = &state.table;
     let (Some(tag_col), Some(slot_col)) = (table.column(dataset::TAG.key), table.column(dataset::holders::SLOT.key)) else {
-        return Chosen::Refused(Arc::from(NO_HOLDERS));
+        return Chosen::Refused(Missing::whole(NO_HOLDERS));
     };
     let mut held: Held = tags.map(|tag| (Arc::clone(tag), Vec::new())).collect();
     for row in 0..table.rows().len() {
@@ -124,7 +177,7 @@ pub fn chosen(program: &LogProgram, specs: &[OptionSpec], options: &Options, bes
 pub fn ready(program: &LogProgram, specs: &[OptionSpec], options: &Options, slice: &Slice, answered: &Beside<'_>) -> bool {
     let Base::Log(base) = &slice.window.base else { return true };
     match chosen(program, specs, options, answered) {
-        Chosen::Ready(_, filter) => base.ask.filter == filter,
+        Chosen::Ready(_, filter) => base.ask.filter == filter && base.ask.sift == sifted(program, options, answered),
         Chosen::Waiting => false,
         Chosen::Refused(_) => true,
     }
@@ -137,11 +190,11 @@ pub fn asked(program: &LogProgram, specs: &[OptionSpec], options: &Options, besi
     }
 }
 
-pub fn options_for(program: &LogProgram, specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Result<Options, String> {
+pub fn options_for(program: &LogProgram, specs: &[OptionSpec], options: &Options, beside: &Beside<'_>) -> Result<Options, Missing> {
     match chosen(program, specs, options, beside) {
         Chosen::Ready(options, _) => Ok(options),
-        Chosen::Waiting => Err(WAITING.to_owned()),
-        Chosen::Refused(why) => Err(why.to_string()),
+        Chosen::Waiting => Err(Missing::whole(WAITING)),
+        Chosen::Refused(why) => Err(why),
     }
 }
 
@@ -152,11 +205,11 @@ pub fn project(program: &LogProgram, specs: &[OptionSpec], options: &Options, sl
 }
 
 pub const CLEAR_FILTER: &str = "Clear Filter";
-const MATCHING: &str = "No Matching ";
+pub const CLEAR_SEARCH: &str = "Clear Search";
 
 fn clearing(program: &LogProgram, options: &Options) -> Option<(&'static str, Vec<Arc<str>>)> {
     let filtered = (program.filter)(options)?;
-    options.named().find_map(|(name, value)| {
+    options.filter_options().find_map(|(name, value)| {
         let tags: Vec<Arc<str>> = match value {
             OptionValue::Country(Some(tag)) => vec![Arc::clone(tag)],
             OptionValue::Countries(tags) if !tags.is_empty() => tags.clone(),
@@ -166,35 +219,29 @@ fn clearing(program: &LogProgram, options: &Options) -> Option<(&'static str, Ve
     })
 }
 
-fn showing(tags: &[Arc<str>], beside: &Beside<'_>) -> Option<String> {
-    match tags {
-        [tag] => {
-            let labels = crate::labels::Labels::of(beside);
-            let [slot] = labels.slots(tag)[..] else { return None };
-            labels.who(slot).0.text().map(|name| format!("Showing {} only.", name.as_str()))
-        }
-        many => Some(format!("Showing {} chosen countries only.", many.len())),
-    }
-}
-
 pub fn matched(program: &LogProgram, options: &Options, beside: &Beside<'_>, model: Valid<TableModel>) -> Result<Valid<TableModel>, crate::Blocked> {
     use widget_data::body::{Action, Ask, Blocked, Pick};
     if !model.is_empty() || !model.spec().gaps.is_empty() {
         return Ok(model);
     }
     let Some(empty) = model.spec().empty.clone() else { return Ok(model) };
+    let sift = sifted(program, options, beside);
+    if sift.search.is_some() {
+        return Err(Blocked::NoMatch(Ask::titled(&empty.message).offering(Action::Pick(Pick::every(SEARCH.name, CLEAR_SEARCH)))));
+    }
+    if !sift.keep.is_empty() {
+        return Ok(model);
+    }
     match clearing(program, options) {
         Some((option, tags)) => {
             let ask = Ask::titled(&empty.message).offering(Action::Pick(Pick::every(option, CLEAR_FILTER)));
-            Err(Blocked::NoMatch(match empty.why.as_deref().map(str::to_owned).or_else(|| showing(&tags, beside)) {
-                Some(why) => ask.because(&why),
-                None => ask,
-            }))
+            let _ = (tags, beside);
+            Err(Blocked::NoMatch(ask))
         }
-        None => match empty.message.strip_prefix(MATCHING) {
-            Some(rest) => {
+        None => match empty.unfiltered.clone() {
+            Some(message) => {
                 let mut unfiltered = model.into_model();
-                unfiltered.spec.0.empty = Some(widget_models::table::Empty { message: Arc::from(format!("No {rest}")), ..empty });
+                unfiltered.spec.0.empty = Some(widget_models::table::Empty { message, unfiltered: None, ..empty });
                 Valid::new(unfiltered).map_err(crate::not_built)
             }
             None => Ok(model),
@@ -218,8 +265,12 @@ pub fn country(descriptor: &Descriptor, key: &str, options: &Options, option: &s
     Some(Filter::new(column, slots(options, options.country(option)?)))
 }
 
+pub fn narrowed(page: &Page) -> bool {
+    page.ask.sift.search.is_some() || !page.ask.sift.keep.is_empty()
+}
+
 pub fn none(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, of: impl Fn(&str) -> String, all: &str) -> Option<String> {
-    if !page.gaps.is_empty() {
+    if !page.gaps.is_empty() || narrowed(page) {
         return None;
     }
     match options.country(option) {
@@ -229,7 +280,7 @@ pub fn none(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, o
 }
 
 pub fn none_among(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, of: impl Fn(&str) -> String, all: &str) -> Option<String> {
-    if !page.gaps.is_empty() {
+    if !page.gaps.is_empty() || narrowed(page) {
         return None;
     }
     match options.countries(option) {
@@ -289,8 +340,8 @@ mod tests {
         Err(crate::not_recorded("these tests ask only for the filter".to_owned()))
     }
 
-    const ONE: LogProgram = LogProgram { project: unprojected, filter: |o| country(&LOG, "country", o, COUNTRY.name) };
-    const SEVERAL: LogProgram = LogProgram { project: unprojected, filter: |o| countries(&LOG, "country", o, COUNTRIES.name) };
+    const ONE: LogProgram = LogProgram { project: unprojected, filter: |o| country(&LOG, "country", o, COUNTRY.name), sift: super::searched };
+    const SEVERAL: LogProgram = LogProgram { project: unprojected, filter: |o| countries(&LOG, "country", o, COUNTRIES.name), sift: super::searched };
     const READS: &[crate::Read] = &[crate::series::HOLDERS];
 
     fn chooser(tag: &str) -> Options {
@@ -313,26 +364,31 @@ mod tests {
 
         assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::NONE), Chosen::Waiting, "before the holders answer, the log waits");
         assert_eq!(asked(&ONE, &[], &chooser("KQA"), &Beside::NONE), Some(Filter::new(1, [])), "and reads no row while it waits");
-        let refused = [Side::Without(Arc::from("The holder history was not read"))];
-        assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::new(READS, &refused)), Chosen::Refused(Arc::from("The holder history was not read")));
+        let refused = [Side::Without(widget_data::missing::Missing::whole("The holder history was not read"))];
+        assert_eq!(chosen(&ONE, &[], &chooser("KQA"), &Beside::new(READS, &refused)), Chosen::Refused(widget_data::missing::Missing::whole("The holder history was not read")));
     }
 
     #[test]
     fn a_filter_that_matches_nothing_names_itself_and_offers_clear_filter_and_no_filter_never_says_matching() {
         use widget_data::body::{Action, Ask, Blocked, Pick};
-        let empty = |why: Option<&str>| {
+        let empty = |_: Option<&str>| {
             let mut b = widget_models::table::TableBuilder::new(0);
             b.who("item", "Battle");
-            b.empty("No Matching Battles", why);
+            b.empty_matching("No Matching Battles", "No Battles");
             b.build().unwrap()
         };
         let holders = [Side::Read(crate::tests::holders_state(&[("KQA", 7, 0, None, "Kaqa", 1)]))];
         let beside = Beside::new(READS, &holders);
         let filtered = super::options_for(&ONE, &[], &chooser("KQA"), &beside).unwrap();
         let clear = Action::Pick(Pick::every(COUNTRY.name, super::CLEAR_FILTER));
-        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(None)).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because("Showing Kaqa only.").offering(clear.clone())), "the filter is named by the country's recorded name, with the way to clear it");
-        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because("Kaqa has fought no land battle").offering(clear)), "a view's own reason line wins");
+        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(None)).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").offering(clear.clone())), "the filter is named by the country's recorded name, with the way to clear it");
+        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").offering(clear)), "a view's own reason line wins");
         let unfiltered = super::matched(&ONE, &Options::defaults(&[COUNTRY]), &beside, empty(None)).unwrap();
         assert_eq!(unfiltered.spec().empty.as_ref().map(|e| &*e.message), Some("No Battles"), "with no filter the log says what it lacks, never Matching");
+        let following = filtered.following_header();
+        assert_eq!((ONE.filter)(&following), Some(Filter::one(1, 7)), "following the selected country still reads only its battles");
+        let own = super::matched(&ONE, &following, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap();
+        let state = own.spec().empty.as_ref().unwrap();
+        assert_eq!(&*state.message, "No Battles", "the page's country is the default scope, with no local filter to clear");
     }
 }

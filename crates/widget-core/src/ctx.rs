@@ -11,8 +11,10 @@ pub struct Ctx<'a> {
     pub art: &'a dyn ArtAtlas,
     pub revision: u64,
     pub withheld: &'a [&'a str],
+    pub country_history: Option<(&'a str, &'a str)>,
     pub collected: &'a [std::sync::Arc<str>],
     pub family: Option<TypeFamily>,
+    pub names: bool,
 }
 
 pub const COLLECTED: char = '\u{1f}';
@@ -30,6 +32,19 @@ pub fn first_end(text: &str) -> Option<usize> {
     ends(text).first().copied()
 }
 
+pub fn unique_ends<'t>(names: impl IntoIterator<Item = &'t str>) -> Vec<usize> {
+    let names: Vec<&str> = names.into_iter().collect();
+    let cuts = |name: &'t str| word_ends(name).into_iter().filter(move |&end| end < name.len()).chain(std::iter::once(name.len()));
+    let mut held: std::collections::HashMap<&str, u32> = std::collections::HashMap::with_capacity(names.len());
+    let mut seen = std::collections::HashSet::with_capacity(names.len());
+    for &name in names.iter().filter(|&&name| seen.insert(name)) {
+        for end in cuts(name) {
+            *held.entry(&name[..end]).or_default() += 1;
+        }
+    }
+    names.iter().map(|&name| cuts(name).find(|&end| held.get(&name[..end]) == Some(&1)).unwrap_or(name.len())).collect()
+}
+
 fn ends(text: &str) -> Vec<usize> {
     let kept = |end: usize| text[..end].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '.' | '\u{2026}' | '\u{b7}' | '-' | '\u{2013}' | '\u{2014}' | '/' | '&' | '+' | '(')).len();
     let mut ends: Vec<usize> = text.char_indices().filter(|&(_, c)| c.is_whitespace() || c == '-').map(|(i, _)| kept(i)).filter(|&end| end > 0).collect();
@@ -39,7 +54,11 @@ fn ends(text: &str) -> Vec<usize> {
 
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
-        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], collected: &[], family: None }
+        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], country_history: None, collected: &[], family: None, names: true }
+    }
+
+    pub fn naming(self, names: bool) -> Self {
+        Self { names, ..self }
     }
 
     pub fn in_family(self, family: TypeFamily) -> Self {
@@ -104,22 +123,37 @@ impl<'a> Ctx<'a> {
         }
         let ends = word_ends(text);
         let fits = ends.partition_point(|&end| self.text.width(&format!("{}\u{2026}", &text[..end]), &style) <= max_width);
-        let cut = |end: usize| whole(&format!("{}\u{2026}", &text[..end]));
+        let cut = |end: usize| {
+            let label = whole(&format!("{}\u{2026}", &text[..end]))?;
+            Some(ShapedText { truncated: true, number: false, ..label })
+        };
         fits.checked_sub(1).and_then(|n| cut(ends[n])).or_else(|| first_end(text).filter(|&end| ends.first().is_none_or(|&e| end < e)).and_then(cut))
     }
 
-    pub fn shows_a_word(&self, name: &str, role: TypeRole, room: f32) -> bool {
-        name.is_empty() || self.fit_words(name, role, room).is_some()
+    pub fn flag_set<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, f32)>, role: TypeRole) -> FlagSet {
+        self.flag_set_in(flagged.into_iter().map(|(name, room)| (name, role, room)))
     }
 
-    pub fn flag_set<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, f32)>, role: TypeRole) -> FlagSet {
-        FlagSet::all(flagged.into_iter().all(|(name, room)| self.shows_a_word(name, role, room)))
+    pub fn flag_set_in<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, TypeRole, f32)>) -> FlagSet {
+        let flagged: Vec<(&str, TypeRole, f32)> = flagged.into_iter().collect();
+        let least = unique_ends(flagged.iter().map(|&(name, ..)| name));
+        FlagSet::all(self.names && flagged.iter().zip(least).all(|(&(name, role, room), end)| name.is_empty() || self.least_width(name, end, role) <= room))
+    }
+
+    pub fn least_width(&self, name: &str, end: usize, role: TypeRole) -> f32 {
+        let style = self.ty(role);
+        if end >= name.len() { self.text.width(name, &style) } else { self.text.width(&format!("{}\u{2026}", &name[..end]), &style) }
+    }
+
+    pub fn least_widths<'t>(&self, names: &[&'t str], role: TypeRole) -> Vec<f32> {
+        names.iter().zip(unique_ends(names.iter().copied())).map(|(name, end)| self.least_width(name, end, role)).collect()
     }
 
     pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> Option<ShapedText> {
         match (flag, set) {
+            (false, _) => self.fit_words(text, role, max_width),
             (true, FlagSet::Bare) => None,
-            _ => self.fit_words(text, role, max_width),
+            (true, FlagSet::Named) => self.fit_words(text, role, max_width).filter(|_| self.names),
         }
     }
 
@@ -128,7 +162,10 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn fit_whole(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
-        self.fit_words(text, role, max_width).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
+        self.fit_words(text, role, max_width).unwrap_or_else(|| ShapedText {
+            truncated: !text.is_empty(),
+            ..self.text.shape("", &self.ty(role), Some(0.0))
+        })
     }
 
     pub fn wrap_clamped(&self, text: &str, role: TypeRole, max_width: f32, max_lines: usize) -> Vec<ShapedText> {
@@ -321,7 +358,9 @@ impl<'a> Measure<'a> {
 
     pub fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
         if !holds_unrecorded(text) {
-            return self.inner.shape(text, style, max_width);
+            let mut shaped = self.inner.shape(text, style, max_width);
+            shaped.number = style.tabular && !shaped.truncated && text.bytes().any(|c| c.is_ascii_digit());
+            return shaped;
         }
         let whole = self.lay(text, style);
         let Some(max) = max_width.filter(|&max| whole.width > max) else { return whole };

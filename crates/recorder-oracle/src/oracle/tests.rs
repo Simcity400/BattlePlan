@@ -4173,38 +4173,38 @@ fn relation_links_match_the_saved_attache_and_air_access_relations() {
     let (frame, mut save, _, _) = relation_fixture();
     let names: TokenNames<'static> = [
         (
-            engine_native_parts::cattache_relation::TYPE,
-            b"attache".as_slice(),
+            engine_executable::fixed_tokens::FixedToken::AttacheRelation.id(),
+            b"send_attache".as_slice(),
         ),
         (
-            engine_native_parts::cair_base_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::AirBaseAccessRelation.id(),
             b"air_base_access",
         ),
         (
-            engine_native_parts::coffer_air_base_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::OfferAirBaseAccessRelation.id(),
             b"offer_air_base_access",
         ),
         (
-            engine_native_parts::cmilitary_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::MilitaryAccessRelation.id(),
             b"military_access",
         ),
         (
-            engine_native_parts::coffer_military_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::OfferMilitaryAccessRelation.id(),
             b"offer_military_access",
         ),
         (
-            engine_native_parts::cdocking_rights_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::DockingRightsRelation.id(),
             b"docking_rights",
         ),
         (
-            engine_native_parts::coffer_docking_rights_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::OfferDockingRightsRelation.id(),
             b"offer_docking_rights",
         ),
     ]
     .into_iter()
     .collect();
     saved_relation(&mut save, b"D01", b"SOV", None, &[(b"air_base_access", 0)]);
-    saved_relation(&mut save, b"D01", b"SOV", None, &[(b"attache", 1)]);
+    saved_relation(&mut save, b"D01", b"SOV", None, &[(b"send_attache", 1)]);
     save.relation_tuples.push(save::RelationTuple {
         owner: b"SOV".to_vec(),
         target: b"D01".to_vec(),
@@ -4244,31 +4244,31 @@ fn relation_links_match_the_saved_military_access_relations() {
     let (frame, mut save, _, _) = relation_fixture();
     let names: TokenNames<'static> = [
         (
-            engine_native_parts::cattache_relation::TYPE,
-            b"attache".as_slice(),
+            engine_executable::fixed_tokens::FixedToken::AttacheRelation.id(),
+            b"send_attache".as_slice(),
         ),
         (
-            engine_native_parts::cair_base_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::AirBaseAccessRelation.id(),
             b"air_base_access",
         ),
         (
-            engine_native_parts::coffer_air_base_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::OfferAirBaseAccessRelation.id(),
             b"offer_air_base_access",
         ),
         (
-            engine_native_parts::cmilitary_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::MilitaryAccessRelation.id(),
             b"military_access",
         ),
         (
-            engine_native_parts::coffer_military_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::OfferMilitaryAccessRelation.id(),
             b"offer_military_access",
         ),
         (
-            engine_native_parts::cdocking_rights_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::DockingRightsRelation.id(),
             b"docking_rights",
         ),
         (
-            engine_native_parts::coffer_docking_rights_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::OfferDockingRightsRelation.id(),
             b"offer_docking_rights",
         ),
     ]
@@ -4311,31 +4311,31 @@ fn relation_links_match_the_saved_air_access_offer() {
     let (frame, mut save, _, _) = relation_fixture();
     let names: TokenNames<'static> = [
         (
-            engine_native_parts::cattache_relation::TYPE,
-            b"attache".as_slice(),
+            engine_executable::fixed_tokens::FixedToken::AttacheRelation.id(),
+            b"send_attache".as_slice(),
         ),
         (
-            engine_native_parts::cair_base_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::AirBaseAccessRelation.id(),
             b"air_base_access",
         ),
         (
-            engine_native_parts::coffer_air_base_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::OfferAirBaseAccessRelation.id(),
             b"offer_air_base_access",
         ),
         (
-            engine_native_parts::cmilitary_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::MilitaryAccessRelation.id(),
             b"military_access",
         ),
         (
-            engine_native_parts::coffer_military_access_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::OfferMilitaryAccessRelation.id(),
             b"offer_military_access",
         ),
         (
-            engine_native_parts::cdocking_rights_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::DockingRightsRelation.id(),
             b"docking_rights",
         ),
         (
-            engine_native_parts::coffer_docking_rights_relation::TYPE,
+            engine_executable::fixed_tokens::FixedToken::OfferDockingRightsRelation.id(),
             b"offer_docking_rights",
         ),
     ]

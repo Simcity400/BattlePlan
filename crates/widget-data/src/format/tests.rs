@@ -45,20 +45,19 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
     let missing = state(&Value::NotRecorded(reason("Unrecorded")), &Format::Integer);
     assert_eq!(
         (missing.look, missing.drawn.as_str()),
-        (Look::NotRecorded, "\u{2014}")
+        (Look::NotRecorded, "")
     );
-    assert_eq!(missing.reason, Some(reason("Unrecorded")), "the reason is kept, typed, for the recording details");
     let not_applicable = state(
         &Value::NotApplicable(reason("Not at war")),
         &Format::Integer,
     );
     assert_eq!(
-        (not_applicable.look, not_applicable.drawn.as_str(), not_applicable.reason.as_ref().map(Reason::as_str)),
-        (Look::NotApplicable, "None", Some("Not at war")),
-        "a reading that does not apply says a word in every family, never the dash that means not recorded"
+        (not_applicable.look, not_applicable.drawn.as_str()),
+        (Look::NotApplicable, ""),
+        "a reading that does not apply is blank in every family, never a word or a dash"
     );
     let worded = crate::fact::Fact::new("", std::borrow::Cow::Owned(Value::NotApplicable(reason("Shares research, adds no figure"))), &Format::Integer).worded(Some("Sharing"));
-    assert_eq!((worded.text().look, worded.text().drawn.as_str(), worded.text().spoken.as_str()), (Look::NotApplicable, "Sharing", "Sharing"), "and the view's own word where it gives one");
+    assert_eq!((worded.text().look, worded.text().drawn.as_str(), worded.text().spoken.as_str()), (Look::NotApplicable, "", ""), "and so is a view's own word: no app word stands in for a reading that does not apply");
     let recorded = crate::fact::Fact::new("", std::borrow::Cow::Owned(Value::known(f(3.0))), &Format::Integer).worded(Some("Sharing"));
     assert_eq!(recorded.text().drawn, "3", "a word never stands in for a figure");
 
@@ -67,16 +66,14 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
         &Format::Integer,
     );
     assert_eq!((part.look, part.drawn.as_str()), (Look::Figure, "120"), "a partial figure is a plain number");
-    assert_eq!(part.reason, Some(reason("Gaps excluded")));
     let pending = state(&Value::Pending(reason("Name is loading")), &Format::Integer);
     assert_eq!(pending.look, Look::Pending);
     assert_eq!(pending.drawn, "\u{2026}");
     assert_eq!(pending.spoken, "Loading");
-    assert_eq!(pending.reason, Some(reason("Name is loading")));
 
     assert_eq!(spoken(&Value::Zero, &Format::Integer), "0");
-    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "Not recorded");
-    assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "None", "an inapplicable reading speaks its word, never a bare dash or the missing-data words");
+    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "", "a missing figure is blank, never a dash or the words Not Recorded");
+    assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "", "and so is an inapplicable reading, never None or a dash");
     assert_eq!(
         spoken(
             &Value::partial(f(15.0), reason("Gaps"), Bound::Partial),
@@ -95,12 +92,12 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
             at_least.exact.as_str(),
             at_least.spoken.as_str()
         ),
-        ("15", "15", "15")
+        ("15+", "15+", "15 or more")
     );
-    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Partial { figure: "At least 15".into(), reason: "Gaps".into() }, "a lower bound's hover says what is known in words, its reason beneath; the body draws the bare figure and its foot says Part Not Recorded");
-    assert_eq!(crate::tooltip::TipValue::of(&at_least).unit(Some("PP")), crate::tooltip::TipValue::Partial { figure: "At least 15 PP".into(), reason: "Gaps".into() });
-    assert_eq!(crate::tooltip::TipValue::of(&part), crate::tooltip::TipValue::Partial { figure: "120".into(), reason: "Gaps excluded".into() }, "a figure read in part is not a lower bound and keeps its plain figure");
-    assert_eq!(crate::tooltip::TipValue::of(&missing), crate::tooltip::TipValue::NotRecorded("Unrecorded".into()));
+    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Figure("15+".into()), "a lower bound is its figure and a plus, in the body and the hover alike, with no reason");
+    assert_eq!(crate::tooltip::TipValue::of(&at_least).unit(Some("PP")), crate::tooltip::TipValue::Figure("15+ PP".into()));
+    assert_eq!(crate::tooltip::TipValue::of(&part), crate::tooltip::TipValue::Figure("120".into()), "a figure read in part is shown as its plain figure");
+    assert_eq!(crate::tooltip::TipValue::of(&missing), crate::tooltip::TipValue::NotRecorded);
 }
 
 #[test]
@@ -186,7 +183,7 @@ fn no_format_spells_a_number_with_an_exponent() {
         .into_iter()
         .map(|units| shown(raw(units, 5), &Format::Amount))
         .collect();
-    assert_eq!(amounts, ["4,200", "2,489.75", "4", "1.7"]);
+    assert_eq!(amounts, ["4,200", "2,489", "4", "1.7"]);
     assert_eq!(shown(f(1e-7), &Format::Percent2), "<0.01%");
     assert_eq!(shown(f(1e-7), &Format::Number(number(2))), "<0.01");
     assert_eq!(
@@ -198,7 +195,7 @@ fn no_format_spells_a_number_with_an_exponent() {
             scaled(9_007_199_254_740_993.0, 2),
             &Format::Number(number(2))
         ),
-        "90,071,992,547,409.92"
+        "90,071,992,547,409"
     );
     assert_eq!(
         shown(f(1e21), &Format::ClockSeconds),
@@ -219,8 +216,8 @@ fn missing_vocabulary_and_compact_suffixes_keep_the_exact_figure() {
     .unwrap();
     assert_eq!(
         (named.look, named.drawn.as_str(), named.spoken.as_str()),
-        (Look::NotRecorded, "\u{2014}", "Not recorded"),
-        "a named figure is a dash too; its name and reason go to the recording details"
+        (Look::NotRecorded, "", ""),
+        "a named figure is blank too; its name and reason go to the recording details"
     );
 
     assert_eq!(
@@ -261,10 +258,16 @@ fn missing_vocabulary_and_compact_suffixes_keep_the_exact_figure() {
 
 #[test]
 fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent() {
+    let resistance = state(&Value::known(raw(2_233_012, 5)), &Format::RecordedPercent(1));
+    let tip = crate::tooltip::TipRow::of("Resistance", &resistance);
+    assert_eq!(tip.value, crate::tooltip::TipValue::Figure("22.3%".into()), "a card gives the row's figure at the row's precision");
+    assert_eq!(resistance.exact, "22.33012%");
+    assert_eq!(shown(raw(813_076, 2), &Format::Number(number(2).fixed())), "8,130");
+    assert_eq!(shown(raw(62_537, 4), &Format::Number(number(5).fixed())), "6.25");
     let celsius = |decimals| Format::Number(number(decimals).fixed().unit("°C"));
-    assert_eq!(shown(f(0.0), &celsius(1)), "0.0 °C");
+    assert_eq!(shown(f(0.0), &celsius(1)), "0 °C");
     assert_eq!(shown(f(-5.2), &celsius(1)), "\u{2212}5.2 °C");
-    assert_eq!(shown(f(12.0), &celsius(1)), "12.0 °C");
+    assert_eq!(shown(f(12.0), &celsius(1)), "12 °C");
     let signed_points = Format::Number(number(1).percent(Percent::Points).signed());
     assert_eq!(shown(f(15.5), &signed_points), "+15.5%");
     assert_eq!(shown(f(-10.2), &signed_points), "\u{2212}10.2%");
@@ -274,28 +277,30 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
     assert_eq!(shown(f(-0.4), &signed), "\u{2212}<1");
     assert_eq!(shown(f(120.7), &signed), "+120");
     assert_eq!(shown(f(-120.7), &signed), "\u{2212}120");
-    assert_eq!(shown(f(-5.0), &Format::Percent2), "\u{2212}5.00%");
+    assert_eq!(shown(f(-5.0), &Format::Percent2), "\u{2212}5%");
 
     let shares = [
         (0.0, "0%"),
-        (0.0001, "<0.1%"),
-        (0.0009, "<0.1%"),
-        (0.001, "0.1%"),
-        (0.03, "3.0%"),
-        (0.04, "4.0%"),
-        (0.042, "4.2%"),
-        (0.07, "7.0%"),
-        (0.073, "7.3%"),
-        (0.0999, "9.9%"),
+        (0.0001, "<1%"),
+        (0.0099, "<1%"),
+        (0.01, "1%"),
+        (0.03, "3%"),
+        (0.042, "4%"),
+        (0.045, "5%"),
+        (0.073, "7%"),
+        (0.0999, "10%"),
         (0.15, "15%"),
         (0.334, "33%"),
-        (0.6667, "66%"),
-        (0.996, "99%"),
-        (0.9999, "99%"),
+        (0.415, "42%"),
+        (0.6667, "67%"),
+        (0.994, "99%"),
+        (0.995, ">99%"),
+        (0.9999, ">99%"),
         (1.0, "100%"),
     ];
     for (share, text) in shares {
         assert_eq!(format_share(f(share)).unwrap(), text, "share {share}");
+        assert_eq!(format_part_share(share), text, "a breakdown part's share {share} reads as every other share");
     }
     assert!(Fixed::from_f64(f64::NAN).is_err());
     assert_eq!(format_share(f(-0.1)), Err(FormatError::ShareOutOfRange));
@@ -305,7 +310,7 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
         Look::NotRecorded
     );
     let tiny = state(&Value::known(f(0.0004)), &Format::Share);
-    assert_eq!((tiny.look, tiny.drawn.as_str()), (Look::Figure, "<0.1%"));
+    assert_eq!((tiny.look, tiny.drawn.as_str()), (Look::Figure, "<1%"));
 
     let celsius_scaled = |units| shown(raw(units, 5), &celsius(1));
     assert_eq!(celsius_scaled(255_000), "2.5 °C");
@@ -327,7 +332,7 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
         shown(f(1000.0), &Format::Number(number(0).unit("days"))),
         "1,000 days"
     );
-    assert_eq!(shown(f(1000.0), &Format::Percent2), "1,000.00%");
+    assert_eq!(shown(f(1000.0), &Format::Percent2), "1,000%");
     let compact = |x: f64| format_compact(f(x), &Format::Integer).unwrap();
     assert_eq!(
         (compact(7_139.0).text, compact(7_139.0).exact),
@@ -378,7 +383,7 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
             "recorded {value} at {decimals} decimals"
         );
     }
-    assert_eq!(shown(f(11.0 / 5975.0), &Format::Share), "0.1%");
+    assert_eq!(shown(f(11.0 / 5975.0), &Format::Share), "<1%");
     assert_eq!(shown(f(0.0), &Format::Share), "0%");
     let figure = |value: f64, format: &Format| {
         let shown = state(&Value::known(f(value)), format);
@@ -394,22 +399,22 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
     );
     assert_eq!(
         figure(0.145, &Format::Share),
-        ("14%".into(), "14.5%".into(), "14.5%".into())
+        ("15%".into(), "14.5%".into(), "14.5%".into())
     );
     assert_eq!(figure(0.0004, &Format::Share).1, "0.04%");
     let percent = state(&Value::known(f(12.3456789)), &Format::RecordedPercent(1));
     assert_eq!(
         (percent.drawn.as_str(), percent.unabbreviated.as_str(), percent.exact.as_str(), percent.spoken.as_str()),
-        ("12.3%", "12.3456789%", "12.3456789%", "12.3456789%"),
-        "a recorded percent shows the game's decimals and keeps every recorded digit for the hover, speech and export"
+        ("12.3%", "12.3%", "12.3456789%", "12.3456789%"),
+        "a percentage keeps its body precision on hover too, so a card never disagrees with its row, and speaks and exports the recording"
     );
     let two = Format::Number(NumberFormat::new(2).fixed());
     let cut = state(&Value::known(f(99.55902)), &two);
     let whole = state(&Value::known(Fixed::integer(8_000)), &two);
     assert_eq!(
         (cut.drawn.as_str(), cut.unabbreviated.as_str(), whole.drawn.as_str(), whole.unabbreviated.as_str()),
-        ("99.55", "99.55902", "8,000.00", "8,000.00"),
-        "a quantity shown at one precision keeps every recorded digit for the hover, and a figure the precision holds whole is not abbreviated"
+        ("99.55", "99.55", "8,000", "8,000"),
+        "the hover gives the same meaningful decimals and large amounts are whole"
     );
     assert_eq!(
         state(&Value::known(Fixed::integer(0)), &Format::Share).exact,
@@ -431,12 +436,14 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
     }
 
     let ratios = [
-        (14_500, 100_000, "14%"),
-        (2_850, 100_000, "2.8%"),
+        (14_500, 100_000, "15%"),
+        (14_499, 100_000, "14%"),
+        (2_850, 100_000, "3%"),
         (0, 100_000, "0%"),
         (100_000, 100_000, "100%"),
-        (1, 100_000, "<0.1%"),
-        (99_999, 100_000, "99%"),
+        (1, 100_000, "<1%"),
+        (99_499, 100_000, "99%"),
+        (99_999, 100_000, ">99%"),
     ];
     for (numerator, denominator, text) in ratios {
         assert_eq!(format_share_ratio(numerator, denominator).unwrap(), text);
@@ -450,6 +457,10 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
         "10,000,000,000"
     );
     assert_eq!(format_rational(1, 32_768, two).unwrap(), "<0.01");
+    let five = RationalOptions { max_decimals: 5, ..two };
+    assert_eq!(format_rational(123_456, 1_000, five).unwrap(), "123.45");
+    assert_eq!(format_rational_nearest(123_456, 1_000, five).unwrap(), "123.46");
+    assert_eq!(format_rational_nearest(100_025, 100, five).unwrap(), "1,000");
     assert_eq!(
         format_compact_rational(
             597_999 * 32_768 + 20_000,
@@ -486,7 +497,7 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
 }
 
 #[test]
-fn the_tooltip_carries_the_recorded_figure_not_the_shortened_one() {
+fn speech_and_copy_carry_the_recorded_figure_when_a_value_is_shortened() {
     let trade_flow = Format::Number(number(1).signed());
     assert_eq!(shown(raw(16, 2), &trade_flow), "+0.1");
     assert_eq!(state(&Value::known(raw(16, 2)), &trade_flow).exact, "+0.16");
@@ -533,7 +544,7 @@ fn a_number_is_cut_from_its_round_trip_spelling_never_rounded_first() {
     assert_eq!(shown(f(1.005), &Format::Number(number(2))), "1");
     assert_eq!(
         shown(f(1e-7), &Format::Number(number(7).fixed())),
-        "0.0000001"
+        "<0.01"
     );
     assert_eq!(
         shown(f(1e21), &Format::Integer),
@@ -543,16 +554,30 @@ fn a_number_is_cut_from_its_round_trip_spelling_never_rounded_first() {
         format_recorded_percent(f(0.09999999999999998), 1, false),
         "<0.1%"
     );
-    assert_eq!(format_share(f(0.0009999999999999998)).unwrap(), "<0.1%");
+    assert_eq!(format_share(f(0.0009999999999999998)).unwrap(), "<1%");
 }
 
 #[test]
 fn thousands_separators_and_the_decimal_mark_stay_fixed_on_every_machine() {
-    assert_eq!(shown(f(1_234.5), &Format::Decimal1), "1,234.5");
-    assert_eq!(shown(f(1_234.5), &Format::Amount), "1,234.5");
-    assert_eq!(shown(f(-1_234.5), &Format::Amount), "\u{2212}1,234.5");
+    assert_eq!(shown(f(1_234.5), &Format::Decimal1), "1,234");
+    assert_eq!(shown(f(1_234.5), &Format::Amount), "1,234");
+    assert_eq!(shown(f(-1_234.5), &Format::Amount), "\u{2212}1,234");
     assert_eq!(format_exact(f(1_234_567.25), &Format::Amount).unwrap(), "1,234,567.25");
     assert_eq!(format_compact(f(1_500.0), &Format::Amount).unwrap().text, "1.5K");
+    assert_eq!((grouped(999_u32), grouped(1_000_u32), grouped(u128::MAX).len()), ("999".to_owned(), "1,000".to_owned(), 51));
+    assert_eq!((grouped_signed(-1_234_567_i64), grouped_signed(i128::MIN).chars().next()), ("\u{2212}1,234,567".to_owned(), Some(MINUS)));
+    assert_eq!((counted(1_usize, "Day", "Days"), counted(0_usize, "Day", "Days"), counted(1.5, "Day", "Days")), ("1 Day".to_owned(), "0 Days".to_owned(), "1.5 Days".to_owned()));
+    let padded = format_shared(f(0.4), &Format::Amount, &set_forms(&[f(0.4), f(0.25)], &Format::Amount)[0]).unwrap();
+    assert_eq!(padded, "0.40");
+    assert!(same_figure(&padded, &shown(f(0.4), &Format::Amount)) && same_figure("40.0%", "40%") && same_figure("\u{2212}1,234.50", "\u{2212}1234.5"), "two figures this module printed for one value are the same figure: {padded}");
+    assert!(!same_figure("73.6K", "73,653") && !same_figure("12%", "12") && !same_figure("1.5K", "1.5M") && !same_figure("+3", "3"), "a shortened figure, another unit or another sign is not");
+    assert_eq!((format_padded(f(1.5), 2).unwrap(), format_padded(f(2.0), 2).unwrap()), ("1.50".to_owned(), "2.00".to_owned()), "a padded figure keeps every decimal it is asked for");
+    assert_eq!((format_ratio_padded(3, 2, 2).unwrap(), format_ratio_padded(1, 1_000_000, 2).unwrap().chars().next()), ("1.50".to_owned(), Some('<')), "a ratio is padded unless it is below its smallest step");
+    assert_eq!(format_points(f(12.5), &Format::RecordedPercent(1)).unwrap(), "12.5 pp", "a difference of percentages is in points");
+    assert_eq!(format_points(f(12.5), &Format::Decimal1).unwrap(), shown(f(12.5), &Format::Decimal1), "and any other figure is printed as it is");
+    assert!(prints_whole_share(1, 3) && prints_whole_share(0, 5) && prints_whole_share(5, 5) && !prints_whole_share(1, 1_000) && !prints_whole_share(999, 1_000), "a share prints whole unless it reads below 1% or above 99%");
+    assert_eq!(whole_percents(&[1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]), Some(vec![34, 33, 33]), "whole percents of a whole sum to 100, the largest remainder rounding up first");
+    assert_eq!(whole_percents(&[0.5, 0.25]), None, "parts that are not the whole are not rounded to it");
 }
 
 #[test]
@@ -593,7 +618,7 @@ fn exact_rationals_scaled_percents_texts_widest_samples_and_decimal_options() {
     );
     assert_eq!(
         format_scaled_percent(12_345, 100_000, false).unwrap(),
-        "0.12345%"
+        "0.12%"
     );
     assert_eq!(format_scaled_percent(5, 1, true).unwrap(), "+5%");
 
@@ -604,7 +629,7 @@ fn exact_rationals_scaled_percents_texts_widest_samples_and_decimal_options() {
         ("33%", "100/3%", "33%")
     );
     let armour = Value::known(Ratio::new(41, 2774).unwrap());
-    assert_eq!(format_share_value(&armour, &FormatOptions::default()).unwrap().spoken, "1.4%");
+    assert_eq!(format_share_value(&armour, &FormatOptions::default()).unwrap().spoken, "1%");
     let half = Value::known(Ratio::new(1, 2).unwrap());
     let eighth = Value::known(Ratio::new(1, 8).unwrap());
     assert_eq!(
@@ -622,7 +647,7 @@ fn exact_rationals_scaled_percents_texts_widest_samples_and_decimal_options() {
     assert_eq!(widest_sample(&Format::Integer), "9,999,999");
     assert_eq!(
         widest_sample(&Format::Number(number(3).unit("t"))),
-        "9,999,999.99 t"
+        "9,999,999 t"
     );
     assert_eq!(
         widest_sample(&Format::Number(number(0).percent(Percent::Points))),
@@ -631,8 +656,8 @@ fn exact_rationals_scaled_percents_texts_widest_samples_and_decimal_options() {
     assert_eq!(widest_sample(&Format::ClockSeconds), "99:59:59");
 
     assert_eq!(clamp_decimals(None, 5), 0);
-    assert_eq!(clamp_decimals(Some(3), 5), 3);
-    assert_eq!(clamp_decimals(Some(9), 5), 5);
+    assert_eq!(clamp_decimals(Some(3), 5), 2);
+    assert_eq!(clamp_decimals(Some(9), 5), 2);
     assert_eq!(clamp_decimals(Some(-2), 5), 0);
 
     let glyphs: Vec<Glyph> = state(&Value::known(f(-1204.5)), &Format::Decimal1)
@@ -646,9 +671,7 @@ fn exact_rationals_scaled_percents_texts_widest_samples_and_decimal_options() {
             Glyph::Char(','),
             Glyph::Digit(2),
             Glyph::Digit(0),
-            Glyph::Digit(4),
-            Glyph::Char('.'),
-            Glyph::Digit(5)
+            Glyph::Digit(4)
         ]
     );
 }
@@ -819,8 +842,15 @@ proptest! {
         prop_assume!(round_trips(&format, value));
         let exact = format_exact(value, &format).unwrap();
         prop_assert_eq!(parse_exact(&exact, &format), value, "{} in {:?}", exact, format);
-        let spoken = format_value(&Value::known(value), &format, &FormatOptions::default()).unwrap().spoken;
-        prop_assert_eq!(parse_exact(&spoken, &format), value, "{} spoken in {:?}", spoken, format);
+        let shown = format_value(&Value::known(value), &format, &FormatOptions::default()).unwrap();
+        prop_assert_eq!(parse_exact(&shown.spoken, &format), value, "{} spoken in {:?}", shown.spoken, format);
+        for text in [&shown.drawn, &shown.unabbreviated] {
+            if let Some((whole, rest)) = text.split_once('.') {
+                let fraction: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                prop_assert!(!whole.contains(','), "large amount with decimals: {} in {:?}", text, format);
+                prop_assert!((1..=2).contains(&fraction.len()) && !fraction.ends_with('0'), "extra digits: {} in {:?}", text, format);
+            }
+        }
     }
 
     #[test]
@@ -854,7 +884,7 @@ proptest! {
         let shown = format_value(&value, &format, &options).unwrap();
         prop_assert!(shown.look.is_missing());
         prop_assert!(!shown.drawn.chars().any(|c| c.is_ascii_digit()), "{}", shown.drawn);
-        prop_assert!(!shown.drawn.is_empty());
+        prop_assert!(shown.drawn.is_empty() || shown.look == Look::Pending, "a missing value is blank: {}", shown.drawn);
     }
 }
 
@@ -871,9 +901,9 @@ fn a_dash_and_a_plain_partial_report_their_reason_once_per_data_to_the_entered_r
         let _within = crate::missing::within("Naval losses");
         for _ in 0..3 {
             let dash = format_value(&gone, &Format::Integer, &options).unwrap();
-            assert_eq!(dash.drawn, crate::missing::DASH);
+            assert_eq!(dash.drawn, crate::missing::BLANK_VALUE);
             let plain = format_value(&some, &Format::Integer, &options).unwrap();
-            assert_eq!((plain.look, plain.drawn.as_str()), (Look::Figure, "137"));
+            assert_eq!((plain.look, plain.drawn.as_str()), (Look::Figure, "137+"));
         }
         format_text(&TextValue::NotRecorded(reason("spy table absent")), &FormatOptions::default());
         format_value(&Value::NotApplicable(reason("no navy")), &Format::Integer, &options).unwrap();
@@ -895,9 +925,9 @@ fn a_date_figure_prints_an_hour_as_the_app_draws_dates_and_every_older_format_ke
     assert_eq!((read.drawn.as_str(), read.exact.as_str(), read.spoken.as_str()), (day.as_str(), day.as_str(), day.as_str()), "and said and given exactly as the same day");
     let compact = format_value(&Value::known(Fixed::integer(i128::from(hour))), &Format::Date, &FormatOptions { compact: true, ..FormatOptions::default() }).unwrap();
     assert_eq!(compact.drawn, day, "a date is never shortened to a count");
-    assert_eq!(state(&Value::NotRecorded(reason("never read")), &Format::Date).drawn, "\u{2014}", "an hour not recorded is a dash");
+    assert_eq!(state(&Value::NotRecorded(reason("never read")), &Format::Date).drawn, "", "an hour not recorded is blank");
     let late = state(&Value::partial(Fixed::integer(i128::from(hour)), reason("read late"), Bound::Partial), &Format::Date);
-    assert_eq!((late.drawn.as_str(), late.reason.as_ref().map(Reason::as_str)), (day.as_str(), Some("read late")));
+    assert_eq!(late.drawn, day, "a date read late is the plain date");
     assert_eq!(format_shown(Fixed::integer(i128::from(i64::MAX)), &Format::Date), Err(FormatError::Overflow), "an hour past the calendar is refused, never wrapped");
     assert_eq!(widest_sample(&Format::Date), crate::date::WIDEST_DAY);
 
@@ -928,19 +958,68 @@ fn a_date_figure_prints_an_hour_as_the_app_draws_dates_and_every_older_format_ke
 fn a_set_of_figures_shown_together_shares_one_precision_and_one_compaction() {
     let print = |values: &[f64], format: &Format, compact: bool| -> Vec<String> {
         let values: Vec<Fixed> = values.iter().map(|x| f(*x)).collect();
-        let shared = shared_form(values.iter().copied(), format, compact);
+        let shared = shared_form(format, compact);
         values.iter().map(|v| format_shared(*v, format, &shared).unwrap()).collect()
     };
-    assert_eq!(print(&[24_659.6, 16_984.14, 8_000.0, 0.0], &Format::Amount, false), ["24,659.60", "16,984.14", "8,000.00", "0"], "the column takes the most decimals any row shows and pads the rest; an exact zero stays 0");
+    assert_eq!(print(&[24_659.6, 16_984.14, 8_000.0, 0.0], &Format::Amount, false), ["24,659", "16,984", "8,000", "0"], "large amounts stay whole and an exact zero stays 0");
     assert_eq!(print(&[24_659.0, 8_000.0], &Format::Amount, false), ["24,659", "8,000"], "no row needs a decimal, so none shows one");
-    assert_eq!(print(&[60.37, 43.0], &Format::RecordedPercent(1), false), ["60.3%", "43.0%"], "a recorded percentage keeps its game precision for every row");
-    assert_eq!(print(&[1_037_319.0, 842_674.0, 17_900.0, 8_000.0, 12.0], &Format::Integer, true), ["1.03M", "842K", "17.9K", "8.00K", "12"], "a compacted set gives every figure from a thousand up three significant digits, zeros kept, and leaves smaller ones whole");
-    assert_eq!(print(&[13_023.75, 16_250.0], &Format::Amount, true), ["13.0K", "16.2K"], "13K and 16.2K become one precision");
+    assert_eq!(print(&[60.37, 43.0], &Format::RecordedPercent(1), false), ["60.3%", "43%"], "a recorded percentage keeps its game precision for every row");
+    assert_eq!(print(&[1_037_319.0, 842_674.0, 17_900.0, 8_000.0, 12.0], &Format::Integer, true), ["1.03M", "842K", "17.9K", "8K", "12"], "a compacted set gives every figure from a thousand up up to three significant digits, and leaves smaller ones whole");
+    assert_eq!(print(&[13_023.75, 16_250.0], &Format::Amount, true), ["13K", "16.2K"], "no compact figure inherits another row's trailing zeros");
     assert_eq!(print(&[1_000.0, 2_000.0], &Format::Integer, true), ["1K", "2K"], "round figures need no decimals, so none is padded");
-    assert_eq!(print(&[850.0, 12.5], &Format::Amount, true), ["850.0", "12.5"], "nothing reaches a thousand, so nothing is compacted");
-    assert_eq!(print(&[1_500.0, -2_250.0], &Format::Number(number(0).signed()), true), ["+1.50K", "\u{2212}2.25K"], "signs survive a shared compaction");
-    assert_eq!(print(&[0.5, 0.25], &Format::Percent2, false), ["0.50%", "0.25%"], "a fixed format keeps its own precision");
-    let shared = shared_form([f(1_234.5)], &Format::Amount, false);
+    assert_eq!(print(&[850.0, 12.5], &Format::Amount, true), ["850", "12.5"], "nothing reaches a thousand, so nothing is compacted");
+    assert_eq!(print(&[1_500.0, -2_250.0], &Format::Number(number(0).signed()), true), ["+1.5K", "\u{2212}2.25K"], "signs survive a shared compaction");
+    assert_eq!(print(&[0.5, 0.25], &Format::Percent2, false), ["0.5%", "0.25%"], "the fixed percentage drops trailing zeros");
+    let shared = shared_form(&Format::Amount, false);
     assert_eq!(format_exact(f(1_234.5), &Format::Amount).unwrap(), "1,234.5", "the exact figure is untouched by the shared form");
-    assert_eq!(format_shared(f(1_234.5), &Format::Amount, &shared).unwrap(), "1,234.5");
+    assert_eq!(format_shared(f(1_234.5), &Format::Amount, &shared).unwrap(), "1,234");
+}
+
+#[test]
+fn a_set_shown_together_is_whole_while_it_fits_else_each_figure_takes_its_own_suffix_with_shared_decimals() {
+    let print = |values: &[f64], format: &Format, form: usize| -> Vec<String> {
+        let values: Vec<Fixed> = values.iter().map(|x| f(*x)).collect();
+        let forms = set_forms(&values, format);
+        values.iter().map(|v| format_shared(*v, format, &forms[form]).unwrap()).collect()
+    };
+    let compact = |values: &[f64], format: &Format| -> Vec<String> {
+        let fixed: Vec<Fixed> = values.iter().map(|x| f(*x)).collect();
+        let forms = set_forms(&fixed, format);
+        let first = forms.iter().position(Shared::compacted).expect("a compact form for figures from a thousand");
+        print(values, format, first)
+    };
+    assert_eq!(print(&[3_700.0, 3_520.0], &Format::Integer, 0), ["3,700", "3,520"], "the first form is every figure in full");
+    assert_eq!(print(&[629.1, 415.0, 0.0], &Format::Number(number(1)), 0), ["629.1", "415.0", "0.0"], "every figure, a whole one and zero too, takes the set's decimal");
+    assert_eq!(print(&[0.4, 0.21, 12.0], &Format::Amount, 0), ["0.40", "0.21", "12.00"], "every figure in a set shows as many decimals as the set needs");
+    assert_eq!(print(&[0.4, 0.21], &Format::Amount, 1), ["0.4", "0.2"], "a narrower form drops a decimal from every figure at once");
+    assert_eq!(print(&[1_234.5, 12.3, -5.0], &Format::Decimal1, 0), ["1,234.5", "12.3", "\u{2212}5.0"], "a figure from a thousand takes the set's decimal too, so a column reads at one precision");
+    assert_eq!(print(&[1_234.5, 12.3, -5.0], &Format::Decimal1, 1), ["1,234", "12", "\u{2212}5"], "and a narrower form drops it from every figure at once");
+    assert_eq!(print(&[12.31, 0.84, 0.02, 0.0], &Format::Amount, 0), ["12.31", "0.84", "0.02", "0.00"], "zero reads at the set's precision among decimals");
+    assert_eq!(print(&[12.0, 415.0], &Format::Amount, 0), ["12", "415"], "a set that needs no decimal shows none");
+    assert_eq!(print(&[60.37, 43.0], &Format::RecordedPercent(1), 0), ["60.3%", "43.0%"], "a percentage column reads at one precision");
+    assert_eq!(set_forms(&[f(64.32), f(61.5)], &Format::RecordedPercent(2)).len(), 1, "a percentage keeps the game's precision at every width, so no narrower form drops it (64.32% read 64% on a card)");
+    assert_eq!(compact(&[3_700.0, 3_520.0], &Format::Integer), ["3.70K", "3.52K"], "compact figures share their decimals, trailing zeros kept");
+    assert_eq!(compact(&[13_400.0, 181.0, 9_700.0], &Format::Integer), ["13.4K", "181", "9.7K"], "a figure under a thousand stays whole, and the compacted ones share as many decimals as one needs");
+    assert_eq!(compact(&[1_963.0, 840.0], &Format::Integer), ["1.96K", "840"], "never 0.84K");
+    assert_eq!(compact(&[3_830_000.0, 506_000.0], &Format::Integer), ["3.8M", "506.0K"], "each figure takes its own suffix, and the set one count of decimals");
+    assert_eq!(compact(&[297_400.0, 17_300.0], &Format::Integer), ["297.4K", "17.3K"], "never 297K beside 17.3K");
+    assert_eq!(compact(&[1_040_000.0, 916_000.0], &Format::Integer), ["1M", "916K"], "never 1.04M beside 916K");
+    assert_eq!(compact(&[5_000.0, 2_000.0, 1_940.0, 372.0, 58.0, 3.0], &Format::Integer), ["5.00K", "2.00K", "1.94K", "372", "58", "3"], "no small figure is lost to <0.01M");
+    assert_eq!(compact(&[54_887.0, 4_870.0], &Format::Integer), ["54.88K", "4.87K"], "never 54,887 beside 4.87K");
+    assert_eq!(compact(&[1_000.0, 1_000.0, 2_500.0], &Format::Integer), ["1.0K", "1.0K", "2.5K"], "a compact set shows only the decimals some figure needs");
+    assert_eq!(compact(&[1_000.0, 3_000.0], &Format::Integer), ["1K", "3K"], "and none when every figure is round");
+    assert_eq!(compact(&[15_681.0, 11_677.0, 4_295.0, 840.0], &Format::Integer), ["15.68K", "11.67K", "4.29K", "840"], "each figure is cut toward zero from its own value at the set's decimals, never padded from a shorter form (15.60K)");
+    assert_eq!(compact(&[1_500.0, -2_250.0, 0.0], &Format::Number(number(0).signed())), ["+1.50K", "\u{2212}2.25K", "0"], "signs survive and a zero stays 0");
+    let fixed: Vec<Fixed> = [13_400.0, 181.0].iter().map(|x| f(*x)).collect();
+    let forms = set_forms(&fixed, &Format::Integer);
+    let fewer: Vec<String> = fixed.iter().map(|v| format_shared(*v, &Format::Integer, forms.last().unwrap()).unwrap()).collect();
+    assert_eq!(fewer, ["13K", "181"], "a narrower form drops a decimal from every compacted figure at once and never touches a figure under a thousand");
+    let mixed: Vec<Fixed> = [297_400.0, 17_300.0].iter().map(|x| f(*x)).collect();
+    let forms = set_forms(&mixed, &Format::Integer);
+    assert_eq!(mixed.iter().map(|v| format_shared(*v, &Format::Integer, forms.last().unwrap()).unwrap()).collect::<Vec<_>>(), ["297K", "17K"], "across suffixes too");
+    let wide: Vec<Fixed> = [194_632.0, 2_733.0, 762.0].iter().map(|x| f(*x)).collect();
+    let forms = set_forms(&wide, &Format::Integer);
+    let first = forms.iter().find(|form| form.compacted()).unwrap();
+    assert_eq!(wide.iter().map(|v| format_shared(*v, &Format::Integer, first).unwrap()).collect::<Vec<_>>(), ["194.6K", "2.7K", "762"], "the largest figure of a suffix keeps at most four significant digits, so the short form is shorter");
+    assert!(set_forms(&[f(12.0), f(850.0)], &Format::Integer).iter().all(|form| !form.compacted()), "nothing reaches a thousand, so nothing is compacted");
 }

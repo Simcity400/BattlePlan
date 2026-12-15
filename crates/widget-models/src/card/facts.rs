@@ -2,6 +2,14 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use widget_data::date::format_day;
+use widget_data::tooltip::Of;
+
+pub const FACT_DATE: &str = "date";
+pub const FACT_PLACE: &str = "place";
+pub const FACT_FIGURE: &str = "row figure";
+pub const FACT_STATE: &str = "state";
+pub const FACT_HERO_FIGURE: &str = "figure";
+pub const FACT_CHANGE: &str = "change";
 use widget_data::fact::printed;
 use widget_data::format::{FormatOptions, format_text};
 use widget_data::model::{Cell, Scalars, Table};
@@ -48,6 +56,7 @@ pub struct Cols {
     pub meter: Option<usize>,
     pub figure: Option<usize>,
     pub figure_label: Option<usize>,
+    pub figure_led: Option<usize>,
     pub state: Option<usize>,
     pub state_mark: Option<usize>,
     pub gutter: Option<usize>,
@@ -76,6 +85,7 @@ impl Cols {
             meter: c(col::METER),
             figure: c(col::FIGURE),
             figure_label: c(col::FIGURE_LABEL),
+            figure_led: c(col::FIGURE_LED),
             state: c(col::STATE),
             state_mark: c(col::STATE_MARK),
             gutter: c(col::GUTTER),
@@ -243,16 +253,16 @@ impl HeroFacts<'_> {
         if self.look != HeroLook::Figure {
             let mut rows = Vec::new();
             if self.value.text().look.is_missing() {
-                rows.push(TipRow::of(self.label, self.value.text()));
+                rows.push(TipRow::of(self.label, self.value.text()).about(Of::field(FACT_HERO_FIGURE)));
             }
             return rows;
         }
-        let mut rows = vec![TipRow::of(self.label, self.value.text())];
+        let mut rows = vec![TipRow::of(self.label, self.value.text()).about(Of::field(FACT_HERO_FIGURE))];
         if let Some(t) = &self.then {
             rows.push(TipRow::of(t.label, t.text()));
         }
         if let Some(c) = &self.change {
-            rows.push(TipRow::of(format!("{CHANGE} {}", c.label), c.text()));
+            rows.push(TipRow::of(format!("{CHANGE} {}", c.label), c.text()).about(Of::field(FACT_CHANGE)));
         }
         rows
     }
@@ -269,9 +279,19 @@ impl DateFact<'_> {
         match self {
             DateFact::Hour(h) => {
                 let day = format_day(*h);
-                Formatted { look: Look::Figure, drawn: day.clone(), unabbreviated: day.clone(), exact: day.clone(), spoken: day, reason: None, at_least: false }
+                Formatted { look: Look::Figure, drawn: day.clone(), unabbreviated: day.clone(), exact: day.clone(), spoken: day }
             }
             DateFact::Missing(t) => text_of(t, "Date"),
+        }
+    }
+
+    pub fn short(&self) -> Formatted {
+        match self {
+            DateFact::Hour(h) => match widget_data::date::clock(*h) {
+                Some(d) => Formatted { drawn: format!("{} {}", widget_data::date::short_month(d.month), widget_data::date::short_year(d.year)), ..self.text() },
+                None => self.text(),
+            },
+            DateFact::Missing(_) => self.text(),
         }
     }
 
@@ -293,6 +313,7 @@ pub struct ItemFacts<'a> {
     pub place: Option<&'a TextValue>,
     pub meter: Option<crate::meter::Facts<'a>>,
     pub figure: Option<(&'a TextValue, &'a TextValue)>,
+    pub figure_led: bool,
     pub state: Option<(StateMark, &'a TextValue)>,
     pub detail: Option<&'a Text>,
     pub look: ItemLook,
@@ -348,6 +369,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, i: usize, meters: &Meters<'a>) -> 
                 _ => None,
             };
             let figure = text_at(t, i, cols.figure).map(|f| (text_at(t, i, cols.figure_label).unwrap_or(&UNNAMED), f));
+            let figure_led = led(t, cols, i);
             let state = cell(t, i, cols.state_mark).int().and_then(StateMark::of).zip(text_at(t, i, cols.state));
             RowFacts::Item(Box::new(ItemFacts {
                 title: title(),
@@ -359,6 +381,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, i: usize, meters: &Meters<'a>) -> 
                 place: text_at(t, i, cols.place),
                 meter: meter_facts(t, cols, i, meters),
                 figure,
+                figure_led,
                 state,
                 detail: text_at(t, i, cols.detail).and_then(TextValue::text),
                 look: look(t, cols, i),
@@ -376,6 +399,50 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, i: usize, meters: &Meters<'a>) -> 
             None => RowFacts::Section(SectionFacts { title: title(), count: None }),
         },
     }
+}
+
+fn figure_label<'a>(t: &'a Table, cols: &Cols, i: usize) -> Option<(&'a str, &'a TextValue)> {
+    let f = text_at(t, i, cols.figure)?;
+    Some((text_at(t, i, cols.figure_label).and_then(words).unwrap_or("Figure"), f))
+}
+
+fn led(t: &Table, cols: &Cols, i: usize) -> bool {
+    cell(t, i, cols.figure_led).int() == Some(1)
+}
+
+pub fn figure_heads(t: &Table, cols: &Cols) -> Vec<Option<Arc<str>>> {
+    let mut heads = vec![None; t.len()];
+    let mut start = 0;
+    while start < t.len() {
+        let end = (start + 1..t.len()).find(|&j| kind(t, cols, j) == RowKind::Section).unwrap_or(t.len());
+        if kind(t, cols, start) == RowKind::Section {
+            let figures: Vec<(usize, &str, &TextValue)> = (start + 1..end).filter(|&j| kind(t, cols, j) == RowKind::Item && look(t, cols, j) == ItemLook::Row).filter_map(|j| figure_label(t, cols, j).map(|(l, f)| (j, l, f))).collect();
+            let label = figures.first().map(|(_, l, _)| *l);
+            if let Some(label) = label.filter(|l| figures.iter().all(|&(j, other, _)| other == *l && led(t, cols, j)) && figures.iter().any(|(_, _, f)| f.text().is_some())) {
+                let head: Arc<str> = Arc::from(label);
+                heads[start] = Some(head.clone());
+                for (j, ..) in figures {
+                    heads[j] = Some(head.clone());
+                }
+            }
+        }
+        start = end;
+    }
+    heads
+}
+
+pub fn led_by(f: Formatted, label: &str) -> Formatted {
+    if f.look.is_missing() {
+        return f;
+    }
+    let said = |s: &str| format!("{label} {s}");
+    Formatted { drawn: said(&f.drawn), unabbreviated: said(&f.unabbreviated), exact: said(&f.exact), spoken: said(&f.spoken), ..f }
+}
+
+pub fn figure_shown(t: &Table, cols: &Cols, i: usize, headed: bool) -> Option<Formatted> {
+    let (label, f) = figure_label(t, cols, i)?;
+    let shown = text_of(f, label);
+    Some(if led(t, cols, i) && !headed { led_by(shown, label) } else { shown })
 }
 
 pub fn detail_of<'a>(f: &RowFacts<'a>) -> Option<&'a Text> {
@@ -406,7 +473,15 @@ impl ItemFacts<'_> {
     }
 
     pub fn figure_text(&self) -> Option<Formatted> {
-        self.figure.map(|(label, f)| text_of(f, words(label).unwrap_or("Figure")))
+        self.figure_shown(false)
+    }
+
+    pub fn figure_shown(&self, headed: bool) -> Option<Formatted> {
+        self.figure.map(|(label, f)| {
+            let label = words(label).unwrap_or("Figure");
+            let shown = text_of(f, label);
+            if self.figure_led && !headed { led_by(shown, label) } else { shown }
+        })
     }
 
     pub fn state_text(&self) -> Option<Formatted> {
@@ -430,24 +505,24 @@ impl ItemFacts<'_> {
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
         let name = text_of(self.title, "Name");
-        if name.look.is_missing() || name.reason.is_some() {
-            rows.push(TipRow::of("Name", &name));
+        if name.look.is_missing() {
+            rows.push(TipRow::of("Name", &name).about(Of::name()));
         }
         if let Some(d) = self.date {
-            rows.push(TipRow::of("Date", &d.text()));
+            rows.push(TipRow::of("Date", &d.text()).about(Of::field(FACT_DATE)));
         }
         if let Some(p) = self.place {
-            rows.push(TipRow::new("Place", shown_text(p, "Place")));
+            rows.push(TipRow::new("Place", shown_text(p, "Place")).about(Of::field(FACT_PLACE)));
         }
         if let Some(m) = &self.meter {
             rows.extend(m.tip_rows());
         }
         if let Some((label, f)) = self.figure {
             let label = words(label).unwrap_or("Figure");
-            rows.push(TipRow::new(label, shown_text(f, label)));
+            rows.push(TipRow::new(label, shown_text(f, label)).about(Of::field(FACT_FIGURE)));
         }
         if let Some((_, s)) = self.state {
-            rows.push(TipRow::new("State", shown_text(s, "State")));
+            rows.push(TipRow::new("State", shown_text(s, "State")).about(Of::field(FACT_STATE)));
         }
         rows
     }

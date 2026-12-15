@@ -34,9 +34,10 @@ pub static PAIRS: Descriptor = Descriptor {
         ColumnSpec::new(
             "names",
             CellKind::Text,
-            "The names of the operatives the pair counts, in the order the recording keeps them, localised as the roster's names are; a name that is not recorded is a dash, and makes the list partial naming why",
+            "The names of the operatives the pair counts, in the order the recording keeps them, localised as the roster's names are; a name that is not recorded is left out and makes the list partial naming why, and a list with no recorded name is not recorded",
         )
         .label("Names"),
+        ColumnSpec::new("target_art", CellKind::Art, "The target country's recorded flag chain at the hour; empty where the target is not known"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -96,11 +97,17 @@ pub fn names_of(names: &[&TextValue]) -> Cell {
             }
             TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
                 why.get_or_insert(reason.as_str());
-                widget_data::missing::DASH
+                widget_data::missing::BLANK_VALUE
             }
         })
+        .filter(|name| !name.is_empty())
         .collect();
-    let Ok(text) = Text::new(shown.join(", ")) else { return Cell::Empty };
+    let Ok(text) = Text::new(shown.join(", ")) else {
+        return match why {
+            Some(why) => Cell::Text(TextValue::NotRecorded(reason(why))),
+            None => Cell::Empty,
+        };
+    };
     Cell::Text(match why {
         None => TextValue::Known(text),
         Some(why) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
@@ -115,8 +122,8 @@ impl Unknown<'_> {
     fn operatives(&self) -> Value {
         let counted = self.none + self.unheld;
         let unrecorded = |more: &str| {
-            let (n, s) = (self.unrecorded, if self.unrecorded == 1 { "" } else { "s" });
-            format!("The target country of {n}{more} working operative{s} was not recorded at this hour, so they are not counted")
+            let (n, noun) = (self.unrecorded, widget_data::format::plural(self.unrecorded, "operative", "operatives"));
+            format!("The target country of {n}{more} working {noun} was not recorded at this hour, so they are not counted")
         };
         match (counted, self.unrecorded) {
             (n, 0) => Value::known(Fixed::from(n)),
@@ -242,13 +249,13 @@ impl Pairs {
             let id = u64::from(spy) << 32 | u64::from(target);
             let name = label(named(&s.cells[0], &s.cells[3]), Ok(named(&t.cells[0], &t.cells[3])));
             let count = i64::try_from(names.len()).unwrap_or(i64::MAX);
-            let cells = vec![Cell::Text(name), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(Value::known(Fixed::from(count))), short(&s.cells[3], Some(&t.cells[3])), names_of(&names)];
+            let cells = vec![Cell::Text(name), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(Value::known(Fixed::from(count))), short(&s.cells[3], Some(&t.cells[3])), names_of(&names), t.cells[2].clone()];
             rows.push((id, RowKey::new(format!("{}>{}", s.key.as_str(), t.key.as_str())), cells));
         }
         for (spy, unknown) in unknown {
             let s = who(spy);
             let id = u64::from(spy) << 32 | u64::from(UNKNOWN);
-            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(unknown.why().as_str()))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(unknown.operatives()), short(&s.cells[3], None), names_of(&unknown.names)];
+            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(unknown.why().as_str()))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(unknown.operatives()), short(&s.cells[3], None), names_of(&unknown.names), Cell::Empty];
             rows.push((id, RowKey::new(format!("{}>?", s.key.as_str())), cells));
         }
         for (id, key, cells) in rows {
@@ -292,13 +299,13 @@ impl Fold for Pairs {
         }
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!members.complete()).then(|| members.refused("Operatives are")));
         if let Some(why) = why {
             if !self.refused || members.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
             }
             return;
@@ -318,7 +325,7 @@ impl Fold for Pairs {
         *self = Pairs::new(Arc::clone(&self.names));
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

@@ -1,15 +1,20 @@
+use dataset::State;
 use views::chart;
-use views::common::{COUNTRIES, COUNTRY};
-use views::series::{self, Axis, HOLDERS, Lines, Look, Names, Parts};
-use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_data::Format;
-use widget_data::model::Valid;
+use views::common::{COUNTRIES, COUNTRY, chosen_slot};
+use views::series::{self, Axis, HOLDERS, LABELS, Lines, Look, Names, Parts};
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
+use widget_data::format::Percent;
+use widget_data::model::{Cell, Valid};
+use widget_data::{Format, NumberFormat, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, Who};
 use widget_models::time_chart::{Role, TimeChartDelta, TimeChartModel};
+
+use crate::stability_names::{STABILITY as STABILITY_MEASURE, WAR_SUPPORT as WAR_SUPPORT_MEASURE};
+use crate::stability_parts::{self, STABILITY_PARTS};
 
 use crate::stability::{ABSENT, STABILITY, STABILITY_COL, STABILITY_PART, WAR_SUPPORT_PART};
 use crate::stability_markers;
 
-pub const DETAIL: &str = "politics:stability";
 
 pub const STABILITY_LINE: OptionSpec = OptionSpec { name: "stability", label: "Stability", kind: OptionKind::Toggle { default: true } };
 pub const WAR_SUPPORT_LINE: OptionSpec = OptionSpec { name: "warSupport", label: "War Support", kind: OptionKind::Toggle { default: true } };
@@ -57,15 +62,14 @@ const READS: &[Read] = &[
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let markers = stability_markers::markers(options, slice, beside, hour);
-    let mut model = series::chart_with_marked(&LOOK, axis(options), &Lines::each(options, beside, parts(options)), slice, hour, &markers)?;
+    let lines = Lines::each(options, beside, parts(options)).opens_one(options, FACTORS.view);
+    let mut model = series::chart_with_marked(&LOOK, axis(options), &lines, slice, hour, &markers)?;
     if !options.toggle(STABILITY_LINE.name) && !options.toggle(WAR_SUPPORT_LINE.name) {
         let mut spec = model.spec().clone();
         spec.empty = Some(BOTH_OFF.into());
         model.apply(&TimeChartDelta { spec: Some(spec), ..TimeChartDelta::default() }).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     }
-    let chosen = options.countries(COUNTRIES.name);
-    let drawn = if chosen.is_empty() { options.country(COUNTRY.name).map(str::to_owned) } else { Some(chosen.iter().map(|tag| &**tag).collect::<Vec<_>>().join(",")) };
-    widget_models::time_chart::linked(model, DETAIL, drawn.as_deref()).map_err(views::not_built)
+    Ok(model)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
@@ -82,6 +86,68 @@ pub static DEFAULT: View = View {
     family: Family::TimeChart,
     reads: READS,
     options: OPTIONS,
-    choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its stability and war support." }),
+    choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
     program: Program::TimeChart(Stepping { project, step, trailing: chart::trailing }),
+};
+
+const PROMPT: &str = "Choose a country to see its stability and war support.";
+const EFFECT: &str = "Effect";
+const SIGNED_PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: true, percent: Percent::Fraction, unit: None });
+const PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: false, percent: Percent::Fraction, unit: None });
+const NO_FACTORS: &str = "No stability factors recorded";
+
+fn factors(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
+    if let Some(why) = &state.missing {
+        return Err(views::not_recorded(why));
+    }
+    let (slot, country) = chosen_slot(options, beside)?;
+    let slot = u32::try_from(slot).unwrap_or(u32::MAX);
+    let table = &state.table;
+    let column = |key: &str| table.column(key).ok_or(NO_FACTORS).map_err(views::not_recorded);
+    let (name, kind, value) = (column(dataset::NAME.key)?, column(stability_parts::KIND)?, column(stability_parts::VALUE)?);
+    let mut b = BarsBuilder::net(hour, EFFECT, SIGNED_PERCENT, ("In", "Out"), Format::Integer);
+    let mut shown = 0;
+    for (measure, label) in [(STABILITY_MEASURE, STABILITY_LINE.label), (WAR_SUPPORT_MEASURE, WAR_SUPPORT_LINE.label)] {
+        let prefix = stability_parts::prefix(slot, measure);
+        let mut parts: Vec<(&str, TextValue, bool, Value)> = table
+            .rows()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.key.as_str().starts_with(&prefix))
+            .filter_map(|(at, row)| {
+                let Cell::Text(named) = table.cell(at, name) else { return None };
+                let total = table.cell(at, kind).value().and_then(Value::measured) == Some(widget_data::Fixed::integer(i128::from(stability_parts::TOTAL)));
+                Some((row.key.as_str(), named.clone(), total, table.cell(at, value).value()?.clone()))
+            })
+            .collect();
+        let Some(total) = parts.iter().position(|(.., total, _)| *total).map(|at| parts.remove(at).3) else { continue };
+        parts.sort_by_key(|(key, _, _, effect)| (std::cmp::Reverse(effect.measured().and_then(|effect| effect.abs().ok())), *key));
+        let whole = widget_data::fact::printed(&total, &PERCENT).drawn;
+        b.section(label, &format!("{label} \u{b7} {whole}"));
+        if parts.is_empty() {
+            b.row(&format!("{prefix}total"), Who::unpainted(TextValue::NotRecorded(dataset::rows::label(stability_parts::UNRECORDED))), total);
+        }
+        for (key, named, _, effect) in parts {
+            b.row(key, Who::unpainted(named), effect);
+        }
+        shown += 1;
+    }
+    if shown == 0 {
+        return Err(views::not_recorded(NO_FACTORS));
+    }
+    b.caption(country, None);
+    b.build().map_err(views::not_built)
+}
+
+pub static FACTORS: View = View {
+    kind: "stability",
+    view: "factors",
+    title: "Stability & War Support",
+    group: "Politics",
+    label: "Factors",
+    family: Family::Bars,
+    reads: &[Read { dataset: &STABILITY_PARTS, params: &[] }, LABELS],
+    options: &[COUNTRY],
+    choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
+    program: Program::Stamped(views::Stamped::Bars(factors)),
 };

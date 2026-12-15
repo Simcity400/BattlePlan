@@ -21,6 +21,16 @@ pub trait Family {
         false
     }
 
+    fn expanded(state: &mut Self::State, on: bool) -> bool {
+        let _ = (state, on);
+        false
+    }
+
+    fn running(state: &mut Self::State, on: bool) -> bool {
+        let _ = (state, on);
+        false
+    }
+
     fn layout(model: &Self::Model, next: Option<&Self::Model>, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Self::Layout;
 
     fn relayout(
@@ -50,6 +60,11 @@ pub trait Family {
         cx: &Ctx<'_>,
     ) -> (Self::State, Vec<Intent>);
 
+    fn wheels(layout: &Self::Layout, at: Point) -> bool {
+        let _ = (layout, at);
+        false
+    }
+
     fn pointed(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<Self::Target>;
 
     fn hover(state: &Self::State) -> Self::Hover {
@@ -77,13 +92,28 @@ pub trait Family {
         None
     }
 
+    fn scroll_x(state: &mut Self::State) -> Option<&mut f32> {
+        let _ = state;
+        None
+    }
+
     fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn>;
 
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target, posed: Option<Rect>) -> Option<Tooltip>;
 
-    fn pinned(state: &Self::State, target: &Self::Target) -> bool {
-        let _ = (state, target);
-        false
+    fn rows_in(model: &Self::Model, layout: &Self::Layout, room: Rect) -> Option<u32> {
+        let _ = (model, layout, room);
+        None
+    }
+
+    fn resting(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Option<Self::Target> {
+        let _ = (model, layout, state);
+        None
+    }
+
+    fn details(model: &Self::Model, layout: &Self::Layout, state: &Self::State, shown: Option<&Self::Target>, least: usize) -> Option<Tooltip> {
+        let read = |target: &Self::Target| Self::tooltip(model, layout, target, None).filter(|tip| crate::details::docks(tip, least));
+        shown.and_then(read).or_else(|| Self::resting(model, layout, state).as_ref().and_then(read))
     }
 
     fn back(model: Option<&Self::Model>, state: &Self::State) -> Option<crate::frame::Drill> {
@@ -94,16 +124,6 @@ pub trait Family {
     fn foot(model: &Self::Model, state: &Self::State, cx: &Ctx<'_>) -> crate::frame::Foot {
         let _ = (model, state, cx);
         crate::frame::Foot::default()
-    }
-
-    fn part_not_recorded(model: &Self::Model) -> Option<std::sync::Arc<str>> {
-        let _ = model;
-        None
-    }
-
-    fn not_recorded(model: &Self::Model) -> Option<std::sync::Arc<str>> {
-        let _ = model;
-        None
     }
 
     fn in_view(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<crate::frame::Foot> {
@@ -119,6 +139,10 @@ pub trait Family {
     fn empty(model: &Self::Model, layout: &Self::Layout) -> bool {
         let _ = (model, layout);
         false
+    }
+
+    fn says_nothing(model: &Self::Model, layout: &Self::Layout) -> bool {
+        Self::empty(model, layout)
     }
 
     fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {
@@ -208,7 +232,6 @@ pub enum Nav {
     PageDown,
     Activate,
     Menu,
-    Pin,
     Escape,
     Char(char),
 }

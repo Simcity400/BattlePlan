@@ -238,10 +238,11 @@ impl World {
             }
             let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art")];
             columns.extend(FACTORY_GROUPS.iter().chain(&["all"]).map(|g| Column::new(format!("{g}.available"), *g)));
+            columns.extend(FACTORY_GROUPS.iter().map(|g| Column::new(format!("{g}.built"), *g)));
             let mut table = Table::new(columns);
             for (i, tag) in ["AAA", "BBB"].into_iter().enumerate().filter(|(_, tag)| *tag != "AAA" || !lacks(shows)) {
                 let mut cells = vec![Cell::Text(TextValue::from_option(Some(tag), Reason::new("no name").unwrap())), Cell::Paint(Paint::Series(i as u8)), Cell::Empty];
-                cells.extend((0..=FACTORY_GROUPS.len()).map(|_| Cell::Value(Value::known(drawn.code()))));
+                cells.extend((0..=FACTORY_GROUPS.len() * 2).map(|_| Cell::Value(Value::known(drawn.code()))));
                 table.push(RowKey::from(tag), cells).unwrap();
             }
             Arc::new(State::new(table))
@@ -756,7 +757,7 @@ impl Run {
             let tag = |e: String| format!("widget {widget}: {e}");
             if busy[widget] {
                 self.late[widget] += 1;
-                invariant_7_a_late_build_keeps_its_picture_then_shows_the_loading_dots(self.late[widget], self.last[widget].as_ref(), &shown).map_err(tag)?;
+                invariant_7_a_late_build_keeps_its_picture(self.late[widget], self.last[widget].as_ref(), &shown).map_err(tag)?;
                 self.last[widget] = Some(shown);
                 continue;
             }
@@ -820,7 +821,7 @@ fn shown_on(page: &Page, index: usize) -> Shown {
     let hosted = page.hosted(index);
     let (hour, value) = if let Some(panel) = page.panel_of::<Bars>(index) {
         let model = panel.model();
-        (model.map(|m| m.hour), model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured)))
+        (model.map(|m| m.hour), model.and_then(|m| m.rows.column(widget_bars::col::VALUE).and_then(|c| (0..m.rows.len()).find_map(|row| m.rows.cell(row, c).value().and_then(Value::measured)))))
     } else if let Some(panel) = page.panel_of::<TimeChart>(index) {
         let model = panel.model();
         (model.map(|m| m.hour()), model.and_then(|m| match m.answer(&RowKey::from("0"), m.hour()) {
@@ -893,7 +894,7 @@ fn invariant_1_shown_says_what_it_is(run: &mut Run, widget: usize, s: &Shown, at
         Body::NotRecorded { reason, .. } => {
             let state = told.and_then(|t| t.exact(hour)).ok_or_else(|| format!("not recorded at {hour} from {told:?}"))?;
             let expected = if state.missing().is_some() { Some(format!("hour {hour} is not recorded")) } else { run.refusal(widget, state, hour) };
-            if !recorded(hour) || expected.is_none() || *reason != expected {
+            if !recorded(hour) || expected.is_none() || reason.as_ref().map(|why| why.as_str()) != expected.as_deref() {
                 return Err(format!("not recorded at {hour} says {reason:?} where {expected:?}"));
             }
             if s.chip != Some(TimeChip::Live { playing }) || !undrawn {
@@ -930,14 +931,12 @@ fn invariant_1_shown_says_what_it_is(run: &mut Run, widget: usize, s: &Shown, at
     Ok(())
 }
 
-fn invariant_7_a_late_build_keeps_its_picture_then_shows_the_loading_dots(late: u64, last: Option<&Shown>, s: &Shown) -> Result<(), String> {
-    let dots = matches!(s.body, Body::Loading { .. });
+fn invariant_7_a_late_build_keeps_its_picture(late: u64, last: Option<&Shown>, s: &Shown) -> Result<(), String> {
     match last {
         Some(last) if s == last => Ok(()),
-        _ if dots && late > dashboard_engine::page::HOLD_FRAMES => Ok(()),
-        None if !dots => Ok(()),
+        None if !matches!(s.body, Body::Loading { .. }) => Ok(()),
         Some(last) => Err(format!("a widget whose build missed {late} frames changed what it shows from {last:?} to {s:?}")),
-        None => Err(format!("a widget whose build missed {late} frames shows the loading dots before {} frames", dashboard_engine::page::HOLD_FRAMES)),
+        None => Err(format!("a widget whose build missed {late} frames shows the loading dots in place of its picture")),
     }
 }
 

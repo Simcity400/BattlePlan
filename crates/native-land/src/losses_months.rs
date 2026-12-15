@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::campaign::Start;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
@@ -49,7 +50,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
 
 pub static LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.losses-months",
-    version: 5,
+    version: 7,
     title: "Army manpower losses by month and source",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the loss source (0 ground, 1 air, 2 navy)",
@@ -72,11 +73,14 @@ pub static DATASET: StreamDataset = StreamDataset {
         crate::losses_month_totals::LOGGING_INPUTS[0],
         crate::losses_month_totals::LOGGING_INPUTS[1],
         crate::losses_month_totals::LOGGING_INPUTS[2],
+        dataset::campaign::INPUT,
     ],
     kind: Kind::Series,
     seed: Seed::BranchStart,
-    open: |_, _| Box::new(LossesMonths::new()),
+    open: |_, facts| Box::new(LossesMonths::new(Start::new(&facts.definitions))),
 };
+
+const START: u8 = handover::OWN + 1;
 
 pub fn month_bucket(hour: i32) -> i32 {
     let elapsed = i64::from(hour) - i64::from(HOUR_EPOCH);
@@ -140,17 +144,13 @@ pub struct LossesMonths {
     is_group_col: usize,
     mp_cols: [usize; 4],
     logging: crate::losses_month_totals::Logging,
-}
-
-impl Default for LossesMonths {
-    fn default() -> Self {
-        Self::new()
-    }
+    start: Start,
 }
 
 impl LossesMonths {
-    pub fn new() -> Self {
+    pub fn new(start: Start) -> Self {
         Self {
+            start,
             out: SeriesOut::new(ABSENT),
             holding: Holding::default(),
             links: HashMap::new(),
@@ -197,7 +197,7 @@ impl LossesMonths {
     }
 
     fn read_late(&self) -> bool {
-        self.month.is_some_and(|(month, from)| month_bucket(from.saturating_sub(HOURS_PER_DAY)) == month)
+        self.month.is_some_and(|(month, from)| month_bucket(from.saturating_sub(HOURS_PER_DAY)) == month && !self.start.began_by(i64::from(from)))
     }
 
     fn memory_record(&self) -> Vec<u8> {
@@ -299,6 +299,7 @@ impl LossesMonths {
 impl Stream for LossesMonths {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
+        let started = self.start.read(&at.input(9));
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
         for input in [
@@ -314,7 +315,7 @@ impl Stream for LossesMonths {
             }
         }
 
-        let mut dirty = self.stale || !rekeyed.is_empty();
+        let mut dirty = self.stale || !rekeyed.is_empty() || started;
 
         if links.whole || self.stale {
             self.links = links
@@ -440,12 +441,14 @@ impl Stream for LossesMonths {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(handover::OWN, 0), self.memory_record().as_slice());
+        self.start.export(START, out);
         self.out.export(handover::SERIES, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SERIES, handover::OWN])?;
+        handover::claimed(records, &[handover::SERIES, handover::OWN, START])?;
         self.told.import();
+        self.start.import(START, records)?;
         self.month = None;
         self.unlogged.clear();
         for (_, bytes) in handover::of(records, handover::OWN) {
@@ -468,7 +471,8 @@ impl Stream for LossesMonths {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let memory = self.told.changed(handover::key(handover::OWN, 0), self.memory_record(), out);
+        let start = self.start.changed(START, out);
         let series = self.out.changed(handover::SERIES, out);
-        memory && series
+        memory && start && series
     }
 }

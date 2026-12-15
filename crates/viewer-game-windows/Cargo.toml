@@ -10,6 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+game-model.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 content-reader-defines.workspace = true
 content-reader-equipment-graphics.workspace = true
@@ -26,9 +27,11 @@ dashboard-base.workspace = true
 dashboard-core.workspace = true
 dashboard-effects.workspace = true
 dashboard-text.workspace = true
+dataset.workspace = true
 eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
 engine-executable.workspace = true
 game-base.workspace = true
+native-land.workspace = true
 png.workspace = true
 pollster.workspace = true
 replay-data.workspace = true
@@ -118,11 +121,11 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-egui-winit = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-syn = { workspace = true }
 unify-tracing = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
 unify-winit = { workspace = true }
-unify-x11rb = { workspace = true }
-uuid = { version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
+uuid = { version = "1.29.3", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
 viewer-unit-history = { workspace = true, features = ["test-support"] }
 widget-models = { workspace = true, features = ["test-support"] }

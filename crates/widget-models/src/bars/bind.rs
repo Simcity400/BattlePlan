@@ -35,7 +35,9 @@ pub struct Bind {
     pub name: Arc<str>,
     pub paint: Arc<str>,
     pub art: Arc<str>,
+    pub pair_art: Option<Arc<str>>,
     pub country: Arc<str>,
+    pub country_colours: Option<widget_data::series::CountryColours>,
     pub label: Option<Arc<str>>,
     pub format: Option<Format>,
     pub unit: Option<Arc<str>>,
@@ -50,7 +52,6 @@ pub struct Bind {
     pub only: Option<Vec<RowKey>>,
     pub detail: Option<Arc<str>>,
     pub facts: Vec<Arc<str>>,
-    pub info: Option<Arc<str>>,
     pub readout: Option<Arc<str>>,
     pub readout_note: Option<Arc<str>>,
     pub readout_header: Option<Arc<str>>,
@@ -76,7 +77,9 @@ impl Bind {
             name: Arc::from("name"),
             paint: Arc::from("paint"),
             art: Arc::from("art"),
+            pair_art: None,
             country: Arc::from("tag"),
+            country_colours: None,
             label: None,
             format: None,
             unit: None,
@@ -91,7 +94,6 @@ impl Bind {
             only: None,
             detail: None,
             facts: Vec::new(),
-            info: None,
             readout: None,
             readout_note: None,
             readout_header: None,
@@ -148,12 +150,12 @@ impl Bind {
     }
 }
 
-pub fn top_by(n: u32, measure: &str) -> String {
-    format!("Top {n} By {measure}")
+pub fn top_by(n: u32, measure: &str) -> widget_data::frame::Phrase {
+    widget_data::frame::Phrase::ranked(Some(widget_data::frame::Lead::Top(n)), measure)
 }
 
-pub fn chosen_by(measure: &str) -> String {
-    format!("Chosen Countries By {measure}")
+pub fn chosen_by(measure: &str) -> widget_data::frame::Phrase {
+    widget_data::frame::Phrase::ranked(Some(widget_data::frame::Lead::Chosen), measure)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -346,7 +348,11 @@ fn shown<'a>(table: &'a Table, measure: usize, beside: &'a [usize], missing: &'a
     std::iter::once(measure).chain(beside.iter().copied()).map(move |column| measure_of(table, column, missing, pick))
 }
 
-fn order(bind: &Bind, table: &Table, measure: usize, beside: &[usize], name: Option<usize>, chosen: Chosen, nothing: &mut Option<widget_data::body::Empty>) -> (Vec<Pick>, Option<(RowKey, i64)>) {
+fn order(bind: &Bind, table: &Table, columns: (usize, &[usize], bool), name: Option<usize>, chosen: Chosen, nothing: &mut Option<widget_data::body::Empty>) -> Vec<Pick> {
+    placed(bind, table, columns, name, chosen, nothing).0
+}
+
+fn placed(bind: &Bind, table: &Table, (measure, beside, signed): (usize, &[usize], bool), name: Option<usize>, chosen: Chosen, nothing: &mut Option<widget_data::body::Empty>) -> (Vec<Pick>, usize) {
     let missing = Value::NotApplicable(Reason::new(NOT_A_VALUE).expect("fixed reason"));
     let cmp = |a: &Pick, b: &Pick| {
         compare_shown((shown(table, measure, beside, &missing, a), name_of(table, name, a), key_of(table, a)), (shown(table, measure, beside, &missing, b), name_of(table, name, b), key_of(table, b)), bind.direction)
@@ -355,22 +361,16 @@ fn order(bind: &Bind, table: &Table, measure: usize, beside: &[usize], name: Opt
     if bind.top.is_some() && bind.only.is_none() && !ranks_zero(bind.direction, order.iter().map(|p| measure_of(table, measure, &missing, p))) {
         *nothing = keep_places(&mut order, widget_data::body::NOTHING_RANKED, |p| followed.as_ref() == Some(key_of(table, p)), |p| Place::of(shown(table, measure, beside, &missing, p)));
     }
-    let Some(top) = bind.top.map(|t| t as usize).filter(|&t| t > 0 && t < order.len()) else {
-        order.sort_by(cmp);
-        return (order, None);
-    };
-    let followed = followed.and_then(|f| order.iter().find(|p| *key_of(table, p) == f).cloned());
-    let ahead = followed.as_ref().map(|f| order.iter().filter(|p| measure_of(table, measure, &missing, p).compare(measure_of(table, measure, &missing, f), bind.direction).is_lt()).count());
-    order.select_nth_unstable_by(top - 1, cmp);
-    let (head, _) = order.split_at_mut(top);
-    head.sort_by(cmp);
-    order.truncate(top);
-    let beyond = followed.zip(ahead).filter(|(f, _)| !order.iter().any(|p| key_of(table, p) == key_of(table, f)));
-    let rank = beyond.as_ref().map(|(f, ahead)| (key_of(table, f).clone(), i64::try_from(*ahead).unwrap_or(i64::MAX) + 1));
-    if let Some((f, _)) = beyond {
-        order.push(f);
+    order.sort_by(cmp);
+    let held = order.len();
+    if let Some(top) = bind.top.map(|t| t as usize).filter(|_| bind.only.is_none() && !signed) {
+        let mut at = 0;
+        order.retain(|p| {
+            at += 1;
+            at <= top || followed.as_ref() == Some(key_of(table, p)) || !shown(table, measure, beside, &missing, p).any(Value::is_below_zero)
+        });
     }
-    (order, rank)
+    (order, held)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -413,8 +413,9 @@ fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Filtered>, BindEr
     let columns = part_columns(table, parts)?;
     let w = table.column(whole).ok_or_else(|| BindError::Column(whole.clone()))?;
     let named: Arc<[Arc<str>]> = if bind.own_parts.is_none() && columns.len() > parts::SHOWN + 1 {
-        let (picks, _) = order(bind, table, w, &[], table.column(&bind.name), choose(bind, table), &mut None);
-        let rows = picks.iter().filter_map(|pick| match pick {
+        let picks = order(bind, table, (w, &[], true), table.column(&bind.name), choose(bind, table), &mut None);
+        let drawn = bind.top.filter(|_| bind.only.is_none()).map_or(picks.len(), |top| top as usize);
+        let rows = picks.iter().enumerate().filter(|(at, pick)| *at < drawn || bind.followed.as_ref() == Some(key_of(table, pick))).filter_map(|(_, pick)| match pick {
             Pick::Row(i) => Some(*i),
             Pick::Missing { .. } => None,
         });
@@ -447,7 +448,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     let table = shown.as_ref().map_or(table, |filtered| &filtered.table);
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
-    let mut followed_rank: Option<(RowKey, i64)> = None;
+    let subject = |row: usize| {
+        let mut subject = who(table, row, name, paint, art);
+        subject.paint = widget_data::series::country_paint(bind.country_colours.as_ref(), table.rows()[row].key.as_str()).or(subject.paint);
+        subject
+    };
     let mut nothing: Option<widget_data::body::Empty> = None;
     let chosen = choose(bind, table);
     let follow = chosen.followed.clone();
@@ -477,7 +482,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let declared = declared_parts(table, &columns, &bind.hatched);
             let split = matches!(bind.measure, Measure::RaceParts { .. });
             let mut b = if split { BarsBuilder::race_with_parts(hour, &label, format, &declared) } else { BarsBuilder::race(hour, &label, format) };
-            b.empty_because(&format!("No {label}"), &format!("No country has any {} at this date", label.to_lowercase()));
+            b.empty(&format!("No {label}"));
             if split && columns.is_empty() {
                 b.unsplit(population.breakdown.as_ref().map_or(NO_PARTS, Reason::as_str));
             }
@@ -499,13 +504,18 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             if unranked.is_none() && open > 0 {
                 unranked = Some(super::model::incomplete(open, super::model::LOWER_BOUND));
             }
-            let (picks, beyond) = order(bind, table, v, need.as_slice(), name, chosen, &mut nothing);
-            followed_rank = beyond.filter(|_| bind.ranks);
+            let (picks, of) = placed(bind, table, (v, need.as_slice(), false), name, chosen, &mut nothing);
+            if let Some(top) = bind.top.filter(|&t| t > 0 && (t as usize) < of && bind.only.is_none()) {
+                b.counted_of(top, u32::try_from(of).unwrap_or(u32::MAX));
+            }
             for pick in picks {
                 match pick {
                     Pick::Row(i) => {
                         let row = &table.rows()[i];
-                        let mut r = b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
+                        let mut r = b.row(row.key.as_str(), subject(i), value_of(&row.cells[v]));
+                        if let Some(pair) = bind.pair_art.as_ref().and_then(|k| table.column(k)).and_then(|c| table.cell(i, c).art().cloned()) {
+                            r = r.pair_art(pair);
+                        }
                         if let Some(need) = need {
                             r = r.target(value_of(&row.cells[need]));
                         }
@@ -554,7 +564,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 }
                 (None, false) => {}
             }
-            for pick in order(bind, table, w, &[], name, chosen, &mut nothing).0 {
+            let (picks, of) = placed(bind, table, (w, &[], true), name, chosen, &mut nothing);
+            if let Some(top) = bind.top.filter(|&t| t > 0 && (t as usize) < of && bind.only.is_none()) {
+                b.counted_of(top, u32::try_from(of).unwrap_or(u32::MAX));
+            }
+            for pick in picks {
                 let i = match pick {
                     Pick::Row(i) => i,
                     Pick::Missing { key, value } => {
@@ -567,10 +581,10 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 match below_zero(&whole) {
                     Some(n) => {
                         let why = || withheld(format!("{label} is below zero here ({n}), so it cannot be drawn as a bar split into its parts."));
-                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), whole.clone(), declared.iter().map(|p| (p.key.clone(), why())));
+                        b.share_row(row.key.as_str(), subject(i), whole.clone(), declared.iter().map(|p| (p.key.clone(), why())));
                     }
                     None => {
-                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), whole, breakdown(table, i, &columns, &declared));
+                        b.share_row(row.key.as_str(), subject(i), whole, breakdown(table, i, &columns, &declared));
                     }
                 }
             }
@@ -591,18 +605,17 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 if bind.direction == Direction::Descending {
                     b.ordered_by(Head::Left);
                 }
-                match (bind.top, &bind.only) {
-                    (Some(n), None) => b.foot(&top_by(n, left)),
-                    _ => b.foot(&chosen_by(left)),
-                };
+                if bind.only.is_some() || bind.top.is_none() {
+                    b.foot([chosen_by(left)]);
+                }
             }
-            for pick in order(bind, table, l, &[r], name, chosen, &mut nothing).0 {
+            for pick in order(bind, table, (l, &[r], false), name, chosen, &mut nothing) {
                 match pick {
                     Pick::Row(i) => {
                         let cells = &table.rows()[i].cells;
                         let (first, second) = (value_of(&cells[l]), value_of(&cells[r]));
                         let (left, right) = if *stacked { (second, first) } else { (first, second) };
-                        b.sides_row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), left, right);
+                        b.sides_row(table.rows()[i].key.as_str(), subject(i), left, right);
                     }
                     Pick::Missing { key, value } => {
                         b.sides_row(key.as_str(), absent_who(bind, &key), value.clone(), value);
@@ -618,11 +631,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
             let pair = (&*table.columns()[inward].label, &*table.columns()[outward].label);
             let mut b = BarsBuilder::net(hour, &label, format, pair, table.columns()[inward].format.clone());
-            for pick in order(bind, table, v, &[inward, outward], name, chosen, &mut nothing).0 {
+            for pick in order(bind, table, (v, &[inward, outward], true), name, chosen, &mut nothing) {
                 match pick {
                     Pick::Row(i) => {
                         let cells = &table.rows()[i].cells;
-                        b.row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), value_of(&cells[v])).in_out(value_of(&cells[inward]), value_of(&cells[outward]));
+                        b.row(table.rows()[i].key.as_str(), subject(i), value_of(&cells[v])).in_out(value_of(&cells[inward]), value_of(&cells[outward]));
                     }
                     Pick::Missing { key, value } => {
                         b.row(key.as_str(), absent_who(bind, &key), value.clone()).in_out(value.clone(), value);
@@ -640,13 +653,13 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
             let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
             let mut b = BarsBuilder::opponents(hour, &label, format);
-            for pick in order(bind, table, v, &[their_value], name, chosen, &mut nothing).0 {
+            for pick in order(bind, table, (v, &[their_value], false), name, chosen, &mut nothing) {
                 match pick {
                     Pick::Row(i) => {
                         let row = &table.rows()[i];
                         let opponent = format!("{}{against}", row.key.as_str());
                         let them = (opponent.as_str(), who(table, i, Some(their_name), their_paint, their_art), value_of(&row.cells[their_value]));
-                        b.pair_row(row.key.as_str(), Some((who(table, i, name, paint, art), value_of(&row.cells[v]))), Some(them));
+                        b.pair_row(row.key.as_str(), Some((subject(i), value_of(&row.cells[v]))), Some(them));
                     }
                     Pick::Missing { key, value } => {
                         b.pair_row(key.as_str(), Some((absent_who(bind, &key), value)), None);
@@ -658,7 +671,6 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     };
     if let Some(why) = &unranked {
         builder.unranked(why);
-        followed_rank = None;
     }
     builder.axis(bind.axis);
     builder.legend(bind.legend);
@@ -706,10 +718,8 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             }
         }
     }
-    if let Some(line) = &bind.info {
-        builder.info(line);
-    }
     let mut model = builder.finish().map_err(BindError::Build)?;
+    model.spec.0.top = bind.top.filter(|&t| t > 0 && bind.only.is_none());
     if let Some(filtered) = &shown {
         model.spec.0.named_parts = Arc::clone(&filtered.named);
     }
@@ -737,13 +747,6 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             if let Some(text) = at.and_then(|at| table.cell(at, shorts).text().and_then(TextValue::text).cloned()) {
                 model.rows.set(i, short, Cell::Text(TextValue::Known(text)));
             }
-        }
-    }
-    if let (Some((key, rank)), Some(column)) = (followed_rank, model.rows.column(super::model::col::RANK)) {
-        let at = model.rows.position(&key);
-        let known = at.is_some_and(|i| model.rows.cell(i, model.rows.column(super::model::col::VALUE).unwrap_or(0)).value().and_then(Value::measured).is_some());
-        if let (Some(i), true) = (at, known) {
-            model.rows.set(i, column, Cell::Int(rank));
         }
     }
     if bind.summed {

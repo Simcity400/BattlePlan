@@ -21,7 +21,7 @@ use scene_style::{FamilyStyles, Tokens};
 use widget_data::art::ArtAtlas;
 use widget_data::date::format_day;
 use widget_data::format::format_shown;
-use crate::missing::{BUSY, DASH, NOT_RECORDED};
+use crate::missing::{BUSY, BLANK_VALUE};
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
@@ -33,14 +33,9 @@ pub const TITLE: &str = "General Career";
 pub const NAVY_TITLE: &str = "Admiral Career";
 pub const SIZE: (f32, f32) = (560.0, 820.0);
 pub const TWO_SIZE: (f32, f32) = (900.0, 640.0);
-pub const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, pauses: false, facts: false };
+pub const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, pauses: false };
 
-pub const FOLLOW_NEAR_HOURS: i32 = 45 * 24;
 
-pub const LIVE: &str = "Live";
-pub const PIN_DATE: &str = "Pin To A Date…";
-pub const PINNED_AT: &str = "Pinned To";
-pub const TIME_NAME: &str = "Time";
 pub const SETTINGS_NAME: &str = "Window Settings";
 pub const PIN_NAME: &str = "Add Widget";
 pub const CLOSE_NAME: &str = "Close";
@@ -98,7 +93,6 @@ pub enum Fold {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Menu {
-    Time,
     Gear,
 }
 
@@ -107,9 +101,6 @@ pub enum Hit {
     Title,
     Prev,
     Next,
-    Time,
-    Live,
-    PinDate,
     Pin,
     Gear,
     Columns(DossierColumns),
@@ -130,9 +121,6 @@ pub fn key(hit: Hit) -> Key {
         Hit::Title => Key::of("leader dossier title"),
         Hit::Prev => Key::of("leader dossier prev"),
         Hit::Next => Key::of("leader dossier next"),
-        Hit::Time => Key::of("leader dossier time"),
-        Hit::Live => Key::of("leader dossier live"),
-        Hit::PinDate => Key::of("leader dossier pin date"),
         Hit::Pin => Key::of("leader dossier pin"),
         Hit::Gear => Key::of("leader dossier gear"),
         Hit::Columns(columns) => Key::of(("leader dossier columns", columns as u8)),
@@ -143,12 +131,9 @@ pub fn key(hit: Hit) -> Key {
     }
 }
 
-const FOCUS_ORDER: [Hit; 15] = [
+const FOCUS_ORDER: [Hit; 12] = [
     Hit::Prev,
     Hit::Next,
-    Hit::Time,
-    Hit::Live,
-    Hit::PinDate,
     Hit::Pin,
     Hit::Gear,
     Hit::Columns(DossierColumns::One),
@@ -170,11 +155,6 @@ pub struct PinPlan {
     pub countries: Countries,
     pub zoom: u16,
     pub reads: LayoutReads,
-}
-
-pub fn opens_following(source_time: Option<TimeMode>, hour: i32, playing: bool, playhead: i32) -> bool {
-    let source_follows = matches!(source_time, None | Some(TimeMode::Follow));
-    source_follows && (playing || hour.abs_diff(playhead) <= FOLLOW_NEAR_HOURS as u32)
 }
 
 pub fn plan_pin(
@@ -280,7 +260,7 @@ fn on_reader(live: &Live, hour: i32) -> ([TableRead; 3], HistoryRead) {
     let asks: Vec<Ask> = [&LEADER_CAREER, &LEADER_CHOICES, &LEADER_COMMAND_NAMES].iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: live.at(hour), sort: None, rows: None }).collect();
     let mut answers = live.answer(&asks, &generation).into_iter().map(|answer| match answer {
         Ok(answer) => TableRead::Ready(answer.state),
-        Err(refusal) => refused(refusal).map_or_else(|read| read, |why| TableRead::Ready(Arc::new(dataset::State { missing: Some(why), ..dataset::State::default() }))),
+        Err(refusal) => refused(refusal).map_or_else(|read| read, |why| TableRead::Ready(Arc::new(dataset::State { missing: Some(why.into()), ..dataset::State::default() }))),
     });
     let mut next = || answers.next().unwrap_or_else(|| TableRead::Failed(NOT_ANSWERED.to_owned()));
     let tables = [next(), next(), next()];
@@ -331,6 +311,7 @@ pub fn read_dossier(live: &Live, subject: &str, hour: i32) -> Read<CommanderDoss
 pub struct Laid {
     pub build: Build,
     pub hits: Vec<(Rect, Hit)>,
+    pub hints: Vec<(Rect, String)>,
     pub nodes: Vec<crate::access::Node>,
     pub states: Vec<crate::access::Control>,
     pub body: Rect,
@@ -374,7 +355,6 @@ fn lay(
 pub struct Held {
     pub subject: String,
     pub hour: i32,
-    pub following: bool,
     pub focus: Option<Hit>,
     pub keys: bool,
     pub scroll: f32,
@@ -384,6 +364,7 @@ pub struct Held {
     pub pointer: Option<[f32; 2]>,
     laid_columns: Option<DossierColumns>,
     asked: Option<ReadKey>,
+    shown: Option<ReadKey>,
     retry: bool,
     widget: Option<WidgetId>,
     scene: Scene,
@@ -394,11 +375,10 @@ pub struct Held {
 }
 
 impl Held {
-    fn new(subject: String, hour: i32, following: bool) -> Self {
+    fn new(subject: String, hour: i32) -> Self {
         Self {
             subject,
             hour,
-            following,
             focus: None,
             keys: false,
             scroll: 0.0,
@@ -408,6 +388,7 @@ impl Held {
             pointer: None,
             laid_columns: None,
             asked: None,
+            shown: None,
             retry: false,
             widget: None,
             scene: Scene::new(),
@@ -457,7 +438,6 @@ impl Held {
 pub struct Leaders {
     held: BTreeMap<DetailId, Held>,
     reads: Reads<CommanderDossier>,
-    initial_follow: BTreeMap<DetailId, bool>,
     viewport: Option<Rect>,
     columns: DossierColumns,
     resizes: Vec<(DetailId, Area)>,
@@ -485,9 +465,7 @@ impl Leaders {
     }
 
     pub fn read_of(&self, id: DetailId) -> Option<&Read<CommanderDossier>> {
-        let held = self.held.get(&id)?;
-        let key = held.read_key(id);
-        self.reads.get(&key)
+        showing(&self.reads, self.held.get(&id)?, id)
     }
 
     pub fn dossier(&self, id: DetailId) -> Option<&Arc<CommanderDossier>> {
@@ -517,48 +495,20 @@ impl Leaders {
         Some(made().inspect(|live| held.reading = Some((branch, Arc::clone(live)))))
     }
 
-    pub fn set_initial_follow(&mut self, id: DetailId, following: bool) {
-        if let Some(held) = self.held.get_mut(&id) {
-            held.following = following;
-        } else {
-            self.initial_follow.insert(id, following);
-        }
-    }
-
-    pub fn switch_commander(&mut self, id: DetailId, subject: String, hour: Option<i32>, following: Option<bool>) -> bool {
+    pub fn switch_commander(&mut self, id: DetailId, subject: String) -> bool {
         let Some(held) = self.held.get_mut(&id) else {
             return false;
         };
-        let next_hour = hour.unwrap_or(held.hour);
-        let next_follow = following.unwrap_or(held.following);
-        if held.subject == subject && held.hour == next_hour && held.following == next_follow {
+        if held.subject == subject {
             return false;
         }
-        if held.subject != subject {
-            self.reads.release(&Owner::Detail(id));
-            held.scroll = 0.0;
-        }
+        self.reads.release(&Owner::Detail(id));
+        held.scroll = 0.0;
         held.subject = subject;
-        held.hour = next_hour;
-        held.following = next_follow;
         held.pin_notice = None;
         held.asked = None;
+        held.shown = None;
         held.retry = false;
-        held.drawn = None;
-        true
-    }
-
-    pub fn toggle_follow(&mut self, id: DetailId, playhead: Option<i32>) -> bool {
-        let Some(held) = self.held.get_mut(&id) else {
-            return false;
-        };
-        held.following = !held.following;
-        if held.following
-            && let Some(hour) = playhead
-        {
-            held.hour = hour;
-        }
-        held.pin_notice = None;
         held.drawn = None;
         true
     }
@@ -566,7 +516,7 @@ impl Leaders {
     pub fn step_commander(&mut self, id: DetailId, delta: isize) -> bool {
         let next = self.dossier(id).and_then(|dossier| dossier.adjacent(delta)).map(str::to_owned);
         match next {
-            Some(reference) => self.switch_commander(id, reference, None, None),
+            Some(reference) => self.switch_commander(id, reference),
             None => false,
         }
     }
@@ -583,21 +533,6 @@ impl Leaders {
             held.pin_notice = notice;
             held.drawn = None;
         }
-    }
-
-    pub fn pin_at(&mut self, id: DetailId, hour: i32) {
-        if let Some(held) = self.held.get_mut(&id) {
-            held.following = false;
-            held.hour = hour;
-            held.pin_notice = None;
-            held.drawn = None;
-        }
-    }
-
-    pub fn hit_rect(&self, id: DetailId, hit: Hit) -> Option<Rect> {
-        let held = self.held.get(&id)?;
-        let local = held.laid.as_ref()?.hits.iter().find(|(_, h)| *h == hit).map(|(rect, _)| *rect)?;
-        Some(Rect::new(held.rect.x0 + local.x0, held.rect.y0 + local.y0, held.rect.x0 + local.x1, held.rect.y0 + local.y1))
     }
 
     pub fn toggle_menu(&mut self, id: DetailId, menu: Menu) {
@@ -628,8 +563,14 @@ impl Leaders {
     pub fn hover(&mut self, id: DetailId, pointer: Option<[f32; 2]>) -> bool {
         let Some(held) = self.held.get_mut(&id) else { return false };
         let local = pointer.map(|[x, y]| [x - held.rect.x0, y - held.rect.y0]);
-        let before = held.laid.as_ref().and_then(|laid| held.pointer.and_then(|p| laid.hits.iter().rev().find(|(rect, _)| contains(*rect, p)).map(|(_, hit)| *hit)));
-        let after = held.laid.as_ref().and_then(|laid| local.and_then(|p| laid.hits.iter().rev().find(|(rect, _)| contains(*rect, p)).map(|(_, hit)| *hit)));
+        let target = |point| {
+            let laid = held.laid.as_ref()?;
+            let hit = laid.hits.iter().rev().find(|(rect, _)| contains(*rect, point)).map(|(_, hit)| *hit);
+            let hint = laid.hints.iter().position(|(rect, _)| contains(*rect, point));
+            Some((hit, hint))
+        };
+        let before = held.pointer.and_then(target);
+        let after = local.and_then(target);
         held.pointer = local;
         if before != after {
             held.drawn = None;
@@ -661,7 +602,7 @@ impl Leaders {
         }
     }
 
-    pub fn follow(&mut self, details: &Details, playhead: Option<i32>, renderer: &mut Renderer) -> Vec<Wanted> {
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer) -> Vec<Wanted> {
         let open: Vec<&Window> = details.windows().iter().filter(|window| window.endpoint == DETAIL).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
         for id in gone {
@@ -671,25 +612,24 @@ impl Leaders {
                 let _ = renderer.remove_widget(widget);
             }
             self.reads.release(&Owner::Detail(id));
-            self.initial_follow.remove(&id);
         }
 
         let mut wanted = Vec::new();
         for window in open {
-            let held = self.held.entry(window.id).or_insert_with(|| {
-                let follow = self.initial_follow.remove(&window.id).unwrap_or(false);
-                Held::new(window.subject.clone(), window.hour, follow)
-            });
-            if held.following
-                && let Some(hour) = playhead
-                && held.hour != hour
-            {
-                held.hour = hour;
+            let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
+            if held.hour != window.hour {
+                held.hour = window.hour;
                 held.drawn = None;
             }
             let key = held.read_key(window.id);
-            let ask = held.asked.as_ref() != Some(&key) || held.retry;
+            let in_flight = held.asked.as_ref().is_some_and(|asked| *asked != key && matches!(self.reads.get(asked), Some(Read::Loading)));
+            let ask = !in_flight && (held.asked.as_ref() != Some(&key) || held.retry);
             if ask {
+                if let Some(done) = held.asked.take().filter(|asked| *asked != key && self.reads.get(asked).is_some())
+                    && let Some(old) = held.shown.replace(done)
+                {
+                    self.reads.forget(&old);
+                }
                 held.asked = Some(key.clone());
                 held.retry = false;
                 if let Some(ticket) = self.reads.want(key) {
@@ -739,15 +679,9 @@ impl Leaders {
         let open: Vec<&Window> = details.windows().iter().filter(|window| window.endpoint == DETAIL).collect();
         for window in open {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
-            let rect = pixels(window.rect, ppp);
+            let mut rect = pixels(window.rect, ppp);
             let widget = match held.widget {
-                Some(widget) => {
-                    if held.rect != rect {
-                        renderer.set_placement(widget, RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
-                        held.rect = rect;
-                    }
-                    widget
-                }
+                Some(widget) => widget,
                 None => {
                     let widget = renderer.add_widget(RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                     held.widget = Some(widget);
@@ -763,8 +697,7 @@ impl Leaders {
                 }
                 held.laid_columns = Some(self.columns);
             }
-            let read_key = held.read_key(window.id);
-            let read = self.reads.get(&read_key);
+            let read = showing(&self.reads, held, window.id);
             let pin_result = pin_state(window, held);
             let pin_refused = pin_result.err();
             let size = (rect.width(), rect.height());
@@ -775,17 +708,30 @@ impl Leaders {
 
             let stamp = stamp_of(size, held, read, pin_refused.as_deref(), country.as_deref(), self.columns, revision, art.revision());
             if held.drawn != Some(stamp) {
-                let mut laid = lay(held, read, pin_refused.as_deref(), country.as_deref(), self.columns, size, tokens, styles, text, art);
-                let max_scroll = (laid.content_height - laid.body.height()).max(0.0);
+                let paint = |held: &Held, height| lay(held, read, pin_refused.as_deref(), country.as_deref(), self.columns, (size.0, height), tokens, styles, text, art);
+                let previous = held.laid.as_ref().map(|laid| laid.body.y1.min(size.1));
+                let mut laid = paint(held, previous.unwrap_or(size.1));
+                let mut height = (laid.body.y0 + laid.content_height).min(size.1);
+                if matches!(read, None | Some(Read::Loading)) {
+                    height = previous.unwrap_or(height);
+                }
+                let max_scroll = (laid.content_height + laid.body.y0 - height).max(0.0);
                 let clamped = held.scroll.clamp(0.0, max_scroll);
-                if (clamped - held.scroll).abs() > 0.5 {
+                if (clamped - held.scroll).abs() > 0.5 || (height - laid.body.y1).abs() > 0.5 {
                     held.scroll = clamped;
-                    laid = lay(held, read, pin_refused.as_deref(), country.as_deref(), self.columns, size, tokens, styles, text, art);
+                    laid = paint(held, height);
                 }
                 held.scene.reconcile(laid.build.clone(), Fades::NONE);
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
                 held.laid = Some(laid);
                 held.drawn = Some(stamp);
+            }
+            if let Some(laid) = &held.laid {
+                rect.y1 = rect.y0 + laid.body.y1;
+            }
+            if held.rect != rect {
+                renderer.set_placement(widget, RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
+                held.rect = rect;
             }
         }
         Ok(())
@@ -837,6 +783,12 @@ impl Leaders {
             .into_iter()
             .chain([Hit::Body])
             .find(|hit| key(*hit) == k && held.has_hit(*hit))
+    }
+
+    pub fn scrollbar(&self, id: DetailId, styles: &scene_style::FamilyStyles) -> Option<widget_core::list::Rail> {
+        let held = self.held.get(&id).filter(|held| held.menu.is_none())?;
+        let laid = held.laid.as_ref()?;
+        widget_core::list::Rail::inset_down(laid.body.translate(held.rect.x0, held.rect.y0), held.scroll, laid.content_height, styles)
     }
 
     pub fn scroll_by(&mut self, id: DetailId, by: f32) -> bool {
@@ -905,6 +857,12 @@ pub fn window_title(read: Option<&Read<CommanderDossier>>) -> String {
     }
 }
 
+fn showing<'a>(reads: &'a Reads<CommanderDossier>, held: &Held, id: DetailId) -> Option<&'a Read<CommanderDossier>> {
+    let current = reads.get(&held.read_key(id));
+    let finished = |key: Option<&ReadKey>| key.and_then(|key| reads.get(key)).filter(|read| !matches!(read, Read::Loading));
+    current.filter(|read| !matches!(read, Read::Loading)).or_else(|| finished(held.asked.as_ref())).or_else(|| finished(held.shown.as_ref())).or(current)
+}
+
 fn stamp_of(
     size: (f32, f32),
     held: &Held,
@@ -920,7 +878,6 @@ fn stamp_of(
     size.1.to_bits().hash(&mut h);
     held.subject.hash(&mut h);
     held.hour.hash(&mut h);
-    held.following.hash(&mut h);
     held.focus.hash(&mut h);
     held.scroll.to_bits().hash(&mut h);
     held.pin_notice.hash(&mut h);
@@ -1006,9 +963,9 @@ pub fn text_shown(data: &str, tv: &TextValue) -> (String, bool) {
         }
         TextValue::NotRecorded(reason) => {
             crate::missing::met(data, reason.as_str(), None);
-            (DASH.to_owned(), true)
+            (BLANK_VALUE.to_owned(), true)
         }
-        TextValue::NotApplicable(_) => (DASH.to_owned(), true),
+        TextValue::NotApplicable(_) => (BLANK_VALUE.to_owned(), true),
         TextValue::Pending(_) => (BUSY.to_owned(), true),
     }
 }
@@ -1041,7 +998,7 @@ pub fn service_start(start: &ServiceStartRead) -> (String, bool) {
         ServiceStartRead::Before(hour) => (format!("Before {}", format_day(*hour)), false),
         ServiceStartRead::Unknown(why) => {
             crate::missing::met(IN_SERVICE, why.as_str(), None);
-            (NOT_RECORDED.to_owned(), true)
+            (BLANK_VALUE.to_owned(), true)
         }
     }
 }
@@ -1055,7 +1012,7 @@ pub fn experience_figure(label: &str, exp: &ExperienceRead) -> (String, bool) {
             if let Some(why) = exp.raw.reason() {
                 crate::missing::met(label, why.as_str(), None);
             }
-            (NOT_RECORDED.to_owned(), true)
+            (BLANK_VALUE.to_owned(), true)
         }
     }
 }

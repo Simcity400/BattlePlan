@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::{ArtId, Fades, Patch, Rect, RampId};
 use scene_render::{Layer, Placement};
-use scene_style::{FamilyStyles, Mode, RampKind, Scale, Theme, Tokens};
+use scene_style::{FamilyStyles, RampKind, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_core::body::Subject;
 use widget_core::model::{Model, Paint, Valid};
@@ -202,7 +202,7 @@ pub fn lanes_of(reply: &LanesReply, scale: HeatScale, categories: &[Category]) -
 }
 
 fn drill_into(name: &str, title: &str) -> widget_core::drill::Into {
-    widget_core::drill::Into { ids: vec![Arc::from("ch")], name: Arc::from(name), title: Arc::from(format!("{name} {title}")) }
+    widget_core::drill::Into { ids: vec![Arc::from("ch")], name: Arc::from(name), title: Arc::from(format!("{name} {title}")), view: None }
 }
 
 fn drilled_region(hour: i32, naval: bool) -> Valid<LanesModel> {
@@ -392,6 +392,7 @@ pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: Some(summary.into()),
         country: None,
         views: None,
@@ -404,7 +405,7 @@ pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
-        expand_note: None,
+        short: None,
         counted: None,
         campaign: None,
         pane: false,
@@ -504,15 +505,6 @@ impl HeatLive {
 
 pub fn ramps(tokens: &Tokens) -> [(RampId, &scene_style::Ramp); 2] {
     [RampKind::Sequential, RampKind::Diverging].map(|k| (ramp_id(k), tokens.ramp(k)))
-}
-
-pub fn single(kind: HeatKind, hour: i32, size: (f32, f32), mode: Mode, scale: f32, text: &TextSystem) -> Patch {
-    let s = Scale::new(scale).expect("scale");
-    let tokens = Tokens::resolve(Theme::built_in(mode), s);
-    let styles = FamilyStyles::at(s);
-    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
-    let mut live = HeatLive::new(kind, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }
 
 pub struct HeatPage {

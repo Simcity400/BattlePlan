@@ -9,10 +9,15 @@ use dataset::stream_out::SeriesOut;
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use engine_reference_values::modifier_keys;
 use replay_data::rows::{RegionCombatWeather, TableId};
-use widget_data::model::{Cell, Column, RowKey};
+use views::common::COUNTRY;
+use views::lanes::{self, LanesLook, Tiles};
+use views::{Beside, Choices, Choose, Family, Followed, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, Unset, View};
+use widget_data::model::{Cell, Column, RowKey, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
+use widget_models::heat::{LanesModel, Scale};
 
-use crate::weather::{region_name, unshown_region};
+use crate::territory_breakdown::TERRITORY_REGIONS;
+use crate::weather::{CHOOSE_PROMPT, LAST_MONTH, ORDER, REGIONS, WEATHER, home, picked, region_lane, region_name, unshown_region};
 
 pub const COL_MODIFIER: &str = "modifier";
 pub const ABSENT: &str = "Weather was not recorded for this region at this hour";
@@ -203,10 +208,10 @@ impl Fold for RegionModifiers {
         self.series.begin(at.hour);
         let regions = at.input(0);
         if !regions.complete() {
-            let why: Arc<str> = Arc::from(regions.refusal());
+            let why = regions.refusal();
             self.shown.clear();
-            self.shown.refuse(Some(Arc::clone(&why)));
-            self.series.dark(Dark::Blind(why));
+            self.series.dark(Dark::Blind(Arc::from(why.as_str())));
+            self.shown.refuse(Some(why));
             self.refused = true;
             return;
         }
@@ -236,7 +241,7 @@ impl Fold for RegionModifiers {
 
     fn gap(&mut self, why: &str) {
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 
@@ -328,7 +333,7 @@ impl Fold for ModifierNames {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(definitions.refused("Weather modifier names are"))));
+                self.shown.refuse(Some(definitions.refused("Weather modifier names are")));
             }
             return;
         }
@@ -348,7 +353,7 @@ impl Fold for ModifierNames {
         self.shown.clear();
         self.stale = true;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -391,3 +396,76 @@ impl Fold for ModifierNames {
 fn percent() -> Format {
     Format::Number(NumberFormat::new(3).signed().percent(Percent::Points))
 }
+
+fn scale() -> Scale {
+    Scale::diverging(percent()).around(Fixed::ZERO)
+}
+
+fn modifier_lane(key: u64) -> String {
+    region_lane(key & u64::from(u32::MAX))
+}
+
+pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Level(scale), decimals: 3, names: &WEATHER_MODIFIERS, lane: modifier_lane };
+
+const FIRST_MODIFIER: &str = "0";
+
+fn first_modifier(_: &str, _: &State) -> Result<Followed<String>, String> {
+    Ok(Followed::Row(FIRST_MODIFIER.to_owned()))
+}
+
+pub static MODIFIER_CHOICES: Choices = Choices { dataset: &MODIFIER_NAMES, key: "", label: "name", art: None, group: None, choose: "Choose A Modifier", find: "Find A Modifier", every: None, unset: Unset::Follow(first_modifier) };
+pub const MODIFIER_OPTION: OptionSpec = OptionSpec { name: "modifier", label: "Modifier", kind: OptionKind::Row(&MODIFIER_CHOICES) };
+
+const READS: &[Read] = &[
+    Read { dataset: &WEATHER_MODIFIERS, params: &[] },
+    Read { dataset: &WEATHER_MODIFIERS, params: &[] },
+    Read { dataset: &WEATHER, params: &[] },
+    Read { dataset: &TERRITORY_REGIONS, params: &[] },
+    Read { dataset: &MODIFIER_NAMES, params: &[] },
+];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, MODIFIER_OPTION, REGIONS, ORDER, LAST_MONTH, views::chart::LEGEND];
+
+fn modifier(options: &Options) -> u32 {
+    options.row(MODIFIER_OPTION.name).unwrap_or(FIRST_MODIFIER).parse::<u32>().ok().filter(|at| (*at as usize) < MODIFIERS.len()).unwrap_or(0)
+}
+
+fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, views::Blocked> {
+    let picked = picked(options);
+    let defaults = if picked.is_empty() { home(options, beside)? } else { Vec::new() };
+    let modifier = modifier(options);
+    Ok(lanes::arrange(&lanes::manual(options), &picked, defaults).iter().filter_map(|key| key.parse::<u32>().ok()).map(|region| modifier_key(modifier, region)).collect())
+}
+
+fn modifier_name(options: &Options, beside: &Beside<'_>) -> Option<String> {
+    let Some(views::Side::Read(state)) = beside.of(&MODIFIER_NAMES) else { return None };
+    let t = &state.table;
+    let row = t.position(&RowKey::new(modifier(options).to_string()))?;
+    t.cell(row, t.column(NAME.key)?).text().and_then(TextValue::text).map(|name| name.as_str().to_owned())
+}
+
+pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, views::Blocked> {
+    let only = shown(options, beside)?;
+    let drawn = lanes::lanes(&LOOK, beside, slice, hour, Some(&only), views::chart::legend_at(options), &[])?;
+    let Some(name) = modifier_name(options, beside) else { return Ok(drawn) };
+    let mut model = drawn.into_model();
+    model.spec.0.scale.unit = Some(name.into());
+    Valid::new(model).map_err(views::not_built)
+}
+
+pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
+    let only = shown(options, beside)?;
+    lanes::step_beside(&LOOK, beside, slice, model, gains, hour, Some(&only))
+}
+
+pub static MODIFIERS_VIEW: View = View {
+    kind: "weather-by-region",
+    view: "modifiers",
+    title: "Weather By Region",
+    group: "Air",
+    label: "Modifiers",
+    family: Family::HeatLanes,
+    reads: READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE_PROMPT }),
+    program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
+};

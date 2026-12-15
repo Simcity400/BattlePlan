@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 pub enum AppEvent {
     Status(Box<Snapshot>),
+    ShowSaved(String),
     Recordings,
     Settings,
     Tray,
@@ -16,6 +17,7 @@ pub enum AppEvent {
     Update(Box<app_update::UpdateState>),
     Reply(String, Box<Reply>),
     Access(egui_winit::accesskit_winit::Event),
+    Fonts,
     Exit,
 }
 

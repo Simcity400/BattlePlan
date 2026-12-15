@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io;
@@ -19,6 +19,7 @@ use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as StoredCell, Kind as Stored};
 use replay_columnar::store::{SharedTexts, Store, Value as SValue};
 use replay_data::rows::{LOGS, TableId as RecordedTable};
+use widget_data::format::grouped;
 
 use crate::back;
 use crate::cache::{StaleForms, stale_forms_with};
@@ -170,7 +171,17 @@ fn slice_reads_filter(forms: &[FormSpec]) -> Option<Vec<u32>> {
 }
 
 pub const UPDATING_RECORDING: &str = "Updating Recording";
-pub const CANCELLED_MESSAGE: &str = "recording update cancelled";
+
+#[derive(Debug)]
+struct Cancelled;
+
+impl fmt::Display for Cancelled {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("recording update cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RebuildProgress {
@@ -180,20 +191,6 @@ pub struct RebuildProgress {
     pub hours_total: usize,
     pub elapsed: Duration,
     pub stale_names: Vec<String>,
-}
-
-fn grouped_count(mut n: usize) -> String {
-    if n < 1_000 {
-        return n.to_string();
-    }
-    let mut parts = Vec::new();
-    while n >= 1_000 {
-        parts.push(format!("{:03}", n % 1_000));
-        n /= 1_000;
-    }
-    parts.push(n.to_string());
-    parts.reverse();
-    parts.join(",")
 }
 
 fn format_eta(remaining: Duration) -> String {
@@ -221,9 +218,9 @@ impl RebuildProgress {
 
     pub fn quantity(&self) -> String {
         let base = if self.hours_total > 0 {
-            format!("{} Of {} Hours", grouped_count(self.hours_done.min(self.hours_total)), grouped_count(self.hours_total))
+            format!("{} Of {} Hours", grouped(self.hours_done.min(self.hours_total) as u128), grouped(self.hours_total as u128))
         } else {
-            format!("{} Of {} Forms", grouped_count(self.forms_done.min(self.forms_total)), grouped_count(self.forms_total))
+            format!("{} Of {} Forms", grouped(self.forms_done.min(self.forms_total) as u128), grouped(self.forms_total as u128))
         };
         match self.estimate_remaining() {
             Some(rem) => format!("{base} · {}", format_eta(rem)),
@@ -246,12 +243,12 @@ impl RebuildProgress {
 pub type ProgressSink = Arc<dyn Fn(RebuildProgress) + Send + Sync>;
 
 pub fn is_cancelled(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::Interrupted && error.to_string().contains(CANCELLED_MESSAGE)
+    error.get_ref().is_some_and(|inner| inner.is::<Cancelled>())
 }
 
 fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED_MESSAGE));
+        return Err(io::Error::new(io::ErrorKind::Interrupted, Cancelled));
     }
     Ok(())
 }
@@ -628,6 +625,7 @@ struct CaptureNeed {
     regular_uses: usize,
     load_uses: usize,
     writer: bool,
+    load_writer: bool,
     immediate: bool,
 }
 
@@ -646,14 +644,7 @@ fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
         let Some(join) = dir.start.join.filter(|join| join.carried) else { continue };
         let Some(&parent_dir) = dirs_by_id.get(&join.parent) else { continue };
         let read = (join.hour - 1).min(parent_dir.through);
-        let mut load_hour_follows = false;
-        if parent_dir.through == dir.start.first && read != dir.start.first {
-            let parent_counters = branch_links::run_counters(src, parent_dir, dir.start.first);
-            let child_counters = branch_links::run_counters(src, dir, dir.start.first);
-            if parent_counters.zip(child_counters).is_some_and(|(p, c)| branch_links::follows(&p, &c)) {
-                load_hour_follows = true;
-            }
-        }
+        let load_hour_follows = recording::links::rereads(src, parent_dir, dir, join.hour);
         if read >= parent_dir.start.first {
             let need = capture_hours.entry(join.parent).or_default().entry(read).or_default();
             need.regular_uses += 1;
@@ -665,6 +656,7 @@ fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
         if load_hour_follows {
             let need = capture_hours.entry(join.parent).or_default().entry(dir.start.first).or_default();
             need.load_uses += 1;
+            need.load_writer = true;
         }
         child_plans.insert(dir.run, ChildSeedPlan { parent: join.parent, read, parent_through: parent_dir.through, load_hour_follows });
         *remaining_children.entry(join.parent).or_default() += 1;
@@ -838,37 +830,17 @@ fn rebuild_into_writer<S: Sink + Send>(
     let n_threads = threads.min(bucket_count).max(1);
 
     writer.with_shared_sink(|shared_sink| -> io::Result<()> {
+        let run = |task: &BucketTask| run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, &handoff_template, &cfg, shared_sink, &run_shards);
         if n_threads == 1 {
-            while let Some(task) = queue.take_next(cancel) {
-                let cost = task.mem_mb;
-                let res = run_bucket_all_runs(src, &ordered_runs, &run_lexicons, &task, &handoff_template, &cfg, shared_sink, &run_shards);
-                recording_format::codec::release_thread_scratch();
-                queue.release(cost, res.err());
-            }
+            drain(&queue, cancel, run);
         } else {
             std::thread::scope(|scope| {
                 for idx in 0..n_threads {
                     let queue = &queue;
-                    let ordered_runs = &ordered_runs;
-                    let run_lexicons = &run_lexicons;
-                    let handoff_template = &handoff_template;
-                    let cfg = &cfg;
-                    let run_shards = &run_shards;
-                    let spawned = std::thread::Builder::new().name(format!("bp-rebuild-{idx}")).spawn_scoped(scope, move || {
-                        while let Some(task) = queue.take_next(cancel) {
-                            let cost = task.mem_mb;
-                            let res = run_bucket_all_runs(src, ordered_runs, run_lexicons, &task, handoff_template, cfg, shared_sink, run_shards);
-                            recording_format::codec::release_thread_scratch();
-                            queue.release(cost, res.err());
-                        }
-                    });
+                    let run = &run;
+                    let spawned = std::thread::Builder::new().name(format!("bp-rebuild-{idx}")).spawn_scoped(scope, move || drain(queue, cancel, run));
                     if spawned.is_err() {
-                        while let Some(task) = queue.take_next(cancel) {
-                            let cost = task.mem_mb;
-                            let res = run_bucket_all_runs(src, ordered_runs, run_lexicons, &task, handoff_template, cfg, shared_sink, run_shards);
-                            recording_format::codec::release_thread_scratch();
-                            queue.release(cost, res.err());
-                        }
+                        drain(queue, cancel, run);
                     }
                 }
             });
@@ -1689,14 +1661,15 @@ impl<'a> ShardWorker<'a> {
                 continue;
             }
             let fold_uses = if dataset.fold.takes_up_load_hour() { need.load_uses } else { need.regular_uses };
-            if fold_uses == 0 && !need.writer {
+            let wants_writer = need.writer || (need.load_writer && dataset.fold.takes_up_load_hour() && matches!(dataset.writer, Writer::Log(_)));
+            if fold_uses == 0 && !wants_writer {
                 if drop_live {
                     dataset.fold = Folding::Off;
                     dataset.writer = Writer::Withheld;
                 }
                 continue;
             }
-            let writer = if need.writer { snapshot_writer(dataset, run_id) } else { WriterSnapshot::None };
+            let writer = if wants_writer { snapshot_writer(dataset, run_id) } else { WriterSnapshot::None };
             if fold_uses == 0 || dataset.withheld.is_some() || matches!(dataset.fold, Folding::Off) {
                 if drop_live {
                     dataset.fold = Folding::Off;
@@ -2026,6 +1999,13 @@ impl BudgetQueue {
         self.cv.notify_all();
     }
 
+    fn check_aborted(&self) -> io::Result<()> {
+        if self.aborted.load(Ordering::Acquire) {
+            return Err(io::Error::other("another rebuild worker failed"));
+        }
+        Ok(())
+    }
+
     fn take_error(&self) -> io::Result<()> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = state.error.take() {
@@ -2033,6 +2013,20 @@ impl BudgetQueue {
         }
         Ok(())
     }
+}
+
+fn drain(queue: &BudgetQueue, cancel: Option<&AtomicBool>, run: impl Fn(&BucketTask) -> io::Result<()>) {
+    while let Some(task) = queue.take_next(cancel) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&task))).unwrap_or_else(|payload| Err(stopped(&task, payload.as_ref())));
+        recording_format::codec::release_thread_scratch();
+        queue.release(task.mem_mb, result.err());
+    }
+}
+
+fn stopped(task: &BucketTask, payload: &(dyn std::any::Any + Send)) -> io::Error {
+    let why = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("it gave no reason");
+    let forms: Vec<&str> = task.engaged.then_some(engagement_fold::form::NAME).into_iter().chain(task.forms.iter().map(|spec| spec.name.as_str())).collect();
+    io::Error::other(format!("Rebuilding {} stopped: {why}", forms.join(", ")))
 }
 
 fn reads_lexical(spec: &FormSpec) -> bool {
@@ -2290,6 +2284,7 @@ fn rebuild_bucket_run<'a>(
                 let read = plan.read;
                 let mut replay_first: Vec<usize> = Vec::new();
                 let mut replay_read: Vec<usize> = Vec::new();
+                let mut taken_up: HashSet<usize> = HashSet::new();
                 let mut outcomes: HashMap<usize, Result<(), String>> = HashMap::new();
 
                 for &d in &carried_locs {
@@ -2308,6 +2303,7 @@ fn rebuild_bucket_run<'a>(
                                     at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
                                     dataset.fold = at_fold;
                                     outcomes.insert(d, Ok(()));
+                                    taken_up.insert(d);
                                 }
                             }
                             Some(FoldSnapshot::Kept(blob)) if parent.hour_stores.contains_key(&first) => {
@@ -2326,6 +2322,7 @@ fn rebuild_bucket_run<'a>(
                                         at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
                                         dataset.fold = at_fold;
                                         outcomes.insert(d, Ok(()));
+                                        taken_up.insert(d);
                                     }
                                 }
                             }
@@ -2353,6 +2350,7 @@ fn rebuild_bucket_run<'a>(
                         fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
                         group[d].fold = fold;
                         outcomes.insert(d, Ok(()));
+                        taken_up.insert(d);
                     }
                     drop(replay_store);
                 }
@@ -2445,8 +2443,9 @@ fn rebuild_bucket_run<'a>(
                     let name = dataset.name.clone();
                     let outcome = outcomes.remove(&d).unwrap_or_else(|| Err(format!("the earlier session holds no carried state of {name}")));
                     let ok = outcome.is_ok();
+                    let handed = if taken_up.contains(&d) && matches!(dataset.writer, Writer::Log(_)) { first } else { read };
                     if ok
-                        && let Some(cp) = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name))
+                        && let Some(cp) = parent.checkpoints.get_mut(&handed).and_then(|map| map.get_mut(&name))
                     {
                         let (reg, rw) = sw.run_with_forms();
                         let mut ft = FormTables::new(reg, rw);
@@ -2465,7 +2464,7 @@ fn rebuild_bucket_run<'a>(
                                 RecordedForms::inherit_history_in_memory(dataset, read, first, spans);
                             }
                             WriterSnapshot::Log(known) => {
-                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known);
+                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, handed, known);
                             }
                             WriterSnapshot::None => {}
                         }
@@ -2588,6 +2587,7 @@ fn rebuild_bucket_run<'a>(
     for hour in first..=through {
         if progress_acc == 0 {
             check_cancelled(cancel)?;
+            cfg.queue.check_aborted()?;
         }
         let is_first = hour == first;
         store.begin_hour(hour, &[])?;
@@ -2708,6 +2708,28 @@ mod tests {
             store.settle();
         }
         assert_eq!(store.log().tables[table.index()].witnessed, [3, 4]);
+    }
+
+    #[test]
+    fn a_worker_that_panics_releases_its_budget_and_fails_the_rebuild_instead_of_stalling_the_others() {
+        let task = |id| BucketTask { id, mem_mb: 200, cpu: 1, engaged: false, forms: Vec::new() };
+        let queue = BudgetQueue::new((0..4).map(task).collect(), 500);
+        let (finished, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        drain(&queue, None, |task| {
+                            assert_ne!(task.id, 0, "the first task's form panics");
+                            Ok(())
+                        });
+                    });
+                }
+            });
+            finished.send(queue.take_error()).unwrap();
+        });
+        let error = done.recv_timeout(Duration::from_secs(30)).expect("the other worker stops instead of waiting for budget the panicked task never gave back").unwrap_err();
+        assert!(error.to_string().contains("the first task's form panics"), "{error}");
     }
 
     #[test]

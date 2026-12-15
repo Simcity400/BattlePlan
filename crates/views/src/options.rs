@@ -14,6 +14,7 @@ pub enum OptionKind {
     Row(&'static Choices),
     Rows(&'static Choices),
     Keys,
+    Text { max: u16 },
     Shown { when: When, kind: Plain },
 }
 
@@ -28,6 +29,7 @@ pub enum Plain {
     Row(&'static Choices),
     Rows(&'static Choices),
     Keys,
+    Text { max: u16 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +102,7 @@ impl Plain {
             Plain::Row(choices) => OptionKind::Row(choices),
             Plain::Rows(choices) => OptionKind::Rows(choices),
             Plain::Keys => OptionKind::Keys,
+            Plain::Text { max } => OptionKind::Text { max },
         }
     }
 }
@@ -111,7 +114,7 @@ pub type Lead = fn(&str, &State, &crate::Beside<'_>) -> Result<Followed<Vec<Stri
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Followed<T> {
     Row(T),
-    Absent(String),
+    Absent(widget_data::body::Why),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -178,10 +181,14 @@ impl PartialEq for Choices {
 impl Eq for Choices {}
 
 impl OptionKind {
+    pub const fn decimals(default: u32) -> Self {
+        Self::Count { min: 0, max: widget_data::format::MAX_DISPLAY_DECIMALS as u32, default: Some(default) }
+    }
+
     pub fn choices(&self) -> Option<&'static Choices> {
         match self.plain() {
             OptionKind::Row(choices) | OptionKind::Rows(choices) => Some(choices),
-            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries | OptionKind::Keys | OptionKind::Shown { .. } => None,
+            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries | OptionKind::Keys | OptionKind::Text { .. } | OptionKind::Shown { .. } => None,
         }
     }
 
@@ -196,6 +203,7 @@ impl OptionKind {
             OptionKind::Row(choices) => Plain::Row(choices),
             OptionKind::Rows(choices) => Plain::Rows(choices),
             OptionKind::Keys => Plain::Keys,
+            OptionKind::Text { max } => Plain::Text { max },
             OptionKind::Shown { .. } => panic!("an option is shown by one rule"),
         };
         OptionKind::Shown { when, kind }
@@ -233,6 +241,7 @@ pub enum OptionValue {
     Countries(Vec<Arc<str>>),
     Row(Option<Arc<str>>),
     Rows(Vec<Arc<str>>),
+    Text(Arc<str>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,6 +272,7 @@ impl OptionSpec {
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row(_) => OptionValue::Row(None),
             OptionKind::Rows(_) | OptionKind::Keys => OptionValue::Rows(Vec::new()),
+            OptionKind::Text { .. } => OptionValue::Text(Arc::from("")),
             OptionKind::Shown { .. } => unreachable!("a plain kind is never shown by a rule"),
         }
     }
@@ -287,6 +297,8 @@ impl OptionSpec {
             (OptionKind::Rows(_), v @ OptionValue::Rows(_)) => Ok(v),
             (OptionKind::Keys, OptionValue::Rows(keys)) if keys.iter().any(|k| k.trim().is_empty()) => Err(invalid("an entry needs its key")),
             (OptionKind::Keys, v @ OptionValue::Rows(_)) => Ok(v),
+            (OptionKind::Text { max }, OptionValue::Text(text)) if text.chars().count() > usize::from(max) => Err(invalid("longer than it may be")),
+            (OptionKind::Text { .. }, v @ OptionValue::Text(_)) => Ok(v),
             _ => Err(invalid("a value of another kind")),
         }
     }
@@ -316,15 +328,21 @@ pub(crate) type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>, Option<Arc<widget_data::drill::Kept>>, Look);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub use widget_data::series::CountryColours;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Look {
     pub emphasis: bool,
     pub cues: bool,
+    pub names: bool,
+    pub following_header: bool,
+    pub country_colours: Option<CountryColours>,
+    pub room: Option<u32>,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { emphasis: true, cues: true }
+        Look { emphasis: true, cues: true, names: true, following_header: false, country_colours: None, room: None }
     }
 }
 
@@ -333,6 +351,12 @@ pub struct Drilled {
     pub path: Vec<Arc<str>>,
     pub root: usize,
     pub label: Option<Arc<str>>,
+}
+
+impl Drilled {
+    pub fn below(&self) -> &[Arc<str>] {
+        self.path.get(self.root..).unwrap_or_default()
+    }
 }
 
 impl Options {
@@ -361,12 +385,39 @@ impl Options {
         Options(self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), look)
     }
 
+    pub fn following_header(mut self) -> Self {
+        self.4.following_header = true;
+        self
+    }
+
+    pub fn with_country_colours(mut self, colours: Option<CountryColours>) -> Self {
+        self.4.country_colours = colours;
+        self
+    }
+
+    pub fn country_colours(&self) -> Option<&CountryColours> {
+        self.4.country_colours.as_ref()
+    }
+
+    pub fn with_room(mut self, rows: Option<u32>) -> Self {
+        self.4.room = rows;
+        self
+    }
+
+    pub fn room(&self) -> Option<u32> {
+        self.4.room
+    }
+
     pub fn emphasis(&self) -> bool {
         self.4.emphasis
     }
 
     pub fn cues(&self) -> bool {
         self.4.cues
+    }
+
+    pub fn names(&self) -> bool {
+        self.4.names
     }
 
     pub fn get(&self, name: &str) -> Option<&OptionValue> {
@@ -438,6 +489,13 @@ impl Options {
         self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(a, b)| a.0 == b.0 && (a.0 == name || a.1 == b.1))
     }
 
+    pub fn text(&self, name: &str) -> &str {
+        match self.get(name) {
+            Some(OptionValue::Text(text)) => text,
+            _ => "",
+        }
+    }
+
     pub fn rows(&self, name: &str) -> &[Arc<str>] {
         match self.get(name) {
             Some(OptionValue::Rows(keys)) => keys,
@@ -453,8 +511,8 @@ impl Options {
         }).filter(|tag| !tag.contains('#'))
     }
 
-    pub(crate) fn named(&self) -> impl Iterator<Item = (&'static str, &OptionValue)> {
-        self.0.iter().map(|(name, value)| (*name, value))
+    pub(crate) fn filter_options(&self) -> impl Iterator<Item = (&'static str, &OptionValue)> {
+        self.0.iter().filter(|(name, _)| !self.4.following_header || *name != crate::common::COUNTRY.name).map(|(name, value)| (*name, value))
     }
 
     pub(crate) fn cleared(&self, name: &str) -> Options {
@@ -481,15 +539,15 @@ impl Options {
     }
 
     pub(crate) fn holding(&self, held: Arc<Held>) -> Options {
-        Options(self.0.clone(), Some(held), self.2.clone(), self.3.clone(), self.4)
+        Options(self.0.clone(), Some(held), self.2.clone(), self.3.clone(), self.4.clone())
     }
 
     pub fn drilled(&self, drilled: Option<Drilled>) -> Options {
-        Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new), self.3.clone(), self.4)
+        Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new), self.3.clone(), self.4.clone())
     }
 
     pub fn remembering(&self, kept: &widget_data::drill::Kept) -> Options {
-        Options(self.0.clone(), self.1.clone(), self.2.clone(), (!kept.is_empty()).then(|| Arc::new(kept.clone())), self.4)
+        Options(self.0.clone(), self.1.clone(), self.2.clone(), (!kept.is_empty()).then(|| Arc::new(kept.clone())), self.4.clone())
     }
 
     pub fn kept(&self) -> Option<&widget_data::drill::Kept> {

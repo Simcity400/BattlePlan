@@ -100,7 +100,7 @@ fn stat_row(country: u32, region: u32, pairs: &[(usize, i64, i64)]) -> AirStatis
 }
 
 fn links(extra: bool) -> Vec<CountryLinkRow> {
-    let mut rows = vec![CountryLinkRow { id: 40, canonical_slot: 4 }, CountryLinkRow { id: 50, canonical_slot: 5 }];
+    let mut rows = vec![CountryLinkRow { id: 40, canonical_slot: 4 }, CountryLinkRow { id: 50, canonical_slot: 5 }, CountryLinkRow { id: 60, canonical_slot: 6 }];
     if extra {
         rows.push(CountryLinkRow { id: 41, canonical_slot: 4 });
     }
@@ -116,6 +116,7 @@ fn campaign() -> Campaign {
                 stat_row(40, 8, &[(0, 2_000, 4_000), (3, 1_000_000, 500_000)]),
                 stat_row(50, 7, &[(3, 200_000, 100_000)]),
                 stat_row(99, 7, &[(3, 50_000, 50_000)]),
+                stat_row(60, 9, &[]),
             ]);
         }
         1 => {
@@ -173,7 +174,7 @@ fn statistics_dataset_scales_divisors_names_channels_refuses_shared_and_survives
     assert_eq!(h0.table.cell(r7, col(CHANNEL_COLS[12])), &Cell::Value(Value::known(Fixed::from_i64(3_000, 3).unwrap())));
     assert_eq!(h0.table.cell(r7, col(CHANNEL_COLS[3])), &Cell::Value(Value::known(Fixed::from_i64(400_000, 5).unwrap())));
     assert_eq!(h0.table.cell(r7, col(CHANNEL_COLS[15])), &Cell::Value(Value::known(Fixed::from_i64(900_000, 5).unwrap())));
-    assert_eq!(h0.table.len(), 3, "unlinked id 99 is counted unplaced, not placed");
+    assert_eq!(h0.table.len(), 4, "unlinked id 99 is counted unplaced, not placed");
     assert_eq!(h0.population.unplaced, 1);
 
     let h1 = &by_hour[&1];
@@ -207,18 +208,27 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
         sides.push(Side::Read(Arc::clone(&channels)));
         sides
     };
-    let sides = with_channels(vec![Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1))]))]);
+    let sides = with_channels(vec![Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1)), (6, "KQC", "Calmark", Paint::Series(2))]))]);
     let beside = Beside::new(DEFAULT.beside(), &sides);
+    let quiet = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQC"))))]).unwrap();
+    let quiet_model = statistics_view::project(&quiet, &by_hour[&0], &Population::default(), &beside, 0).unwrap();
+    assert_eq!(quiet_model.rows.len(), 0, "regions where every statistic is zero draw no rows of zeros");
+    assert_eq!(
+        quiet_model.spec.0.empty.as_ref().map(|e| e.label().to_owned()),
+        Some(statistics_view::NO_AIR_ACTIVITY.to_owned()),
+        "they say once that there was no air activity, scoped to the chosen country"
+    );
 
     let opts = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let model = statistics_view::project(&opts, &by_hour[&0], &Population::default(), &beside, 0).unwrap();
     assert_eq!(model.spec.0.left_header.as_deref(), Some("Our scouts lost"), "unset, the statistic is the old default, fighters lost (pair 3)");
     assert_eq!(model.spec.0.right_header.as_deref(), Some("Enemy scouts lost"));
     let unknown = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("channel".to_owned(), OptionValue::Row(Some(Arc::from("12"))))]).unwrap();
-    assert!(statistics_view::project(&unknown, &by_hour[&0], &Population::default(), &beside, 0).unwrap_err().to_string().contains("not in this recording"), "a statistic the recording does not hold is named, never guessed");
+    assert!(statistics_view::project(&unknown, &by_hour[&0], &Population::default(), &beside, 0).unwrap_err().to_string().contains("Not Found"), "a statistic the recording does not hold is refused, never guessed");
     assert_eq!(model.spec.0.ratio, Some((widget_models::bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), "the butterfly draws its own neutral ratio column, right over left");
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["8", "7"], "region 8 total 15.00 > region 7 total 13.00");
+    assert_eq!(model.spec.0.name_header.as_deref(), Some(statistics_view::REGION_HEAD), "the first column is headed by what its rows are");
 
     let buildings = DEFAULT
         .options([
@@ -278,5 +288,10 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     assert_eq!(in_theatre(0, "1").unwrap(), ["8"], "only the regions of the chosen theatres are drawn");
     assert_eq!(in_theatre(1, "1").unwrap(), ["7"]);
     assert!(in_theatre(2, "1").unwrap_err().to_string().contains("The regions of the air theatres are"), "a theatre filter the recording cannot answer refuses the view, naming why");
+    let read_in_part = widget_data::missing::Missing::part("The regions of the air theatres were read in part at this hour");
+    let sides = with_channels(vec![Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3))])), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(named[&0].clone())), Side::Without(read_in_part.clone())]);
+    let theatre = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("theatres".to_owned(), OptionValue::Rows(vec![Arc::from("1")]))]).unwrap();
+    let refused = statistics_view::project(&theatre, &by_hour[&0], &Population::default(), &Beside::new(DEFAULT.beside(), &sides), 0).unwrap_err();
+    assert_eq!(refused.recorded_reason(), Some(&read_in_part), "theatre membership read in part refuses the view in part, never whole");
     assert_eq!(statistics_view::project(&opts, &by_hour[&0], &Population::default(), &beside, 0).unwrap().rows.len(), 2, "with no theatre chosen every region is drawn");
 }

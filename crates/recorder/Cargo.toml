@@ -51,7 +51,7 @@ recorder-metrics.workspace = true
 recorder-platform.workspace = true
 serde_json.workspace = true
 rayon.workspace = true
-zstd = "0.13"
+zstd = "0.14"
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Environment", "Win32_System_Performance", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
@@ -71,6 +71,7 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
+content-reader-abilities = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
@@ -103,6 +104,7 @@ unify-smallvec = { workspace = true }
 widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
+content-reader-abilities = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }

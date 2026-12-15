@@ -12,6 +12,7 @@ use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zer
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::casualty_totals::{CASUALTY_TOTALS, DEALT, LAST_HOUR, NOT_SUMMED, TAKEN, UNKNOWN, UNKNOWN_NOT_RECORDED};
+use widget_models::bars::model::incomplete;
 
 pub const INCLUDE_UNKNOWN: OptionSpec = OptionSpec {
     name: "includeUnknown",
@@ -72,10 +73,6 @@ fn matches_country(key: &str, tag: Option<&str>, want: &str) -> bool {
 
 fn base_name_str(text: &TextValue, key: &RowKey) -> String {
     text.text().map_or_else(|| key.as_str().to_owned(), |t| t.as_str().to_owned())
-}
-
-fn incomplete(n: usize, why: &str) -> String {
-    if n == 1 { format!("The ranking is incomplete: 1 contender is {why}.") } else { format!("The ranking is incomplete: {n} contenders are {why}.") }
 }
 
 impl Entry {
@@ -262,8 +259,8 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         }
         b.ordered_by(Head::Right);
         match options.count(TOP.name).filter(|_| chosen.is_empty()) {
-            Some(n) => b.foot(&widget_models::bars::top_by(n, DEALT.label)),
-            None => b.foot(&widget_models::bars::chosen_by(DEALT.label)),
+            Some(n) => b.counted_of(n, n).foot([widget_models::bars::top_by(n, DEALT.label)]),
+            None => b.foot([widget_models::bars::chosen_by(DEALT.label)]),
         };
         b
     } else {
@@ -288,7 +285,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
     }
     for (entry, label) in selected.into_iter().zip(labels) {
         let name = entry.base_name.relabelled(label);
-        let who = match entry.paint {
+        let who = match widget_data::series::country_paint(options.country_colours(), entry.key.as_str()).or(entry.paint) {
             Some(paint) => Who::new(name, paint),
             None => Who::unpainted(name),
         };

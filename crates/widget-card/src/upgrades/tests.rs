@@ -47,3 +47,86 @@ fn the_latest_upgrade_is_the_level_reached_last_and_an_upper_bound_counts_at_its
     let at = latest(&tree).expect("a level was reached");
     assert_eq!((at.branch, at.upgrade, at.level), (1, 0, 0));
 }
+
+#[test]
+fn each_upgrade_can_be_pointed_at_even_when_a_branch_outgrows_one_line() {
+    use scene_marks::Rect;
+    use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+    use widget_core::model::Spec;
+    use widget_core::testing::MonoMeasure;
+    use widget_core::{Ctx, Family};
+    use widget_models::upgrades::UpgradesModel;
+
+    let styles = FamilyStyles::at(Scale::ONE);
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let measure = MonoMeasure { em: 0.55 };
+    let cx = Ctx::new(&tokens, &styles, &measure, 0);
+    let name = TextValue::NotRecorded(reason("unnamed"));
+    let tree = Tree {
+        lead: Lead { flag: None, name: name.clone(), sub: name.clone(), status: None, figures: Vec::new(), work: None },
+        branches: Ok(vec![Branch {
+            key: "intel".into(),
+            name,
+            upgrades: (0..12).map(|i| upgrade(&format!("u{i}"), 1, Held::Levels(Vec::new()), None)).collect(),
+        }]),
+    };
+    let model = UpgradesModel { hour: 0, tree: Spec(tree) };
+    for width in [200.0, 330.0, 600.0, 1500.0] {
+        let layout = super::Upgrades::layout(&model, None, &Default::default(), Rect::from_size(0.0, 0.0, width, 400.0), &cx);
+        let row = &layout.rows[0];
+        assert_eq!(row.slots.len(), 12);
+        let right = row.tally.map_or(width, |t| t.x0);
+        for slot in &row.slots {
+            assert!(slot.hit.x0 >= row.label.x1 && slot.hit.x1 <= right, "{width} wide: {:?} beside the branch label and before the tally at {right}", slot.hit);
+            assert!(slot.hit.y1 <= layout.extent);
+        }
+        for pair in row.slots.windows(2) {
+            let (a, b) = (pair[0].hit, pair[1].hit);
+            assert!(a.x1 <= b.x0 || a.y1 <= b.y0, "one hover target per upgrade");
+        }
+    }
+}
+
+#[test]
+fn the_agency_card_and_its_dock_repeat_nothing_the_lead_prints_whole() {
+    use scene_marks::Rect;
+    use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+    use widget_core::model::Cell;
+    use widget_core::testing::MonoMeasure;
+    use widget_core::{Ctx, Family, Format, Text};
+    use widget_models::upgrades::{Figure, UpgradesModel};
+
+    use super::{Upgrades, UpgradesTarget, tooltip};
+
+    let styles = FamilyStyles::at(Scale::ONE);
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let measure = MonoMeasure { em: 0.55 };
+    let cx = Ctx::new(&tokens, &styles, &measure, 0);
+    let known = |s: &str| TextValue::Known(Text::new(s).unwrap());
+    let model = |name: &str| {
+        let figures = vec![
+            Figure { label: Arc::from("Counter Intelligence"), value: Cell::Value(Value::known(Fixed::new(650, 2).unwrap())), of: None, format: Format::Amount, compact: false },
+            Figure { label: Arc::from("Operatives"), value: Cell::Value(hour(4)), of: Some(Cell::Value(hour(4))), format: Format::Integer, compact: true },
+        ];
+        let branch = Branch { key: Arc::from("intel"), name: known("Intelligence"), upgrades: vec![Upgrade { key: Arc::from("air"), name: known("Air Force Department"), art: None, levels: 1, held: Held::Levels(vec![hour(1000)]), work: None }] };
+        let lead = Lead { flag: None, name: known(name), sub: known("United Kingdom"), status: None, figures, work: Some(reason("the upgrade in progress was not read")) };
+        UpgradesModel { hour: 2000, tree: widget_core::model::Spec(Tree { lead, branches: Ok(vec![branch]) }) }
+    };
+    let short = model("MI6");
+    let wide: (f32, Option<&str>, Vec<&str>) = (1300.0, None, Vec::new());
+    let standard = (400.0, None, Vec::new());
+    let compact = (300.0, Some("United Kingdom"), vec!["Counter Intelligence"]);
+    for (width, sub, adds) in [wide, standard, compact] {
+        let layout = Upgrades::layout(&short, None, &Default::default(), Rect::from_size(0.0, 0.0, width, 400.0), &cx);
+        let card = tooltip(&short, &layout, &UpgradesTarget::Lead).expect("the lead has a card");
+        let lines: Vec<String> = card.lines().into_iter().map(|r| r.label).collect();
+        assert!(card.title_seen && card.sub.as_deref() == sub && lines == adds, "{width} wide: the card says only what the lead leaves out, {sub:?} and {adds:?}: {card:?}");
+        if sub.is_none() && adds.is_empty() {
+            assert_ne!(Upgrades::resting(&short, &layout, &Default::default()), Some(UpgradesTarget::Lead), "{width} wide: a card that adds nothing is never docked");
+        }
+    }
+    let long = model(&"Secret Intelligence Service ".repeat(4));
+    let layout = Upgrades::layout(&long, None, &Default::default(), Rect::from_size(0.0, 0.0, 400.0, 400.0), &cx);
+    let card = tooltip(&long, &layout, &UpgradesTarget::Lead).unwrap();
+    assert!(card.adds() && !card.title_seen, "a name the lead cuts is said whole on its card: {card:?}");
+}

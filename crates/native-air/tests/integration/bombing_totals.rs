@@ -258,13 +258,13 @@ fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_rati
         }
         let state = State::new(table);
         let model = project(&followed, &state, &dataset::rows::population(&state), &Beside::NONE, 0).unwrap();
-        (bar_keys(&model).len(), model.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned))))
+        (bar_keys(&model).len(), model.spec.0.empty.clone().map(|e| e.label().to_owned()))
     };
-    assert_eq!(nothing(Value::Zero), (0, Some(("No Country Above Zero".to_owned(), None))), "with no country holding a place, the followed one included, the top says so rather than listing a lone zero");
+    assert_eq!(nothing(Value::Zero), (0, Some("No Country Above Zero".to_owned())), "with no country holding a place, the followed one included, the top says so rather than listing a lone zero");
     assert_eq!(
         nothing(Value::partial(Fixed::ZERO, dataset::rows::reason(native_air::bombing::MISSED_HOURS), Bound::AtLeast)),
-        (0, Some(("Nothing Seen".to_owned(), Some(native_air::bombing::MISSED_HOURS.to_owned())))),
-        "when every total is at least nothing the top says what is known, with the reason, never that no country is above zero"
+        (0, Some("No Country Above Zero".to_owned())),
+        "when every total is at least nothing the top says its empty state, and never a reason"
     );
 
     let h3 = &by_hour[&3];
@@ -325,7 +325,7 @@ fn bombing_totals_keep_the_gap_when_events_were_read_without_country_links() {
     let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4)], span: Span::new(0, 4).unwrap(), witnessed: BTreeMap::new() };
     let by_hour = states(&campaign, Registration::Chain(&bombing_totals::DATASET), &BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults()));
     assert_eq!(cell(&by_hour[&2], "KRR#0", TAKEN_COL.key), &Cell::Value(Value::Zero), "land combat cannot change the air total");
-    let why = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(3));
+    let why = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(3));
     assert_eq!(cell(&by_hour[&4], "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(0, 7).unwrap(), dataset::rows::reason(&why), Bound::AtLeast)));
 }
 
@@ -341,7 +341,7 @@ fn bombing_totals_carry_across_a_load() {
     assert_eq!(taken(&missed[&9]), at_least(90_000_000, &unread), "hours missed at the load make the carried damage a lower bound that names them");
     let partial = states(&loaded_totals(Load::PartialFirstHour), Registration::Chain(&bombing_totals::DATASET), &instance);
     assert_eq!(taken(&partial[&4]), Cell::Value(Value::known(Fixed::new(50_000_000, 7).unwrap())), "before the load every event was read");
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(5));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(5));
     assert_eq!([5, 9].map(|hour| taken(&partial[&hour])), [at_least(60_000_000, &in_part), at_least(100_000_000, &in_part)], "a run that starts an hour after its parent's last read misses that hour's update, so the totals from it on are lower bounds naming it, as in air.bombing");
 }
 
@@ -383,7 +383,7 @@ fn bombing_totals_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_w
 }
 
 #[test]
-fn bombing_totals_handed_the_parents_reading_of_the_load_hour_count_it_and_may_miss_only_the_pause() {
+fn bombing_totals_handed_the_parents_reading_of_the_load_hour_count_it_and_miss_nothing() {
     let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
@@ -413,8 +413,7 @@ fn bombing_totals_handed_the_parents_reading_of_the_load_hour_count_it_and_may_m
         next.hour(&cursor.at(hour, hour == 4));
         next.take(&mut Vec::new());
     }
-    let paused = format!("Anything done while the game was paused at the load on {} was not recorded", format_day(4));
     let state = next.shown();
     let taken = state.table.cell(state.table.position(&RowKey::from("KRR#0")).expect("the country's row"), state.table.column(TAKEN_COL.key).unwrap());
-    assert_eq!(taken, &Cell::Value(Value::partial(Fixed::new(100_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "handed the parent's reading of the hour of the load, the run counts it as an unbroken run would, and the bound names only the pause");
+    assert_eq!(taken, &Cell::Value(Value::known(Fixed::new(100_000_000, 7).unwrap())), "handed the parent's reading of the hour of the load, the run counts it as an unbroken run would; the game runs no hour while paused at the load, so bombing damage misses nothing there");
 }

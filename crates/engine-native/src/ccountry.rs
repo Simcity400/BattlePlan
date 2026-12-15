@@ -2149,7 +2149,7 @@ fn movement_active_war(
         return Ok(false);
     }
     movement_auth(memory, base, war, crate::cwar_relation::VTABLE_RVA)?;
-    if movement_field::<u32>(memory, war, crate::crelation::TYPE_ID)? != crate::cwar_relation::TYPE
+    if movement_field::<u32>(memory, war, crate::crelation::TYPE_ID)? != engine_sites::fixed(engine_sites::FixedToken::WarRelation)
     {
         return Err("movement war relation type mismatch");
     }
@@ -2212,7 +2212,7 @@ pub fn movement_relation_with(
         return Ok(MovementRelation::Neither);
     }
     if movement_field::<u32>(memory, subject, crate::crelation::subject::TYPE_ID)?
-        != crate::crelation::subject::TYPE_VALUE
+        != engine_sites::fixed(engine_sites::FixedToken::SubjectRelation)
     {
         return Ok(MovementRelation::Neither);
     }
@@ -5372,7 +5372,7 @@ mod tests {
         put(
             &mut bytes,
             0xa008,
-            &crate::cwar_relation::TYPE.to_le_bytes(),
+            &engine_sites::FixedToken::WarRelation.id().to_le_bytes(),
         );
         assert_eq!(run(&bytes, 1, 3), (Ok(false), Ok(true)));
         bytes[0xa049] = 0x80;
@@ -5389,7 +5389,7 @@ mod tests {
         put(
             &mut bytes,
             0xb008,
-            &crate::crelation::subject::TYPE_VALUE.to_le_bytes(),
+            &engine_sites::FixedToken::SubjectRelation.id().to_le_bytes(),
         );
         put(&mut bytes, 0xb010, &1_u32.to_le_bytes());
         put(&mut bytes, 0xb014, &2_u32.to_le_bytes());

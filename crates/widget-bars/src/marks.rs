@@ -5,7 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
 use widget_core::legend_at::LegendAt;
 use widget_core::legend_toggle;
-use widget_core::paint::{band, focus_ring, legend, legend_at, legend_places, rank_cues, sort_arrow};
+use widget_core::paint::{band, drawn_stamp, focus_ring, legend, legend_at, legend_places, rank_cues, rect_bits, sort_arrow};
 use widget_core::value::Direction;
 use widget_core::states::{Nothing, nothing};
 
@@ -46,7 +46,7 @@ pub fn axis_key(i: usize) -> AxisKey {
     AxisKey(Key::of(("bars-axis", i)))
 }
 
-pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let spec = &model.spec.0;
     if l.visible.is_empty() {
         let said = Nothing::of(spec.empty.as_ref(), spec.top.is_some());
@@ -58,6 +58,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     let rows_bottom = l.rows_end();
     out.group(Key::of(("bars", "chrome")), l.chrome, |out| chrome(model, l, cx, out));
+    head_cue(l, state, cx, out);
 
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
     out.b.set_clip(clip);
@@ -75,10 +76,11 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         node = node.name(named.join(", "));
     }
     out.node(node);
-    if let (Some((rect, _)), Some(line)) = (&l.info, &spec.info) {
-        out.node(Node::new(Key::of(("bars", "info")), Role::Label, *rect).name(line.to_string()));
-    }
     let offset = l.rows_top - l.scroll;
+    let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom);
+    let (y0, y1) = widget_core::list::beside_held(l.visible.iter().find(|p| p.held).map(|p| (offset + p.top, p.height)), (l.rows_top, rows_bottom));
+    let beside = Rect::new(rows.x0, y0, rows.x1, y1);
+    let beside_clip = out.b.clip(beside);
     let st = &cx.styles.bars;
     let ranking = spec.ranks && spec.form == Form::Race || matches!(spec.form, Form::Shares | Form::Paired);
     let cued = st.show_rank_cues && spec.cues && spec.form == Form::Race && l.geo.ranked;
@@ -87,16 +89,16 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let mut slots = Vec::with_capacity(l.visible.len());
     for p in &l.visible {
         if let Some(rect) = p.selected {
-            out.moving(Moving { key: p.ids.slot.child("selected"), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+            out.moving(Moving { key: p.ids.slot.child("selected"), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
             band(out, p.ids.slot.child("selected band"), rect, st.selected_band, cx);
             out.b.rect(p.ids.slot.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
         }
-        let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+        let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
         let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
             if p.axes & (1 << ai) != 0 {
                 let key = p.ids.bar.child(ai);
-                out.moving(Moving { key, x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
+                out.moving(Moving { key, x: a.origin, y: p.top, offset, glide: !p.held, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
                 if !segmented(&p.marks, ai)
                     && let Some(length) = length(&p.marks, ai)
                 {
@@ -116,14 +118,17 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         let cue = (ranking && !p.section).then(|| {
             let keys = cue_keys(p.key.as_str());
             let with = (bars[0], bars[1]);
-            let _ = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down });
+            let tie = (!p.spoken.printed.is_empty()).then(|| widget_core::pose::tie_of(&p.spoken.printed));
+            let _ = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down, tie });
             keys
         });
+        let rows = if p.held { rows } else { beside };
+        out.b.set_clip(if p.held { clip } else { beside_clip });
         out.b.set_slot(row_slot);
         if p.head > 0 {
-            out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
+            out.group(p.ids.head, drawn_stamp((p.head_stamp, rect_bits(rows))), |out| head(p, cx, out));
         }
-        out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
+        out.group(p.ids.group, drawn_stamp((p.stamp, rect_bits(rows))), |out| row(l, p, &bars, rows, cx, out));
         if let Some(keys) = cue.filter(|_| cued) {
             let size = st.rank_cue_size;
             let x = l.geo.rank_x + cx.styles.ranked_row.rank_width + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
@@ -133,11 +138,9 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
-    if let Some(rail) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.window, l.extent), &cx.styles.frame) {
-        widget_core::frame::rail(Key::of(("bars", "rail")), (rail, l.chrome), cx, out);
-    }
+    widget_core::frame::row_rail(Key::of(("bars", "rail")), l.body.with_y(l.rows_top, l.rows_top + l.viewport), l.scroll, &l.rows(model), cx, out);
 
-    let note = spec.readout_header.as_deref().filter(|_| spec.form == Form::Race && l.geo.show_readout);
+    let note = spec.readout_header.as_deref().filter(|_| matches!(spec.form, Form::Race | Form::Shares) && l.geo.show_readout);
     if let Some(band) = l.legend_note {
         out.group(Key::of(("bars", "legend-note-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend-note")), band, &[], note, cx));
     }
@@ -158,37 +161,19 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
     if let Some(h) = l.head_rect {
         heads(l, h, cx, out);
     }
-    if let Some(c) = l.caption {
-        let row = (c.y0, c.height());
-        match spec.form {
-            Form::StackedPair => {
-                let entries: Vec<widget_core::paint::LegendEntry> = [&spec.right_header, &spec.left_header]
-                    .into_iter()
-                    .flatten()
-                    .map(|label| widget_core::paint::LegendEntry::new(label.to_string(), ink))
-                    .collect();
-                legend(out, Key::of(("bars", "pair-legend")), Rect::new(l.geo.name_x, c.y0, c.x1, c.y1), &entries, None, cx);
-            }
-            _ if let Some(laid) = &l.caption_text => {
-                let line = if laid.stacked { st.caption_height } else { row.1 };
-                if let (Some(text), Some(t)) = (&spec.caption, &laid.left) {
-                    let missing = crate::layout::name_of(text).look.is_missing();
-                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, line, t)), t, if missing { muted } else { ink });
-                }
-                if let Some(t) = &laid.right {
-                    let at = if laid.stacked { Point::new(c.x0, baseline(row.0 + line, line, t)) } else { Point::new((c.x1 - t.width).round(), baseline(row.0, line, t)) };
-                    out.b.text(Key::of(("bars", "caption-right")), at, t, muted);
-                }
-                if laid.cut {
-                    out.area(BarTarget::Caption, c);
-                }
-            }
-            _ => {}
+    if let (Some(c), Some(laid)) = (l.caption, &l.caption_text) {
+        let line = if laid.stacked { st.caption_height } else { c.height() };
+        if let (Some(text), Some(t)) = (&spec.caption, &laid.left) {
+            let missing = crate::layout::name_of(text).look.is_missing();
+            out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(c.y0, line, t)), t, if missing { muted } else { ink });
         }
-    }
-
-    if let Some((rect, text)) = &l.info {
-        out.b.text(Key::of(("bars", "info")), Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, muted);
+        if let Some(t) = &laid.right {
+            let at = if laid.stacked { Point::new(c.x0, baseline(c.y0 + line, line, t)) } else { Point::new((c.x1 - t.width).round(), baseline(c.y0, line, t)) };
+            out.b.text(Key::of(("bars", "caption-right")), at, t, muted);
+        }
+        if laid.cut {
+            out.area(BarTarget::Caption, c);
+        }
     }
 
     if let Some(ticks) = &l.ticks {
@@ -212,16 +197,20 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
             out.b.text(key(d).child("label").child("text"), Point::new(0.0, baseline(ty, ticks.height, label)), label, muted);
         }
         out.still();
+        if let Some((x, unit)) = &l.axis_unit {
+            out.b.text(Key::of(("bars", "axis-unit")), Point::new(*x, baseline(ty + ticks.height, cx.ty(scene_style::TypeRole::Label).line_height.ceil(), unit)), unit, muted);
+        }
     }
 }
 
 fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let st = &cx.styles.bars;
-    let mid = f32::midpoint(h.y0, h.y1);
+    let band = Rect::new(h.x0, (h.y1 - st.head_height).max(h.y0), h.x1, h.y1);
+    let mid = f32::midpoint(band.y0, band.y1);
     for (k, head) in l.heads.iter().enumerate() {
         let key = Key::of(("bars", "head", k));
         if let Some(t) = &head.text {
-            out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), t)), t, head.ink);
+            out.b.text(key, Point::new(head.x, baseline(band.y0, band.height(), t)), t, head.ink);
         }
         if let Some((rect, colour)) = head.swatch {
             out.b.rect(key.child("swatch"), rect, &RectStyle::fill(colour).radius(cx.radius(st.bar_radius).min(f32::midpoint(rect.height(), 0.0))));
@@ -242,6 +231,22 @@ fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
         out.node(node);
     }
     out.b.rect(Key::of(("bars", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
+}
+
+fn head_cue(l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+    let (Some(h), Some(BarTarget::Head(hovered))) = (l.head_rect, &state.list.hover) else { return };
+    let band = Rect::new(h.x0, (h.y1 - cx.styles.bars.head_height).max(h.y0), h.x1, h.y1);
+    let y = f32::midpoint(band.y0, band.y1);
+    let cues: Vec<(usize, f32, bool)> = l.heads.iter().enumerate().filter(|(_, head)| head.head == Some(*hovered)).filter_map(|(k, head)| head.cue.map(|(x, d)| (k, x, d == Direction::Descending))).collect();
+    if cues.is_empty() {
+        return;
+    }
+    let stamp = drawn_stamp((y.to_bits(), cues.iter().map(|&(k, x, down)| (k, x.to_bits(), down)).collect::<Vec<_>>()));
+    out.group(Key::of(("bars", "head cue")), stamp, |out| {
+        for &(k, x, down) in &cues {
+            widget_core::paint::sort_cue(out, Key::of(("bars", "head cue", k)), Point::new(x, y), down, cx);
+        }
+    });
 }
 
 fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>) {
@@ -274,7 +279,7 @@ fn row_node(l: &BarsLayout, p: &Placed) -> Node {
     if p.section { node } else { node.value(p.spoken.printed.clone(), p.spoken.spoken.clone()) }
 }
 
-fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], rows: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let rk = p.key.as_str();
     let mut n = p.head as u32;
     for m in &p.marks[p.head..] {
@@ -287,8 +292,6 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
     for (target, rect) in &p.areas {
         out.area(target.clone(), *rect);
     }
-    let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_end());
-
     for (ai, key) in bars.iter().enumerate().take(l.axes.len()) {
         let Some(key) = *key else { continue };
         let slot = out.b.select_slot(key);
@@ -333,8 +336,8 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Opt
             let a = l.axes[ai];
             let half = match (*sign, a.sign > 0.0) {
                 (Sign::Any, _) => None,
-                (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, l.rows_top, l.body.x1, l.rows_end())),
-                (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(l.body.x0, l.rows_top, a.origin, l.rows_end())),
+                (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, rows.y0, rows.x1, rows.y1)),
+                (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(rows.x0, rows.y0, a.origin, rows.y1)),
             };
             if let Some(h) = half {
                 let c = out.b.clip(h);
@@ -344,7 +347,7 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Opt
             if let Some(bar) = within {
                 out.eased(Eased::rect(key.child("eased"), bar, *rect).entering(from.map(|f| f.0)).phased(from.map(|f| f.1)));
             }
-            out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
+            out.b.rect(key, *rect, &RectStyle::fill(*colour).grained().radius(*radius).corners(*corners));
             if let Some(bar) = within {
                 out.b.select_slot(bar);
             }

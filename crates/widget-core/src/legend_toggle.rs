@@ -16,23 +16,33 @@ pub fn intent(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> Option<Intent>
     toggled(hidden, ids, id).map(|keys| Intent::Rows { option: OPTION.into(), keys })
 }
 
-pub fn node(key: Key, rect: Rect, label: &str, hidden: bool) -> Node {
-    Node::new(key, Role::Button, rect).name(label.to_owned()).value(if hidden { HIDDEN } else { SHOWN }, if hidden { HIDDEN } else { SHOWN }).pressed(!hidden)
+pub fn node(key: Key, rect: Rect, label: &str, id: &str, hidden: bool) -> Node {
+    let button = Node::new(key, Role::Button, rect).name(label.to_owned());
+    if is_more(id) {
+        let state = if hidden { "Collapsed" } else { "Expanded" };
+        return button.value(state, state);
+    }
+    let state = if hidden { HIDDEN } else { SHOWN };
+    button.value(state, state).pressed(!hidden)
 }
 
 pub fn spoken(e: &LegendEntry) -> String {
-    if e.folded.is_empty() { e.label.clone() } else { format!("{}: {}", e.label, e.folded.join(", ")) }
+    if e.folded.is_empty() {
+        return e.label.clone();
+    }
+    let names = e.folded.iter().map(|row| row.label.as_str()).collect::<Vec<_>>();
+    format!("{}: {}", e.label, names.join(", "))
 }
 
 pub fn ids(entries: &[LegendEntry]) -> Vec<Arc<str>> {
-    entries.iter().filter_map(|e| e.id.clone()).filter(|id| !is_more(id)).collect()
+    entries.iter().flat_map(|e| e.id.iter().chain(&e.folded_ids)).filter(|id| !is_more(id)).cloned().collect()
 }
 
 pub fn targets<T: Hash + Clone>(out: &mut Out<T>, key: Key, entries: &[LegendEntry], places: &[Rect], target: impl Fn(Arc<str>) -> T) {
     for (e, rect) in entries.iter().zip(places) {
         let Some(id) = &e.id else { continue };
         out.area(target(id.clone()), *rect);
-        out.node(node(key.child(&**id), *rect, &spoken(e), e.hidden));
+        out.node(node(key.child(&**id), *rect, &spoken(e), id, e.hidden));
     }
 }
 
@@ -54,6 +64,6 @@ mod tests {
         assert_eq!(toggled(&hidden, &ids, "a"), Some(Vec::new()), "clicking a hidden entry shows it again");
         let gone: Vec<Arc<str>> = vec![Arc::from("z")];
         assert_eq!(toggled(&gone, &ids, "a").map(|h| h.len()), Some(1 + 1), "an id this recording lacks is ignored, never counted as shown");
-        assert!(node(Key::of("k"), Rect::default(), "Snow", true).pressed == Some(false));
+        assert_eq!(node(Key::of("k"), Rect::default(), "Snow", "snow", true).pressed, Some(false));
     }
 }

@@ -146,6 +146,7 @@ fn retire_state(state: Arc<State>) {
 }
 
 use widget_data::model::{Cell, Codec, CodecError, Column, Model as _, Paint, Reader, Row, RowKey, Table, TableDelta, Writer};
+use widget_data::missing::Missing;
 use widget_data::{Fixed, Format, NumberFormat, Reason, Value};
 
 use crate::{ColumnSpec, Descriptor};
@@ -157,7 +158,7 @@ use crate::rows::Population;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct State {
     pub table: Table,
-    pub missing: Option<Arc<str>>,
+    pub missing: Option<Missing>,
     pub population: Population,
 }
 
@@ -166,12 +167,19 @@ impl State {
         Self { table, missing: None, population: Population::default() }
     }
 
-    pub fn refused(columns: &Table, reason: impl Into<Arc<str>>) -> Self {
+    pub fn refused(columns: &Table, reason: impl Into<Missing>) -> Self {
         Self { table: Table::new(columns.columns().to_vec()), missing: Some(reason.into()), population: Population::default() }
     }
 
-    pub fn with_missing(table: Table, reason: impl Into<Arc<str>>) -> Self {
+    pub fn with_missing(table: Table, reason: impl Into<Missing>) -> Self {
         Self { table, missing: Some(reason.into()), population: Population::default() }
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(self.table.memory_bytes())
+            .saturating_add(self.missing.as_ref().map_or(0, Missing::memory_bytes))
+            .saturating_add(self.population.memory_bytes())
     }
 }
 
@@ -310,8 +318,31 @@ fn put_full(w: &mut Writer, specs: &[ColumnSpec], state: &State) {
     for row in state.table.rows() {
         put_row(w, &mut seen, &row.key, &row.cells);
     }
-    w.opt(&state.missing, |w, m| w.str(m));
+    put_missing(w, state.missing.as_ref());
     put_population(w, &state.population);
+}
+
+pub fn put_missing(w: &mut Writer, missing: Option<&Missing>) {
+    match missing {
+        None => w.u8(0),
+        Some(m) if !m.in_part() && m.why().end() == widget_data::body::End::Open => {
+            w.u8(1);
+            w.str(m);
+        }
+        Some(m) => {
+            w.u8(2);
+            m.encode(w);
+        }
+    }
+}
+
+pub fn take_missing(r: &mut Reader<'_>) -> Result<Option<Missing>, CodecError> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(Missing::whole(r.str()?))),
+        2 => Missing::decode(r).map(Some),
+        tag => Err(CodecError::BadTag(tag)),
+    }
 }
 
 fn put_population(w: &mut Writer, population: &Population) {
@@ -336,12 +367,12 @@ fn take_full(r: &mut Reader<'_>, specs: &[ColumnSpec]) -> Result<State, CodecErr
         let row = take_row(r, &mut known, width)?;
         table.push(row.key, row.cells).map_err(|_| CodecError::BadNumber)?;
     }
-    let missing = r.opt(Reader::str)?;
+    let missing = take_missing(r)?;
     Ok(State { table, missing, population: take_population(r)? })
 }
 
 struct Delta<'a> {
-    missing: Option<Option<&'a Arc<str>>>,
+    missing: Option<Option<&'a Missing>>,
     population: Option<&'a Population>,
     removed: Vec<usize>,
     inserted: Vec<(usize, &'a RowKey, &'a [Cell])>,
@@ -357,7 +388,7 @@ impl Delta<'_> {
         let mut seen: Seen<'_> = HashMap::with_capacity_and_hasher((self.cells.len() + self.inserted.len() * 4).min(4096), FastHash);
         w.u8(if self.missing.is_some() { MISSING } else { 0 } | if self.population.is_some() { POPULATION } else { 0 });
         if let Some(missing) = self.missing {
-            w.opt(&missing, |w, m| w.str(m));
+            put_missing(w, missing);
         }
         if let Some(population) = self.population {
             put_population(w, population);
@@ -428,7 +459,7 @@ fn apply(state: &mut State, specs: &[ColumnSpec], bytes: &[u8]) -> Result<(), Co
         *state = full;
         return Ok(());
     }
-    let missing = if flags & MISSING != 0 { Some(r.opt(Reader::str)?) } else { None };
+    let missing = if flags & MISSING != 0 { Some(take_missing(&mut r)?) } else { None };
     let population = if flags & POPULATION != 0 { Some(take_population(&mut r)?) } else { None };
     let width = state.table.columns().len();
     let mut removed = Vec::new();
@@ -520,7 +551,7 @@ pub fn changed(bytes: &[u8], width: usize) -> Result<Changed, CodecError> {
     }
     let mut out = Changed { missing: flags & MISSING != 0, population: flags & POPULATION != 0, ..Changed::default() };
     if out.missing {
-        r.opt(Reader::str)?;
+        take_missing(&mut r)?;
     }
     if out.population {
         take_population(&mut r)?;
@@ -553,7 +584,7 @@ pub fn changed(bytes: &[u8], width: usize) -> Result<Changed, CodecError> {
     Ok(out)
 }
 
-fn settle(state: &mut State, missing: Option<Option<Arc<str>>>, population: Option<Population>) {
+fn settle(state: &mut State, missing: Option<Option<Missing>>, population: Option<Population>) {
     if let Some(missing) = missing {
         state.missing = missing;
     }
@@ -622,7 +653,7 @@ impl timeline::Codec for StateCodec {
 type Image = Option<(RowKey, Vec<Cell>)>;
 
 enum Backing {
-    Full(State),
+    Full(Arc<State>),
     Compact(Box<CompactStore>),
 }
 
@@ -634,7 +665,7 @@ impl Backing {
         }
     }
 
-    fn missing(&self) -> &Option<Arc<str>> {
+    fn missing(&self) -> &Option<Missing> {
         match self {
             Backing::Full(s) => &s.missing,
             Backing::Compact(c) => &c.missing,
@@ -645,6 +676,13 @@ impl Backing {
         match self {
             Backing::Full(s) => &s.population,
             Backing::Compact(c) => &c.population,
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        match self {
+            Backing::Full(s) => s.memory_bytes(),
+            Backing::Compact(c) => c.memory_bytes(),
         }
     }
 
@@ -666,7 +704,7 @@ pub struct Shown<K> {
     rows: BTreeMap<K, Image>,
     bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>,
     cells: Vec<(K, u32, Cell)>,
-    missing: Option<Option<Arc<str>>>,
+    missing: Option<Option<Missing>>,
     population: Option<Population>,
     reset: Option<Vec<Column>>,
     day: Day<K>,
@@ -785,7 +823,7 @@ struct Day<K> {
     cells: Vec<(K, u32, Was)>,
     marks: Vec<u64>,
     wide: BTreeSet<(K, u32)>,
-    missing: Option<Arc<str>>,
+    missing: Option<Missing>,
     population: Population,
     start: Option<State>,
     reset_day: bool,
@@ -891,7 +929,7 @@ enum DeltaOut<'a> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record, the rows' handles and the output together")]
-fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: &mut KeyBloom, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
+fn advance<K: Ord + Copy + Debug>(base: &mut Arc<State>, ids: &mut Vec<K>, row_keys: &mut KeyBloom, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Missing>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
     let rows = base.table.rows();
     let width = base.table.columns().len();
     let mut removed: Vec<usize> = Vec::new();
@@ -1098,13 +1136,46 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
     if missing.is_some() || population.is_some() {
         handles.header();
     }
+    handles.set(changed.iter().map(|&(at, ..)| ids[at]).chain(inserted.iter().map(|(id, ..)| *id)));
+    if ids.is_empty() && removed.is_empty() && !inserted.is_empty() {
+        *ids = inserted.iter().map(|(id, ..)| *id).collect();
+        if handles.enabled {
+            handles.of = handles.fresh(inserted.len()).collect();
+        }
+        if let Some(day) = day {
+            day.marks = vec![0; ids.len()];
+        }
+        row_keys.clear_for(inserted.len());
+        for (_, key, _) in &inserted {
+            row_keys.insert(key_hash(key.as_str()));
+        }
+        let inserted_rows: Vec<(usize, Row)> = inserted.into_iter().enumerate().map(|(at, (_, key, cells))| (at, Row::new(key, cells))).collect();
+        if let Some(state) = Arc::get_mut(base) {
+            if let Some(missing) = missing {
+                state.missing = missing;
+            }
+            if let Some(population) = population {
+                state.population = population;
+            }
+            state.table.apply_sorted(&[], inserted_rows, changed);
+        } else {
+            let mut next = State {
+                table: Table::new(base.table.columns().to_vec()),
+                missing: missing.unwrap_or_else(|| base.missing.clone()),
+                population: population.unwrap_or_else(|| base.population.clone()),
+            };
+            next.table.apply_sorted(&[], inserted_rows, changed);
+            retire_state(std::mem::replace(base, Arc::new(next)));
+        }
+        return true;
+    }
+    let base = Arc::make_mut(base);
     if let Some(missing) = missing {
         base.missing = missing;
     }
     if let Some(population) = population {
         base.population = population;
     }
-    handles.set(changed.iter().map(|&(at, ..)| ids[at]).chain(inserted.iter().map(|(id, ..)| *id)));
     if removed.is_empty() && inserted.is_empty() {
         for (at, column, cell) in changed {
             base.table.set(at, column, cell);
@@ -1119,22 +1190,6 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
         }
     }
     let fresh = handles.fresh(inserted.len());
-    if ids.is_empty() && removed.is_empty() {
-        *ids = inserted.iter().map(|(id, ..)| *id).collect();
-        if handles.enabled {
-            handles.of = fresh.collect();
-        }
-        if let Some(day) = day {
-            day.marks = vec![0; ids.len()];
-        }
-        row_keys.clear_for(inserted.len());
-        for (_, key, _) in &inserted {
-            row_keys.insert(key_hash(key.as_str()));
-        }
-        let inserted_rows: Vec<(usize, Row)> = inserted.into_iter().enumerate().map(|(at, (_, key, cells))| (at, Row::new(key, cells))).collect();
-        base.table.apply_sorted(&[], inserted_rows, changed);
-        return true;
-    }
     if removed.len() + inserted.len() <= 16 {
         let track_marks = day.is_some() || day.as_deref().is_some_and(|d| !d.marks.is_empty());
         for &at in removed.iter().rev() {
@@ -1214,7 +1269,7 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: 
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record, the rows' handles and the output together")]
-fn advance_compact<K: Ord + Copy + Debug>(base: &mut CompactStore, ids: &mut Vec<K>, row_keys: &mut KeyBloom, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
+fn advance_compact<K: Ord + Copy + Debug>(base: &mut CompactStore, ids: &mut Vec<K>, row_keys: &mut KeyBloom, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, bulk_sorted: Option<Vec<(K, RowKey, Vec<Cell>)>>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Missing>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, out: DeltaOut<'_>) -> bool {
     let width = base.width();
     let mut removed: Vec<usize> = Vec::new();
     let mut inserted: Vec<(K, RowKey, Vec<Cell>)> = Vec::new();
@@ -1580,7 +1635,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     pub fn full(columns: Vec<Column>) -> Self {
-        Self { backing: Backing::Full(State::new(Table::new(columns))), materialized: std::sync::OnceLock::new(), cached: std::sync::OnceLock::new(), ids: Vec::new(), row_keys: KeyBloom::default(), handles: Handles::new(), rows: BTreeMap::new(), bulk_sorted: None, cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new(), fault: None }
+        Self { backing: Backing::Full(Arc::new(State::new(Table::new(columns)))), materialized: std::sync::OnceLock::new(), cached: std::sync::OnceLock::new(), ids: Vec::new(), row_keys: KeyBloom::default(), handles: Handles::new(), rows: BTreeMap::new(), bulk_sorted: None, cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new(), fault: None }
     }
 
     pub fn compact(columns: Vec<Column>) -> Self {
@@ -1724,6 +1779,66 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         &self.ids
     }
 
+    pub fn memory_bytes(&self) -> usize {
+        let mut total = size_of::<Self>()
+            .saturating_add(self.backing.memory_bytes())
+            .saturating_add(self.materialized.get().map_or(0, State::memory_bytes))
+            .saturating_add(self.ids.capacity().saturating_mul(size_of::<K>()))
+            .saturating_add(self.row_keys.words.capacity().saturating_mul(size_of::<u64>()))
+            .saturating_add(self.handles.of.capacity().saturating_mul(size_of::<u64>()))
+            .saturating_add(self.cells.capacity().saturating_mul(size_of::<(K, u32, Cell)>()));
+        if let Some(cached) = self.cached.get() {
+            let shared_with_backing = matches!(&self.backing, Backing::Full(full) if Arc::ptr_eq(full, cached));
+            if !shared_with_backing {
+                total = total.saturating_add(cached.memory_bytes());
+            }
+        }
+        if let Some(told) = &self.handles.told {
+            total = total
+                .saturating_add(told.set.capacity().saturating_mul(size_of::<K>()))
+                .saturating_add(told.gone.capacity().saturating_mul(size_of::<u64>()));
+        }
+        for (_, image) in &self.rows {
+            total = total.saturating_add(size_of::<(K, Image)>());
+            if let Some((key, cells)) = image {
+                total = total
+                    .saturating_add(key.as_str().len())
+                    .saturating_add(cells.capacity().saturating_mul(size_of::<Cell>()));
+                for cell in cells {
+                    total = total.saturating_add(cell.heap_bytes());
+                }
+            }
+        }
+        if let Some(bulk) = &self.bulk_sorted {
+            total = total.saturating_add(bulk.capacity().saturating_mul(size_of::<(K, RowKey, Vec<Cell>)>()));
+            for (_, key, cells) in bulk {
+                total = total
+                    .saturating_add(key.as_str().len())
+                    .saturating_add(cells.capacity().saturating_mul(size_of::<Cell>()));
+                for cell in cells {
+                    total = total.saturating_add(cell.heap_bytes());
+                }
+            }
+        }
+        total = total
+            .saturating_add(self.day.cells.capacity().saturating_mul(size_of::<(K, u32, Was)>()))
+            .saturating_add(self.day.marks.capacity().saturating_mul(size_of::<u64>()))
+            .saturating_add(self.day.wide.len().saturating_mul(size_of::<(K, u32)>()))
+            .saturating_add(self.day.start.as_ref().map_or(0, State::memory_bytes));
+        for (_, image) in &self.day.rows {
+            total = total.saturating_add(size_of::<(K, Image)>());
+            if let Some((key, cells)) = image {
+                total = total
+                    .saturating_add(key.as_str().len())
+                    .saturating_add(cells.capacity().saturating_mul(size_of::<Cell>()));
+                for cell in cells {
+                    total = total.saturating_add(cell.heap_bytes());
+                }
+            }
+        }
+        total
+    }
+
     pub fn populate(&mut self, population: Population) {
         let held = self.population.as_ref().unwrap_or(self.backing.population());
         if *held != population {
@@ -1731,7 +1846,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         }
     }
 
-    pub fn refuse(&mut self, missing: Option<Arc<str>>) {
+    pub fn refuse(&mut self, missing: Option<Missing>) {
         let held = self.missing.as_ref().map_or(self.backing.missing(), |m| m);
         if *held != missing {
             self.missing = Some(missing);
@@ -2074,7 +2189,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
             || next.missing != *self.backing.missing()
             || next.population != *self.backing.population();
         let changed = match &self.backing {
-            Backing::Full(s) => next != *s,
+            Backing::Full(s) => next != **s,
             Backing::Compact(c) => !compare_compact_rows(c, &next),
         };
         if header_changed {
@@ -2091,7 +2206,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
             put_full(w, &[], &next);
         }
         match &mut self.backing {
-            Backing::Full(s) => *s = next,
+            Backing::Full(s) => retire_state(std::mem::replace(s, Arc::new(next))),
             Backing::Compact(c) => {
                 c.reset(next.table.columns().to_vec());
                 c.missing = next.missing;
@@ -2130,7 +2245,10 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     pub fn state(&self) -> Arc<State> {
-        Arc::clone(self.cached.get_or_init(|| Arc::new(self.shown().clone())))
+        match &self.backing {
+            Backing::Full(s) => Arc::clone(s),
+            Backing::Compact(_) => Arc::clone(self.cached.get_or_init(|| Arc::new(self.shown().clone()))),
+        }
     }
 
     pub fn shown(&self) -> &State {
@@ -2141,7 +2259,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 }
 
-type Header = (Vec<Column>, Option<Arc<str>>, Population, u64, Option<String>);
+type Header = (Vec<Column>, Option<Missing>, Population, u64, Option<String>);
 
 impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
     fn pending(&self) -> bool {
@@ -2152,7 +2270,7 @@ impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
         let next = if self.handles.enabled { self.handles.next } else { self.ids.len() as u64 + 1 };
         handover::bytes(|w| {
             w.list(self.backing.columns(), |w, column| column.encode(w));
-            w.opt(self.backing.missing(), |w, missing| w.str(missing));
+            put_missing(w, self.backing.missing().as_ref());
             put_population(w, self.backing.population());
             w.u64(next);
             w.opt(&self.fault, |w, fault| w.str(fault));
@@ -2228,7 +2346,7 @@ impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
                 }
                 header = Some(handover::read("table header", bytes, |r| {
                     let columns = r.list(Column::decode)?;
-                    let missing = r.opt(Reader::str)?;
+                    let missing = take_missing(r)?;
                     let population = take_population(r)?;
                     let next = r.u64()?;
                     let fault = r.opt(|r| r.str().map(|fault| fault.to_string()))?;
@@ -2275,7 +2393,7 @@ impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
                     of.push(handle);
                 }
                 table.clear_index();
-                *state = State { table, missing, population };
+                retire_state(std::mem::replace(state, Arc::new(State { table, missing, population })));
             }
             Backing::Compact(store) => {
                 store.reset(columns);

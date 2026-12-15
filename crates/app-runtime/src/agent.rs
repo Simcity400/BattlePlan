@@ -1,5 +1,6 @@
 pub mod host;
 pub mod ops;
+pub mod widgets;
 pub mod window;
 
 use std::collections::BTreeMap;
@@ -119,8 +120,9 @@ fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot)
         "session list" => session_list(request),
         "session stop" => session_stop(request),
         "record status" | "record start" | "record stop" => return record(request),
-        name if name.starts_with("dev ") => return dev_child(request),
-        name if name.starts_with("app ") => match ctx.local.as_deref_mut() {
+        "dev widgets" => return widgets::run(request, ctx),
+        name if name.starts_with("dev ") && command.runs != Runs::App => return dev_child(request),
+        name if name.starts_with("app ") || command.runs == Runs::App => match ctx.local.as_deref_mut() {
             Some(app) => return app.run(request, ctx.cancel),
             None => Err(Failure::internal("an app command reached a process without an app")),
         },
@@ -217,7 +219,7 @@ fn recording_of(request: &Request) -> Result<PathBuf, Failure> {
 fn recording_details(request: &Request) -> Result<Reply, Failure> {
     use replay::campaign::recorded::{Recorded, Threads};
     let path = recording_of(request)?;
-    let recorded = Recorded::open_path_immediate(&path, Threads::Global).map_err(|error| data::open_failure(&path, &error.to_string()))?;
+    let recorded = Recorded::open_path_immediate(&path, Threads::Global).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of(&error)))?;
     let result = if request.command.name == "recording info" {
         recording_info(request, &path, &recorded)
     } else {
@@ -231,7 +233,7 @@ fn recording_details(request: &Request) -> Result<Reply, Failure> {
 fn recording_info(request: &Request, path: &Path, recorded: &replay::campaign::recorded::Recorded) -> Result<Value, Failure> {
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
-    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why))?;
+    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
     let main = data::reader::main_of(&reader.branches().runs, &lines);
     let span = lines.iter().find(|(id, _)| Some(*id) == main).and_then(|(_, line)| Some((line.stretches.first()?.first, line.stretches.last()?.last)));
     let identity = &recorded.identity;
@@ -280,7 +282,7 @@ fn recording_branches(request: &Request, path: &Path, recorded: &replay::campaig
     let reader = recorded.reader();
     let runs = &reader.branches().runs;
     let choices = data::reader::chosen(runs, &joins(request)?).map_err(|why| Failure::usage("join.invalid", why).hint("Use the child and parent run ids listed under joins."))?;
-    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why))?;
+    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
     let main = data::reader::main_of(runs, &lines);
     let span_of = |run: recording::RunId| runs.iter().find(|held| held.id == run).map(|held| json!({ "first": data::time(held.first), "last": data::time(held.last) }));
     let mut reasons = app_agent::envelope::Reasons::default();
@@ -394,15 +396,14 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
                 (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }));
             });
             warnings.extend(data::refresh_warning(replaced.load(Ordering::Acquire)));
-            opened.map_err(|why| {
+            opened.map_err(|unread| {
                 if ctx.cancel.load(Ordering::Acquire) {
-                    cancelled()
-                } else if why.contains(data::reader::NO_SUCH_BRANCH) {
-                    Failure::usage("branch.unknown", why).hint("`recording branches` lists the history numbers.")
-                } else if why.contains(data::reader::NO_JOIN) {
-                    Failure::usage("join.invalid", why)
-                } else {
-                    data::open_failure(path, &why)
+                    return cancelled();
+                }
+                match unread.cause {
+                    data::reader::Cause::NoSuchBranch => Failure::usage("branch.unknown", unread.why).hint("`recording branches` lists the history numbers."),
+                    data::reader::Cause::NoJoin => Failure::usage("join.invalid", unread.why),
+                    data::reader::Cause::Recording(unopened) => data::open_failure(path, &unread.why, unopened),
                 }
             })?
         }
@@ -717,7 +718,9 @@ fn export_argv(request: &Request, out: &Path) -> Result<Vec<OsString>, Failure> 
         argv.push(value.into());
     };
     push("--recording", request.str("recording").unwrap_or_default().to_owned());
-    push("--target", request.str("target").unwrap_or_default().to_owned());
+    let target = request.str("target").unwrap_or_default();
+    crate::args::target(target).map_err(|why| Failure::usage("target.invalid", why))?;
+    push("--target", target.to_owned());
     push("--out", out.display().to_string());
     if let Some(data) = &request.data {
         push("--data", data.display().to_string());
@@ -765,6 +768,17 @@ fn export_argv(request: &Request, out: &Path) -> Result<Vec<OsString>, Failure> 
     Ok(argv)
 }
 
+fn export_failure(unfinished: crate::export::Unfinished) -> Failure {
+    use crate::export::Fault;
+    let why = unfinished.why;
+    match unfinished.fault {
+        Fault::Gpu => Failure::failed("gpu.unavailable", why),
+        Fault::Encoder => Failure::failed("encoder.unavailable", why),
+        Fault::HourOutside => Failure::usage("hour.outside", why),
+        Fault::Export => Failure::failed("export.failed", why),
+    }
+}
+
 fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::export::SessionProfile>) -> Reply {
     let render = request.command.name == "render";
     let replaced = Arc::default();
@@ -777,7 +791,7 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
         };
         let argv = export_argv(request, &out)?;
         let name = if render { crate::args::RENDER } else { crate::args::EXPORT_VIDEO };
-        let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage(if why.contains("--target") { "target.invalid" } else { "options.invalid" }, why.lines().next().unwrap_or_default().to_owned()))?;
+        let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage("options.invalid", why.lines().next().unwrap_or_default().to_owned()))?;
         if profile.is_none() {
             let detected = crate::detect::detect_folders(platform::Folders::from_env().config().ok().as_deref());
             (parsed.game, parsed.user) = (detected.game, detected.user);
@@ -790,17 +804,11 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
                 .name("battleplan export".into())
                 .stack_size(crate::window::FRAME_STACK)
                 .spawn_scoped(scope, move || crate::export::command_for_profile(&parsed, &mut crate::export::Machine::new(), &mut Forward(progress), cancel, profile, caller_folders, Some(report)))
-                .map_err(|error| error.to_string())
-                .and_then(|thread| thread.join().map_err(|_| "The export stopped unexpectedly.".to_owned()))
+                .map_err(|error| crate::export::Unfinished::from(error.to_string()))
+                .and_then(|thread| thread.join().map_err(|_| crate::export::Unfinished::from("The export stopped unexpectedly.")))
                 .and_then(|done| done)
         })
-        .map_err(|why| {
-            if why == crate::export::CANCELLED {
-                return cancelled();
-            }
-            let code = if why.contains("adapter") { "gpu.unavailable" } else if why.contains("encoder") || why.contains("Media Foundation") { "encoder.unavailable" } else if why.contains("outside") { "hour.outside" } else { "export.failed" };
-            Failure::failed(code, why)
-        })?;
+        .map_err(|unfinished| if ctx.cancel.load(Ordering::Acquire) { cancelled() } else { export_failure(unfinished) })?;
         let bytes = std::fs::metadata(&finished.path).map_or(0, |meta| meta.len());
         let mut out = if render {
             let hour = request.str("hour").map(|hour| data::when(hour).unwrap_or_else(|_| hour.parse::<f64>().map_or(0, |h| h.floor() as i32))).unwrap_or(0);
@@ -957,7 +965,7 @@ fn remote_session(id: &str, start: bool, ctx: &Ctx<'_>, warnings: &mut Vec<Warni
         return Err(Failure::unavailable("session.unknown", format!("No session {id} is running.")).hint(format!("Running: {}. `{CLI_NAME} session start {id}` starts it.", if running.is_empty() { "none".to_owned() } else { running.join(", ") })).details(json!({ "running": running })));
     }
     let request = Request::new(registry::find("session start").expect("registered"), Default::default());
-    launch_session(&agent, id, &request, ctx.started)
+    launch_session(&agent, id, &request, ctx.started, &[])
 }
 
 fn remote(request: &Request, id: &str, ctx: &Ctx<'_>) -> Reply {
@@ -977,10 +985,10 @@ fn remote(request: &Request, id: &str, ctx: &Ctx<'_>) -> Reply {
     }
 }
 
-fn failed_to_start(folder: &Path) -> Failure {
+fn failed_to_start(folder: &Path, exit: Option<std::process::ExitStatus>) -> Failure {
     let log = folder.join(sessions::LOG);
     let tail = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-    let code = if tail.contains("adapter") || tail.contains("graphics") { "gpu.unavailable" } else { "session.failedToStart" };
+    let code = if exit.and_then(|exit| exit.code()) == Some(i32::from(host::NO_GPU)) { "gpu.unavailable" } else { "session.failedToStart" };
     Failure::failed(code, format!("The session stopped before it was ready: {tail}")).details(json!({ "log": log }))
 }
 
@@ -993,11 +1001,11 @@ fn wait_ready(folder: &Path, within: Duration, mut child: Option<(&mut std::proc
             return Ok(record);
         }
         if let Some((child, run)) = &mut child {
-            if child.try_wait().ok().flatten().is_some() {
-                return Err(failed_to_start(run));
+            if let Some(exit) = child.try_wait().ok().flatten() {
+                return Err(failed_to_start(run, Some(exit)));
             }
         } else if matches!(sessions::standing(folder), Standing::Gone(_)) {
-            return Err(failed_to_start(folder));
+            return Err(failed_to_start(folder, None));
         }
         if Instant::now() > deadline {
             return Err(Failure::timeout("The session didn't become ready in time."));
@@ -1015,7 +1023,7 @@ fn session_transition(agent: &Path, id: &str) -> Result<std::fs::File, Failure> 
     Ok(lock)
 }
 
-fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&StartedSessions>) -> Result<sessions::Record, Failure> {
+fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&StartedSessions>, extra: &[OsString]) -> Result<sessions::Record, Failure> {
     let folder = sessions::folder(agent, id);
     let failed = |error: std::io::Error| Failure::failed("session.failedToStart", format!("{}: {error}", folder.display()));
     let Some(held) = sessions::hold(&folder).map_err(failed)? else {
@@ -1049,6 +1057,7 @@ fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&St
             command.arg("--profile-user").arg(user);
         }
     }
+    command.args(extra);
     let run = held.prepare().map_err(failed)?;
     let current = sessions::run_folder(&folder, run);
     let log = std::fs::File::create_new(current.join(sessions::LOG)).map_err(failed)?;
@@ -1120,7 +1129,7 @@ fn session_start(request: &Request, ctx: &Ctx<'_>) -> Result<Value, Failure> {
     }
     let agent = sessions::agent_dir()?;
     let _transition = session_transition(&agent, id)?;
-    let record = launch_session(&agent, id, request, ctx.started)?;
+    let record = launch_session(&agent, id, request, ctx.started, &[])?;
     Ok(record_json(&agent, &record))
 }
 
@@ -1357,11 +1366,6 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
     if argv.first().is_some_and(|first| first == host::COMMAND) {
         return host::main(argv[1..].to_vec());
     }
-    if argv.first().is_some_and(|first| first == "dev") {
-        let reply = Reply::failed(Failure::usage("command.unknown", "Developer commands run in battleplan-cli, not battleplan.").hint("battleplan-cli dev --help"));
-        print(&reply.envelope("dev"), false);
-        return reply.exit();
-    }
     if argv.first().is_some_and(|first| std::path::Path::new(first).extension().is_some_and(|extension| extension == "battleplan")) {
         let reply = Reply::failed(Failure::usage("command.unknown", "battleplan-cli runs commands; it doesn't open a window.").hint("Open a window with battleplan.exe FILE, or drive the app with `battleplan-cli app open FILE`."));
         print(&reply.envelope("battleplan-cli"), false);
@@ -1389,6 +1393,11 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
         Ok(Asked::Help { command: Some(command), json: true }) => {
             print(&Reply::ok(request::document(&build_id(), &[command])).envelope("schema"), false);
             return 0;
+        }
+        Ok(Asked::Run(request)) if request.command.args.iter().any(|arg| arg.kind == registry::Kind::Rest) => {
+            let reply = Reply::failed(Failure::usage("command.unknown", "The recorder's developer tools run in battleplan-cli, not battleplan.").hint("battleplan-cli dev --help"));
+            print(&reply.envelope(request.command.name), false);
+            return reply.exit();
         }
         Ok(Asked::Run(request)) => request,
         Err((command, failure)) => {
@@ -1527,7 +1536,7 @@ mod tests {
         let _host = sessions::hold(&folder).unwrap().unwrap();
         let log = folder.join(sessions::LOG);
         std::fs::write(&log, "preparing").unwrap();
-        let failed = launch_session(&agent.0, "loading", &request(&["session", "start", "loading"]), None).unwrap_err();
+        let failed = launch_session(&agent.0, "loading", &request(&["session", "start", "loading"]), None, &[]).unwrap_err();
         assert_eq!(failed.code, "session.exists");
         assert_eq!(std::fs::read_to_string(log).unwrap(), "preparing");
     }
@@ -1956,10 +1965,41 @@ mod tests {
     #[test]
     fn the_export_options_reach_the_existing_validated_parser() {
         let out = std::env::temp_dir().join("loop.gif");
-        let request = request(&["export", "a.battleplan", "--target", "map", "--from", "10", "--to", "90", "--out", out.to_str().unwrap(), "--confirm", "--seam", "pingpong", "--join", "4:3", "--fps", "15"]);
-        let argv = export_argv(&request, &out).unwrap();
+        let looped = request(&["export", "a.battleplan", "--target", "map", "--from", "10", "--to", "90", "--out", out.to_str().unwrap(), "--confirm", "--seam", "pingpong", "--join", "4:3", "--fps", "15"]);
+        let argv = export_argv(&looped, &out).unwrap();
         let parsed = crate::args::parse_export(crate::args::EXPORT_VIDEO, argv).unwrap();
         assert!(matches!(parsed.media, crate::args::Media::Video { from: 10, to: 90, fps: 15, looped: Some((app_state::export::LoopFormat::Gif, app_state::export::Seam::PingPong)), .. }), "{:?}", parsed.media);
         assert_eq!(parsed.joins.get("4").map(String::as_str), Some("3"), "--join CHILD:PARENT reaches the export as the app names histories");
+        let widget = request(&["export", "a.battleplan", "--target", "widget:7", "--from", "10", "--to", "90", "--out", out.to_str().unwrap(), "--confirm"]);
+        let refused = export_argv(&widget, &out).unwrap_err();
+        assert_eq!((refused.code.as_str(), refused.message.as_str()), ("target.invalid", "a widget is named by its page as well as its number: widget:PAGE/N"), "a target is refused as the target, though its words never name --target");
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-export-options-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let recording = root.0.join("a.battleplan");
+        std::fs::write(&recording, b"never opened").unwrap();
+        let out = root.0.join("followed.mp4");
+        let followed = request(&["export", recording.to_str().unwrap(), "--target", "map", "--from", "10", "--to", "90", "--out", out.to_str().unwrap(), "--confirm", "--follow", "front"]);
+        let reply = export_command(&followed, &Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }, None);
+        let refused = reply.result.unwrap_err();
+        assert_eq!((refused.code.as_str(), refused.message.as_str()), ("options.invalid", "battleplan export-video needs --country with --follow"), "an option is refused as an option, though the usage after it names --target");
+    }
+
+    #[test]
+    fn a_session_that_stops_before_it_is_ready_is_a_graphics_failure_only_by_its_exit_code() {
+        #[cfg(windows)]
+        fn exited(code: u8) -> std::process::ExitStatus {
+            std::os::windows::process::ExitStatusExt::from_raw(u32::from(code))
+        }
+        #[cfg(unix)]
+        fn exited(code: u8) -> std::process::ExitStatus {
+            std::os::unix::process::ExitStatusExt::from_raw(i32::from(code) << 8)
+        }
+        let run = Scratch(std::env::temp_dir().join(format!("battleplan-agent-unstarted-{}", std::process::id())));
+        std::fs::create_dir_all(&run.0).unwrap();
+        std::fs::write(run.0.join(sessions::LOG), "battleplan-cli session-host: NDefines.NGraphics.CAMERA_ZOOM_SPEED is not three numbers\n").unwrap();
+        let mod_define = failed_to_start(&run.0, Some(exited(1)));
+        assert_eq!(mod_define.code, "session.failedToStart", "a log naming graphics is not a graphics failure: {}", mod_define.message);
+        assert!(mod_define.message.ends_with("NDefines.NGraphics.CAMERA_ZOOM_SPEED is not three numbers"), "{}", mod_define.message);
+        assert_eq!(failed_to_start(&run.0, Some(exited(host::NO_GPU))).code, "gpu.unavailable");
     }
 }

@@ -11,22 +11,9 @@ use widget_models::time_chart::{Form, TimeChartModel};
 use crate::occupation_reserve::{ABSENT, NEGATIVE, OCCUPATION_RESERVE, TOTAL};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its occupation reserve manpower";
-pub const DETAIL: &str = "occupation:reserve";
-
-pub fn holder_slot(key: &str) -> Option<u64> {
-    key.rsplit_once('#').and_then(|(_, slot)| slot.parse().ok())
-}
-
-fn held_slots(state: &dataset::State) -> std::collections::BTreeSet<u64> {
-    let table = &state.table;
-    let Some(key) = table.column(series::KEY) else { return std::collections::BTreeSet::new() };
-    table.rows().iter().filter_map(|row| row.cells[key].int()).map(|raw| series::split(raw as u64).0).collect()
-}
 
 fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_models::bars::BarsModel>, views::Blocked> {
-    let model = mix(&MAIN_LOOK, options, state, beside, hour)?;
-    let held = held_slots(state);
-    widget_models::bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(views::not_built)
+    mix(&MAIN_LOOK, options, state, beside, hour)
 }
 
 pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve Manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
@@ -82,7 +69,7 @@ pub static MAIN: View = View {
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, LABELS],
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h).map_err(views::not_recorded))),
+    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h).map_err(|why| views::not_recorded(why.to_string())))),
 };
 
 #[cfg(test)]
@@ -248,9 +235,7 @@ mod tests {
         assert_eq!(m10.rows.cell(0, whole_col).value(), Some(&Value::known(Fixed::from(2300))));
         assert_eq!(m10.rows.cell(1, whole_col).value(), Some(&Value::known(Fixed::from(500))));
         let action = m10.rows.column(col::ACTION).unwrap();
-        for row in 0..2 {
-            assert_eq!(m10.rows.cell(row, action).text().and_then(widget_data::TextValue::text).map(|t| t.as_str()), Some(DETAIL), "every holder bar opens its reserve");
-        }
+        assert!((0..2).all(|row| m10.rows.cell(row, action).text().is_none()), "the bar and hover already show the holder's reserve");
 
         let m22 = main_at_hour(22).unwrap();
         let r1 = m22.rows.position(&RowKey::from("R01#1")).unwrap();
@@ -273,6 +258,16 @@ mod tests {
         let r2 = followed.rows.position(&RowKey::from("R02#2")).expect("the followed holder of no reserve has its bar");
         assert_eq!(followed.rows.cell(r2, whole_col).value(), Some(&Value::known(Fixed::ZERO)), "a followed country that holds no reserve reads zero, never Not recorded");
         assert_eq!(followed.rows.len(), 2, "other holders of no reserve stay off the chart");
+        let nobody = {
+            let held = BTreeMap::from([(part_key(0, 2), Held::Value(0))]);
+            let sides = [Side::Read(Arc::new(countries[&10].clone()))];
+            let beside = Beside::new(MAIN.beside(), &sides);
+            let labeled = label_state(&series_state(&OCCUPATION_RESERVE, &held), &beside);
+            let pop = dataset::rows::population(&labeled);
+            main_at(&MAIN.options(Vec::new()).unwrap(), &labeled, &pop, &beside, views::stamp::UNSTAMPED).unwrap()
+        };
+        let said = nobody.spec.0.empty.as_ref().map(|e| e.label().to_owned());
+        assert_eq!(said, Some("No Reserve Manpower".to_owned()), "a top no holder places in names its measure, with the scope on its quiet line; a stamped model is drawn at many hours, so it names no date");
         assert!(main_at_hour(81).is_err(), "blind hour refuses");
 
         let Program::TimeChart(stepping) = BREAKDOWN.program else { panic!("breakdown is TimeChart") };

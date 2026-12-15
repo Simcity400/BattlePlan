@@ -12,7 +12,7 @@ use dataset::log::Occurrence;
 use dataset::log_read::{Ask, Page, Row};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, NavalBattleKey, OccurrenceId, Scope, encode_spans};
 use game_model::land_battle::{BattleResult, CourseRun, EquipmentEntry, LandBattleCourse, LossRead};
-use app_shell::missing::DASH;
+use app_shell::missing::BLANK_VALUE;
 use game_model::naval_battle::{
     NavalBattleDetail, NavalBattleStatus, NavalCourseRead, NavalFleetRead, NavalFleetSide,
     NavalNamedShip, SinkingSummary, encode_sinking_subject,
@@ -46,6 +46,7 @@ fn opening(endpoint: &str, subject: &str, title: &str, hour: i32) -> Opening {
         parent: None,
         pauses: spec.pauses,
         playing: false,
+        clock: Default::default(),
     }
 }
 
@@ -284,7 +285,7 @@ fn a_land_battle_shows_the_game_window_beside_its_details_and_the_result_only_on
     let men = nodes.iter().find(|n| n.name == battle_pane::MEN).expect("men row");
     assert_eq!(men.value.as_deref(), Some("Attacker 48,000, Defender 36,000"));
     let joined = nodes.iter().find(|n| n.name == battle_pane::DIVISIONS_JOINED).expect("divisions joined row");
-    assert_eq!(joined.value.as_deref(), Some(&*format!("Attacker {DASH}, Defender {DASH}")), "before the hours are read, joined is not recorded, never zero");
+    assert_eq!(joined.value.as_deref(), Some(&*format!("Attacker {BLANK_VALUE}, Defender {BLANK_VALUE}")), "before the hours are read, joined is not recorded, never zero");
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(131.0);
     bench.sync();

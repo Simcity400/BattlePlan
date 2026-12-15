@@ -155,15 +155,6 @@ pub struct FlowLook {
     pub none: &'static str,
 }
 
-fn nothing_flows(look: &FlowLook, chosen: &Chosen, labels: &Labels) -> Option<String> {
-    let mut named: Vec<Arc<str>> = chosen.countries.clone();
-    named.extend(chosen.follow.iter().filter(|tag| !chosen.countries.contains(tag)).cloned());
-    if named.is_empty() {
-        return Some(look.none.to_owned());
-    }
-    labels.names_of(&named).map(|names| format!("Nothing flows to or from {names} at this date"))
-}
-
 pub fn parts_of(state: &State, prefix: &str) -> Vec<usize> {
     let t = &state.table;
     (0..t.columns().len()).filter(|&c| t.columns()[c].key.starts_with(prefix) && t.columns()[c].key.len() > prefix.len()).collect()
@@ -216,7 +207,7 @@ pub fn hide(flows: &mut Flows, hidden: &[Arc<str>]) {
 fn drill_into(labels: &Labels, end: u64, suffix: &str) -> Option<DrillInto> {
     let tag = bare(labels, end)?;
     let name = labels.who(end).0.text().map_or_else(|| tag.clone(), |t| t.as_str().to_owned());
-    Some(DrillInto { ids: vec![Arc::from(tag.as_str())], title: Arc::from(format!("{name} {suffix}")), name: Arc::from(name) })
+    Some(DrillInto { ids: vec![Arc::from(tag.as_str())], title: Arc::from(format!("{name} {suffix}")), name: Arc::from(name), view: None })
 }
 
 fn drilled_slot(labels: &Labels, tag: &str) -> Result<u64, crate::Blocked> {
@@ -250,10 +241,7 @@ pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crat
     };
     b.unit(unit).tint(look.tint).hidden(chosen.hidden.clone()).legend(chosen.legend, look.legend);
     if pairs.is_empty() && flows.unlinked.is_empty() {
-        match nothing_flows(look, chosen, &labels) {
-            Some(why) => b.none_because(widget_models::flow::NOTHING_FLOWS, &why),
-            None => b.none(widget_models::flow::NOTHING_FLOWS),
-        };
+        b.none(widget_models::flow::NOTHING_FLOWS);
     }
     if let (Some(top), None) = (chosen.top, drilled) {
         b.top(top);

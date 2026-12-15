@@ -6,17 +6,8 @@ use engine_native_memory::{
     read,
     walk::{Buffer, Outcome},
 };
-use engine_native_parts::{
-    cair_base_access_relation,
-    cattache_relation,
-    cdocking_rights_relation,
-    cmilitary_access_relation,
-    coffer_air_base_access_relation,
-    coffer_docking_rights_relation,
-    coffer_military_access_relation,
-};
 use crate::{ccountry, crelation::{self, subject as csubject_relation}, cwar_relation};
-use engine_sites::Rva;
+use engine_sites::{FixedToken, Rva};
 
 mod baseline;
 use baseline::Identity;
@@ -151,14 +142,16 @@ const LINK_LAYOUT: RecordLayout<'static> =
 
 fn original_candidate(kind: u32) -> bool {
     matches!(
-        kind,
-        cattache_relation::TYPE
-            | cair_base_access_relation::TYPE
-            | coffer_air_base_access_relation::TYPE
-            | cmilitary_access_relation::TYPE
-            | coffer_military_access_relation::TYPE
-            | cdocking_rights_relation::TYPE
-            | coffer_docking_rights_relation::TYPE
+        engine_sites::fixed_row(kind),
+        Some(
+            FixedToken::AttacheRelation
+                | FixedToken::AirBaseAccessRelation
+                | FixedToken::OfferAirBaseAccessRelation
+                | FixedToken::MilitaryAccessRelation
+                | FixedToken::OfferMilitaryAccessRelation
+                | FixedToken::DockingRightsRelation
+                | FixedToken::OfferDockingRightsRelation
+        )
     )
 }
 
@@ -613,14 +606,14 @@ fn links_observed_inner(
                     for record in records[..count * OWNED_BYTES].chunks_exact(OWNED_BYTES) {
                         let word =
                             |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
-                        if word(0) == cwar_relation::TYPE && record[12] != 0 {
+                        if word(0) == engine_sites::fixed(FixedToken::WarRelation) && record[12] != 0 {
                             retired_war = true;
                         }
                         let original_candidate = original_candidate(word(0));
                         if !original_candidate {
                             if let Some(sample_hour) = transport_hour
                                 && !subject_domain_failed
-                                && word(0) == csubject_relation::TYPE_VALUE
+                                && word(0) == engine_sites::fixed(FixedToken::SubjectRelation)
                             {
                                 let observed = transport_access::candidate(
                                     memory,
@@ -2288,7 +2281,7 @@ pub struct ZeroSubjectInputs {
 
 impl ZeroSubjectInputs {
     pub fn read_refusal(&self) -> Option<&'static str> {
-        (self.relation_type == Some(csubject_relation::TYPE_VALUE)
+        (self.relation_type == Some(engine_sites::fixed(FixedToken::SubjectRelation))
             && self.parties == Some([None, Some(0)]))
         .then_some("slot-0 subject first party unreadable")
     }
@@ -2319,7 +2312,7 @@ fn zero_subject_at(
     observed.subject_type = Some(relation_type);
     let relation_type = relation_type?;
     let pointer = pointer?;
-    let parties = if relation_type == csubject_relation::TYPE_VALUE {
+    let parties = if relation_type == engine_sites::fixed(FixedToken::SubjectRelation) {
         let identity = engine_sites::at(base, csubject_relation::VTABLE_RVA)
             .ok_or("slot-0 subject module address overflow")
             .and_then(|expected| {
@@ -2926,7 +2919,7 @@ fn visibility_subject_at_pointer(
                 .ok_or("reverse-zero subject type unreadable")
         })
     }))?;
-    if relation_type != csubject_relation::TYPE_VALUE {
+    if relation_type != engine_sites::fixed(FixedToken::SubjectRelation) {
         return Ok(ZeroSubjectInputs {
             relation_type: Some(relation_type),
             parties: None,
@@ -3217,7 +3210,7 @@ fn read_tuples(
             let expected_type = crelation::class_type(rva)
                 .ok_or("serializable relation has an unclassified vtable")?;
             let type_id = u32::from_le_bytes(record[8..12].try_into().unwrap());
-            if type_id != expected_type {
+            if type_id != engine_sites::fixed(expected_type) {
                 return Err("relation type word differs from its class");
             }
             if rva == cwar_relation::VTABLE_RVA || rva == csubject_relation::VTABLE_RVA {

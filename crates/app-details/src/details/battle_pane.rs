@@ -2,7 +2,7 @@ use game_model::land_battle::{ChartRun, FIXED5_DECIMALS};
 use native_world::battle_weather;
 use widget_data::{Fixed, Format};
 
-use crate::missing::DASH;
+use crate::missing::BLANK_VALUE;
 
 pub const ATTACKER: &str = "Attacker";
 pub const DEFENDER: &str = "Defender";
@@ -31,6 +31,7 @@ pub const MOST_IN_RESERVE: &str = "Most In Reserve";
 pub const ARRIVALS: &str = "Arrivals";
 pub const TACTICS: &str = "Tactics";
 pub const WEATHER: &str = "Weather";
+pub const DAY: &str = "Day";
 pub const DAYS: &str = "Days";
 pub const DAMAGE_BY_SOURCE: &str = "Damage By Source";
 pub const DAMAGE_TO: &str = "Damage To";
@@ -73,12 +74,12 @@ const FIXED5: i64 = 100_000;
 const PER_MILLE: f64 = 1_000.0;
 
 pub fn share_percent(share: f32) -> String {
-    format!("{}%", (f64::from(share) * PERCENT).round() as i64)
+    widget_data::format::percent_text((f64::from(share) * PERCENT).round() as i64)
 }
 
 pub fn split_percents(share: f64) -> Sides<String> {
     let first = (share * PERCENT).round() as i64;
-    [format!("{first}%"), format!("{}%", PERCENT as i64 - first)]
+    [widget_data::format::percent_text(first), widget_data::format::percent_text(PERCENT as i64 - first)]
 }
 
 pub fn fixed5_value(raw: i64) -> f64 {
@@ -154,7 +155,7 @@ pub fn compact(value: f64) -> String {
 }
 
 pub fn percent(share: i64) -> String {
-    format!("{}%", (share + 500) / 1_000)
+    widget_data::format::percent_text((share + 500) / 1_000)
 }
 
 pub fn value_labels(min: f64, max: f64, percent: bool, only: Option<f64>) -> Vec<(f32, String)> {
@@ -213,14 +214,14 @@ pub fn nice(max: f64) -> f64 {
 pub fn short_day(hour: i32) -> String {
     match widget_data::date::clock(hour) {
         Some(date) => format!("{} {}", date.day, widget_data::date::short_month(date.month)),
-        None => DASH.to_owned(),
+        None => BLANK_VALUE.to_owned(),
     }
 }
 
 pub fn short_hour(hour: i32) -> String {
     match widget_data::date::clock(hour) {
         Some(date) => format!("{} · {}", short_day(hour), widget_data::date::format_time(date.hour)),
-        None => DASH.to_owned(),
+        None => BLANK_VALUE.to_owned(),
     }
 }
 

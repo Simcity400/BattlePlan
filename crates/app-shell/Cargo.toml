@@ -7,11 +7,13 @@ publish.workspace = true
 license.workspace = true
 
 [lib]
+test = false
 doctest = false
 
 [[bin]]
 name = "battleplan"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 widget-models.workspace = true
@@ -110,7 +112,7 @@ recorder-metrics.workspace = true
 recorder-replay.workspace = true
 recorder-sizes.workspace = true
 replay-journal.workspace = true
-x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
+x11rb = { version = "0.14.0", default-features = false, features = ["xtest"] }
 
 [dev-dependencies]
 app-update.workspace = true
@@ -171,6 +173,7 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-syn = { workspace = true }
 viewer-playback = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
 widget-models = { workspace = true, features = ["test-support"] }

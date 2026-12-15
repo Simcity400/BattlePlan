@@ -43,7 +43,7 @@ const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Emp
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
-    version: 5,
+    version: 6,
     title: "Equipment produced by model",
     shape: Shape::Table,
     key: "Country summary row C/TAG#slot and model rows M/TAG#slot/d:variant or M/TAG#slot/r:variant for every held country with recorded production in the branch",
@@ -143,7 +143,7 @@ fn encode_coverages(lines: Option<ProductionCoverage>, own: Option<ProductionCov
     format!("{};{};{}", encode_cov(lines), encode_cov(own), encode_cov(run))
 }
 
-fn decode_coverages(text: &str) -> Result<(Option<ProductionCoverage>, [Option<ProductionCoverage>; 2]), String> {
+pub(crate) fn decode_coverages(text: &str) -> Result<(Option<ProductionCoverage>, [Option<ProductionCoverage>; 2]), String> {
     let parts: Vec<&str> = text.split(';').collect();
     if parts.len() != 3 {
         return Err("Malformed coverage bundle".to_owned());
@@ -353,10 +353,11 @@ impl ProducedModels {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.keyed.clear();
         self.emitted.clear();
         self.arch_tokens.clear();

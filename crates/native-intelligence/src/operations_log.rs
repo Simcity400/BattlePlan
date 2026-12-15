@@ -6,7 +6,7 @@ use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seam, 
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::log::{Amendment, Birth, LogOut};
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape};
 use game_model::calendar::HOUR_EPOCH;
@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
     name: "intelligence.operations-log",
-    version: 4,
+    version: 7,
     title: "Espionage operations",
     shape: Shape::Log,
     key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions, amended as its preparation, execution, completion or disappearance is recorded, across a load too by the game's operation id, which the save keeps",
@@ -153,8 +153,8 @@ fn completion_description(error: Option<i64>, bytes: Option<&[u8]>) -> Result<St
 fn format_outcome(desc: Result<String, String>, bonus: Result<Option<bool>, String>, detected: Result<Option<bool>, String>) -> TextValue {
     let mut parts: Vec<String> = Vec::new();
     let mut first_why: Option<String> = None;
-    match desc {
-        Ok(text) => parts.push(text),
+    match desc.and_then(|text| content_reader_localisation::localisation::plain_text(&text).map_err(|why| format!("This operation's description holds {why}"))) {
+        Ok(text) => parts.push(text.split_whitespace().collect::<Vec<_>>().join(" ")),
         Err(why) => {
             first_why.get_or_insert(why);
         }
@@ -522,7 +522,7 @@ impl OperationsLog {
             return (Cell::Text(TextValue::NotRecorded(reason(NO_PARTY))), None);
         };
         if holding.refused().is_some() {
-            return (Cell::Text(TextValue::NotRecorded(reason(holding.refused().unwrap_or(NO_PARTY)))), None);
+            return (Cell::Text(TextValue::NotRecorded(reason(holding.refused().map_or(NO_PARTY, |why| why.as_str())))), None);
         }
         let slot = self
             .links_complete
@@ -612,6 +612,10 @@ impl Stream for OperationsLog {
         self.joined = Some(seam);
     }
 
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }
@@ -651,9 +655,10 @@ impl Stream for OperationsLog {
         }
         self.out.lit();
         let joined = self.joined.take();
+        let rereads = joined.is_some_and(|seam| seam.rereads(at.hour));
 
         let comps_complete = comps.complete();
-        if !comps_complete {
+        if !comps_complete && !rereads {
             self.comps_complete = false;
             let ids: Vec<u64> = self.open.iter().filter(|(_, ep)| ep.completions_complete).map(|(&op_id, _)| op_id).collect();
             for op_id in ids {
@@ -664,7 +669,7 @@ impl Stream for OperationsLog {
         }
 
         let mut completed_ops: BTreeSet<u64> = BTreeSet::new();
-        if comps_complete {
+        if comps_complete && !rereads {
             let mut comp_rows = if !self.comps_complete || comps.whole || comps.moved { comps.rows() } else { comps.touched() };
             self.comps_complete = true;
             comp_rows.sort_unstable_by_key(|&(_, key)| key);
@@ -691,7 +696,7 @@ impl Stream for OperationsLog {
                     completed_ops.insert(op_id);
                     ep.date = comp_hour;
                     ep.status = Cell::Text(known_text(STATUS_COMPLETED));
-                    ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
+                    ep.preparation = Cell::Value(Value::NotApplicable(label(NOT_PREPARING)));
                     ep.outcome = outcome;
                     ep.phase = Cell::Empty;
                     let changed = renamed(&mut ep, None, Some(outcome_named));
@@ -716,7 +721,7 @@ impl Stream for OperationsLog {
                     owner_cell,
                     target_cell,
                     Cell::Text(known_text(STATUS_COMPLETED)),
-                    Cell::Value(Value::NotApplicable(reason(NOT_PREPARING))),
+                    Cell::Value(Value::NotApplicable(label(NOT_PREPARING))),
                     Cell::Empty,
                     Cell::Empty,
                     outcome,
@@ -747,7 +752,7 @@ impl Stream for OperationsLog {
                 known_text(STATUS_PREPARING)
             };
             let preparation = if running || raw.terminal {
-                Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)))
+                Cell::Value(Value::NotApplicable(label(NOT_PREPARING)))
             } else {
                 match raw.prep_cur.zip(raw.prep_req).and_then(|(c, r)| preparation_percent(c, r)) {
                     Some(pct) => Cell::Value(Value::known(Fixed::integer(i128::from(pct)))),
@@ -839,7 +844,7 @@ impl Stream for OperationsLog {
             let Some(mut ep) = self.open.remove(&op_id) else { continue };
             self.out.close(ep.born, ep.log_id);
             ep.date = at.hour;
-            ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
+            ep.preparation = Cell::Value(Value::NotApplicable(label(NOT_PREPARING)));
             ep.phase = Cell::Empty;
             let unseen = joined.filter(|_| !ep.went_blind).map(|seam| seam.unseen(ENDED_UNSEEN));
             let changed = if let Some(why) = unseen.as_deref().or(ep.went_blind.then_some(BLIND_DISAPPEARED)) {

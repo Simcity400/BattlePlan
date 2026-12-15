@@ -15,8 +15,6 @@ pub use crate::war_choice::{NO_SHARE, NO_WAR, UNATTRIBUTED};
 use crate::contribution_sides::raw_value;
 use crate::war_choice::{MemberRow, SelectedWar, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
 
-pub const DETAIL: &str = "wars:contributor";
-
 pub const MEASURES: [(&str, &str); 10] = [
     ("equipment-damage", "Equipment Destroyed"),
     ("occupation", "Territory Occupied"),
@@ -56,17 +54,12 @@ fn bars_who(member: &MemberRow) -> Who {
     }
 }
 
-fn side_summary(label: &str, permyriad: Option<u32>, raw_zero: bool, partial: bool) -> String {
+fn side_summary(label: &str, permyriad: Option<u32>, raw_zero: bool) -> String {
     let Some(permyriad) = permyriad else {
-        return format!("{label} not recorded");
+        return label.to_owned();
     };
-    let val = if raw_zero && !partial {
-        Value::Zero
-    } else {
-        widget_data::Fixed::new(i128::from(permyriad), 4).map_or(Value::Zero, Value::known)
-    };
-    let shown = widget_data::fact::printed(&val, &Format::Share).drawn;
-    if partial { format!("{label} {shown} partial") } else { format!("{label} {shown}") }
+    let val = if raw_zero { Value::Zero } else { widget_data::Fixed::new(i128::from(permyriad), 4).map_or(Value::Zero, Value::known) };
+    format!("{label} {}", widget_data::fact::printed(&val, &Format::Share).drawn)
 }
 
 pub fn shares(war: &SelectedWar, col: usize) -> ([war_overview::MeasureSide<usize>; 2], String) {
@@ -98,7 +91,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
     let (_, label) = MEASURES[pos];
     let war = match select_war(options, state, beside, hour)? {
         views::Followed::Row(war) => war,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        views::Followed::Absent(_) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION)),
     };
     let col = MEASURE_INDEX[pos];
     let participation = col == PARTICIPATION;
@@ -124,22 +117,10 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
     let left = build_half(0);
     let right = build_half(1);
 
-    let measure_caption = if participation {
-        if war.partial_group.is_some() {
-            "Participation within each side of the recorded group".to_owned()
-        } else {
-            format!("{label} · Each country's share of its side's participation")
-        }
-    } else if war.partial_group.is_some() {
-        format!("{label} · Each country's share of {} in the recorded group", label.to_lowercase())
-    } else {
-        format!("{label} · Each country's share of all {} in this war", label.to_lowercase())
-    };
     let caption = match war.label.as_ref().and_then(TextValue::text) {
-        Some(name) => format!("{} · {measure_caption}", name.as_str()),
-        None => measure_caption,
+        Some(name) => format!("{} · {label}", name.as_str()),
+        None => label.to_owned(),
     };
-
     let side_shares = (!participation).then(|| {
         let part = |side: usize| {
             let lead = war.leads[side]
@@ -147,7 +128,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
                 .and_then(|m| m.name.text())
                 .map_or(war.side_titles[side], Text::as_str);
             let ms = &computed[side];
-            side_summary(lead, ms.share_of_war, ms.total == Some(0), war.partial_group.is_some() || ms.partial)
+            side_summary(lead, ms.share_of_war, ms.total == Some(0))
         };
         format!("{} · {}", part(0), part(1))
     });
@@ -173,7 +154,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
         let left_item = left.get(i).map(|(_, who, val, _)| (who.clone(), val.clone()));
         let right_item = right.get(i).map(|(key, who, val, _)| (key.as_str(), who.clone(), val.clone()));
         let row_key = left.get(i).map_or_else(|| format!("right-only:{i}"), |(key, ..)| key.clone());
-        let mut row = b.pair_row(&row_key, left_item, right_item).detail(DETAIL);
+        let mut row = b.pair_row(&row_key, left_item, right_item);
         for (half, title) in [(left.get(i), war.side_titles[0]), (right.get(i), war.side_titles[1])] {
             if let Some((.., raw)) = half {
                 row = row.fact_value(title, raw.clone(), raw_format.clone());

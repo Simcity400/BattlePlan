@@ -132,7 +132,7 @@ impl Lane {
                     self.shown.set_cell(id(n), 0, number(value));
                 }
             }
-            TableOp::Refuse(why) => self.shown.refuse(why.map(|first| Arc::from(if first { "refused one way" } else { "refused another way" }))),
+            TableOp::Refuse(why) => self.shown.refuse(why.map(|first| widget_data::missing::Missing::from(if first { "refused one way" } else { "refused another way" }))),
             TableOp::Populate(unplaced) => self.shown.populate(Population { refused: None, unplaced, breakdown: None }),
             TableOp::Widen => {
                 self.width = 5 - self.width;

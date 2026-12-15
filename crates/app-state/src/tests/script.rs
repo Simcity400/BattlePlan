@@ -35,7 +35,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
     let id = PlacementId(3);
     let role = Role(1);
     let mut theme = Theme { id: "dusk".into(), name: "Dusk".into(), ..crate::look::built_in_theme(crate::look::reference()) };
-    theme.dark.accent = "#336699".into();
+    theme.dark.as_deref_mut().unwrap().accent = "#336699".into();
     let camera = Camera { mode: CameraMode::Fly, overlays: true, aircraft: Some("bomber".into()) };
     let recording = recording(&path, 2);
     let shown = crate::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: 1 };
@@ -158,7 +158,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         [
             EditsEvent::Do(EditJob::Rename { recording: RecordingId("r1".into()), path: "/recordings/one.battleplan".into(), name: "Plan Z".into() }),
             EditsEvent::Do(EditJob::Flag { recording: RecordingId("r1".into()), tag: Some("GER".into()) }),
-            EditsEvent::Done { token: token(6), result: Ok(Finished { warning: None, flags: Some(Flags::from([(RecordingId("r1".into()), "GER".to_owned())])) }) },
+            EditsEvent::Done { token: token(6), result: Ok(Finished { warning: None, flags: Some(Flags::from([(RecordingId("r1".into()), "GER".to_owned())])), renamed: None }) },
             EditsEvent::Done { token: token(6), result: Err("Access is denied.".into()) },
             EditsEvent::Retry,
             EditsEvent::Dismiss,
@@ -170,6 +170,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         [
             NoteEdit::Rename(recording_id.clone(), "Plan Z".into()),
             NoteEdit::Flag(recording_id.clone(), Some("GER".into())),
+            NoteEdit::Pin(recording_id.clone(), "/recordings/one.battleplan".into(), true),
             NoteEdit::Faction(recording_id.clone(), "axis".into(), Faction { colour: Some(Rgb(1, 2, 3)), name: Some("Axis".into()) }),
             NoteEdit::Join(recording_id.clone(), "s1".into(), None),
             NoteEdit::Aircraft(recording_id, None),
@@ -229,7 +230,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::Name("Armies".into()),
             PagesEvent::Save(SaveAs::Update),
             PagesEvent::Save(SaveAs::New),
-            PagesEvent::AddRooted { source: id, root: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() },
+            PagesEvent::AddRooted { source: id, root: vec!["r:land".into(), "n:Land".into()] },
         ]
         .map(AppEvent::Pages),
     );
@@ -282,7 +283,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Refix(crate::map::Place { x: 110.0, z: 210.0, height: 280.0 }),
             ExportEvent::Reframe(crate::export::Gesture { from: crate::map::Place { x: 110.0, z: 210.0, height: 280.0 }, drag: Some(([10.0, 10.0], [20.0, 15.0])), notches: 1, at: [20.0, 15.0], frame: [1600, 900] }),
             ExportEvent::ResetFraming,
-            ExportEvent::Drilled(Some(crate::export::Drill { path: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() })),
+            ExportEvent::Drilled(Some(crate::export::Drill { path: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into(), drawn: None })),
             ExportEvent::Camera(crate::export::CameraSpec { mode: crate::export::CameraMode::Scripted, framings: vec![crate::export::KeyFraming { hour: 40, place: crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 } }], ..crate::export::CameraSpec::default() }),
             ExportEvent::Layout(crate::export::LayoutSpec { template: crate::export::Template::Beside, slots: vec![Some((crate::layout::PageId("army".into()), crate::layout::PlacementId(2)))], corner: crate::export::Corner::TopRight, widgets: Vec::new(), placed: Vec::new() }),
             ExportEvent::Widgets(vec![crate::layout::PlacementId(1), crate::layout::PlacementId(2)]),
@@ -417,7 +418,7 @@ const INTERNAL: [(&str, &[&str]); 19] = [
     ("pop-out window", &[]),
     ("notices", &["raise", "applied"]),
     ("campaign notes", &["change"]),
-    ("detail windows", &["shown", "transport"]),
+    ("detail windows", &["shown", "transport", "playhead"]),
 ];
 
 fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {

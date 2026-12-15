@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dataset::rows::{holders, reason};
 use dataset::stream::{Dark, Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
-use views::common::COUNTRY;
+use views::common::{COUNTRY, banked_days};
 use views::series::{HOLDERS, Labels};
 use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
 use widget_data::date::format_day;
@@ -261,15 +261,6 @@ pub const NO_RESEARCH: &str = "No Research Recorded";
 pub const SAVED: &str = "Saved progress";
 const PROGRESS_UNREAD: &str = "Research progress was not recorded";
 
-fn saved_days(raw: i64) -> String {
-    let rounded = (i128::from(raw).abs() * 10 + 50_000) / 100_000;
-    let sign = if raw < 0 && rounded != 0 { "-" } else { "" };
-    match rounded % 10 {
-        0 => format!("{sign}{} days saved", rounded / 10),
-        tenth => format!("{sign}{}.{tenth} days saved", rounded / 10),
-    }
-}
-
 fn progress_text(thousandths: i64) -> TextValue {
     match Fixed::from_i64(thousandths, 3).ok().and_then(|pct| format_value(&Value::known(pct), &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default()).ok()) {
         Some(formatted) => known(&formatted.drawn),
@@ -281,7 +272,7 @@ pub const CLOSED: &str = "Closed";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ended {
     pub(crate) by: i32,
-    ending: Ending,
+    pub(crate) ending: Ending,
     seen: i32,
 }
 
@@ -371,7 +362,7 @@ impl Journal {
 }
 
 fn days(n: i32) -> String {
-    if n == 1 { "1 day".to_owned() } else { format!("{n} days") }
+    widget_data::format::counted(n, "day", "days")
 }
 
 fn without(stretch: (i32, i32), taken: &[(i32, i32)]) -> Vec<(i32, i32)> {
@@ -552,7 +543,6 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     for (slot_index, slot) in slots {
         let Slot { runs: mut slot_runs, mut every, open, reads, now } = slot;
         let progress: Vec<(i32, i32, (SlotReading, Option<i32>))> = reads.iter().copied().filter(|(_, _, (r, _))| !matches!(r, SlotReading::Saved(_))).collect();
-        let saved: Vec<(i32, i32, (SlotReading, Option<i32>))> = reads.iter().copied().filter(|(_, _, (r, _))| matches!(r, SlotReading::Saved(_))).collect();
         every.sort_unstable();
         let lane_key = format!("slot:{slot_index}");
         slot_runs.sort_by_key(|r| (r.start, r.id, r.key));
@@ -561,24 +551,45 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let mut lane = b.lane(&lane_key, known(&format!("Slot {}", slot_index + 1)));
         lane = match &now {
             Some((name, _, art)) => {
-                let sub = lane.sub(researching(name, live_progress.get(&slot_index).map(String::as_str)));
+                let sub = lane.sub(researching(name, live_progress.get(&slot_index).map(String::as_str))).sub_names(name.clone());
                 match art {
                     Some(art) => sub.sub_icon(art.clone()),
                     None => sub,
                 }
             }
-            None if every.is_empty() => lane.sub(known(NO_RESEARCH)),
             None if open_now => {
-                let banked = saved.iter().rfind(|(a, z, _)| *a <= hour && hour <= *z).and_then(|(_, _, (reading, _))| match reading {
-                    SlotReading::Saved(raw) => Some(saved_days(*raw)),
-                    SlotReading::Progress(_) | SlotReading::ProgressNotRecorded => None,
+                let banked = reads.iter().rev().find_map(|&(a, z, (reading, _))| match reading {
+                    SlotReading::Saved(raw) if (a..=z).contains(&hour) => Fixed::from_i64(raw, 5).ok().map(Value::known),
+                    _ => None,
                 });
-                lane.sub(known(&banked.map_or_else(|| IDLE.to_owned(), |days| format!("{IDLE} \u{b7} {days}"))))
+                let saved = banked_days(banked.as_ref());
+                lane.sub(match saved.text() {
+                    Some(days) => known(&format!("{IDLE} · {}", days.as_str())),
+                    None => known(IDLE),
+                })
             }
+            None if every.is_empty() => lane.sub(known(NO_RESEARCH)),
             None => lane.sub(known(CLOSED)),
         };
-        if let Some(words) = blank_of(first, hour, &open, &every, &holder, &gap_spans) {
+        let idle: Vec<(i32, i32)> = open.iter().flat_map(|stretch| without((stretch.start, stretch.end.unwrap_or(hour)), &every).into_iter().map(move |(a, z)| (a, z, stretch.end.is_none() && z >= hour))).filter(|&(a, z, _)| a <= z).map(|(a, z, ongoing)| (a, if ongoing { i32::MAX } else { z })).collect();
+        let mut filled = every.clone();
+        filled.extend(idle.iter().map(|&(a, z)| (a, z.min(hour))));
+        filled.sort_unstable();
+        let filtered = slot_runs.len() < every.len();
+        if let Some(words) = blank_of(first, hour, &open, &filled, &holder, &gap_spans).filter(|_| !filtered) {
             let _ = lane.blank(known(words));
+        }
+        for &(a, z) in &idle {
+            let end = (z != i32::MAX).then_some(z);
+            let saved = reads.iter().rev().find_map(|&(ra, rz, (reading, _))| match reading {
+                SlotReading::Saved(raw) if ra <= z.min(hour) && rz >= a => Fixed::from_i64(raw, 5).ok().map(Value::known),
+                _ => None,
+            });
+            let mut entry = b.run(&lane_key, &format!("idle@{a}"), a, end).label(known(IDLE)).tone(Tone::Outline);
+            if let Some(days) = banked_days(saved.as_ref()).text() {
+                entry = entry.fact(SAVED, known(days.as_str()));
+            }
+            let _ = entry;
         }
         for (shade, run) in slot_runs.into_iter().enumerate() {
             let (label, paint, art) = tech_labels.who(run_tech_id(run.id));
@@ -599,7 +610,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                     .tone(tone)
                     .since(if piece.first && run.held_before { Since::HeldBefore } else { Since::Seen })
                     .until(if piece.last && run.unseen { Until::Unseen } else { Until::Seen })
-                    .fact(STATUS, known(status));
+                    .fact(STATUS, if status == OUTCOME_NOT_RECORDED { TextValue::NotRecorded(reason(status)) } else { known(status) });
                 if let Some(art) = &art {
                     entry = entry.icon(art.clone());
                 }
@@ -932,10 +943,12 @@ mod tests {
         };
         assert_eq!(spans_of("slot:1", OPENED), [(Some(6), Some(6))], "a slot that opened while recorded is marked where it opened");
         assert_eq!(spans_of("slot:0", OPENED), [], "a slot open when its coverage began has no opening mark");
-        assert_eq!(spans_of("slot:0", IDLE), [], "an idle stretch is the slot's empty track, not a bar");
+        assert_eq!(spans_of("slot:0", IDLE), [(Some(0), Some(1)), (Some(11), Some(14)), (Some(17), None)], "each idle stretch of an open slot is an outlined bar of its own, the last ongoing");
+        let idle_tones: Vec<Option<Tone>> = on("slot:0").into_iter().filter(|&i| text(&model, i, R::Label.at()).as_deref() == Some(IDLE)).map(|i| model.runs.get(i, R::Tone.at()).and_then(|c| widget_models::timeline::pick(widget_models::timeline::TONES, c))).collect();
+        assert!(idle_tones.iter().all(|t| *t == Some(Tone::Outline)), "idle bars are outlined: {idle_tones:?}");
         let blank = |lane: &str| model.lanes.position(&RowKey::from(lane)).and_then(|i| model.lanes.rows()[i].cells[widget_models::timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
-        assert_eq!(blank("slot:0").as_deref(), Some(IDLE), "a slot open throughout answers its empty stretches as idle");
-        assert_eq!(blank("slot:1"), None, "a slot both not yet open and idle names neither for all its empty stretches");
+        assert_eq!(blank("slot:0"), None, "a slot open throughout draws its idle stretches, so no empty stretch is left to name");
+        assert_eq!(blank("slot:1").as_deref(), Some(NOT_YET_OPENED), "its idle stretches drawn, a slot's only empty stretch is before it opened");
         assert_eq!(blank("slot:2"), None, "a stretch before a slot whose opening was not seen is not named");
 
         let filtered_opts = DEFAULT
@@ -964,14 +977,26 @@ mod tests {
             })
             .collect();
         assert_eq!(table.len(), 3, "every technology researched or in progress, once, and never a switched-away assignment: {shown:?}");
-        assert!(shown.contains(&format!("{} \u{b7} {live}", crate::technologies_view::RESEARCHING)), "research in progress reads Researching with the slots table's progress: {shown:?}");
+        assert!(shown.contains(&live), "research in progress reads the slots table's progress, under its Researching group: {shown:?}");
+        let groups: Vec<&str> = table.spec().groups.iter().map(|g| &*g.key).collect();
+        assert_eq!(groups, ["researching", "completed"], "research in progress sits in its own group above what is completed");
         assert!(shown.contains(&format_day(11)) && shown.contains(&format_day(19)), "a finished one reads the day it was completed: {shown:?}");
         assert_eq!(table.spec().end_note.as_deref(), Some("2 Researched \u{b7} 1 In Progress"));
         let days = table.column("days").unwrap();
         let guide_days = (0..table.len()).find(|&row| matches!(rows.cell(row, completed), widget_models::table::TableCell::Text(text, _) if text.text().is_some_and(|t| t.as_str() == format_day(19)))).map(|row| rows.cell(row, days).clone());
         assert!(matches!(&guide_days, Some(widget_models::table::TableCell::Figure(f)) if f.value == Value::known(Fixed::integer(0))), "days count from where it started, exact there: {guide_days:?}");
+        let started = table.column("started").unwrap();
+        let started_texts: Vec<String> = (0..table.len()).filter_map(|row| match rows.cell(row, started) { widget_models::table::TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()), _ => None }).collect();
+        assert!(started_texts.iter().any(|t| *t == format!("< {}", format_day(0))), "research already under way when the recording began reads as before its first day: {started_texts:?}");
+        for row in 0..table.len() {
+            match rows.cell(row, days) {
+                widget_models::table::TableCell::Figure(f) => assert!(!matches!(f.value, Value::NotRecorded(_)), "every row with dates has days, partial at worst, never a refusal: {:?}", f.value),
+                other => panic!("days is a figure: {other:?}"),
+            }
+        }
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
+        assert_eq!(sub(&stepped, "slot:1").as_deref(), Some("Idle · 2.5 Days Banked"), "an open slot can bank days before its first technology");
         step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();
         assert_eq!(*stepped, *model);
     }

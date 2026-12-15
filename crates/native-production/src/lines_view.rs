@@ -10,7 +10,6 @@ use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT};
 use crate::lines::{ACTIVE, COST, EFFICIENCY, LINES, MAX, MIO, MIO_ART, OUTPUT, PRIORITY, PRODUCED, REQUESTED};
 use crate::organisations::filter_country_rows;
 
-pub const DETAIL: &str = "production:line";
 
 pub const EFFICIENCY_BAR: OptionSpec = OptionSpec { name: views::table::EFFICIENCY_BAR, label: "Efficiency As Bar", kind: OptionKind::Toggle { default: true } };
 
@@ -40,10 +39,10 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
     let bar = if options.toggle(EFFICIENCY_BAR.name) { Kind::Track } else { Kind::Figure };
     let mut b = TableBuilder::new(hour);
     let first = b.who("item", "Equipment").pinned().width(Width::Cut).id();
-    let factories = b.figure_as(ACTIVE.key, ACTIVE.label, format(active), Kind::OutOf).absent(absent.clone()).id();
-    let eff = b.figure_as(EFFICIENCY.key, EFFICIENCY.label, format(efficiency), bar).priority(2).absent(absent.clone()).id();
-    let out = b.figure(OUTPUT.key, OUTPUT.label, format(output)).unit("Units").short("Output").priority(3).bars().absent(absent.clone()).id();
-    let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(1).bars().absent(absent.clone()).id();
+    let factories = b.figure_as(ACTIVE.key, &format!("{} / {}", ACTIVE.label, REQUESTED.label), format(active), Kind::OutOf).short(ACTIVE.label).absent(absent.clone()).id();
+    let eff = b.figure_as(EFFICIENCY.key, EFFICIENCY.label, format(efficiency), bar).priority(1).absent(absent.clone()).id();
+    let out = b.figure(OUTPUT.key, OUTPUT_HEAD, format(output)).unit("Units").short("Output").priority(3).bars().absent(absent.clone()).id();
+    let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(2).bars().absent(absent.clone()).id();
     let ic = b.figure(COST.key, COST.label, format(cost)).unit("IC").optional().bars().absent(absent.clone()).id();
     let org = b.who(MIO.key, "Industrial Organisation").optional().id();
     let rank = b.figure(PRIORITY.key, PRIORITY.label, format(priority)).optional().absent(absent.clone()).id();
@@ -58,7 +57,8 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
         if let Cell::Art(a) = t.cell(i, mio_art) {
             organisation = organisation.art(a.clone());
         }
-        let assigned = Figure { of: Some(value(i, requested)), tips: vec![TipLine::value(MAX.label, value(i, max), Format::Integer)].into(), ..Figure::of(value(i, active)) };
+        let (have, want) = (value(i, active), value(i, requested));
+        let assigned = Figure { of: short(&have, &want).then_some(want), tips: vec![TipLine::value(MAX.label, value(i, max), Format::Integer)].into(), ..Figure::of(have) };
         b.row(key)
             .who(first, design)
             .figure(factories, assigned)
@@ -67,11 +67,10 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
             .value(made, value(i, produced))
             .value(ic, value(i, cost))
             .who(org, organisation)
-            .value(rank, value(i, priority))
-            .detail(DETAIL, key);
+            .value(rank, value(i, priority));
     }
     if t.len() == 0 {
-        b.empty(EMPTY, None);
+        b.empty(EMPTY);
     }
     let model = b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     let total = views::table::column_total(&filtered, ACTIVE.key, Format::Integer, FACTORIES);
@@ -79,6 +78,11 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
 }
 
 const FACTORIES: &str = "Factories";
+const OUTPUT_HEAD: &str = "Output/Week";
+
+fn short(have: &Value, want: &Value) -> bool {
+    !matches!((have.measured(), want.measured()), (Some(have), Some(want)) if have >= want)
+}
 
 fn fraction(percent: &Value) -> Value {
     let (zero, one) = (widget_data::Fixed::integer(0), widget_data::Fixed::integer(1));

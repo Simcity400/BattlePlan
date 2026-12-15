@@ -36,11 +36,6 @@ const DESIGNS: usize = HOLDER_TABLES.len();
 
 pub const NO_COUNTRY: &str = "The recording names no country here";
 
-pub const DETAIL: &str = "economy:market";
-pub const CONTRACT_SUBJECT: &str = "contract:";
-pub const REQUEST_SUBJECT: &str = "request:";
-pub const INVENTORY_SUBJECT: &str = "inventory:";
-
 pub fn text(value: &str) -> TextValue {
     Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
@@ -128,8 +123,8 @@ pub fn decimal(raw: i64, scale: u8) -> String {
     Fixed::from_i64(raw, scale).map_or_else(|_| raw.to_string(), |value| value.to_string())
 }
 
-pub fn fuel_text(raw: i64) -> String {
-    Fixed::new(i128::from(raw) * 5_i128.pow(u32::from(FUEL_SCALE)), FUEL_SCALE).map_or_else(|_| raw.to_string(), |value| value.to_string())
+pub fn fuel_fixed(raw: i64) -> Option<Fixed> {
+    Fixed::new(i128::from(raw) * 5_i128.pow(u32::from(FUEL_SCALE)), FUEL_SCALE).ok()
 }
 
 pub const UNLISTED_LEVEL: i32 = 1;
@@ -268,14 +263,15 @@ impl<R: Rows> Market<R> {
         self.linked = None;
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.forget();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn unlink(&mut self, key: u128, owner: &Owner<R::Id>) {

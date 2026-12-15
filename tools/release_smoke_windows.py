@@ -5,7 +5,7 @@ running the installer on the host machine) or inspects a staged directory, and
 verifies EVERY path, file type, byte size and SHA-256 hash against the package
 manifest and packaging/windows/shipped.json.
 
-Separates the staged files, W8 (uninstall.exe), the W9-W10 Start Menu shortcut
+Separates the staged files, W8 (uninstall.exe), the optional Start menu and desktop shortcut
 definitions and explicitly named NSIS internal archive members. Rejects any
 missing file, extra file, size/hash mismatch, case collision, unexpected symlink,
 unlisted NSIS internal, forbidden PE import or missing/mismatched W1 resource.
@@ -63,6 +63,8 @@ def validate_manifest_against_spec(manifest: dict, spec: dict) -> list[str]:
     man_entries = manifest.get("entries", [])
     man_ids = [entry.get("id") for entry in man_entries]
     expected_ids = [entry["id"] for entry in spec["entries"]]
+    if manifest.get("schema_version") == 1:
+        expected_ids = [entry["id"] for entry in spec["entries"] if entry["location"] != "desktop"]
     if man_ids != expected_ids:
         problems.append(f"manifest entry IDs are {man_ids}, expected exactly {expected_ids}")
         return problems
@@ -303,7 +305,7 @@ def verify_directory_layout(
         "verified_nsis_internals": verified_internals,
         "pe_audit": pe_audit,
         "shortcut_entries": [
-            {"id": entry["id"], "path": entry["path"], "target": entry.get("target")}
+            {"id": entry["id"], "location": entry["location"], "path": entry["path"], "target": entry.get("target")}
             for entry in manifest.get("entries", [])
             if entry.get("type") == "shortcut"
         ],
@@ -496,7 +498,7 @@ def main(argv=None) -> int:
             f"Windows layout verified: {report['verified_payload_count']} staged payload files"
             + (", W8 uninstall.exe" if report["verified_uninstaller"] else "")
             + f", {len(report['verified_nsis_internals'])} named NSIS internals, "
-            + f"{len(report['shortcut_entries'])} Start Menu shortcuts defined "
+            + f"{len(report['shortcut_entries'])} shortcuts defined "
             + f"({report['version']} / {report['channel_label']})."
         )
         return 0

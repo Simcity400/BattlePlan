@@ -48,7 +48,7 @@ fn sided(_: &Options, state: &State, _: &dataset::rows::Population, beside: &vie
         let value = table.cell(i, column).value().cloned().ok_or_else(|| views::not_recorded("no battalions value"))?;
         b.meter(&key, widget_card::meter::Who::named(&key).art(widget_core::Art::new(FLAG, "AAA")), value, Value::known(Fixed::from(100 + labels)));
     }
-    b.build().map_err(views::not_recorded)
+    b.build().map_err(views::not_built)
 }
 
 static SIDED: View = View {

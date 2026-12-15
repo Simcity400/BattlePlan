@@ -164,10 +164,11 @@ pub fn pieces(line: &Line, runs: &[recording::Run], branches: &[BranchStart]) ->
     for &segment in &segments {
         let Some((first, last)) = extent(segment) else { continue };
         let start = branches.iter().find(|start| start.id == segment).map_or(first, |start| start.first_hour);
+        let shares_first = pieces.last().is_some_and(|before| line.joins.iter().any(|join| join.rereads && join.hour == first && spool_branch(join.child) == Some(segment) && spool_branch(join.parent) == Some(before.segment)));
         if let Some(before) = pieces.last_mut() {
-            before.last_hour = before.last_hour.min(first - 1);
+            before.last_hour = before.last_hour.min(if shares_first { first } else { first - 1 });
         }
-        pieces.push(LinePiece { segment, first_hour: first, last_hour: last, declared: start.min(first) });
+        pieces.push(LinePiece { segment, first_hour: first, last_hour: last, declared: start.min(first), shares_first });
     }
     pieces
 }
@@ -214,7 +215,7 @@ fn push_run(runs: &mut Vec<(i32, Placement)>, hour: i32, placement: Placement) {
 fn refusal(standing: &Standing) -> Option<String> {
     match standing {
         Standing::Complete => None,
-        Standing::Truncated { .. } => Some("Countries were read only in part at this hour".to_owned()),
+        Standing::Truncated { .. } => Some("Countries were only partly recorded at this hour".to_owned()),
         Standing::NotRecorded(_) | Standing::Withheld(_) => Some("Countries were not recorded at this hour".to_owned()),
         Standing::Unavailable(_) => Some("Countries were not available at this hour".to_owned()),
     }

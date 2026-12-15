@@ -53,12 +53,12 @@ fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress()
     let model = program(&view.options(country(&tag(2))).unwrap(), &state, &population, &beside, 10).unwrap();
     assert_eq!(model.len(), 5, "only the goals of the country's own faction");
     let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert!(columns.ends_with(&["item", "progress", "state"]), "the goal, its progress and its state: {columns:?}");
-    let progress = model.column("progress").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_data::Direction::Descending)), "the furthest goal first");
+    assert!(columns.ends_with(&["item", "progress", "state-rank", "state"]), "the goal, its progress, the hidden rank its state sorts by, and its state: {columns:?}");
+    let state_col = model.column("state").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(state_col).unwrap(), widget_data::Direction::Ascending)), "goals in progress first");
     assert_eq!(program(&view.options(country(&tag(4))).unwrap(), &state, &population, &beside, 10).unwrap().len(), 1);
     let alone = program(&view.options(country(&tag(8))).unwrap(), &state, &population, &beside, 10).unwrap_err();
-    assert_eq!(alone, views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, crate::faction_goals_table::NO_FACTION), "no faction is a known absence, with the faction chooser beside it");
+    assert_eq!(alone, views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION), "no faction is a known absence, with the faction chooser beside it");
     assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "the view asks for a country first");
 }
 
@@ -113,7 +113,7 @@ fn faction_territory_reads_the_recorded_faction_totals_under_the_chosen_measure_
     let options = crate::faction_strength_race::RACE.options([("measure".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("territory")))]).unwrap();
     assert_eq!(crate::faction_strength_race::chosen(&options), crate::faction_strength::Measure { field: Some("controlled_states"), count: crate::faction_strength::Count::Free, label: "States Controlled", unit: "States" });
     let counted = |count: &str| crate::faction_strength_race::chosen(&crate::faction_strength_race::RACE.options([("count".to_owned(), views::OptionValue::Choice(std::sync::Arc::from(count)))]).unwrap());
-    assert_eq!([counted("free").label, counted("built").label, counted("topBar").label], ["Available Factories", "Built Factories", "Top Bar Factories"], "the factory count names the measure");
+    assert_eq!([counted("free").label, counted("built").label], ["Available Factories", "Built Factories"], "the factory count names the measure");
     assert_eq!(crate::faction_strength_race::RACE.options(Vec::new()).unwrap().choice("count"), "free", "available factories by default");
     let built_instance = FACTION_STRENGTH.instance(FACTION_STRENGTH.params([("count", "built")]).unwrap());
     let sources = crate::faction_strength_race::RACE.sources(&crate::faction_strength_race::RACE.options([("count".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("built")))]).unwrap()).unwrap();
@@ -122,7 +122,7 @@ fn faction_territory_reads_the_recorded_faction_totals_under_the_chosen_measure_
 }
 
 #[test]
-fn a_members_factory_count_is_available_built_or_the_top_bars() {
+fn a_members_factory_count_is_available_or_built() {
     use crate::faction_strength::{Count, member_count};
     use game_model::factories::Unknown;
     let figures = [
@@ -130,18 +130,15 @@ fn a_members_factory_count_is_available_built_or_the_top_bars() {
         Some(300_000), Some(0), Some(0), Some(1),
         Some(2_000_000), Some(100_000), Some(2), Some(1),
         Some(3), Some(1), Some(0), Some(2), Some(1),
-        Some(1), Some(7),
     ];
     assert_eq!(member_count(Count::Built, figures), Ok(12 + 3 + 20), "every built factory, damaged ones included");
-    assert_eq!(member_count(Count::TopBar, figures), Ok((12 - 1) + 3 + (20 - 3 - 1 - 7)), "the top bar deducts outgoing military and civilian transfers and export income");
-    assert_eq!(member_count(Count::Free, figures), Ok((12 - 1 - 1) + (3 - 1) + (20 - 1 - 3 - 7)), "and civilian factories less what they withhold");
+    assert_eq!(member_count(Count::Free, figures), Ok((12 - 1 - 1) + (3 - 1) + (20 - 1 - 3 - 7)), "built less damaged and given away, and civilian factories less what they withhold");
     let mut unknown_damage = figures;
     unknown_damage[1] = None;
     assert_eq!(member_count(Count::Built, unknown_damage), Ok(35), "the built count needs no damage");
-    assert_eq!(member_count(Count::TopBar, unknown_damage), Ok(23));
+    assert_eq!(member_count(Count::Free, unknown_damage), Err(Unknown::NotRecorded), "a count not recorded leaves the figure not recorded, never zero");
     let mut unknown_withheld = figures;
     unknown_withheld[12] = None;
-    assert_eq!(member_count(Count::TopBar, unknown_withheld), Ok(23), "the top bar does not read what civilian factories withhold");
     assert_eq!(member_count(Count::Free, unknown_withheld), Err(Unknown::NotRecorded));
 }
 

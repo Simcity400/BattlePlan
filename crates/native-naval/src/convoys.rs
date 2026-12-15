@@ -12,6 +12,7 @@ use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
+const UNPLACED: &str = "Convoy health cannot be placed on a country at this hour";
 pub const COL_VIEWER: &str = "viewer";
 pub const COL_REGION: &str = "region";
 pub const COL_NAME: &str = "name";
@@ -294,7 +295,7 @@ impl ConvoyFold {
     fn sync_clients(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.clients.clear();
-            return set_err(&mut self.clients_ok, table.refused("Convoy clients were"));
+            return set_err(&mut self.clients_ok, (table.refused("Convoy clients were")).to_string());
         }
         if self.needs_sync || table.whole || table.moved || self.clients_ok.is_err() {
             self.clients.clear();
@@ -330,7 +331,7 @@ impl ConvoyFold {
     fn sync_origins(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.origins.clear();
-            return set_err(&mut self.origins_ok, table.refused("Resource origins were"));
+            return set_err(&mut self.origins_ok, (table.refused("Resource origins were")).to_string());
         }
         if self.needs_sync || table.whole || table.moved || self.origins_ok.is_err() {
             self.origins.clear();
@@ -368,7 +369,7 @@ impl ConvoyFold {
     fn sync_routes(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.routes.clear();
-            return set_err(&mut self.routes_ok, table.refused("Trade routes were"));
+            return set_err(&mut self.routes_ok, (table.refused("Trade routes were")).to_string());
         }
         if self.needs_sync || table.whole || table.moved || self.routes_ok.is_err() {
             self.routes.clear();
@@ -604,16 +605,12 @@ impl Fold for ConvoyFold {
         if !eff.complete() || !links.complete() {
             self.efficiencies.clear();
             self.links.clear();
-            let why = if !eff.complete() {
-                eff.refused("Convoy health is")
-            } else {
-                String::from("Convoy health cannot be placed on a country at this hour")
-            };
+            let why = if !eff.complete() { eff.refused("Convoy health is") } else { widget_data::missing::Missing::whole(UNPLACED) };
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
-            if !self.refused || eff.moved || links.moved || self.shown.missing() != Some(why.as_str()) {
+            if !self.refused || eff.moved || links.moved || self.shown.view().missing() != Some(&why) {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(why));
                 self.refused = true;
             }
             self.needs_sync = false;
@@ -643,7 +640,7 @@ impl Fold for ConvoyFold {
         *self = Self::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }
@@ -703,7 +700,7 @@ impl Fold for ConvoyFold {
 mod tests {
     use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
     use dataset::level::Held;
-    use dataset::testing::{Campaign, recording, snapshot};
+    use dataset::testing::{Campaign, recording, snapshot, snapshot_in_part};
     use dataset::Registration;
     use replay_data::rows::{ConvoyClientRow, CountryLinkRow, RegionalConvoyEfficiencyRow, ResourceOriginRow, TradeRouteRow};
     use timeline::Span;
@@ -814,14 +811,23 @@ mod tests {
                     snapshot::<ResourceOriginRow>(s, TableId::ResourceOrigins, &[]);
                     snapshot::<TradeRouteRow>(s, TableId::TradeRoutes, &[]);
                 }
+                7 => {
+                    snapshot(s, TableId::CountryLinks, &links);
+                    snapshot_in_part(s, TableId::RegionalConvoyEfficiency, &[
+                        RegionalConvoyEfficiencyRow { country: 100, region: 10, efficiency: 50_000 },
+                    ]);
+                    snapshot::<ConvoyClientRow>(s, TableId::ConvoyClients, &[]);
+                    snapshot::<ResourceOriginRow>(s, TableId::ResourceOrigins, &[]);
+                    snapshot::<TradeRouteRow>(s, TableId::TradeRoutes, &[]);
+                }
                 _ => {}
             }
         });
         let campaign = Campaign {
             facts: test_facts(),
             recording: rec,
-            stretches: vec![(0, 0, 4), (0, 6, 6)],
-            span: Span::new(0, 6).unwrap(),
+            stretches: vec![(0, 0, 4), (0, 6, 7)],
+            span: Span::new(0, 7).unwrap(),
             witnessed: BTreeMap::new(),
         };
         let reg = Registration::Chain(&DATASET);
@@ -849,6 +855,9 @@ mod tests {
         assert!(series.dark(5).is_some());
 
         assert_eq!(series.at(6, series_key(1, 10)), Held::Value(50_000));
+
+        assert!(states[&7].missing.as_ref().is_some_and(|why| why.in_part()), "efficiency read in part refuses in part: {:?}", states[&7].missing);
+        assert!(!states[&3].missing.as_ref().is_some_and(|why| why.in_part()), "and efficiency never read refuses whole");
     }
 
 }

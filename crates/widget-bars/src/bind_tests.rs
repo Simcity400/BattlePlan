@@ -43,6 +43,11 @@ fn keys(model: &crate::model::BarsModel) -> Vec<&str> {
     model.rows.rows().iter().map(|r| r.key.as_str()).collect()
 }
 
+fn drawn(model: &crate::model::BarsModel) -> Vec<&str> {
+    let t = &model.rows;
+    crate::layout::drawn_rows(t, &crate::layout::Cols::of(t), model.spec.0.top, model.spec.0.followed.as_ref()).into_iter().map(|i| t.rows()[i].key.as_str()).collect()
+}
+
 fn kind(model: &crate::model::BarsModel, key: &str, column: &str) -> ValueKind {
     let row = model.rows.position(&RowKey::from(key)).unwrap();
     model.rows.cell(row, model.rows.column(column).unwrap()).value().unwrap().kind()
@@ -91,20 +96,23 @@ fn a_race_orders_by_value_then_name_and_keeps_missing_rows_last_as_missing() {
 fn top_keeps_the_leaders_and_a_followed_country_beyond_them() {
     let mut bind = Bind::race("battalions");
     bind.top = Some(2);
-    assert_eq!(keys(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA"]);
+    assert_eq!(drawn(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA"]);
     bind.followed = Some(RowKey::from("ITA"));
     let model = project(&bind, &army(), 0).unwrap();
-    assert_eq!(keys(&model), ["GER", "FRA", "ITA"]);
-    assert_eq!(model.spec.0.top, None, "the binding applies the top cut itself, so the layout must not cut again");
+    assert_eq!(drawn(&model), ["GER", "FRA", "ITA"]);
+    assert_eq!(keys(&model).len(), army().len(), "the model holds every ranked row, so a page with room can draw more of them");
+    assert_eq!(model.spec.0.top, Some(2), "and the Top a tile draws");
+    assert_eq!(model.spec.0.counted, Some((2, u32::try_from(army().len()).unwrap())), "but it keeps the Top and how many rows it was cut from, for the foot");
     assert_eq!(model.spec.0.followed, Some(RowKey::from("ITA")));
     bind.followed = Some(RowKey::from("SOV"));
     bind.ranks = true;
     let model = project(&bind, &army(), 0).unwrap();
-    assert_eq!(keys(&model), ["GER", "FRA", "SOV"]);
+    assert_eq!(drawn(&model), ["GER", "FRA", "SOV"]);
     let rank = model.rows.column(col::RANK).unwrap();
-    assert_eq!(model.rows.cell(2, rank).int(), None, "Italy is unread, so even the followed row's rank is withheld");
+    let sov = |model: &crate::model::BarsModel| model.rows.position(&RowKey::from("SOV")).unwrap();
+    assert_eq!(model.rows.cell(sov(&model), rank).int(), None, "Italy is unread, so even the followed row's rank is withheld");
     let model = project(&bind, &army_read(), 0).unwrap();
-    assert_eq!(model.rows.cell(2, rank).int(), Some(2), "a followed row beyond the top keeps its true rank");
+    assert_eq!(model.rows.cell(sov(&model), rank).int(), Some(2), "a followed row beyond the top keeps its true rank");
 
     bind.followed = Some(RowKey::from("SPR"));
     bind.followed_who = Some(crate::model::Who::new(TextValue::from_option(Some("Nationalist Spain"), Reason::new("no name").unwrap()), Paint::Series(4)).art(widget_core::Art::new("flag:SPR", "Nationalist Spain")));
@@ -130,6 +138,10 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
     assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4", "KQA#2", "KQB#3", "ZZD#1"], "every row is listed without a top, and the nameless one loses the tie at zero");
     bind.top = Some(3);
     assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4"], "with nothing below zero, a zero is none and holds no place in a top");
+    let navies = table(&[("ZZD#1", name("Zedd"), 0), ("KQA#2", name("Korr"), 4), ("KQB#3", name("Vexx"), 0), ("KQC#4", name("Qarr"), 5)]);
+    let one = Bind { top: Some(1), summed: true, ..bind.clone() };
+    let m = project(&one, &navies, 1).unwrap();
+    assert_eq!(m.spec.0.counted, Some((1, 2)), "a top counts the countries that hold any, never those at zero: Top 1 Of 2");
     bind.followed = Some(RowKey::from("KQB#3"));
     assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4", "KQB#3"], "a followed country at zero is still shown");
     bind.followed = None;
@@ -154,7 +166,7 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
     let followed = Bind { top: Some(3), followed: Some(RowKey::from("KQA#2")), ..Bind::race("received") };
     let empty = |t: &Table| {
         let m = project(&followed, t, 1).unwrap();
-        (keys(&m).len(), m.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned))))
+        (keys(&m).len(), m.spec.0.empty.clone().map(|e| e.label().to_owned()))
     };
     let received = |value: Cell| {
         let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("received", "Received")]);
@@ -163,8 +175,8 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
         }
         t
     };
-    assert_eq!(empty(&received(known(0))), (0, Some(("No Country Above Zero".to_owned(), None))), "with no row holding a place, the followed one included, the top says so instead of a lone zero");
-    assert_eq!(empty(&received(at_least(0))), (0, Some(("Nothing Seen".to_owned(), Some("2 days unread".to_owned())))), "a top of lower bounds of zero says what is known and why");
+    assert_eq!(empty(&received(known(0))), (0, Some("No Country Above Zero".to_owned())), "with no row holding a place, the followed one included, the top says so instead of a lone zero");
+    assert_eq!(empty(&received(at_least(0))), (0, Some("No Country Above Zero".to_owned())), "a top of lower bounds of zero says the empty state, with no reason");
 }
 
 fn army_read() -> Table {
@@ -206,9 +218,9 @@ fn an_always_shown_country_beyond_the_top_is_laid_out_whatever_room_the_panel_ha
     for (form, bind) in forms {
         let bind = Bind { top: Some(10), followed: Some(RowKey::from("C38")), ..bind };
         let model = project(&bind, &t, 0).unwrap();
-        assert_eq!(keys(&model).len(), 11, "{form}: the top ten and the followed country");
+        assert_eq!(drawn(&model).len(), 11, "{form}: the top ten and the followed country");
         if form == "Race" {
-            let rank = model.rows.cell(10, model.rows.column(col::RANK).unwrap()).int();
+            let rank = model.rows.cell(model.rows.position(&RowKey::from("C38")).unwrap(), model.rows.column(col::RANK).unwrap()).int();
             assert_eq!(rank, Some(39), "the followed row keeps its true rank");
         }
         for height in (140..=420).step_by(5) {
@@ -366,7 +378,7 @@ fn item_r3_14_the_followed_country_is_part_of_the_requested_set() {
     let all = project(&bind, &army(), 0).unwrap();
     assert_eq!(kind(&all, "JAP", col::VALUE), ValueKind::NotRecorded, "an always-shown country with no row is shown as not recorded");
     bind.top = Some(2);
-    assert_eq!(keys(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA", "JAP"]);
+    assert_eq!(drawn(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA", "JAP"]);
     let chosen = Bind { only: Some(vec![RowKey::from("GER")]), followed: Some(RowKey::from("SOV")), ..Bind::race("battalions") };
     let model = project(&chosen, &army(), 0).unwrap();
     assert_eq!(keys(&model), ["GER", "SOV"], "a followed country outside the chosen ones stays");
@@ -413,7 +425,7 @@ fn contenders() -> Table {
 fn an_unread_contender_withholds_the_rank_it_could_change() {
     let bind = Bind { ranks: true, top: Some(1), ..Bind::race("battalions") };
     let model = project(&bind, &contenders(), 0).unwrap();
-    assert_eq!(keys(&model), ["AAA"], "the known contender is shown");
+    assert_eq!(drawn(&model), ["AAA"], "the known contender is shown");
     let rank = model.rows.column(col::RANK).unwrap();
     assert_eq!(model.rows.cell(0, rank).int(), None, "no exact rank while BBB could outrank it");
     let why = model.spec.0.unranked.as_deref().expect("the ranking is withheld by name");
@@ -553,9 +565,6 @@ fn bound_bars_carry_the_datasets_fact_columns_into_each_rows_hover() {
     assert_eq!(at("GER", "fact:1"), known(1500));
     assert_eq!(at("SOV", "fact:0"), Cell::Empty, "a row with no fact holds nothing for it");
     assert!(matches!(at("SOV", "fact:1"), Cell::Value(Value::NotRecorded(_))), "an unread fact stays unread");
-    assert_eq!(model.spec.0.info, None, "a bound view without an information line gives none");
-    bind.info = Some(Arc::from("Counted when the game lists a sinking."));
-    assert_eq!(project(&bind, &t, 1).unwrap().spec.0.info.as_deref(), Some("Counted when the game lists a sinking."), "a bound view hands its information line to the family");
     bind.facts = vec![Arc::from("nowhere")];
     assert!(matches!(project(&bind, &t, 1), Err(BindError::Column(c)) if &*c == "nowhere"), "a fact column the table lacks is refused by name");
 }

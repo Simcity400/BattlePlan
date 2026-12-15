@@ -1411,6 +1411,13 @@ fn target(
         .create_view(&Default::default())
 }
 
+pub fn chain_bytes(world_size: [u32; 2]) -> u64 {
+    use viewer_gpu::gpu_contract::{pixels, texel_bytes};
+    let schedule = ReductionSchedule::new(world_size);
+    (pixels(schedule.seed) + 2 * pixels(schedule.bloom)) * texel_bytes(BLOOM_FORMAT)
+        + (2 * pixels(schedule.backing) + 2) * texel_bytes(LUMINANCE_FORMAT)
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }

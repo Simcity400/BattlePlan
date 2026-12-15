@@ -76,7 +76,7 @@ fn event_feed_history_seeds_sequence_generation_and_counts_from_retained_rows() 
                 reason: "fixture".into(),
             });
             tables[TableId::Campaign.index()] =
-                TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: id.to_vec() }]));
+                TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: id.to_vec(), start: Default::default() }]));
             let rows = TableRows::EventFeedHistory(vec![row]);
             tables[TableId::EventFeedHistory.index()] = if truncated && hour == first {
                 TableView::Truncated { rows, missing: 1 }
@@ -302,7 +302,7 @@ fn completion_sequence_seed_keeps_finalized_keys_across_reattach_and_branches() 
             reason: "fixture".into(),
         });
         tables[TableId::Campaign.index()] =
-            TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: id.to_vec() }]));
+            TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: id.to_vec(), start: Default::default() }]));
         tables[TableId::OperationCompletions.index()] =
             TableView::Complete(TableRows::OperationCompletions(vec![
                 OperationCompletionRow {
@@ -382,6 +382,7 @@ fn resumed_politics_epoch_includes_observed_rows_when_coverage_is_unavailable() 
     tables[TableId::Campaign.index()] =
         TableView::Complete(TableRows::Campaign(vec![CampaignRow {
             id: b"politics-history".to_vec(),
+            start: Default::default(),
         }]));
     tables[TableId::CountryPowerChanges.index()] =
         TableView::Complete(TableRows::CountryPowerChanges(vec![
@@ -482,6 +483,7 @@ fn naval_sequence_prepares_every_retained_branch_before_resuming_same_process() 
                             }]),
                             TableId::Campaign => TableRows::Campaign(vec![CampaignRow {
                                 id: campaign.as_bytes().to_vec(),
+                                start: Default::default(),
                             }]),
                             TableId::NavalResultSources => {
                                 TableRows::NavalResultSources(if hour == *first {
@@ -598,6 +600,7 @@ fn market_and_other_event_ledger_sequences_restore_all_retained_prefixes_before_
                                     }]),
                                     TableId::Campaign => TableRows::Campaign(vec![CampaignRow {
                                         id: campaign.as_bytes().to_vec(),
+                                        start: Default::default(),
                                     }]),
                                     TableId::AirLossEvents if hour == first => {
                                         TableRows::AirLossEvents(vec![AirLossEventRow {
@@ -701,6 +704,7 @@ fn market_and_other_event_ledger_sequences_restore_all_retained_prefixes_before_
             campaign_id: Default::default(),
             speed: 0,
             tick_busy: 0,
+            start: None,
         })
     };
     for hour in [6, 7] {
@@ -834,6 +838,7 @@ fn the_history_load_leaves_no_thread_it_started_running() {
     tables[TableId::Campaign.index()] =
         TableView::Complete(TableRows::Campaign(vec![CampaignRow {
             id: campaign.into(),
+            start: Default::default(),
         }]));
     let frame = DecodedFrame {
         branch: 1,

@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
@@ -20,12 +19,13 @@ pub const NO_NETWORK: &str = "No intel network at this hour";
 pub const NOT_READ: &str = "Intel networks were not read for this pair at this hour";
 const UNPLACED_WHY: &str = "Some intel networks could not be placed on a country at this hour";
 const NEGATIVE_WHY: &str = "This intel network reading is below zero, so it is not shown";
+const NONE_COVERED: &str = "The network covers none of these states, so it has no mean strength";
 
-const PERCENT_SCALE: u8 = 3;
+const STRENGTH_SCALE: u8 = 5;
 
 pub static COVERAGE: Descriptor = Descriptor {
     name: "intelligence.coverage",
-    version: 1,
+    version: 2,
     title: "Intel network coverage",
     shape: Shape::Table,
     key: "A held country's canonical slot (from) for its coverage row, or from>to for a witnessed directed intel network between distinct held slots",
@@ -34,9 +34,9 @@ pub static COVERAGE: Descriptor = Descriptor {
         ColumnSpec::new(COL_TO, CellKind::Value, "The target country's canonical holder slot on a network pair row; empty on an owner coverage row").label("Target"),
         ColumnSpec::new(COL_COVERED_CONTROLLED, CellKind::Value, "Controlled states of the target covered by the owner's intel network; on an owner coverage row, not applicable when the summaries were read whole and not recorded naming why when read only in part").label("Controlled States"),
         ColumnSpec::new(COL_COVERED_CORE, CellKind::Value, "Core states of the target covered by the owner's intel network").label("Core States"),
-        ColumnSpec::new(COL_STRENGTH_CONTROLLED, CellKind::Value, "Sum of intel network strength across the target's controlled states, in percent (fixed5 scaled to percentage points)").label("Controlled Strength").unit("%").decimals(PERCENT_SCALE),
-        ColumnSpec::new(COL_STRENGTH_CORE, CellKind::Value, "Sum of intel network strength across the target's core states, in percent (fixed5 scaled to percentage points)").label("Core Strength").unit("%").decimals(PERCENT_SCALE),
-        ColumnSpec::new(COL_STRONGEST, CellKind::Value, "Strongest single state intel network strength in the target, in percent (fixed5 scaled to percentage points)").label("Strongest State").unit("%").decimals(PERCENT_SCALE),
+        ColumnSpec::new(COL_STRENGTH_CONTROLLED, CellKind::Value, "Mean intel network strength over the target's covered controlled states, in percent: the game's strength sum (a strength of 0 to 100 a state, fixed5) over the covered-state count, rounded half away from zero at five decimals; not applicable when no state is covered, not recorded when the count or sum is").label("Controlled Strength").unit("%").decimals(STRENGTH_SCALE),
+        ColumnSpec::new(COL_STRENGTH_CORE, CellKind::Value, "Mean intel network strength over the target's covered core states, in percent, as controlled strength is").label("Core Strength").unit("%").decimals(STRENGTH_SCALE),
+        ColumnSpec::new(COL_STRONGEST, CellKind::Value, "The strongest single state's intel network strength in the target, in percent (the game's 0 to 100, fixed5)").label("Strongest State").unit("%").decimals(STRENGTH_SCALE),
     ],
     cadence: Cadence::Hourly,
     content: false,
@@ -95,11 +95,20 @@ fn non_negative_percent(raw: Option<i64>) -> Cell {
     match raw {
         Some(v) if v < 0 => Cell::Value(Value::NotRecorded(reason(NEGATIVE_WHY))),
         Some(0) => Cell::Value(Value::Zero),
-        Some(v) => match Fixed::from_i64(v, PERCENT_SCALE) {
+        Some(v) => match Fixed::from_i64(v, STRENGTH_SCALE) {
             Ok(f) => Cell::Value(Value::known(f)),
             Err(_) => Cell::Value(Value::NotRecorded(reason("Intel network strength is out of range"))),
         },
         None => Cell::Value(Value::NotRecorded(reason(NOT_READ))),
+    }
+}
+
+fn mean_strength(sum: Option<i64>, covered: Option<i64>) -> Cell {
+    match (sum, covered) {
+        (Some(sum), Some(covered)) if sum < 0 || covered < 0 => Cell::Value(Value::NotRecorded(reason(NEGATIVE_WHY))),
+        (Some(_), Some(0)) => Cell::Value(Value::NotApplicable(reason(NONE_COVERED))),
+        (Some(sum), Some(covered)) => non_negative_percent(Some((sum + covered / 2) / covered)),
+        _ => Cell::Value(Value::NotRecorded(reason(NOT_READ))),
     }
 }
 
@@ -159,15 +168,16 @@ impl CoverageFold {
         linked.or_else(|| holding.slots_of_id(raw).find(|&s| holding.held(s)))
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.keys.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn update_links(&mut self, links_in: &In<'_>) -> bool {
@@ -225,10 +235,10 @@ impl CoverageFold {
             ReadKind::Complete
         } else {
             let why = input.refusal();
-            if why.contains("read only in part") {
-                ReadKind::Truncated(why)
+            if input.in_part() {
+                ReadKind::Truncated(why.to_string())
             } else {
-                ReadKind::Missing(why)
+                ReadKind::Missing(why.to_string())
             }
         };
         if matches!(next_kind, ReadKind::Missing(_)) {
@@ -303,8 +313,8 @@ impl CoverageFold {
                 count(Some(i64::from(to)), None, None),
                 non_negative_count(raw.covered_controlled),
                 non_negative_count(raw.covered_core),
-                non_negative_percent(raw.strength_controlled),
-                non_negative_percent(raw.strength_core),
+                mean_strength(raw.strength_controlled, raw.covered_controlled),
+                mean_strength(raw.strength_core, raw.covered_core),
                 non_negative_percent(raw.strongest),
             ];
             self.shown.set(id, RowKey::new(format!("{from}>{to}")), cells);
@@ -357,7 +367,7 @@ impl Fold for CoverageFold {
         self.seen_holding = u64::MAX;
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = Some(why.to_owned());
     }
 

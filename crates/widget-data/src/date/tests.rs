@@ -41,6 +41,8 @@ fn the_days_twenty_fourth_hour_reads_midnight_of_the_next_day() {
     assert_eq!(format_hour_span(hour(1941, 9, 10, 22), midnight), "10 Sep 1941 · 22:00 to 11 Sep 1941 · 00:00");
     assert_eq!(format_date_time(hour(1941, 12, 31, 24)), "1 Jan 1942 · 00:00");
     assert_eq!(format_date_time(hour(1941, 9, 11, 1)), "11 Sep 1941 · 01:00");
+    assert!(same_day(midnight, hour(1941, 9, 11, 1)) && !same_day(midnight, hour(1941, 9, 10, 22)), "two hours are one day exactly when their days print alike");
+    assert!(same_day(1234, 1234) && !same_day(1234, 1235) && !same_day(1234, midnight), "an hour before the calendar is its own day");
 }
 
 #[test]
@@ -80,8 +82,6 @@ fn ranges_spans_chips_ticks_and_the_transport_date() {
     let date = game_date(start).unwrap();
     assert_eq!(day_tick(date, false), "12 Mar");
     assert_eq!(day_tick(date, true), "12 Mar 1941");
-    assert_eq!(jump_label(start), "Jump to 12 Mar 1941");
-    assert_eq!(jump_label(7), "Jump to hour 7");
     assert_eq!(month_name(13), "");
     assert_eq!(month_name(0), "");
     assert_eq!(month_tick(0, Some(1941)), None);

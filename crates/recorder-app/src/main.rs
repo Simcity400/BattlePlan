@@ -151,6 +151,9 @@ impl App {
     }
 
     fn open(&mut self, event_loop: &ActiveEventLoop, anchor: Option<panel::Area>, prompted: bool, activate: bool) {
+        if activate {
+            self.alerts.touched();
+        }
         match panel::reopen(self.panel.is_some(), self.visible()) {
             Reopen::Focus => {
                 if activate && let Some(window) = &self.window {
@@ -194,6 +197,9 @@ impl App {
 
     fn alert_open(&mut self, event_loop: &ActiveEventLoop) {
         if !self.visible() {
+            if self.latest.phase == snapshot::Phase::Saved && let Some(model) = &mut self.kept {
+                model.view = model::View::Main;
+            }
             self.open(event_loop, None, false, false);
             self.alerts.opened_by_alert();
         }
@@ -363,6 +369,7 @@ impl App {
             effects.extend(shown.model.act(model::Act::PromptSeen, revision));
             self.alerts.touched();
         }
+        let view_changed = escape || !out.acts.is_empty();
         for act in out.acts {
             effects.extend(shown.model.act(act, revision));
         }
@@ -378,7 +385,7 @@ impl App {
         if let Some(delay) = delay.filter(|delay| !delay.is_zero()) {
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay));
         }
-        let changed = !effects.is_empty();
+        let changed = view_changed || !effects.is_empty();
         if resized.is_some() {
             self.place(event_loop);
         }
@@ -450,6 +457,11 @@ impl ApplicationHandler<AppEvent> for App {
                 self.list();
                 self.redraw();
             }
+            AppEvent::ShowSaved(path) => {
+                if !self.visible() && !self.state.closing && self.alerts.saved(&self.latest, path, panel::exclusive_fullscreen()) {
+                    self.alert_open(event_loop);
+                }
+            }
             AppEvent::Recordings => {
                 if let Some(model) = self.model() {
                     model.recordings_changed();
@@ -519,6 +531,11 @@ impl ApplicationHandler<AppEvent> for App {
                     && window.window.id() == event.window_id
                 {
                     window.access(event.window_event);
+                }
+            }
+            AppEvent::Fonts => {
+                if let Some(window) = &self.window {
+                    window.refont();
                 }
             }
             AppEvent::Exit => {

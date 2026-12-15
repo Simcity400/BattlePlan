@@ -1,12 +1,11 @@
-use dataset::rows::{holders, reason};
+use dataset::rows::{holders, label, reason};
 use dataset::{NAME, State};
-use views::common::COUNTRY;
+use views::common::{COUNTRY, banked_days};
 use views::series::LABELS;
 use views::{Beside, Choices, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
 use widget_data::date::format_day;
-use widget_data::format::{FormatOptions, format_value};
 use widget_data::model::{Cell, Valid};
-use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
 use widget_models::meter::{MeterBuilder, MeterModel, Who};
 
 use crate::slots::{
@@ -76,20 +75,9 @@ fn whole(cell: &Cell) -> Option<i64> {
     cell.value().and_then(Value::measured).and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
-fn saved_note(banked: &Value) -> Option<TextValue> {
-    let fixed = banked.measured()?;
-    if fixed.is_negative() {
-        return None;
-    }
-    let fmt = Format::Number(NumberFormat::new(2));
-    let drawn = format_value(banked, &fmt, &FormatOptions::default()).ok()?.drawn;
-    Some(known(&format!("{drawn} Days Saved")))
-}
-
 fn days_note(days: &Value) -> TextValue {
     match days.measured().and_then(|f| i64::try_from(f.trunc()).ok()) {
-        Some(1) => known("1 Day Left"),
-        Some(n) => known(&format!("{n} Days Left")),
+        Some(n) => known(&format!("{} Left", widget_data::format::counted(n, "Day", "Days"))),
         None => TextValue::NotRecorded(days.reason().cloned().unwrap_or_else(|| reason(DAYS_LEFT_NOT_RECORDED))),
     }
 }
@@ -136,7 +124,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     slot_rows.sort_by_key(|(index, key, _)| (*index, *key));
 
     let mut b = MeterBuilder::new(hour, "Progress", Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS));
-    b.pictures().max_label("Complete").note_label("Estimate");
+    b.pictures().max_label("Complete").note_label("Time");
 
     let mut researching = 0usize;
     let mut oldest_read: Option<i32> = None;
@@ -150,7 +138,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         }
     }
     let total = slot_rows.len();
-    let slots_text = format!("{researching} Of {total} {}", if total == 1 { "Slot" } else { "Slots" });
+    let slots_text = format!("{researching} Of {}", widget_data::format::counted(total, "Slot", "Slots"));
     let mut section = b.section("researching", known("Researching")).count(known(&slots_text));
     let mut caption_parts: Vec<String> = Vec::new();
     if let Some(oldest) = oldest_read
@@ -163,12 +151,15 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     }
     if !caption_parts.is_empty() {
         section = section.caption(known(&caption_parts.join(" \u{00b7} ")));
+    } else if total > 0 && researching == total && slot_rows.iter().all(|(_, _, cells)| cells[c.banked].value().is_some_and(Value::is_zero)) {
+        section = section.caption(banked_days(Some(&Value::Zero)));
     }
     let _ = section;
 
     let hundred = Value::known(Fixed::integer(100));
     for (index, key, cells) in slot_rows {
-        let slot_label = known(&format!("Slot {}", index + 1));
+        let slot = format!("Slot {}", index + 1);
+        let banked = cells[c.banked].value();
         match cells[c.status].text() {
             Some(TextValue::Known(t)) if t.as_str() == STATUS_RESEARCHING => {
                 let name = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Technology name was not recorded")));
@@ -176,31 +167,36 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 if let Cell::Art(art) = &cells[c.art] {
                     who = who.art(art.clone());
                 }
-                let sub = match c.folder_name.and_then(|col| cells[col].text()).and_then(TextValue::text) {
-                    Some(folder) => known(&format!("Slot {} \u{00b7} {}", index + 1, folder.as_str())),
-                    None => slot_label,
-                };
                 let progress = cells[c.progress].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(PROGRESS_NOT_RECORDED)));
                 let days = cells[c.days_left].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(DAYS_LEFT_NOT_RECORDED)));
-                b.meter(key, who, progress, hundred.clone()).sub(sub).note(days_note(&days)).detail(crate::detail::slot::DETAIL);
+                let meter = b.meter(key, who, progress, hundred.clone()).note(days_note(&days));
+                let folder = c.folder_name.and_then(|col| cells[col].text());
+                let saved = banked_days(banked);
+                if let Some(amount) = saved.text().filter(|_| banked.and_then(Value::exact).is_some_and(|v| v > Fixed::ZERO)) {
+                    let meter = meter.sub(known(&format!("{slot} · {}", amount.as_str())));
+                    if let Some(folder) = folder {
+                        meter.fact("Folder", folder.clone());
+                    }
+                } else {
+                    let sub = match folder.and_then(TextValue::text) {
+                        Some(folder) => known(&format!("{slot} · {}", folder.as_str())),
+                        None => known(&slot),
+                    };
+                    meter.sub(sub).fact("Reserve", saved);
+                }
             }
             Some(TextValue::Known(t)) if t.as_str() == STATUS_IDLE => {
                 let who = Who::new(known(STATUS_IDLE));
-                let na = Value::NotApplicable(reason(IDLE_NOT_APPLICABLE));
-                let meter = b.meter(key, who, na.clone(), na).sub(slot_label);
-                if let Some(banked) = cells[c.banked].value()
-                    && let Some(note) = saved_note(banked)
-                {
-                    meter.note(note);
-                }
+                let na = Value::NotApplicable(label(IDLE_NOT_APPLICABLE));
+                b.meter(key, who, na.clone(), na).sub(known(&slot)).note(banked_days(banked));
             }
             Some(TextValue::NotRecorded(why)) => {
                 let who = Who::new(TextValue::NotRecorded(why.clone()));
-                b.meter(key, who, Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone())).sub(slot_label);
+                b.meter(key, who, Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone())).sub(known(&slot));
             }
             _ => {
                 let why = reason("This research slot's status was not recorded");
-                b.meter(key, Who::new(TextValue::NotRecorded(why.clone())), Value::NotRecorded(why.clone()), Value::NotRecorded(why)).sub(slot_label);
+                b.meter(key, Who::new(TextValue::NotRecorded(why.clone())), Value::NotRecorded(why.clone()), Value::NotRecorded(why)).sub(known(&slot));
             }
         }
     }
@@ -278,14 +274,14 @@ mod tests {
         assert_eq!(m0.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay Mk I"));
         assert_eq!(m0.rows.cell(1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Slot 1 \u{00b7} Optics"));
         assert_eq!(m0.rows.cell(1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Days Left"));
-        assert_eq!(m0.rows.cell(1, action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::detail::slot::DETAIL));
         assert_eq!(m0.rows.cell(2, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Idle"));
-        assert_eq!(m0.rows.cell(2, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("12.5 Days Saved"));
+        assert_eq!(m0.rows.cell(2, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("12.5 Days Banked"));
         assert_eq!(m0.rows.cell(2, action_col), &Cell::Empty);
 
         let filtered = project_with(Some("KQA"), vec!["zz_optics_folder"], start).unwrap();
         let f_keys: Vec<&str> = filtered.rows.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(f_keys, ["researching", "KQA#0/s/0"]);
+        assert_eq!(filtered.rows.cell(0, caption_col).text().and_then(TextValue::text).map(Text::as_str), Some("0 Days Banked"), "the common zero reserve is visible once for a busy set of slots");
         let filtered_other = project_with(Some("KQA"), vec!["zz_chassis_folder"], start).unwrap();
         assert_eq!(filtered_other.rows.len(), 1);
         assert!(project_with(Some("KQA"), vec!["zz_nonexistent"], start).unwrap_err() == views::choices::chosen_gone(&FOLDERS_OPTION, true), "folders the recording lacks are gone, with the folder chooser");
@@ -294,5 +290,9 @@ mod tests {
         let row0 = m24.rows.position(&RowKey::from("KQA#0/s/0")).unwrap();
         assert_eq!(m24.rows.cell(row0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Days Left"), "a read the collector carried unchanged past a day still stands, so its days left have not moved");
         assert!(m24.rows.cell(0, caption_col).text().and_then(TextValue::text).is_some_and(|t| t.as_str().starts_with("As of ")));
+
+        let m25 = project_at(Some("KQA"), start + 25).unwrap();
+        assert_eq!(m25.rows.cell(row0, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Slot 1 · 2.5 Days Banked"));
+        assert_eq!(m25.rows.cell(row0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 Day Left"));
     }
 }

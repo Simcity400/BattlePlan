@@ -193,15 +193,20 @@ pub struct RectStyle {
     pub stroke: Option<Stroke>,
     pub radius: f32,
     pub corners: Corners,
+    pub grain: bool,
 }
 
 impl RectStyle {
     pub fn fill(color: Color) -> Self {
-        Self { fill: Paint::Solid(color), stroke: None, radius: 0.0, corners: Corners::ROUND }
+        Self::paint(Paint::Solid(color))
     }
 
     pub fn paint(fill: Paint) -> Self {
-        Self { fill, stroke: None, radius: 0.0, corners: Corners::ROUND }
+        Self { fill, stroke: None, radius: 0.0, corners: Corners::ROUND, grain: false }
+    }
+
+    pub fn grained(self) -> Self {
+        Self { grain: true, ..self }
     }
 
     pub fn radius(self, radius: f32) -> Self {
@@ -229,6 +234,7 @@ pub struct Area {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum AreaPaint {
     Solid(Color),
+    Grained(Color),
     Gradient { top: Color, bottom: Color, y_top: f32, y_bottom: f32 },
 }
 
@@ -298,6 +304,7 @@ pub fn band_ease(u: f32, curvature: f32) -> (f32, f32) {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum BandPaint {
     Solid(Color),
+    Grained(Color),
     Hatch(Hatch),
 }
 
@@ -311,6 +318,10 @@ pub struct BandStyle {
 impl BandStyle {
     pub fn solid(color: Color) -> Self {
         Self { paint: BandPaint::Solid(color), curvature: 0.0, tiled: false }
+    }
+
+    pub fn grained(color: Color) -> Self {
+        Self { paint: BandPaint::Grained(color), curvature: 0.0, tiled: false }
     }
 
     pub fn hatch(hatch: Hatch) -> Self {
@@ -331,6 +342,31 @@ pub const HATCH_STEPS_PER_PX: f32 = 16.0;
 pub fn pack_hatch(pitch: f32, width: f32) -> f32 {
     let q = |v: f32| (v * HATCH_STEPS_PER_PX).round().clamp(0.0, 255.0);
     q(pitch) * 256.0 + q(width)
+}
+
+const JOINT_STYLES: usize = 32;
+const JOINT_SLOP: f32 = 1.0 / 64.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct JointStyle {
+    color: u32,
+    stroke: [u32; 3],
+    flags: u8,
+    clip: u16,
+    slot: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Joint {
+    style: JointStyle,
+    end: Point,
+    at: usize,
+    dir: (f32, f32),
+}
+
+fn joint_code((dx, dy): (f32, f32)) -> u32 {
+    let turn = (dy.atan2(dx) + std::f32::consts::PI) / std::f32::consts::TAU;
+    1 + (turn.clamp(0.0, 1.0) * 65534.0).round() as u32
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -389,10 +425,17 @@ pub(crate) struct Owner {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum MarkKind {
+    Shape,
+    Text,
+    Number,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct BuiltMark {
     pub key: Key,
     pub slot: u16,
-    pub text: bool,
+    pub kind: MarkKind,
     pub start: u32,
     pub len: u32,
     pub owner: Option<Owner>,
@@ -635,6 +678,7 @@ pub struct SceneBuilder {
     committed_uses: Vec<Key>,
     verified: usize,
     broken: bool,
+    joints: Vec<Joint>,
 }
 
 impl SceneBuilder {
@@ -1017,6 +1061,7 @@ impl SceneBuilder {
         assert!(self.open.is_none(), "scene groups do not nest");
         assert!(self.join.is_none(), "a scene group cannot open inside an open joined mark");
         self.loose = false;
+        self.joints.clear();
         let duplicate = self.pending.contains_key(&key);
         let clips = self.build.clips.len();
         let context = self.context();
@@ -1089,6 +1134,7 @@ impl SceneBuilder {
         assert!(self.join.is_none(), "a scene group cannot close with a joined mark open inside it");
         let open = self.open.take().expect("end_group without an open group");
         self.pick = open.entry;
+        self.joints.clear();
         if open.fault {
             self.discard(&open);
         } else {
@@ -1125,6 +1171,7 @@ impl SceneBuilder {
             self.mark_keys.remove(&m.key);
         }
         b.records.truncate(at.records as usize);
+        self.joints.retain(|j| j.at < at.records as usize);
         b.hits.truncate(at.hits as usize);
         for n in b.nodes.drain(at.nodes as usize..) {
             self.node_keys.remove(&n.node.key);
@@ -1255,6 +1302,7 @@ impl SceneBuilder {
         self.bodies = 0;
         self.verified = 0;
         self.broken = false;
+        self.joints.clear();
         self.epoch = self.epoch.wrapping_add(1);
         self.build_epoch = self.epoch;
     }
@@ -1303,32 +1351,32 @@ impl SceneBuilder {
     }
 
     fn begin(&mut self, key: Key) {
-        self.begin_mark(key, false, None);
+        self.begin_mark(key, MarkKind::Shape, None);
     }
 
-    fn begin_mark(&mut self, key: Key, text: bool, laid: Option<Rect>) {
+    fn begin_mark(&mut self, key: Key, kind: MarkKind, laid: Option<Rect>) {
         self.skipping = true;
         self.item();
         if self.admit(None).is_none() || !self.join_member(key) {
             return;
         }
-        let (key, text) = match &mut self.join {
+        let (key, kind) = match &mut self.join {
             Some(j) if j.started => {
                 self.skipping = false;
                 return;
             }
             Some(j) => {
                 j.started = true;
-                (j.key, true)
+                (j.key, MarkKind::Text)
             }
-            None => (key, text),
+            None => (key, kind),
         };
         if !self.claim_mark(key) {
             self.fault(FaultKind::DuplicateMark, key);
             return;
         }
         self.skipping = false;
-        self.build.marks.push(BuiltMark { key, slot: self.pick.slot.id as u16, text, start: self.build.records.len() as u32, len: 0, owner: self.owner, laid });
+        self.build.marks.push(BuiltMark { key, slot: self.pick.slot.id as u16, kind, start: self.build.records.len() as u32, len: 0, owner: self.owner, laid });
     }
 
     fn push(&mut self, mut r: Record) {
@@ -1353,6 +1401,9 @@ impl SceneBuilder {
         let (a, f, two) = Self::two(t.to.to_array(), t.from.to_array());
         let stroke = style.stroke.unwrap_or(Stroke { width: 0.0, color: Color::TRANSPARENT });
         let mut r = Record { a, f, kind: kind::RECT, flags: two | style.corners.0, ..Record::default() };
+        if style.grain {
+            r.flags |= flag::GRAIN;
+        }
         r.b = [style.radius, stroke.width, 0.0, 0.0];
         match style.fill {
             Paint::Solid(c) => {
@@ -1403,8 +1454,16 @@ impl SceneBuilder {
     }
 
     pub fn text(&mut self, key: Key, origin: impl Into<Tween<Point>>, text: &ShapedText, color: Color) {
-        let o = origin.into();
-        self.begin_mark(key, true, laid_box(text));
+        self.text_inner(key, origin.into(), text, color, 0);
+    }
+
+    pub fn sliding_text(&mut self, key: Key, origin: Point, text: &ShapedText, color: Color) {
+        self.text_inner(key, origin.into(), text, color, flag::HORIZONTAL_SUBPIXEL);
+    }
+
+    fn text_inner(&mut self, key: Key, o: Tween<Point>, text: &ShapedText, color: Color, flags: u8) {
+        let kind = if text.number && text.pills.is_empty() { MarkKind::Number } else { MarkKind::Text };
+        self.begin_mark(key, kind, laid_box(text));
         let faded = |c: Color| Color::rgba(c.r(), c.g(), c.b(), ((u16::from(c.a()) * u16::from(color.a()) + 127) / 255) as u8);
         for pill in &text.pills {
             let Some(g) = text.glyphs.get(pill.first as usize).filter(|_| pill.first < pill.end && pill.end as usize <= text.glyphs.len()) else { continue };
@@ -1418,7 +1477,7 @@ impl SceneBuilder {
             let (dx, dy) = (g.x as f32, g.y as f32);
             let (a, f, two) = Self::two([o.to.x, o.to.y, dx, dy], [o.from.x, o.from.y, dx, dy]);
             let ink = text.pills.iter().find(|p| (p.first as usize..p.end as usize).contains(&i)).map_or(color, |p| faded(p.ink));
-            self.push(Record { a, f, kind: kind::GLYPH, flags: two, color: ink.0, color2: g.id.0, ..Record::default() });
+            self.push(Record { a, f, kind: kind::GLYPH, flags: two | flags, color: ink.0, color2: g.id.0, ..Record::default() });
         }
     }
 
@@ -1447,7 +1506,7 @@ impl SceneBuilder {
         self.begin(key);
         let (a, f, two) =
             Self::two([t.to.0.x, t.to.0.y, t.to.1.x, t.to.1.y], [t.from.0.x, t.from.0.y, t.from.1.x, t.from.1.y]);
-        self.push(Record { a, f, b: [width * 0.5, 0.0, 0.0, 0.0], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
+        self.push_capsule(Record { a, f, b: [width * 0.5, 0.0, 0.0, 0.0], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
     }
 
     pub fn dashed(&mut self, key: Key, ends: impl Into<Tween<(Point, Point)>>, width: f32, color: Color, dash: (f32, f32), phase: f32) {
@@ -1455,7 +1514,35 @@ impl SceneBuilder {
         self.begin(key);
         let (a, f, two) =
             Self::two([t.to.0.x, t.to.0.y, t.to.1.x, t.to.1.y], [t.from.0.x, t.from.0.y, t.from.1.x, t.from.1.y]);
-        self.push(Record { a, f, b: [width * 0.5, dash.0.max(0.0), dash.1.max(0.0), phase], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
+        self.push_capsule(Record { a, f, b: [width * 0.5, dash.0.max(0.0), dash.1.max(0.0), phase], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
+    }
+
+    fn push_capsule(&mut self, mut r: Record) {
+        let at = self.build.records.len();
+        let (dx, dy) = (r.a[2] - r.a[0], r.a[3] - r.a[1]);
+        if self.skipping || (dx == 0.0 && dy == 0.0) {
+            self.push(r);
+            return;
+        }
+        let style = JointStyle { color: r.color, stroke: [r.b[0].to_bits(), r.b[1].to_bits(), r.b[2].to_bits()], flags: r.flags, clip: self.pick.clip.id as u16, slot: self.pick.slot.id as u16 };
+        let (from, to, out) = (Point::new(r.a[0], r.a[1]), Point::new(r.a[2], r.a[3]), (dx, dy));
+        let held = self.joints.iter().position(|j| j.style == style);
+        if let Some(j) = held.map(|i| self.joints[i]).filter(|j| (j.end.x - from.x).abs() < JOINT_SLOP && (j.end.y - from.y).abs() < JOINT_SLOP)
+            && let Some(p) = self.build.records.get_mut(j.at).filter(|p| p.kind == kind::CAPSULE && p.color == r.color)
+        {
+            r.color2 = joint_code(j.dir);
+            p.color2 = (p.color2 & 0xffff) | joint_code(out) << 16;
+        }
+        self.push(r);
+        let joint = Joint { style, end: to, at, dir: out };
+        match held {
+            Some(i) => self.joints[i] = joint,
+            None if self.joints.len() < JOINT_STYLES => self.joints.push(joint),
+            None => {
+                self.joints.remove(0);
+                self.joints.push(joint);
+            }
+        }
     }
 
     pub fn area(&mut self, key: Key, area: impl Into<Tween<Area>>, paint: &AreaPaint) {
@@ -1477,9 +1564,12 @@ impl SceneBuilder {
         let (a, f, two) = Self::two(arr(t.to), arr(t.from));
         let mut r = Record { a, f, kind: kind::TRAPEZOID, flags: two | extra, ..Record::default() };
         match *paint {
-            AreaPaint::Solid(c) => {
+            AreaPaint::Solid(c) | AreaPaint::Grained(c) => {
                 r.color = c.0;
                 r.b = [t.to.bottom, 0.0, 0.0, 0.0];
+                if matches!(paint, AreaPaint::Grained(_)) {
+                    r.flags |= flag::GRAIN;
+                }
             }
             AreaPaint::Gradient { top, bottom, y_top, y_bottom } => {
                 r.color = top.0;
@@ -1510,6 +1600,10 @@ impl SceneBuilder {
         r.b = [x.0, x.1, style.curvature.max(0.0), 0.0];
         match style.paint {
             BandPaint::Solid(c) => r.color = c.0,
+            BandPaint::Grained(c) => {
+                r.color = c.0;
+                r.flags |= flag::GRAIN;
+            }
             BandPaint::Hatch(h) => {
                 r.color = h.line.0;
                 r.color2 = h.ground.0;
@@ -1521,10 +1615,20 @@ impl SceneBuilder {
     }
 
     pub fn sector(&mut self, key: Key, center: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>, gap: f32, color: Color) {
-        let t = angles.into();
         self.begin(key);
+        self.push(Self::sector_record(center, radii, angles.into(), gap, color));
+    }
+
+    pub fn grained_sector(&mut self, key: Key, center: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>, gap: f32, color: Color) {
+        self.begin(key);
+        let mut record = Self::sector_record(center, radii, angles.into(), gap, color);
+        record.flags |= flag::GRAIN;
+        self.push(record);
+    }
+
+    fn sector_record(center: Point, radii: (f32, f32), t: Tween<(f32, f32)>, gap: f32, color: Color) -> Record {
         let (a, f, two) = Self::two([radii.0, radii.1, t.to.0, t.to.1], [radii.0, radii.1, t.from.0, t.from.1]);
-        self.push(Record { a, f, b: [center.x, center.y, gap, 0.0], kind: kind::SECTOR, flags: two, color: color.0, ..Record::default() });
+        Record { a, f, b: [center.x, center.y, gap, 0.0], kind: kind::SECTOR, flags: two, color: color.0, ..Record::default() }
     }
 
     pub fn turning_arc(&mut self, key: Key, center: Point, radii: (f32, f32), sweep: f32, turn: f32, color: Color) {
@@ -1581,6 +1685,10 @@ impl SceneBuilder {
     }
 
     pub fn glass_surface(&mut self, key: Key, rect: Rect, material: &scene_style::Material) {
+        self.glass_surface_on(key, rect, material, GlassSource::Live);
+    }
+
+    pub fn glass_surface_on(&mut self, key: Key, rect: Rect, material: &scene_style::Material, source: GlassSource) {
         for (i, s) in material.shadow.iter().enumerate() {
             if s.colour.alpha > 0.0 {
                 self.shadow(key.child(("shadow", i)), rect, material.radius, &Shadow { dx: s.x, dy: s.y, blur: s.blur, spread: s.spread, color: s.colour.into() });
@@ -1590,7 +1698,7 @@ impl SceneBuilder {
         let packed = crate::record::glass::pack(material.window, material.rim, material.solid, material.grain);
         self.push(Record {
             a: rect.to_array(),
-            f: [f32::from_bits(Color::from(material.highlight).0), f32::from_bits(Color::from(material.edge).0), 1.0, material.blur.max(0.0)],
+            f: [f32::from_bits(Color::from(material.highlight).0), f32::from_bits(Color::from(material.edge).0), f32::from(source == GlassSource::Live), material.blur.max(0.0)],
             b: [material.radius, material.edge_width, material.saturation, f32::from_bits(packed)],
             kind: kind::GLASS,
             color: Color::from(material.tint).0,

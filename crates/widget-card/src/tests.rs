@@ -333,12 +333,12 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
         let h = hero_of(&d.layout, "div");
         if value == Shown::Missing {
             assert!(!digits(&h.drawn.spoken.printed), "{what}: printed {}", h.drawn.spoken.printed);
-            assert!(h.drawn.spoken.spoken.contains("Not recorded") && !h.drawn.spoken.spoken.contains("Not recorded at this hour"), "{what}: {}", h.drawn.spoken.spoken);
+            assert!(!h.drawn.spoken.spoken.contains('\u{2014}') && !h.drawn.spoken.spoken.to_lowercase().contains("not recorded"), "{what}: {}", h.drawn.spoken.spoken);
         }
         if change != Some(Shown::Exact) {
             let wedges = h.drawn.marks.iter().filter(|mk| matches!(mk, crate::Mark::Wedge { .. })).count();
             assert_eq!(wedges, 0, "{what}: no triangle for a change that is not a figure");
-            let signed = h.drawn.marks.iter().any(|mk| matches!(mk, crate::Mark::Text { text, .. } if text.glyphs.iter().any(|g| g.id.0 == u32::from('+') || g.id.0 == u32::from('\u{2212}'))));
+            let signed = h.drawn.marks.iter().any(|mk| matches!(mk, crate::Mark::Text { text, .. } if text.glyphs.first().is_some_and(|g| g.id.0 == u32::from('+') || g.id.0 == u32::from('\u{2212}'))));
             assert!(!signed, "{what}: no signed figure is drawn");
         }
     }
@@ -402,10 +402,10 @@ fn a_missing_figure_is_a_dash_in_the_drawing_and_keeps_its_typed_reason_in_the_t
     let m = glance([unread(), known(1), known(2)], [known(400), known(1), known(2)]);
     let d = draw(&kit, &m, 640.0, 400.0);
     let h = hero_of(&d.layout, "div");
-    assert!(h.drawn.marks.iter().any(|mk| matches!(mk, crate::Mark::Text { text, .. } if text.glyphs.iter().any(|g| g.id.0 == u32::from('\u{2014}')))), "the figure slot carries a dash");
+    assert!(!h.drawn.marks.iter().any(|mk| matches!(mk, crate::Mark::Text { text, .. } if text.glyphs.iter().any(|g| g.id.0 == u32::from('\u{2014}')))), "the figure slot is blank");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Hero(Arc::from("div"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Divisions" && matches!(&r.value, TipValue::NotRecorded(why) if why == "Not recorded at this hour")), "{:?}", tip.rows);
-    assert!(tip.rows.iter().any(|r| r.label == "Change in 30 days" && matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Divisions" && matches!(&r.value, TipValue::NotRecorded)), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Change in 30 days" && matches!(r.value, TipValue::NotRecorded)), "{:?}", tip.rows);
 }
 
 fn drawn_texts(d: &Drawn) -> Vec<String> {
@@ -417,7 +417,7 @@ fn drawn_texts(d: &Drawn) -> Vec<String> {
 }
 
 #[test]
-fn a_card_that_draws_a_dash_keys_it_in_its_foot_and_one_that_draws_none_does_not() {
+fn a_card_draws_a_missing_reading_as_a_dash_and_never_names_it() {
     let kit = Kit::new();
     let missing = |r: &str| TextValue::NotRecorded(reason(r));
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
@@ -435,7 +435,8 @@ fn a_card_that_draws_a_dash_keys_it_in_its_foot_and_one_that_draws_none_does_not
     for (model, w) in [(every.clone(), 640.0), (every, 220.0), (plain_glance(), 640.0), (glance([known(412), known(1), known(2)], [unread(), known(1), known(2)]), 640.0), (listed, 640.0)] {
         let d = draw(&kit, &model, w, 400.0);
         let dashes: Vec<String> = drawn_texts(&d).into_iter().filter(|t| t.contains('\u{2014}')).collect();
-        assert_eq!(!dashes.is_empty(), Card::not_recorded(&model).is_some(), "{w}: a dash the card draws is keyed in its foot as Not Recorded, and a card that draws none keys none: {dashes:?}");
+        let _ = dashes;
+        assert!(drawn_texts(&d).iter().all(|t| !t.contains("Not Recorded")), "{w}: a card draws a missing reading as a dash and never names it as Not Recorded");
     }
 }
 
@@ -478,7 +479,7 @@ fn long_text() -> CardModel {
     b.art_shape(ArtShape::Icon);
     let long = "Ministry of Armaments and War Production of the United Provinces \u{b7} Phase Three \u{b7} Совместная программа \u{b7} 大和帝國 総合計画";
     b.section("held", text(long)).tally(text("3"));
-    b.item("a", text(long)).art(Art::new("idea:a", "MA")).figure("Since", text("Since 12 March 1938, held through three governments"));
+    b.item("a", text(long)).art(Art::new("idea:a", "MA")).figure_led("Since", text("12 March 1938, held through three governments"));
     b.item("b", text("Short name")).sub(text(long)).art(Art::new("idea:b", "SN"));
     b.list("l", Some(text("Traits")), (0..40).map(|i| text(&format!("Trait number {i} of a long list"))).collect(), text("No traits"));
     b.build().unwrap().into_model()
@@ -527,12 +528,12 @@ fn war_goals_keep_their_states_name_a_missing_expiry_and_show_unread_progress_as
     }
     assert_eq!(shown_as(&m, &d.layout, "goal:2", "row figure"), Some(Shown::Missing), "an unrecorded expiry is a named stub, never blank");
     let said = &placed(&d.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "a missing expiry is said as missing, never by its reason: {said}");
+    assert!(said.contains(widget_core::missing::BLANK_VALUE) && !said.contains("expiry was not recorded"), "a missing expiry is said as a dash, never by its reason: {said}");
     assert_eq!(shown_as(&m, &d.layout, "unread", "fill"), Some(Shown::Missing), "progress not read is not zero");
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "fill"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "place"), Some(Shown::Exact));
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("goal:2"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Expiry" && matches!(&r.value, TipValue::NotRecorded(why) if why.contains("expiry"))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Expiry" && matches!(&r.value, TipValue::NotRecorded)), "{:?}", tip.rows);
     assert!(tip.rows.iter().all(|r| r.label != "Place" && r.label != "State"), "a wide row draws its place and state, so its hover card does not repeat them: {:?}", tip.rows);
 }
 
@@ -555,7 +556,65 @@ fn the_size_ladder_moves_the_bar_under_the_name_then_moves_data_lines_and_rates_
     let tip = crate::tooltip(&m, &compressed.layout, &CardTarget::Row(RowKey::from("goal:1"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Place"), "the hover card still gives the place: {:?}", tip.rows);
     let said = &placed(&compressed.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and a missing expiry is still spoken as missing: {said}");
+    assert!(said.contains(widget_core::missing::BLANK_VALUE) && !said.contains("expiry was not recorded"), "and a missing expiry is spoken as a dash, never its reason: {said}");
+    let mut b = CardBuilder::new(HOUR, "Justified", percent());
+    b.item("civil", text("Civil War")).flag(flag("SPR")).sub(text("Spain")).state(StateMark::Ended, text("Used"));
+    b.item("bare", text("Puppet")).flag(flag("COR")).state(StateMark::Running, text("At war"));
+    let targets = b.build().unwrap().into_model();
+    let compressed = draw(&kit, &targets, 260.0, 400.0);
+    assert_eq!(compressed.layout.geo.size, crate::layout::Size::Compressed);
+    assert_eq!(shown_as(&targets, &compressed.layout, "civil", "sub"), Some(Shown::Exact), "a goal keeps the line naming its target, which is part of what the goal is");
+    assert_eq!(placed(&compressed.layout, "civil").slot.height, placed(&compressed.layout, "bare").slot.height, "in the height its row already holds");
+}
+
+#[test]
+fn a_list_of_one_leading_section_draws_no_head_and_its_count_goes_to_the_foot_and_expanded_it_shows_its_notes() {
+    let kit = Kit::new();
+    let day = |year: i32, month: u8| widget_core::date::first_hour_of_month(year, month).unwrap() + 24 * 21;
+    let mut b = CardBuilder::new(day(1942, 1), "Progress", percent());
+    b.section("spirits", text("National Spirits")).tally(text("2"));
+    b.item("a", text("National Recovery")).date(day(1939, 6)).tip(text("The war has left the country in ruins, and rebuilding it will take years of patient work."));
+    b.item("b", text("Carlism")).date(day(1941, 5));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 400.0);
+    assert!(d.layout.placed(&RowKey::from("spirits")).is_none(), "a sole leading section draws no head");
+    assert_eq!(Card::foot(&m, &CardState::default(), &kit.cx()).scope.map(|s| s.text()).as_deref(), Some("2 National Spirits"), "its count goes to the foot");
+    let folded = draw_with(&kit, &kit.cx(), &m, None, &CardState::default().toggled(&RowKey::from("spirits")), Rect::new(0.0, 0.0, 640.0, 400.0));
+    assert!(folded.layout.placed(&RowKey::from("a")).is_some(), "with no head it cannot be folded away");
+    let narrow = (150..=320).step_by(2).map(|w| draw(&kit, &m, w as f32, 400.0)).find(|n| n.layout.geo.date_short).expect("some width keeps only the short date");
+    assert!(narrow.layout.geo.date_w > 0.0, "a list too narrow for the whole date keeps it in a short form");
+    let tip = crate::tooltip(&m, &narrow.layout, &CardTarget::Row(RowKey::from("b"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Date"), "and its hover card gives the whole date: {:?}", tip.rows);
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.item("long", text("Expand the Axis Gold Trade With Our Neighbours"));
+    b.item("short", text("Carlism"));
+    let titles = b.build().unwrap().into_model();
+    let compact = draw(&kit, &titles, 250.0, 300.0);
+    assert_eq!(compact.layout.geo.size, crate::layout::Size::Compressed);
+    assert_eq!(placed(&compact.layout, "long").slot.height, placed(&compact.layout, "short").slot.height, "a compact list keeps every item on one line");
+    let open = draw_with(&kit, &kit.cx(), &m, None, &CardState { every: true, ..CardState::default() }, Rect::new(0.0, 0.0, 640.0, 400.0));
+    assert!(placed(&open.layout, "a").slot.height > placed(&d.layout, "a").slot.height, "an expanded list shows the description under its title");
+    assert_eq!(placed(&open.layout, "b").slot.height, placed(&d.layout, "b").slot.height, "a row without one keeps its height");
+    let tip = crate::tooltip(&m, &open.layout, &CardTarget::Row(RowKey::from("a"))).unwrap();
+    assert!(tip.sub.is_none(), "and its hover card no longer repeats it");
+}
+
+#[test]
+fn a_card_of_four_figures_and_nothing_else_lays_them_two_by_two_when_it_has_the_height() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    for (k, label) in [("rec", "Recorded"), ("play", "Playing"), ("pause", "Paused"), ("count", "Pauses")] {
+        b.hero(k, label, Format::Integer, known(30));
+    }
+    let m = b.build().unwrap().into_model();
+    let rows = |w: f32, h: f32| {
+        let d = draw(&kit, &m, w, h);
+        let mut tops: Vec<i32> = d.layout.head.heroes.iter().map(|h| h.rect.y0 as i32).collect();
+        tops.dedup();
+        tops.len()
+    };
+    assert_eq!(rows(800.0, 260.0), 2, "with room for two rows the four figures sit two by two, not in a thin strip");
+    assert_eq!(rows(800.0, 120.0), 1, "a short card keeps them in one row");
 }
 
 fn focus_card() -> CardModel {
@@ -601,16 +660,42 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     assert!(!placed(&d.layout, "done:1").spoken.spoken.contains("picture not available"));
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("done:1"))).unwrap();
     assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
-    assert!(tip.rows.iter().any(|r| r.label == "Date" && matches!(&r.value, TipValue::NotRecorded(w) if w == "Already complete when first read")), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Date" && matches!(&r.value, TipValue::NotRecorded)), "{:?}", tip.rows);
     let dated = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("done:0"))).unwrap();
     assert_eq!(dated.hour, Some(HOUR - 720), "a row whose date is drawn beside it still gets the card's one fact more: its exact hour");
     let current = placed(&d.layout, "current:armament");
     assert_eq!(current.spoken.printed, "38 days left");
+    assert!(current.said.printed().iter().any(|s| s == "38 days left") && current.said.printed().iter().any(|s| s == "Armament Rationalization"), "a row records every string it draws whole: {:?}", current.said);
+    for p in &d.layout.visible {
+        if let Some(tip) = crate::tooltip(&m, &d.layout, &CardTarget::Row(p.key.clone())) {
+            let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).filter(|v| v != widget_core::missing::BLANK_VALUE).collect();
+            assert!(lines.iter().all(|v| !p.said.printed().contains(v)), "{}'s card repeats nothing its row draws whole: {:?} against {:?}", p.key.as_str(), lines, p.said);
+        }
+    }
     assert!(current.spoken.spoken.contains("45.71%"), "the progress is spoken exactly: {}", current.spoken.spoken);
+
+    let focus = |active: bool| {
+        let mut b = CardBuilder::new(HOUR, "Progress", percent());
+        if active {
+            b.item("current", text("Armament Rationalization and Industrial Reorganisation")).look(crate::model::ItemLook::Lead)
+                .sub(text("Day 32 Of 70 · Due 23 Oct 1941")).meter(known(0), known(1));
+        } else {
+            b.item("current", text("No National Focus")).look(crate::model::ItemLook::Lead).sub(text("3 Days Banked"));
+        }
+        b.section("completed", text("Completed"));
+        b.item("first", text("Charter")).date(HOUR);
+        b.build().unwrap().into_model()
+    };
+    let active = focus(true);
+    let idle = focus(false);
+    let running = draw(&kit, &active, 340.0, 400.0);
+    let between = draw(&kit, &idle, 340.0, running.layout.extent - 1.0);
+    assert_eq!(placed(&running.layout, "completed").slot.top, placed(&between.layout, "completed").slot.top, "choosing a focus never moves the completion history");
+    assert_eq!(shown_as(&idle, &between.layout, "current", "sub"), Some(Shown::Exact));
 }
 
 #[test]
-fn a_dated_row_acts_at_its_own_date_and_a_row_with_a_detail_opens_it() {
+fn only_a_row_with_a_detail_acts_even_on_a_dated_card() {
     let kit = Kit::new();
     let cx = kit.cx();
     let m = focus_card();
@@ -621,18 +706,21 @@ fn a_dated_row_acts_at_its_own_date_and_a_row_with_a_detail_opens_it() {
     let _ = p.key(&cx, Nav::Down, Mods::default(), 2);
     assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("done:0"))));
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 3);
-    assert!(intents.contains(&Intent::Seek { hour: HOUR - 720 }), "{intents:?}");
+    assert!(intents.is_empty(), "a dated row without a popup has no action: {intents:?}");
     let _ = p.key(&cx, Nav::Down, Mods::default(), 4);
     assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("__undated"))), "the heading between is a stop, as it folds its section");
     let _ = p.key(&cx, Nav::Down, Mods::default(), 5);
     assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("done:1"))));
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 6);
-    assert!(intents.is_empty(), "an undated row has no date of its own to act at: {intents:?}");
+    assert!(intents.is_empty(), "an undated row without a popup has no action: {intents:?}");
+    let cued = |p: &widget_core::Panel<Card>, key: &str| p.layout().unwrap().visible.iter().find(|q| q.key == RowKey::from(key)).is_some_and(|q| q.marks.iter().any(|m| matches!(m, crate::draw::Mark::Text { text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>() == widget_core::paint::DRILL_CUE)));
+    assert!(!cued(&p, "done:0"), "a row whose click does nothing shows no cue");
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     b.item("p", text("Project")).detail("project:p");
     let mut p = panel((640.0, 400.0));
     p.set_model(b.build().unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
+    assert!(cued(&p, "p"), "a row whose click opens its popup shows the cue at rest");
     let _ = p.key(&cx, Nav::Home, Mods::default(), 1);
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 2);
     assert!(intents.iter().any(|i| matches!(i, Intent::OpenDetail(open) if &*open.endpoint.0 == "project:p")), "{intents:?}");
@@ -1037,7 +1125,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
         }
         plan.push((g, revision, size, gives, pokes.clone()));
     }
-    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Pin];
+    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Escape];
     (0..plan.len())
         .map(|k| {
             let (g, revision, size, gives, pokes) = &plan[k];
@@ -1049,7 +1137,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
                     3 => Poke::Move(Point::new(size.0 * 0.5, size.1 * 0.4)),
                     4 => Poke::Leave,
                     5 => Poke::Wheel(Point::new(0.0, 60.0)),
-                    _ => Poke::Key(Nav::Pin),
+                    _ => Poke::Key(Nav::Escape),
                 })
                 .collect();
             Step { model: gives.then(|| (v(model_of(g)), next.map(v))), revision: *revision, size: *size, pokes }
@@ -1145,7 +1233,7 @@ proptest! {
             let meters = crate::facts::Meters { model: &m.meters, cols: &d.layout.meter_cols };
             if let crate::RowFacts::Item(item) = crate::compose(&m.rows, &d.layout.cols, i, &meters) {
                 for t in [Some(item.title), item.place, item.figure.map(|f| f.1), item.state.map(|s| s.1)].into_iter().flatten() {
-                    if let Some(r) = crate::facts::text_of(t, "x").reason {
+                    if let TextValue::Partial { reason: r, .. } | TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) = t {
                         prop_assert!(!p.spoken.spoken.contains(r.as_str()), "the reason {} is never spoken: {}", r, p.spoken.spoken);
                     }
                 }
@@ -1207,27 +1295,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let check = card_kit(&kit, &summary, &refused, 0);
     let size = (640.0, 400.0);
     let step = |m: CardModel, next: Option<CardModel>, pokes: Vec<Poke>| Step { model: Some((v(m), next.map(v))), revision: 0, size, pokes };
-    let heroes = |reversed: bool| {
-        let mut b = CardBuilder::new(HOUR, "Level", percent());
-        let mut all = vec![("div", "Divisions", 412), ("mp", "Manpower", 900)];
-        if reversed {
-            all.reverse();
-        }
-        for (k, label, n) in all {
-            b.hero(k, label, Format::Integer, known(n)).change(known(n - 10));
-        }
-        b.build().unwrap().into_model()
-    };
-    let first = heroes(false);
-    let mut probe = panel(size);
-    probe.set_model(v(first.clone()), None);
-    probe.rebuild(&kit.cx(), Fades::NONE);
-    let mp = probe.layout().unwrap().hero_rect("mp").unwrap().centre();
     let shown_in = |p: &Panel<Card>, subject: &str, fact: &str| p.drawn().into_iter().find(|d| &*d.subject == subject && d.fact == fact).map(|d| d.shown);
-    let pinned_mp = |p: &Panel<Card>| match p.tooltip() {
-        Some(t) if t.title == "Manpower" => Ok(()),
-        other => Err(format!("{:?}", other.map(|t| t.title))),
-    };
     let withheld = move |p: &Panel<Card>| match (shown_in(p, "head:div", "figure"), shown_in(p, "head:div", "change")) {
         (Some(Shown::Exact), Some(Shown::Withheld)) => Ok(()),
         other => Err(format!("{other:?}")),
@@ -1247,7 +1315,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let partial_then = glance([known(412), known(1), known(2)], [partial(400), known(1), known(2)]);
     let unread_now = glance([unread(), known(1), known(2)], [known(400), known(1), known(2)]);
     let facts = [
-        Expected { name: "Manpower, clicked and pinned, is still named after the heroes reverse with the pointer resting on Divisions", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(mp), Poke::Click(mp), Poke::Key(Nav::Pin)]), step(heroes(true), None, Vec::new())], holds: &pinned_mp },
         Expected { name: "a partial earlier reading withholds the change and keeps the figure exact", steps: vec![step(partial_then, None, Vec::new())], holds: &withheld },
         Expected { name: "an unread hero figure prints no digit", steps: vec![step(plain_glance(), Some(unread_now.clone()), Vec::new()), step(unread_now, None, Vec::new())], holds: &no_digit },
         Expected { name: "an unread meter arriving as the next reading prints no digit and leaves its track empty", steps: vec![step(dossier(known(190), false), Some(dossier(unread(), false)), Vec::new()), step(dossier(unread(), false), None, Vec::new())], holds: &unread_meter },
@@ -1314,6 +1381,31 @@ fn wrapped_hero_paints_in_its_hit_rect() {
     let (a, bh) = (hero_of(&d.layout, "a"), hero_of(&d.layout, "b"));
     assert!(bh.rect.y0 >= a.rect.y1, "at 180 wide the second hero wraps: {:?} {:?}", a.rect, bh.rect);
     assert_eq!(outside_target(&d.layout), Vec::<String>::new());
+}
+
+#[test]
+fn a_row_that_opens_its_popup_measures_its_title_beside_the_cue_it_draws() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", Format::Integer);
+    b.art_shape(ArtShape::Square);
+    b.flag(flag("ARV"));
+    let _ = b.item("R0", text("a")).date(HOUR).figure("Figure", text("A  \u{c0}A\u{c0}aaaa\u{c0}aaAAAa Aaa"));
+    let _ = b.item("R1", text("\u{c0} \u{c0}A A AaA c\u{db}rV \u{fd}\u{c6}Tnu P"))
+        .place(TextValue::Partial { text: Text::new("Partly").unwrap(), reason: reason("cut short by a recording gap"), bound: Bound::Partial })
+        .meter(Value::NotApplicable(reason("Idle")), known(132))
+        .figure("Figure", TextValue::NotRecorded(reason("Not recorded at this hour")))
+        .flag(flag("COR"))
+        .detail("open");
+    let _ = b.item("R2", TextValue::NotRecorded(reason("Not recorded at this hour")))
+        .date_not_recorded(reason("Not dated"))
+        .meter(known(235), known(114))
+        .figure("Figure", TextValue::NotRecorded(reason("Not recorded at this hour")))
+        .state(StateMark::Waiting, text("State"))
+        .sub(TextValue::NotRecorded(reason("Not recorded at this hour")))
+        .art(Art::new("flag:2", "XX"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 555.149_05, 4000.0);
+    assert_eq!(outside_target(&d.layout), Vec::<String>::new(), "a row is as tall as the title it draws beside its cue");
 }
 
 proptest! {
@@ -1385,7 +1477,7 @@ fn next_meter_schema_invalidates_tween() {
 }
 
 #[test]
-fn list_tooltip_keeps_the_item_reason_typed_and_speech_plain() {
+fn list_tooltip_shows_a_bounded_item_plainly_and_never_its_reason() {
     let kit = Kit::new();
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     let bound = TextValue::Partial { text: Text::new("12 divisions").unwrap(), reason: reason("Western front unread"), bound: Bound::AtLeast };
@@ -1395,7 +1487,8 @@ fn list_tooltip_keeps_the_item_reason_typed_and_speech_plain() {
     let said = &placed(&d.layout, "l").spoken.spoken;
     assert!(!said.contains("Western front unread"), "{said}");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("l"))).unwrap();
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { figure, reason } if figure == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the typed reason: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure("12 divisions".into())), "the tooltip shows the item as it is: {:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| !r.value.printed().0.contains("Western front unread")), "and never its reason: {:?}", tip.rows);
 }
 
 fn standalone_meter(kit: &Kit, cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (crate::meter::MeterModel, crate::meter::MeterLayout) {
@@ -1466,8 +1559,9 @@ fn seam(cx: &Ctx<'_>, kit: &Kit, row: &MeterRowGen, w: f32) -> Result<(), String
     }
     let mt = crate::meter::tooltip(&mm, &ml, &crate::meter::MeterTarget::Row(RowKey::from("m"))).ok_or("a standalone tooltip")?;
     let ct = crate::tooltip(&cm, &cl, &CardTarget::Row(RowKey::from("m"))).ok_or("a card tooltip")?;
-    if mt.rows != ct.rows {
-        return Err(format!("tooltip {:?} against {:?}", mt.rows, ct.rows));
+    let shown = |t: &widget_core::tooltip::Tooltip| t.rows.iter().filter(|r| !r.value.is_missing()).map(|r| (r.label.clone(), r.value.clone())).collect::<Vec<_>>();
+    if shown(&mt) != shown(&ct) {
+        return Err(format!("tooltip {:?} against {:?}", shown(&mt), shown(&ct)));
     }
     let keep = |d: &widget_core::Drawn| &*d.subject == "m" && !CARD_DRAWS_ITSELF.contains(&d.fact.as_str());
     let mut a: Vec<(String, Shown)> = crate::meter::Meters::drawn(&mm, &ml).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();
@@ -1499,6 +1593,15 @@ fn embedded_meter_agrees_with_standalone_at_note_threshold() {
     let cx = kit.cx().with_art(&NoSprites);
     let row = MeterRowGen { name: text("Readiness"), art: None, value: Value::Zero, max: known(1), ticks: Vec::new(), note: Some(text("37 d left")), sub: None };
     assert_eq!(seam(&cx, &kit, &row, 461.5), Ok(()));
+}
+
+#[test]
+fn embedded_meter_agrees_with_standalone_when_note_and_sub_are_the_same_partial_text() {
+    let kit = Kit::new();
+    let cx = kit.cx().with_art(&NoSprites);
+    let partly = || TextValue::Partial { text: Text::new("Partly").unwrap(), reason: reason("cut short by a recording gap"), bound: Bound::Partial };
+    let row = MeterRowGen { name: text("AaÀÀA À"), art: None, value: Value::Zero, max: known(1), ticks: Vec::new(), note: Some(partly()), sub: Some(partly()) };
+    assert_eq!(seam(&cx, &kit, &row, 400.0), Ok(()));
 }
 
 fn arb_meter_row() -> impl Strategy<Value = MeterRowGen> {
@@ -1568,7 +1671,7 @@ fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
 }
 
 #[test]
-fn a_row_that_enters_or_leaves_at_a_new_reading_slides_and_reduced_motion_or_the_same_reading_redraws_at_once() {
+fn a_row_that_enters_is_drawn_in_its_own_row_and_fades_in_and_a_row_that_leaves_fades_where_it_was() {
     let kit = Kit::new();
     let cx = kit.cx();
     let model = |hour: i32, keys: &[&str]| {
@@ -1591,25 +1694,25 @@ fn a_row_that_enters_or_leaves_at_a_new_reading_slides_and_reduced_motion_or_the
         let path = (0..60)
             .map(|_| {
                 p.pose(&cx, &clock);
-                p.scene().transform(slot(key)).map_or(f32::NAN, |t| t.translate.y)
+                p.scene().transform(slot(key)).map_or((f32::NAN, 0.0), |t| (t.translate.y, t.opacity))
             })
-            .collect::<Vec<f32>>();
+            .collect::<Vec<(f32, f32)>>();
         (before, path)
     };
     let (_, path) = run(HOUR + 24, &["focus"], &["focus", "new"], "new", false);
-    let (first, settled) = (path[0], path[59]);
-    assert!(first < settled - 1.0, "the newcomer starts above its row: {first} against {settled}");
-    let gap = |at: f32| (settled - at).abs() / (settled - first);
-    assert!(gap(path[19]) > 0.02 && (settled - path[29]).abs() <= 1.0, "the slide settles in about 260 ms, to the pixel: {path:?}");
+    let settled = path[59].0;
+    assert!(path.iter().all(|&(y, _)| y == settled), "the newcomer is drawn in its own row from the first frame, never over another: {path:?}");
+    assert!(path[0].1 < 0.5 && path[59].1 == 1.0, "and fades in: {path:?}");
     let (_, reduced) = run(HOUR + 24, &["focus"], &["focus", "new"], "new", true);
-    assert_eq!((reduced[0], reduced[59]), (settled, settled), "reduced motion places the newcomer at once");
+    assert_eq!((reduced[0], reduced[59]), ((settled, 1.0), (settled, 1.0)), "reduced motion shows the newcomer at once");
     let (_, same) = run(HOUR, &["focus"], &["focus", "new"], "new", false);
-    assert_eq!((same[0], same[59]), (settled, settled), "a new row at the same reading (another commander chosen) is drawn at once");
+    assert_eq!((same[0].0, same[59]), (settled, (settled, 1.0)), "a new row at the same reading (another commander chosen) is drawn in its own row");
     let (was, gone) = run(HOUR + 24, &["focus", "gone", "after"], &["focus", "after"], "gone", false);
     let was = was.expect("the row was drawn");
-    assert!(gone[5] > was + 1.0, "a row that leaves slides on towards the end: {was} then {gone:?}");
+    assert!(gone[5].0 == was && gone[5].1 < 1.0, "a row that leaves fades where it was: {was} then {gone:?}");
+    assert!(gone[59].0.is_nan(), "and is gone once faded: {gone:?}");
     let (_, reduced) = run(HOUR + 24, &["focus", "gone", "after"], &["focus", "after"], "gone", true);
-    assert!(reduced.iter().all(|y| y.is_nan() || *y == was), "with reduced motion a row that leaves does not slide: {reduced:?}");
+    assert!(reduced.iter().all(|(y, _)| y.is_nan() || *y == was), "with reduced motion a row that leaves does not move: {reduced:?}");
 }
 
 #[test]
@@ -1650,9 +1753,9 @@ fn hovering_a_row_draws_its_band_and_rebuilds_only_that_row() {
     let cx = kit.cx();
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     b.art_shape(ArtShape::Icon);
-    b.item("a", text("First spirit")).figure("Since", text("Since 12 Jan 1939"));
-    b.item("b", text("Second spirit")).figure("Since", text("Since 8 Mar 1939"));
-    b.item("c", text("Third spirit")).figure("Since", text("Since 21 May 1939"));
+    b.item("a", text("First spirit")).figure_led("Since", text("12 Jan 1939"));
+    b.item("b", text("Second spirit")).figure_led("Since", text("8 Mar 1939"));
+    b.item("c", text("Third spirit")).figure_led("Since", text("21 May 1939"));
     let mut p = panel((426.0, 218.0));
     p.set_model(b.build().unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
@@ -1697,14 +1800,13 @@ fn special_projects_name_column_takes_slack_never_collapses_to_bare_ellipsis_and
     assert!(title_texts.iter().all(|s| s != "\u{2026}"), "project name must never collapse to a bare ellipsis: {title_texts:?}");
     assert!(title_texts[0].starts_with("5th"), "drawn title keeps its beginning: {title_texts:?}");
     assert_eq!(row.spoken.name, full);
-    let st = &cx.styles.card;
     let plate = row.marks.iter().find_map(|mk| match mk {
-        crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.art_plate) => Some(*rect),
+        crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(cx.styles.frame.art_plate) => Some(*rect),
         _ => None,
     });
     let art = row.marks.iter().find_map(|mk| if let crate::Mark::Art { rect, .. } = mk { Some(*rect) } else { None });
     let (plate, art) = (plate.expect("the icon sits on a plate"), art.expect("the icon is drawn"));
-    let pad = st.art_plate_pad;
+    let pad = cx.styles.frame.art_plate_pad;
     assert_eq!(art, Rect::new(plate.x0 + pad, plate.y0 + pad, plate.x1 - pad, plate.y1 - pad), "inside the plate by its pad");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("sp:1"))).unwrap();
     assert_eq!(tip.title, full);
@@ -1719,7 +1821,8 @@ fn special_projects_name_column_takes_slack_never_collapses_to_bare_ellipsis_and
         })
         .collect();
     assert!(texts.iter().any(|s| s == "Completed"), "the state stays whole: {texts:?}");
-    assert!(texts.iter().all(|s| !s.ends_with('\u{2026}') || full.split(' ').any(|w| w.starts_with(s.trim_end_matches('\u{2026}')))), "a column is whole or left out, never a fragment; only the title may shorten: {texts:?}");
+    let whole_words = |cut: &str| full.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' '));
+    assert!(texts.iter().all(|s| !s.ends_with('\u{2026}') || whole_words(s.trim_end_matches('\u{2026}').trim_end())), "a column is whole or left out, never a fragment; only the title shortens, after a whole word: {texts:?}");
 }
 
 #[test]
@@ -1813,9 +1916,8 @@ fn a_rows_hover_card_carries_its_own_rows_in_the_games_colours() {
 }
 
 #[test]
-fn a_partial_name_is_drawn_whole_with_the_amber_dot_after_it_and_its_reason_on_hover() {
+fn a_partial_name_is_drawn_whole_with_no_mark_and_no_reason_on_hover() {
     let kit = Kit::new();
-    let cx = kit.cx();
     let named = || TextValue::Partial { text: Text::new("Fall Gelb").unwrap(), reason: reason("Scripted name"), bound: Bound::Partial };
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     let _ = b.item("lead", named()).look(crate::model::ItemLook::Lead);
@@ -1823,25 +1925,12 @@ fn a_partial_name_is_drawn_whole_with_the_amber_dot_after_it_and_its_reason_on_h
     b.item("plain", text("Fall Gelb")).date(HOUR);
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 420.0, 300.0);
-    let st = &cx.styles.card;
-    let dots = |key: &str| -> Vec<(Rect, f32)> {
-        let marks = &placed(&d.layout, key).marks;
-        let name = marks.iter().filter_map(|mk| if let crate::Mark::Text { origin, text, .. } = mk { Some((origin.x, text.width)) } else { None }).min_by(|a, b| a.0.total_cmp(&b.0));
-        let end = name.map_or(f32::NAN, |(x, w)| x + w);
-        marks.iter().filter_map(|mk| match mk {
-            crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.partial_mark) => Some((*rect, end)),
-            _ => None,
-        }).collect()
-    };
+    let fills = |key: &str| placed(&d.layout, key).marks.iter().filter(|mk| matches!(mk, crate::Mark::Fill { .. })).count();
     for key in ["lead", "row"] {
-        let found = dots(key);
-        assert_eq!(found.len(), 1, "{key}: one amber dot");
-        let (dot, end) = found[0];
-        assert!((dot.x0 - end - st.partial_dot_gap).abs() <= 1.0 && dot.width() == st.partial_dot, "{key}: the dot follows the name by its gap: {dot:?} after {end}");
+        assert_eq!(fills(key), fills("plain"), "{key}: a partial name draws exactly the marks a whole one does");
         let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from(key))).unwrap();
-        assert!(tip.rows.iter().any(|r| r.label == "Name" && matches!(&r.value, TipValue::Partial { reason, .. } if reason == "Scripted name")), "{key}: {:?}", tip.rows);
+        assert!(tip.rows.iter().all(|r| !r.value.printed().0.contains("Scripted name")), "{key}: {:?}", tip.rows);
     }
-    assert!(dots("plain").is_empty(), "a whole name has no dot");
 }
 
 #[test]
@@ -1911,13 +2000,8 @@ fn row_words(p: &crate::Placed) -> Vec<String> {
         .collect()
 }
 
-fn whole_or_cut(t: &str, names: &[&str]) -> bool {
-    let kept = t.trim_end_matches('\u{2026}');
-    names.contains(&t) || (t.ends_with('\u{2026}') && names.iter().any(|n| n.starts_with(&format!("{kept} "))))
-}
-
 #[test]
-fn card_tiles_and_card_meter_rows_keep_a_word_of_every_name_beside_its_flag() {
+fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_cut_after_a_word_or_not_at_all() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let long = "Grand Duchy of the Western Marches and Isles";
@@ -1932,26 +2016,107 @@ fn card_tiles_and_card_meter_rows_keep_a_word_of_every_name_beside_its_flag() {
         b.meter(&format!("meter:{tag}"), None, Who::named(name).art(flag(tag)), fraction(450), known(1));
     }
     let meters = b.build().unwrap().into_model();
-    let (mut tile_cut, mut meter_cut) = (0, 0);
-    for w in [900.0, 600.0, 420.0, 330.0] {
+    let (mut tile_bare, mut meter_bare) = (0, 0);
+    for w in [1200.0, 900.0, 600.0, 420.0, 330.0, 240.0] {
         let d = draw(&kit, &tiles, w, 400.0);
         for k in ["tile:0", "tile:1"] {
             let said = row_words(placed(&d.layout, k));
             if d.layout.geo.tile_names.named() {
-                assert!(said.len() == 1 && whole_or_cut(&said[0], &names), "at {w} px tile {k} keeps a word of its name: {said:?}");
-                tile_cut += usize::from(said[0].ends_with('\u{2026}'));
+                assert!(said.len() == 1 && names.iter().any(|n| widget_core::testing::beside_flag(&said[0], n)), "at {w} px tile {k} shows its name, whole or cut after a word: {said:?}");
+            } else {
+                tile_bare += 1;
             }
         }
         let d = draw(&kit, &meters, w, 400.0);
         for k in ["meter:VES", "meter:GDW"] {
             let said = row_words(placed(&d.layout, k));
             if d.layout.geo.meter_names.named() {
-                assert!(said.iter().any(|t| whole_or_cut(t, &names)), "at {w} px card meter row {k} keeps a word of its name: {said:?}");
-                meter_cut += usize::from(said.iter().any(|t| t.ends_with('\u{2026}')));
+                assert!(said.iter().any(|t| names.iter().any(|n| widget_core::testing::beside_flag(t, n))), "at {w} px card meter row {k} shows its name, whole or cut after a word: {said:?}");
+            } else {
+                meter_bare += 1;
             }
         }
     }
-    assert!(tile_cut > 0 && meter_cut > 0, "a long name is shortened after whole words rather than dropped, in tiles ({tile_cut}) and card meter rows ({meter_cut})");
-    let wide = draw(&kit, &tiles, 900.0, 400.0);
-    assert!(wide.layout.geo.tile_names.named() && row_words(placed(&wide.layout, "tile:0")) == ["Vessin"], "a short tile name stays whole beside a long one");
+    assert!(meter_bare > 0, "a narrow card shows its flags alone in meter rows ({meter_bare}) once even a name's unique prefix has no room");
+    assert_eq!(tile_bare, 0, "a tile keeps each name's unique prefix down to 240 px");
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    for (k, (tag, name)) in [("VES", "Vessin"), ("KOR", "Korrland")].into_iter().enumerate() {
+        b.item(&format!("tile:{k}"), text(name)).flag(flag(tag)).look(crate::model::ItemLook::Tile);
+    }
+    let short = b.build().unwrap().into_model();
+    let wide = draw(&kit, &short, 1200.0, 400.0);
+    assert!(wide.layout.geo.tile_names.named() && row_words(placed(&wide.layout, "tile:0")) == ["Vessin"], "tiles whose names fit whole are named");
+}
+
+#[test]
+fn a_section_says_its_count_beside_its_title_and_heads_a_shared_figure_word_once() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.art_shape(ArtShape::Icon);
+    b.section("held", text("National Spirits")).tally(text("2"));
+    b.item("a", text("National Recovery")).art(Art::new("idea:a", "NR")).figure_led("Since", text("6 Jun 1939"));
+    b.item("b", text("Carlism")).art(Art::new("idea:b", "CA")).figure_led("Since", text("7 May 1941"));
+    b.section("rules", text("Rules")).tally(text("1"));
+    b.item("c", text("Expand our Territory")).figure("Since", text("Held since 1 Jan 1936"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 560.0, 400.0);
+    let words = |key: &str| placed(&d.layout, key).marks.iter().filter_map(|mk| if let crate::Mark::Text { origin, text, .. } = mk { Some((origin.x, text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>())) } else { None }).collect::<Vec<_>>();
+    let head = words("held");
+    let at = |w: &str| head.iter().find(|(_, t)| t == w).map(|(x, _)| *x).unwrap_or_else(|| panic!("{w} in {head:?}"));
+    assert!(at("2") < 200.0, "the count sits beside the title, not at the far edge: {head:?}");
+    assert!(at("Since") > at("2"), "the figures' shared word heads their column once: {head:?}");
+    assert!(words("a").iter().any(|(_, t)| t == "6 Jun 1939") && !words("a").iter().any(|(_, t)| t.starts_with("Since")), "each row then shows its date alone: {:?}", words("a"));
+    assert!(placed(&d.layout, "a").spoken.spoken.contains("Since 6 Jun 1939"), "speech keeps the whole figure");
+    assert!(!words("rules").iter().any(|(_, t)| t == "Since") && words("c").iter().any(|(_, t)| t == "Held since 1 Jan 1936"), "a figure that does not lead with its label keeps its words and no head");
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("a"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Since" && r.value == TipValue::Text("6 Jun 1939".into())), "the hover says the label once: {:?}", tip.rows);
+}
+
+#[test]
+fn a_wide_card_list_lays_its_sections_in_two_columns() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.section("rules", text("Rules")).tally(text("3"));
+    for k in 0..3 {
+        b.item(&format!("rule:{k}"), text(&format!("Rule {k}"))).figure_led("Since", text("1 Jan 1936"));
+    }
+    b.section("upgrades", text("Upgrades")).tally(text("4"));
+    for k in 0..4 {
+        b.item(&format!("upgrade:{k}"), text(&format!("Upgrade {k}"))).sub(text("Manpower Contribution"));
+    }
+    let m = b.build().unwrap().into_model();
+    let wide = draw(&kit, &m, 1600.0, 500.0);
+    let (rules, upgrades) = (placed(&wide.layout, "rules").slot, placed(&wide.layout, "upgrades").slot);
+    assert_eq!(rules.top, upgrades.top, "the second section starts its own column at the top");
+    assert!(upgrades.x0 > rules.x1, "beside the first: {rules:?} {upgrades:?}");
+    assert!(placed(&wide.layout, "upgrade:3").slot.x0 == upgrades.x0, "and its rows follow it");
+    let at = |l: &CardLayout, key: &str| l.row_rect(m.rows.position(&RowKey::from(key)).unwrap());
+    assert!(at(&wide.layout, "upgrade:0").x0 > at(&wide.layout, "rule:0").x1, "a hover lands on the row drawn there");
+    let narrow = draw(&kit, &m, 560.0, 500.0);
+    assert!(placed(&narrow.layout, "upgrades").slot.top > placed(&narrow.layout, "rule:2").slot.top, "a tile keeps one column");
+}
+
+#[test]
+fn a_section_whose_items_all_share_one_date_says_it_once_on_its_heading_and_its_items_drop_it() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Rules", percent());
+    b.section("rules", text("Rules")).tally(text("3"));
+    for (key, name) in [("a", "Open Membership"), ("b", "Shared War"), ("c", "Leader Elections")] {
+        b.item(key, text(name)).date(HOUR - 48);
+    }
+    b.section("upgrades", text("Upgrades")).tally(text("2"));
+    b.item("u1", text("Project A")).date(HOUR - 24);
+    b.item("u2", text("Project B")).date(HOUR - 96);
+    b.section("laws", text("Laws")).tally(text("2"));
+    b.item("l1", text("Non-Fascist Countries Only")).figure_led("Since", text("1 Jan 1936"));
+    b.item("l2", text("Liberate Others")).figure_led("Since", text("1 Jan 1936"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 600.0);
+    let label = &m.rows.columns()[m.rows.column(col::DATE).unwrap()].label;
+    let said = format!("{label} {}", widget_core::date::format_day(HOUR - 48));
+    assert_eq!(placed(&d.layout, "rules").head.as_deref(), Some(said.as_str()), "the shared date heads its section once");
+    assert!(["a", "b", "c"].iter().all(|k| placed(&d.layout, k).undated), "and its items drop the date they all repeat");
+    assert!(!placed(&d.layout, "u1").undated && placed(&d.layout, "upgrades").head.is_none(), "a section whose dates tell its items apart keeps them");
+    assert_eq!(placed(&d.layout, "laws").head.as_deref(), Some("Since 1 Jan 1936"), "a figure every item of a section shows heads it once, in place of the bare column head");
+    assert!(placed(&d.layout, "l1").undated && placed(&d.layout, "l2").undated, "and its items drop it");
 }

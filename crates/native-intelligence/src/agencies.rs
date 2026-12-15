@@ -100,7 +100,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const NO_IDENTITY: u8 = 1;
 const NO_UPGRADE: &str = "No agency upgrade is in progress at this hour";
-const NO_AGENCY_YET: &str = "No intelligence agency yet";
+pub(crate) const NO_AGENCY_YET: &str = "No intelligence agency yet";
 pub const UPGRADE_NOT_RECORDED: &str = "This recording was made before the recorder kept agency upgrades";
 const UPGRADE_KEY_MISSING: &str = "The upgrade in progress has no recorded name";
 const UPGRADE_LEVEL_MISSING: &str = "The level of the upgrade in progress was not read because the agency's acquired upgrades were not";
@@ -180,6 +180,18 @@ fn defense_level_cell(raw: Option<i64>) -> Cell {
         Some(Ok(level)) => Cell::Value(Value::known(level)),
         Some(Err(_)) | None => Cell::Value(Value::NotRecorded(reason(DEFENSE_NOT_RECORDED))),
     }
+}
+
+const LEVEL_DECIMALS: u8 = 2;
+
+pub(crate) fn displayed_level(cell: &Cell) -> Option<Cell> {
+    let Cell::Text(TextValue::Known(text)) = cell else { return None };
+    let value = Fixed::parse(text.as_str()).ok()?;
+    let shown = widget_data::format::format_padded(value, LEVEL_DECIMALS).ok()?;
+    if shown == text.as_str() {
+        return None;
+    }
+    Some(Cell::Text(TextValue::Known(Text::new(shown).ok()?)))
 }
 
 struct DefenseTemplate {
@@ -595,8 +607,8 @@ impl Fold for Agencies {
             }
         }
         let next_levels_refusal = (!levels.complete()).then(|| levels.refusal());
-        let levels_refusal_changed = next_levels_refusal != self.levels_refusal;
-        self.levels_refusal = next_levels_refusal;
+        let levels_refusal_changed = next_levels_refusal.as_ref().map(|m| m.as_str()) != self.levels_refusal.as_deref();
+        self.levels_refusal = next_levels_refusal.map(String::from);
         if levels.whole || levels.moved {
             self.levels.clear();
             if levels.complete() {
@@ -636,13 +648,13 @@ impl Fold for Agencies {
         }
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!agencies.complete()).then(|| agencies.refused("Intelligence agencies are")));
         if let Some(why) = why {
             if !self.refused || agencies.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
                 self.unplaced = None;
             }
@@ -676,7 +688,7 @@ impl Fold for Agencies {
         (self.days, self.sharing) = (days, sharing);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

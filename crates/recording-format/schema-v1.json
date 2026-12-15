@@ -22248,6 +22248,24 @@
       "key_bits": 64,
       "name": "SubunitDesigns",
       "shape": "state"
+    },
+    {
+      "columns": [
+        {
+          "kind": "U32List",
+          "name": "unlocked",
+          "stored": "bytes"
+        },
+        {
+          "kind": "U32List",
+          "name": "newest",
+          "stored": "bytes"
+        }
+      ],
+      "id": 533,
+      "key_bits": 32,
+      "name": "CountryEquipmentModules",
+      "shape": "state"
     }
   ]
 }

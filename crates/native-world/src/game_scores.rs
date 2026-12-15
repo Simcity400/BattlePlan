@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -118,10 +117,11 @@ impl GameScores {
         self.shown.set(slot, country.key.clone(), cells);
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -152,7 +152,7 @@ impl Fold for GameScores {
                 ids.insert(key as u32);
             }
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| table.refused("Game scores are")));
+        let why = holding.refused().cloned().or_else(|| (!table.complete()).then(|| table.refused("Game scores are")));
         if let Some(why) = why {
             if !self.refused || table.moved || holders.moved {
                 self.refuse(&why);

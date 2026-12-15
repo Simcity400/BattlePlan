@@ -209,7 +209,6 @@ pub struct AirSuperioritySides {
     cached_tag_slot: HashMap<String, u32>,
     cached_present: Arc<BTreeSet<String>>,
     cached_by_id: HashMap<u32, String>,
-    cached_faction_leaders: BTreeMap<u64, (usize, String)>,
     cached_sides: Vec<AssignedSide>,
     scores_synced: bool,
     scores_map: BTreeMap<(u32, u32), (Option<i64>, Option<i64>)>,
@@ -246,7 +245,6 @@ impl AirSuperioritySides {
             cached_tag_slot: HashMap::new(),
             cached_present: Arc::new(BTreeSet::new()),
             cached_by_id: HashMap::new(),
-            cached_faction_leaders: BTreeMap::new(),
             cached_sides: Vec::new(),
             scores_synced: false,
             scores_map: BTreeMap::new(),
@@ -296,7 +294,6 @@ impl AirSuperioritySides {
         side: &AssignedSide,
         factions: &In<'_>,
         tokens: &In<'_>,
-        faction_leaders: &BTreeMap<u64, (usize, String)>,
         tag_slot: &HashMap<String, u32>,
         holders: &fold::Holders,
     ) -> (TextValue, Cell) {
@@ -359,19 +356,20 @@ impl AirSuperioritySides {
             TextValue::NotRecorded(reason("Side has no recorded name"))
         };
 
-        let paint_tag = side
+        let colour_faction = side
             .colour_faction
             .filter(|id| side.factions.contains(id))
             .or_else(|| side.faction.filter(|id| side.factions.contains(id)))
-            .or_else(|| side.factions.first().copied())
-            .and_then(|id| faction_leaders.get(&id).map(|(_, tag)| tag.as_str()))
-            .or_else(|| side.leader.as_deref())
-            .or_else(|| side.members.first().map(String::as_str));
-        let paint = paint_tag.map_or(Cell::Empty, country_paint);
+            .or_else(|| side.factions.first().copied());
+        let paint = match colour_faction {
+            Some(id) => Cell::Paint(widget_data::series::faction_paint(id)),
+            None => side.leader.as_deref().or_else(|| side.members.first().map(String::as_str)).map_or(Cell::Empty, country_paint),
+        };
         (name, paint)
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.roster_valid = false;
         self.scores_synced = false;
         self.scores_map.clear();
@@ -387,7 +385,7 @@ impl AirSuperioritySides {
         self.series.dark(Dark::Blind(Arc::from(why.as_str())));
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 
@@ -592,7 +590,6 @@ impl Fold for AirSuperioritySides {
             self.cached_tag_slot = tag_slot;
             self.cached_present = Arc::new(present);
             self.cached_by_id = by_id;
-            self.cached_faction_leaders = faction_leaders;
             self.cached_sides = sides;
             self.roster_valid = true;
             self.scores_synced = false;
@@ -654,7 +651,6 @@ impl Fold for AirSuperioritySides {
 
         let sides = std::mem::take(&mut self.cached_sides);
         let tag_slot = std::mem::take(&mut self.cached_tag_slot);
-        let faction_leaders = std::mem::take(&mut self.cached_faction_leaders);
         let roster = Roster::new(&sides);
         let composed = Compose::new(Some(&roster), &operands, View::Sides);
         let excluded = count(i64::try_from(composed.excluded()).ok(), None, None);
@@ -705,7 +701,7 @@ impl Fold for AirSuperioritySides {
                             let side = &sides[pos as usize];
                             let (side_name, side_paint) = side_meta
                                 .entry(pos)
-                                .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
+                                .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &tag_slot, held))
                                 .clone();
                             let (score_cell, reading) = match by_raw.get(&raw) {
                                 Some(pair) => (Cell::Value(Fixed::from_i64(pair.friendly, 5).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)), Reading::Value(pair.friendly)),
@@ -726,7 +722,7 @@ impl Fold for AirSuperioritySides {
                             let side = &sides[pos as usize];
                             let (side_name, side_paint) = side_meta
                                 .entry(pos)
-                                .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
+                                .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &tag_slot, held))
                                 .clone();
                             let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
                             let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
@@ -854,7 +850,7 @@ impl Fold for AirSuperioritySides {
                                 let side = &sides[pos as usize];
                                 let (side_name, side_paint) = side_meta
                                     .entry(pos)
-                                    .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
+                                    .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &tag_slot, held))
                                     .clone();
                                 let (score_cell, reading) = match by_raw.get(&raw) {
                                     Some(pair) => (Cell::Value(Fixed::from_i64(pair.friendly, 5).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)), Reading::Value(pair.friendly)),
@@ -874,7 +870,7 @@ impl Fold for AirSuperioritySides {
                                 let side = &sides[pos as usize];
                                 let (side_name, side_paint) = side_meta
                                     .entry(pos)
-                                    .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
+                                    .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &tag_slot, held))
                                     .clone();
                                 let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
                                 let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
@@ -983,7 +979,6 @@ impl Fold for AirSuperioritySides {
         }
         self.cached_sides = sides;
         self.cached_tag_slot = tag_slot;
-        self.cached_faction_leaders = faction_leaders;
     }
 
     fn gap(&mut self, why: &str) {
@@ -994,7 +989,7 @@ impl Fold for AirSuperioritySides {
         *self = Self::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.series = series;
         self.refused = true;

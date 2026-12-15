@@ -1,3 +1,4 @@
+use app_state::document::Document;
 use serde_json::{Value, json};
 
 use crate::shell::Shell;
@@ -23,7 +24,7 @@ pub fn snapshot(shell: &Shell) -> Value {
                 "placement": widget.placement.0,
                 "resolved": shell.dashboard.shown().and_then(|content| content.effective_options.get(&widget.placement)).map(|options| json!({ "highlight": options.get(views::common::HIGHLIGHT.name), "top": options.get(views::common::TOP.name), "country": options.get("country") })),
                 "country": presentation.and_then(|p| p.country.as_ref()).map(|chip| &chip.label),
-                "counted": presentation.and_then(|p| p.counted.as_ref()).map(|scope| &scope.text),
+                "counted": presentation.and_then(|p| p.counted.as_ref()).map(widget_core::frame::Scope::text),
                 "title": widget.title,
                 "name": widget.name,
                 "rect": [widget.rect.x0, widget.rect.y0, widget.rect.x1, widget.rect.y1],
@@ -87,6 +88,7 @@ pub fn snapshot(shell: &Shell) -> Value {
                     "followedBytes": live.followed_bytes,
                     "formedCount": live.formed_count,
                     "formedBytes": live.formed_bytes,
+                    "scriptedBytes": live.scripted_bytes,
                     "standingsBytes": live.standings_bytes,
                     "walksKept": live.walks_kept,
                     "windowsStocks": live.windows_stocks,
@@ -108,8 +110,8 @@ pub fn snapshot(shell: &Shell) -> Value {
     let dashboard_parts: Vec<Value> = shell.dashboard.part_sources().iter().map(|(role, sources)| json!({ "role": role.0, "sources": sources })).collect();
     let area = shell.dashboard_area();
     let mut out = json!({
-        "app": serde_json::to_value(app.snapshot()).unwrap_or(Value::Null),
-        "documents": { "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null), "layouts": serde_json::to_value(app.layouts().value()).unwrap_or(Value::Null), "notes": serde_json::to_value(app.notes().value()).unwrap_or(Value::Null) },
+        "app": app.snapshot().json().unwrap_or(Value::Null),
+        "documents": { "settings": app.settings().value().json().unwrap_or(Value::Null), "layouts": app.layouts().value().json().unwrap_or(Value::Null), "notes": app.notes().value().json().unwrap_or(Value::Null) },
         "map": { "showing": showing, "given": given, "refused": shell.map.refused, "layersRefused": shell.map.layers_refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed, "place": app.map_place().map(|place| format!("{place:?}")), "popoutDrawn": shell.popout_drawn, "fullScreen": shell.full_screen().map(|full| format!("{full:?}")) },
         "dashboard": { "area": [area.x0, area.y0, area.x1, area.y1], "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "turning": shell.dashboard.turn_counts(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "failedSeen": shell.dashboard.failed,
@@ -124,7 +126,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "countriesAsked": shell.countries_requests,
         "countries": shell.countries_shown().map(|((scope, list), shown)| json!({ "hour": scope.hour, "shownHour": shown, "list": list.iter().map(|c| json!({ "tag": c.tag, "slot": c.slot, "name": c.name, "art": c.art.as_deref() })).collect::<Vec<_>>() })),
         "fileFailure": match app.files().state() { app_state::files::Files::Failed { why, .. } => Some(why.clone()), _ => None },
-        "appearanceInUse": { "glass": shell.tokens.appearance.glass, "chromeGlass": shell.tokens.appearance.chrome_glass, "cornerScale": shell.tokens.appearance.corners.scale },
+        "appearanceInUse": { "glass": shell.tokens.appearance.glass, "chromeGlass": shell.tokens.appearance.chrome_glass, "opacity": shell.look.theme.style.opacity, "cornerScale": shell.tokens.appearance.corners.scale },
         "themeInUse": { "id": shell.look.theme.id, "name": shell.look.theme.name, "mode": format!("{:?}", shell.look.mode) },
         "colourUsage": { "asked": shell.usage.asked.as_ref().map(Vec::len), "uses": shell.usage.uses.len(), "spotlight": shell.spotlight_shown(), "inspectBox": shell.inspect_shown(), "inspected": shell.usage.inspected.map(|inspected| inspected.found.is_some()) },
         "pagesSent": shell.paged,
@@ -157,6 +159,27 @@ pub fn snapshot(shell: &Shell) -> Value {
         },
         "accessibility": accessibility,
     });
+    out["exportPreview"] = match app.export().state() {
+        app_state::export::Exporting::Configuring { job, preview, .. } => {
+            let state = match preview {
+                app_state::export::Preview::Stale => "stale",
+                app_state::export::Preview::Rendering(_) => "rendering",
+                app_state::export::Preview::RenderingWhole(_) => "rendering-whole",
+                app_state::export::Preview::Shown => "shown",
+                app_state::export::Preview::Whole => "whole",
+                app_state::export::Preview::Failed(_) => "failed",
+            };
+            let (shown_hour, generation) = shell.export_preview_shown().map_or((None, None), |(hour, generation)| (Some(hour), Some(generation)));
+            json!({
+                "previewHour": job.preview_hour(),
+                "shownHour": shown_hour,
+                "generation": generation,
+                "state": state,
+                "renderMs": shell.export_preview_render_ms(),
+            })
+        }
+        _ => Value::Null,
+    };
     out["nextDue"] = json!(shell.next_due());
     out["presses"] = json!(shell.presses);
     out

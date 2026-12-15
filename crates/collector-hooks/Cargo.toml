@@ -21,7 +21,7 @@ serde = { workspace = true, features = ["derive"] }
 collector-primitives.workspace = true
 collector-status.workspace = true
 retour = "0.3"
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [[example]]
 name = "tap_foreign_unwind"

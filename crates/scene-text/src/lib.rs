@@ -2,7 +2,7 @@ mod atlas;
 mod fonts;
 
 pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
-pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, ThemeFace, bundled_fonts, tabular_primary_font, theme_faces};
+pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, SystemFace, ThemeFace, bundled_fonts, cjk_faces, cjk_faces_ready, tabular_primary_font, theme_faces};
 
 use fonts::{Fonts, Source};
 use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
@@ -92,7 +92,7 @@ pub struct GlyphBitmap {
     pub data: Vec<u8>,
 }
 
-pub const STEM_DARKENING: [f32; 2] = [0.0, 0.46];
+pub const STEM_DARKENING: [f32; 2] = [0.0, 0.16];
 pub const GLYPH_ID_LIMIT: u32 = 1 << 31;
 static NEXT_GLYPH: AtomicU32 = AtomicU32::new(0);
 
@@ -522,7 +522,7 @@ impl Inner {
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false, pills: Vec::new() })
+        Some(ShapedText { glyphs, width: pen, ascent, descent, ..ShapedText::default() })
     }
 
     fn numeral(&mut self, c: char, style: &Style) -> Option<(GlyphId, f32)> {
@@ -573,7 +573,7 @@ impl Inner {
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false, pills: Vec::new() })
+        Some(ShapedText { glyphs, width: pen, ascent, descent, ..ShapedText::default() })
     }
 
     fn intern(&mut self, face: u16, glyph: u32, size_dev: f32, weight: f32) -> GlyphId {
@@ -595,7 +595,7 @@ impl Inner {
         let key = (face, weight.round() as u16);
         let fonts = &self.fonts;
         self.instances.entry(key).or_insert_with(|| {
-            ShaperInstance::from_variations(&fonts.faces[usize::from(face)].font(), [Variation { tag: Tag::new(b"wght"), value: weight }])
+            ShaperInstance::from_variations(&fonts.faces[usize::from(face)].shaping_font(), [Variation { tag: Tag::new(b"wght"), value: weight }])
         });
         Some(key)
     }
@@ -615,7 +615,7 @@ impl Inner {
         let out = {
             let instance = instance_key.and_then(|k| self.instances.get(&k));
             let f = &self.fonts.faces[usize::from(face)];
-            let font = f.font();
+            let font = f.shaping_font();
             let shaper = f.shaper.shaper(&font).instance(instance).build();
             shaper.shape(buffer, ShapeOptions::new().features(&features))
         };
@@ -676,7 +676,7 @@ impl Inner {
         let primary = self.fonts.face(first);
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated, pills: Vec::new() }
+        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated, ..ShapedText::default() }
     }
 
     fn truncate(&mut self, text: &str, style: &Style, max: f32, levels: &[Level], first: Option<u16>, last: usize) -> Laid {

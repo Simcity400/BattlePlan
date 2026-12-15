@@ -114,7 +114,7 @@ pub const NO_PARTS: &str = "Manpower has no breakdown: it is recorded as one fig
 pub const SHOW_AIRCRAFT: &str = "Show Aircraft";
 
 fn mix(o: &views::Options) -> Bind {
-    let nothing = (!crate::air_force::WITH_PARTS.contains(&o.choice(crate::air_force::MEASURE.name))).then(|| widget_data::body::Empty::because(views::army_size::NO_BREAKDOWN, NO_PARTS).offering(Some(widget_data::body::Pick::new(crate::air_force::MEASURE.name, crate::air_force::WITH_PARTS[0], SHOW_AIRCRAFT))));
+    let nothing = (!crate::air_force::WITH_PARTS.contains(&o.choice(crate::air_force::MEASURE.name))).then(|| widget_data::body::Empty::new(views::army_size::NO_BREAKDOWN).offering(Some(widget_data::body::Pick::new(crate::air_force::MEASURE.name, crate::air_force::WITH_PARTS[0], SHOW_AIRCRAFT))));
     Bind { nothing, summed: true, unit: Some(Arc::from(counted_by(o).unit)), ..views::common::mixed(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o) }
 }
 
@@ -796,14 +796,14 @@ impl Fold for AirForceParts {
             .or_else(|| (!definitions.complete()).then(|| definitions.refusal()))
             .or_else(|| (!tokens.complete()).then(|| tokens.refusal()));
         let lookups = Lookups { definitions, tokens, signatures, deployed };
-        if mix_refused != self.mix_refused {
-            self.mix_refused = mix_refused;
+        if mix_refused.as_ref().map(|m| m.as_str()) != self.mix_refused.as_deref() {
+            self.mix_refused = mix_refused.map(String::from);
             all = true;
             shape = true;
         }
         self.series.begin(at.hour);
         self.series_hour(&totals, &lookups, &touched, all);
-        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refused("Air force totals are")));
+        let why = held.holding().refused().cloned().or_else(|| (!totals.complete()).then(|| totals.refused("Air force totals are")));
         if let Some(why) = why {
             if !self.refused || self.shown.missing() != Some(why.as_str()) {
                 self.shown.clear();
@@ -813,7 +813,7 @@ impl Fold for AirForceParts {
                 self.index.clear();
                 self.incomplete.clear();
                 self.unplaced = None;
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
             }
             return;
@@ -867,7 +867,7 @@ impl Fold for AirForceParts {
         shown.clear();
         shown.reset(columns(&AIR_FORCE_PARTS));
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

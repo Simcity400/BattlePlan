@@ -4,11 +4,11 @@ use std::sync::Arc;
 use dataset::State;
 use dataset::categories::{self, Category, Factory};
 use dataset::rows::reason;
-use game_model::production_detail::{DesignRow, PURPOSE_CONVERTED, PURPOSE_NEW, PURPOSE_REFIT, ProducedCount, ProducedUnknown, ProductionCoverage, decode_design_rows};
+use game_model::production_detail::{DesignRow, PURPOSE_CONVERTED, PURPOSE_NEW, PURPOSE_REFIT, ProducedCount, ProducedUnknown, ProductionCoverage, RocketRow, decode_design_rows, decode_rocket_row};
 use widget_data::model::Cell;
 use widget_data::{Art, Fixed, Text, TextValue, Value};
 
-use crate::detail::produced::{FLAGS, MISSED_AT_LOAD, PAYLOAD, REWORKS, TYPE_KEY, TYPE_NAME};
+use crate::detail::produced::{FLAGS, MISSED_AT_LOAD, PAYLOAD, REWORKS, TYPE_KEY, TYPE_NAME, decode_coverages};
 use crate::tree::{SCALE, Sum};
 
 pub const MISSED: &str = "A load missed hours, so every total is at least its amount.";
@@ -17,12 +17,14 @@ pub const NO_CATEGORY: &str = "The recording holds no production category for so
 const NO_TYPE: &str = "The recording holds no equipment type for this design.";
 const NO_NAME: &str = "The recording holds no name for this design.";
 const COUNTRY_RECORDED: i128 = 1;
+const WORLD_ROCKETS: i128 = 2;
 
 pub const CATEGORY: &str = "c:";
 pub const TYPE: &str = "t:";
 pub const TOKEN: &str = "token:";
 pub const PURPOSE: &str = "p:";
 pub const DESIGN: &str = "d:";
+const ROCKET: &str = "r:";
 pub const OTHER: &str = "o:";
 pub const NEW: &str = "new";
 pub const CONVERSIONS: &str = "conversions";
@@ -68,8 +70,10 @@ pub struct Country {
     pub slot: u64,
     pub name: TextValue,
     unrecorded: Option<&'static str>,
+    rockets_unrecorded: Option<&'static str>,
     missed: Option<widget_data::Reason>,
     coverage: Option<ProductionCoverage>,
+    rocket_coverage: [Option<ProductionCoverage>; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -118,14 +122,6 @@ fn text_value(cell: &Cell, why: &str) -> TextValue {
     }
 }
 
-fn coverage(payload: &str) -> Option<ProductionCoverage> {
-    let lines = payload.split(';').next()?;
-    let parts: Vec<&str> = lines.split(',').collect();
-    let [obs, units, spend, why] = parts.as_slice() else { return None };
-    let opt = |s: &str| s.parse::<i32>().ok();
-    Some(ProductionCoverage { observation: opt(obs), units_unknown_from: opt(units), spending_unknown_from: opt(spend), reason: why.parse().ok()? })
-}
-
 fn ic(raw: i64) -> Value {
     Fixed::new(i128::from(raw), SCALE).map_or_else(|_| Value::NotRecorded(reason(ProducedUnknown::OutOfRange.reason_text())), Value::known)
 }
@@ -157,20 +153,30 @@ impl Produced {
             let bits = t.cell(row, flags).value().and_then(Value::measured).map_or(0, Fixed::units);
             let slot = holder.rsplit_once('#').and_then(|(_, s)| s.parse().ok()).unwrap_or(0);
             let unrecorded = (bits & COUNTRY_RECORDED == 0).then_some(ProducedUnknown::NotRecorded.reason_text());
+            let rockets_unrecorded = (bits & WORLD_ROCKETS == 0).then_some(ProducedUnknown::RocketTableUnavailable.reason_text());
+            let (coverage, rocket_coverage) = text(t.cell(row, payload)).and_then(|p| decode_coverages(p).ok()).unwrap_or_default();
             country_at.insert(holder, out.countries.len());
             out.countries.push(Country {
                 key: Arc::from(holder),
                 slot,
                 name: text_value(t.cell(row, name), NO_NAME),
                 unrecorded,
+                rockets_unrecorded,
                 missed: (bits & i128::from(MISSED_AT_LOAD) != 0).then(|| t.cell(row, flags).value().and_then(Value::reason).cloned().unwrap_or_else(|| reason(MISSED))),
-                coverage: text(t.cell(row, payload)).and_then(coverage),
+                coverage,
+                rocket_coverage,
             });
         }
+        let mut design_at: HashMap<(usize, u64), usize> = HashMap::new();
         for (row, r) in t.rows().iter().enumerate() {
             let Some(rest) = r.key.as_str().strip_prefix("M/") else { continue };
             let Some((holder, model)) = rest.rsplit_once('/') else { continue };
-            let Some(variant) = model.strip_prefix(DESIGN).and_then(|v| v.parse::<u64>().ok()) else { continue };
+            let (rocket, variant) = match (model.strip_prefix(DESIGN), model.strip_prefix(ROCKET)) {
+                (Some(v), _) => (false, v),
+                (_, Some(v)) => (true, v),
+                _ => continue,
+            };
+            let Ok(variant) = variant.parse::<u64>() else { continue };
             let Some(&country) = country_at.get(holder) else { continue };
             let Some(cat) = text(t.cell(row, category_key)).and_then(|key| Category::of_token(key).ok()) else {
                 out.uncategorised = true;
@@ -190,15 +196,23 @@ impl Produced {
                 out.kinds.len() - 1
             });
             out.kinds[kind].reworks |= can != Some(false);
-            let design = out.designs.len();
-            let art = design_art.and_then(|c| match t.cell(row, c) {
-                Cell::Art(a) => Some(a.clone()),
-                _ => None,
+            let design = *design_at.entry((country, variant)).or_insert_with(|| {
+                let art = design_art.and_then(|c| match t.cell(row, c) {
+                    Cell::Art(a) => Some(a.clone()),
+                    _ => None,
+                });
+                out.designs.push(Design { variant, name: text_value(t.cell(row, name), NO_NAME), art, country, kind });
+                out.designs.len() - 1
             });
-            out.designs.push(Design { variant, name: text_value(t.cell(row, name), NO_NAME), art, country, kind });
-            let rows = text(t.cell(row, payload)).map_or(Ok(Vec::new()), decode_design_rows)?;
             let c = &out.countries[country];
-            for line in rows {
+            let encoded = text(t.cell(row, payload));
+            if rocket {
+                if let Some(encoded) = encoded {
+                    out.leaves.push(rocket_leaf(c, design, decode_rocket_row(encoded)?, hour));
+                }
+                continue;
+            }
+            for line in encoded.map_or(Ok(Vec::new()), decode_design_rows)? {
                 out.leaves.push(leaf(c, design, &line, hour));
             }
         }
@@ -211,10 +225,6 @@ impl Produced {
 
     pub fn category_art(&self, category: Category) -> Option<Art> {
         self.category_names.get(&category).and_then(|(_, art)| art.clone())
-    }
-
-    pub fn country_note(&self, country: usize) -> Option<&str> {
-        self.countries[country].missed.as_ref().map(|why| why.as_str())
     }
 }
 
@@ -240,6 +250,22 @@ fn leaf(country: &Country, design: usize, line: &DesignRow, hour: i32) -> Leaf {
         _ => units(line.units),
     };
     Leaf { design, purpose: purpose.unwrap_or(Purpose::New), ic, units: made }
+}
+
+fn rocket_leaf(country: &Country, design: usize, row: RocketRow, hour: i32) -> Leaf {
+    let unknown = |count: ProducedCount| country.rocket_coverage.iter().flatten().find_map(|c| c.unknown(count, hour));
+    let ic = match (country.rockets_unrecorded, unknown(ProducedCount::Ic)) {
+        (Some(why), _) => Value::NotRecorded(reason(why)),
+        (_, Some(why)) => absent(why),
+        (None, None) => ic(row.spent),
+    };
+    let made = match (country.rockets_unrecorded, unknown(ProducedCount::Units)) {
+        (Some(why), _) => Value::NotRecorded(reason(why)),
+        (_, Some(why)) => absent(why),
+        _ if !row.units_exact => absent(ProducedUnknown::RocketInputInexact),
+        _ => units(row.units),
+    };
+    Leaf { design, purpose: Purpose::New, ic, units: made }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

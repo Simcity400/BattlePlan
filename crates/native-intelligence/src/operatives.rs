@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::calendar::{HOUR_EPOCH, HOURS_PER_DAY};
 use game_model::operatives::{
@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static OPERATIVES: Descriptor = Descriptor {
     name: "intelligence.operatives",
-    version: 1,
+    version: 2,
     title: "Operatives",
     shape: Shape::Table,
     key: "The roster country's TAG#slot and the operative's recorded id (TAG#slot/id); one row for every operative on a country's active roster at the hour that is neither disbanded nor killed",
@@ -360,7 +360,7 @@ impl Operatives {
         let character = *characters.iter().next().expect("single linked character");
         let ordinals = match self.character_traits.get(&character) {
             Some(Ok(list)) if !list.is_empty() => list,
-            Some(Ok(_)) | None => return Cell::Text(TextValue::NotApplicable(reason(NO_TRAITS))),
+            Some(Ok(_)) | None => return Cell::Text(TextValue::NotApplicable(label(NO_TRAITS))),
             Some(Err(why)) => return Cell::Text(TextValue::NotRecorded(reason(why))),
         };
         let mut shown = Vec::with_capacity(ordinals.len());
@@ -390,7 +390,7 @@ impl Operatives {
             (Ok(text), None) => Cell::Text(TextValue::Known(text)),
             (Ok(text), Some(why)) => Cell::Text(TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial }),
             (Err(_), Some(why)) => Cell::Text(TextValue::NotRecorded(reason(&why))),
-            (Err(_), None) => Cell::Text(TextValue::NotApplicable(reason(NO_TRAITS))),
+            (Err(_), None) => Cell::Text(TextValue::NotApplicable(label(NO_TRAITS))),
         }
     }
 
@@ -671,8 +671,8 @@ impl Fold for Operatives {
         }
 
         let characters_refusal = (!characters.complete()).then(|| characters.refusal());
-        if characters_refusal != self.characters_refusal {
-            self.characters_refusal = characters_refusal;
+        if characters_refusal.as_ref().map(|m| m.as_str()) != self.characters_refusal.as_deref() {
+            self.characters_refusal = characters_refusal.map(String::from);
             all = true;
         }
         let refusal = if !characters.complete() {
@@ -682,13 +682,13 @@ impl Fold for Operatives {
         } else {
             None
         };
-        if refusal != self.portraits_refusal {
-            self.portraits_refusal = refusal;
+        if refusal.as_ref().map(|m| m.as_str()) != self.portraits_refusal.as_deref() {
+            self.portraits_refusal = refusal.map(String::from);
             all = true;
         }
         let ops_refusal = (!operations.complete()).then(|| operations.refusal());
-        let ops_changed = ops_refusal != self.operations_refusal || !operations.quiet() || operations.moved || !tokens.quiet() || tokens.moved;
-        self.operations_refusal = ops_refusal;
+        let ops_changed = ops_refusal.as_ref().map(|m| m.as_str()) != self.operations_refusal.as_deref() || !operations.quiet() || operations.moved || !tokens.quiet() || tokens.moved;
+        self.operations_refusal = ops_refusal.map(String::from);
 
         let capture_day = at.hour.wrapping_sub(HOUR_EPOCH) / HOURS_PER_DAY;
         let capture_day_changed = self.last_capture_day != Some(capture_day);
@@ -701,13 +701,13 @@ impl Fold for Operatives {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!members.complete()).then(|| members.refused("Operatives are")));
         if let Some(why) = why {
             if !self.refused || members.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
                 self.counted = false;
             }
@@ -748,7 +748,7 @@ impl Fold for Operatives {
         *self = Operatives::new(Arc::clone(&self.names), Arc::clone(&self.definitions));
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

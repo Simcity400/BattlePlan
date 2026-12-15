@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::campaign::Start;
 use dataset::categories;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
@@ -8,7 +9,7 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, 
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::uncounted::Uncounted;
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
@@ -32,7 +33,7 @@ const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, categorie
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
-    version: 8,
+    version: 11,
     title: "Production lines",
     shape: Shape::Table,
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
@@ -40,7 +41,7 @@ pub static LINES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks or ProductionLines is not complete. A line whose country has no recorded link or held tag is left out and counted in the population refusal. When ProductionLineOutput is incomplete, has no active rows for a line, or marks a row inexact, Produced is not recorded with that reason; when a line was not observed since creation, Produced is marked partial with the start date, unless it was counted from the game's first hour, NGame.START_DATE, before which nothing was made. The recorder counts each line's output again from zero after a load, so a line alive at a carried join keeps the units its earlier runs delivered; when the join missed hours or the run's first hour they are at least that many, naming the hours. Weekly output is not recorded when IC cost is not positive. Design names, icons and equipment types come from dataset::designs, LexicalTokens and the recording's localisation, as production.designs reads them; organisation names from IndustrialOrganisations",
+    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks or ProductionLines is not complete. A line whose country has no recorded link or held tag is left out and counted in the population refusal. When ProductionLineOutput is incomplete, has no active rows for a line, or marks a row inexact, Produced is not recorded with that reason; when a line was not observed since creation, Produced is marked partial with the start date, unless it was counted from the campaign's first hour (Campaign.start, or NGame.START_DATE in a recording made before that was recorded or whose start the collector refused), before which nothing was made. The recorder counts each line's output again from zero after a load, so a line alive at a carried join keeps the units its earlier runs delivered; when the join missed hours or the run's first hour they are at least that many, naming the hours. Weekly output is not recorded when IC cost is not positive. Design names, icons and equipment types come from dataset::designs, LexicalTokens and the recording's localisation, as production.designs reads them; organisation names from IndustrialOrganisations",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -50,6 +51,7 @@ const LINKS: usize = FIRST + 3;
 const PROD_LINES: usize = FIRST + designs::INPUTS.len();
 const LINE_OUTPUT: usize = PROD_LINES + 1;
 const ORGS: usize = PROD_LINES + 2;
+const CAMPAIGN: usize = PROD_LINES + 3;
 
 const LINE_FIELDS: [&str; 10] = [
     "country",
@@ -66,7 +68,7 @@ const LINE_FIELDS: [&str; 10] = [
 const OUTPUT_FIELDS: [&str; 5] = ["units", "since_hour", "observed_since_creation", "ended", "exact"];
 const ORG_FIELDS: [&str; 4] = ["owner", "token", "name", "icon"];
 
-const INPUTS: [Input; 17] = [
+const INPUTS: [Input; 18] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -84,6 +86,7 @@ const INPUTS: [Input; 17] = [
     Input { table: TableId::ProductionLines, columns: &LINE_FIELDS, keyed: false },
     Input { table: TableId::ProductionLineOutput, columns: &OUTPUT_FIELDS, keyed: false },
     Input { table: TableId::IndustrialOrganisations, columns: &ORG_FIELDS, keyed: true },
+    dataset::campaign::INPUT,
 ];
 
 pub static DATASET: Dataset = Dataset {
@@ -164,9 +167,10 @@ const HELD: u8 = handover::OWN;
 const BANKED: u8 = handover::OWN + 1;
 const SCALARS: u8 = handover::OWN + 2;
 const UNCOUNTED: u8 = handover::OWN + 3;
+const START: u8 = UNCOUNTED + Uncounted::PARTS;
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, hour: i32) -> Option<Named> {
-    let [design, mio] = key?.list() else { return None };
+pub fn resolve_line(facts: &Facts, key: &NameKey, hour: i32) -> Option<(Vec<Cell>, bool)> {
+    let [design, mio] = key.list() else { return None };
     let equipment = designs::equipment_of_key(&facts.names, design)?;
     let design = designs::design_of_key(&facts.names, &facts.definitions, design)?;
     let org = org_of_key(&facts.names, &facts.definitions, (&facts.scripted, hour), mio)?;
@@ -174,6 +178,11 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, hour: i32) -> Option
     cells.extend(design.category_cells(&facts.names));
     cells.push(org.art.map_or(Cell::Empty, Cell::Art));
     cells.extend(org.name.map(Cell::Text));
+    Some((cells, org.scripted))
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, hour: i32) -> Option<Named> {
+    let (cells, _) = resolve_line(facts, key?, hour)?;
     Some(Named::Cells(cells))
 }
 
@@ -254,7 +263,7 @@ pub struct ProductionLines {
     kept_held: bool,
     told: Scalars,
     keyed: Keyed,
-    game_start: Option<i32>,
+    start: Start,
     seeded: bool,
     had_output_refusal: bool,
     outputs: HashMap<u64, BTreeMap<u128, OutputSummary>>,
@@ -266,7 +275,7 @@ pub struct ProductionLines {
 impl ProductionLines {
     fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>) -> Self {
         Self {
-            game_start: definitions.game_start().ok(),
+            start: Start::new(&definitions),
             scripted,
             hour: 0,
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
@@ -307,10 +316,11 @@ impl ProductionLines {
         self.keyed.settle();
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.designs.forget();
         self.seeded = false;
         self.outputs.clear();
@@ -326,7 +336,7 @@ impl ProductionLines {
         }
         let units = output.number(self.cols.out_units, slot_row);
         let since = output.number(self.cols.out_since, slot_row).and_then(|h| i32::try_from(h).ok()).unwrap_or(hour);
-        let from_game_start = self.game_start.is_some_and(|start| since <= start);
+        let from_game_start = self.start.began_by(i64::from(since));
         let whole_life = from_game_start || output.number(self.cols.out_observed, slot_row).is_some_and(|v| v != 0);
         let exact = units.is_some() && output.number(self.cols.out_exact, slot_row).is_some_and(|v| v != 0);
         Some(OutputSummary { units: i128::from(units.unwrap_or(0)), since_hour: since, whole_life, exact })
@@ -385,7 +395,7 @@ impl ProductionLines {
                 let pct = (i128::from(raw) + 0x4000) >> 15;
                 Fixed::new(pct, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known)
             }
-            None => Value::NotRecorded(reason(EFFICIENCY_MISSING)),
+            None => Value::NotRecorded(label(EFFICIENCY_MISSING)),
         };
         let weekly = match (row.speed, row.cost) {
             (Some(speed), Some(cost)) if cost > 0 => {
@@ -403,7 +413,7 @@ impl ProductionLines {
             (None, None) => None,
         } {
             if !summary.exact {
-                Value::NotRecorded(reason(OUTPUT_INEXACT))
+                Value::NotRecorded(label(OUTPUT_INEXACT))
             } else {
                 let lost = lost.filter(|_| self.banked.get(&handle).is_some());
                 match (Fixed::new(summary.units, 0), summary.whole_life, lost) {
@@ -419,14 +429,14 @@ impl ProductionLines {
         };
         let priority = match row.priority {
             Some(p) => Fixed::new(i128::from(p) + 1, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
-            None => Value::NotRecorded(reason(PRIORITY_MISSING)),
+            None => Value::NotRecorded(label(PRIORITY_MISSING)),
         };
         let cost = match row.cost {
             Some(c) => Fixed::new(i128::from(c), 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
             None => Value::NotRecorded(reason(COST_MISSING)),
         };
         let (mio_name, mio_art, mio_key) = if row.mio == 0 {
-            (TextValue::NotApplicable(reason(NO_MIO)), Cell::Empty, no_org_key())
+            (TextValue::NotApplicable(label(NO_MIO)), Cell::Empty, no_org_key())
         } else {
             let id = lookup_organisation(
                 &self.names,
@@ -658,6 +668,7 @@ impl ProductionLines {
 impl Fold for ProductionLines {
     fn hour(&mut self, at: &Hour<'_>) {
         self.hour = at.hour;
+        let started = self.start.read(&at.input(CAMPAIGN));
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);
@@ -675,7 +686,7 @@ impl Fold for ProductionLines {
         let (lines, output) = (at.input(PROD_LINES), at.input(LINE_OUTPUT));
         let other_moved = [ORGS, LEXICAL, LINKS, DEFINITIONS].iter().any(|&i| stirred(&at.input(i)));
         let moved = other_moved || stirred(&lines) || stirred(&output);
-        if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
+        if !(self.refused || at.fresh || held || started || changed.all || !changed.variants.is_empty() || moved) {
             return;
         }
         let output_refused = !output.complete();
@@ -683,6 +694,7 @@ impl Fold for ProductionLines {
             || self.refused
             || at.fresh
             || held
+            || started
             || changed.all
             || !changed.variants.is_empty()
             || other_moved
@@ -768,11 +780,12 @@ impl Fold for ProductionLines {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.start.export(START, out);
         self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_summary) && self.banked.export(BANKED, out, put_summary) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::KEYS, HELD, BANKED, SCALARS, UNCOUNTED, UNCOUNTED + 1])?;
+        handover::claimed(records, &[handover::SHOWN, handover::KEYS, HELD, BANKED, SCALARS, UNCOUNTED, UNCOUNTED + 1, START])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the production lines' loose fields are not one record".to_owned());
@@ -781,6 +794,7 @@ impl Fold for ProductionLines {
         self.stale = stale;
         self.missed = missed;
         self.told.import();
+        self.start.import(START, records)?;
         self.shown.import(handover::SHOWN, records)?;
         self.held.import(HELD, records, summary_of)?;
         self.banked.import(BANKED, records, summary_of)?;
@@ -791,12 +805,13 @@ impl Fold for ProductionLines {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let start = self.start.changed(START, out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let held = self.held.changed(HELD, out, put_summary);
         let banked = self.banked.changed(BANKED, out, put_summary);
         let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
-        own && shown && held && banked && uncounted && keyed
+        own && start && shown && held && banked && uncounted && keyed
     }
 
     fn reach(&self) -> Option<u32> {
@@ -805,12 +820,13 @@ impl Fold for ProductionLines {
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.start.export(START, out);
         let need_held = self.stale || self.refused;
         self.banked.export_packed(BANKED, out, put_summary) && self.uncounted.export_packed(UNCOUNTED, out) && (!need_held || self.held.export_packed(HELD, out, put_summary))
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, BANKED, HELD, UNCOUNTED, UNCOUNTED + 1])?;
+        handover::claimed(records, &[SCALARS, BANKED, HELD, UNCOUNTED, UNCOUNTED + 1, START])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the production lines' loose fields are not one record".to_owned());
@@ -826,6 +842,7 @@ impl Fold for ProductionLines {
         }
         self.kept_held = has_held;
         self.told.import();
+        self.start.import(START, records)?;
         self.seeded = false;
         self.refused = true;
         Ok(())
@@ -833,6 +850,7 @@ impl Fold for ProductionLines {
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let start = self.start.changed_kept(START, out);
         let banked = self.banked.changed_packed(BANKED, out, put_summary);
         let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let need_held = self.stale || self.refused;
@@ -852,7 +870,7 @@ impl Fold for ProductionLines {
             }
             true
         };
-        own && banked && uncounted && held
+        own && start && banked && uncounted && held
     }
 
     fn keys(&self) -> Option<&Keyed> {

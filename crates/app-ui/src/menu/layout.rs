@@ -4,6 +4,7 @@ use egui::Id;
 use scene_marks::{Rect, TextMeasure};
 use scene_style::{Tokens, TypeRole};
 use taffy::prelude::*;
+use widget_core::list::Rail;
 
 use super::{Kind, Lines, Node};
 
@@ -51,6 +52,21 @@ impl Laid {
 
     pub fn scroll(&self, id: Id) -> Option<Scrolled> {
         self.scrolls.iter().find(|s| s.id == id).copied()
+    }
+
+    pub fn rails(&self, f: &scene_style::FrameStyle) -> impl Iterator<Item = (Id, Rail)> {
+        let inset = f.rail_gap + f.rail_width;
+        self.scrolls.iter().flat_map(move |s| {
+            let view = self.shown(s.id).unwrap_or(s.view);
+            let down = s.content - s.view.height();
+            let across = s.across - s.view.width();
+            let rows = Rect::new(view.x0, view.y0, view.x1 - inset, if across > 0.0 { view.y1 - inset } else { view.y1 });
+            let columns = Rect::new(view.x0, view.y0, if down > 0.0 { view.x1 - inset } else { view.x1 }, view.y1 - inset);
+            [
+                Rail::down(rows, s.offset, down, f).map(|rail| (s.id, rail)),
+                Rail::across(columns, s.offset_across, across, f).map(|rail| (across_id(s.id), rail)),
+            ].into_iter().flatten()
+        })
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<Id> {
@@ -113,6 +129,31 @@ impl Text<'_> {
         lines
     }
 
+    pub fn path_lines<'a>(&self, path: &'a str, role: TypeRole, room: f32) -> Vec<&'a str> {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut end = 0;
+        for part in path.split_inclusive(['/', '\\']) {
+            let next = end + part.len();
+            if start < end && self.width(&path[start..next], role) > room {
+                lines.push(&path[start..end]);
+                start = end;
+            }
+            if self.width(part, role) > room {
+                for (offset, ch) in part.char_indices() {
+                    let at = end + offset;
+                    if at > start && self.width(&path[start..at + ch.len_utf8()], role) > room {
+                        lines.push(&path[start..at]);
+                        start = at;
+                    }
+                }
+            }
+            end = next;
+        }
+        lines.push(&path[start..]);
+        lines
+    }
+
     fn mono(&self, text: &str, wrap: bool, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
         let style = &self.tokens.diagnostics;
         let measure = |line: &str| self.measure.width(line, style).ceil();
@@ -132,6 +173,7 @@ impl Text<'_> {
         let line = self.line_height(role);
         let room = match available.width {
             AvailableSpace::Definite(w) => w,
+            AvailableSpace::MinContent if lines == Lines::Path => 0.0,
             AvailableSpace::MinContent if matches!(lines, Lines::Wrap(_)) => text.split_whitespace().map(|word| self.width(word, role)).fold(0.0, f32::max),
             AvailableSpace::MaxContent if matches!(lines, Lines::Wrap(_)) && wrap_at > 0.0 => full.min(wrap_at),
             AvailableSpace::MinContent | AvailableSpace::MaxContent => full,
@@ -139,6 +181,7 @@ impl Text<'_> {
         let width = known.width.unwrap_or_else(|| full.min(room.max(0.0)));
         let height = match lines {
             Lines::One => line,
+            Lines::Path => self.path_lines(text, role, width.max(1.0)).len() as f32 * line,
             Lines::Wrap(most) => self.wrap(text, role, width.max(1.0), most.max(1)).len().max(1) as f32 * line,
         };
         Size { width, height: known.height.unwrap_or(height) }

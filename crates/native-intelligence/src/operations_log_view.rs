@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dataset::log::Filter;
 use dataset::log_read::Page;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use game_model::calendar::{HOUR_EPOCH, HOURS_PER_DAY};
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
@@ -19,6 +19,7 @@ use crate::operations_log::{
 const READS: &[Read] = &[Read { dataset: &OPERATIONS_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Espionage Operations";
+pub const EMPTY_UNFILTERED: &str = "No Espionage Operations";
 pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
 pub const ROLE: OptionSpec = OptionSpec {
     name: "role",
@@ -42,7 +43,7 @@ fn text_of(cell: &Cell) -> TextValue {
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
         Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
-        _ => TextValue::NotRecorded(reason(NOT_TEXT)),
+        _ => TextValue::NotRecorded(label(NOT_TEXT)),
     }
 }
 
@@ -68,10 +69,10 @@ fn who_of(labels: &Labels, cell: &Cell) -> Option<Who> {
 fn status_of(cell: &Cell) -> Status {
     let word = text_of(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
-        Some(STATUS_RUNNING) => (StatusMark::Dot, Tone::Positive),
-        Some(STATUS_PREPARING) => (StatusMark::Dot, Tone::Accent),
+        Some(STATUS_RUNNING) => (StatusMark::Half, Tone::Positive),
+        Some(STATUS_PREPARING) => (StatusMark::Outline, Tone::Accent),
         Some(STATUS_COMPLETED) => (StatusMark::Fill, Tone::Positive),
-        Some(STATUS_ENDED) => (StatusMark::Outline, Tone::Grey),
+        Some(STATUS_ENDED) => (StatusMark::Dash, Tone::Grey),
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
@@ -122,23 +123,21 @@ fn progress_text(cells: &[Cell], hour: i32) -> TextValue {
             (Some(s), Some(days)) => {
                 let elapsed = (game_day(hour) - game_day(s)).max(0);
                 let remaining = (days - elapsed).max(0);
-                let unit = if remaining == 1 { "day left" } else { "days left" };
-                Text::new(format!("{remaining} {unit}")).map_or_else(|_| TextValue::NotRecorded(reason("Execution progress could not be formatted")), TextValue::Known)
+                Text::new(widget_data::format::counted(remaining, "day left", "days left")).map_or_else(|_| TextValue::NotRecorded(reason("Execution progress could not be formatted")), TextValue::Known)
             }
             _ => TextValue::NotRecorded(reason("Execution progress was not recorded")),
         },
         Some(STATUS_PREPARING) => match &cells[PREPARATION] {
             Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
             Cell::Value(v) => match v.measured() {
-                Some(pct) => Text::new(format!("{}% prepared", pct.trunc())).map_or_else(|_| TextValue::NotRecorded(reason("Preparation could not be formatted")), TextValue::Known),
+                Some(pct) => Text::new(format!("{} prepared", widget_data::format::percent_text(pct.trunc()))).map_or_else(|_| TextValue::NotRecorded(reason("Preparation could not be formatted")), TextValue::Known),
                 None => TextValue::NotRecorded(v.reason().cloned().unwrap_or_else(|| reason("Preparation was not recorded"))),
             },
             _ => TextValue::NotRecorded(reason("Preparation was not recorded")),
         },
         Some(STATUS_COMPLETED | STATUS_ENDED) => match duration {
             Some(days) => {
-                let unit = if days == 1 { "day" } else { "days" };
-                Text::new(format!("{days} {unit}")).map_or_else(|_| TextValue::NotRecorded(reason("Operation length could not be formatted")), TextValue::Known)
+                Text::new(widget_data::format::counted(days, "day", "days")).map_or_else(|_| TextValue::NotRecorded(reason("Operation length could not be formatted")), TextValue::Known)
             }
             None if status.text().map(|t| t.as_str()) == Some(STATUS_ENDED) && start.is_none() => TextValue::NotApplicable(reason("Ended before starting execution")),
             None => TextValue::NotRecorded(reason("Operation length was not recorded")),
@@ -147,15 +146,17 @@ fn progress_text(cells: &[Cell], hour: i32) -> TextValue {
     }
 }
 
+const SINCE: &str = "Since";
+
 pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
-    let parties = t.flags("parties", "Countries").id();
+    let date = t.date("date", SINCE).id();
+    let parties = t.flags("parties", "Owner And Target").led().keep().id();
     let operation = t.who("operation", "Operation").id();
-    let progress = t.text("progress", "Progress").id();
-    let state = t.status("status", "Status").id();
+    let progress = t.text("progress", "Duration").id();
+    let state = t.status("status", "Status").keep().id();
     let outcome = t.text("outcome", "Outcome").id();
     t.title(OPERATIONS_LOG.title);
     views::log::gaps(&mut t, page);
@@ -187,12 +188,7 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
     t.counted(page.total, "Operation", "Operations");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = match options.choice(ROLE.name) {
-            "target" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operation has targeted {name}"), "No espionage operation has been run"),
-            "either" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operation involves {name}"), "No espionage operation has been run"),
-            _ => views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has run no espionage operation"), "No espionage operation has been run"),
-        };
-        t.empty(EMPTY, why.as_deref());
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }
@@ -205,7 +201,7 @@ pub static DEFAULT: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN, ROLE, ARTWORK],
+    options: &[views::log::SEARCH, CHOSEN, ROLE, ARTWORK],
     choose: None,
-    program: Program::Log(LogProgram { project: operations_table, filter }),
+    program: Program::Log(LogProgram { project: operations_table, filter, sift: views::log::searched }),
 };

@@ -572,7 +572,8 @@ Function BpMigrateOwnedProgIds
   Pop $0
 FunctionEnd
 
-Function BpIsOwnedAppTarget
+!macro BP_LINK_TARGETS un
+Function ${un}BpIsOwnedAppTarget
   Exch $0
   Push $1
   StrCpy $1 0
@@ -590,7 +591,7 @@ Function BpIsOwnedAppTarget
   Exch $0
 FunctionEnd
 
-Function BpIsOwnedRecorderTarget
+Function ${un}BpIsOwnedRecorderTarget
   Exch $0
   Push $1
   StrCpy $1 0
@@ -604,6 +605,10 @@ Function BpIsOwnedRecorderTarget
   Pop $1
   Exch $0
 FunctionEnd
+!macroend
+
+!insertmacro BP_LINK_TARGETS ""
+!insertmacro BP_LINK_TARGETS "un."
 
 !macro BP_CREATE_SHORTCUT path exe kind
   StrCpy $0 1
@@ -622,35 +627,72 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-!macro BP_RETARGET_DESKTOP_SHORTCUT name
-  ${If} ${FileExists} "$DESKTOP\${name}.lnk"
-    Push "$DESKTOP\${name}.lnk"
-    Call BpReadShortcutTarget
+!macro BP_OWNED_LINK action folder name kind choice
+  ${If} ${FileExists} "${folder}\${name}.lnk"
+    Push "${folder}\${name}.lnk"
+    Call ${BP_LINK_PREFIX}BpReadShortcutTarget
     Push $BpLinkTarget
-    Call BpIsOwnedAppTarget
+    Call ${BP_LINK_PREFIX}BpIsOwned${kind}Target
     Pop $0
     ${If} $0 = 1
-      !insertmacro BP_CREATE_SHORTCUT "$DESKTOP\${BP_APP_NAME}.lnk" "${BP_APP_EXE}" App
-      ${IfNot} ${Errors}
-      ${AndIf} "${name}" != "${BP_APP_NAME}"
-        Delete "$DESKTOP\${name}.lnk"
-      ${EndIf}
+      !if "${action}" == "read"
+        StrCpy ${choice} 1
+      !else
+        Delete "${folder}\${name}.lnk"
+      !endif
     ${EndIf}
   ${EndIf}
 !macroend
 
-!macro BP_CLEAN_LEGACY_START name kind
-  ${If} ${FileExists} "$SMPROGRAMS\${name}.lnk"
-    Push "$SMPROGRAMS\${name}.lnk"
-    Call BpReadShortcutTarget
-    Push $BpLinkTarget
-    Call BpIsOwned${kind}Target
-    Pop $0
-    ${If} $0 = 1
-      Delete "$SMPROGRAMS\${name}.lnk"
-    ${EndIf}
-  ${EndIf}
+!macro BP_OLD_LINKS action folder kind choice
+  !if "${kind}" == "App"
+    !insertmacro BP_OWNED_LINK ${action} "${folder}" "${BP_LEGACY_APP_NAME}" App ${choice}
+    !insertmacro BP_OWNED_LINK ${action} "${folder}" "${BP_PRODUCT_NAME}" App ${choice}
+    !insertmacro BP_OWNED_LINK ${action} "${folder}" "${BP_OTHER_APP_NAME}" App ${choice}
+  !else
+    !insertmacro BP_OWNED_LINK ${action} "${folder}" "${BP_LEGACY_RECORDER_NAME}" Recorder ${choice}
+    !insertmacro BP_OWNED_LINK ${action} "${folder}" "${BP_LEGACY_APP_NAME} Recorder" Recorder ${choice}
+    !insertmacro BP_OWNED_LINK ${action} "${folder}" "${BP_PRODUCT_NAME} Recorder" Recorder ${choice}
+    !insertmacro BP_OWNED_LINK ${action} "${folder}" "${BP_OTHER_RECORDER_NAME}" Recorder ${choice}
+  !endif
 !macroend
+
+!macro BP_SHORTCUT action folder kind name exe choice
+  !if "${action}" == "apply"
+    ${If} ${choice} == 1
+      !insertmacro BP_CREATE_SHORTCUT "${folder}\${name}.lnk" "${exe}" ${kind}
+      ${If} ${Errors}
+        DetailPrint "Could not create ${folder}\${name}.lnk. Existing shortcuts were kept."
+      ${Else}
+        !insertmacro BP_OLD_LINKS remove "${folder}" ${kind} ${choice}
+      ${EndIf}
+    ${ElseIf} ${choice} == 0
+      !insertmacro BP_OWNED_LINK remove "${folder}" "${name}" ${kind} ${choice}
+      !insertmacro BP_OLD_LINKS remove "${folder}" ${kind} ${choice}
+    ${EndIf}
+  !else
+    StrCpy ${choice} 0
+    !insertmacro BP_OWNED_LINK ${action} "${folder}" "${name}" ${kind} ${choice}
+    !insertmacro BP_OLD_LINKS ${action} "${folder}" ${kind} ${choice}
+  !endif
+!macroend
+
+!macro BP_SHORTCUTS action
+  !if "${action}" == "uninstall"
+    !define BP_LINK_PREFIX "un."
+  !else
+    !define BP_LINK_PREFIX ""
+  !endif
+  !insertmacro BP_SHORTCUT ${action} "$SMPROGRAMS" App "${BP_APP_NAME}" "${BP_APP_EXE}" $BpMenuApp
+  !insertmacro BP_SHORTCUT ${action} "$SMPROGRAMS" Recorder "${BP_RECORDER_NAME}" "${BP_RECORDER_EXE}" $BpMenuRecorder
+  !insertmacro BP_SHORTCUT ${action} "$DESKTOP" App "${BP_APP_NAME}" "${BP_APP_EXE}" $BpDesktopApp
+  !insertmacro BP_SHORTCUT ${action} "$DESKTOP" Recorder "${BP_RECORDER_NAME}" "${BP_RECORDER_EXE}" $BpDesktopRecorder
+  !undef BP_LINK_PREFIX
+!macroend
+
+Function BpReadShortcuts
+  !insertmacro BP_SHORTCUTS read
+FunctionEnd
 
 !macro BP_REMOVE_LEGACY_FILES_IN dir
   Delete "${dir}\${BP_LEGACY_APP_EXE}"
@@ -696,19 +738,6 @@ FunctionEnd
   RMDir "${dir}\LICENSES"
 !macroend
 
-!macro BP_UN_REMOVE_OWNED_SHORTCUT path exe
-  ${If} ${FileExists} "${path}"
-    Push "${path}"
-    Call un.BpReadShortcutTarget
-    ${If} $BpLinkTarget == "$INSTDIR\${exe}"
-      Delete "${path}"
-    ${ElseIf} "${exe}" == "${BP_APP_EXE}"
-    ${AndIf} $BpLinkTarget == "$INSTDIR\${BP_LEGACY_APP_EXE}"
-      Delete "${path}"
-    ${EndIf}
-  ${EndIf}
-!macroend
-
 !macro BP_HOOK_INIT
   StrCpy $BpGuardHandle ""
   StrCpy $BpClosing 0
@@ -721,6 +750,7 @@ FunctionEnd
   StrCpy $BpBackedUp 0
   StrCpy $BpRestoreFailures ""
   !insertmacro BP_DETECT_LEGACY_INSTALL
+  Call BpReadShortcuts
 !macroend
 
 !macro BP_HOOK_ABORT
@@ -730,9 +760,6 @@ FunctionEnd
 !macroend
 
 !macro BP_HOOK_PREINSTALL
-  ${If} $BpPassiveMode == 1
-    SetAutoClose true
-  ${EndIf}
   !insertmacro BP_TAKE_GUARD
   !insertmacro BP_INIT_IDENTITY
   StrCpy $BpClosing 1
@@ -784,24 +811,7 @@ FunctionEnd
 !macro BP_HOOK_POSTINSTALL
   !insertmacro BP_CLEANUP_BACKUP
 
-  !insertmacro BP_RETARGET_DESKTOP_SHORTCUT "${BP_LEGACY_APP_NAME}"
-  !insertmacro BP_RETARGET_DESKTOP_SHORTCUT "${BP_PRODUCT_NAME}"
-  !insertmacro BP_RETARGET_DESKTOP_SHORTCUT "${BP_OTHER_APP_NAME}"
-  !insertmacro BP_RETARGET_DESKTOP_SHORTCUT "${BP_APP_NAME}"
-
-  !insertmacro BP_CREATE_SHORTCUT "$SMPROGRAMS\${BP_APP_NAME}.lnk" "${BP_APP_EXE}" App
-  ${IfNot} ${Errors}
-    !insertmacro BP_CLEAN_LEGACY_START "${BP_LEGACY_APP_NAME}" App
-    !insertmacro BP_CLEAN_LEGACY_START "${BP_PRODUCT_NAME}" App
-    !insertmacro BP_CLEAN_LEGACY_START "${BP_OTHER_APP_NAME}" App
-  ${EndIf}
-  !insertmacro BP_CREATE_SHORTCUT "$SMPROGRAMS\${BP_RECORDER_NAME}.lnk" "${BP_RECORDER_EXE}" Recorder
-  ${IfNot} ${Errors}
-    !insertmacro BP_CLEAN_LEGACY_START "${BP_LEGACY_RECORDER_NAME}" Recorder
-    !insertmacro BP_CLEAN_LEGACY_START "${BP_LEGACY_APP_NAME} Recorder" Recorder
-    !insertmacro BP_CLEAN_LEGACY_START "${BP_PRODUCT_NAME} Recorder" Recorder
-    !insertmacro BP_CLEAN_LEGACY_START "${BP_OTHER_RECORDER_NAME}" Recorder
-  ${EndIf}
+  !insertmacro BP_SHORTCUTS apply
 
   Call BpMigrateOwnedProgIds
 
@@ -842,6 +852,7 @@ FunctionEnd
     Push "$INSTDIR"
     Push "$INSTDIR\${BP_APP_EXE}"
     Call BpLaunchExe
+    StrCpy $BpRelaunchReplay 1
   ${EndIf}
 !macroend
 
@@ -935,14 +946,7 @@ Function un.BpRemoveMigratedProgId
 FunctionEnd
 
 !macro BP_HOOK_POSTUNINSTALL
-  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$DESKTOP\${BP_APP_NAME}.lnk" "${BP_APP_EXE}"
-  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$DESKTOP\${BP_OTHER_APP_NAME}.lnk" "${BP_APP_EXE}"
-  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$DESKTOP\${BP_PRODUCT_NAME}.lnk" "${BP_APP_EXE}"
-  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$DESKTOP\${BP_LEGACY_APP_NAME}.lnk" "${BP_APP_EXE}"
-  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$SMPROGRAMS\${BP_APP_NAME}.lnk" "${BP_APP_EXE}"
-  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$SMPROGRAMS\${BP_OTHER_APP_NAME}.lnk" "${BP_APP_EXE}"
-  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$SMPROGRAMS\${BP_RECORDER_NAME}.lnk" "${BP_RECORDER_EXE}"
-  !insertmacro BP_UN_REMOVE_OWNED_SHORTCUT "$SMPROGRAMS\${BP_OTHER_RECORDER_NAME}.lnk" "${BP_RECORDER_EXE}"
+  !insertmacro BP_SHORTCUTS uninstall
 
   ReadRegStr $BpUnMigratedProgId HKCU "${BP_UNINST_KEY}" "MigratedProgId"
   Call un.BpRemoveMigratedProgId

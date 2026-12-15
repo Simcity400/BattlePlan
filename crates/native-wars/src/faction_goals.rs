@@ -39,7 +39,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::FactionGoalStatus, columns: &["manifest"], keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| Box::new(FactionGoals::new(facts)),
 };
@@ -113,6 +113,8 @@ pub struct FactionGoals {
     progress: usize,
     manifest: usize,
     refused: bool,
+    has_scripted: bool,
+    last_hour: Option<i32>,
 }
 
 impl FactionGoals {
@@ -129,6 +131,8 @@ impl FactionGoals {
             progress: fold::column(goals, "progress_raw"),
             manifest: fold::column(TableId::FactionGoalStatus, "manifest"),
             refused: false,
+            has_scripted: false,
+            last_hour: None,
         }
     }
 
@@ -189,11 +193,14 @@ impl FactionGoals {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
+        self.has_scripted = false;
+        self.last_hour = None;
     }
 }
 
@@ -210,13 +217,16 @@ impl Fold for FactionGoals {
             }
             return;
         }
-        if goals.quiet() && !goals.moved && tokens.quiet() && !tokens.moved && status.quiet() && !status.moved && !self.refused {
+        let scripted_step = self.has_scripted && self.last_hour != Some(at.hour);
+        if goals.quiet() && !goals.moved && tokens.quiet() && !tokens.moved && status.quiet() && !status.moved && !self.refused && !scripted_step {
+            self.last_hour = Some(at.hour);
             return;
         }
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
         }
+        let mut has_scripted = false;
         let mut rows: BTreeMap<u128, (RowKey, Vec<Cell>)> = BTreeMap::new();
         for (row, entry) in goals.rows() {
             let (faction, kind, ordinal) = ((entry >> 40) as u64, (entry >> 32) as u8, entry as u32);
@@ -227,6 +237,7 @@ impl Fold for FactionGoals {
                 Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
             };
             let goal = self.details(&tokens, goals.number(self.token, row));
+            has_scripted |= matches!(goal.description, Description::Scripted { .. });
             let description = self.described(goal.description, faction, at.hour);
             let cells = vec![
                 text(&faction_key),
@@ -246,7 +257,7 @@ impl Fold for FactionGoals {
                 None => Err(MANIFEST_UNRECORDED.to_owned()),
             })).collect()
         } else {
-            let why = status.refused("Faction goal statuses are");
+            let why = status.refused("Faction goal statuses are").to_string();
             let mut factions: Vec<u64> = rows.keys().map(|entry| (entry >> 40) as u64).collect();
             factions.dedup();
             factions.into_iter().map(|faction| (faction, Err(why.clone()))).collect()
@@ -256,6 +267,7 @@ impl Fold for FactionGoals {
             let (name, art, term, description) = match manifest {
                 Ok(Some(token)) => {
                     let goal = self.details(&tokens, Some(token));
+                    has_scripted |= matches!(goal.description, Description::Scripted { .. });
                     let description = self.described(goal.description, faction, at.hour);
                     (goal.name, goal.art, goal.term, description)
                 }
@@ -272,6 +284,8 @@ impl Fold for FactionGoals {
         for (id, (key, cells)) in rows {
             self.shown.set(id, key, cells);
         }
+        self.has_scripted = has_scripted;
+        self.last_hour = Some(at.hour);
     }
 
     fn gap(&mut self, why: &str) {
@@ -317,5 +331,15 @@ impl Fold for FactionGoals {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.shown
+            .memory_bytes()
+            .saturating_add(self.named.capacity().saturating_mul(std::mem::size_of::<u32>() + std::mem::size_of::<GoalCells>() + 1))
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        !self.has_scripted
     }
 }

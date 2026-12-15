@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use dataset::banked::Banked;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
@@ -32,7 +31,7 @@ pub const MEASURES: [ColumnSpec; 10] = [MANPOWER, STATES, PLANES, SHIPS, PRODUCE
 
 pub static SCOREBOARD: Descriptor = Descriptor {
     name: "wars.scoreboard",
-    version: 5,
+    version: 6,
     title: "Scoreboard measures by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot a country holds that ArmyTotals, TerritoryTotals, AirForceTotals or NavyTotals has a row for at the hour, each keyed by the holder slot",
@@ -174,7 +173,7 @@ impl Measure {
             if flipped {
                 self.mark_all(holding, dirty);
                 self.values.clear();
-                self.refusal = Some(why);
+                self.refusal = Some(why.to_string());
             }
             return flipped;
         }
@@ -278,7 +277,7 @@ fn measures() -> [Measure; 10] {
 pub struct Scoreboard {
     shown: Shown<u32>,
     measures: [Measure; 10],
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     seen: u64,
     bank: Banked<u32, 2>,
     uncounted: Uncounted,
@@ -305,19 +304,20 @@ fn value_of(r: &mut Reader<'_>) -> Result<Option<i64>, CodecError> {
 }
 
 impl Scoreboard {
-    fn refuse(&mut self, why: String) {
-        if self.refused.as_deref() == Some(why.as_str()) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.clone());
     }
 
     fn scalars(&self) -> Vec<u8> {
         handover::bytes(|w| {
-            w.opt(&self.refused, |w, why| w.str(why));
+            dataset::put_missing(w, self.refused.as_ref());
             for measure in &self.measures {
                 w.opt(&measure.refusal, |w, why| w.str(why));
             }
@@ -372,8 +372,8 @@ impl Fold for Scoreboard {
         let produced = at.input(self.measures[PRODUCED_AT].source.input);
         self.bank_produced(&produced, recovering || produced.whole || produced.moved);
         let listing = &self.measures[..LISTING];
-        let why = holding.refused().map(str::to_owned).or_else(|| {
-            listing.iter().all(|m| m.refusal.is_some()).then(|| "No scoreboard measure is known at this hour".to_owned())
+        let why = holding.refused().cloned().or_else(|| {
+            (listing.iter().all(|m| m.refusal.is_some()).then(|| "No scoreboard measure is known at this hour".to_owned())).map(widget_data::missing::Missing::from)
         });
         if let Some(why) = why {
             self.refuse(why);
@@ -444,7 +444,7 @@ impl Fold for Scoreboard {
             return Err("the scoreboard's loose fields are not one record".to_owned());
         };
         let (refused, refusals) = handover::read("scoreboard's fields", bytes, |r| {
-            let refused = r.opt(|r| Ok(r.str()?.to_string()))?;
+            let refused = dataset::take_missing(r)?;
             let mut refusals: [Option<String>; MEASURES.len()] = Default::default();
             for refusal in &mut refusals {
                 *refusal = r.opt(|r| Ok(r.str()?.to_string()))?;

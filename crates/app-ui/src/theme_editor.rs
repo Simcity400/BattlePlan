@@ -1,8 +1,9 @@
 use app_base::chrome_host::{InspectAsk, Inspected, Paint, UsageAsk, Use};
 use app_state::app::{App, AppEvent};
-use app_state::settings::{Backdrop, Corner, CornerRole, FontRole, Half, Panels, Pattern, Theme, ThemeEditor, ThemeEvent, ThemeHalf};
+use app_state::files::ImageUse;
+use app_state::settings::{Backdrop, Corner, CornerRole, FontRole, Ground, Half, ImageLook, Panels, Pattern, Settings, Theme, ThemeEditor, ThemeEvent, ThemeHalf};
 use egui::{Pos2, Rect, Sense, Vec2};
-use scene_style::{ColourRole, Hsv, SpaceRole, Srgb8, TypeRole};
+use scene_style::{ColourRole, FloatingSurface, Hsv, SpaceRole, Srgb8, TypeRole};
 use taffy::prelude::*;
 
 use crate::chrome::Act;
@@ -39,10 +40,22 @@ pub const COLOUR_BLIND_SAFE: &str = "Every pair stays apart for colour-blind vie
 pub const BACK_TO_DERIVED: &str = "Back To Derived";
 pub const STYLE: &str = "Style";
 pub const BACKDROP: &str = "Backdrop";
+pub const MAIN_VIEW: &str = "Main View Backdrop";
+pub const AMBIENT: &str = "Ambient";
+pub const SOLID: &str = "Solid";
+pub const IMAGE: &str = "Image";
+pub const SAME: &str = "Same";
+pub const SAME_TIP: &str = "The main view shows the window's backdrop.";
+pub const DIM: &str = "Dim";
+pub const BLUR: &str = "Blur";
+pub const BACKDROP_IMAGE: &str = "Backdrop Image";
+pub const ADD_IMAGE: &str = "Add Image…";
+pub const REMOVE_IMAGE: &str = "Remove Image";
+pub const REMOVE_IMAGE_TITLE: &str = "Remove this image from your backdrop images? A theme that shows it keeps it until you choose another.";
 pub const CLEAR_NOT_YET: &str = "Not Available Yet";
 pub const PATTERN: &str = "Pattern";
 pub const PANELS: &str = "Panels";
-pub const GLASS: &str = "Glass";
+pub const GLASS: &str = "Widget Glass";
 pub const CORNERS: &str = "Corners";
 pub const EACH_CORNER: &str = "Each Corner";
 pub const FONTS: &str = "Fonts";
@@ -53,6 +66,12 @@ pub const HEX: &str = "HEX";
 pub const HUE: &str = "Hue";
 pub const MODE: &str = "Mode";
 pub const HALF: &str = "Light Or Dark";
+pub const LIGHT: &str = "Light";
+pub const DARK: &str = "Dark";
+pub const ADD: &str = "Add";
+pub const ADD_VARIANT_TIP: &str = "Add this variant, starting from the other variant's accent and glow.";
+pub const DISCARD: &str = "Discard Changes";
+pub const DISCARD_UNNAMED: &str = "Discard this theme's changes?";
 pub const SATURATION: &str = "Saturation";
 pub const VALUE: &str = "Value";
 const DEGREES_HIGH: f64 = chrome_controls::access::DEGREES;
@@ -92,7 +111,7 @@ pub fn role_label(role: ColourRole) -> String {
 }
 
 pub fn uses_label(count: usize) -> String {
-    if count == 1 { "1 Use".to_owned() } else { format!("{count} Uses") }
+    widget_core::format::counted(count, "Use", "Uses")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,6 +125,7 @@ enum Tab {
 struct State {
     at: Option<Pos2>,
     size: Option<Vec2>,
+    resize_inset: Option<Vec2>,
     minimised: bool,
     advanced: bool,
     tab: Tab,
@@ -149,7 +169,28 @@ pub fn asks(ctx: &egui::Context) -> Asks {
 }
 
 fn half_of(theme: &Theme, half: Half) -> &ThemeHalf {
-    theme.half(half)
+    theme.half(half).or_else(|| theme.half(half.other())).unwrap_or_else(|| reference_half(half))
+}
+
+fn reference_half(half: Half) -> &'static ThemeHalf {
+    static HALVES: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
+    let reference = HALVES.get_or_init(|| app_state::look::built_in_theme(app_state::look::reference()));
+    match half {
+        Half::Dark => reference.dark.as_deref(),
+        Half::Light => reference.light.as_deref(),
+    }
+    .unwrap_or_else(|| unreachable!("every built-in theme has both variants"))
+}
+
+pub fn new_variant(theme: &Theme, half: Half) -> Theme {
+    let mut values = reference_half(half).clone();
+    if let Some(other) = theme.half(half.other()) {
+        values.accent.clone_from(&other.accent);
+        values.glow.clone_from(&other.glow);
+    }
+    values.colours.clear();
+    values.series.clear();
+    theme.with_half(half, Some(values))
 }
 
 fn input_text(half: &ThemeHalf, pick: Pick) -> Option<&str> {
@@ -216,7 +257,7 @@ pub fn paints(tokens: &scene_style::Tokens, half: &ThemeHalf, pick: Pick) -> Vec
 
 fn with_colour(theme: &Theme, half: Half, pick: Pick, colour: Option<scene_style::Colour>) -> Theme {
     let mut next = theme.clone();
-    let target = next.half_mut(half);
+    let Some(target) = next.half_mut(half) else { return next };
     let text = colour.map(app_state::look::colour_text);
     match (pick, text) {
         (Pick::Background, Some(text)) => target.canvas = text,
@@ -355,7 +396,7 @@ fn plane(m: &mut Menu<'_>, id: egui::Id, hsv: &mut Hsv, hue: bool) -> bool {
                 hsv.v = (hsv.v + by * PLANE_STEP).clamp(0.0, 1.0);
                 changed = true;
             }
-            channel(&value, VALUE, hsv.v, PERCENT_HIGH, "%");
+            channel(&value, VALUE, hsv.v, PERCENT_HIGH, widget_core::format::PERCENT_SIGN);
             m.focus_ring(&value, radius);
         }
         m.focus_ring(response, radius);
@@ -363,7 +404,7 @@ fn plane(m: &mut Menu<'_>, id: egui::Id, hsv: &mut Hsv, hue: bool) -> bool {
     if hue {
         channel(&response, HUE, hsv.h, DEGREES_HIGH, "°");
     } else {
-        channel(&response, SATURATION, hsv.s, PERCENT_HIGH, "%");
+        channel(&response, SATURATION, hsv.s, PERCENT_HIGH, widget_core::format::PERCENT_SIGN);
     }
     changed
 }
@@ -372,9 +413,8 @@ fn picker_id(pick: Pick) -> egui::Id {
     egui::Id::new(("theme editor picker", pick))
 }
 
-fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
+pub(crate) fn colour_picker(m: &mut Menu<'_>, id: egui::Id, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
     let c = m.kit.c;
-    let id = picker_id(pick);
     let ctx = m.ctx();
     let base = colour.unwrap_or(scene_style::Colour::opaque(Srgb8::new(0, 0, 0)));
     let hsv_key = id.with("hsv");
@@ -390,7 +430,7 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
             m.boxed(build::grow(build::column(m.kit.menu.compact_pad)), |m| {
                 m.text(HEX, c.group_font, c.quiet_ink);
                 let hex_id = id.with("hex");
-                let shown = hex_of(base);
+                let shown = colour.map(hex_of).unwrap_or_default();
                 let mut draft = crate::popovers::drafted(&ctx, hex_id, shown.clone());
                 let response = m.field(hex_id, &mut draft, HEX, "", None);
                 crate::popovers::keep(&ctx, hex_id, &draft);
@@ -400,7 +440,7 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
             });
             m.boxed(build::grow(build::column(m.kit.menu.compact_pad)), |m| {
                 m.text(RGB, c.group_font, c.quiet_ink);
-                let shown = format!("{}, {}, {}", base.srgb.r, base.srgb.g, base.srgb.b);
+                let shown = colour.map(|colour| format!("{}, {}, {}", colour.srgb.r, colour.srgb.g, colour.srgb.b)).unwrap_or_default();
                 let rgb_id = id.with("rgb");
                 let mut draft = crate::popovers::drafted(&ctx, rgb_id, shown.clone());
                 let response = m.field(rgb_id, &mut draft, RGB, "", None);
@@ -415,6 +455,9 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
         });
     });
     let next = chosen.map_or(base.srgb, |colour| colour.srgb);
+    if chosen.is_some() && hsv.srgb() != next {
+        hsv = Hsv::of(next);
+    }
     ctx.data_mut(|data| data.insert_temp(hsv_key, (next, hsv)));
     chosen
 }
@@ -492,7 +535,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
     let clip = picker_id(field.pick).with("clip");
     let full = m.prev_scroll(clip).map_or(c.builder_picker_plane_height + c.builder_hue_height + m.kit.field().height + m.kit.button(Size::Small).height, |(_, content, _)| content);
     let mut chosen = None;
-    m.scroll(clip, full * shown, |m| chosen = picker(m, field.pick, colour));
+    m.scroll(clip, full * shown, |m| chosen = colour_picker(m, picker_id(field.pick), colour));
     if let Some(chosen) = chosen {
         edit(acts, with_colour(theme, half, field.pick, Some(chosen)));
     }
@@ -524,8 +567,8 @@ fn labelled(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
     let style = Style { min_size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, ..build::row(gap) };
     m.boxed(style, |m| {
         m.boxed(Style { size: taffy::Size { width: length(c.builder_label_width), height: auto() }, flex_shrink: 0.0, ..build::row(0.0) }, |m| m.label(label, TypeRole::Body, c.quiet_ink, false));
-        m.filler();
-        m.row(gap, add);
+        let controls = Style { justify_content: JustifyContent::FLEX_END, ..build::grow(build::row(gap)) };
+        m.boxed(controls, add);
     });
 }
 
@@ -541,7 +584,7 @@ fn above(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
 fn slider(m: &mut Menu<'_>, id: egui::Id, label: &str, value: f32, range: std::ops::RangeInclusive<f32>, text: &dyn Fn(f64) -> String) -> Option<f32> {
     let mut moved = f64::from(value);
     let steps = Steps { low: f64::from(*range.start()), high: f64::from(*range.end()), step: 1.0, text };
-    let response = m.range(id, &mut moved, &steps, label, chrome_controls::Availability::Open);
+    let response = m.range_wide(id, &mut moved, &steps, label, chrome_controls::Availability::Open);
     response.changed().then_some(moved as f32)
 }
 
@@ -610,7 +653,9 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
                 && value.round() as u8 != values.contrast
             {
                 let mut next = theme.clone();
-                next.half_mut(half).contrast = value.round() as u8;
+                if let Some(target) = next.half_mut(half) {
+                    target.contrast = value.round() as u8;
+                }
                 edit(acts, next);
             }
         });
@@ -684,39 +729,163 @@ fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: &str, current: T, options: 
     }
 }
 
-fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, installed: Option<&[scene_text::InstalledFamily]>, acts: &mut Vec<Act>) {
+#[derive(Clone, Copy, PartialEq)]
+enum GroundKind {
+    Same,
+    Ambient,
+    Solid,
+    Image,
+    Clear,
+}
+
+fn kind_of(backdrop: Option<&Backdrop>) -> GroundKind {
+    match backdrop {
+        None => GroundKind::Same,
+        Some(Backdrop::Ambient) => GroundKind::Ambient,
+        Some(Backdrop::Solid) => GroundKind::Solid,
+        Some(Backdrop::Image(_)) => GroundKind::Image,
+        Some(Backdrop::Clear) => GroundKind::Clear,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Place {
+    Window,
+    Main,
+}
+
+impl Place {
+    fn image_use(self) -> ImageUse {
+        match self {
+            Place::Window => ImageUse::Backdrop,
+            Place::Main => ImageUse::MainBackdrop,
+        }
+    }
+
+    fn ground(self, theme: &Theme) -> Option<Ground> {
+        match self {
+            Place::Window => Some(app_state::look::ground(theme)),
+            Place::Main => theme.style.main.clone(),
+        }
+    }
+
+    fn with(self, theme: &Theme, ground: Option<Ground>) -> Theme {
+        let mut next = theme.clone();
+        match (self, ground) {
+            (Place::Window, Some(ground)) => {
+                next.style.backdrop = ground.backdrop;
+                next.style.image = ground.image;
+            }
+            (Place::Window, None) => {}
+            (Place::Main, ground) => next.style.main = ground,
+        }
+        next
+    }
+}
+
+fn ground_controls(m: &mut Menu<'_>, place: Place, theme: &Theme, settings: &Settings, acts: &mut Vec<Act>) {
+    let library = settings.backdrops.as_slice();
+    let current = place.ground(theme);
+    let kind = kind_of(current.as_ref().map(|ground| &ground.backdrop));
+    let (kinds, labels, tips): (&[GroundKind], &[&str], &[&str]) = match place {
+        Place::Window => (&[GroundKind::Ambient, GroundKind::Solid, GroundKind::Image, GroundKind::Clear], &[AMBIENT, SOLID, IMAGE, "Clear"], &["", "", "", CLEAR_NOT_YET]),
+        Place::Main => (&[GroundKind::Same, GroundKind::Ambient, GroundKind::Solid, GroundKind::Image], &[SAME, AMBIENT, SOLID, IMAGE], &[SAME_TIP, "", "", ""]),
+    };
+    let held: Vec<usize> = kinds.iter().position(|kind| *kind == GroundKind::Clear).into_iter().collect();
+    let title = match place {
+        Place::Window => BACKDROP,
+        Place::Main => MAIN_VIEW,
+    };
+    let picked = m.segments(egui::Id::new(("theme editor ground", place)), &Segments::new(title, labels, kinds.iter().position(|at| *at == kind)).full().tips(tips).held(&held));
+    let image = current.as_ref().map_or_else(ImageLook::default, |ground| ground.image);
+    let ground = |backdrop: Backdrop| Some(Ground { backdrop, image });
+    match picked.map(|at| kinds[at]).filter(|picked| *picked != kind) {
+        Some(GroundKind::Same) => edit(acts, place.with(theme, None)),
+        Some(GroundKind::Ambient) => edit(acts, place.with(theme, ground(Backdrop::Ambient))),
+        Some(GroundKind::Solid) => edit(acts, place.with(theme, ground(Backdrop::Solid))),
+        Some(GroundKind::Image) => match library.last() {
+            Some(last) => edit(acts, place.with(theme, ground(Backdrop::Image(last.name.clone())))),
+            None => acts.push(Act::PickImage(place.image_use())),
+        },
+        Some(GroundKind::Clear) | None => {}
+    }
+    let Some(Ground { backdrop: Backdrop::Image(chosen), image }) = current else { return };
+    m.space(m.kit.space(SpaceRole::Xs));
+    images(m, place, theme, (settings, &chosen), acts);
+    let with_image = |image: ImageLook| place.with(theme, Some(Ground { backdrop: Backdrop::Image(chosen.clone()), image }));
+    labelled(m, DIM, |m| {
+        let range = f32::from(*app_state::look::DIM.start())..=f32::from(*app_state::look::DIM.end());
+        if let Some(value) = slider(m, egui::Id::new(("theme editor dim", place)), DIM, f32::from(image.dim), range, &crate::settings_page::percent_readout)
+            && value.round() as u8 != image.dim
+        {
+            edit(acts, with_image(ImageLook { dim: value.round() as u8, ..image }));
+        }
+    });
+    labelled(m, BLUR, |m| {
+        let range = f32::from(*app_state::look::BLUR.start())..=f32::from(*app_state::look::BLUR.end());
+        if let Some(value) = slider(m, egui::Id::new(("theme editor blur", place)), BLUR, f32::from(image.blur), range, &|value: f64| format!("{} px", value.round()))
+            && value.round() as u8 != image.blur
+        {
+            edit(acts, with_image(ImageLook { blur: value.round() as u8, ..image }));
+        }
+    });
+}
+
+fn images(m: &mut Menu<'_>, place: Place, theme: &Theme, (settings, chosen): (&Settings, &str), acts: &mut Vec<Act>) {
+    let c = m.kit.c;
+    let gap = m.kit.space(SpaceRole::Sm);
+    let (w, h) = (c.builder_thumb_width, c.builder_thumb_height);
+    let radius = m.kit.tokens.radius.get(c.control_radius);
+    let tile_style = Style { size: build::sq(w, h), flex_shrink: 0.0, padding: build::pad(c.control_stroke, c.control_stroke), ..build::centred(build::column(m.kit.space(SpaceRole::Xs))) };
+    let wrap = Style { flex_wrap: FlexWrap::Wrap, align_items: AlignItems::FLEX_START, gap: taffy::Size { width: length(gap), height: length(gap) }, ..build::row(gap) };
+    m.boxed(wrap, |m| {
+        for image in &settings.backdrops {
+            let id = egui::Id::new(("backdrop image", place, image.name.as_str()));
+            let selected = image.name == chosen;
+            m.boxed(Style { size: taffy::Size { width: length(w), height: auto() }, ..build::column(0.0) }, |m| {
+                let (response, ()) = m.hit(id, Look::Tile { selected, filled: false }, Sense::click(), tile_style.clone(), |m, _| {
+                    m.add(Style { size: taffy::Size { width: percent(1.0), height: percent(1.0) }, ..Default::default() }, Mark::Art { art: app_base::art::stored(&image.name, &image.label), radius });
+                });
+                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, format!("{BACKDROP_IMAGE}: {}", image.label)));
+                let response = kit_ui::on_hover_tooltip(response, &m.kit, &image.label, true);
+                if response.clicked() && !selected {
+                    let mut ground = place.ground(theme).unwrap_or_else(|| app_state::look::ground(theme));
+                    ground.backdrop = Backdrop::Image(image.name.clone());
+                    edit(acts, place.with(theme, Some(ground)));
+                }
+                m.row(0.0, |m| {
+                    m.label(&image.label, TypeRole::Label, if selected { c.overlay_ink } else { c.quiet_ink }, false);
+                    let remove = m.icon_button(id.with("remove"), Icon::Trash, &format!("{REMOVE_IMAGE}: {}", image.label), true, chrome_controls::Availability::Open);
+                    if crate::settings_page::confirm_from(m, id.with("confirm"), &remove, remove.clicked(), REMOVE_IMAGE_TITLE, REMOVE_IMAGE) {
+                        crate::settings_page::change(acts, settings.without_backdrop(&image.name));
+                        acts.push(Act::ForgetImage(image.name.clone()));
+                    }
+                });
+            });
+        }
+        let id = egui::Id::new(("backdrop add image", place));
+        let (response, ()) = m.hit(id, Look::Tile { selected: false, filled: false }, Sense::click(), tile_style, |m, response| {
+            let ink = if response.hovered() || response.has_focus() { c.overlay_ink } else { c.quiet_ink };
+            m.icon(Icon::Plus, c.popover_small_icon_size, ink, false);
+            m.text(ADD_IMAGE, TypeRole::Label, ink);
+        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, ADD_IMAGE));
+        if response.clicked() {
+            acts.push(Act::PickImage(place.image_use()));
+        }
+    });
+}
+
+fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, (installed, settings): (Option<&[scene_text::InstalledFamily]>, &Settings), acts: &mut Vec<Act>) {
     let s = &theme.style;
-    heading(m, STYLE, None, |_| {});
+    m.space(m.kit.space(SpaceRole::Sm));
     let with = |edit: &dyn Fn(&mut Theme)| {
         let mut next = theme.clone();
         edit(&mut next);
         next
     };
-    #[derive(Clone, Copy, PartialEq)]
-    enum Ground {
-        Ambient,
-        Solid,
-        Image,
-        Clear,
-    }
-    let backdrop = match s.backdrop {
-        Backdrop::Ambient => Ground::Ambient,
-        Backdrop::Solid => Ground::Solid,
-        Backdrop::Image(_) => Ground::Image,
-        Backdrop::Clear => Ground::Clear,
-    };
-    above(m, BACKDROP, |m| {
-        let kinds = [Ground::Ambient, Ground::Solid, Ground::Image, Ground::Clear];
-        let tips = ["", "", "", CLEAR_NOT_YET];
-        let held = [kinds.len() - 1];
-        let picked = m.segments(egui::Id::new(("theme editor choice", BACKDROP)), &Segments::new(BACKDROP, &["Ambient", "Solid", "Image", "Clear"], kinds.iter().position(|kind| *kind == backdrop)).full().tips(&tips).held(&held));
-        match picked.map(|at| kinds[at]).filter(|kind| *kind != backdrop) {
-            Some(Ground::Ambient) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Ambient)),
-            Some(Ground::Solid) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Solid)),
-            Some(Ground::Image) => acts.push(Act::PickImage),
-            Some(Ground::Clear) | None => {}
-        }
-    });
+    above(m, BACKDROP, |m| ground_controls(m, Place::Window, theme, settings, acts));
+    above(m, MAIN_VIEW, |m| ground_controls(m, Place::Main, theme, settings, acts));
     above(m, PATTERN, |m| {
         choice(m, PATTERN, s.pattern, &[(Pattern::None, "None"), (Pattern::Grid, "Grid"), (Pattern::Grain, "Grain"), (Pattern::Contours, "Contours"), (Pattern::Scanlines, "Scan")], |pattern| edit(acts, with(&|t| t.style.pattern = pattern)));
     });
@@ -731,6 +900,26 @@ fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, installed: Option<&
             edit(acts, with(&|t| t.style.glass = value.round() as u8));
         }
     });
+    heading(m, OPACITY, None, |_| {});
+    for kind in FloatingSurface::ALL {
+        let label = match kind {
+            FloatingSurface::Menu => "Menus",
+            FloatingSurface::Hover => "Hovers",
+            FloatingSurface::Popup => "Popups",
+            FloatingSurface::Dialog => "Settings & Dialogs",
+        };
+        labelled(m, label, |m| {
+            let range = app_state::look::OPACITY;
+            let range = f32::from(*range.start())..=f32::from(*range.end());
+            let current = s.opacity.get(kind);
+            let id = egui::Id::new(("theme editor opacity", kind));
+            if let Some(value) = slider(m, id, label, f32::from(current), range, &crate::settings_page::percent_readout)
+                && value.round() as u8 != current
+            {
+                edit(acts, with(&|t| t.style.opacity = s.opacity.with(kind, value.round() as u8)));
+            }
+        });
+    }
     corners(m, state, theme, acts);
     fonts(m, theme, installed, acts);
 }
@@ -744,7 +933,7 @@ fn corners(m: &mut Menu<'_>, state: &mut State, theme: &Theme, acts: &mut Vec<Ac
     if flip {
         state.each_corner = !state.each_corner;
     }
-    labelled(m, CORNERS, |m| {
+    labelled(m, "Scale", |m| {
         let range = f32::from(*app_state::look::CORNER_SCALE.start())..=f32::from(*app_state::look::CORNER_SCALE.end());
         if let Some(value) = slider(m, egui::Id::new("theme editor corners"), CORNERS, f32::from(corners.scale), range, &crate::settings_page::percent_readout)
             && value.round() as u16 != corners.scale
@@ -811,6 +1000,53 @@ fn fonts(m: &mut Menu<'_>, theme: &Theme, installed: Option<&[scene_text::Instal
                 edit(acts, next);
             }
         });
+    }
+}
+
+fn leave(m: &mut Menu<'_>, button: &egui::Response, (app, theme): (&App, &Theme), acts: &mut Vec<Act>) {
+    let cancel = || Act::app(AppEvent::Theme(ThemeEvent::Cancel));
+    if app.theme().unsaved().is_none() {
+        if button.clicked() {
+            acts.push(cancel());
+        }
+        return;
+    }
+    let name = theme.name.trim();
+    let title = if name.is_empty() { DISCARD_UNNAMED.to_owned() } else { format!("Discard changes to “{name}”?") };
+    if crate::settings_page::confirm_from(m, button.id.with("discard"), button, button.clicked(), &title, DISCARD) {
+        acts.push(cancel());
+    }
+}
+
+fn variant_label(theme: &Theme, half: Half) -> String {
+    let word = if half == Half::Light { LIGHT } else { DARK };
+    if theme.has(half) { word.to_owned() } else { format!("{ADD} {word}") }
+}
+
+fn variants(m: &mut Menu<'_>, theme: &Theme, half: Half, acts: &mut Vec<Act>) {
+    let order = [Half::Light, Half::Dark];
+    let labels = order.map(|at| variant_label(theme, at));
+    let names: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let tips = order.map(|at| if theme.has(at) { "" } else { ADD_VARIANT_TIP });
+    let at = order.iter().position(|at| *at == half);
+    let Some(picked) = m.segments(egui::Id::new(("theme editor choice", "half")), &Segments::new(HALF, &names, at).tips(&tips)).map(|at| order[at]).filter(|picked| *picked != half) else { return };
+    if !theme.has(picked) {
+        edit(acts, new_variant(theme, picked));
+    }
+    acts.push(Act::app(AppEvent::Theme(ThemeEvent::Half(picked))));
+}
+
+fn remove_variant(m: &mut Menu<'_>, theme: &Theme, half: Half, acts: &mut Vec<Act>) {
+    if !theme.has(half.other()) {
+        return;
+    }
+    let word = if half == Half::Light { LIGHT } else { DARK };
+    let label = format!("Remove {word} Variant");
+    let id = egui::Id::new("theme editor remove variant");
+    let button = m.icon_button(id, Icon::Trash, &label, true, chrome_controls::Availability::Open);
+    let title = format!("Remove the {} variant? When you save, the theme keeps only its {} colours.", half.word(), half.other().word());
+    if crate::settings_page::confirm_from(m, id.with("confirm"), &button, button.clicked(), &title, &label) {
+        edit(acts, theme.with_half(half, None));
     }
 }
 
@@ -932,7 +1168,29 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     };
     let laid = crate::menu::host::last_laid(ctx, id());
     let shown_height = laid.as_ref().map_or(c.builder_header_height, |laid| laid.size.1);
-    let panel_rect = Rect::from_min_size(at, Vec2::new(width, shown_height));
+    let mut panel_rect = Rect::from_min_size(at, Vec2::new(width, shown_height));
+    let resize_id = id().with("resize");
+    if let Some(resize) = ctx.read_response(resize_id) {
+        if resize.drag_started() {
+            state.resize_inset = ctx.input(|input| input.pointer.press_origin()).map(|press| panel_rect.max - press);
+        }
+        if (resize.dragged() || resize.drag_stopped())
+            && let (Some(inset), Some(pointer)) = (state.resize_inset, resize.interact_pointer_pos())
+        {
+            let min = Vec2::new(c.builder_min_width, c.builder_min_height);
+            let max = Vec2::new(screen.right() - at.x, (screen.bottom() - at.y).min(most));
+            let size = (pointer + inset - at).min(max).max(min);
+            if size != panel_rect.size() {
+                state.at = Some(at);
+                state.size = Some(size);
+                panel_rect.max = at + size;
+            }
+        }
+        if resize.drag_stopped() {
+            state.resize_inset = None;
+        }
+    }
+    let width = panel_rect.width();
     let skip = vec![panel_rect.expand(c.popover_gap)];
     let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !ctx.memory(|memory| memory.focused().is_some_and(|focused| egui::text_edit::TextEditState::load(ctx, focused).is_some()));
     let (inspect_ask, hover) = if state.inspecting {
@@ -965,7 +1223,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     }
     crate::menu::host::spot(ctx, crate::spotlight::Overlay { cuts: state.shown.clone(), opacity, hover });
     let count = state.selected.map(|pick| (pick, seen.uses.len()));
-    let shape = crate::menu::Surface { id: id(), label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(most), interactable: true, scrim: false, radius: Some(c.overlay_radius), elevation: Some(c.modal_elevation) };
+    let shape = crate::menu::Surface { id: id(), label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(most), interactable: true, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Dialog, elevation: Some(c.modal_elevation) };
     let scope = kit_ui::PopoverScope::opened(!state.drawn, kit_ui::keyboard_led(ctx));
     let floating = kit.floating();
     let (min_changed, min_before) = since(ctx, id().with("minimised"), &state.minimised);
@@ -1014,9 +1272,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                 }
                 let close = m.icon_button(id().with("close"), Icon::Close, CLOSE, false, chrome_controls::Availability::Open);
                 buttons.push(close.rect);
-                if close.clicked() {
-                    acts.push(Act::app(AppEvent::Theme(ThemeEvent::Cancel)));
-                }
+                leave(m, &close, (app, theme), acts);
             });
             let spoken = match (count, state.minimised) {
                 (Some((pick, uses)), false) => format!("{title} · {} · {}", pick.label(), uses_label(uses)),
@@ -1043,22 +1299,22 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                     next.name = name;
                     edit(acts, next);
                 }
-                crate::settings_page::choice(m, egui::Id::new(("theme editor choice", "half")), HALF, half, &[(Half::Light, "Light"), (Half::Dark, "Dark")], |picked| acts.push(Act::app(AppEvent::Theme(ThemeEvent::Half(picked)))));
+                variants(m, theme, half, acts);
+                remove_variant(m, theme, half, acts);
             });
             m.boxed(Style { padding: build::pad(c.builder_pad_x, 0.0), flex_shrink: 0.0, ..build::column(0.0) }, |m| tabs(m, &mut state));
             let body_most = (most - c.builder_header_height - c.builder_header_height - c.builder_header_height - c.builder_tab_height).max(0.0);
             m.scroll(id().with("body"), body_most, |m| {
                 m.boxed(Style { padding: taffy::Rect { left: length(c.builder_pad_x), right: length(c.builder_pad_x), top: length(0.0), bottom: length(c.builder_section_gap) }, ..build::column(xs) }, |m| match state.tab {
                     Tab::Colours => colours(m, &mut state, (theme, half, refusal), acts),
-                    Tab::Style => style(m, &mut state, theme, seen.fonts, acts),
+                    Tab::Style => style(m, &mut state, theme, (seen.fonts, app.settings().value()), acts),
                 });
             });
             hairline(m);
             let foot = Style { size: taffy::Size { width: auto(), height: length(c.builder_header_height) }, padding: build::pad(c.builder_pad_x, 0.0), justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..build::row(c.button_gap) };
             m.boxed(foot, |m| {
-                if m.button_as(id().with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true).clicked() {
-                    acts.push(Act::app(AppEvent::Theme(ThemeEvent::Cancel)));
-                }
+                let cancel = m.button_as(id().with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true);
+                leave(m, &cancel, (app, theme), acts);
                 let save = if base.is_some() { SAVE_CHANGES } else { CREATE_THEME };
                 if m.button_as(id().with("save"), Kind::Primary, Size::Small, None, save, true).clicked() {
                     acts.push(Act::app(AppEvent::Theme(ThemeEvent::Save)));
@@ -1066,12 +1322,9 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
             });
             let grip = m.kit.icon_button().hit;
             let corner = Style { position: Position::Absolute, inset: taffy::Rect { left: auto(), right: length(0.0), top: auto(), bottom: length(0.0) }, size: build::sq(grip, grip), ..Default::default() };
-            let (resize, ()) = m.hit(id().with("resize"), Look::Bare, Sense::drag(), corner, |_, _| {});
+            let (resize, ()) = m.hit(resize_id, Look::Bare, Sense::drag(), corner, |_, _| {});
             if resize.hovered() || resize.dragged() {
                 resize.ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-            }
-            if resize.dragged() {
-                state.size = Some(Vec2::new(width, shown_height) + resize.drag_delta());
             }
         });
     });
@@ -1098,7 +1351,7 @@ mod tests {
     #[test]
     fn advanced_probes_the_selected_role_and_simple_every_role_holding_the_input_value() {
         let theme = app_state::look::built_in_theme(app_state::look::reference());
-        let half = theme.half(Half::Dark);
+        let half = theme.half(Half::Dark).expect("a built-in theme has a dark variant");
         let live = tokens();
         assert_eq!(paints(&live, half, Pick::Role(ColourRole::AccentSoft)), vec![Paint::Role(ColourRole::AccentSoft)]);
         assert_eq!(paints(&live, half, Pick::Series(3)), vec![Paint::Series(3)]);
@@ -1110,10 +1363,7 @@ mod tests {
         assert_eq!(background.first(), Some(&Paint::Role(ColourRole::SurfaceCanvas)));
     }
 
-    #[test]
-    fn inspect_waits_for_the_hover_delay_outlines_the_resolved_mark_and_a_click_selects_its_role() {
-        let (styled, ctx) = crate::popovers::tests::kit_and_context();
-        let kit = Kit::new(&styled.tokens, &styled.styles, false);
+    fn editor_frames(ctx: &egui::Context, kit: &Kit) -> impl FnMut(Vec<egui::Event>, Option<&Inspected>) -> Vec<(String, Pos2)> {
         let (mut app, _) = App::new(app_state::app::Start {
             catalogue: crate::catalogue::build(),
             pages: app_state::notice::Restored::Missing,
@@ -1131,18 +1381,49 @@ mod tests {
         draft.id = "theme-1".to_owned();
         assert!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: Half::Dark })).applied());
         let refused = DraftRefused::default();
-        let mark = Use { rect: Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(180.0, 120.0)), radius: 4.0 };
         let mut time = 0.0;
-        let mut frame = |events: Vec<egui::Event>, inspected: Option<&Inspected>| {
+        move |events: Vec<egui::Event>, inspected: Option<&Inspected>| {
             time += 0.05;
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
                 let seen = Seen { refused: &refused, fonts: None, uses: &[], inspected };
-                panel(ui.ctx(), &kit, &app, &seen, &mut Vec::new());
+                panel(ui.ctx(), kit, &app, &seen, &mut Vec::new());
             });
             out.textures_delta.clear();
             out.platform_output.accesskit_update.map(|update| update.nodes.iter().filter_map(|(_, node)| node.label().zip(node.bounds()).map(|(label, at)| (label.to_owned(), Pos2::new(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)))).collect::<Vec<_>>()).unwrap_or_default()
-        };
+        }
+    }
+
+    #[test]
+    fn resizing_the_theme_editor_tracks_its_bottom_right_corner_from_the_press() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let mut frame = editor_frames(&ctx, &kit);
+        let rect = || asks(&ctx).2[0];
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(Vec::new(), None);
+        frame(vec![egui::Event::PointerMoved(Pos2::new(100.0, 100.0))], None);
+        let before = rect();
+        let grip = before.max - Vec2::splat(5.0);
+        frame(vec![egui::Event::PointerMoved(grip), button(grip, true)], None);
+        frame(Vec::new(), None);
+        assert_eq!(rect(), before, "the trip to the grip is outside the drag");
+        let delta = Vec2::new(-32.0, 48.0);
+        frame(vec![egui::Event::PointerMoved(grip + delta)], None);
+        assert_eq!(rect(), Rect::from_min_max(before.min, before.max + delta));
+        let past_min = grip - before.size();
+        frame(vec![egui::Event::PointerMoved(past_min)], None);
+        assert_eq!(rect().size(), Vec2::new(kit.c.builder_min_width, kit.c.builder_min_height));
+        frame(vec![egui::Event::PointerMoved(grip), button(grip, false)], None);
+        assert_eq!(rect(), before, "returning to the start after crossing a limit restores the original size");
+    }
+
+    #[test]
+    fn inspect_waits_for_the_hover_delay_outlines_the_resolved_mark_and_a_click_selects_its_role() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, false);
+        let mut frame = editor_frames(&ctx, &kit);
+        let mark = Use { rect: Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(180.0, 120.0)), radius: 4.0 };
         frame(Vec::new(), None);
         let nodes = frame(Vec::new(), None);
         let button = nodes.iter().find(|(label, _)| label == INSPECT).map(|(_, at)| *at).expect("the Inspect button");

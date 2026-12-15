@@ -28,7 +28,7 @@ content-reader-script = { workspace = true, features = ["layer-fixtures", "test-
 engine-heap.workspace = true
 replay-identity.workspace = true
 synthetic-game.workspace = true
-zstd = "0.13"
+zstd = "0.14"
 
 [features]
 test-support = ["content-reader-layers/test-support", "content-reader-script/test-support"]

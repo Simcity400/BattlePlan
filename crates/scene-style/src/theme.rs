@@ -24,6 +24,13 @@ impl Mode {
             Self::Light => 1,
         }
     }
+
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -360,7 +367,16 @@ impl Theme {
         &self.appearance
     }
 
-    #[cfg(test)]
+    pub fn with_smooth_numbers(mut self, enabled: bool) -> Self {
+        self.appearance.smooth_numbers = enabled;
+        self
+    }
+
+    pub fn with_raw_recorded(mut self, raw: bool) -> Self {
+        self.appearance.raw_recorded = raw;
+        self
+    }
+
     pub(crate) fn tints(&self) -> [[f32; 2]; GlassSurface::COUNT] {
         self.tints
     }

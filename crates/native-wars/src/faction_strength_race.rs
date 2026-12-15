@@ -3,9 +3,9 @@ use std::sync::Arc;
 use dataset::rows::reason;
 use dataset::{NAME, State};
 use views::series::{KEY, Labels};
-use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
+use views::{Beside, Choices, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, Unset, View};
 use widget_models::bars::{BarsBuilder, BarsModel, Who};
-use widget_data::model::{Cell, Column, Paint, Table, Valid};
+use widget_data::model::{Cell, Column, Table, Valid};
 use widget_data::{Direction, Format, Value};
 
 use crate::faction_strength::{COUNT_PARAM, FACTORIES, FACTION_STRENGTH, MEASURE_PARAM, Measure, RULE_PARAM, TERRITORY_MEASURE_PARAM, measure};
@@ -13,7 +13,7 @@ use crate::factions::FACTION_NAMES;
 
 const NO_FACTIONS: &str = "This view reads faction names (wars.faction-names), and it was not read";
 const NO_VALUE: &str = "Not recorded for this faction at this hour";
-pub const AREA_NOTE: &str = "Map area exaggerates territory near the poles.";
+const UNSUMMED: &str = "The factions' figures are too large to add together.";
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
@@ -24,7 +24,7 @@ pub const MEASURE: OptionSpec = OptionSpec {
 pub const COUNT: OptionSpec = OptionSpec {
     name: "count",
     label: "Factory Count",
-    kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built"), ("topBar", "Top Bar")], default: "free" },
+    kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built")], default: "free" },
 };
 
 pub const TERRITORY_MEASURE: OptionSpec = OptionSpec {
@@ -42,7 +42,16 @@ pub const RULE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled"), ("owned", "Owned")], default: "controlled" },
 };
 
-pub const OPTIONS: &[OptionSpec] = &[MEASURE, COUNT, TERRITORY_MEASURE, RULE];
+pub static FACTION_CHOICES: Choices = Choices { dataset: &FACTION_NAMES, key: crate::factions::FACTION.key, label: "name", art: None, group: None, choose: "Choose Factions", find: "Find A Faction", every: None, unset: Unset::Every };
+
+pub const FACTIONS: OptionSpec = OptionSpec { name: "factions", label: "Factions", kind: OptionKind::Rows(&FACTION_CHOICES) };
+
+pub const OPTIONS: &[OptionSpec] = &[FACTIONS, MEASURE, COUNT, TERRITORY_MEASURE, RULE];
+
+pub fn chosen_factions(options: &Options) -> Option<std::collections::BTreeSet<u64>> {
+    let keys = options.rows(FACTIONS.name);
+    (!keys.is_empty()).then(|| keys.iter().filter_map(|key| key.strip_prefix("faction#").and_then(|id| id.parse().ok())).collect())
+}
 
 pub const READS: &[Read] = &[
     Read {
@@ -64,7 +73,7 @@ pub fn chosen(options: &Options) -> Measure {
 fn faction_labels(beside: &Beside<'_>) -> Labels {
     match beside.of(&FACTION_NAMES) {
         Some(Side::Read(names)) => Labels::read(names),
-        Some(Side::Without(why)) => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::clone(why)))),
+        Some(Side::Without(why)) => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), why.clone()))),
         None => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::from(NO_FACTIONS)))),
     }
 }
@@ -77,26 +86,31 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let key_col = table.column(KEY).ok_or("wars.faction-strength holds no series key column").map_err(views::not_recorded)?;
     let val_col = table.column(FACTORIES.key).ok_or("wars.faction-strength holds no value column").map_err(views::not_recorded)?;
     let names = faction_labels(beside);
+    let picked = chosen_factions(options);
     let shown = chosen(options);
     let mut b = BarsBuilder::race(hour, shown.label, Format::Integer);
     b.unit(shown.unit).sorted(Direction::Descending).ranked();
-    if shown.field.is_some_and(|field| field.ends_with("_area")) {
-        b.info(AREA_NOTE);
-    }
+    let mut drawn: Vec<Value> = Vec::with_capacity(table.len());
     for row in table.rows() {
         let Some(faction_id) = row.cells[key_col].int().map(|k| k as u64) else { continue };
-        let (name, paint, _) = names.who(faction_id);
-        let paint = match paint {
-            Some(Paint::Role(_)) | None => Paint::Series((faction_id % 20) as u8),
-            Some(other) => other,
-        };
+        if picked.as_ref().is_some_and(|picked| !picked.contains(&faction_id)) {
+            continue;
+        }
+        let (name, _, _) = names.who(faction_id);
+        let paint = widget_data::series::faction_paint(faction_id);
         let value = match &row.cells[val_col] {
             Cell::Value(v) => v.clone(),
             _ => Value::NotRecorded(reason(NO_VALUE)),
         };
+        drawn.push(value.clone());
         b.row(&faction_id.to_string(), Who::new(name, paint), value);
     }
-    b.build().map_err(views::not_built)
+    let mut model = b.finish().map_err(views::not_built)?;
+    if !drawn.is_empty() {
+        let value = Value::sum(drawn.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(UNSUMMED)));
+        model.spec.0.total = Some(widget_data::frame::Total { value, format: Format::Integer, unit: Some(Arc::from(shown.label)), out: None });
+    }
+    Valid::new(model).map_err(views::not_built)
 }
 
 pub static RACE: View = View {
@@ -136,7 +150,7 @@ mod tests {
         let registration = Registration::Stream(&crate::faction_strength::DATASET);
         let read = dataset_fixtures::series(&campaign(ORDINARY), registration, &defaults(registration));
 
-        let at_hour = |h: i32| {
+        let at_hour_with = |h: i32, options: &Options| {
             let mut held = BTreeMap::new();
             if let Some(dark) = read.dark(h) {
                 held.insert(RECORDED, Held::Dark(dark.clone()));
@@ -153,8 +167,12 @@ mod tests {
             let raw = series_state(&FACTION_STRENGTH, &held);
             let labeled = label_state(&raw, &beside);
             let pop = dataset::rows::population(&labeled);
-            project(&RACE.options(Vec::new()).unwrap(), &labeled, &pop, &beside, h)
+            project(options, &labeled, &pop, &beside, h)
         };
+        let at_hour = |h: i32| at_hour_with(h, &RACE.options(Vec::new()).unwrap());
+        let one = RACE.options([(FACTIONS.name.to_owned(), views::OptionValue::Rows(vec![Arc::from(format!("faction#{EMBER}"))]))]).unwrap();
+        let picked: Vec<String> = at_hour_with(10, &one).unwrap().rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
+        assert_eq!(picked, [EMBER.to_string()], "a chosen faction is the only one raced");
 
         let m10 = at_hour(10).unwrap();
         let keys: Vec<&str> = m10.rows.rows().iter().map(|r| r.key.as_str()).collect();
@@ -166,6 +184,8 @@ mod tests {
         assert_eq!(m10.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ember Pact"));
         assert_eq!(m10.rows.cell(1, val_col).value(), Some(&Value::known(Fixed::from(built(0) + built(1) + built(2)))));
         assert!(m10.spec.0.ranks);
+        let paint_col = m10.rows.column(col::PAINT).unwrap();
+        assert_eq!([0, 1].map(|row| m10.rows.cell(row, paint_col).paint()), [GREY, EMBER].map(|id| Some(widget_data::series::faction_paint(id))), "a faction draws in its one colour, the one the timeline and air superiority give it");
 
         let m85 = at_hour(85).unwrap();
         let ember_row = m85.rows.position(&widget_data::model::RowKey::from(EMBER.to_string().as_str())).unwrap();
@@ -174,17 +194,7 @@ mod tests {
         assert!(matches!(m85.rows.cell(grey_row, val_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(&tag(5))));
 
         assert!(at_hour(101).unwrap_err().to_string().ends_with("at this hour"), "blind hour refuses with the table's reason");
-        assert_eq!(m10.spec.0.info, None, "no note under a factory count");
-
-        let territory = |measure: &str| {
-            let given = [("measure", "territory"), ("territoryMeasure", measure)].map(|(name, value)| (name.to_owned(), views::OptionValue::Choice(Arc::from(value))));
-            let sides = [faction_names_side(10)];
-            let beside = Beside::new(RACE.beside(), &sides);
-            let state = series_state(&FACTION_STRENGTH, &BTreeMap::from([(EMBER, Held::Value(4))]));
-            let labeled = label_state(&state, &beside);
-            project(&RACE.options(given).unwrap(), &labeled, &dataset::rows::population(&labeled), &beside, 10).unwrap().spec.0.info.clone()
-        };
-        assert_eq!(territory("area").as_deref(), Some(AREA_NOTE), "map area carries its note under the bars");
-        assert_eq!(territory("states"), None);
+        let total = m10.spec.0.total.as_ref().expect("the foot gives the factions' total");
+        assert_eq!((total.value.measured(), total.unit.as_deref()), (Some(Fixed::from(built(0) + built(1) + built(2) + built(4) + built(5))), Some("Available Factories")), "the total in the measure's own words, not the dropdown's");
     }
 }

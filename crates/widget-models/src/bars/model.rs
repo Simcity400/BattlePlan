@@ -75,7 +75,6 @@ pub struct BarsSpec {
     pub unsplit: Option<Arc<str>>,
     pub empty: Option<widget_data::body::Empty>,
     pub warnings: Arc<[Arc<str>]>,
-    pub info: Option<Arc<str>>,
     pub hatched: Arc<[Arc<str>]>,
     pub counts: bool,
     pub segment_labels: bool,
@@ -83,7 +82,7 @@ pub struct BarsSpec {
     pub bar_header: Option<(Arc<str>, Arc<str>)>,
     pub ratio: Option<(RatioTone, u8)>,
     pub order: Option<Head>,
-    pub foot: Option<Arc<str>>,
+    pub foot: Vec<widget_data::frame::Phrase>,
     pub balance: bool,
     pub tracks: bool,
     pub drill: Option<widget_data::Drillable>,
@@ -94,6 +93,7 @@ pub struct BarsSpec {
     pub own_parts: bool,
     pub part_art: Vec<(Arc<str>, Art)>,
     pub kept: Option<widget_data::drill::Kept>,
+    pub counted: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,17 +199,6 @@ pub struct Who {
 }
 
 pub const NO_NAME: &str = "This recording does not hold this name";
-
-pub fn linked(model: Valid<BarsModel>, detail: &str, offered: impl Fn(&RowKey) -> bool) -> Result<Valid<BarsModel>, Refusal> {
-    let mut model = model.into_model();
-    if let (Some(at), Ok(text)) = (model.rows.column(col::ACTION), Text::new(detail)) {
-        let rows: Vec<usize> = model.rows.rows().iter().enumerate().filter(|(_, row)| offered(&row.key)).map(|(row, _)| row).collect();
-        for row in rows {
-            model.rows.set(row, at, Cell::Text(TextValue::Known(text.clone())));
-        }
-    }
-    Valid::new(model)
-}
 
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
@@ -342,6 +331,10 @@ impl RowMut<'_> {
         self.set(col::TARGET, Cell::Value(need), "target")
     }
 
+    pub fn pair_art(self, art: Art) -> Self {
+        self.set(col::OPP_ART, Cell::Art(art), "pair_art")
+    }
+
     pub fn readout(self, readout: Readout) -> Self {
         let mut me = self.set(col::READOUT, Cell::Text(readout.primary), "readout");
         if let Some(note) = readout.note {
@@ -408,7 +401,7 @@ impl RowMut<'_> {
 }
 
 pub fn incomplete(n: usize, why: &str) -> String {
-    if n == 1 { format!("The ranking is incomplete: 1 contender is {why}.") } else { format!("The ranking is incomplete: {n} contenders are {why}.") }
+    format!("The ranking is incomplete: {} {why}.", widget_data::format::counted(n, "contender is", "contenders are"))
 }
 
 fn own_columns(form: Form) -> &'static [&'static str] {
@@ -532,7 +525,6 @@ impl BarsBuilder {
                 unsplit: None,
                 empty: None,
                 warnings: Arc::from([]),
-                info: None,
                 hatched: Arc::from([]),
                 counts: false,
                 segment_labels: true,
@@ -540,7 +532,7 @@ impl BarsBuilder {
                 bar_header: None,
                 ratio: None,
                 order: None,
-                foot: None,
+                foot: Vec::new(),
                 balance: false,
                 tracks: false,
                 drill: None,
@@ -551,6 +543,7 @@ impl BarsBuilder {
                 own_parts: false,
                 part_art: Vec::new(),
                 kept: None,
+                counted: None,
             },
             table: Table::new(columns),
             error: None,
@@ -628,8 +621,8 @@ impl BarsBuilder {
     }
 
     pub fn race(hour: i32, label: &str, format: Format) -> Self {
-        let mut extra = vec![Column::new(col::VALUE, label).format(format.clone()), Column::new(col::TARGET, "Need").format(format.clone())];
-        extra.extend([col::READOUT, col::READOUT_NOTE, col::SHORTFALL].into_iter().map(|k| Column::new(k, k)));
+        let mut extra = vec![Column::new(col::VALUE, label).format(format.clone()), Column::new(col::TARGET, "Need").format(format.clone()), Column::new(col::READOUT, "")];
+        extra.extend([col::READOUT_NOTE, col::SHORTFALL, col::OPP_ART].into_iter().map(|k| Column::new(k, k)));
         let mut b = Self::with(Form::Race, hour, extra);
         b.spec.axis_format = format;
         b
@@ -640,7 +633,7 @@ impl BarsBuilder {
     }
 
     fn shares_like(form: Form, hour: i32, label: &str, format: Format, parts: &[PartSpec]) -> Self {
-        let extra = vec![Column::new(col::WHOLE, label).format(format.clone()), Column::new(col::READOUT, col::READOUT)];
+        let extra = vec![Column::new(col::WHOLE, label).format(format.clone()), Column::new(col::READOUT, "")];
         let b = Self::with(form, hour, extra);
         let at = b.table.columns().len() - 1;
         b.with_parts(parts, &format, at)
@@ -658,7 +651,7 @@ impl BarsBuilder {
         let extra = vec![
             Column::new(col::LEFT, left).format(format.clone()),
             Column::new(col::RIGHT, right).format(format.clone()),
-            Column::new(col::READOUT, col::READOUT),
+            Column::new(col::READOUT, ""),
         ];
         let mut b = Self::with(form, hour, extra);
         b.spec.left_header = Some(left.into());
@@ -785,11 +778,6 @@ impl BarsBuilder {
         self
     }
 
-    pub fn info(&mut self, line: &str) -> &mut Self {
-        self.spec.info = Some(line.into());
-        self
-    }
-
     pub fn caption(&mut self, caption: TextValue, right: Option<&str>) -> &mut Self {
         self.spec.caption = Some(caption);
         self.spec.caption_right = right.map(Into::into);
@@ -836,8 +824,8 @@ impl BarsBuilder {
         self
     }
 
-    pub fn foot(&mut self, text: &str) -> &mut Self {
-        self.spec.foot = Some(text.into());
+    pub fn foot(&mut self, phrases: impl IntoIterator<Item = widget_data::frame::Phrase>) -> &mut Self {
+        self.spec.foot = phrases.into_iter().collect();
         self
     }
 
@@ -886,6 +874,11 @@ impl BarsBuilder {
         self
     }
 
+    pub fn counted_of(&mut self, top: u32, of: u32) -> &mut Self {
+        self.spec.counted = Some((top, of));
+        self
+    }
+
     pub fn legend(&mut self, at: widget_data::legend_at::LegendAt) -> &mut Self {
         self.spec.legend = at;
         self
@@ -922,10 +915,6 @@ impl BarsBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
-        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
-        self
-    }
 
     pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
         self.spec.empty = Some(empty);
@@ -968,18 +957,6 @@ impl BarsBuilder {
 
     pub fn build(self) -> Result<Valid<BarsModel>, BuildError> {
         Valid::new(self.finish()?).map_err(BuildError::Refused)
-    }
-
-    fn keep_followed_beyond_top(&mut self) {
-        let Some(top) = self.spec.top.filter(|&n| n > 0) else { return };
-        let Some(followed) = self.spec.followed.as_ref().and_then(|key| self.table.position(key)) else { return };
-        let section = self.table.column(col::SECTION).expect("section column");
-        let heading = |i| !matches!(self.table.cell(i, section), Cell::Empty);
-        let Some(last) = (0..followed).filter(|&i| !heading(i)).nth(top as usize - 1) else { return };
-        let followed_heading = (last + 1..followed).rfind(|&i| heading(i));
-        let removed: Vec<_> = (last + 1..self.table.len()).filter(|&i| i != followed && Some(i) != followed_heading).collect();
-        self.table.apply_sorted(&removed, Vec::new(), Vec::new());
-        self.spec.top = None;
     }
 
     pub fn finish(mut self) -> Result<BarsModel, BuildError> {
@@ -1028,7 +1005,8 @@ impl BarsBuilder {
                 let mut rows: Vec<&Row> = self.table.rows().iter().filter(|&r| data(r)).collect();
                 let followed = self.spec.followed.clone();
                 let missing = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
-                let nothing = widget_data::value::keep_places(&mut rows, widget_data::body::NOTHING_RANKED, |r| followed.as_ref() == Some(&r.key), |r| widget_data::value::Place::of([r.cells[v].value().unwrap_or(&missing)]));
+                let own = self.spec.empty.clone();
+                let nothing = widget_data::value::keep_places(&mut rows, own.as_ref().map_or(widget_data::body::NOTHING_RANKED, widget_data::body::Empty::label), |r| followed.as_ref() == Some(&r.key), |r| widget_data::value::Place::of([r.cells[v].value().unwrap_or(&missing)]));
                 let kept_keys: HashSet<RowKey> = rows.iter().map(|r| r.key.clone()).collect();
                 let mut kept = Table::new(self.table.columns().to_vec());
                 for r in self.table.rows() {
@@ -1039,7 +1017,10 @@ impl BarsBuilder {
                 }
                 self.table = kept;
                 if let Some(nothing) = nothing {
-                    self.spec.empty = Some(nothing);
+                    self.spec.empty = Some(match own {
+                        Some(own) if own.label() == nothing.label() => own,
+                        _ => nothing,
+                    });
                 }
             }
             let unread = (0..self.table.len()).filter(|&i| matches!(self.table.cell(i, section), Cell::Empty) && self.table.cell(i, v).value().is_some_and(|x| matches!(x, Value::NotRecorded(_) | Value::Pending(_)))).count();
@@ -1079,7 +1060,6 @@ impl BarsBuilder {
                 }
             }
         }
-        self.keep_followed_beyond_top();
         Ok(BarsModel { hour: self.hour, spec: Spec(self.spec), rows: self.table })
     }
 }
@@ -1103,7 +1083,6 @@ impl Codec for BarsSpec {
         w.opt(&self.unsplit, |w, s| w.str(s));
         w.opt(&self.empty, |w, e| e.encode(w));
         w.list(&self.warnings, |w, s| w.str(s));
-        w.opt(&self.info, |w, s| w.str(s));
         w.list(&self.hatched, |w, s| w.str(s));
         w.bool(self.counts);
         w.bool(self.segment_labels);
@@ -1117,7 +1096,7 @@ impl Codec for BarsSpec {
             w.u8(*decimals);
         });
         w.opt(&self.order, |w, h| w.u8(tag_of(HEADS, h)));
-        w.opt(&self.foot, |w, s| w.str(s));
+        w.list(&self.foot, |w, phrase| phrase.encode(w));
         w.bool(self.balance);
         w.bool(self.tracks);
         w.opt(&self.drill, |w, d| d.encode(w));
@@ -1136,6 +1115,10 @@ impl Codec for BarsSpec {
                 w.str(id);
                 w.u8(*c);
             });
+        });
+        w.opt(&self.counted, |w, &(top, of)| {
+            w.u64(u64::from(top));
+            w.u64(u64::from(of));
         });
     }
 
@@ -1161,7 +1144,6 @@ impl Codec for BarsSpec {
         let unsplit = r.opt(Reader::str)?;
         let empty = r.opt(widget_data::body::Empty::decode)?;
         let warnings = r.list(Reader::str)?.into();
-        let info = r.opt(Reader::str)?;
         let hatched = r.list(Reader::str)?.into();
         let counts = r.bool()?;
         let segment_labels = r.bool()?;
@@ -1169,7 +1151,7 @@ impl Codec for BarsSpec {
         let bar_header = r.opt(|r| Ok((r.str()?, r.str()?)))?;
         let ratio = r.opt(|r| Ok((of_tag(TONES, r.u8()?)?, r.u8()?)))?;
         let order = r.opt(|r| of_tag(HEADS, r.u8()?))?;
-        let foot = r.opt(Reader::str)?;
+        let foot = r.list(widget_data::frame::Phrase::decode)?;
         let balance = r.bool()?;
         let tracks = r.bool()?;
         let drill = r.opt(widget_data::Drillable::decode)?;
@@ -1180,6 +1162,7 @@ impl Codec for BarsSpec {
         let own_parts = r.bool()?;
         let part_art = r.list(|r| Ok((r.str()?, Art::decode(r)?)))?;
         let kept = r.opt(|r| Ok(widget_data::drill::Kept { opened: r.list(Reader::str)?, colours: r.list(|r| Ok((r.str()?, r.u8()?)))? }))?;
+        let counted = r.opt(|r| Ok((u32::try_from(r.u64()?).unwrap_or(u32::MAX), u32::try_from(r.u64()?).unwrap_or(u32::MAX))))?;
         Ok(BarsSpec {
             form,
             axis,
@@ -1200,7 +1183,6 @@ impl Codec for BarsSpec {
             unsplit,
             empty,
             warnings,
-            info,
             hatched,
             counts,
             segment_labels,
@@ -1219,6 +1201,7 @@ impl Codec for BarsSpec {
             own_parts,
             part_art,
             kept,
+            counted,
         })
     }
 }

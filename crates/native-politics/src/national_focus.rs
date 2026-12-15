@@ -1,11 +1,11 @@
 use dataset::State;
 use dataset::rows::{holders, reason};
 use game_model::focus::{current_day, format_days_fixed5, progress_figures_fixed5};
-use views::common::COUNTRY;
+use views::common::{COUNTRY, banked_days};
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_models::card::{CardBuilder, CardModel, ItemLook, StateMark};
-use widget_data::date::format_day;
+use widget_models::card::{ArtShape, CardBuilder, CardModel, ItemLook, StateMark};
+use widget_data::date::{HOURS_PER_DAY, format_game_day};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 
@@ -48,6 +48,14 @@ fn fixed5_raw(cell: &Cell) -> Option<i64> {
     i64::try_from(fixed.units().checked_mul(scale)?).ok()
 }
 
+fn lead_key(current_key: &str, current: &[Cell], name: &TextValue) -> String {
+    let completes = !matches!(name, TextValue::NotApplicable(_)) && whole(&current[ROLE_AT]) != Some(CONTINUOUS);
+    match whole(&current[LISTED_AT]).filter(|_| completes) {
+        Some(listed) => format!("{}/done/{listed}", current_key.strip_suffix("/current").unwrap_or(current_key)),
+        None => current_key.to_owned(),
+    }
+}
+
 fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
@@ -62,13 +70,18 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let table = &state.table;
     let rows: Vec<(&str, &[Cell])> = holders(table, tag).filter_map(|key| table.position(key)).map(|at| (table.rows()[at].key.as_str(), table.rows()[at].cells.as_slice())).collect();
     let mut builder = CardBuilder::new(hour, "Done", Format::Number(NumberFormat::new(0).percent(Percent::Fraction)));
+    builder.art_shape(ArtShape::Icon);
     let Some(&(current_key, current)) = rows.iter().find(|(key, _)| key.ends_with("/current")) else {
         builder.list("none", None, Vec::new(), TextValue::NotRecorded(reason(NO_ROW)));
         return builder.build().map_err(views::not_built);
     };
     let name = text(&current[NAME_AT]);
     let paused = whole(&current[PAUSED_AT]);
-    if !matches!(name, TextValue::NotApplicable(_)) {
+    let lead_key = lead_key(current_key, current, &name);
+    let current_key = lead_key.as_str();
+    if matches!(name, TextValue::NotApplicable(_)) {
+        builder.item(current_key, widget_models::card::named(NONE)).look(ItemLook::Lead).sub(banked_days(current[PROGRESS_AT].value()));
+    } else {
         let mut item = builder.item(current_key, name).look(ItemLook::Lead);
         if let Cell::Art(art) = &current[ART_AT] {
             item = item.art(art.clone());
@@ -92,9 +105,9 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
                 let sub = if paused_bool {
                     format!("Day {day} Of {of} · Paused")
                 } else if let Some(days_left) = figures.days_left
-                    && let Ok(due_hour) = i32::try_from(i64::from(hour).saturating_add(i64::from(days_left).saturating_mul(24)))
+                    && let Ok(due_hour) = i32::try_from(i64::from(hour) + i64::from(days_left) * i64::from(HOURS_PER_DAY))
                 {
-                    format!("Day {day} Of {of} · Due {}", format_day(due_hour))
+                    format!("Day {day} Of {of} · Due {}", format_game_day(due_hour))
                 } else {
                     format!("Day {day} Of {of}")
                 };
@@ -145,9 +158,6 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
             Some(hour) => item.date(hour),
             None => item.date_not_recorded(value(&row[COMPLETED_AT]).reason().cloned().unwrap_or_else(|| reason(NOT_A_ROW))),
         };
-    }
-    if done.is_empty() && matches!(text(&current[NAME_AT]), TextValue::NotApplicable(_)) {
-        builder.list("none", None, Vec::new(), widget_models::card::named(NONE));
     }
     builder.build().map_err(views::not_built)
 }

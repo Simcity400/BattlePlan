@@ -240,7 +240,7 @@ impl World {
         for (index, w) in self.wars.iter().enumerate() {
             let at = war(index);
             p64(&mut bytes, at, cwar_relation::VTABLE_RVA.0 as u64);
-            p32(&mut bytes, at + crelation::TYPE_ID, cwar_relation::TYPE);
+            p32(&mut bytes, at + crelation::TYPE_ID, engine_executable::fixed_tokens::FixedToken::WarRelation.id());
             p32(&mut bytes, at + crelation::FIRST_COUNTRY, w.first);
             p32(&mut bytes, at + crelation::SECOND_COUNTRY, w.second);
             bytes[at + crelation::RETIRED] = u8::from(w.retired);

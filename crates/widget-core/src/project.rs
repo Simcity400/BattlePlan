@@ -111,7 +111,7 @@ pub struct Leader {
 impl Leader {
     pub fn transform(&self, wanted: f32, placed: f32, opacity: f32) -> Transform {
         let rise = placed - wanted;
-        let shown = if rise.abs() > self.min { opacity } else { 0.0 };
+        let shown = if rise.abs() >= self.min { opacity } else { 0.0 };
         Transform { translate: Point::new(self.x, wanted), scale: Point::new(1.0, rise), opacity: shown }
     }
 }
@@ -123,6 +123,7 @@ pub struct StackItem {
     pub anchor: Tween<f32>,
     pub height: f32,
     pub leader: Option<Leader>,
+    pub tie: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,8 +149,23 @@ impl Stack {
     }
 
     pub fn placed(&self, wanted: &[f32]) -> Vec<f32> {
+        self.placed_after(wanted, &[])
+    }
+
+    pub fn placed_after(&self, wanted: &[f32], before: &[Option<f32>]) -> Vec<f32> {
         let heights: Vec<f32> = self.items.iter().map(|i| i.height).collect();
-        decollide(wanted, &heights, self.lane, self.gap)
+        let mut order = order_of(wanted);
+        let mut start = 0;
+        while start < order.len() {
+            let tie = self.items[order[start]].tie;
+            let end = start + 1 + order[start + 1..].iter().take_while(|&&i| tie.is_some() && self.items[i].tie == tie).count();
+            let was = |i: usize| before.get(i).copied().flatten().unwrap_or(wanted[i]);
+            order[start..end].sort_by(|&a, &b| was(a).total_cmp(&was(b)));
+            start = end;
+        }
+        let mut at = wanted.to_vec();
+        separate(&mut at, &order, &heights, self.lane, self.gap);
+        at
     }
 
     pub fn kept_apart(&self, at: &mut [f32], placed: &[f32]) {
@@ -191,4 +207,26 @@ fn separate(at: &mut [f32], order: &[usize], heights: &[f32], lane: (f32, f32), 
         ceiling = at[i] - half(i) - gap;
     }
     down(at);
+}
+
+#[cfg(test)]
+mod tests {
+    use scene_marks::{Key, Tween};
+
+    use super::{Stack, StackItem};
+    use crate::out::AxisKey;
+
+    #[test]
+    fn labels_that_print_the_same_figure_keep_the_order_they_were_placed_in() {
+        let item = |name: &str, tie: u64| StackItem { key: Key::of(name), x: 0.0, anchor: Tween::from(0.0), height: 10.0, leader: None, tie: Some(tie) };
+        let stack = Stack { axis: AxisKey(Key::of("y")), px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item("a", 7), item("b", 7), item("c", 8)] };
+        let wanted = [50.0, 49.0, 80.0];
+        let fresh = stack.placed(&wanted);
+        assert!(fresh[1] < fresh[0], "with nothing placed before, the lower value goes lower: {fresh:?}");
+        let held = stack.placed_after(&wanted, &[Some(40.0), Some(52.0), Some(80.0)]);
+        assert!(held[0] < held[1], "two labels printing the same figure keep their order rather than swap: {held:?}");
+        let parted = Stack { items: vec![item("a", 7), item("b", 6), item("c", 8)], ..stack };
+        let moved = parted.placed_after(&wanted, &[Some(40.0), Some(52.0), Some(80.0)]);
+        assert!(moved[1] < moved[0], "once their figures part, they take their places: {moved:?}");
+    }
 }

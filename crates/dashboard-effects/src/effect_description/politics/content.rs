@@ -299,7 +299,8 @@ impl Renderer<'_, '_, '_> {
         else {
             return empty::describe();
         };
-        if token == 0x165 {
+        let null = engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::NullDefinition)?;
+        if token == null {
             return empty::describe();
         }
         let groups = self.complete::<tables::TechSharingGroups>(SHARING_COUNT)?;

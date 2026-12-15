@@ -97,7 +97,7 @@ fn held_none(s: &Summary) -> bool {
 }
 
 fn date_label(hour: i32, yearly: bool) -> String {
-    let Some(d) = game_base::calendar::game_date(hour) else { return widget_core::missing::DASH.to_owned() };
+    let Some(d) = game_base::calendar::game_date(hour) else { return widget_core::missing::BLANK_VALUE.to_owned() };
     if yearly { widget_core::date::year_tick(d.year) } else { widget_core::date::month_tick(d.month, Some(d.year)).unwrap_or_else(|| widget_core::date::year_tick(d.year)) }
 }
 
@@ -106,7 +106,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let st = &cx.styles.time_chart;
     let spec = model.spec();
     let totals: Vec<RowKey> = model.keys().filter(|k| model.role(k) != Role::Part && model.role(k) != Role::Tail).cloned().collect();
-    let paints = Paints::of(model, cx.tokens);
+    let paints = Paints::of(model, cx);
     let layers = layers_of(model, &paints, &totals, usize::try_from(st.part_count).unwrap_or(usize::MAX), cx);
     let entries: Vec<LegendEntry> = layers.iter().map(|(l, _)| LegendEntry::new(l.name.clone(), l.colour).toggles(Arc::from(l.name.as_str()), &spec.hidden)).collect();
     let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
@@ -210,7 +210,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         let measured = said.as_ref().and_then(|s| s.measured);
         let printed = match measured {
             Some(m) => widget_core::format::format_compact(m, &spec.format).map_or_else(|_| said.as_ref().map_or_else(String::new, |s| s.text.drawn.clone()), |c| c.text),
-            None => said.as_ref().map_or_else(|| widget_core::missing::DASH.to_owned(), |s| s.text.drawn.clone()),
+            None => said.as_ref().map_or_else(|| widget_core::missing::BLANK_VALUE.to_owned(), |s| s.text.drawn.clone()),
         };
         let total = cx.shape(&printed, TypeRole::Data, None);
         let level_y = measured.map_or(plot.y1, |m| plot.y1 - m.plotted() / top * plot.height());
@@ -233,7 +233,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let place = PanelsPlace { layers: layers.into_iter().map(|(l, _)| l).collect(), entries, legend: legend_rect, placed, panels, top, top_label, dates, window };
     let plot = Rect::new(area.x0, area.y0, area.x1, area.y1);
     let hover = hover(model, state, &place);
-    let playback = state.playback.and_then(|p| Some((p, model.offset(p)? as f32))).filter(|(_, at)| *at < head as f32 && *at >= w0);
+    let playback = crate::layout::playback_in(model, state, window);
     let fresh = Stamp::fresh;
     let kept = before.as_ref().filter(|b| !jump && b.panels.as_ref() == Some(&place) && b.playback == playback && b.body == body);
     let stamps = Stamps {
@@ -248,7 +248,6 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         legend: fresh(),
         hover: before.as_ref().filter(|b| b.hover == hover && b.panels.as_ref() == Some(&place)).map_or_else(fresh, |b| b.stamps.hover),
         unread: fresh(),
-        note: fresh(),
         playhead: fresh(),
     };
     let target = (0.0, top);
@@ -291,26 +290,30 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         mark_ring: cx.ink(st.mark_ring),
         last_gap_end: 0,
         labels: Vec::new(),
+        label_order: Vec::new(),
         label_x: plot.x1,
         label_lane: (plot.y0, plot.y1),
+        label_more: None,
         gaps: Vec::new(),
         unread: None,
-        log_refused: None,
         markers: Vec::new(),
         marker_gaps: Vec::new(),
         marker_lane: Rect::new(plot.x0, plot.y1, plot.x1, plot.y1),
         bands: Vec::new(),
         thresholds: Vec::new(),
         hover,
-        pointer: state.pointer_x.filter(|_| state.pinned.is_none() && state.hover.is_some()),
+        pointer: state.pointer_x.filter(|_| state.hover.is_some()),
         months: None,
         playback,
         parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
+        tip_rows: usize::try_from(cx.styles.chrome.tooltip_rows_count).unwrap_or(usize::MAX),
         paints,
         panels: Some(place),
         value_slot: (Vec::new(), 0.0),
+        figure_widths: Vec::new(),
         readout: None,
         stamps,
+        max_aspect: cx.styles.time_chart.max_aspect,
     }
 }
 
@@ -375,7 +378,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
                     let below = |s: &[f32]| j.checked_sub(1).map_or(0.0, |under| s[under]);
                     let (lo_a, lo_b, hi_a, hi_b) = (below(a), below(b), a[j], b[j]);
                     if hi_a > lo_a || hi_b > lo_b {
-                        out.b.band(lk.child(("band", w)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::solid(layer.colour.with_alpha(st.stack_fill_opacity)).tiled());
+                        out.b.band(lk.child(("band", w)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::grained(layer.colour.with_alpha(st.stack_fill_opacity)).tiled());
                     }
                 }
                 out.b.end_join();

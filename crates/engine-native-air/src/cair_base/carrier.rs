@@ -275,7 +275,7 @@ fn definition_header(
     match bytes[16] {
         1 if vtable == expected(definition::VTABLE_RVA)? => Ok((token, true)),
         0 if vtable == expected(definition::NULL_VTABLE_RVA)?
-            && token == definition::NULL_TOKEN =>
+            && token == engine_sites::fixed(engine_sites::FixedToken::NullDefinition) =>
         {
             Ok((token, false))
         }

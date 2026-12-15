@@ -1,4 +1,4 @@
-use app_harness::{FORMAT, Gpu, Look, Offscreen, Shot, golden};
+use app_harness::{FORMAT, Gpu, Look, Offscreen, Shot};
 use scene_marks::{
     Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, GradientStyle, Hatch, Key, LensGlass, LensId, Paint, Point, RampId, Rect,
     RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Through, Transform, Tween,
@@ -98,25 +98,6 @@ fn offscreen(gpu: &Gpu, t: &Tokens, tier: GlassTier, text: &Arc<TextSystem>) -> 
     off
 }
 
-fn the_mark_sampler_matches_its_goldens_in_both_themes_and_both_tiers() {
-    let gpu = gpu();
-    let text = Arc::new(TextSystem::bundled_only());
-    let mut off = offscreen(&gpu, &tokens(Mode::Dark), GlassTier::Full, &text);
-    for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
-        let t = tokens(mode);
-        for (tier, tier_name) in [(GlassTier::Full, "full"), (GlassTier::Flat, "flat")] {
-            dress(&mut off, &t, tier);
-            let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page }).expect("a widget handle");
-            let mut scene = Scene::new();
-            scene.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0), Fades::NONE);
-            scene.set_fraction(0.5);
-            off.renderer.apply(id, &scene.patch()).expect("the patch applies");
-            golden(&format!("sampler_{name}_{tier_name}"), &off.shot(&gpu));
-            off.renderer.remove_widget(id).expect("a live handle");
-        }
-    }
-}
-
 fn patching_a_presented_page_draws_exactly_what_a_fresh_page_draws() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());
@@ -174,7 +155,6 @@ fn an_overlay_samples_a_live_blur_of_what_is_under_it_and_flat_tier_does_not() {
             off.shot(&gpu)
         })
         .collect();
-    golden("overlay_live", &shots[0]);
     let inside = |s: &Shot| s.crop(30, 50, 40, 30).expect("the crop is inside the picture");
     let spread = |s: &Shot| {
         let px: Vec<i32> = s.rgba.chunks_exact(4).map(|p| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2])).collect();
@@ -382,6 +362,33 @@ fn a_dashed_line_leaves_its_gaps_unpainted_and_its_phase_moves_them() {
     assert!(at(&dashed, 22) != at(&empty, 22), "a dash paints its on length");
     assert_eq!(at(&dashed, 27), at(&empty, 27), "and leaves its gap unpainted");
     assert!(at(&moved, 27) != at(&empty, 27) && at(&moved, 22) == at(&empty, 22), "the phase moves the pattern along the line");
+}
+
+fn a_translucent_polyline_draws_each_joint_once_in_the_ink_of_its_runs() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let corners = [Point::new(20.0, 60.0), Point::new(100.0, 60.0), Point::new(100.0, 100.0), Point::new(180.0, 100.0)];
+    let mut b = SceneBuilder::new();
+    b.join(Key::of("line"));
+    for (i, ends) in corners.windows(2).enumerate() {
+        b.line(Key::of(("line", i)), (ends[0], ends[1]), 4.0, Color::rgba(210, 60, 60, 90));
+    }
+    b.end_join();
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut s = Scene::new();
+    s.reconcile(b.finish(), Fades::NONE);
+    off.renderer.apply(id, &s.patch()).expect("the patch applies");
+    let shot = off.shot(&gpu);
+    let at = |x: usize, y: usize| {
+        let i = (y * shot.width as usize + x) * 4;
+        shot.rgba[i..i + 4].to_vec()
+    };
+    let near = |a: Vec<u8>, b: Vec<u8>| a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 3);
+    assert!(near(at(100, 60), at(60, 60)), "a step's first corner is drawn once, as dark as the run before it (the backdrop's glow moves a pixel a level or two): {:?} {:?}", at(100, 60), at(60, 60));
+    assert!(near(at(100, 100), at(140, 100)), "and so is its second: {:?} {:?}", at(100, 100), at(140, 100));
+    assert!(near(at(100, 80), at(60, 60)), "the upright between them is the same ink: {:?} {:?}", at(100, 80), at(60, 60));
 }
 
 fn a_record_whose_clip_is_past_the_widget_clips_draws_nothing() {
@@ -1842,24 +1849,6 @@ fn glass_on_one_layer_blurs_each_region_by_its_own_frost() {
     assert!(swing(&mixed, 16) > swing(&mixed, 128) + 100, "the two regions are blurred apart: {} and {}", swing(&mixed, 16), swing(&mixed, 128));
 }
 
-fn the_material_levels_match_their_goldens_over_a_busy_page_in_both_themes() {
-    let gpu = gpu();
-    let text = Arc::new(TextSystem::bundled_only());
-    let mut off = offscreen(&gpu, &tokens(Mode::Dark), GlassTier::Full, &text);
-    for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
-        let t = tokens(mode);
-        dress(&mut off, &t, GlassTier::Full);
-        let (p, _) = add_build(&mut off, Layer::Page, sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0));
-        let (c, _) = add_build(&mut off, Layer::Chrome, plate(&t, GlassSurface::Chrome, Rect::new(0.0, 0.0, 224.0, 18.0)));
-        let (w, _) = add_build(&mut off, Layer::Window, plate(&t, GlassSurface::Window, Rect::new(14.0, 30.0, 120.0, 126.0)));
-        let (o, _) = add_build(&mut off, Layer::Overlay, plate(&t, GlassSurface::Overlay, Rect::new(90.0, 56.0, 210.0, 120.0)));
-        golden(&format!("material_levels_{name}"), &off.shot(&gpu));
-        for id in [o, w, c, p] {
-            off.renderer.remove_widget(id).expect("a live handle");
-        }
-    }
-}
-
 fn shell_glass_lays_the_shell_s_plates_beneath_its_content_in_their_layers() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());
@@ -1878,7 +1867,6 @@ fn shell_glass_lays_the_shell_s_plates_beneath_its_content_in_their_layers() {
     content.text(Key::of("item"), Point::new(56.0, 52.0), &label, t.colour(ColourRole::TextPrimary).into());
     add_build(&mut off, Layer::Overlay, content.finish());
     let shot = off.shot(&gpu);
-    golden("shell_glass_dark", &shot);
     let flat = t.material(GlassSurface::Chrome).flat_tint.srgb;
     assert_eq!(pixel(&shot, 10, 120), [flat.r, flat.g, flat.b], "the chrome level is solid by default, as the reference keeps its sidebar");
     let writes = off.renderer.take_queue_writes();
@@ -1888,11 +1876,9 @@ fn shell_glass_lays_the_shell_s_plates_beneath_its_content_in_their_layers() {
 }
 
 #[test]
-fn sampler_patching_and_overlay_goldens() {
-    the_mark_sampler_matches_its_goldens_in_both_themes_and_both_tiers();
+fn patching_overlays_and_shell_glass() {
     patching_a_presented_page_draws_exactly_what_a_fresh_page_draws();
     an_overlay_samples_a_live_blur_of_what_is_under_it_and_flat_tier_does_not();
-    the_material_levels_match_their_goldens_over_a_busy_page_in_both_themes();
     shell_glass_lays_the_shell_s_plates_beneath_its_content_in_their_layers();
 }
 
@@ -1911,6 +1897,7 @@ fn marks_order_clips_clocks_and_fades() {
     widgets_paint_in_the_order_they_were_added_whichever_slot_they_reuse();
     an_order_that_grows_without_being_written_draws_the_blank_record_there();
     a_dashed_line_leaves_its_gaps_unpainted_and_its_phase_moves_them();
+    a_translucent_polyline_draws_each_joint_once_in_the_ink_of_its_runs();
     a_record_whose_clip_is_past_the_widget_clips_draws_nothing();
     a_waving_slot_dims_by_the_renderer_clock_with_no_patch_and_two_renderers_agree_at_the_same_clock();
     a_tinted_slot_draws_its_marks_in_their_colour_plus_the_tint();

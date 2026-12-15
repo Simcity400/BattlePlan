@@ -1,0 +1,110 @@
+name: Discord GitHub feed
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  post:
+    if: >-
+      github.repository == 'Simcity400/BattlePlan' &&
+      !github.event.deleted &&
+      !github.event.repository.private &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Post main push to Discord
+        env:
+          DISCORD_GITHUB_FEED_WEBHOOK_URL: ${{ secrets.DISCORD_GITHUB_FEED_WEBHOOK_URL }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.request
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+              event = json.load(file)
+          before, after = event["before"], event["after"]
+          if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (before, after)):
+              raise SystemExit("Invalid GitHub push SHAs.")
+
+          repo = "https://github.com/Simcity400/BattlePlan"
+          link = (f"{repo}/commit/{after}" if before == "0" * 40
+                  else f"{repo}/compare/{before}...{after}")
+          commits = [
+              commit for commit in event.get("commits", [])
+              if re.fullmatch(r"[0-9a-f]{40}", commit.get("id", ""))
+          ]
+          count = len(commits)
+          lines = []
+          for commit in commits[-10:]:
+              sha = commit["id"]
+              title = (commit["message"].splitlines() or [""])[0].strip()
+              if len(title) > 108:
+                  title = title[:107].rstrip() + "…"
+              title = re.sub(r"([\\`*_{}\[\]()<>~|#])", r"\\\1", title or "Untitled commit")
+              lines.append(f"[`{sha[:7]}`]({repo}/commit/{sha})  {title}")
+          if count > 10:
+              lines.append(f"\n*Showing the last 10 of {count} commits.*")
+          card = {
+              "author": {"name": "BattlePlan · GitHub", "url": repo},
+              "title": f"{count} new {'commit' if count == 1 else 'commits'} on main" if count else "Main branch updated",
+              "url": link,
+              "description": "\n".join(lines) or "Open on GitHub to see what changed.",
+              "color": 0x5865F2,
+          }
+
+          def line_totals():
+              path = (f"commits/{after}" if before == "0" * 40
+                      else f"compare/{before}...{after}?per_page=1&page=1")
+              request = urllib.request.Request(
+                  f"https://api.github.com/repos/Simcity400/BattlePlan/{path}",
+                  headers={"Accept": "application/vnd.github+json", "User-Agent": "BattlePlan GitHub feed"},
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=8) as response:
+                      change = json.load(response)
+                  if before == "0" * 40:
+                      return change["stats"]["additions"], change["stats"]["deletions"]
+                  # The compare API caps the file list at 300. Don't show partial totals.
+                  files = change["files"]
+                  if len(files) < 300:
+                      return (sum(file["additions"] for file in files),
+                              sum(file["deletions"] for file in files))
+              except (OSError, ValueError, KeyError, TypeError):
+                  pass
+              return None
+
+          if (totals := line_totals()) is not None:
+              added, removed = totals
+              card["footer"] = {"text": f"🟢 +{added:,}   🔴 −{removed:,}"}
+
+          url = os.environ.get("DISCORD_GITHUB_FEED_WEBHOOK_URL", "")
+          if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+", url):
+              raise SystemExit("Missing or invalid Discord webhook secret.")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          payload = {"embeds": [card], "username": "BattlePlan GitHub",
+                     "allowed_mentions": {"parse": [], "replied_user": False}}
+          request = urllib.request.Request(
+              url + "?wait=true",
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json", "User-Agent": "BattlePlan GitHub feed"},
+              method="POST",
+          )
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(request, timeout=15):
+                  pass
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f"Discord rejected the post (HTTP {error.code}).") from None
+          except (OSError, ValueError):
+              raise SystemExit("Could not confirm Discord delivery.") from None
+          PY

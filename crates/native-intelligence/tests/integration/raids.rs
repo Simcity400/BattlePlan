@@ -220,7 +220,7 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
         match model.answer(&korr, 20) {
             Some(Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
                 assert_eq!(value.measured(), Some(Fixed::from(3)));
-                assert_eq!(widget_data::fact::printed(&value, &Format::Integer).spoken, "3", "shift {shift}: said as its plain number, never at least or its reason");
+                assert_eq!(widget_data::fact::printed(&value, &Format::Integer).spoken, "3 or more", "shift {shift}: said as at least its number, never its reason");
                 assert_eq!(value.reason().map(|r| r.as_str()), Some(&*why), "shift {shift}: the reading keeps the gap as its reason by type");
             }
             other => panic!("shift {shift}: the count after the gap is at least, never exact and never from nothing: {other:?}"),
@@ -233,8 +233,8 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
     let looks: Vec<(String, Option<String>, widget_models::time_chart::Role)> = both.keys().map(|k| (k.as_str().to_owned(), both.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), both.role(k))).collect();
     assert_eq!(
         looks,
-        [("KRR~part0".to_owned(), Some("Korrland".to_owned()), widget_models::time_chart::Role::Primary), ("KRR~part1".to_owned(), Some("Korrland · Succeeded".to_owned()), widget_models::time_chart::Role::Comparison)],
-        "Both draws launches solid and successes as the country's comparison line"
+        [("KRR~part0".to_owned(), Some("Korrland · Launched".to_owned()), widget_models::time_chart::Role::Primary), ("KRR~part1".to_owned(), Some("Korrland · Succeeded".to_owned()), widget_models::time_chart::Role::Comparison)],
+        "Both draws launches solid and successes as the country's comparison line, each named for what it counts"
     );
     for (line, count) in [("KRR~part0", 3), ("KRR~part1", 1)] {
         match both.answer(&RowKey::from(line), 20) {

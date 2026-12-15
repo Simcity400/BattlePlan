@@ -126,32 +126,21 @@ fn live_playback_keeps_the_last_plan_while_new_orders_rows_are_missing() {
 
 #[test]
 fn a_plan_is_kept_while_its_rows_are_unchanged_and_made_again_from_the_hour_one_changed() {
-    let entry = open(recorded::record("orders", 60, campaign), Settings { step_threads: 1, fetch_threads: 1, ahead: 2, ring: 3, speed: 1.0, rate: 1.0, ..Settings::default() }).unwrap();
+    let entry = open(recorded::record("orders", 60, campaign), hourly_steps()).unwrap();
     entry.set_capture(CaptureMode::Full);
     let mut fed = Apart::new(&entry, 0).unwrap();
     let mut layer = Orders::new(Arc::new(Links));
     layer.set_views(fed.store()).unwrap();
     layer.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
     entry.playhead().seek(0);
-    let through = |fed: &mut Apart, layer: &mut Orders, to: i32| loop {
-        let head = entry.playhead().newest().unwrap_or(0);
-        assert!(fed.drive(head), "the store never reached hour {head}");
-        layer.settle_at(head, viewer_layer_core::layers::Settling::Whole).unwrap();
-        if head >= to {
-            break;
-        }
-    };
-
-    through(&mut fed, &mut layer, 36);
-    let (hour, plan) = layer.plan().expect("a plan from the first rows");
-    assert_eq!((hour, plan.report.recorded), (0, 1));
-    assert_eq!(layer.marked()[..2], [1, 0], "one plan while the rows are unchanged, no table learned");
-
-    through(&mut fed, &mut layer, 55);
-    let (hour, plan) = layer.plan().unwrap();
-    assert_eq!(plan.report.recorded, 2);
-    assert!((45..50).contains(&hour), "made again from the rows of the step the table changed in, at {hour}");
-    assert_eq!(layer.marked()[0], 2);
+    for hour in 0..=55 {
+        assert!(fed.drive(hour), "the store never reached hour {hour}");
+        layer.settle_at(hour, viewer_layer_core::layers::Settling::Whole).unwrap();
+        let (made, plan) = layer.plan().expect("a plan from the settled rows");
+        let expected = if hour < 45 { (0, 1) } else { (45, 2) };
+        assert_eq!((made, plan.report.recorded), expected, "at hour {hour}");
+    }
+    assert_eq!(layer.marked()[..2], [2, 0], "one build per change and no table learned");
 }
 
 struct Reaching;

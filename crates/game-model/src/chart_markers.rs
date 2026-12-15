@@ -1,11 +1,3 @@
-fn group_marker_title(lead: &str, count: usize) -> String {
-    if count <= 1 {
-        lead.to_owned()
-    } else {
-        format!("{lead} (+{})", count - 1)
-    }
-}
-
 pub const POWER_SPEND_MARKERS: &str = "Power spend markers: each payment is in the recorded log PowerSpendPayments, which no dataset reads as occurrences; politics.power-spending holds totals since the stretch began";
 
 pub fn bop_range_side(min_raw: i64, max_raw: i64) -> i8 {
@@ -55,15 +47,16 @@ fn format_threat_delta(raw_fixed5: i64) -> String {
 }
 
 pub fn format_threat_group(lead_reason: &str, lead_delta: Option<i64>, count: usize) -> (String, Option<String>) {
-    let amount = lead_delta.map_or_else(|| "\u{2014}".to_owned(), format_threat_delta);
-    let title = group_marker_title(&format!("{lead_reason} ({amount})"), count);
-    let detail = (count > 1).then(|| format!("{count} threat events at this hour."));
-    (title, detail)
+    let detail = (count > 1).then(|| format!("+{} More", count - 1));
+    match lead_delta {
+        Some(delta) => (format!("{lead_reason} ({})", format_threat_delta(delta)), detail),
+        None => (lead_reason.to_owned(), detail),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{bop_interior_thresholds, bop_range_side, format_threat_delta, format_threat_group, group_marker_title};
+    use super::{bop_interior_thresholds, bop_range_side, format_threat_delta, format_threat_group};
 
     #[test]
     fn bop_range_sides_and_thresholds_and_threat_deltas() {
@@ -71,11 +64,10 @@ mod tests {
         assert_eq!(bop_range_side(-30_000, 30_000), 0);
         assert_eq!(bop_range_side(30_000, 100_000), 1);
         assert_eq!(bop_interior_thresholds(&[(-100_000, -30_000), (-30_000, 30_000), (30_000, 100_000)], -100_000, 100_000), vec![-30_000, 0, 30_000]);
-        assert_eq!(group_marker_title("Border clash", 3), "Border clash (+2)");
         assert_eq!(format_threat_delta(250_000), "+2.5%");
         assert_eq!(format_threat_delta(-100_000), "\u{2212}1%");
         assert_eq!(format_threat_group("Border clash", Some(250_000), 1), ("Border clash (+2.5%)".to_owned(), None));
-        assert_eq!(format_threat_group("Border clash", None, 1), ("Border clash (\u{2014})".to_owned(), None));
-        assert_eq!(format_threat_group("Border clash", None, 3), ("Border clash (\u{2014}) (+2)".to_owned(), Some("3 threat events at this hour.".to_owned())));
+        assert_eq!(format_threat_group("Border clash", None, 1), ("Border clash".to_owned(), None), "an amount not witnessed is left out");
+        assert_eq!(format_threat_group("Border clash", None, 3), ("Border clash".to_owned(), Some("+2 More".to_owned())), "a marker of several names its first and counts the rest in two words");
     }
 }

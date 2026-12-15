@@ -21,7 +21,7 @@ pub const SUCCEEDED_PART: &str = "succeeded-part";
 pub const OTHER: &str = "other-launched";
 pub const READOUT: &str = "readout";
 const OTHER_LABEL: &str = "Other Launched";
-pub const READOUT_KEY: &str = "Launched \u{b7} Succeeded";
+pub const READOUT_KEY: &str = "Succeeded / Launched";
 const UNSUBTRACTED: &str = "The launched and succeeded counts cannot be subtracted here";
 
 fn base(key: &RowKey) -> &str {
@@ -51,7 +51,7 @@ fn other_launched(launched: &Value, succeeded: &Value) -> Value {
 fn readout(launched: &Value, succeeded: &Value) -> Cell {
     let said = |v: &Value| v.measured().map(|f| printed(&Value::known(f), &Format::Integer).drawn);
     match (said(launched), said(succeeded)) {
-        (Some(l), Some(s)) => Text::new(format!("{l} · {s}")).map_or(Cell::Empty, |text| Cell::Text(TextValue::Known(text))),
+        (Some(l), Some(s)) => Text::new(format!("{s} / {l}")).map_or(Cell::Empty, |text| Cell::Text(TextValue::Known(text))),
         _ => Cell::Empty,
     }
 }
@@ -69,7 +69,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     let first = if shown == "succeeded" { &successes } else { &launches };
     let mut columns = table.columns().to_vec();
     columns[value].label = Arc::from(RAIDS.columns[if shown == "succeeded" { 1 } else { 0 }].label);
-    columns.extend([Column::new(SUCCEEDED_PART, RAIDS.columns[1].label), Column::new(OTHER, OTHER_LABEL), Column::new(READOUT, "Readout")]);
+    columns.extend([Column::new(SUCCEEDED_PART, RAIDS.columns[1].label), Column::new(OTHER, OTHER_LABEL), Column::new(READOUT, READOUT_KEY)]);
     let mut filtered = Table::new(columns);
     for (at, row) in table.rows().iter().enumerate() {
         let key = base(&row.key);

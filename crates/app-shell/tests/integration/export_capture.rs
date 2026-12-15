@@ -209,10 +209,10 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
         map_loading: None,
         page_note: None,
         map_pane_cut: None,
-        pin_calendar: None,
-        updating: None,
+        upgrades: BTreeMap::new(),
         map_tile: None,
         grid_height: 0.0,
+        grid_inset: 0.0,
         semantics: &[],
         spots: &[],
         tooltips: &[],
@@ -658,7 +658,7 @@ fn an_export_page_renderer_draws_heat_cells_on_either_colour_ramp() {
     let gpu = offscreen_gpu();
     let text = Arc::new(TextSystem::bundled_only());
     let tokens = Tokens::resolve(Theme::built_in(Mode::Light), Scale::new(1.0).expect("a unit scale"));
-    let mut renderer = app_shell::export::page_renderer(&app_shell::export::Device::of(&gpu), &text, &tokens, None).expect("an export page renderer");
+    let mut renderer = app_shell::export::page_renderer(&app_shell::export::Device::of(&gpu), &text, &tokens, (&Default::default(), 1.0)).expect("an export page renderer");
     let id = renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, 64.0, 32.0), layer: Layer::Page }).expect("a widget");
     let mut b = SceneBuilder::new();
     for (at, kind) in [RampKind::Sequential, RampKind::Diverging].into_iter().enumerate() {
@@ -797,7 +797,7 @@ fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_
     let mut host = app_shell::details::Host::default();
     for (subject, x) in [("A", 60.0), ("B", 180.0)] {
         details.step(DetailsEvent::Open(Opening {
-            endpoint: widget_flow::OTHERS.into(),
+            endpoint: "test:facts".into(),
             subject: subject.into(),
             title: format!("{subject} partners"),
             from: Origin::Map,
@@ -810,11 +810,14 @@ fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_
             parent: None,
             pauses: false,
             playing: false,
+            clock: Default::default(),
         }));
-        let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded("not named".into()))];
+        let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded)];
         host.adopt(details.top().unwrap().id, Arc::new(widget_core::Tooltip::new(format!("{subject} partners"), Some(12), rows, Rect::new(0.0, 0.0, 1.0, 1.0))));
     }
-    host.sync(&details, Rect::new(0.0, 40.0, 640.0, 400.0), &mut renderer, &tokens, &scene_style::FamilyStyles::at(Scale::ONE), scene_style::FamilyStyles::at(Scale::ONE).chrome.detail_row_height, &*text, 1.0, 1).expect("windows draw");
+    let styles = scene_style::FamilyStyles::at(Scale::ONE);
+    let cx = widget_core::Ctx::new(&tokens, &styles, &*text, 1);
+    host.sync(&details, Rect::new(0.0, 40.0, 640.0, 400.0), &mut renderer, &cx, 1.0, &Default::default()).expect("windows draw");
     let order = host.order(&details, size);
     assert_eq!(order.len(), 2);
     let central = Some(PixelClip { x: 0, y: 40, width: 640, height: 360 });

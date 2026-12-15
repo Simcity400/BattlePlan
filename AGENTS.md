@@ -2,8 +2,6 @@
 
 BattlePlan records campaigns and replays them in a Windows app. The recording is the product: if it is wrong or silently incomplete, everything built on it is wrong.
 
-Prefer simple systems and honest data. Understand the real constraint, then build the smallest model that makes correct behaviour unsurprising. Don't keep complexity because it exists, and don't add machinery because it looks thorough. Fight scope creep: do the task, completely, and no more.
-
 If a rule here fights the task in front of you, say so and get a human sign-off before breaking it. CI, lints and `tools/agent_guard.py` hold every rule a machine can check; this file holds only what they cannot.
 
 ## Asking the user
@@ -16,9 +14,10 @@ Use these words for these things.
 
 - **you** is the agent reading this file. **we** and **maintainers** are the people building BattlePlan. **user** is the person recording and watching campaigns.
 - **game** is the supported strategy game. **mod stack** is the mods and DLC a recording was made with.
-- **collector** is `collector.dll`, loaded into the game; it only reads game memory. **recorder** is the tray app (`battleplan-recorder.exe`) that attaches the collector and writes the recording. **recorder CLI** is `battleplan-cli dev record --out DIR`; agents record with it, never the tray app.
+- **collector** is `collector.dll`, loaded into the game. **recorder** is the tray app (`battleplan-recorder.exe`) that attaches the collector and writes the recording. **recorder CLI** is `battleplan-cli dev record --out DIR`; agents record with it, never the tray app.
 - **spool** is the recoverable file written while recording. **recording** (or **replay**) is the published, indexed `.battleplan` file. **branch** is a continuous stretch of history; a load, a new session or a jump in time starts a new one.
 - **viewer** is the map. **dashboard** is the chart, table and timeline overview; `dashboard-core` is its contract and names no product. **desktop app** is the native program around both (`battleplan.exe`, package `app-shell`).
+- **popup** is a window over the page from a widget, the map or a popup; it shows its widget's time, with no time control. **drill-down** changes a widget in place.
 
 ## Ways to hurt yourself
 
@@ -40,23 +39,21 @@ Use these words for these things.
 
 ## Hit every surface
 
-The most common defect here is a change that works on the tested path and is missing elsewhere. Before calling work done, walk this list and say which entries applied:
+The commonest defect here is a change that works on the tested path and is missing elsewhere. Before calling work done, walk this list and say which entries applied:
 
 - **Format ends.** A recording-format change touches the collector, the recorder (the `recorder` crate the tray app and the CLI share), the replay reader and writer, the query layer, the viewer, the dashboard and the UI together, in one PR. Released recordings always open; their facts are never rewritten.
 - **Entry points.** A stat reachable from one dashboard widget is usually also wanted in the map viewer, other widgets, the tray app and `battleplan-cli`. Fixing one is not fixing the feature.
-- **Missing data.** Every reading has a "not recorded" state, never as zero, blank or a guess. Only a map visual may stand in, noted in debug output.
-- **Mods and versions.** Check vanilla against a mod stack and different DLC sets. Every new read has a named refusal for the unsupported content it cannot handle.
+- **Mods and versions.** Check vanilla against a mod stack and different DLC sets. Each new read refuses unsupported content by name.
 
 ## Building and verifying
 
-- Build `--release` only for perf runs or non-UI binaries; ship via Actions. Before review run `python tools/cargo.py clippy --changed` (only changed crates).
+- Build `--release` only for perf runs or non-UI binaries; ship via Actions. Before review run `python tools/cargo.py clippy --changed`.
 - Use Boat only on request or with overflow enabled.
 - CI runs suites. Merge on green `check` only. Just before pushing run `python tools/ci.py check` once. Checks go in `tools/ci.toml`.
 - Test behaviour that can break: format readers and writers, recovery, parsing of game and mod files, and the logic a bug fix changed. Leave out what the types already guarantee and tests that mirror the implementation.
 - Extend before you add: put the case in an existing test where one fits. Test at the lowest layer that fails on `main`, not again in a wrapper.
-- A logic, data or format bug gets a failing test first, then the fix. A recording bug gets a `recorder-oracle-*` case that fails before the fix. A purely visual bug gets before/after captures and no test. Flaky tests are fixed, not retried.
-- Check visual changes with `python tools/dev.py shot` (`--help`): fast `dev-app` rebuilds in seconds, headless PNGs; goldens stay the tests.
-- A user-visible UI change gets one pass in the running app via `python tools/dev.py app` (`dev-app`, not `--release`), once after integrating. Subagents never open the window.
+- A logic, data or format bug gets a failing test before the fix; a recording bug, a failing `recorder-oracle-*` case; a purely visual bug, before/after captures and no test. Flaky tests are fixed, not retried.
+- Check visual changes with `python tools/dev.py shot` (`--help`): fast `dev-app` rebuilds in seconds, headless PNGs. Not `--release`.
 - One agent runs the game at a time. Load straight into a save (`-ContinueLastSave`), never through the main menu unless you need a new save.
 
 ## Code
@@ -68,12 +65,12 @@ The most common defect here is a change that works on the tested path and is mis
 ## Pull requests
 
 - Never make a PR unless the developer asks for one. A task that says to land work counts as asking.
-- One request is one complete PR. Never leave residuals unless actually blocked; then state what and why.
-- Titles are plain language led by the area, as in the log: `Columnar writer: PATCH keeps list runs behind a changed count`. The body gives the problem in a sentence or two, then the fix, and ends with the model and harness that did the work.
+- One request is one complete PR. Never leave residuals unless blocked; then state what and why.
+- Titles are plain language led by the area, as in the log: `Columnar writer: PATCH keeps list runs behind a changed count`. The body gives the problem in a sentence or two, then the fix, then the model and harness that did the work.
 - UI changes need before/after images, and motion or timing a short video. Upload them to the PR; never commit PR-only assets.
 - Review every PR with the Astra Loop (GPT-6.3 Astra, xhigh, never on a priority tier) before merging. Verify findings against the source: fix real ones, explain dismissals, push back on scope creep.
-- For each finding, describe how a user could encounter it and assess the likelihood with evidence. If the likelihood is low, classify it as a non-blocking nit regardless of impact.
-- To babysit, call `watch_pull_request` and end your turn. Don't poll or sleep. Stop when checks and reviews are green on the latest commit.
+- For each finding, say how a user could meet it and how likely that is, with evidence; a low-likelihood finding is a non-blocking nit whatever its impact.
+- To babysit, call `watch_pull_request` and end your turn; never poll or sleep. Stop once checks and reviews pass on the latest commit.
 
 ## Documentation
 

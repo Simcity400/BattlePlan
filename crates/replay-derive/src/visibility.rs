@@ -496,12 +496,11 @@ pub fn map_intel_subject(
 ) -> Result<bool, &'static str> {
     let parties = match (subject.relation_type, subject.parties) {
         (None, None) => return Ok(false),
-        (Some(kind), None) if kind != engine_native::crelation::subject::TYPE_VALUE => {
-            return Ok(false);
-        }
-        (Some(kind), Some(parties)) if kind == engine_native::crelation::subject::TYPE_VALUE => {
-            parties
-        }
+        (Some(kind), parties) => match (kind == engine_executable::fixed_tokens::FixedToken::SubjectRelation.id(), parties) {
+            (false, None) => return Ok(false),
+            (true, Some(parties)) => parties,
+            _ => return Err("visibility subject has inconsistent native branches"),
+        },
         _ => return Err("visibility subject has inconsistent native branches"),
     };
     let matches = |party: Option<u32>| {

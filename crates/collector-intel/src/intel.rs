@@ -7680,7 +7680,7 @@ pub mod relations_test_kit {
             &mut bytes,
             RELATION[0],
             cmarket_access_rights_relation::VTABLE_RVA,
-            cmarket_access_rights_relation::TYPE,
+            engine_sites::FixedToken::MarketAccessRightsRelation.id(),
             1,
             3,
         );
@@ -7696,7 +7696,7 @@ pub mod relations_test_kit {
             &mut bytes,
             RELATION[1],
             cguarantee_relation::VTABLE_RVA,
-            cguarantee_relation::TYPE,
+            engine_sites::FixedToken::GuaranteeRelation.id(),
             1,
             3,
         );
@@ -10763,7 +10763,7 @@ mod tests {
             &mut bytes,
             relations_kit::RELATION[0],
             cwar_relation::VTABLE_RVA,
-            cwar_relation::TYPE,
+            engine_sites::FixedToken::WarRelation.id(),
             1,
             3,
         );
@@ -10771,7 +10771,7 @@ mod tests {
             &mut bytes,
             relations_kit::RELATION[1],
             cguarantee_relation::VTABLE_RVA,
-            cguarantee_relation::TYPE,
+            engine_sites::FixedToken::GuaranteeRelation.id(),
             1,
             3,
         );
@@ -10781,7 +10781,7 @@ mod tests {
             &mut bytes,
             subject,
             csubject_relation::VTABLE_RVA,
-            csubject_relation::TYPE_VALUE,
+            engine_sites::FixedToken::SubjectRelation.id(),
             1,
             3,
         );
@@ -10789,7 +10789,7 @@ mod tests {
             &mut bytes,
             market,
             engine_native_parts::cmarket_access_rights_relation::VTABLE_RVA,
-            engine_native_parts::cmarket_access_rights_relation::TYPE,
+            engine_sites::FixedToken::MarketAccessRightsRelation.id(),
             1,
             3,
         );
@@ -10826,8 +10826,8 @@ mod tests {
                 .map(|row| (row.type_id, row.ordinal))
                 .collect::<Vec<_>>(),
             vec![
-                (cguarantee_relation::TYPE, 1),
-                (engine_native_parts::cmarket_access_rights_relation::TYPE, 3),
+                (engine_sites::FixedToken::GuaranteeRelation.id(), 1),
+                (engine_sites::FixedToken::MarketAccessRightsRelation.id(), 3),
             ]
         );
         let mut intel = relations_kit::intel_captured(16, 16);

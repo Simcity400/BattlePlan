@@ -4,104 +4,68 @@ use scene_style::FrameStyle;
 pub struct Natural {
     pub width: Option<f32>,
     pub height: Option<f32>,
-    pub typed: bool,
+    pub grows: bool,
+    pub aspect: Option<f32>,
+    pub every: Option<f32>,
 }
 
 impl Natural {
-    pub const FILLS: Natural = Natural { width: None, height: None, typed: false };
+    pub const FILLS: Natural = Natural { width: None, height: None, grows: false, aspect: None, every: None };
 
     pub fn size(width: f32, height: f32) -> Self {
-        Self { width: Some(width), height: Some(height), typed: false }
+        Self { width: Some(width), height: Some(height), ..Self::FILLS }
     }
 
     pub fn tall(height: f32) -> Self {
-        Self { width: None, height: Some(height), typed: false }
+        Self { height: Some(height), ..Self::FILLS }
     }
 
     pub fn wide(width: f32) -> Self {
-        Self { width: Some(width), height: None, typed: false }
+        Self { width: Some(width), ..Self::FILLS }
+    }
+
+    pub fn chart(max_aspect: f32) -> Self {
+        Self { aspect: Some(max_aspect).filter(|aspect| aspect.is_finite() && *aspect > 0.0), ..Self::FILLS }
+    }
+
+    pub fn growing(self, grows: bool) -> Self {
+        Self { grows, ..self }
+    }
+
+    pub fn every(self, every: Option<f32>) -> Self {
+        Self { every, ..self }
     }
 
     pub fn at(self, factor: f32) -> Self {
-        Self { width: self.width.map(|w| w * factor), height: self.height.map(|h| h * factor), ..self }
+        Self { width: self.width.map(|w| w * factor), height: self.height.map(|h| h * factor), every: self.every.map(|h| h * factor), ..self }
     }
 
-    pub fn typed(self) -> Self {
-        Self { typed: true, ..self }
+    fn fills(self) -> bool {
+        self.width.is_none() && self.height.is_none()
+    }
+
+    pub fn held(self, body: scene_marks::Rect) -> scene_marks::Rect {
+        match self.aspect.filter(|_| self.fills()) {
+            Some(aspect) => scene_marks::Rect::new(body.x0, body.y0, body.x1, body.y1.min(body.y0 + (body.width() * aspect).floor())),
+            None => body,
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rules {
-    pub max: f32,
-    pub step: f32,
-    pub chart_max: f32,
-    pub chart_power: f32,
-    pub tile: (f32, f32),
-    pub kept: usize,
-    pub spread: f32,
-    pub title: scene_style::TypeRole,
-    pub type_title: f32,
-    pub column: f32,
-    pub stop: f32,
+pub fn column(frame: &FrameStyle, width: f32, natural: Option<Natural>) -> Option<f32> {
+    (width > frame.column_max_width && natural.is_some_and(|n| n.width.is_some())).then_some(frame.column_max_width)
 }
 
-impl Rules {
-    pub fn of(frame: &FrameStyle) -> Self {
-        Self { max: frame.fit_max_ratio, step: frame.fit_step_ratio, chart_max: frame.fit_chart_max_ratio, chart_power: frame.fit_chart_power_ratio, tile: (frame.fit_tile_width, frame.fit_tile_height), kept: frame.fit_kept_count as usize, spread: frame.fit_spread_ratio, title: frame.title_font, type_title: frame.fit_type_title_ratio, column: frame.column_max_width, stop: f32::INFINITY }
-    }
+pub fn wide(frame: &FrameStyle, width: f32) -> bool {
+    width >= frame.tile_width * frame.state_page_ratio
+}
 
-    pub fn typed_by(self, type_scale: &scene_style::TypeScale) -> Self {
-        let body = type_scale.get(scene_style::TypeRole::Body).size;
-        let stop = if body > 0.0 { type_scale.get(self.title).size * self.type_title / body } else { f32::INFINITY };
-        Self { stop: stop.max(1.0), ..self }
-    }
+pub fn tall(frame: &FrameStyle, height: f32) -> bool {
+    height >= frame.tile_height * frame.state_page_ratio
+}
 
-    pub fn ideal(&self, natural: Natural, room: (f32, f32)) -> f32 {
-        let fills = natural.width.is_none() && natural.height.is_none();
-        let curve = |room: f32, tile: f32| if tile > 0.0 { (room / tile).max(1.0).powf(self.chart_power).min(self.chart_max) } else { 1.0 };
-        let axis = |room: f32, need: Option<f32>, tile: f32| match need {
-            Some(need) if need > room => curve(room, tile),
-            Some(need) if need > 0.0 => room / need,
-            Some(_) => self.max,
-            None if fills => curve(room, tile),
-            None if tile > 0.0 => room / tile,
-            None => 1.0,
-        };
-        let wide = match natural.width {
-            Some(need) if natural.typed && need > 0.0 && need <= room.0 => (room.0 / need).min(self.stop),
-            need => axis(room.0, need, self.tile.0),
-        };
-        let ideal = wide.min(axis(room.1, natural.height, self.tile.1)).min(self.max);
-        if ideal.is_finite() { ideal.max(1.0) } else { 1.0 }
-    }
-
-    pub fn column(&self, width: f32, natural: Option<Natural>) -> Option<f32> {
-        (width > self.column && natural.is_some_and(|n| n.width.is_some())).then_some(self.column)
-    }
-
-    pub fn quantised(&self, factor: f32) -> f32 {
-        if !(self.step > 0.0) || !factor.is_finite() {
-            return 1.0;
-        }
-        let steps = ((factor - 1.0) / self.step).floor().max(0.0);
-        1.0 + steps * self.step
-    }
-
-    pub fn grow(&self, base: f32, extent: f32, lines: usize, room: f32) -> f32 {
-        if lines == 0 || !(base > 0.0) || extent >= room {
-            return 0.0;
-        }
-        ((room - extent) / lines as f32).min(base * (self.spread - 1.0)).floor().max(0.0)
-    }
-
-    pub fn next(&self, current: f32, ideal: f32) -> f32 {
-        if ideal < current {
-            return self.quantised(ideal);
-        }
-        let up = self.quantised(ideal - f32::midpoint(self.step, 0.0));
-        if up > current { up } else { current }
-    }
+pub fn page(frame: &FrameStyle, (width, height): (f32, f32)) -> bool {
+    width >= frame.tile_width && tall(frame, height)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,9 +75,23 @@ pub enum Reserve {
 }
 
 impl Reserve {
-    pub fn for_companion(whole: scene_marks::Rect, natural: Natural, fit: f32, gap: f32) -> Option<Self> {
-        let spare = |room: f32, need: Option<f32>| need.map(|need| room - need * fit).filter(|&spare| spare > f32::midpoint(room, 0.0)).map(|spare| (spare - gap).floor());
-        spare(whole.height(), natural.height).map(Reserve::Below).or_else(|| spare(whole.width(), natural.width).map(Reserve::Beside))
+    pub fn for_companion(whole: scene_marks::Rect, natural: Natural, (gap, share): (f32, f32), aspect: f32) -> Option<Self> {
+        if natural.fills() {
+            let half = f32::midpoint(whole.height() - gap, 0.0).floor();
+            let past = natural.aspect.map_or(half, |aspect| (whole.height() - gap - (whole.width() * aspect).floor()).floor());
+            return Some(Reserve::Below(half.max(past)));
+        }
+        let spare = |room: f32, need: Option<f32>| need.map(|need| room - need).filter(|&spare| spare >= room * share).map(|spare| (spare - gap).floor());
+        let beside = spare(whole.width(), natural.width);
+        if natural.every.is_some_and(|every| every <= whole.height()) {
+            return beside.map(Reserve::Beside);
+        }
+        let charted = |w: f32, h: f32| if w * aspect <= h { w * w * aspect } else { h / aspect * h };
+        match (spare(whole.height(), natural.height), beside) {
+            (Some(below), Some(beside)) if charted(beside, whole.height()) > charted(whole.width(), below) => Some(Reserve::Beside(beside)),
+            (Some(below), _) => Some(Reserve::Below(below)),
+            (None, beside) => beside.map(Reserve::Beside),
+        }
     }
 
     pub fn split(self, whole: scene_marks::Rect) -> (scene_marks::Rect, scene_marks::Rect) {
@@ -130,113 +108,151 @@ impl Reserve {
     }
 }
 
-pub fn held(cx: &crate::Ctx<'_>) -> bool {
-    let rules = Rules::of(&cx.styles.frame);
-    let body = cx.tokens.type_scale.get(scene_style::TypeRole::Body).size;
-    body * (1.0 + rules.step) >= cx.tokens.type_scale.get(rules.title).size
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Details {
+    pub width: f32,
+    pub least: (f32, f32),
+    pub lines: usize,
+}
+
+impl Details {
+    pub fn of(details: &scene_style::DetailsStyle) -> Self {
+        Self { width: details.pane_width, least: (details.pane_least_width, details.pane_least_height), lines: usize::try_from(details.pane_least_lines_count).unwrap_or(usize::MAX) }
+    }
+
+    pub fn holds(self, lines: usize) -> bool {
+        lines >= self.lines
+    }
+
+    fn room(self, whole: scene_marks::Rect, natural: Natural, gap: f32) -> Option<Reserve> {
+        let (least_w, least_h) = self.least;
+        if natural.fills() {
+            return (whole.width() - self.width - gap >= self.width).then_some(Reserve::Beside(self.width));
+        }
+        let beside = natural.width.map(|need| (whole.width() - need - gap).floor()).filter(|&spare| spare >= least_w);
+        let below = natural.height.filter(|_| !natural.grows).map(|need| (whole.height() - need - gap).floor()).filter(|&spare| spare >= least_h);
+        beside.map(Reserve::Beside).or_else(|| below.map(Reserve::Below))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rest {
-    room: (f32, f32),
-    natural: Natural,
+pub struct Grow {
+    pub most: f32,
+    pub list: f32,
+    pub chart: f32,
+    pub step: f32,
 }
 
-pub struct Solve {
-    rules: Rules,
-    room: (f32, f32),
-    rest: Option<Rest>,
-    ceiling: f32,
+impl Grow {
+    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 1.0 };
+
+    pub fn of(frame: &FrameStyle) -> Self {
+        Self { most: frame.grow_most_ratio, list: frame.grow_list_ratio, chart: frame.grow_chart_ratio, step: frame.grow_step_ratio }
+    }
+
+    pub fn by(self, natural: Natural, (width, height): (f32, f32)) -> f32 {
+        let fit = |need: Option<f32>, room: f32| need.filter(|&need| need > 0.0).map_or(f32::INFINITY, |need| room / need);
+        let across = fit(natural.width, width);
+        let grown = if natural.fills() {
+            self.chart
+        } else {
+            let down = fit(if natural.grows { natural.every } else { natural.height }, height);
+            let most = if natural.grows { self.list } else { self.most };
+            if down >= 1.0 { across.min(down).min(most) } else { across.min(self.list) }
+        };
+        let step = if self.step > 0.0 { self.step } else { 1.0 };
+        if grown.is_finite() { ((grown / step + f32::EPSILON.sqrt()).floor() * step).max(1.0) } else { 1.0 }
+    }
 }
 
-impl Solve {
-    pub fn new(rules: Rules, room: (f32, f32), rest: Option<Rest>) -> Self {
-        Self { rules, room, rest, ceiling: f32::INFINITY }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub area: (f32, f32),
+    pub column_least: f32,
+    pub aspect: f32,
+    pub lends: bool,
+    pub details: Option<Details>,
+    pub gap: f32,
+    pub companion: f32,
+    pub grow: Grow,
+}
+
+impl Room {
+    pub fn of(area: (f32, f32), lends: bool, gap: f32, styles: &scene_style::FamilyStyles) -> Self {
+        Self { area, column_least: styles.frame.tile_width, aspect: styles.time_chart.max_aspect, lends, details: Some(Details::of(&styles.details)), gap, companion: styles.frame.companion_ratio, grow: Grow::of(&styles.frame) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Lent,
+    Details,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Plate {
+    Whole,
+    Pane(Reserve, Pane),
+    Column(f32),
+    Read(f32, f32),
+}
+
+impl Plate {
+    pub fn reserve(self) -> Option<(Reserve, Pane)> {
+        match self {
+            Plate::Pane(reserve, pane) => Some((reserve, pane)),
+            Plate::Read(_, reading) => Some((Reserve::Beside(reading), Pane::Details)),
+            Plate::Whole | Plate::Column(_) => None,
+        }
     }
 
-    pub fn next(&mut self, current: f32, natural: Natural) -> f32 {
-        if self.rest == Some(Rest { room: self.room, natural }) {
-            return current;
+    pub fn column(self) -> Option<f32> {
+        match self {
+            Plate::Column(width) | Plate::Read(width, _) => Some(width),
+            Plate::Whole | Plate::Pane(..) => None,
         }
-        let solved = self.rules.next(current, self.rules.ideal(natural, self.room));
-        if solved < current {
-            self.ceiling = self.ceiling.min(current);
-        }
-        if solved >= self.ceiling { current } else { solved }
     }
+}
 
-    pub fn rest(&self, natural: Option<Natural>) -> Option<Rest> {
-        natural.map(|natural| Rest { room: self.room, natural })
-    }
+pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate {
+    let (width, height) = room.area;
+    let Some(natural) = natural else { return Plate::Whole };
+    let whole = scene_marks::Rect::new(0.0, 0.0, (width - chrome.0).max(0.0), (height - chrome.1).max(0.0));
+    let natural = natural.at(room.grow.by(natural, (whole.width(), whole.height())));
+    let lent = || room.lends.then(|| Reserve::for_companion(whole, natural, (room.gap, room.companion), room.aspect)).flatten().map(|reserve| Plate::Pane(reserve, Pane::Lent));
+    let centred = |need: f32| (need.max(room.column_least) + chrome.0).ceil();
+    let docked = || {
+        let details = room.details?;
+        let reserve = details.room(whole, natural, room.gap)?;
+        let read = natural.width.filter(|_| matches!(reserve, Reserve::Beside(_))).map(|need| centred(need + room.gap + details.width)).filter(|&column| column < width);
+        Some(read.map_or(Plate::Pane(reserve, Pane::Details), |column| Plate::Read(column, details.width)))
+    };
+    let column = || natural.width.map(centred).filter(|&column| column < width).map(Plate::Column);
+    lent().or_else(docked).or_else(column).unwrap_or(Plate::Whole)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const RULES: Rules = Rules { max: 2.0, step: 0.0625, chart_max: 1.5, chart_power: 0.5, tile: (500.0, 250.0), kept: 3, spread: 1.5, title: scene_style::TypeRole::Title, type_title: 1.5, column: 2400.0, stop: 1.75 };
-
     #[test]
-    fn content_scales_to_the_tighter_axis_up_to_the_ceiling_and_never_below_one() {
-        assert_eq!(RULES.ideal(Natural::size(400.0, 200.0), (600.0, 500.0)), 1.5, "width is the tighter axis");
-        assert_eq!(RULES.ideal(Natural::size(400.0, 200.0), (1000.0, 300.0)), 1.5, "height is the tighter axis");
-        assert_eq!(RULES.ideal(Natural::size(100.0, 50.0), (1600.0, 900.0)), 2.0, "sparse content stops at the ceiling");
-        assert_eq!(RULES.ideal(Natural::size(800.0, 200.0), (450.0, 900.0)), 1.0, "content that overflows a tile keeps one");
-        assert!((RULES.ideal(Natural::size(300.0, 4000.0), (1000.0, 500.0)) - 2f32.sqrt()).abs() < 1e-5, "a list that already scrolls takes the chart curve");
-    }
-
-    #[test]
-    fn content_that_fills_any_frame_takes_the_gentler_curve_from_the_tile() {
-        assert_eq!(RULES.ideal(Natural::FILLS, (500.0, 250.0)), 1.0, "a default tile is unscaled");
-        assert_eq!(RULES.ideal(Natural::FILLS, (400.0, 900.0)), 1.0, "a frame narrower than the tile is unscaled");
-        assert!((RULES.ideal(Natural::FILLS, (1000.0, 500.0)) - 2f32.sqrt()).abs() < 1e-5, "twice the tile grows by the curve, not twice");
-        assert_eq!(RULES.ideal(Natural::FILLS, (5000.0, 2500.0)), 1.5, "the chart ceiling holds");
-        assert_eq!(RULES.ideal(Natural::tall(100.0), (750.0, 800.0)), 1.5, "a few lanes take the tile's width as their own");
-        assert_eq!(RULES.ideal(Natural::tall(100.0), (1600.0, 900.0)), 2.0, "a few lanes in a page reach the ceiling, not the chart curve");
-    }
-
-    #[test]
-    fn a_factor_never_hides_what_one_shows() {
-        for (w, h) in [(300.0, 120.0), (640.0, 233.0), (1234.0, 77.0), (90.0, 400.0)] {
-            let natural = Natural::size(w, h);
-            for room in [(640.0, 360.0), (1660.0, 870.0), (700.0, 190.0), (555.0, 260.0), (2400.0, 1300.0)] {
-                let mut factor = 1.0;
-                for _ in 0..4 {
-                    factor = RULES.next(factor, RULES.ideal(natural, room));
-                }
-                let at = natural.at(factor);
-                let fits_at_one = w <= room.0 && h <= room.1;
-                assert!(factor >= 1.0);
-                if fits_at_one {
-                    assert!(at.width.unwrap() <= room.0 + 1e-3 && at.height.unwrap() <= room.1 + 1e-3, "{natural:?} at {factor} overflows {room:?}");
-                } else {
-                    assert!(factor <= RULES.chart_max, "{natural:?} overflowing {room:?} grows no more than a chart: {factor}");
-                    let fitting_axis = |need: f32, room: f32| need > room || need * factor <= room + 1e-3;
-                    assert!(fitting_axis(w, room.0) && fitting_axis(h, room.1), "{natural:?} at {factor} cuts an axis that fit at one in {room:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_typed_width_grows_no_further_than_its_type_and_every_other_size_keeps_its_factor() {
-        let sparse = Natural::size(400.0, 40.0);
-        assert_eq!(RULES.ideal(sparse, (1600.0, 900.0)), 2.0, "a sparse block that is not typed still reaches the ceiling");
-        assert_eq!(RULES.ideal(sparse.typed(), (1600.0, 900.0)), RULES.stop, "columns of text stop where their type stops, so the page gains no gaps between them");
-        assert_eq!(RULES.ideal(Natural::size(400.0, 600.0).typed(), (1600.0, 900.0)), 1.5, "a table its height holds back keeps the height's factor");
-        assert_eq!(RULES.ideal(sparse.typed(), (500.0, 300.0)), 1.25, "below the stop a tile scales as it did");
-        assert!((RULES.ideal(Natural::size(400.0, 4000.0).typed(), (1600.0, 900.0)) - (1600.0f32 / 500.0).powf(0.5).min(1.5)).abs() < 1e-5, "a typed list that scrolls keeps the chart curve");
-    }
-
-    #[test]
-    fn a_body_its_content_leaves_mostly_empty_lends_the_room_to_a_companion_below_or_beside() {
+    fn content_leaving_a_third_of_the_body_lends_it_to_a_companion_below_or_beside() {
         let whole = scene_marks::Rect::new(0.0, 0.0, 1600.0, 800.0);
-        let at = |natural: Natural, fit: f32| Reserve::for_companion(whole, natural, fit, 12.0);
-        assert_eq!(at(Natural::size(900.0, 100.0), 2.0), Some(Reserve::Below(588.0)), "two rows at the top lend the room under them, less a gap");
-        assert_eq!(at(Natural::tall(300.0), 1.0), Some(Reserve::Below(488.0)), "a race of few rows lends the room under it");
-        assert_eq!(at(Natural::size(300.0, 700.0), 1.0), Some(Reserve::Beside(1288.0)), "a tall narrow list lends the room beside it");
-        assert_eq!(at(Natural::size(1000.0, 500.0), 1.5), None, "content that fills most of the body keeps it");
-        assert_eq!(at(Natural::FILLS, 1.0), None, "a chart fills its body");
+        let at = |natural: Natural| Reserve::for_companion(whole, natural, (12.0, 1.0 / 3.0), 0.66);
+        assert_eq!(at(Natural::size(900.0, 200.0)), Some(Reserve::Below(588.0)), "two rows at the top lend the room under them, less a gap");
+        assert_eq!(at(Natural::tall(300.0)), Some(Reserve::Below(488.0)), "a race of few rows lends the room under it");
+        assert_eq!(at(Natural::size(1000.0, 520.0)), Some(Reserve::Beside(588.0)), "where both sides have a third, the side holding the larger chart at its aspect wins, never a shallow strip");
+        assert_eq!(at(Natural::size(1000.0, 300.0).growing(true).every(Some(2000.0))), Some(Reserve::Below(488.0)), "a Top that cannot show every row keeps its Top and lends the room under it");
+        assert_eq!(at(Natural::size(700.0, 300.0).growing(true).every(Some(600.0))), Some(Reserve::Beside(888.0)), "a Top whose every row fits shows them all and lends only the room beside it");
+        assert_eq!(at(Natural::size(1300.0, 300.0).growing(true).every(Some(600.0))), None, "and with no third beside it lends nothing, so every row shows");
+        assert_eq!(at(Natural::size(1100.0, 540.0)), None, "less than a third either way keeps it");
+        assert_eq!(at(Natural::size(300.0, 700.0)), Some(Reserve::Beside(1288.0)), "a tall narrow list lends the room beside it");
+        assert_eq!(at(Natural::size(1060.0, 700.0)), Some(Reserve::Beside(528.0)), "a third of the width beside capped bars goes to the companion");
+        assert_eq!(at(Natural::size(1100.0, 750.0)), None, "content that fills two thirds of the body both ways keeps it");
+        assert_eq!(at(Natural::FILLS), Some(Reserve::Below(394.0)), "a chart grows with any room, so it shares the body with its companion half and half");
+        assert_eq!(at(Natural::chart(0.66)), Some(Reserve::Below(394.0)), "a chart held to its aspect still gives its companion half a short window");
+        let tall = scene_marks::Rect::new(0.0, 0.0, 1600.0, 3000.0);
+        assert_eq!(Reserve::for_companion(tall, Natural::chart(0.66), (12.0, 1.0 / 3.0), 0.66), Some(Reserve::Below(1932.0)), "in a tall window the chart stops at its aspect and the companion takes the rest");
         let (body, band) = Reserve::Below(588.0).split(whole);
         assert_eq!((body, band), (scene_marks::Rect::new(0.0, 0.0, 1600.0, 212.0), scene_marks::Rect::new(0.0, 212.0, 1600.0, 800.0)), "the widget keeps the top and the companion takes the band under it");
         let (body, band) = Reserve::Beside(1288.0).split(whole);
@@ -244,29 +260,57 @@ mod tests {
     }
 
     #[test]
-    fn rows_spread_into_spare_height_up_to_the_spread_ratio_and_never_shrink() {
-        assert_eq!(RULES.grow(20.0, 200.0, 10, 260.0), 6.0, "rows take the spare height evenly");
-        assert_eq!(RULES.grow(20.0, 200.0, 10, 900.0), 10.0, "and stop at the spread ratio");
-        assert_eq!(RULES.grow(20.0, 400.0, 20, 300.0), 0.0, "a list that scrolls keeps its pitch");
-        let mut tops = vec![(0.0, 20.0), (20.0, 20.0), (40.0, 0.0), (40.0, 20.0)];
-        let grown = crate::list::tightened(&mut tops, -6.0);
-        assert_eq!(tops, vec![(0.0, 26.0), (26.0, 26.0), (52.0, 0.0), (52.0, 26.0)], "a negative trim grows each shown row and keeps folded ones shut");
-        assert_eq!(grown, -18.0);
+    fn expanded_content_grows_to_fill_its_room_up_to_a_ceiling() {
+        let grow = Grow { most: 1.5, list: 1.3, chart: 1.2, step: 0.05 };
+        let room = (1600.0, 800.0);
+        let by = |natural: Natural| (grow.by(natural, room) * 100.0).round() / 100.0;
+        assert_eq!(by(Natural::size(1000.0, 200.0)), 1.5, "a short block grows to the ceiling, never past it");
+        assert_eq!(by(Natural::size(1200.0, 700.0)), 1.1, "a block nearly filling its room grows until one side meets the room, in whole steps");
+        assert_eq!(by(Natural::size(1700.0, 300.0)), 1.0, "a block wider than its room never shrinks below its own size");
+        assert_eq!(by(Natural::tall(300.0)), 1.5, "a race across the width grows by its height");
+        assert_eq!(by(Natural::size(600.0, 2400.0)), 1.3, "a list that scrolls anyway grows by its width, to the list ceiling");
+        assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(3000.0))), 1.3, "a Top that cannot show every row grows only to the list ceiling");
+        assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(700.0))), 1.1, "a Top whose every row fits grows until they meet the room");
+        assert_eq!(by(Natural::size(600.0, 200.0).growing(true).every(Some(300.0))), 1.3, "and never past the list ceiling, so a ranked list keeps room for its rows and its pane");
+        assert_eq!(by(Natural::chart(0.66)), 1.2, "a chart that fills is lifted by the chart ratio");
+        assert_eq!(Grow::NONE.by(Natural::size(100.0, 100.0), room), 1.0, "no grow leaves everything at its size");
     }
 
     #[test]
-    fn the_factor_moves_in_steps_and_holds_against_a_hair_of_change() {
-        assert_eq!(RULES.quantised(1.38), 1.375);
-        assert_eq!(RULES.quantised(1.374), 1.3125);
-        assert_eq!(RULES.quantised(0.8), 1.0);
-        let held = RULES.next(1.0, 1.4);
-        assert_eq!(held, 1.3125, "growing leaves half a step of slack");
-        assert_eq!(RULES.next(held, 1.33), held, "a slightly wider figure keeps the factor");
-        assert_eq!(RULES.next(held, 1.36), held, "less than a step and a half of room keeps the factor");
-        assert_eq!(RULES.next(held, 1.30), 1.25, "content that no longer fits shrinks at once");
-        for wobble in [1.29, 1.31, 1.29, 1.31, 1.29] {
-            let at = RULES.next(1.25, wobble);
-            assert!(at == 1.25 || wobble < 1.25, "a wobble around one step does not flip the factor: {wobble} -> {at}");
+    fn a_chart_held_to_its_aspect_takes_the_width_and_stops_short_of_stretching_down_a_tall_body() {
+        let body = scene_marks::Rect::new(10.0, 20.0, 1610.0, 3020.0);
+        assert_eq!(Natural::chart(0.66).held(body), scene_marks::Rect::new(10.0, 20.0, 1610.0, 1076.0), "a tall window gains room below the chart, not a taller chart");
+        let short = scene_marks::Rect::new(0.0, 0.0, 1600.0, 800.0);
+        assert_eq!(Natural::chart(0.66).held(short), short, "a body shorter than the aspect is the chart's whole");
+        assert_eq!(Natural::FILLS.held(body), body, "a body with no aspect fills");
+        assert_eq!(Natural::size(900.0, 300.0).held(body), body, "content with a size of its own is laid as before");
+        assert_eq!(Natural::chart(f32::NAN), Natural::FILLS, "an aspect that is not a number holds nothing");
+    }
+
+    #[test]
+    fn an_expanded_plate_is_the_whole_area_and_its_room_goes_to_a_companion_then_a_reading_then_a_centred_column() {
+        let details = Details { width: 360.0, least: (280.0, 140.0), lines: 3 };
+        let room = Room { area: (1600.0, 880.0), column_least: 560.0, aspect: 0.66, lends: false, details: None, gap: 12.0, companion: 1.0 / 3.0, grow: Grow::NONE };
+        let chrome = (24.0, 80.0);
+        let at = |natural: Option<Natural>, room: Room| plate(natural, chrome, room);
+        assert_eq!(at(None, room), Plate::Whole, "a body that says nothing fills the plate, so its sentence takes the page's empty-state role and sits centred");
+        for natural in [Natural::tall(300.0), Natural::FILLS, Natural::chart(0.66), Natural::size(2400.0, 2000.0)] {
+            assert_eq!(at(Some(natural), room), Plate::Whole, "{natural:?} runs across the width, so it keeps the whole area");
         }
+        assert_eq!(at(Some(Natural::size(700.5, 400.0)), room), Plate::Column(725.0), "content with a width of its own and nothing beside it lies in a centred column with its header and foot");
+        assert_eq!(at(Some(Natural::size(300.0, 120.0)), room), Plate::Column(584.0), "its body never narrower than a tile, so it stays a page and the header keeps its controls");
+        assert_eq!(at(Some(Natural::size(1590.0, 700.0)), room), Plate::Whole, "content as wide as the area keeps it");
+        let lent = Room { lends: true, details: Some(details), ..room };
+        assert_eq!(at(Some(Natural::size(700.0, 200.0)), lent), Plate::Pane(Reserve::Below(588.0), Pane::Lent), "content leaving a third of the area empty lends it to its companion");
+        assert_eq!(at(Some(Natural::FILLS), lent), Plate::Pane(Reserve::Below(394.0), Pane::Lent), "a chart shares the area with its companion");
+        assert_eq!(at(Some(Natural::size(1100.0, 700.0)), lent), Plate::Read(1496.0, 360.0), "content filling the area for a companion lies centred with its reading beside it");
+        let own = Room { details: Some(details), ..room };
+        assert_eq!(at(Some(Natural::size(700.0, 300.0).growing(true)), own), Plate::Read(1096.0, 360.0), "a table and its reading lie in one centred column, never at the left of an empty page");
+        assert_eq!(Plate::Read(1096.0, 360.0).reserve(), Some((Reserve::Beside(360.0), Pane::Details)), "the reading takes its own width beside the table");
+        assert_eq!(at(Some(Natural::tall(300.0)), own), Plate::Pane(Reserve::Below(488.0), Pane::Details), "a race across the width docks it below its rows");
+        assert_eq!(at(Some(Natural::FILLS), own), Plate::Pane(Reserve::Beside(360.0), Pane::Details), "a chart gives a reading column beside it");
+        assert_eq!(at(Some(Natural::size(1400.0, 700.0).growing(true)), own), Plate::Column(1424.0), "content that leaves no room for a reading is centred");
+        assert_eq!(at(None, own), Plate::Whole, "a body that says nothing has no reading");
+        assert!(details.holds(3) && !details.holds(2), "a reading of fewer than three lines docks nothing, so the room goes to the content");
     }
 }

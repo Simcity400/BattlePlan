@@ -1,6 +1,10 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+pub const FACT_VALUE: &str = "value";
+pub const FACT_FILL: &str = "fill";
+pub const FACT_NOTE: &str = "note";
+
 use widget_data::format::{FormatOptions, format_share_value, format_text};
 use widget_data::model::{Cell, Table};
 use widget_data::tooltip::{TipRow, TipValue};
@@ -53,6 +57,7 @@ pub struct Cols {
     pub facts: Vec<usize>,
     pub chip: Option<usize>,
     pub line: Option<usize>,
+    pub form: Option<widget_data::format::Shared>,
 }
 
 impl Cols {
@@ -60,6 +65,13 @@ impl Cols {
         let c = |k: &str| t.column(k);
         let ticks = (0..).map_while(|k| Some((c(&col::tick(k))?, c(&col::tick_label(k))?))).collect();
         let facts = (0..).map_while(|k| c(&col::fact(k))).collect();
+        let (value, max) = (c(col::VALUE), c(col::MAX));
+        let form = value.map(|v| {
+            let format = &t.columns()[v].format;
+            let alike = max.filter(|&m| t.columns()[m].format == *format);
+            let figures: Vec<Fixed> = (0..t.len()).flat_map(|i| [Some(v), alike].map(|c| c.and_then(|c| t.cell(i, c).value()).and_then(Value::measured))).flatten().collect();
+            widget_data::format::set_forms(&figures, format).first().copied().unwrap_or_else(|| widget_data::format::shared_form(format, false))
+        });
         Cols {
             name: c(col::NAME),
             art: c(col::ART),
@@ -78,6 +90,7 @@ impl Cols {
             facts,
             chip: c(col::CHIP),
             line: c(col::LINE),
+            form,
         }
     }
 }
@@ -158,6 +171,7 @@ pub struct Facts<'a> {
     pub pair_picture: Option<&'a Art>,
     pub chip: Option<(&'a str, &'a TextValue)>,
     pub unshown: Vec<Arc<str>>,
+    pub form: Option<widget_data::format::Shared>,
 }
 
 pub struct Heading<'a> {
@@ -248,24 +262,40 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
         pair_picture: cell(t, i, cols.pair_art).art(),
         chip: cols.chip.and_then(|c| t.cell(i, c).text().map(|n| (&*t.columns()[c].label, n))),
         unshown: Vec::new(),
+        form: cols.form.filter(|_| cols.max.is_none_or(|m| cols.value.is_some_and(|v| t.columns()[m].format == t.columns()[v].format))),
     }
 }
 
 impl Facts<'_> {
+    pub fn standalone_note(&self) -> Option<(&str, &TextValue)> {
+        match (self.value.value(), self.max.value(), self.chip) {
+            (Value::NotApplicable(_), Value::NotApplicable(_), None) => self.note,
+            _ => None,
+        }
+    }
+
     pub fn printed(&self) -> Printed {
-        if let Some((label, said)) = self.chip {
+        if let Some((label, said)) = self.chip.or_else(|| self.standalone_note()) {
             let f = text_of(said, label);
             return Printed { drawn: f.drawn, spoken: f.spoken, shown: Shown::of(f.look) };
         }
         let v = self.value.text();
         let shown = Shown::of(v.look);
+        let set = |fact: &Fact<'_>| {
+            let text = fact.text();
+            let plain = |m: &Fixed| !text.look.is_missing() && widget_data::format::format_shown(*m, fact.format()).is_ok_and(|shown| shown == text.drawn);
+            match (self.form, fact.value().measured().filter(plain)) {
+                (Some(form), Some(m)) => widget_data::format::format_shared(m, fact.format(), &form).unwrap_or_else(|_| text.drawn.clone()),
+                _ => text.drawn.clone(),
+            }
+        };
         if v.look.is_missing() || self.figure == Figure::Value {
-            return Printed { drawn: v.drawn.clone(), spoken: v.spoken.clone(), shown };
+            return Printed { drawn: set(&self.value), spoken: v.spoken.clone(), shown };
         }
         let m = self.max.text();
-        let max_drawn = m.drawn.clone();
+        let max_drawn = set(&self.max);
         let spoken = if m.look.is_missing() { v.spoken.clone() } else { format!("{} of {}", v.spoken, m.spoken) };
-        Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken, shown }
+        Printed { drawn: widget_data::missing::slashed(&set(&self.value), &max_drawn), spoken, shown }
     }
 
     pub fn fill_text(&self) -> Option<Formatted> {
@@ -305,31 +335,56 @@ impl Facts<'_> {
         said.push(self.printed().spoken);
         said.extend(self.fill_text().map(|f| f.spoken));
         said.extend(self.ticks.iter().map(|t| self.tick_said(t)));
-        said.extend(self.note.map(|(label, n)| text_of(n, label).spoken));
+        said.extend(self.note.filter(|_| self.standalone_note().is_none()).map(|(label, n)| text_of(n, label).spoken));
         said.extend(self.facts.iter().map(|(label, n)| text_of(n, label).spoken));
         said.retain(|s| !s.is_empty());
         said.join(", ")
     }
 
+    fn full_track(&self) -> bool {
+        let Some(whole) = self.value.format().full() else { return false };
+        self.max.value().exact() == Some(whole)
+    }
+
+    fn reading_rows(&self) -> Vec<TipRow> {
+        let value = TipRow::of(self.value.label, self.value.text()).about(widget_data::tooltip::Of::field(FACT_VALUE));
+        let max = self.max.text();
+        if self.figure == Figure::OfMax && self.max.value().exact().is_some() {
+            let of = |figure: String| format!("{figure} / {}", max.unabbreviated);
+            let joined = match value.value {
+                TipValue::Figure(f) => TipValue::Figure(of(f)),
+                other => other,
+            };
+            return vec![TipRow { value: joined, ..value }];
+        }
+        if self.full_track() {
+            return vec![value];
+        }
+        vec![value, TipRow::of(self.max.label, max)]
+    }
+
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = match self.chip {
             Some((label, said)) => vec![text_row(label, said)],
-            None => vec![TipRow::of(self.value.label, self.value.text()), TipRow::of(self.max.label, self.max.text())],
+            None if self.standalone_note().is_some() => Vec::new(),
+            None => self.reading_rows(),
         };
         if let Some(f) = self.fill_text().filter(|_| self.chip.is_none()) {
-            rows.push(TipRow::of(FILL, &f));
+            rows.push(TipRow::of(FILL, &f).about(widget_data::tooltip::Of::field(FACT_FILL)));
         }
         for t in self.ticks.iter().filter(|_| self.chip.is_none()) {
             let row = TipRow::of(t.named(), t.at.text());
             let value = match (&t.reached, row.value.clone()) {
                 (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
                 (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
-                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.clone() },
                 (_, other) => other,
             };
             rows.push(TipRow { value, ..row });
         }
-        for (label, n) in self.note.into_iter().chain(self.facts.iter().copied()) {
+        if let Some((label, n)) = self.note {
+            rows.push(text_row(label, n).about(widget_data::tooltip::Of::field(FACT_NOTE)));
+        }
+        for &(label, n) in &self.facts {
             rows.push(text_row(label, n));
         }
         rows
@@ -338,7 +393,7 @@ impl Facts<'_> {
 
 fn text_row(label: &str, n: &TextValue) -> TipRow {
     TipRow::new(label, match n.text() {
-        Some(text) if matches!(n, TextValue::Known(_)) => TipValue::Text(text.as_str().to_owned()),
+        Some(text) => TipValue::Text(text.as_str().to_owned()),
         _ => TipValue::of(&text_of(n, label)),
     })
 }

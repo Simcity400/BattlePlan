@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 7,
+    version: 8,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",
@@ -187,7 +187,7 @@ impl Construction {
         }
     }
 
-    fn refuse_read(&mut self, why: &str) {
+    fn refuse_read(&mut self, why: widget_data::missing::Missing) {
         self.missed.insert(STALE, ());
         self.refuse(why);
     }
@@ -196,13 +196,14 @@ impl Construction {
         self.missed.contains_key(&STALE) || self.missed.contains_key(&UNREAD)
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.keyed.clear();
         self.emitted.clear();
         self.unplaced.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 
@@ -369,12 +370,12 @@ impl Fold for Construction {
         let holders = at.holders();
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
-            return self.refuse_read(&why);
+            return self.refuse_read(why);
         }
         let spend = at.input(SPEND);
         if !spend.complete() {
             let why = spend.refusal();
-            return self.refuse_read(&why);
+            return self.refuse_read(why);
         }
         let rebuild_all = self.refused
             || std::mem::take(&mut self.reread)

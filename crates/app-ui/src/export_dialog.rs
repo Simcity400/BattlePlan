@@ -105,7 +105,8 @@ fn export(event: ExportEvent) -> Act {
 
 pub use app_base::export_meta::{crumbs, file_name, job_of};
 
-pub use app_state::export::{clock, grouped, read_clock};
+pub use app_state::export::{clock, read_clock};
+pub use widget_core::format::grouped;
 
 pub fn refused_title(why: &str) -> &'static str {
     match why {
@@ -129,7 +130,7 @@ fn pinned(app: &App, job: &Job) -> Option<&'static str> {
     let placements: Vec<&app_state::layout::Placement> = match &job.target {
         Target::Map => return None,
         Target::Page(page) => app_state::export::page_widgets(app.pages().placements_of(page)?, &job.framed.layout.widgets, job.config.shape),
-        Target::Widget(page, id) => app.pages().placements_of(page)?.iter().filter(|placement| placement.id == *id).collect(),
+        Target::Widget(page, id) => job.widget(app.pages().placements_of(page)?, *id).into_iter().collect(),
     };
     placements.iter().any(|placement| matches!(placement.time, TimeMode::Pin(_))).then_some(if matches!(job.target, Target::Widget(..)) { PINNED_WIDGET } else { PINNED_PAGE })
 }
@@ -159,7 +160,7 @@ pub fn fraction(progress: &Progress) -> Option<f32> {
 
 pub fn chip_text(progress: &Progress) -> String {
     match progress.phase {
-        Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}%", app_state::export::done_percent(progress.frame, progress.frames)),
+        Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}", widget_core::format::percent_text(app_state::export::done_percent(progress.frame, progress.frames))),
         _ => EXPORTING.to_owned(),
     }
 }
@@ -177,10 +178,8 @@ fn link(m: &mut Menu<'_>, id: Id, label: &str) -> bool {
 fn group<R>(m: &mut Menu<'_>, title: &str, f: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     let c = m.kit.c;
     m.boxed(build::column(c.menu_item_gap), |m| {
-        m.boxed(Style { padding: build::pad(c.menu_item_gap, 0.0), ..build::row(0.0) }, |m| m.text(title, TypeRole::Label, c.group_ink));
-        let radius = m.kit.tokens.radius.get(c.control_radius);
-        let at = m.add(build::column(0.0), Kind::Fill { role: c.menu_control_band, radius, opacity: 1.0 });
-        m.inside(at, f)
+        m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, 0.0), ..build::row(0.0) }, |m| m.text(title, TypeRole::BodyStrong, c.overlay_ink));
+        crate::settings_page::group(m, f)
     })
 }
 
@@ -888,10 +887,10 @@ mod tests {
 
     #[test]
     fn figures_read_the_way_the_dialog_shows_them() {
-        assert_eq!(grouped(53_991), "53,991");
-        assert_eq!(grouped(64_784), "64,784");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1_000_000), "1,000,000");
+        assert_eq!(grouped(53_991_u32), "53,991");
+        assert_eq!(grouped(64_784_u32), "64,784");
+        assert_eq!(grouped(999_u32), "999");
+        assert_eq!(grouped(1_000_000_u32), "1,000,000");
         assert_eq!(clock(900.0), "15:00");
         assert_eq!(clock(61.4), "1:01");
         assert_eq!(read_clock("15:00"), Some(900.0));
@@ -914,7 +913,7 @@ mod tests {
     #[test]
     fn match_the_view_is_the_widget_as_drawn_so_an_expanded_widget_exports_at_its_expanded_size() {
         use app_state::layout::{PageId, PlacementId};
-        let spot = |placement: u32, size: Vec2| crate::arrange::Spot { placement: PlacementId(placement), title: "Army Size".into(), rect: egui::Rect::from_min_size(egui::pos2(244.0, 142.0), size), controls: Default::default(), table: None, drilled: None, held: Vec::new(), drawn_view: None };
+        let spot = |placement: u32, size: Vec2| crate::arrange::Spot { placement: PlacementId(placement), title: "Army Size".into(), rect: egui::Rect::from_min_size(egui::pos2(244.0, 142.0), size), controls: Default::default(), table: None, drilled: None, held: Vec::new(), drawn_view: None, sibling: None };
         let view = Vec2::new(1380.0, 882.0);
         let widget = Target::Widget(PageId("army".into()), PlacementId(3));
         let tile = [spot(2, Vec2::new(300.0, 200.0)), spot(3, Vec2::new(442.0, 268.0))];
@@ -951,6 +950,11 @@ mod tests {
         assert_eq!(pinned(&app, &job), Some(PINNED_PAGE));
         job.framed.layout.widgets = vec![moving];
         assert_eq!(pinned(&app, &job), None);
+        job.target = Target::Widget(app.pages().shown().clone(), moving);
+        assert_eq!(pinned(&app, &job), None);
+        let drawn = app_state::layout::Placement { time: TimeMode::Pin(9), ..app.pages().placements().iter().find(|placement| placement.id == moving).expect("the moving widget").clone() };
+        job.framed.drill = Some(app_state::export::Drill { path: vec!["h:9".into()], title: "9 Jan".into(), drawn: Some(drawn) });
+        assert_eq!(pinned(&app, &job), Some(PINNED_WIDGET), "a drill drawn by another view at a pinned hour is what the export draws, so it warns");
     }
 
     fn drawn(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, size: (f32, f32), events: Vec<egui::Event>) -> (Vec<Act>, Vec<Node>) {
@@ -1039,21 +1043,74 @@ mod tests {
     #[test]
     fn the_header_and_file_name_use_the_pages_label_never_its_id() {
         let pages = app_state::pages::Pages::new(crate::catalogue::build(), None);
-        let page = pages.document().pages.iter().find(|page| page.id.0 != page.label).expect("a built-in page whose id differs from its label");
+        let page = pages.document().pages.iter().find(|page| page.id.0 != pages.label(page)).expect("a built-in page whose id differs from its label");
+        let label = pages.label(page).to_owned();
         let extent = playback_clock::Extent { first: 0, last: 500 };
         let job = Job { recording: app_state::session::RecordingId("r".into()), branch: 0, extent, target: Target::Page(page.id.clone()), config: ExportConfig::new(extent), destination: None, framed: app_state::export::Framed::default() };
-        assert_eq!(crumbs(&pages, &job), vec![page.label.clone()]);
-        assert_eq!(file_name(&pages, &job), format!("{}.mp4", page.label));
+        assert_eq!(crumbs(&pages, &job), vec![label.clone()]);
+        assert_eq!(file_name(&pages, &job), format!("{label}.mp4"));
         let placement = page.layouts.iter().find(|layout| layout.id == page.current).and_then(|layout| layout.placements.first()).expect("a widget on the page");
         let widget = Job { target: Target::Widget(page.id.clone(), placement.id), ..job.clone() };
         let shown = crumbs(&pages, &widget);
         assert_eq!(shown.len(), 1, "{shown:?}: a widget's crumb goes from Export straight to its title");
         assert!(!shown.contains(&page.id.0), "{shown:?} names the raw id");
-        assert!(file_name(&pages, &widget).starts_with(&format!("{} - ", page.label)));
-        let drill = app_state::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() };
+        assert!(file_name(&pages, &widget).starts_with(&format!("{label} - ")));
+        let drill = app_state::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into(), drawn: None };
         let drilled = Job { framed: app_state::export::Framed { drill: Some(drill), ..widget.framed.clone() }, ..widget };
         assert_eq!(crumbs(&pages, &drilled), vec!["Land Spending".to_owned()], "a drilled widget's export is named by its drilled title");
-        assert_eq!(file_name(&pages, &drilled), format!("{} - Land Spending.mp4", page.label));
+        assert_eq!(file_name(&pages, &drilled), format!("{label} - Land Spending.mp4"));
         assert_eq!(crumbs(&pages, &Job { target: Target::Map, ..job }), vec![crate::catalogue::MAP_TITLE.to_owned()]);
+    }
+
+    #[test]
+    fn dragging_the_preview_scrubber_seeks_while_dragging_and_lands_on_the_last_hour() {
+        let mut app = exporting_app();
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let size = (1920.0, 1080.0);
+        let nodes = settled(&ctx, &kit, &app, size);
+        let slider = nodes.iter().find(|(label, _, role, _)| label == "Preview Date" && *role == egui::accesskit::Role::Slider).and_then(|(_, centre, ..)| *centre).expect("the Preview Date slider");
+        let start = egui::pos2(slider.x - 100.0, slider.y);
+        let mid = egui::pos2(slider.x, slider.y);
+        let end = egui::pos2(slider.x + 100.0, slider.y);
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let sought = |acts: &[Act]| acts.iter().filter_map(|act| match act {
+            Act::App(event) => match event.as_ref() {
+                AppEvent::Export(ExportEvent::Seek(hour)) => Some(*hour),
+                _ => None,
+            },
+            _ => None,
+        }).collect::<Vec<_>>();
+        let (acts_down, _) = drawn(&ctx, &kit, &app, &Shown::default(), size, vec![egui::Event::PointerMoved(start), press(start, true)]);
+        for act in &acts_down {
+            if let Act::App(event) = act {
+                app.step((**event).clone());
+            }
+        }
+        let (acts_mid, _) = drawn(&ctx, &kit, &app, &Shown::default(), size, vec![egui::Event::PointerMoved(mid)]);
+        let mid_seeks = sought(&acts_mid);
+        assert!(!mid_seeks.is_empty(), "dragging the preview slider must emit Seek while still dragging, not wait for release");
+        for act in &acts_mid {
+            if let Act::App(event) = act {
+                app.step((**event).clone());
+            }
+        }
+        let (acts_end, _) = drawn(&ctx, &kit, &app, &Shown::default(), size, vec![egui::Event::PointerMoved(end)]);
+        let end_seeks = sought(&acts_end);
+        assert!(!end_seeks.is_empty(), "continuing the drag must keep seeking to newer hours");
+        assert!(end_seeks[0] > mid_seeks[0], "dragging forward must advance the preview hour: {} vs {}", end_seeks[0], mid_seeks[0]);
+        for act in &acts_end {
+            if let Act::App(event) = act {
+                app.step((**event).clone());
+            }
+        }
+        let expected = job_of(&app).expect("the job").preview_hour();
+        let (acts_up, _) = drawn(&ctx, &kit, &app, &Shown::default(), size, vec![press(end, false)]);
+        for act in &acts_up {
+            if let Act::App(event) = act {
+                app.step((**event).clone());
+            }
+        }
+        assert_eq!(job_of(&app).expect("the job").preview_hour(), expected, "releasing the drag lands on the final hour");
     }
 }

@@ -20,9 +20,15 @@ pub struct Country {
     pub name: Option<String>,
     pub name_missing: Option<String>,
     pub art: Option<Arc<str>>,
+    pub colour: Option<[u8; 3]>,
 }
 
 impl Country {
+    pub fn holder_key(&self) -> String {
+        let tag = self.tag.split_once('#').map_or(self.tag.as_str(), |(raw, _)| raw);
+        format!("{tag}#{}", self.slot)
+    }
+
     pub fn display_name(&self) -> Option<&str> {
         self.name.as_deref().map(str::trim).filter(|name| !name.is_empty())
     }
@@ -152,7 +158,11 @@ impl Countries {
         let identity = self.identities.at_slot(raw, slot, hour);
         let (name, name_missing) = split_name(raw, identity.name);
         let selectable = !self.landless.get(&slot).is_some_and(|periods| periods.iter().any(|&(first, last)| (first..=last).contains(&hour)));
-        Country { tag: tag.to_owned(), slot, selectable, name, name_missing, art: identity.art.map(|art| art.handle) }
+        let colour = match identity.paint {
+            widget_data::Paint::Recorded(c) => Some([c.r(), c.g(), c.b()]),
+            _ => None,
+        };
+        Country { tag: tag.to_owned(), slot, selectable, name, name_missing, art: identity.art.map(|art| art.handle), colour }
     }
 
     pub fn at(&self, hour: i32) -> Vec<Country> {
@@ -221,6 +231,8 @@ mod tests {
         assert_eq!(countries.by_tag("ZZA#3", 10).unwrap(), list[1]);
         assert!(countries.by_tag("ZZA#3", 30).is_none());
         assert_eq!(countries.held_tag(2, 30), Some("ZZA"));
+        assert_eq!(countries.by_tag("ZZA", 30).unwrap().holder_key(), list[0].holder_key());
+        assert_ne!(list[0].holder_key(), list[1].holder_key());
         assert!(list[0].name.is_none());
         assert!(list[0].name_missing.is_some());
 

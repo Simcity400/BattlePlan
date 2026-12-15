@@ -30,6 +30,7 @@ pub struct Shown {
     pub picture: Result<String, String>,
     pub stand_in: String,
     pub options: Vec<(Result<String, String>, bool)>,
+    pub options_note: Option<String>,
     pub seen: Vec<String>,
 }
 
@@ -48,7 +49,7 @@ pub struct EventWindow;
 pub const EVENT: EventWindow = EventWindow;
 
 fn printed(value: &Result<String, String>) -> String {
-    value.as_ref().map_or_else(|_| super::DASH.to_owned(), |words| words.replace("\\n", "\n").replace('\u{2026}', "..."))
+    value.as_ref().map_or_else(|_| super::BLANK_VALUE.to_owned(), |words| words.replace("\\n", "\n").replace('\u{2026}', "..."))
 }
 
 fn text_height(resources: &dyn Resources, element: &Element, text: &str) -> Option<i32> {
@@ -151,7 +152,7 @@ fn configure(root: &Element, instance: &mut Instance, tooltips: &mut BTreeMap<St
     set_sprite_by_name(instance, root, shown.picture_path(), drawn);
     let picture = find_direct(root, shown.picture_path()).map(|element| element.path.clone());
     let tip = match (missing, shown.news) {
-        (Some(why), _) => Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![why.to_owned()] }),
+        (Some(why), _) => Some(GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![why.to_owned()] }),
         (None, true) => Some(GameWindowTooltip { title: countries(shown.seen.len()), body: Some(shown.seen.join(", ")), detail: None, missing: Vec::new() }),
         (None, false) => None,
     };
@@ -167,14 +168,14 @@ fn configure(root: &Element, instance: &mut Instance, tooltips: &mut BTreeMap<St
 
 fn text_tip(value: &Result<String, String>) -> Option<GameWindowTooltip> {
     match value {
-        Ok(words) => super::unrecorded_tooltip(words),
-        Err(why) => Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![why.clone()] }),
+        Ok(_) => None,
+        Err(why) => Some(GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![why.clone()] }),
     }
 }
 
 fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, shown: &Shown) -> Result<(), GameWindowError> {
     if shown.options.is_empty() {
-        plan.text("bottom_Window/options_grid", "Options", Err(NO_OPTIONS.to_owned()));
+        plan.text("bottom_Window/options_grid", "Options", shown.options_note.clone().ok_or_else(|| NO_OPTIONS.to_owned()));
         return Ok(());
     }
     let window = shown.window();
@@ -210,13 +211,15 @@ fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             overrides.insert(text.path.clone(), tip);
         }
         plan.sub_windows.push(ComposedSubWindow {
+            labels: Default::default(),
+            views: Default::default(),
             before_part: holder.before,
             parts: holder.place(place, &layout),
             regions: holder.place_regions(place, &layout.regions),
             diagnostics: layout.diagnostics,
             root_window: OPTION_TEMPLATE.to_owned(),
             path_prefix: format!("{path}/"),
-            close_paths: Vec::new(),
+            close_paths: vec![OPTION_TEMPLATE.to_owned()],
             tooltip_overrides: overrides,
         });
     }

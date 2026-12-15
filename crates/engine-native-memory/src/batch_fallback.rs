@@ -8,6 +8,7 @@ pub enum Batch {
     Cryptology,
     UnitIntel,
     CountryFactories,
+    CountryEquipmentModules,
     RelationLinks,
     AirWingCensus,
     BaseWitnesses,
@@ -45,12 +46,13 @@ pub enum Batch {
 }
 
 impl Batch {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::CountryResources,
         Self::IntelligenceAgencies,
         Self::Cryptology,
         Self::UnitIntel,
         Self::CountryFactories,
+        Self::CountryEquipmentModules,
         Self::RelationLinks,
         Self::AirWingCensus,
         Self::BaseWitnesses,
@@ -94,6 +96,7 @@ impl Batch {
             Self::Cryptology => "cryptology",
             Self::UnitIntel => "unit_intel",
             Self::CountryFactories => "country_factories",
+            Self::CountryEquipmentModules => "country_equipment_modules",
             Self::RelationLinks => "relation_links",
             Self::AirWingCensus => "air_wing_census",
             Self::BaseWitnesses => "air_base_witnesses",

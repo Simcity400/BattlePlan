@@ -144,6 +144,12 @@ pub enum AppEvent {
     RetryArt,
 }
 
+impl AppEvent {
+    pub fn from_json(value: serde_json::Value) -> serde_json::Result<Self> {
+        serde_json::from_value(value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEffect {
     Campaign(Role, CampaignEffect),
@@ -325,7 +331,7 @@ impl App {
         };
         let on = pages.place();
         let mut app = App {
-            location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
+            location: Location::Map,
             campaigns: Campaigns::default(),
             library: Library::default(),
             edits: Edits::default(),
@@ -376,10 +382,13 @@ impl App {
             effects.extend(app.library.step(LibraryEvent::SetFolder(folder)).effects().into_iter().map(AppEffect::Library));
         }
         let last = app.notes.value().last.clone();
+        if !start.content_ready && (start.launch.is_some() || last.is_some()) {
+            app.location = Location::Analytics;
+        }
         match (start.launch, last) {
             (Some(launch), _) => effects.extend(app.step(AppEvent::Launch(Box::new(launch))).effects()),
             (None, Some(last)) => {
-                if !matches!(last.location, Location::Settings(_)) {
+                if start.content_ready && !matches!(last.location, Location::Settings(_)) {
                     app.location = last.location;
                 }
                 effects.extend(app.step(AppEvent::Load(last.path)).effects());
@@ -740,6 +749,10 @@ impl App {
         self.room
     }
 
+    pub fn page_room(&self) -> crate::layout::Room {
+        crate::layout::Room::new(self.width as f32, self.grid)
+    }
+
     pub fn interface_scale(&self) -> u16 {
         crate::settings::fitted_scale(self.settings.value().map.interface_scale, self.room)
     }
@@ -994,6 +1007,12 @@ impl App {
                 outcome.map(|effect| AppEffect::Campaign(role, effect))
             }
             AppEvent::Open(path) => {
+                if self.location == Location::Map && self.campaigns.shown().is_none() {
+                    let folders = self.folders();
+                    if folders.game.is_none() || folders.user.is_none() {
+                        self.location = Location::Analytics;
+                    }
+                }
                 let (role, loaded) = self.campaigns.load(path);
                 let shown = self.campaigns.show(role);
                 match (loaded, shown) {
@@ -1130,34 +1149,37 @@ impl App {
                 self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
             }
             AppEvent::Files(FilesEvent::Stored { token, image }) if self.files.awaiting().contains(&token) => {
-                let Some(Job::StoreImage { use_for, .. }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
-                if self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for, self.theme.draft())) {
-                    let notice = Notice { about: crate::notice::About::Fact(format!("kept image {image}")), text: crate::files::not_chosen(&image), dismissal: crate::notice::Dismissal::ByUser };
-                    let outcome = self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files);
-                    self.notices.step(NoticeEvent::Raise(notice));
-                    return outcome;
-                }
-                if use_for == crate::files::ImageUse::Backdrop {
-                    let Some(mut draft) = self.theme.draft().cloned() else {
-                        return self.files.step(FilesEvent::NotDone { token, why: crate::files::NO_THEME_OPEN.into() }).map(AppEffect::Files);
-                    };
-                    draft.style.backdrop = crate::settings::Backdrop::Image(image.clone());
-                    let mut out: Vec<AppEffect> = match self.files.step(FilesEvent::Stored { token, image }).split() {
-                        Ok(effects) => effects.into_iter().map(AppEffect::Files).collect(),
-                        Err(outcome) => return outcome,
-                    };
-                    out.extend(self.theme_step(ThemeEvent::Edit(draft)).unwrap_or_default());
-                    return Outcome::Applied(out);
-                }
-                let next = self.settings.value().with_image(image.clone(), &use_for);
+                let Some(Job::StoreImage { use_for, from }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
+                let label = crate::files::label(&from);
+                let backdrop = matches!(use_for, crate::files::ImageUse::Backdrop | crate::files::ImageUse::MainBackdrop);
+                let moved = self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for, self.theme.draft()));
+                let next = if backdrop || !moved { self.settings.value().with_image(image.clone(), &label, &use_for) } else { self.settings.value().clone() };
                 if let Err(refusal) = Document::check(&next) {
                     return self.files.step(FilesEvent::NotDone { token, why: refusal.0 }).map(AppEffect::Files);
                 }
+                let draft = self.theme.draft().cloned().filter(|_| backdrop && !moved).map(|mut draft| {
+                    let chosen = crate::settings::Backdrop::Image(image.clone());
+                    let same = crate::look::ground(&draft);
+                    match use_for {
+                        crate::files::ImageUse::MainBackdrop => draft.style.main.get_or_insert(same).backdrop = chosen,
+                        _ => draft.style.backdrop = chosen,
+                    }
+                    draft
+                });
+                let unused = (moved || (backdrop && draft.is_none())).then(|| Notice { about: crate::notice::About::Fact(format!("kept image {image}")), text: crate::files::not_chosen(&label, backdrop), dismissal: crate::notice::Dismissal::ByUser });
                 let mut out: Vec<AppEffect> = match self.files.step(FilesEvent::Stored { token, image }).split() {
                     Ok(effects) => effects.into_iter().map(AppEffect::Files).collect(),
                     Err(outcome) => return outcome,
                 };
-                out.extend(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings));
+                if next != *self.settings.value() {
+                    out.extend(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings));
+                }
+                if let Some(draft) = draft {
+                    out.extend(self.theme_step(ThemeEvent::Edit(draft)).unwrap_or_default());
+                }
+                if let Some(notice) = unused {
+                    self.notices.step(NoticeEvent::Raise(notice));
+                }
                 Outcome::Applied(out)
             }
             AppEvent::Files(event) => {
@@ -1197,10 +1219,17 @@ impl App {
                 outcome
             }
             AppEvent::Edits(event) => {
-                let renamed = matches!((&event, self.edits.task()), (EditsEvent::Done { result: Ok(_), .. }, Task::Running { job: EditJob::Rename { .. }, .. }));
+                let rename = match (&event, self.edits.task()) {
+                    (EditsEvent::Done { result: Ok(done), .. }, Task::Running { job: EditJob::Rename { recording, path, .. }, .. }) => Some((recording.clone(), path.clone(), done.renamed.clone())),
+                    _ => None,
+                };
                 let outcome = self.edits.step(event).map(AppEffect::Edits);
-                if renamed && outcome.applied() {
+                if let Some((recording, path, renamed)) = rename && outcome.applied() {
                     let mut effects = outcome.effects();
+                    if let Some(renamed) = renamed && self.notes.value().pinned(&recording, &path) {
+                        let next = self.notes.value().edited(NoteEdit::Pin(recording.clone(), path, false)).edited(NoteEdit::Pin(recording, renamed, true));
+                        effects.extend(self.change_notes(next).effects());
+                    }
                     if let Outcome::Applied(listed) = self.library.step(LibraryEvent::Refresh).map(AppEffect::Library) {
                         effects.extend(listed);
                     }
@@ -1244,7 +1273,7 @@ impl App {
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(event) => {
-                let restores = matches!(event, PagesEvent::Edit | PagesEvent::Picker | PagesEvent::Add(_) | PagesEvent::AddPreset(_) | PagesEvent::AddRooted { .. });
+                let restores = matches!(event, PagesEvent::Edit | PagesEvent::Picker | PagesEvent::Add(_) | PagesEvent::AddPreset(_) | PagesEvent::AddRooted { .. } | PagesEvent::AddDrawn(_));
                 let page = self.pages.shown().clone();
                 let outcome = self.paged(event);
                 if restores && outcome.applied() {
@@ -1264,10 +1293,9 @@ impl App {
             AppEvent::Frames(event) => self.framed(event),
             AppEvent::ResetWidget(id) => {
                 let Some(current) = self.pages.placement(id).cloned() else { return Outcome::refuse(crate::pages::NO_WIDGET) };
-                let Some(default) = self.pages.catalogue().placement(&current.view, id, Some(current.cell)) else {
+                let Some(default) = self.pages.catalogue().reset_target(&current) else {
                     return Outcome::Refused(Refusal(crate::layout::not_installed(&current.view.kind)));
                 };
-                let default = crate::layout::Placement { reads: current.reads, ..default };
                 self.framed(FramesEvent::Reset { current, default })
             }
             AppEvent::ExportOf(target) => {
@@ -1348,10 +1376,12 @@ impl App {
             }
             AppEvent::FoldersChecked { token, refused } => {
                 let Some((_, folders)) = self.asked.take_if(|(asked, _)| *asked == token) else { return Outcome::Ignored(Ignored::Stale) };
+                let about = crate::notice::About::Fact(FOLDER_REFUSED.into());
                 if let Some(why) = refused {
-                    self.notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(FOLDER_REFUSED.into()), text: why, dismissal: crate::notice::Dismissal::ByUser }));
+                    self.notices.step(NoticeEvent::Raise(Notice { about, text: why, dismissal: crate::notice::Dismissal::ByUser }));
                     return Outcome::none();
                 }
+                self.notices.step(NoticeEvent::Dismiss(about));
                 let mut next = self.settings.value().clone();
                 let before = next.folders.clone();
                 let chosen = |aside: &mut Option<PathBuf>, was: &Option<PathBuf>, now: &Option<PathBuf>| {
@@ -1480,12 +1510,25 @@ impl App {
         }
     }
 
-    pub fn compare(&self) -> Option<Compare> {
-        let read = self.pages.placements().iter().filter_map(|placement| match placement.reads {
+    fn compared_roles(&self) -> BTreeSet<Role> {
+        self.pages.placements().iter().filter_map(|placement| match placement.reads {
             Reads::Role(role) => Some(role),
             Reads::Shown => None,
-        });
-        self.comparing(read.collect::<BTreeSet<Role>>())
+        }).collect()
+    }
+
+    pub fn compare(&self) -> Option<Compare> {
+        self.comparing(self.compared_roles())
+    }
+
+    pub fn history_destination(&self, branch: &crate::session::Branch) -> Option<i32> {
+        let hour = self.sample()?.hour();
+        if (branch.extent.first..=branch.extent.last).contains(&hour) {
+            return None;
+        }
+        let shown = self.campaigns.shown_role()?;
+        let axis = self.compare_with(shown, branch, self.compared_roles()).axis();
+        (!(axis.first..=axis.last).contains(&hour)).then_some(branch.extent.first)
     }
 
     pub fn read_by(&self, reads: Reads) -> Option<(&crate::session::Branch, Option<i32>)> {
@@ -1497,9 +1540,13 @@ impl App {
 
     fn comparing(&self, roles: impl IntoIterator<Item = Role>) -> Option<Compare> {
         let (shown, (_, branch)) = (self.campaigns.shown_role()?, self.campaigns.shown()?);
+        Some(self.compare_with(shown, branch, roles))
+    }
+
+    fn compare_with(&self, shown: Role, branch: &crate::session::Branch, roles: impl IntoIterator<Item = Role>) -> Compare {
         let alignment = self.pages.document().page(self.pages.shown()).map(|page| page.layout().alignment.clone()).unwrap_or_default();
         let compared: Vec<(Role, &crate::session::Branch)> = roles.into_iter().filter_map(|role| self.campaigns.slot(role).and_then(Slot::shown).map(|(_, branch)| (role, branch))).collect();
-        Some(Compare::new(&alignment, (shown, branch), compared))
+        Compare::new(&alignment, (shown, branch), compared)
     }
 
     fn carried(&self, id: PlacementId, change: Change) -> Change {
@@ -1973,7 +2020,11 @@ impl App {
             self.chosen.remove(page);
         }
         let left = self.map_key();
-        self.place = self.placed();
+        let next = self.placed();
+        if self.place.is_some() && next.is_some() && self.place != next && matches!(self.map.state(), crate::map::MapView::Ready { .. }) {
+            effects.push(AppEffect::Map(left, MapEffect::PointerGone));
+        }
+        self.place = next;
         let wanted = showing.is_some() && (self.place.is_some() || self.popout.opening());
         if !wanted {
             effects.extend(self.map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(left, effect)));
@@ -2008,10 +2059,17 @@ impl App {
 
     fn follow_settings(&mut self, before: &Settings, effects: &mut Vec<AppEffect>) {
         let now = self.settings.value().clone();
-        let recordings = self.folders().recordings;
-        if recordings != self.session.over(&before.folders.without(&self.set_aside)).recordings {
-            let event = recordings.map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
+        let folders = self.folders();
+        let previous = self.session.over(&before.folders.without(&self.set_aside));
+        if folders.recordings != previous.recordings {
+            let event = folders.recordings.map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
             effects.extend(self.library.step(event).effects().into_iter().map(AppEffect::Library));
+        }
+        if (folders.game != previous.game || folders.user != previous.user)
+            && matches!(self.map.state(), crate::map::MapView::Failed { .. })
+        {
+            let key = self.map_key();
+            effects.extend(self.map.step(MapEvent::Retry).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
         }
         if now.channel != before.channel {
             effects.extend(self.update.step(UpdateEvent::ChannelChanged).effects().into_iter().map(AppEffect::Update));

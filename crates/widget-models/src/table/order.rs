@@ -78,7 +78,11 @@ pub fn same_store(a: &Store, b: &Store) -> bool {
 }
 
 pub fn sortable(spec: &TableSpec, column: usize) -> bool {
-    spec.order != Order::Product && spec.looks.get(column).is_some_and(|l| l.sortable && l.kind.sortable() && l.missing.is_none())
+    match spec.order {
+        Order::Product => false,
+        Order::Stored => spec.looks.get(column).is_some_and(|l| l.sortable && l.missing.is_none()),
+        Order::Sorted | Order::ProductTies => spec.looks.get(column).is_some_and(|l| l.sortable && l.kind.sortable() && l.missing.is_none()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,7 +245,7 @@ pub struct Sorter<'a> {
 
 impl<'a> Sorter<'a> {
     pub fn new(store: &'a Store, sort: Option<(usize, Direction)>, order: Order, ties: Arc<[u32]>) -> Self {
-        let keys = match sort.filter(|_| order != Order::Product) {
+        let keys = match sort.filter(|_| order.local()) {
             Some((c, _)) => (0..store.len()).map(|i| Compact::of(key_at(store, i, c))).collect(),
             None => Vec::new(),
         };
@@ -274,7 +278,7 @@ impl<'a> Sorter<'a> {
         if a == b {
             return Ordering::Equal;
         }
-        let Some((c, d)) = self.sort.filter(|_| self.order != Order::Product) else { return self.product(a, b) };
+        let Some((c, d)) = self.sort.filter(|_| self.order.local()) else { return self.product(a, b) };
         let s = self.keyed(a, b, c, d);
         if s != Ordering::Equal {
             return s;
@@ -316,7 +320,8 @@ pub fn key_column(spec: &TableSpec, column: usize) -> usize {
 }
 
 pub fn effective_sort(spec: &TableSpec, state: Option<(u16, Direction)>) -> Option<(u16, Direction)> {
-    state.or(spec.sort).filter(|(c, _)| sortable(spec, usize::from(*c)))
+    let wanted = if spec.order == Order::Stored { spec.sort } else { state.or(spec.sort) };
+    wanted.filter(|(c, _)| sortable(spec, usize::from(*c)))
 }
 
 pub fn is_open(store: &Store, row: usize, choices: &BTreeMap<RowKey, bool>) -> bool {
@@ -373,6 +378,7 @@ pub struct Retained {
     pub pick: Option<Vec<u32>>,
     pub ghost: Option<usize>,
     pub nothing: Option<widget_data::body::Empty>,
+    pub ranked: u32,
 }
 
 pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Option<u32>) -> Retained {
@@ -445,7 +451,7 @@ pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Optio
         dropped |= !kept;
     }
     if !dropped {
-        return Retained { nothing, ..Retained::default() };
+        return Retained { nothing, ranked: counted, ..Retained::default() };
     }
     let mut after = false;
     for (k, l) in lines.iter().enumerate().rev() {
@@ -459,7 +465,7 @@ pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Optio
         }
     }
     let pick = keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| (range.start + i) as u32).collect();
-    Retained { pick: Some(pick), ghost, nothing }
+    Retained { pick: Some(pick), ghost, nothing, ranked: counted }
 }
 
 fn line_for(store: &Store, row: usize, level: u32, pane: u16) -> Line {
@@ -571,9 +577,29 @@ fn emit(store: &Store, row: usize, level: u32, pane: u16, children: &HashMap<usi
     if is_open(store, row, toggled)
         && let Some(kids) = children.get(&row)
     {
-        for &k in kids {
+        for k in folded(store, kids, toggled) {
             emit(store, k, level.saturating_add(1), pane, children, toggled, lines, seen);
         }
+    }
+}
+
+pub fn showing_all(store: &Store, more: usize, toggled: &BTreeMap<RowKey, bool>) -> bool {
+    toggled.get(store.key(more)).copied().unwrap_or(false)
+}
+
+fn folded(store: &Store, kids: &[usize], toggled: &BTreeMap<RowKey, bool>) -> Vec<usize> {
+    let fold = |k: usize| store.info(k).fold;
+    let Some((more, shown)) = kids.iter().find_map(|&k| match fold(k) {
+        Some(super::model::Fold::More(shown)) => Some((k, usize::from(shown))),
+        _ => None,
+    }) else {
+        return kids.iter().copied().filter(|&k| fold(k) != Some(super::model::Fold::Fewer)).collect();
+    };
+    let plain = kids.iter().copied().filter(|&k| fold(k).is_none());
+    if showing_all(store, more, toggled) {
+        plain.chain(kids.iter().copied().filter(|&k| fold(k) == Some(super::model::Fold::Fewer))).collect()
+    } else {
+        plain.take(shown).chain([more]).collect()
     }
 }
 
@@ -691,7 +717,7 @@ fn measured_row(sorter: &Sorter<'_>, row: usize) -> bool {
 }
 
 fn contenders(o: &Ordered, sorter: &Sorter<'_>) -> usize {
-    let Some((c, _)) = sorter.sort.filter(|_| sorter.order != Order::Product) else { return 0 };
+    let Some((c, _)) = sorter.sort.filter(|_| sorter.order.local()) else { return 0 };
     o.lines.iter().filter(|l| l.is_row() && l.level == 1 && !sorter.store.info(l.row as usize).total && facts::unread(key_at(sorter.store, l.row as usize, c))).count()
 }
 

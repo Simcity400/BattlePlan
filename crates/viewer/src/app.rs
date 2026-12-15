@@ -647,6 +647,7 @@ pub struct Viewer {
     pub(crate) host_canvas: Option<egui::Color32>,
     pub(crate) embedded: bool,
     pub(crate) reveal_seconds: f32,
+    pub(crate) corner: f32,
     pub(crate) text_scale: combat::TextScale,
     revealed_at: Option<f64>,
     apart_shapes: Vec<egui::epaint::ClippedShape>,
@@ -1331,6 +1332,7 @@ impl Viewer {
             host_canvas: None,
             embedded: false,
             reveal_seconds: 0.0,
+            corner: 0.0,
             text_scale: combat::TextScale::default(),
             revealed_at: None,
             apart_shapes: Vec::new(),
@@ -4568,7 +4570,7 @@ impl Viewer {
             projection: view.map_or(viewer_gpu::camera::Projection::FitHeight, |view| view.camera.defines.projection),
             fog: self.perspective.fog,
             graphics: self.graphics,
-            sound: self.audio_focus,
+            sound: self.audio_focus && !self.muted,
             audio: self.volumes,
             overlay,
             player_counters: self.player_counters,
@@ -5888,7 +5890,7 @@ impl Viewer {
             if picture.is_some() {
                 self.place_picture();
             }
-            return Ok(Shown::Map(Box::new(Frame { picture, spinner: self.shows_own_loading(), ..Frame::empty(rect, self.overlay_style) })));
+            return Ok(Shown::Map(Box::new(Frame { picture, spinner: self.shows_own_loading(), corner: self.corner, ..Frame::empty(rect, self.overlay_style) })));
         }
         let pointed_province = point.and_then(|point| {
             pick(
@@ -5948,7 +5950,7 @@ impl Viewer {
                 if picture.is_some() {
                     self.place_picture();
                 }
-                return Ok(Shown::Map(Box::new(Frame { picture, ..Frame::empty(rect, self.overlay_style) })));
+                return Ok(Shown::Map(Box::new(Frame { picture, corner: self.corner, ..Frame::empty(rect, self.overlay_style) })));
             }
             if self.drop_overlay_drawn()
                 && let Some(scene) = self.scene.as_mut()
@@ -7038,7 +7040,7 @@ impl Viewer {
             if picture.is_some() {
                 self.place_picture();
             }
-            return Ok(Shown::Map(Box::new(Frame { picture, ..Frame::empty(rect, self.overlay_style) })));
+            return Ok(Shown::Map(Box::new(Frame { picture, corner: self.corner, ..Frame::empty(rect, self.overlay_style) })));
         }
         let saved_frame = self.saves_a_frame();
         let mut graphics = self.graphics;
@@ -7687,7 +7689,7 @@ impl Viewer {
             notices,
             hud,
         };
-        let mut frame = Frame { drag_box: box_stroke, over: Some(over), ..Frame::empty(rect, self.overlay_style) };
+        let mut frame = Frame { drag_box: box_stroke, over: Some(over), corner: self.corner, ..Frame::empty(rect, self.overlay_style) };
         if !self.dashboard_map {
             self.ask_live(document);
         }

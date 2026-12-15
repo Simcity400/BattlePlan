@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && 2 || 0 }}
           filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@v7
@@ -87,8 +87,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.any == 'true'
     name: ${{ matrix.name }}
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","windows":"windows-latest","rust":"windows-latest","rust-linux":"ubuntu-24.04","rust-linux-build":"ubuntu-24.04"}')[matrix.group] }}
-    timeout-minutes: ${{ fromJSON('{"linux":30,"windows":60,"rust":90,"rust-linux":90,"rust-linux-build":90}')[matrix.group] }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","windows":"windows-latest","rust":"windows-latest","rust-linux":"ubuntu-24.04"}')[matrix.group] }}
+    timeout-minutes: ${{ matrix.needs_rust && 90 || matrix.group == 'windows' && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -104,8 +104,8 @@ jobs:
           }
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-          filter: ${{ matrix.needs_rust && 'blob:none' || '' }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && !matrix.needs_rust && 2 || 0 }}
+          filter: ${{ matrix.needs_rust && !matrix.needs_python && 'blob:none' || '' }}
           persist-credentials: false
       - if: needs.changes.outputs.exact != ''
         shell: bash

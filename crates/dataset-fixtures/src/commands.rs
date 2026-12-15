@@ -40,7 +40,7 @@ fn resolve_placements(recording: &Recording, stretches: &[(u32, i32, i32)], raws
                         None => Placement::Unplaced("This country is not known at this hour".to_owned()),
                     }
                 } else {
-                    Placement::Unplaced(links.refused("Countries were"))
+                    Placement::Unplaced(links.refused("Countries were").to_string())
                 };
                 push_run(entry, hour, placement);
             }

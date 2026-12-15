@@ -13,7 +13,7 @@ use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 pub const NOT_RECORDED: &str = "Player orders were not recorded in this campaign.";
 pub const ABSENT: &str = "No player of this country was observed in this hour.";
-pub const GAP: &str = "Part of this period was not recorded; its orders and minutes are both left out.";
+pub const GAP: &str = "Totals exclude gaps in player order tracking.";
 pub const HOUR_UNKNOWN: &str = "Player orders or play time were not fully recorded for this hour; the rate is unknown.";
 pub const RATE_UNKNOWN: &str = "Player orders or play time were not fully recorded for this period; the rate is unknown.";
 pub const ORDERS_UNKNOWN: &str = "Player orders were not recorded for this period.";
@@ -31,11 +31,11 @@ pub const SERIES_DECIMALS: u8 = 3;
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "Empty in the stored table; the view names the row through world.countries at the hour").label("Country");
 pub const PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "Empty in the stored table; the view paints the row through world.countries at the hour");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Empty in the stored table; the view flags the row through world.countries at the hour");
-pub const EAPM: ColumnSpec = ColumnSpec::new("eapm", CellKind::Value, "Counted player orders since the stretch's first hour per counted real minute since that hour (unpaused orders per unpaused minute, labelled eAPM; with paused counted, every order per minute present, labelled APM), cut (never rounded) to millionths; a lower bound when some orders could not be confirmed as player gameplay orders").label("eAPM").unit("Actions Per Minute").decimals(RATE_DECIMALS);
-pub const ORDERS: ColumnSpec = ColumnSpec::new("orders", CellKind::Value, "Counted player-issued gameplay orders since the stretch's first hour: those given while unpaused, or with paused counted every one; a lower bound when some orders could not be confirmed as player gameplay orders").label("Actions").unit("Orders");
-pub const PAUSED: ColumnSpec = ColumnSpec::new("paused", CellKind::Value, "Player-issued gameplay orders given while paused since the stretch's first hour; a lower bound when some paused orders could not be confirmed as player gameplay orders").label("Paused Actions").unit("Orders");
-pub const PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Counted real time the country's players were present since the stretch's first hour (unpaused time, labelled Played; with paused counted, all recorded time, labelled Present), co-op players counted once, cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
-pub const PLAYER_PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Counted real time the player was present for the country since the stretch's first hour (unpaused time, labelled Played; with paused counted, all recorded time, labelled Present), cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
+pub const EAPM: ColumnSpec = ColumnSpec::new("eapm", CellKind::Value, "Counted player orders since this history's first hour per counted real minute since that hour (unpaused orders per unpaused minute, labelled eAPM; with paused counted, every order per minute present, labelled APM), cut (never rounded) to millionths; a lower bound when some orders could not be confirmed as player gameplay orders").label("eAPM").unit("Actions Per Minute").decimals(RATE_DECIMALS);
+pub const ORDERS: ColumnSpec = ColumnSpec::new("orders", CellKind::Value, "Counted player-issued gameplay orders since this history's first hour: those given while unpaused, or with paused counted every one; a lower bound when some orders could not be confirmed as player gameplay orders").label("Actions").unit("Orders");
+pub const PAUSED: ColumnSpec = ColumnSpec::new("paused", CellKind::Value, "Player-issued gameplay orders given while paused since this history's first hour; a lower bound when some paused orders could not be confirmed as player gameplay orders").label("Paused Actions").unit("Orders");
+pub const PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Counted real time the country's players were present since this history's first hour (unpaused time, labelled Played; with paused counted, all recorded time, labelled Present), co-op players counted once, cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
+pub const PLAYER_PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Counted real time the player was present for the country since this history's first hour (unpaused time, labelled Played; with paused counted, all recorded time, labelled Present), cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
 pub const PLAYER: ColumnSpec = ColumnSpec::new("player", CellKind::Text, "The player's in-game name; a player the game reported no name for is told apart by the game's player key").label("Player");
 pub const PART: ColumnSpec = ColumnSpec::new(views::series::PART, CellKind::Value, "The player's number in the stretch, in order of first appearance, keeping the players of one country apart").label("Player Number");
 pub const SLOT: ColumnSpec = ColumnSpec::new(views::series::SLOT, CellKind::Value, "The country's holder slot in world.countries, as a whole-number cell").label("Slot");
@@ -58,12 +58,12 @@ pub static APM: Descriptor = Descriptor {
     version: 3,
     title: "eAPM by country",
     shape: Shape::Table,
-    key: "The country's holder slot (#slot, named by the view through world.countries); one row per country a player was observed playing with measured time since the stretch's first hour, holding running totals since that hour; the series is keyed by the same slot and holds, at each hour, the rate over the last minute of counted time (the fewest latest whole hours holding at least a minute of it) or, on the game axis, the hour's own rate, cut to thousandths",
+    key: "The country's holder slot (#slot, named by the view through world.countries); one row per country a player was observed playing with measured time since this history's first hour, holding running totals since that hour; the series is keyed by the same slot and holds, at each hour, the rate over the last minute of counted time (the fewest latest whole hours holding at least a minute of it) or, on the game axis, the hour's own rate, cut to thousandths",
     columns: &[NAME, PAINT, ART, EAPM, ORDERS, PAUSED, PLAYED, SLOT],
     cadence: Cadence::Hourly,
     content: false,
     params: &[PAUSED_PARAM, AXIS_PARAM],
-    missing: "Withheld (and the series dark) when commands were not recorded or the command index is unreadable; a series hour no capture observed is dark; the rate and actions are lower bounds when any counted order since the stretch's first hour is unresolved or unclassified, and not recorded when counted orders or time were not fully recorded (with paused counted, also when any paused order could not be attributed to a player or kind) or the capture's clock jumped while the country was being measured; a real-axis point is not recorded until a whole minute of fully recorded counted time lies behind it since the stretch began, recording was interrupted, the clock jumped or the country's players arrived; a point has no rate in an hour with no counted time; paused actions are not recorded when the pause state of any hour is unknown; a rate with no counted time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; countries the recording cannot place on a slot are counted as unplaced, never dropped",
+    missing: "Withheld (and the series dark) when commands were not recorded or the command index is unreadable; a series hour no capture observed is dark; the rate and actions are lower bounds when any counted order since this history's first hour is unresolved or unclassified, and not recorded when counted orders or time were not fully recorded (with paused counted, also when any paused order could not be attributed to a player or kind) or the capture's clock jumped while the country was being measured; a real-axis point is not recorded until a whole minute of fully recorded counted time lies behind it since this history began, recording was interrupted, the clock jumped or the country's players arrived; a point has no rate in an hour with no counted time; paused actions are not recorded when the pause state of any hour is unknown; a rate with no counted time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; countries the recording cannot place on a slot are counted as unplaced, never dropped",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -80,12 +80,12 @@ pub static PLAYER_APM: Descriptor = Descriptor {
     version: 4,
     title: "eAPM by player",
     shape: Shape::Table,
-    key: "The country's holder slot and the player's number (#slot:part, named by the view through world.countries). Each player has a row per country with their running totals since the stretch began. Players sharing an in-game name are numbered in order of appearance. A player with no name is identified by the game's player key.",
+    key: "The country's holder slot and the player's number (#slot:part, named by the view through world.countries). Each player has a row per country with their running totals since this history began. Players sharing an in-game name are numbered in order of appearance. A player with no name is identified by the game's player key.",
     columns: &[NAME, PAINT, ART, PLAYER, EAPM, ORDERS, PAUSED, PLAYER_PLAYED, SLOT, PART],
     cadence: Cadence::Hourly,
     content: false,
     params: &[PAUSED_PARAM],
-    missing: "Withheld when commands were not recorded or the command index is unreadable; the rate and actions are lower bounds when any of the player's counted orders since the stretch's first hour is unresolved or unclassified, and not recorded when counted orders or time were not fully recorded (with paused counted, also when any paused order could not be attributed to a player or kind) or the capture's clock jumped while the player was being measured; paused actions are not recorded when the pause state of any hour is unknown; a rate with no counted time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; players on countries the recording cannot place on a slot are counted as unplaced, never dropped",
+    missing: "Withheld when commands were not recorded or the command index is unreadable; the rate and actions are lower bounds when any of the player's counted orders since this history's first hour is unresolved or unclassified, and not recorded when counted orders or time were not fully recorded (with paused counted, also when any paused order could not be attributed to a player or kind) or the capture's clock jumped while the player was being measured; paused actions are not recorded when the pause state of any hour is unknown; a rate with no counted time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; players on countries the recording cannot place on a slot are counted as unplaced, never dropped",
 };
 
 pub static PLAYER_DATASET: Dataset = Dataset {
@@ -120,14 +120,14 @@ pub const UNPAUSED: Wording = Wording {
     hour_no_time: "No unpaused time was observed in this hour.",
     no_time: "No unpaused time was observed in this period.",
     time_unknown: "Unpaused play time was not recorded for this period.",
-    window_short: "Each point is the rate over the last minute of unpaused play, and less than a whole minute has been fully recorded since the stretch began, recording was interrupted or the country's players arrived.",
+    window_short: "Each point is the rate over the last minute of unpaused play, and less than a whole minute has been fully recorded since this history began, recording was interrupted or the country's players arrived.",
 };
 
 pub const PRESENT: Wording = Wording {
     hour_no_time: "No time with a player present was observed in this hour.",
     no_time: "No time with a player present was observed in this period.",
     time_unknown: "The time players were present was not recorded for this period.",
-    window_short: "Each point is the rate over the last minute players were present, paused or not, and less than a whole minute has been fully recorded since the stretch began, recording was interrupted or the country's players arrived.",
+    window_short: "Each point is the rate over the last minute players were present, paused or not, and less than a whole minute has been fully recorded since this history began, recording was interrupted or the country's players arrived.",
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,8 +211,7 @@ fn covers(minutes: Minutes) -> bool {
 }
 
 pub fn unattributed(count: u64) -> String {
-    let orders = if count == 1 { "order" } else { "orders" };
-    format!("{count} {orders} could not be confirmed as player gameplay {orders} and {} left out, so the true figure is at least this.", if count == 1 { "is" } else { "are" })
+    format!("{count} unconfirmed player {} excluded.", widget_data::format::plural(count, "order", "orders"))
 }
 
 fn rate(orders: u64, unclear: u64, minutes: Minutes) -> Reading {
@@ -360,7 +359,7 @@ impl Total {
             (false, None) => Value::known(value),
             (true, None) => Value::partial(value, reason(GAP), Bound::Partial),
             (false, Some(why)) => Value::partial(value, reason(why), Bound::AtLeast),
-            (true, Some(why)) => Value::partial(value, reason(&format!("{GAP} {why}")), Bound::Partial),
+            (true, Some(why)) => Value::partial(value, reason(&format!("{GAP}\n{why}")), Bound::Partial),
         };
         let measured = self.measured && !self.incomplete;
         let complete = measured && (mode.paused == Paused::LeftOut || !self.paused_incomplete);
@@ -539,7 +538,7 @@ impl ApmFold {
     fn withhold(&mut self, why: &str, dark: Dark) {
         self.started = false;
         self.restart();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.withheld = true;
         self.series.dark(dark);
     }

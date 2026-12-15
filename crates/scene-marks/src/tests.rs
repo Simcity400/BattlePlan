@@ -1492,6 +1492,54 @@ fn a_joined_mark_draws_what_its_primitives_draw_and_grows_in_place() {
     assert_eq!(grown.draw_list(), scene(draw(false, true)).draw_list());
 }
 
+#[test]
+fn a_polyline_tells_each_segment_its_neighbours_so_a_translucent_line_covers_its_joints_once() {
+    let mut b = SceneBuilder::new();
+    let ink = Color::rgba(40, 90, 200, 80);
+    b.join(Key::of("line"));
+    for (i, (from, to)) in [((0.0, 0.0), (10.0, 0.0)), ((10.0, 0.0), (10.0, 10.0)), ((10.0, 10.0), (20.0, 10.0))].into_iter().enumerate() {
+        b.line(Key::of(("line", i)), (Point::new(from.0, from.1), Point::new(to.0, to.1)), 2.0, ink);
+    }
+    b.end_join();
+    b.line(Key::of("thicker"), (Point::new(20.0, 10.0), Point::new(30.0, 0.0)), 3.0, ink);
+    b.line(Key::of("apart"), (Point::new(40.0, 0.0), Point::new(50.0, 0.0)), 3.0, ink);
+    let build = b.finish();
+    let joints: Vec<(u32, u32)> = build.records.iter().map(|r| (r.color2 & 0xffff, r.color2 >> 16)).collect();
+    let (start, end) = (joints[0], joints[2]);
+    assert!(start.0 == 0 && start.1 != 0 && end.0 != 0 && end.1 == 0, "the ends of the run have one neighbour each: {joints:?}");
+    assert!(joints[1].0 != 0 && joints[1].1 != 0, "a middle segment knows both: {joints:?}");
+    assert_eq!(start.1, end.0, "both neighbours of the upright middle segment are told its direction");
+    assert_eq!(&joints[3..], &[(0, 0), (0, 0)], "a segment of another width, or one that does not meet, is drawn whole");
+
+    let seamed = |slots: [&str; 2], grouped: bool| {
+        let mut b = SceneBuilder::new();
+        b.slot(Key::of("first"), Transform::IDENTITY);
+        b.slot(Key::of("second"), Transform { translate: Point::new(10.0, 0.0), ..Transform::IDENTITY });
+        if !grouped {
+            b.group(Key::of("chunks"), Stamp::fresh());
+        }
+        for (i, slot) in slots.into_iter().enumerate() {
+            if grouped {
+                b.group(Key::of(("chunk", i)), Stamp::fresh());
+            }
+            b.select_slot(Key::of(slot));
+            let x = if slot == "first" { 10.0 * i as f32 } else { 0.0 };
+            b.line(Key::of(("seam", i)), (Point::new(x, 0.0), Point::new(x + 10.0, i as f32)), 2.0, ink);
+            if grouped {
+                b.end_group();
+            }
+        }
+        if !grouped {
+            b.end_group();
+        }
+        b.finish().records.iter().map(|r| r.color2).collect::<Vec<_>>()
+    };
+    let one = seamed(["first", "first"], false);
+    assert!(one[0] >> 16 != 0 && one[1] & 0xffff != 0, "segments of one slot in one group join where they meet: {one:?}");
+    assert_eq!(seamed(["first", "second"], false), [0, 0], "a joint is read in its slot's own space, so segments meeting only through two slots' transforms keep their caps and a moved slot keeps its records");
+    assert_eq!(seamed(["first", "first"], true), [0, 0], "a group's records depend only on what it draws, so a kept group draws what a full rebuild draws: segments in two groups keep their own caps");
+}
+
 fn joined_run(b: &mut SceneBuilder, key: &str, ys: &[f32]) {
     b.join(Key::of(key));
     for (i, y) in ys.iter().enumerate() {
@@ -4039,4 +4087,65 @@ fn semantics_epoch_and_full_patch_track_structure_not_fraction() {
     scene.reconcile_from(&mut b3, Fades::NONE);
     restored.apply(&scene.patch());
     assert_eq!(restored.draw_list(), presented.draw_list(), "a returning mark reusing a cleared free slot uploads and renders on the restored renderer");
+}
+
+#[test]
+fn unchanged_frame_and_riding_slot_scroll_rebuild_zero_records() {
+    let header_stamp = Stamp::fresh();
+    let rows_stamp = Stamp::fresh();
+    let series_stamps: Vec<Stamp> = (0..16).map(|_| Stamp::fresh()).collect();
+    let draw = |b: &mut SceneBuilder, pan_x: f32| {
+        if !b.group(Key::of("header"), header_stamp) {
+            b.rect(Key::of("hdr-bg"), Rect::new(0.0, 0.0, 600.0, 32.0), &RectStyle::fill(Color::hex(0x1f242c)));
+            b.end_group();
+        }
+        if !b.group(Key::of("rows"), rows_stamp) {
+            for row in 0..64u32 {
+                let y = 40.0 + row as f32 * 18.0;
+                b.rect(Key::of(("row-bar", row)), Rect::new(12.0, y, 220.0 + (row % 16) as f32 * 8.0, y + 12.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+            }
+            b.end_group();
+        }
+        let window_key = Key::of("chart-window");
+        let _window = b.slot(window_key, Transform::translate(pan_x, 0.0));
+        for (s, &stamp) in series_stamps.iter().enumerate() {
+            let slot = b.ride(Key::of(("series", s as u32)), window_key, Transform::IDENTITY);
+            b.set_slot(slot);
+            if !b.group(Key::of(("chart-series", s as u32)), stamp) {
+                let y = 60.0 + s as f32 * 8.0;
+                b.rect(Key::of(("line", s as u32)), Rect::new(0.0, y, 400.0, y + 2.0), &RectStyle::fill(Color::hex(0xe0794a)));
+                b.end_group();
+            }
+        }
+        b.set_slot(SlotId::NONE);
+    };
+
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, 0.0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let initial = scene.last_reconcile();
+    assert_eq!(initial.records_built, 81, "initial build creates 1 header + 64 rows + 16 chart marks: {initial:?}");
+    assert_eq!(initial.groups, 18, "initial build tracks header + rows + 16 series groups: {initial:?}");
+    let _ = scene.patch();
+
+    draw(&mut b, 0.0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let quiet = scene.last_reconcile();
+    let quiet_patch = scene.patch();
+    assert_eq!(quiet.records_built, 0, "unchanged frame rebuilds zero records: {quiet:?}");
+    assert_eq!(quiet.marks_built, 0, "unchanged frame builds zero marks: {quiet:?}");
+    assert_eq!(quiet.groups_kept, 18, "every group is kept on an unchanged frame: {quiet:?}");
+    assert!(!quiet.restructured, "unchanged frame does not restructure: {quiet:?}");
+    assert!(quiet_patch.is_empty(), "unchanged frame emits an empty GPU patch: {quiet_patch:?}");
+
+    draw(&mut b, -14.5);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let panned = scene.last_reconcile();
+    let pan_patch = scene.patch();
+    assert_eq!(panned.records_built, 0, "riding-slot scroll rebuilds zero records: {panned:?}");
+    assert_eq!(panned.marks_built, 0, "riding-slot scroll builds zero marks: {panned:?}");
+    assert!(pan_patch.records.is_empty(), "riding-slot scroll uploads zero record bytes");
+    assert!(pan_patch.order.is_empty(), "riding-slot scroll uploads zero order entries");
+    assert_eq!(pan_patch.slots.len(), 1, "riding-slot scroll updates only the shared parent slot");
 }

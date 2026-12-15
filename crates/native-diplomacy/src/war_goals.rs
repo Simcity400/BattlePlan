@@ -80,7 +80,7 @@ pub static DATASET: Dataset = Dataset {
         fold::LINKS,
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(WarGoals::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
@@ -217,7 +217,7 @@ struct Hourly<'a> {
     names: &'a Names,
     definitions: &'a Definitions,
     targets: BTreeMap<(u32, u8, u32), Vec<(u32, i64)>>,
-    wars: Result<HashSet<(u32, u32, u32)>, String>,
+    wars: Result<HashSet<(u32, u32, u32)>, widget_data::missing::Missing>,
     countries: In<'a>,
     tokens: In<'a>,
     states: In<'a>,
@@ -310,7 +310,7 @@ impl Hourly<'_> {
         flag(live.contains(&(actor, actor, recipient)) || live.contains(&(actor, recipient, actor)))
     }
 
-    fn power(&self, fields: &Fields, country: u32) -> Result<Option<i64>, String> {
+    fn power(&self, fields: &Fields, country: u32) -> Result<Option<i64>, widget_data::missing::Missing> {
         if !self.countries.complete() {
             return Err(self.countries.refusal());
         }
@@ -323,15 +323,16 @@ impl WarGoals {
         Self { shown: Shown::new(table_columns()), fields: Fields::new(), names, definitions, keys: BTreeSet::new(), refused: None, seen: u64::MAX, unended: false }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.keys.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn goals(&self, rows: &In<'_>) -> Option<Vec<Goal>> {
@@ -382,7 +383,7 @@ impl WarGoals {
             .collect()
     }
 
-    fn wars(&self, rows: &In<'_>, holders: &Holders, links: &In<'_>) -> Result<HashSet<(u32, u32, u32)>, String> {
+    fn wars(&self, rows: &In<'_>, holders: &Holders, links: &In<'_>) -> Result<HashSet<(u32, u32, u32)>, widget_data::missing::Missing> {
         if !rows.complete() {
             return Err(rows.refused("Whether the two countries are at war is"));
         }
@@ -653,7 +654,7 @@ pub(crate) mod tests {
                 daily_cost_raw: 100_000,
                 progress_raw: 1_000_000,
                 start: 0,
-                end: WargoalJustificationRow::END_OF_TIME,
+                end: if h < 3 { WargoalJustificationRow::END_OF_TIME } else { 40 * 24 },
                 pay_upfront: 0,
                 threat_raw: 0,
             };

@@ -7,7 +7,7 @@ use dataset::{ART, Facts, Identities, Identity, NAME, Names, Registration, State
 use game_model::industrial_organisations::State as OrgState;
 use native_production::{design_comparison, design_stats, designs, designs_view, lines, lines_view, organisations, organisations_view};
 use replay_data::rows::{
-    CountryAppearanceRow, CountryLinkRow, IndustrialOrganisationDetailsRow, IndustrialOrganisationRow, LexicalTokenRow, ProductionLineOutputRow, ProductionLineRow, TableId, TagHolderRow, TagNameRow,
+    CampaignRow, CountryAppearanceRow, CountryLinkRow, IndustrialOrganisationDetailsRow, IndustrialOrganisationRow, LexicalTokenRow, ProductionLineOutputRow, ProductionLineRow, TableId, TagHolderRow, TagNameRow,
     VariantDefinitionRow, VariantDesignState, VariantModuleRow, VariantStatEntry, VariantStatsRow, VariantUpgradeRow,
 };
 use timeline::Span;
@@ -40,7 +40,7 @@ const LINE_B: u64 = 9002;
 const LINE_ZERO_COST: u64 = 9003;
 const LINE_UNPLACED: u64 = 9004;
 
-const UNSELECTED_POLICY: u32 = 0x4c17;
+const UNSELECTED_POLICY: u32 = engine_reference_values::fixed_tokens::FixedToken::Unselected.id();
 const BASE_HOUR: i32 = 0;
 
 fn identities() -> Identities {
@@ -132,6 +132,10 @@ fn campaign() -> Campaign {
 }
 
 fn campaign_of(loaded: bool, stats: usize) -> Campaign {
+    campaign_read(loaded, stats, None)
+}
+
+fn campaign_read(loaded: bool, stats: usize, campaign_row: Option<fn(u32) -> Option<Option<i32>>>) -> Campaign {
     let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
     let links = [CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }];
     let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }, CountryAppearanceRow { country: KQB, ..Default::default() }];
@@ -142,6 +146,7 @@ fn campaign_of(loaded: bool, stats: usize) -> Campaign {
         LexicalTokenRow { token: 22, literal: b"zq_dockyard_guild".to_vec() },
         LexicalTokenRow { token: 23, literal: b"zq_orphan_org".to_vec() },
         LexicalTokenRow { token: 31, literal: b"zq_mass_tooling".to_vec() },
+        LexicalTokenRow { token: UNSELECTED_POLICY, literal: b"undefined".to_vec() },
     ];
     let holders_at = |hour: u32| -> Vec<TagHolderRow> {
         if hour >= 26 {
@@ -158,6 +163,11 @@ fn campaign_of(loaded: bool, stats: usize) -> Campaign {
         }
     };
     let write = |synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, run: u32| {
+        match campaign_row.map(|row| row(h)) {
+            Some(Some(start)) => snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]),
+            Some(None) => snapshot::<CampaignRow>(synthetic, TableId::Campaign, &[]),
+            None => {}
+        }
         snapshot(synthetic, TableId::TagNames, &tags);
         snapshot(synthetic, TableId::TagHolders, &holders_at(h));
         snapshot(synthetic, TableId::CountryLinks, &links_at(h));
@@ -461,9 +471,6 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_models::table::default_sorted_keys(&model);
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [row_a.as_str(), row_b.as_str()], "sorted descending by active factories");
-    let pos_a = model.rows().position(&RowKey::new(row_a.as_str())).unwrap();
-    let detail_a = model.rows().info(pos_a).detail.as_ref().expect("production line row opens line breakdown detail");
-    assert_eq!((detail_a.detail.as_ref(), detail_a.subject.as_ref()), (lines_view::DETAIL, row_a.as_str()));
     let factories = model.columns().iter().position(|c| &*c.key == lines::ACTIVE.key).unwrap();
     assert_eq!(model.look(factories).kind, widget_models::table::Kind::OutOf, "factories read as assigned of requested");
     assert!(model.columns().iter().all(|c| ![lines::MAX.key, lines::REQUESTED.key].contains(&&*c.key)), "the maximum and requested factories are not columns of their own");
@@ -476,12 +483,32 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
 }
 
 #[test]
+fn a_line_keeps_the_campaign_start_across_a_handover_once_its_row_is_gone_and_is_judged_again_when_it_changes() {
+    let row: fn(u32) -> Option<Option<i32>> = |h| match h {
+        0..=1 => Some(Some(game_model::calendar::HOUR_EPOCH + 24 * 10)),
+        2..=8 => None,
+        _ => Some(Some(game_model::calendar::HOUR_EPOCH)),
+    };
+    let campaign = Campaign { stretches: vec![(0, 0, 12)], span: Span::new(0, 12).unwrap(), ..campaign_read(false, 78, Some(row)) };
+    let row_b = format!("KQA#0/{LINE_B}");
+    let by_hour = states(&campaign, &lines::DATASET);
+    assert_eq!(cell(&by_hour[&8], &row_b, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(80))), "the line was first counted at the campaign's own start, read before the Campaign row was gone, so it was counted its whole life");
+    assert!(
+        matches!(cell(&by_hour[&9], &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(80) && reason.as_str().contains("Counted since")),
+        "a start that comes back after the line was first counted makes it counted only since then, at that hour, though nothing else changed: {:?}",
+        cell(&by_hour[&9], &row_b, lines::PRODUCED.key)
+    );
+    let instance = lines::DATASET.descriptor.instance(lines::DATASET.descriptor.params([]).unwrap());
+    dataset_fixtures::hands_over(&campaign, Registration::Chain(&lines::DATASET), &instance).unwrap();
+}
+
+#[test]
 fn a_production_lines_output_carries_across_a_load() {
     let by_hour = states(&campaign_of(true, 78), &lines::DATASET);
     let row_a = format!("KQA#0/{LINE_A}");
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(&by_hour[&2], &row_a, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(450))));
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(3));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(3));
     assert_eq!(
         cell(&by_hour[&5], &row_a, lines::PRODUCED.key),
         &Cell::Value(Value::partial(Fixed::from(470), dataset::rows::reason(&first_hour), Bound::AtLeast)),
@@ -543,6 +570,8 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     assert_eq!(parent(&carbine_key).as_deref(), Some(group), "a current design sits under its category");
     assert_eq!(parent(&cannon_key).as_deref(), Some(folded.as_str()), "an obsolete design is folded under its category's obsolete row");
     assert_eq!(parent(&folded).as_deref(), Some(group));
+    let at = |key: &str| keys.iter().position(|k| *k == key).unwrap();
+    assert!(at(&carbine_key) < at(&folded), "the obsolete row closes its category, after every current design, so no current design reads as obsolete");
     assert!(model.columns().iter().all(|c| &*c.key != designs::EQUIPMENT.key && &*c.key != designs::STATE.key), "the type and state are hover facts, not columns");
     for (key, variant) in [(&carbine_key, CARBINE), (&cannon_key, CANNON)] {
         assert_eq!(linked(&model, key), Some((designs_view::DETAIL.to_owned(), format!("design:{variant}"))), "a design row opens the equipment designer for its variant");
@@ -552,7 +581,7 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     let company = model.columns().iter().position(|c| &*c.key == designs::MIO.key).expect("the design company is a column");
     let carbine_row = model.rows().position(&RowKey::from(carbine_key.as_str())).unwrap();
     assert!(matches!(model.rows().cell(carbine_row, company), widget_models::table::TableCell::Mark(_)), "a design built by a design company shows its icon");
-    assert_eq!(model.spec().end_note.as_deref(), Some("1 Current \u{b7} 1 Obsolete \u{b7} 1 By An MIO, 1 Not Recorded"), "the foot counts the designs by a design company and names those it cannot tell");
+    assert_eq!(model.spec().end_note.as_deref(), Some("1 Current \u{b7} 1 Obsolete \u{b7} 1 By An MIO"), "the foot counts the designs by a design company and never those it cannot tell");
 
     let all = |tag: &str| project_with(view, vec![("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))), (designs_view::SHOW_ALL.name.to_owned(), OptionValue::Toggle(true))], h2, &Beside::NONE, BASE_HOUR + 2).unwrap();
     assert!(designs_view::DEFAULT.options.iter().any(|o| o.name == designs_view::SHOW_ALL.name && o.kind == views::OptionKind::Toggle { default: false }), "Show All Equipment is a gear switch, off by default");
@@ -655,6 +684,11 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_models::table::default_sorted_keys(&model);
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [foundry_key.as_str(), guild_key.as_str()], "sorted descending by size");
+    let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    let at = |key: &str| columns.iter().position(|c| *c == key);
+    assert!(at(organisations::POINTS.key) < at(organisations::TRAITS.key), "unspent points come before traits, so they show while room is short: {columns:?}");
+    let every_unset = (0..h0.table.len()).filter(|&row| h0.table.rows()[row].key.as_str().starts_with("KQA#")).all(|row| matches!(h0.table.cell(row, h0.table.column(organisations::POLICY.key).unwrap()), Cell::Text(TextValue::Known(t)) if t.as_str() == "None"));
+    assert_eq!(at(organisations::POLICY.key).is_none(), every_unset, "a policy column that would read None on every row is left out");
     for (key, organisation) in [(&foundry_key, FOUNDRY), (&guild_key, DOCKYARD_GUILD)] {
         assert_eq!(linked(&model, key), Some((organisations_view::DETAIL.to_owned(), format!("mio:{organisation}"))), "an organisation row opens its organisation's window");
     }
@@ -754,7 +788,7 @@ fn a_design_comparison_reads_designs_from_any_country_and_marks_those_absent() {
     let cache = model.rows().position(&RowKey::new("stat:zq_stat_3")).unwrap();
     let col = model.columns().iter().position(|c| *c.key == picked[1]).unwrap();
     assert!(matches!(model.rows().cell(cache, col), TableCell::Figure(f) if matches!(f.value, Value::NotRecorded(_))), "a design with no stat cache reads not recorded outside its lanes, never zero");
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.contains("2 Countries") && n.contains("1 Not At This Date")), "{:?}", model.spec().end_note);
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("3 Designs") && n.contains("1 Not At This Date")), "{:?}", model.spec().end_note);
 }
 
 #[test]
@@ -786,4 +820,186 @@ fn a_lines_output_handed_the_parents_reading_of_the_load_hour_counts_it() {
         Cell::Value(Value::partial(Fixed::from(90), dataset::rows::reason(&load_hour), widget_data::Bound::AtLeast)),
         "handed the hour before, the run counts the line again from zero and misses the units the parent counted in the hour of the load, so the line's units are a lower bound naming that load"
     );
+}
+
+#[test]
+fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move() {
+    {
+        let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
+        let holders = [holder("KQA", 0, 0, KQA), holder("KQB", 1, 1, KQB)];
+        let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }, CountryAppearanceRow { country: KQB, ..Default::default() }];
+        let lexical = [LexicalTokenRow { token: 11, literal: b"zq_carbine_kit".to_vec() }, LexicalTokenRow { token: 12, literal: b"zq_field_cannon".to_vec() }];
+        let rec = recording(2, |synthetic, h| {
+            snapshot(synthetic, TableId::TagNames, &tags);
+            snapshot(synthetic, TableId::TagHolders, &holders);
+            let links = if h == 0 {
+                [CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }]
+            } else {
+                [CountryLinkRow { id: KQA, canonical_slot: 1 }, CountryLinkRow { id: KQB, canonical_slot: 1 }]
+            };
+            snapshot(synthetic, TableId::CountryLinks, &links);
+            snapshot(synthetic, TableId::CountryAppearance, &appearance);
+            snapshot(synthetic, TableId::LexicalTokens, &lexical);
+            snapshot(
+                synthetic,
+                TableId::VariantDefinitions,
+                &[
+                    VariantDefinitionRow {
+                        id: CANNON,
+                        equipment_token: 12,
+                        archetype_token: 12,
+                        creator_link: KQA,
+                        display_name: b"Thunderer".to_vec(),
+                        design: replay_data::rows::Recorded::Value(VariantDesignState {
+                            stat_cache: vec![VariantStatEntry { index: 3, value: 1_000_000 }],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    VariantDefinitionRow {
+                        id: PLAIN,
+                        equipment_token: 11,
+                        archetype_token: 11,
+                        creator_link: KQB,
+                        display_name: b"Plain Carbine".to_vec(),
+                        design: replay_data::rows::Recorded::Value(VariantDesignState {
+                            stat_cache: vec![VariantStatEntry { index: 3, value: 500_000 + i64::from(h) * 100_000 }],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                ],
+            );
+            snapshot(
+                synthetic,
+                TableId::VariantStats,
+                &[
+                    VariantStatsRow { variant: CANNON, values: [Some(1_000_000); 10], ..Default::default() },
+                    VariantStatsRow { variant: PLAIN, values: [Some(500_000 + i64::from(h) * 100_000); 10], ..Default::default() },
+                ],
+            );
+        });
+        let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None, 78)))), ..Facts::default() };
+        let camp = Campaign { recording: rec, stretches: vec![(0, 0, 1)], span: Span::new(0, 1).unwrap(), facts, witnessed: BTreeMap::new() };
+        let stepped = states(&camp, &design_stats::DATASET);
+        let h1 = &stepped[&1];
+        assert!(h1.table.rows().iter().any(|r| r.key.as_str().starts_with(&format!("KQB#1/{CANNON}/"))), "remapped creator moves Cannon stats under slot 1");
+        assert!(!h1.table.rows().iter().any(|r| r.key.as_str().starts_with(&format!("KQA#0/{CANNON}/"))), "old slot 0 rows for Cannon are gone");
+    }
+
+    {
+        struct YearScript;
+        impl dataset::ScriptedSource for YearScript {
+            fn expand(&self, _scope: dataset::Scope<'_>, hour: i32, _key: &str, text: &str) -> Result<String, String> {
+                let yr = if hour >= 1 { "1937" } else { "1936" };
+                Ok(text.replace("[GetYear]", yr))
+            }
+        }
+        struct ScriptedNames;
+        impl dataset::NameSource for ScriptedNames {
+            fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+                match key {
+                    "zq_carbine_kit" => Ok(Some("Carbine".to_owned())),
+                    _ => Ok(None),
+                }
+            }
+            fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+                (key == "zq_foundry_works").then(|| "Foundry [GetYear]".to_owned())
+            }
+            fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+                hash.update(b"scripted-org-names");
+            }
+        }
+        let scripted_names = Names::with_source(Arc::new(ScriptedNames));
+        let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }];
+        let holders = [holder("KQA", 0, 0, KQA)];
+        let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }];
+        let lexical = [LexicalTokenRow { token: 11, literal: b"zq_carbine_kit".to_vec() }, LexicalTokenRow { token: 21, literal: b"zq_foundry_works".to_vec() }];
+        let rec = recording(2, |synthetic, h| {
+            snapshot(synthetic, TableId::TagNames, &tags);
+            snapshot(synthetic, TableId::TagHolders, &holders);
+            snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: KQA, canonical_slot: 0 }]);
+            snapshot(synthetic, TableId::CountryAppearance, &appearance);
+            snapshot(synthetic, TableId::LexicalTokens, &lexical);
+            snapshot(synthetic, TableId::IndustrialOrganisations, &[IndustrialOrganisationRow { organisation: FOUNDRY, country: KQA, owner: KQA, token: 21, ..Default::default() }]);
+            snapshot(
+                synthetic,
+                TableId::IndustrialOrganisationDetails,
+                &[IndustrialOrganisationDetailsRow { organisation: FOUNDRY, country: KQA, state: OrgState { size: 7, ..Default::default() }, ..Default::default() }],
+            );
+            snapshot(
+                synthetic,
+                TableId::VariantDefinitions,
+                &[
+                    VariantDefinitionRow { id: CARBINE, equipment_token: 11, archetype_token: 11, creator_link: KQA, display_name: b"Carbine A".to_vec(), ..Default::default() },
+                    VariantDefinitionRow { id: PLAIN, equipment_token: 11, archetype_token: 11, creator_link: KQA, display_name: b"Carbine B".to_vec(), ..Default::default() },
+                ],
+            );
+            snapshot(
+                synthetic,
+                TableId::VariantStats,
+                &[
+                    VariantStatsRow { variant: CARBINE, organisation: FOUNDRY, values: [Some(1_000_000); 10], ..Default::default() },
+                    VariantStatsRow { variant: PLAIN, organisation: 0, values: [Some(500_000 + i64::from(h) * 100_000); 10], ..Default::default() },
+                ],
+            );
+            snapshot(synthetic, TableId::VariantModules, &[] as &[VariantModuleRow]);
+            snapshot(synthetic, TableId::VariantUpgrades, &[] as &[VariantUpgradeRow]);
+        });
+        let facts = Facts {
+            identities: Arc::new(identities()),
+            names: Arc::new(scripted_names),
+            definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None, 78)))),
+            scripted: Arc::new(dataset::Scripted::with_source(Arc::new(YearScript))),
+            ..Facts::default()
+        };
+        let camp = Campaign { recording: rec, stretches: vec![(0, 0, 1)], span: Span::new(0, 1).unwrap(), facts, witnessed: BTreeMap::new() };
+        let stepped_designs = states(&camp, &designs::DATASET);
+        assert_eq!(cell(&stepped_designs[&0], &format!("KQA#0/{CARBINE}"), designs::MIO.key), &Cell::Text(TextValue::Known(Text::new("Foundry 1936").unwrap())));
+        assert_eq!(cell(&stepped_designs[&1], &format!("KQA#0/{CARBINE}"), designs::MIO.key), &Cell::Text(TextValue::Known(Text::new("Foundry 1937").unwrap())), "scripted org name on designs updates at hour 1 even when only another design changed");
+
+        let stepped_orgs = states(&camp, &organisations::DATASET);
+        assert_eq!(cell(&stepped_orgs[&0], &format!("KQA#0/{FOUNDRY}"), NAME.key), &Cell::Text(TextValue::Known(Text::new("Foundry 1936").unwrap())));
+        assert_eq!(cell(&stepped_orgs[&1], &format!("KQA#0/{FOUNDRY}"), NAME.key), &Cell::Text(TextValue::Known(Text::new("Foundry 1937").unwrap())), "scripted org name on organisations updates on quiet hour 1");
+    }
+
+    {
+        let day2 = 48;
+        let day3 = 72;
+        let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }];
+        let holders = [holder("KQA", 0, 0, KQA)];
+        let lexical = [LexicalTokenRow { token: 21, literal: b"zq_foundry_works".to_vec() }];
+        let rec = dataset::testing::recording_runs(&[(0, 73)], |synthetic, _, _h| {
+            snapshot(synthetic, TableId::TagNames, &tags);
+            snapshot(synthetic, TableId::TagHolders, &holders);
+            snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: KQA, canonical_slot: 0 }]);
+            snapshot(synthetic, TableId::LexicalTokens, &lexical);
+            snapshot(synthetic, TableId::IndustrialOrganisations, &[IndustrialOrganisationRow { organisation: FOUNDRY, country: KQA, owner: KQA, token: 21, ..Default::default() }]);
+            snapshot(
+                synthetic,
+                TableId::IndustrialOrganisationDetails,
+                &[IndustrialOrganisationDetailsRow {
+                    organisation: FOUNDRY,
+                    country: KQA,
+                    state: OrgState { size: 7, policy: 31, cooldown_hour: Some(day3), ..Default::default() },
+                    ..Default::default()
+                }],
+            );
+        });
+        let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None, 78)))), ..Facts::default() };
+        let inst = organisations::DATASET.descriptor.instance(organisations::DATASET.descriptor.defaults());
+        let mut fold = (organisations::DATASET.open)(&inst, &facts);
+        let mut cursor1 = rec.cursor(0, organisations::DATASET.inputs);
+        fold.hour(&cursor1.at(day3, true));
+        fold.settle();
+        let at_day3 = fold.state();
+        assert!(matches!(cell(&at_day3, &format!("KQA#0/{FOUNDRY}"), organisations::COOLDOWN.key), Cell::Value(Value::NotApplicable(_))), "expired on day 3");
+
+        let mut cursor2 = rec.cursor(0, organisations::DATASET.inputs);
+        let _ = cursor2.at(day2 - 1, true);
+        fold.hour(&cursor2.at(day2, false));
+        fold.settle();
+        let back_day2 = fold.state();
+        assert_eq!(cell(&back_day2, &format!("KQA#0/{FOUNDRY}"), organisations::COOLDOWN.key), &Cell::Value(Value::known(Fixed::from(1))), "seeking back to day 2 restores 1-day cooldown");
+    }
 }

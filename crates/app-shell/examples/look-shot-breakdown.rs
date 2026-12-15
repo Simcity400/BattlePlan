@@ -84,7 +84,7 @@ struct State {
     #[serde(default)]
     hover_point: Option<(f32, f32)>,
     #[serde(default)]
-    pin: Option<usize>,
+    focus: Option<usize>,
     #[serde(default)]
     missing: bool,
     #[serde(default)]
@@ -127,7 +127,7 @@ fn model(hour: i32, shape: &Shape, missing: bool) -> Result<Valid<BreakdownModel
             Some(o) => Who::new(name, Paint::Series(o)),
             None => Who::unpainted(name),
         };
-        b.part(&p.key, who, p.value.map_or_else(|| Value::NotRecorded(reason("Not recorded.")), whole));
+        b.part(&p.key, who, p.value.map_or_else(|| Value::NotRecorded(Reason::label("Not recorded").expect("a label")), whole));
         for c in &p.children {
             b.child(&p.key, &c.key, Who::unpainted(text_value(&c.name)?), whole(c.value));
         }
@@ -155,7 +155,7 @@ fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &Sta
     let subject = Subject { subject: "this breakdown".into(), things: "spending".into(), loading_label: None, pinned: true };
     let mut panel: Panel<Breakdown> = Panel::new(frame(spec), subject, size);
     if state.empty {
-        panel.set_body(Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("No spending at this date.".into()), why: None } });
+        panel.set_body(Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("No spending at this date.".into()) } });
     } else {
         panel.set_body(Body::Picture);
         panel.set_model(model(spec.hour, &spec.breakdown, state.missing)?, None);
@@ -166,13 +166,12 @@ fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &Sta
     if let Some(at) = pointer {
         panel.pointer_move(&cx, at);
     }
-    if let Some(row) = state.pin {
+    if let Some(row) = state.focus {
         panel.focus(&cx, true);
         panel.key(&cx, Nav::Home, widget_core::Mods::default(), 0);
         for _ in 0..row {
             panel.key(&cx, Nav::Down, widget_core::Mods::default(), 0);
         }
-        panel.key(&cx, Nav::Pin, widget_core::Mods::default(), 0);
     }
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));

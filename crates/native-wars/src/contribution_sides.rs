@@ -2,21 +2,80 @@ use std::collections::HashMap;
 
 use dataset::State;
 use dataset::rows::reason;
+use dataset::stream_replay::Run;
 use game_model::war_overview::{self, MeasureMember, MeasureSide};
 use views::common::COUNTRY;
-use views::{Beside, Family, Population, Program, View};
+use views::{Beside, Family, Population, Program, Read, Side, View, WindowSide};
+use widget_data::date::format_date_time;
 use widget_data::format::NumberFormat;
 use widget_data::model::Valid;
 use widget_data::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
 use widget_models::table::{BarsMode, Figure, TableBuilder, TableModel, TipLine, Who, kind};
 
 use crate::contributions::{
-    AIR_DAMAGE, CASUALTIES, CONVOY_DAMAGE, EQUIPMENT_DAMAGE, LEND_LEASE_RECEIVED, LEND_LEASE_SENT, OCCUPATION, PARTICIPATION, SHIP_DAMAGE, STRATEGIC_BOMBING, UNKNOWN_CASUALTIES, fixed5,
+    AIR_DAMAGE, CASUALTIES, CONTRIBUTIONS, CONVOY_DAMAGE, EQUIPMENT_DAMAGE, LEND_LEASE_RECEIVED, LEND_LEASE_SENT, OCCUPATION, PARTICIPATION, SHIP_DAMAGE, STRATEGIC_BOMBING, UNKNOWN_CASUALTIES, WAR, fixed5,
 };
-use crate::war_choice::{self, MemberRow, NO_SHARE, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
+use crate::war_choice::{MemberRow, NO_SHARE, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
+use crate::war_history::{CAPITULATION_ROW, HOUR, KIND, PARTICIPANTS, SLOT, WAR_LABELS, run_slot};
 
 const NOT_SUMMED: &str = "Not Summed";
 pub const PARTICIPATION_IS_A_SHARE: &str = "Participation is already each country's share of its side";
+pub const JOINED: &str = "Joined";
+pub const LEFT: &str = "Left";
+pub const CAPITULATED: &str = "Capitulated";
+pub const JOINED_BEFORE: &str = "It joined the war before the recorded hours";
+pub const LEFT_UNSEEN: &str = "It left the war inside a recording gap";
+pub const NO_MEMBERSHIP: &str = "No membership of this war is recorded for this country up to this hour";
+pub const NO_PARTICIPANTS: &str = "The war's participants (wars.participants) were not read";
+
+const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS, Read { dataset: &PARTICIPANTS, params: &[] }];
+
+fn dated(hour: i32) -> TextValue {
+    Text::new(format_date_time(hour)).map_or_else(|_| TextValue::NotRecorded(reason(UNREAD)), TextValue::Known)
+}
+
+fn memberships(beside: &Beside<'_>, hour: i32) -> Result<Vec<Run>, String> {
+    match beside.window(&PARTICIPANTS) {
+        Some(WindowSide::Read(slice)) => crate::war_histories::replay(slice, hour).map(|replayed| replayed.runs),
+        Some(WindowSide::Without(why)) => Err(why.to_string()),
+        None => Err(NO_PARTICIPANTS.to_owned()),
+    }
+}
+
+fn capitulations(beside: &Beside<'_>, war: &str) -> HashMap<u32, i32> {
+    let Some(Side::Read(state)) = beside.of(&WAR_LABELS) else { return HashMap::new() };
+    let t = &state.table;
+    let [kind, of_war, slot, hour] = [KIND, WAR, SLOT, HOUR].map(|spec| t.column(spec.key));
+    let text = |row: usize, col: Option<usize>| col.and_then(|c| t.cell(row, c).text()).and_then(TextValue::text).map(Text::as_str);
+    let whole = |row: usize, col: Option<usize>| col.and_then(|c| crate::war_histories::whole(t.cell(row, c)));
+    (0..t.len())
+        .filter(|&row| text(row, kind) == Some(CAPITULATION_ROW) && text(row, of_war) == Some(war))
+        .filter_map(|row| Some((u32::try_from(whole(row, slot)?).ok()?, i32::try_from(whole(row, hour)?).ok()?)))
+        .collect()
+}
+
+fn membership(runs: &Result<Vec<Run>, String>, lane: u64, slot: u32, capitulated: Option<i32>) -> Vec<TipLine> {
+    let spans: Vec<&Run> = match runs {
+        Ok(runs) => runs.iter().filter(|run| run.lane == lane && run_slot(run.key) == slot).collect(),
+        Err(why) => return vec![TipLine::text(JOINED, TextValue::NotRecorded(reason(why)))],
+    };
+    let mut lines = Vec::with_capacity(3);
+    match spans.iter().min_by_key(|run| run.start) {
+        Some(first) if first.held_before => lines.push(TipLine::text(JOINED, TextValue::NotRecorded(reason(JOINED_BEFORE)))),
+        Some(first) => lines.push(TipLine::text(JOINED, dated(first.start))),
+        None => lines.push(TipLine::text(JOINED, TextValue::NotRecorded(reason(NO_MEMBERSHIP)))),
+    }
+    if spans.iter().all(|run| run.end.is_some())
+        && let Some(last) = spans.iter().max_by_key(|run| run.end)
+        && let Some(end) = last.end
+    {
+        lines.push(TipLine::text(LEFT, if last.unseen { TextValue::NotRecorded(reason(LEFT_UNSEEN)) } else { dated(end) }));
+    }
+    if let Some(at) = capitulated {
+        lines.push(TipLine::text(CAPITULATED, dated(at)));
+    }
+    lines
+}
 
 struct SideMeasure {
     key: &'static str,
@@ -74,7 +133,7 @@ fn title_of(war_label: Option<&TextValue>, as_of: Option<&str>) -> Option<String
 pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let war = match select_war(options, state, beside, hour)? {
         views::Followed::Row(war) => war,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        views::Followed::Absent(_) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION)),
     };
     let specs = measure_specs();
     let mut computed: Vec<([MeasureSide<usize>; 2], Option<String>)> = Vec::with_capacity(specs.len());
@@ -114,13 +173,16 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
     let country_col = b.who("country", "Country").pinned().priority(0).id();
     let mut cols: Vec<widget_models::table::Col<kind::Figure>> = Vec::with_capacity(specs.len());
     for (at, spec) in specs.iter().enumerate() {
-        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).hint(spec.hint).priority((at + 1) as u16);
+        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).priority((at + 1) as u16);
         cols.push(if spec.column == PARTICIPATION { col.inapplicable(NOT_SUMMED).id() } else { col.id() });
     }
     b.sort(cols[0], Direction::Descending);
 
     let raw_format = Format::Number(NumberFormat::new(5));
     let total_label = if war.partial_group.is_some() { "Share within the recorded group" } else { "Share of the war" };
+    let runs = memberships(beside, hour);
+    let fallen = capitulations(beside, &war.id);
+    let lane = crate::war_choice::rank(&war.id);
 
     for pos in 0..2 {
         let side = &war.sides[pos];
@@ -139,7 +201,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
         for idx in order {
             let member = &side.members[idx];
             let paint = data_paint(member.paint);
-            let tips: Vec<TipLine> = specs
+            let mut tips: Vec<TipLine> = specs
                 .iter()
                 .enumerate()
                 .map(|(m_idx, spec)| {
@@ -154,7 +216,8 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
                     TipLine::value(spec.hint, value, raw_format.clone())
                 })
                 .collect();
-            let mut row = b.row(&format!("{pos}:{}", member.key.as_str())).pane(pane).detail(crate::contribution_measure::DETAIL, member.key.as_str()).who(country_col, table_who(member)).tips(tips);
+            tips.extend(membership(&runs, lane, member.slot, fallen.get(&member.slot).copied()));
+            let mut row = b.row(&format!("{pos}:{}", member.key.as_str())).pane(pane).who(country_col, table_who(member)).tips(tips);
             if let Some(title) = member.name.text() {
                 row = row.tip_title(title.as_str());
             }
@@ -199,7 +262,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
             total = total.value(cols[m_idx], value);
         }
     }
-    b.empty("No War Contribution", None);
+    b.empty("No War Contribution");
     b.build().map_err(views::not_built)
 }
 
@@ -210,7 +273,7 @@ pub static SIDES_VIEW: View = View {
     group: "Diplomacy",
     label: "Sides",
     family: Family::Table,
-    reads: war_choice::READS,
+    reads: READS,
     options: &[COUNTRY, WAR_OPTION],
     choose: None,
     program: Program::Table(sides),

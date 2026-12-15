@@ -4726,6 +4726,7 @@ fn core_tables(
             std::slice::from_ref(clock),
             |clock| CampaignRow {
                 id: engine_allocation::owned_vec(engine_allocation::copy_vec(clock.campaign_id)),
+                start: clock.start.into(),
             },
         )
         .into(),
@@ -5200,6 +5201,7 @@ fn clock(hour: i32) -> Clock {
         campaign_id: owned_text(ID),
         speed: 5,
         tick_busy: 0,
+        start: None,
     }
 }
 
@@ -6430,7 +6432,7 @@ mod tests {
             );
             return;
         }
-        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKEN_IDS)
+        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKENS)
             .enter();
         let exclusive_roles = [
             Role::World,
@@ -8945,6 +8947,7 @@ mod tests {
         tables[TableId::Campaign.index()] =
             TableView::Complete(TableRows::Campaign(vec![CampaignRow {
                 id: b"test".to_vec(),
+                start: Default::default(),
             }]));
         tables[TableId::GameScoreMultipliers.index()] = TableView::Unavailable {
             reason: "score multipliers outside staggered fixture".into(),
@@ -9231,7 +9234,7 @@ mod tests {
 
     #[test]
     fn fixed_layout_refusal_survives_daily_carry_and_independent_keyframes() {
-        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKEN_IDS)
+        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKENS)
             .enter();
         use replay_frame::frame::FrameDecoder;
         let (mut campaign, _) = campaign();
@@ -9241,7 +9244,7 @@ mod tests {
             static_token_maximum: 0x6000,
             gap: Ok(()),
             modifiers: [Ok(()); engine_fixed_layout::fixed_layout::GAP as usize],
-            tokens: [Ok(()); engine_fixed_layout::fixed_layout::TOKEN_IDS.len()],
+            tokens: [Ok(()); engine_fixed_layout::fixed_layout::TOKENS.len()],
         };
         report.modifiers[key as usize] = Err("definition token spells a different script name");
         let mut decoder = FrameDecoder::new();

@@ -23,11 +23,15 @@ pub enum Ctl {
     Analytics,
     AddPage,
     Page(usize),
+    Archive,
     AddRecording,
     Search,
     Line(usize),
+    Upgrade(usize),
+    Pin(usize),
     Close(usize),
     Settings,
+    Recorder,
     Update,
     Rail,
     Scrim,
@@ -102,11 +106,9 @@ pub enum Enter {
     PickFolder,
     Refresh,
     Setup,
-    More,
     EditsRetry,
     EditsDismiss,
-    ClearSearch,
-    Campaign(Role, app_state::session::CampaignEvent),
+    Recover(Role, crate::library_controls::Failure),
     Detail(Box<crate::chrome::FailureDetail>),
 }
 
@@ -114,6 +116,7 @@ pub enum Enter {
 pub struct Row {
     pub lead: Lead,
     pub title: String,
+    pub upgrade: Option<app_base::ui_types::SaveUpgrade>,
     pub spoken: String,
     pub hover: Option<String>,
     pub current: bool,
@@ -130,10 +133,14 @@ pub enum LibLine {
     Action(String, Enter),
 }
 
+fn percentage(progress: f32) -> String {
+    widget_core::format::format_whole_percent(f64::from(progress))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageRow {
     pub id: PageId,
-    pub icon: Icon,
+    pub icon: crate::icon_style::Drawn,
     pub label: String,
     pub count: usize,
     pub unsaved: bool,
@@ -155,13 +162,29 @@ pub struct Side {
     pub shown: f32,
     pub float: Float,
     pub campaign: Option<CampaignChip>,
-    pub nav: bool,
     pub tint_at: Option<f32>,
     pub map_current: bool,
     pub analytics_open: bool,
     pub pages: Vec<PageRow>,
-    pub library: Vec<LibLine>,
+    pub archive: bool,
+    pub library: Arc<[LibLine]>,
+    pub sole: Option<app_state::library::Sole>,
     pub settings_current: bool,
+    pub icons: SideIcons,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideIcons {
+    pub map: crate::icon_style::Drawn,
+    pub analytics: crate::icon_style::Drawn,
+    pub library: crate::icon_style::Drawn,
+}
+
+impl Default for SideIcons {
+    fn default() -> Self {
+        let plain = |icon| crate::icon_style::Drawn::Glyph(icon, None);
+        Self { map: plain(Icon::Map), analytics: plain(Icon::Grid), library: plain(Icon::Folder) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,13 +205,14 @@ impl Side {
             && self.shown == other.shown
             && self.float == other.float
             && self.campaign == other.campaign
-            && self.nav == other.nav
             && self.tint_at.is_some() == other.tint_at.is_some()
             && self.map_current == other.map_current
             && self.analytics_open == other.analytics_open
             && self.pages == other.pages
+            && self.archive == other.archive
             && self.library == other.library
             && self.settings_current == other.settings_current
+            && self.icons == other.icons
     }
 }
 
@@ -214,7 +238,7 @@ pub struct Transport {
     pub steps: Steps,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Steps {
     pub level: Option<u8>,
     pub filled: f32,
@@ -381,6 +405,17 @@ pub struct Model {
 }
 
 impl Model {
+    pub fn enabled(&self, ctl: Ctl) -> bool {
+        let transport = self.bar.transport.as_ref();
+        match ctl {
+            Ctl::Campaign | Ctl::Map | Ctl::Analytics | Ctl::AddPage | Ctl::Page(_) | Ctl::Country | Ctl::History => self.timeline.is_some(),
+            Ctl::Play => transport.is_some_and(|t| t.can_play),
+            Ctl::Speed | Ctl::Steps => transport.is_some_and(|t| t.open),
+            Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline | Ctl::Date => self.timeline.as_ref().is_some_and(|t| t.enabled),
+            _ => true,
+        }
+    }
+
     pub fn same_layout(&self, other: &Self) -> bool {
         let same_side = match (&self.side, &other.side) {
             (Some(a), Some(b)) => a.same_layout(b),
@@ -446,6 +481,7 @@ pub struct Frame {
     pub look: Look,
     pub scroll: Scroll,
     pub current_page: Option<usize>,
+    pub library_query: Option<String>,
     pub view: Option<(u64, line::View, line::View)>,
     pub least: f64,
 }
@@ -508,15 +544,19 @@ mod tests {
             shown: 1.0,
             float: Float::Docked,
             campaign: None,
-            nav: true,
             tint_at,
             map_current: false,
             analytics_open: true,
             pages: vec![],
-            library: vec![],
+            archive: false,
+            library: Arc::default(),
+            sole: None,
             settings_current: false,
+            icons: SideIcons::default(),
         };
         assert!(make(Some(12.0)).same_layout(&make(Some(64.0))), "sliding tint_at keeps the sidebar layout cached");
         assert!(!make(None).same_layout(&make(Some(12.0))), "showing or hiding tint_at still invalidates layout");
+        let opened = Side { archive: true, ..make(None) };
+        assert!(!opened.same_layout(&make(None)), "opening an empty archive still needs space for search");
     }
 }

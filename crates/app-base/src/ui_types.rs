@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use app_state::app::AppEvent;
-use app_state::layout::{Cell, PlacementId, Rect, ViewRef};
+use app_state::layout::{Cell, PlacementId, ViewRef};
 use app_state::map::AircraftStatus;
 use app_state::session::Role;
 use content_reader_layers::content::visual::InstalledMod;
@@ -14,12 +14,9 @@ pub fn app_name() -> &'static str {
     "BattlePlan"
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct UpdatingRecording {
-    pub quantity: String,
-    pub hover: Option<String>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SaveUpgrade {
     pub progress: Option<f32>,
-    pub waiting: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -142,15 +139,7 @@ impl Grid {
     }
 
     pub fn content_origin(&self) -> egui::Pos2 {
-        self.origin - egui::Vec2::splat(self.page.metrics.gap)
-    }
-
-    pub fn relative(&self, rect: egui::Rect) -> Rect {
-        Rect { x: rect.min.x - self.origin.x, y: rect.min.y - self.origin.y, w: rect.width(), h: rect.height() }
-    }
-
-    pub fn absolute(&self, rect: Rect) -> egui::Rect {
-        egui::Rect::from_min_size(self.origin + egui::Vec2::new(rect.x, rect.y), egui::Vec2::new(rect.w, rect.h))
+        self.origin - egui::vec2(self.page.metrics.gap, 0.0)
     }
 }
 
@@ -158,7 +147,6 @@ impl Grid {
 pub struct Lift {
     pub placement: PlacementId,
     pub cell: Cell,
-    pub rect: Rect,
 }
 
 pub type Listed = Result<Arc<[views::choices::Listed]>, String>;
@@ -216,6 +204,7 @@ pub struct Spot {
     pub drilled: Option<(Vec<String>, String)>,
     pub held: Vec<widget_data::HeldOption>,
     pub drawn_view: Option<widget_data::ViewDrawn>,
+    pub sibling: Option<app_state::layout::Placement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -361,28 +350,20 @@ pub enum WindowAsk {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PinCalendar {
-    pub id: app_state::details::DetailId,
-    pub chip: egui::Rect,
-    pub window: egui::Rect,
-    pub hour: i32,
-    pub first: i32,
-    pub last: i32,
-    pub gaps: Vec<(i32, i32)>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     App(Box<AppEvent>),
-    PinDossier { id: app_state::details::DetailId, hour: Option<i32> },
     AgentStop,
     RetryMap,
     RetryCountries,
     PickFolder(Folder),
-    PickRecording,
+    PickRecording { replace_failed: Option<Role> },
+    UpdateAndReopen(Role),
+    #[cfg(windows)]
+    OpenRecorder,
     DetectFolders,
     PickTheme,
-    PickImage,
+    PickImage(app_state::files::ImageUse),
+    ForgetImage(String),
     PickExport(app_state::settings::Theme),
     ListFonts,
     PickEncoder,
@@ -427,6 +408,7 @@ pub struct HeaderShown {
 
 pub struct PopOutShown<'a> {
     pub app: &'a app_state::app::App,
+    pub time: f64,
     pub map: Option<&'a app_state::map::MapView>,
     pub loading: Option<String>,
     pub pane_cut: Option<String>,

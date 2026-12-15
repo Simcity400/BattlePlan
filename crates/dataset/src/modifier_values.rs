@@ -103,7 +103,7 @@ pub struct ModifierBook {
     by_token: HashMap<u32, Definition>,
     by_index: HashMap<u32, Definition>,
     features: Option<u32>,
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     read: bool,
 }
 
@@ -155,8 +155,8 @@ impl ModifierBook {
         self.lexicon.forget();
     }
 
-    pub fn refusal(&self) -> Option<&str> {
-        self.refused.as_deref()
+    pub fn refusal(&self) -> Option<&widget_data::missing::Missing> {
+        self.refused.as_ref()
     }
 
     pub fn block(&mut self, names: &Names, tokens: &In<'_>, block: &ModifierBlock) -> Vec<Line> {

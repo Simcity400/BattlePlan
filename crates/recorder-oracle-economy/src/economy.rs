@@ -9,7 +9,7 @@ use content_reader_save::{Save, economy};
 use replay_data::{rows::CountryResourceRow, rows::CountryRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
 
-use super::{Report, TokenNames, compare_text, complete, equal, invalid, required_country_tag};
+use super::{Report, TokenNames, compare_text, complete, equal, invalid, required_country_tag, FixedToken, fixed};
 
 pub fn compare(
     frame: &DecodedFrame,

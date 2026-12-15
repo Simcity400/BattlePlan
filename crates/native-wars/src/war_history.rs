@@ -984,7 +984,7 @@ fn text(value: &str) -> Cell {
     Cell::Text(Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The text is empty")), TextValue::Known))
 }
 
-fn complete(at: &Hour<'_>, index: usize) -> Result<(), String> {
+fn complete(at: &Hour<'_>, index: usize) -> Result<(), widget_data::missing::Missing> {
     let input = at.input(index);
     if input.complete() { Ok(()) } else { Err(input.refusal()) }
 }

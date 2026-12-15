@@ -729,7 +729,7 @@ fn raids_compare_end_hour_and_completion_country_across_outcomes_controller_flip
 fn a_building_source_compares_template_and_location() {
     let (mut frame, mut pack, country) = raid_fixture();
     let countries = BTreeMap::from([(102, &country)]);
-    let tokens: TokenNames<'static> = BTreeMap::from([(77, b"supply_node".as_slice())]);
+    let tokens: TokenNames<'static> = BTreeMap::from([(77, b"supply_node".as_slice()), (0x4c17, b"undefined".as_slice())]);
     pack.raids.as_mut().unwrap()[0].instances[0].source = Some(saved::RaidSource {
         kind: 5,
         province: None,
@@ -2103,7 +2103,7 @@ fn hourly_facilities_compare_order_duplicates_and_unresolved_project_tokens() {
 fn exceptional_lexical_tokens_do_not_claim_a_saved_text_mapping() {
     let tokens = BTreeMap::from([
         (1, b"prefix\0suffix".as_slice()),
-        (0x167, b"32768".as_slice()),
+        (0x167, b"long_float".as_slice()),
     ]);
     let mut report = Report::default();
     compare_token(&mut report, "nul", &tokens, 1, b"prefix");
@@ -2123,6 +2123,10 @@ fn exceptional_lexical_tokens_do_not_claim_a_saved_text_mapping() {
             .any(|reason| reason.contains("fixed15"))
     );
     assert_eq!(tokens[&1], b"prefix\0suffix");
+    let mut renamed = Report::default();
+    compare_token(&mut renamed, "reserved", &BTreeMap::from([(0x167, b"32768".as_slice())]), 0x167, b"32768");
+    assert!(renamed.differences.is_empty());
+    assert_eq!(renamed.limitations.keys().collect::<Vec<_>>(), [FixedToken::Fixed15Formatter.mismatch()]);
 }
 
 #[test]

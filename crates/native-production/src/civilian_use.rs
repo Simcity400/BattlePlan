@@ -24,7 +24,7 @@ const ONE: i64 = 100_000;
 
 pub static CIVILIAN_USE: Descriptor = Descriptor {
     name: "production.civilian-use",
-    version: 2,
+    version: 3,
     title: "Civilian factory use",
     shape: Shape::Table,
     key: "?>slot>part: the holder slot of the country whose civilian factories are in use, and the part, 0 for the country's whole",
@@ -76,7 +76,7 @@ const TOPS: [(&str, &str); 8] = [
     ("consumer-goods", "Consumer Goods"),
     ("market-contracts", "Market Contracts"),
     (NATIONAL_PROJECTS, "National Projects"),
-    ("license-imports", "License Imports"),
+    ("license-imports", "Licence Imports"),
     ("trade-imports", "Trade Imports"),
     ("overlord", "Given to Overlord"),
     ("others", "Given to Other Countries"),
@@ -219,7 +219,8 @@ impl CivilianUse {
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
@@ -227,8 +228,8 @@ impl CivilianUse {
         self.emitted.clear();
         self.keyed.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 
     fn read(&self, table: &In<'_>, slot: u32) -> Reading {

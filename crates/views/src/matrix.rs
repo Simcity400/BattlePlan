@@ -77,7 +77,10 @@ pub struct MatrixLook {
     pub drill: Option<Drill>,
     pub status: Option<Status>,
     pub round: Option<fn(&Value) -> Value>,
+    pub axes: (&'static str, &'static str),
 }
+
+pub const OTHERS: &str = "Others";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Axis {
@@ -114,14 +117,14 @@ fn meta(look: &MatrixLook, beside: &Beside<'_>) -> HashMap<u64, (String, Option<
         .collect()
 }
 
-fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, Value>, String> {
+fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, Value>, widget_data::missing::Missing> {
     let state = match beside.of(rank.by) {
         Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(rank.none.to_owned()),
+        Some(Side::Without(why)) => return Err(why.clone()),
+        None => return Err(rank.none.into()),
     };
     if let Some(_) = &state.missing {
-        return Err("Top countries cannot be ranked at this hour".to_owned());
+        return Err("Top countries cannot be ranked at this hour".into());
     }
     let Some(column) = state.table.column(rank.column) else { return Ok(HashMap::new()) };
     let mut out: HashMap<u64, Value> = HashMap::with_capacity(state.table.len());
@@ -162,8 +165,15 @@ pub fn traffic_of(amounts: &[Value], unread: &str) -> Value {
     }
 }
 
-pub fn topped(mut candidates: Vec<u64>, score: &HashMap<u64, Value>, limit: Option<u32>) -> (Vec<u64>, Option<Empty>) {
-    let Some(limit) = limit else { return (candidates, None) };
+pub fn grown(b: &mut MatrixBuilder, options: &Options) {
+    let ranked = options.countries(COUNTRIES.name).is_empty();
+    if let Some(chosen) = options.count(TOP.name).filter(|&chosen| ranked && options.room().is_some_and(|rows| rows > chosen)) {
+        b.chosen(chosen);
+    }
+}
+
+pub fn topped(mut candidates: Vec<u64>, score: &HashMap<u64, Value>, limit: Option<u32>, room: Option<u32>) -> (Vec<u64>, Option<Empty>) {
+    let Some(limit) = limit.map(|chosen| room.map_or(chosen, |rows| chosen.max(rows))) else { return (candidates, None) };
     let of = |slot: &u64| score.get(slot).unwrap_or(&Value::Zero);
     let mut nothing = None;
     if !ranks_zero(Direction::Descending, candidates.iter().map(of)) {
@@ -218,7 +228,7 @@ fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap
     let of = |slot: &u64| score.get(slot).unwrap_or(&Value::Zero);
     let mut nothing = None;
     if chosen.is_empty() {
-        let (kept, empty) = topped(owners.keys().copied().collect(), score, options.count(TOP.name));
+        let (kept, empty) = topped(owners.keys().copied().collect(), score, options.count(TOP.name), options.room());
         slots.extend(kept);
         nothing = empty;
     } else {
@@ -244,21 +254,6 @@ fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap
 pub fn followed<'a>(mut matching: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let one = matching.next()?;
     matching.next().is_none().then_some(one)
-}
-
-pub fn ties<T>(ends: &[T], score: impl Fn(&T) -> Option<f64>) -> Vec<Option<u32>> {
-    let mut group = 0u32;
-    let mut last: Option<f64> = None;
-    ends.iter()
-        .map(|e| {
-            let s = score(e)?;
-            if last != Some(s) {
-                group += 1;
-                last = Some(s);
-            }
-            Some(group)
-        })
-        .collect()
 }
 
 pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, crate::Blocked> {
@@ -323,6 +318,7 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
     if let Some(nothing) = nothing {
         b.empty_state(nothing);
     }
+    grown(&mut b, options);
     if let Some(tag) = options.country(FOLLOW.name) {
         let slots = labels.slots(tag);
         if let Some(key) = followed(ends.iter().filter(|e| match &e.axis {
@@ -337,8 +333,9 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
         b.figure(f);
     }
     if let Some(t) = &look.total {
-        b.margin(t.header, (t.format)());
+        b.total(t.header, (t.format)(), OTHERS);
     }
+    b.axes(look.axes.0, look.axes.1);
     if let Some(d) = &look.drill {
         b.drill(d.title, d.noun, d.unit);
     }
@@ -351,14 +348,10 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
         b.column(&end.key, end.head.clone());
     }
     let manual = !options.rows(ORDER.name).is_empty();
-    let tied = ties(&ends, |e| match e.axis {
-        Axis::Held(slot) if !manual => score.get(&slot).unwrap_or(&Value::Zero).measured().map(Fixed::approx_f64),
-        _ => None,
-    });
-    for (from, tie) in ends.iter().zip(tied) {
+    for from in &ends {
         let mut row = b.row(&from.key, from.head.clone());
-        if let Some(t) = tie {
-            row = row.tie(t);
+        if let (Axis::Held(slot), false) = (&from.axis, manual) {
+            row = row.tie(score.get(slot).cloned().unwrap_or(Value::Zero));
         }
         let absent = match &from.axis {
             Axis::Held(slot) => owners.get(slot).cloned().unwrap_or(Value::Zero),
@@ -430,12 +423,24 @@ mod tests {
 
         let gaps = Value::partial(Fixed::ZERO, Reason::new("Hours missed").unwrap(), Bound::AtLeast);
         let score: HashMap<u64, Value> = [(1, n(9)), (2, unread), (3, Value::Zero), (4, gaps), (6, n(9))].into_iter().collect();
-        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(10)).0, [1, 6, 2], "a zero, a lower bound of zero and a country with nothing read hold no place; the unread one follows those that were read; a tie goes to the lower slot");
-        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(1)).0, [1]);
-        assert_eq!(topped(vec![3, 1, 5], &score, None).0, [3, 1, 5], "without a top every country is listed");
-        let empty = |slots: Vec<u64>| topped(slots, &score, Some(10)).1.map(|e| (e.label().to_owned(), e.why().is_some()));
-        assert_eq!(empty(vec![3]), Some(("No Country Above Zero".to_owned(), false)), "a top in which no country holds a place says so, and pins no followed country");
-        assert_eq!(empty(vec![3, 4]), Some(("Nothing Seen".to_owned(), true)), "with a lower bound of zero among them it says what is known, with the reason");
+        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(10), None).0, [1, 6, 2], "a zero, a lower bound of zero and a country with nothing read hold no place; the unread one follows those that were read; a tie goes to the lower slot");
+        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(1), None).0, [1]);
+        assert_eq!(topped(vec![3, 1, 5], &score, None, None).0, [3, 1, 5], "without a top every country is listed");
+        let empty = |slots: Vec<u64>| topped(slots, &score, Some(10), None).1.map(|e| e.label().to_owned());
+        assert_eq!(empty(vec![3]), Some("No Country Above Zero".to_owned()), "a top in which no country holds a place says so, and pins no followed country");
+        assert_eq!(empty(vec![3, 4]), Some("No Country Above Zero".to_owned()), "with a lower bound of zero among them it says the same, with no reason");
+    }
+
+    #[test]
+    fn the_rows_a_room_holds_grow_a_top_without_saving_it_and_never_past_the_countries_ranked() {
+        let n = |v: i64| Value::known(Fixed::integer(i128::from(v)));
+        let score: HashMap<u64, Value> = (1..=30u64).map(|slot| (slot, n(100 - i64::try_from(slot).unwrap()))).collect();
+        let slots = || (1..=30u64).collect::<Vec<_>>();
+        assert_eq!(topped(slots(), &score, Some(10), None).0.len(), 10, "a tile keeps the chosen top");
+        assert_eq!(topped(slots(), &score, Some(10), Some(18)).0, (1..=18).collect::<Vec<_>>(), "a room that holds 18 rows draws the top 18, still in rank order");
+        assert_eq!(topped(slots(), &score, Some(10), Some(6)).0.len(), 10, "a room smaller than the chosen top never cuts it");
+        assert_eq!(topped(slots(), &score, Some(10), Some(400)).0.len(), 30, "and no room lists more countries than are ranked");
+        assert_eq!(topped(slots(), &score, None, Some(18)).0.len(), 30, "without a top every country is listed, as before");
     }
 
     #[test]

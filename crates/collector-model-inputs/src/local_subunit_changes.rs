@@ -305,7 +305,7 @@ unsafe extern "system" fn ensure_local_subunit(
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[0].load(Ordering::Acquire)) };
     let result = timing.original(|| unsafe { original(status, global, flag, fourth) });
-    if clone_count(status) != before {
+    if clone_count(status) != before || flag as u8 != 0 {
         drop(WATCHES.registry.notify(status));
     }
     result

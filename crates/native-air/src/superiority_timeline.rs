@@ -83,17 +83,17 @@ fn at_least_tile(bps: i64, why: &str) -> Tile {
     }
 }
 
-pub(crate) fn region_names(beside: &Beside<'_>, named: &'static dataset::Descriptor) -> (HashMap<u32, TextValue>, String) {
+pub(crate) fn region_names(beside: &Beside<'_>, named: &'static dataset::Descriptor) -> (HashMap<u32, TextValue>, widget_data::missing::Missing) {
     let mut map = HashMap::new();
     match beside.of(named) {
-        None => return (map, REGION_NAME_ABSENT.to_owned()),
-        Some(Side::Without(why)) => return (map, why.to_string()),
+        None => return (map, widget_data::missing::Missing::whole(REGION_NAME_ABSENT)),
+        Some(Side::Without(why)) => return (map, why.clone()),
         Some(Side::Read(state)) => {
             if let Some(why) = &state.missing {
-                return (map, why.to_string());
+                return (map, why.clone());
             }
             let (Some(region_col), Some(name_col)) = (state.table.column(COL_REGION), state.table.column(COL_NAME)) else {
-                return (map, REGION_NAME_ABSENT.to_owned());
+                return (map, widget_data::missing::Missing::whole(REGION_NAME_ABSENT));
             };
             for row_idx in 0..state.table.len() {
                 let Some(region) = state
@@ -111,7 +111,7 @@ pub(crate) fn region_names(beside: &Beside<'_>, named: &'static dataset::Descrip
             }
         }
     }
-    (map, REGION_NAME_ABSENT.to_owned())
+    (map, widget_data::missing::Missing::whole(REGION_NAME_ABSENT))
 }
 
 fn held_tile(held: &Held) -> Option<Tile> {
@@ -400,11 +400,9 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), share_scale());
     b.legend(views::chart::legend_at(options)).ends(ENEMY, FRIENDLY).scored(AIR_SCORE);
-    let name = options.country(COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
-    match name.filter(|_| bands.is_empty()) {
-        Some(name) => b.empty_because(NO_AIR_ACTIVITY, &format!("No region has seen air combat involving {name} up to this date")),
-        None => b.empty(NO_AIR_ACTIVITY),
-    };
+    if bands.is_empty() {
+        b.empty(NO_AIR_ACTIVITY);
+    }
     for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }

@@ -31,8 +31,6 @@ pub const AMOUNT: usize = 0x18;
 pub const TYPE: usize = 0x38;
 pub const READY: usize = 0x3c;
 pub const SERIAL_TYPE: usize = 8;
-pub const SERIAL_TYPE_VALUE: u32 = 0x34cd;
-pub const LOADED_SERIAL_TYPE_VALUE: u32 = 0x165;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -202,6 +200,10 @@ fn walk_rows(
     })
 }
 
+fn serial_type(value: u32) -> bool {
+    value == engine_sites::fixed(engine_sites::FixedToken::NukeSerialType) || value == engine_sites::fixed(engine_sites::FixedToken::NullDefinition)
+}
+
 pub fn decode_row(
     entry: &[u8],
     vtable: u64,
@@ -215,10 +217,7 @@ pub fn decode_row(
     if u64::from_le_bytes(entry[..8].try_into().unwrap()) != vtable {
         return Err("nuke vtable mismatch");
     }
-    if !matches!(
-        u32::from_le_bytes(entry[SERIAL_TYPE..SERIAL_TYPE + 4].try_into().unwrap()),
-        SERIAL_TYPE_VALUE | LOADED_SERIAL_TYPE_VALUE
-    ) {
+    if !serial_type(u32::from_le_bytes(entry[SERIAL_TYPE..SERIAL_TYPE + 4].try_into().unwrap())) {
         return Err("nuke serialized type mismatch");
     }
     if u64::from_le_bytes(entry[COUNTRY..COUNTRY + 8].try_into().unwrap()) != owner as u64 {
@@ -258,10 +257,7 @@ fn read_row(
     if u64::from_le_bytes(identity[..8].try_into().unwrap()) != vtable {
         return Err("nuke vtable mismatch");
     }
-    if !matches!(
-        u32::from_le_bytes(identity[SERIAL_TYPE..].try_into().unwrap()),
-        SERIAL_TYPE_VALUE | LOADED_SERIAL_TYPE_VALUE
-    ) {
+    if !serial_type(u32::from_le_bytes(identity[SERIAL_TYPE..].try_into().unwrap())) {
         return Err("nuke serialized type mismatch");
     }
     if completed < 2 {
@@ -325,7 +321,7 @@ mod tests {
         for index in 0..TYPE_COUNT {
             let at = NUKES + index as usize * STRIDE;
             u64_at(&mut bytes, at, VTABLE_RVA.0 as u64);
-            u32_at(&mut bytes, at + SERIAL_TYPE, SERIAL_TYPE_VALUE);
+            u32_at(&mut bytes, at + SERIAL_TYPE, engine_sites::FixedToken::NukeSerialType.id());
             u64_at(&mut bytes, at + COUNTRY, OWNER as u64);
             u64_at(
                 &mut bytes,
@@ -389,7 +385,7 @@ mod tests {
             u32_at(
                 &mut bytes,
                 NUKES + index as usize * STRIDE + SERIAL_TYPE,
-                LOADED_SERIAL_TYPE_VALUE,
+                engine_sites::FixedToken::NullDefinition.id(),
             );
         }
         let mut rows = vec![Row::default(); 2];
@@ -446,7 +442,7 @@ mod tests {
         array(&mut bytes, OWNER + ccountry::NUKES, NUKES, 3);
         let at = NUKES + 2 * STRIDE;
         u64_at(&mut bytes, at, VTABLE_RVA.0 as u64);
-        u32_at(&mut bytes, at + SERIAL_TYPE, LOADED_SERIAL_TYPE_VALUE);
+        u32_at(&mut bytes, at + SERIAL_TYPE, engine_sites::FixedToken::NullDefinition.id());
         u64_at(&mut bytes, at + COUNTRY, OWNER as u64);
         u64_at(&mut bytes, at + AMOUNT, 7);
         u32_at(&mut bytes, at + TYPE, 2);

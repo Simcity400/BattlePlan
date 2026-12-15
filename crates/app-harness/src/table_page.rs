@@ -1,14 +1,13 @@
 use scene_marks::{Fades, Patch};
 use widget_core::model::Valid;
-use scene_style::{Density, Mode, Scale, Theme, Tokens};
-use scene_text::TextSystem;
+use scene_style::Density;
 use widget_core::body::Subject;
 use widget_core::model::Paint;
 use widget_core::value::{Direction, Reason};
 use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Text, TextValue, TimeChip, Value};
 use widget_table::{BarsMode, BuildError, Figure, Glyph, Kind, MarkCell, Status, StatusMark, TableBuilder, TableFamily, TableModel, TipLine, Tone, Who, Width};
 
-use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, wave};
+use crate::family_page::{JAN_1936, NAMES, TAGS, wave};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableKind {
@@ -105,7 +104,7 @@ pub fn event_feed(reply: &EventFeedReply) -> Result<Valid<TableModel>, BuildErro
         t.gap(*first, *last, widget_core::model::Darkness::Gap, reason(why));
     }
     for e in &reply.events {
-        let mut r = t.row(&e.id).at(date, e.hour).mark(kind, MarkCell::Glyph(Glyph::Place)).label(event, &e.title).detail("event", &e.id).action(open, "View");
+        let mut r = t.row(&e.id).at(date, e.hour).mark(kind, MarkCell::Glyph(Glyph::Place)).label(event, &e.title).detail("event", "Event", &e.id).action(open, "View");
         if let Some(c) = &e.country {
             r = r.who(country, Who::named(c));
         }
@@ -251,6 +250,7 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: Some(summary.into()),
         country: None,
         views: None,
@@ -263,7 +263,7 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
-        expand_note: None,
+        short: None,
         counted: None,
         campaign: None,
         pane: false,
@@ -310,13 +310,4 @@ impl TableLive {
         self.panel.pose(cx, clock);
         (self.panel.patch(), rebuilt)
     }
-}
-
-pub fn single(kind: TableKind, hour: i32, size: (f32, f32), mode: Mode, scale: f32, text: &TextSystem) -> Patch {
-    let s = Scale::new(scale).expect("scale");
-    let tokens = Tokens::resolve(Theme::built_in(mode), s);
-    let styles = scene_style::FamilyStyles::at(s);
-    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
-    let mut live = TableLive::new(kind, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }

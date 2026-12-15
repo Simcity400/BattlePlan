@@ -24,14 +24,13 @@ struct Env {
 struct Zoomed {
     revision: u64,
     zoom: f32,
-    factor: f32,
     base_scale: f32,
     tokens: scene_style::Tokens,
     styles: scene_style::FamilyStyles,
 }
 
 impl Zoomed {
-    fn matches(&self, cx: &Ctx<'_>, zoom: f32, factor: f32) -> bool {
+    fn matches(&self, cx: &Ctx<'_>, zoom: f32) -> bool {
         let scene_style::Tokens { mode, typography, appearance, colour, marks, series, sequential, diverging, .. } = &self.tokens;
         let scene_style::Tokens {
             mode: other_mode,
@@ -45,7 +44,6 @@ impl Zoomed {
             ..
         } = cx.tokens;
         self.revision == cx.revision
-            && self.factor == factor
             && self.zoom == zoom
             && self.base_scale == cx.tokens.scale.factor()
             && mode == other_mode
@@ -81,7 +79,7 @@ impl ZoomCache {
         }
     }
 
-    fn lookup(&mut self, cx: &Ctx<'_>, zoom: f32, factor: f32) -> (Option<Arc<Zoomed>>, Vec<Arc<Zoomed>>) {
+    fn lookup(&mut self, cx: &Ctx<'_>, zoom: f32) -> (Option<Arc<Zoomed>>, Vec<Arc<Zoomed>>) {
         let dropped = self.sync_revision(cx.revision);
         let mut found = None;
         self.live.retain(|weak| {
@@ -90,7 +88,7 @@ impl ZoomCache {
             }
             match weak.upgrade() {
                 Some(entry) => {
-                    if entry.matches(cx, zoom, factor) {
+                    if entry.matches(cx, zoom) {
                         found = Some(entry);
                     }
                     true
@@ -109,7 +107,7 @@ impl ZoomCache {
     }
 
     fn insert_or_get(&mut self, cx: &Ctx<'_>, entry: Arc<Zoomed>, kept: usize) -> ((Arc<Zoomed>, bool), Vec<Arc<Zoomed>>) {
-        let (existing, mut dropped) = self.lookup(cx, entry.zoom, entry.factor);
+        let (existing, mut dropped) = self.lookup(cx, entry.zoom);
         if let Some(existing) = existing {
             dropped.push(entry);
             return ((existing, false), dropped);
@@ -127,34 +125,33 @@ impl ZoomCache {
     }
 }
 
-fn shared_zoomed(cx: &Ctx<'_>, zoom: f32, factor: f32) -> Option<(Arc<Zoomed>, bool)> {
-    if factor == 1.0 || !factor.is_finite() || factor <= 0.0 {
+fn shared_zoomed(cx: &Ctx<'_>, zoom: f32) -> Option<Arc<Zoomed>> {
+    if zoom == 1.0 || !zoom.is_finite() || zoom <= 0.0 {
         return None;
     }
     let (found, dropped) = {
         let mut cache = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.lookup(cx, zoom, factor)
+        cache.lookup(cx, zoom)
     };
     drop(dropped);
     if let Some(entry) = found {
-        return Some((entry, false));
+        return Some(entry);
     }
-    let (tokens, styles) = zoomed_pair(cx, zoom, factor)?;
+    let (tokens, styles) = zoomed_pair(cx, zoom)?;
     let created = Arc::new(Zoomed {
         revision: cx.revision,
         zoom,
-        factor,
         base_scale: cx.tokens.scale.factor(),
         tokens,
         styles,
     });
-    let kept = fit_rules(cx).kept;
+    let kept = cx.styles.frame.zoom_kept_count as usize;
     let (result, dropped) = {
         let mut cache = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
         cache.insert_or_get(cx, created, kept)
     };
     drop(dropped);
-    Some(result)
+    Some(result.0)
 }
 
 #[cfg(test)]
@@ -163,38 +160,34 @@ pub(crate) fn with_zoom_cache_locked<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, zoom: f32, factor: f32, cx: &Ctx<'a>) -> Ctx<'a> {
-    match zoomed.filter(|z| z.factor == factor && z.zoom == zoom && z.revision == cx.revision) {
-        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, text: cx.text.restyled(&z.tokens), ..*cx },
-        None => *cx,
+fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, (zoom, names): (f32, bool), cx: &Ctx<'a>) -> Ctx<'a> {
+    match zoomed.filter(|z| z.zoom == zoom && z.revision == cx.revision) {
+        Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, text: cx.text.restyled(&z.tokens), names, ..*cx },
+        None => cx.naming(names),
     }
 }
 
-fn zoomed_pair(cx: &Ctx<'_>, zoom: f32, factor: f32) -> Option<(scene_style::Tokens, scene_style::FamilyStyles)> {
-    if factor == 1.0 || !factor.is_finite() || factor <= 0.0 {
+fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_style::FamilyStyles)> {
+    if zoom == 1.0 || !zoom.is_finite() || zoom <= 0.0 {
         return None;
     }
     let base = cx.tokens.scale.factor();
-    let scale = scene_style::Scale::new(base * factor).ok()?;
+    let scale = scene_style::Scale::new(base * zoom).ok()?;
     let theme = scene_style::Theme::built_in(cx.tokens.mode).with_appearance(&cx.tokens.appearance);
     let mut tokens = scene_style::Tokens::resolve(&theme, scale).typed(cx.tokens.typography);
-    if factor > zoom
-        && let Ok(zoomed) = scene_style::Scale::new(base * zoom)
-    {
-        let rules = fit_rules(cx);
-        tokens = tokens.type_capped(zoomed, rules.title, rules.type_title);
-    }
     tokens.colour = cx.tokens.colour;
     tokens.marks = cx.tokens.marks;
     tokens.series = cx.tokens.series.clone();
     tokens.sequential = cx.tokens.sequential.clone();
     tokens.diverging = cx.tokens.diverging.clone();
-    let styles = scene_style::FamilyStyles::at(scale);
+    let mut styles = scene_style::FamilyStyles::at(scale);
+    styles.frame.rail_width = cx.styles.frame.rail_width;
+    styles.frame.rail_gap = cx.styles.frame.rail_gap;
+    styles.frame.rail_min_length = cx.styles.frame.rail_min_length;
+    styles.frame.body_pad_bottom = cx.styles.frame.body_pad_bottom;
+    styles.frame.tile_width = cx.styles.frame.tile_width;
+    styles.frame.tile_height = cx.styles.frame.tile_height;
     Some((tokens, styles))
-}
-
-fn fit_rules(cx: &Ctx<'_>) -> crate::natural::Rules {
-    crate::natural::Rules::of(&cx.styles.frame).typed_by(&cx.tokens.type_scale)
 }
 
 fn within<'a>(zoomed: &'a Option<Arc<Zoomed>>, cx: &Ctx<'a>) -> Ctx<'a> {
@@ -206,61 +199,38 @@ fn within<'a>(zoomed: &'a Option<Arc<Zoomed>>, cx: &Ctx<'a>) -> Ctx<'a> {
 
 pub struct Measure<F: Family> {
     frame: FrameContent,
+    footers: bool,
     size: (f32, f32),
     state: F::State,
     zoom: f32,
-    fit: f32,
     zoomed: Option<Arc<Zoomed>>,
     natural: Option<crate::natural::Natural>,
-    rest: Option<crate::natural::Rest>,
 }
 
 impl<F: Family> Measure<F> {
     pub fn measure(&self, model: &F::Model, cx: &Ctx<'_>) {
-        let at = |held: &mut Option<Arc<Zoomed>>, fit: f32| {
-            let factor = self.zoom * fit;
-            if factor == 1.0 {
-                *held = None;
-            } else if !held.as_ref().is_some_and(|z| z.matches(cx, self.zoom, factor)) {
-                *held = if self.zoomed.as_ref().is_some_and(|z| z.matches(cx, self.zoom, factor)) {
-                    self.zoomed.clone()
-                } else {
-                    shared_zoomed(cx, self.zoom, factor).map(|(entry, _)| entry)
-                };
-            }
+        let zoomed = match &self.zoomed {
+            _ if self.zoom == 1.0 => None,
+            Some(held) if held.matches(cx, self.zoom) => Some(Arc::clone(held)),
+            _ => shared_zoomed(cx, self.zoom),
         };
-        let laid_frame = frame::layout_in(&self.frame, self.size, true, fit_rules(cx).column(self.size.0, self.natural), cx);
+        let laid_frame = frame::layout_in(&self.frame, self.size, true, crate::natural::column(&cx.styles.frame, self.size.0, self.natural), cx);
         let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&self.frame, &laid_frame).as_ref());
+        let header = frame::header_words(&self.frame, &laid_frame);
         let full = laid_frame.body;
-        let mut zoomed = self.zoomed.clone();
-        at(&mut zoomed, self.fit);
-        let part = (F::part_not_recorded(model), F::not_recorded(model));
-        let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), &part, counted.as_ref());
+        let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), counted.as_ref(), &header);
         let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
         let content = foot_content(&self.frame, &foot, share, true, cx);
-        let measured = frame::foot_height(&content, cx);
+        let measured = if self.footers { frame::foot_height(&content, cx) } else { 0.0 };
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - measured.min(full.height()));
-        let rules = fit_rules(cx);
-        let mut solve = crate::natural::Solve::new(rules, (body.width(), body.height()), self.rest);
-        let mut fit = self.natural.map_or(self.fit, |natural| solve.next(self.fit, natural));
-        if fit != self.fit {
-            at(&mut zoomed, fit);
-        }
-        let mut layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx));
-        for _ in 0..rules.kept {
-            let natural = F::natural(model, &layout, &self.state).filter(|_| !F::empty(model, &layout)).map(|natural| natural.at(1.0 / fit));
-            let solved = natural.map_or(1.0, |natural| solve.next(fit, natural));
-            if solved == fit {
-                break;
-            }
-            fit = solved;
-            at(&mut zoomed, fit);
-            layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx));
-        }
+        let layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx));
         let body_cx = within(&zoomed, cx);
         let mut out = Out::new();
         F::marks(model, &layout, &self.state, &body_cx, &mut out);
-        let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, &part, counted.as_ref())).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
+        if !self.footers {
+            return;
+        }
+        let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, counted.as_ref(), &header)).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
         let content = seen.as_ref().map_or(content, |seen| foot_content(&self.frame, seen, share, true, cx));
         if !F::empty(model, &layout) {
             frame::foot(&mut out, &content, full, None, cx);
@@ -280,7 +250,7 @@ struct Origin<F: Family> {
     state: F::State,
     body: Rect,
     inputs: Option<(Valid<F::Model>, Option<Valid<F::Model>>)>,
-    factor: f32,
+    zoom: f32,
 }
 
 struct Press<T> {
@@ -309,6 +279,7 @@ struct FrameInputs {
     content: FrameContent,
     size: (f32, f32),
     column: Option<f32>,
+    spans: bool,
     shows: bool,
     hover: Option<FrameControl>,
     keyed: Option<KeyStop>,
@@ -325,11 +296,13 @@ pub struct Panel<F: Family> {
     built_size: Option<(f32, f32)>,
     resized: bool,
     zoom: f32,
-    fit: f32,
+    grow: f32,
+    grow_held: Option<(Rect, f32)>,
+    relaying: u32,
+    names: bool,
+    footers: bool,
     natural: Option<crate::natural::Natural>,
-    rest: Option<crate::natural::Rest>,
     zoomed: Option<Arc<Zoomed>>,
-    solves: u64,
     model: Option<Valid<F::Model>>,
     next: Option<Valid<F::Model>>,
     state: F::State,
@@ -349,7 +322,7 @@ pub struct Panel<F: Family> {
     focused: bool,
     keyed: Option<KeyStop>,
     under: Option<Target<F::Target>>,
-    picked: u64,
+    picked: Option<u64>,
     dirty: bool,
     rested: Option<Rested>,
     steady: Option<TimeChip>,
@@ -362,16 +335,23 @@ pub struct Panel<F: Family> {
     kept_moved: bool,
     held_jump: u32,
     foot: frame::Foot,
-    part: (Option<std::sync::Arc<str>>, Option<std::sync::Arc<str>>),
     counted: Option<frame::Scope>,
+    header: Vec<String>,
     placed: frame::FootPlaced,
     foot_height: f32,
     drawn_view: Option<frame::ViewDrawn>,
     offering: bool,
     scroll_due: Option<f32>,
-    reserve: Option<crate::natural::Reserve>,
+    scrolled: bool,
+    rail_drag: Option<crate::list::RailDrag>,
+    plate: Option<crate::natural::Plate>,
+    shown_hour: Option<i32>,
     whole: Option<Rect>,
     band: Option<Rect>,
+    click: Option<crate::tooltip::Click>,
+    detailed: Option<F::Target>,
+    hushed: Option<(Point, Option<Target<F::Target>>)>,
+    dock_least: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -393,11 +373,13 @@ impl<F: Family> Panel<F> {
             built_size: None,
             resized: false,
             zoom: 1.0,
-            fit: 1.0,
+            grow: 1.0,
+            grow_held: None,
+            relaying: 0,
+            names: true,
+            footers: true,
             natural: None,
-            rest: None,
             zoomed: None,
-            solves: 0,
             model: None,
             next: None,
             state: F::State::default(),
@@ -417,7 +399,7 @@ impl<F: Family> Panel<F> {
             focused: false,
             keyed: None,
             under: None,
-            picked: 0,
+            picked: None,
             dirty: true,
             rested: None,
             steady: None,
@@ -430,16 +412,23 @@ impl<F: Family> Panel<F> {
             kept_moved: false,
             held_jump: 0,
             foot: frame::Foot::default(),
-            part: (None, None),
             counted: None,
+            header: Vec::new(),
             placed: frame::FootPlaced::default(),
             foot_height: 0.0,
             drawn_view: None,
             offering: false,
             scroll_due: None,
-            reserve: None,
+            scrolled: false,
+            rail_drag: None,
+            plate: None,
+            shown_hour: None,
             whole: None,
             band: None,
+            click: None,
+            detailed: None,
+            hushed: None,
+            dock_least: usize::MAX,
         }
     }
 
@@ -465,7 +454,6 @@ impl<F: Family> Panel<F> {
                 self.kept_moved = true;
             }
         }
-        self.part = (F::part_not_recorded(&model), F::not_recorded(&model));
         let old = self.model.replace(model);
         let old_next = std::mem::replace(&mut self.next, next);
         self.dirty = true;
@@ -508,41 +496,133 @@ impl<F: Family> Panel<F> {
         let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
         if self.zoom != zoom {
             self.natural = self.natural.map(|n| n.at(zoom / self.zoom));
-            self.rest = None;
             self.zoom = zoom;
             self.relaid();
             self.dirty = true;
         }
     }
 
-    pub fn fit(&self) -> f32 {
-        self.fit
-    }
-
-    pub fn companion_room(&self, gap: f32) -> Option<crate::natural::Reserve> {
-        let model = self.model.as_deref()?;
-        let layout = self.laid.as_ref().map(|laid| &laid.layout)?;
-        let natural = self.natural.filter(|_| !F::empty(model, layout))?;
-        crate::natural::Reserve::for_companion(self.whole?, natural, self.fit, gap)
-    }
-
-    pub fn set_reserve(&mut self, reserve: Option<crate::natural::Reserve>) {
-        if self.reserve != reserve {
-            self.reserve = reserve;
+    pub fn set_names(&mut self, names: bool) {
+        if self.names != names {
+            self.names = names;
+            self.relaid();
+            self.out.forget();
             self.dirty = true;
         }
     }
 
+    pub fn set_footers(&mut self, show: bool) {
+        if self.footers != show {
+            self.footers = show;
+            self.relaid();
+            self.out.forget();
+            self.dirty = true;
+        }
+    }
+
+    pub fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate> {
+        let whole = self.whole.filter(|_| !self.loading())?;
+        let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some()).map(|natural| natural.at(1.0 / self.grow));
+        let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
+        let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None, self.dock_least)).map_or(0, |reading| reading.lines().len());
+        let details = room.details.filter(|details| details.holds(lines));
+        Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
+    }
+
+    pub fn set_plate(&mut self, plate: Option<crate::natural::Plate>) {
+        if self.plate != plate {
+            F::expanded(&mut self.state, self.frame.expand == Some(crate::Expand::Restore) || self.frame.pane || plate.is_some());
+            self.plate = plate;
+            self.detailed = None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_hour(&mut self, hour: Option<i32>) {
+        if self.shown_hour != hour {
+            let day = |hour: Option<i32>| hour.map(crate::date::format_day);
+            self.dirty |= !self.body().shows_picture() && day(self.shown_hour) != day(hour);
+            self.shown_hour = hour;
+        }
+    }
+
+    fn expanded(&self) -> bool {
+        self.plate.is_some() || self.frame.pane
+    }
+
+    fn centred(&self, body: Rect, foot: f32, cx: &Ctx<'_>) -> Rect {
+        let frame = &cx.styles.frame;
+        let Some(height) = self.natural.filter(|natural| self.plate.is_some() && !self.frame.pane && self.reserve().is_none() && !natural.grows).and_then(|natural| natural.height) else { return body };
+        let spare = body.height() - height - foot;
+        if height + foot >= body.height() * frame.grow_short_ratio || spare <= 0.0 {
+            return body;
+        }
+        let lift = (spare * frame.grow_lift_ratio).floor();
+        Rect::new(body.x0, body.y0 + lift, body.x1, body.y1 + lift)
+    }
+
+    fn held_body(&self, body: Rect) -> Rect {
+        self.natural.filter(|_| self.expanded()).map_or(body, |natural| natural.held(body))
+    }
+
+    fn reserve(&self) -> Option<(crate::natural::Reserve, crate::natural::Pane)> {
+        self.plate.and_then(crate::natural::Plate::reserve)
+    }
+
+    fn column(&self, cx: &Ctx<'_>) -> Option<f32> {
+        self.plate.and_then(crate::natural::Plate::column).filter(|&column| column < self.size.0).or_else(|| crate::natural::column(&cx.styles.frame, self.size.0, self.natural))
+    }
+
+    fn spans(&self) -> bool {
+        self.plate.and_then(crate::natural::Plate::column).is_some_and(|column| column < self.size.0)
+    }
+
     pub fn band(&self) -> Option<Rect> {
-        self.band
+        self.band.filter(|_| self.reserve().is_some_and(|(_, pane)| pane == crate::natural::Pane::Lent))
     }
 
-    pub fn solves(&self) -> u64 {
-        self.solves
+    pub fn says_nothing(&self) -> bool {
+        if self.loading() || self.dirty {
+            return false;
+        }
+        match self.shown() {
+            Some((model, layout)) => F::says_nothing(model, layout),
+            None => !self.body().shows_picture(),
+        }
     }
 
-    fn factor(&self) -> f32 {
-        self.zoom * self.fit
+    pub fn rows_in(&self) -> Option<u32> {
+        let (model, layout) = self.shown()?;
+        let whole = self.whole?;
+        let narrowed = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).map_or(0.0, |column| self.size.0 - column);
+        F::rows_in(model, layout, Rect::new(whole.x0, whole.y0, whole.x1 + narrowed, whole.y1))
+    }
+
+    fn under_content(&self, full: Rect, body: Rect, foot: f32) -> Rect {
+        let below = matches!(self.reserve(), Some((crate::natural::Reserve::Below(_), _)));
+        let height = match self.natural.filter(|natural| !natural.grows && !below) {
+            Some(natural) if natural.aspect.is_some() && self.expanded() => Some(body.height()),
+            natural => natural.and_then(|natural| natural.height),
+        };
+        match height {
+            Some(height) if body.y0 + height + foot < full.y1 => Rect::new(full.x0, full.y0, if self.reserve().is_some() { body.x1 } else { full.x1 }, (body.y0 + height + foot).ceil()),
+            _ => full,
+        }
+    }
+
+    fn docks_details(&self) -> bool {
+        self.reserve().is_some_and(|(_, pane)| pane == crate::natural::Pane::Details)
+    }
+
+    fn hold_details(&mut self) {
+        if !self.docks_details() {
+            return;
+        }
+        let pointed = self.shown().and_then(|(model, layout)| F::pointed(model, &self.state, layout).filter(|target| F::tooltip(model, layout, target, None).is_some_and(|tip| crate::details::docks(&tip, self.dock_least))));
+        if pointed.is_some() && pointed != self.detailed {
+            self.detailed = pointed;
+            self.dirty = true;
+        }
     }
 
     fn relaid(&mut self) {
@@ -551,34 +631,50 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    fn refit(&mut self, fit: f32, cx: &Ctx<'_>) -> bool {
-        if fit == self.fit {
-            return false;
-        }
-        self.fit = fit;
-        self.solves += 1;
-        self.ensure_zoom(cx);
-        true
+    fn scale(&self) -> f32 {
+        self.zoom * self.grow
     }
 
     fn ensure_zoom(&mut self, cx: &Ctx<'_>) {
-        let factor = self.factor();
-        if factor == 1.0 {
+        let scale = self.scale();
+        if scale == 1.0 {
             self.zoomed = None;
-            return;
+        } else if !self.zoomed.as_ref().is_some_and(|z| z.matches(cx, scale)) {
+            self.zoomed = shared_zoomed(cx, scale);
         }
-        if self.zoomed.as_ref().is_some_and(|z| z.matches(cx, self.zoom, factor)) {
-            return;
-        }
-        match shared_zoomed(cx, self.zoom, factor) {
-            Some((entry, created)) => {
-                if created {
-                    self.solves += 1;
-                }
-                self.zoomed = Some(entry);
+    }
+
+    fn regrow(&mut self, content: Rect, cx: &Ctx<'_>) -> bool {
+        let grow = match self.natural.filter(|_| self.expanded()) {
+            None if !self.expanded() => {
+                self.grow_held = None;
+                1.0
             }
-            None => self.zoomed = None,
+            None => return false,
+            Some(natural) => {
+                let base = natural.at(1.0 / self.grow);
+                let wanted = crate::natural::Grow::of(&cx.styles.frame).by(base, (content.width(), content.height()));
+                let tall = |h: f32| !natural.grows && h > content.height() + 1.0 && base.height.is_some_and(|b| b <= content.height());
+                let over = natural.width.is_some_and(|w| w > content.width() + 1.0) || natural.height.is_some_and(tall);
+                let step = cx.styles.frame.grow_step_ratio;
+                let held = self.grow_held.filter(|(at, _)| *at == content).map(|(_, most)| most);
+                if wanted < self.grow && over {
+                    self.grow_held = Some((content, wanted));
+                    wanted
+                } else if wanted > self.grow + step + f32::midpoint(step, 0.0) && held.is_none_or(|most| wanted <= most) {
+                    wanted
+                } else {
+                    return false;
+                }
+            }
+        };
+        if grow == self.grow {
+            return false;
         }
+        self.natural = self.natural.map(|n| n.at(grow / self.grow));
+        self.grow = grow;
+        self.relaid();
+        true
     }
 
     pub fn set_subject(&mut self, subject: Subject) {
@@ -590,12 +686,12 @@ impl<F: Family> Panel<F> {
 
     pub fn clear_model(&mut self) -> Option<Valid<F::Model>> {
         self.pressed = Presses::NONE;
+        self.rail_drag = None;
         self.relight();
         self.fault = None;
         if self.model.is_none() && self.next.is_none() {
             return None;
         }
-        self.part = (None, None);
         let pending = match self.laid.take() {
             Some(Laid { inputs: Some(shown), .. }) => {
                 self.retire(Some(shown));
@@ -616,9 +712,7 @@ impl<F: Family> Panel<F> {
 
     pub fn set_body(&mut self, body: Body) {
         if self.body != body {
-            if !matches!((&self.body, &body), (Body::Held { .. }, Body::Held { .. })) {
-                self.held_for = 0.0;
-            }
+            self.held_for = 0.0;
             self.body = body;
             self.dirty = true;
         }
@@ -627,6 +721,9 @@ impl<F: Family> Panel<F> {
     pub fn set_frame(&mut self, frame: FrameContent) {
         if let Some(chip) = frame.time.filter(|chip| !matches!(chip.unwrapped(), TimeChip::Held { .. })) {
             self.steady = Some(chip.unwrapped());
+        }
+        if F::expanded(&mut self.state, frame.expand == Some(crate::Expand::Restore) || frame.pane || self.plate.is_some()) {
+            self.dirty = true;
         }
         if self.frame != frame {
             self.frame = frame;
@@ -689,7 +786,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn measuring(&self) -> Measure<F> {
-        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), size: self.size, state: self.state.clone(), zoom: self.zoom, fit: self.fit, zoomed: self.zoomed.clone(), natural: self.natural, rest: self.rest }
+        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), footers: self.footers, size: self.size, state: self.state.clone(), zoom: self.scale(), zoomed: self.zoomed.clone(), natural: self.natural }
     }
 
     #[cfg(test)]
@@ -750,13 +847,18 @@ impl<F: Family> Panel<F> {
         self.dirty || self.env_stale(Self::env_of(cx))
     }
 
+    pub fn style_stale(&self, cx: &Ctx<'_>) -> bool {
+        self.scene.mark_count() > 0 && self.env.is_none_or(|held| held.revision != cx.revision || held.art_reset != cx.art.invalidation_revision())
+    }
+
     pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
-        let (held, pending, env) = (self.scene.clone(), self.dirty, self.env);
+        let (held, pending, env, scrolled) = (self.scene.clone(), self.dirty, self.env, self.scrolled);
         self.rebuild(probe, Fades::NONE);
         let painted = self.scene.painted();
         self.rebuild(live, Fades::NONE);
         self.scene = held;
         self.dirty = pending || env != self.env;
+        self.scrolled = scrolled;
         painted
     }
 
@@ -768,6 +870,11 @@ impl<F: Family> Panel<F> {
         }
         self.dirty = false;
         self.rested = None;
+        self.dock_least = cx.styles.details.pane_least_lines_count as usize;
+        if self.pointer.is_some() && self.laid.as_ref().is_none_or(|laid| laid.inputs.is_some()) {
+            self.picked = None;
+            self.click = None;
+        }
         self.fault = None;
         self.resized |= self.built_size.is_some_and(|built| built != self.size);
         self.built_size = Some(self.size);
@@ -792,16 +899,18 @@ impl<F: Family> Panel<F> {
             said.as_ref().unwrap_or(state_body).shows_picture()
         };
         let held = self.held(cx);
-        let column = fit_rules(cx).column(self.size.0, self.natural);
+        let column = self.column(cx);
+        let spans = self.spans();
         let (full, measured) = {
             let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
             let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
-            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
+            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, spans, shows), looks, cx);
             let full = fl.body;
             self.counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
-            let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
+            self.header = frame::header_words(&presented, fl);
+            let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
             self.foot = match (&self.model, shows) {
-                (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), &self.part, self.counted.as_ref()),
+                (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), self.counted.as_ref(), &self.header),
                 (None, _) if self.body == Body::Picture => frame::Foot { scope: self.counted.clone(), ..frame::Foot::default() },
                 _ => frame::Foot::default(),
             };
@@ -809,23 +918,27 @@ impl<F: Family> Panel<F> {
             let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
             (full, frame::foot_height(&content, cx))
         };
-        let foot_h = if self.frame.pane { 0.0 } else { measured.min(full.height()) };
+        let foot_h = if self.frame.pane || !self.footers { 0.0 } else { measured.min(full.height()) };
         self.foot_height = foot_h;
         let whole = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
-        let (body, band) = match self.reserve {
+        let (split, band) = match self.reserve().map(|(reserve, _)| reserve) {
             Some(reserve) => {
                 let (body, band) = reserve.split(whole);
                 (body, Some(band))
             }
             None => (whole, None),
         };
+        if self.regrow(split, cx) {
+            self.ensure_zoom(cx);
+        }
+        let body = self.centred(self.held_body(split), foot_h, cx);
         self.whole = Some(whole);
         self.band = band;
         let laid = self.fitted(shows, body, cx);
         let drawn_view = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::drawn_view(model, layout).map(|mut drawn| {
                 if self.offering {
-                    let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
+                    let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
                     drawn.refused.extend(F::other_views_refused(model, &self.state, body, &body_cx));
                 }
                 drawn
@@ -838,9 +951,11 @@ impl<F: Family> Panel<F> {
             self.drawn_view = drawn_view;
             let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
             let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
-            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
+            let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, spans, shows), looks, cx);
             let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
-            if counted != self.counted {
+            let header = frame::header_words(&presented, fl);
+            if counted != self.counted || header != self.header {
+                self.header = header;
                 self.counted = counted;
                 self.dirty = true;
             }
@@ -854,22 +969,26 @@ impl<F: Family> Panel<F> {
                 frame::ring(fl, stop, None, cx, out);
             }
         });
-        let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
         let empty = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::empty(model, layout),
             _ => false,
         };
         let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
         if let (Some(layout), Some(model)) = (&laid, self.model.as_deref())
-            && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, &self.part, self.counted.as_ref())).filter(|seen| frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
+            && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, self.counted.as_ref(), &self.header)).filter(|seen| !self.footers || frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
         {
             self.foot = seen;
         }
-        if foot_h > 0.0 && !empty {
+        let on_title = !self.footers && !self.frame.pane;
+        if (on_title || foot_h > 0.0) && !empty {
             let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
-            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(full), hover));
+            let under = self.under_content(full, body, foot_h);
+            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(under), hover, on_title.then_some(self.frame_stamp)));
             let mut drawn = None;
-            self.out.group(Key::of("crumbs"), stamp, |out| drawn = Some(frame::foot(out, &content, full, hover, cx).1));
+            self.out.group(Key::of("crumbs"), stamp, |out| {
+                drawn = Some(if on_title { frame::foot_on_title(out, &content, fl, cx) } else { frame::foot(out, &content, under, hover, cx).1 });
+            });
             if let Some(placed) = drawn {
                 self.placed = placed;
             }
@@ -884,7 +1003,23 @@ impl<F: Family> Panel<F> {
         match (laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => {
                 self.out.hold(self.pose.held());
+                let docked = band.filter(|_| self.docks_details()).and_then(|band| {
+                    let keyed_target = match keyed {
+                        Some(KeyStop::Body(at)) => F::stops(model, &layout).into_iter().nth(usize::from(at)).map(|(target, _)| target),
+                        _ => None,
+                    };
+                    let shown = keyed_target.as_ref().or(self.detailed.as_ref());
+                    let pointed = self.pointer.is_some() && keyed_target.is_none() && self.detailed.is_some();
+                    let tip = F::details(model, &layout, &self.state, shown, self.dock_least)?;
+                    Some((band, Tooltip { click: if pointed { self.click } else { None }, ..tip }))
+                });
+                if let Some((_, tip)) = &docked {
+                    crate::details::selected(tip.anchor, &body_cx, &mut self.out);
+                }
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
+                if let Some((band, tip)) = docked {
+                    crate::details::marks(&tip, band, &body_cx, &mut self.out);
+                }
                 if let (Some(stop @ KeyStop::Body(at)), Some(fl)) = (keyed, self.frame_layout.as_ref())
                     && let Some(&(_, rect)) = F::stops(model, &layout).get(usize::from(at))
                 {
@@ -900,7 +1035,8 @@ impl<F: Family> Panel<F> {
                 }
             }
         }
-        self.scene.reconcile_from(&mut self.out.b, if self.playing && !F::FADES_IN_PLAY { Fades::NONE } else { fades });
+        let scrolled = std::mem::take(&mut self.scrolled);
+        self.scene.reconcile_from(&mut self.out.b, if self.resized || scrolled || (self.playing && !F::FADES_IN_PLAY) { Fades::NONE } else { fades });
         let faults = self.scene.faults();
         if !faults.is_empty() {
             let detail = faults.to_string();
@@ -914,7 +1050,7 @@ impl<F: Family> Panel<F> {
             self.out.forget();
             self.out.begin();
             self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, column: None, shows: false, hover: self.lifted(), keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, column: None, spans: false, shows: false, hover: self.lifted(), keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
             let fl = self.frame_layout.as_ref().expect("frame layout");
             let (content, hover, lit, reduced) = (&self.frame, self.lifted(), self.lit(), self.reduced);
@@ -937,38 +1073,23 @@ impl<F: Family> Panel<F> {
             let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
             self.out.retain_targets(|k| live.contains(k));
         }
-        let column = fit_rules(cx).column(self.size.0, self.natural);
-        if self.fault.is_none() && self.frame_inputs.as_ref().is_some_and(|f| f.column != column) {
+        let column = self.column(cx);
+        if self.fault.is_none() && self.relaying < cx.styles.frame.relayout_count && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.centred(self.held_body(split), foot_h, cx) != body || self.regrow(split, cx)) {
             self.dirty = true;
-            return self.rebuild(cx, fades);
+            self.relaying += 1;
+            let rebuilt = self.rebuild(cx, fades);
+            self.relaying -= 1;
+            return rebuilt;
         }
         true
     }
 
     fn fitted(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>) -> Option<F::Layout> {
-        let _held = self.zoomed.clone();
-        let rules = fit_rules(cx);
-        let mut solve = crate::natural::Solve::new(rules, (body.width(), body.height()), self.rest);
-        let fitting = shows && self.model.is_some();
-        let eased = match self.natural.filter(|_| fitting) {
-            Some(natural) => solve.next(self.fit, natural),
-            None if fitting => self.fit,
-            None => 1.0,
-        };
-        let factor = self.factor();
-        let mut origin = self.laid.take().map(|Laid { layout, state, body, inputs }| Origin { layout: Some(layout), state, body, inputs, factor });
-        self.refit(eased, cx);
-        let mut laid = self.lay(shows, body, cx, origin.as_mut());
+        let zoom = self.scale();
+        let mut origin = self.laid.take().map(|Laid { layout, state, body, inputs }| Origin { layout: Some(layout), state, body, inputs, zoom });
+        self.ensure_zoom(cx);
+        let laid = self.lay(shows, body, cx, origin.as_mut());
         self.natural = self.natural_of(laid.as_ref());
-        for _ in 0..rules.kept {
-            let solved = self.natural.map_or(1.0, |natural| solve.next(self.fit, natural));
-            if laid.is_none() || !self.refit(solved, cx) {
-                break;
-            }
-            laid = self.lay(shows, body, cx, origin.as_mut());
-            self.natural = self.natural_of(laid.as_ref());
-        }
-        self.rest = solve.rest(self.natural);
         if let Some(origin) = origin {
             self.retire(origin.inputs);
         }
@@ -977,8 +1098,7 @@ impl<F: Family> Panel<F> {
 
     fn lay(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>, origin: Option<&mut Origin<F>>) -> Option<F::Layout> {
         let model: &F::Model = self.model.as_deref().filter(|_| shows)?;
-        let factor = self.factor();
-        let body_cx = bodied(self.zoomed.as_ref(), self.zoom, factor, cx);
+        let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
         let layout = match origin {
             Some(origin) => {
                 let (m, n) = match &origin.inputs {
@@ -986,7 +1106,7 @@ impl<F: Family> Panel<F> {
                     None => (model, self.next.as_deref()),
                 };
                 let at = match origin.layout.take() {
-                    Some(layout) if origin.factor == factor => layout,
+                    Some(layout) if origin.zoom == self.scale() => layout,
                     _ => F::layout(m, n, &origin.state, origin.body, &body_cx),
                 };
                 let previous = Previous { model: m, next: n, state: &origin.state, body: origin.body, layout: at };
@@ -1006,7 +1126,7 @@ impl<F: Family> Panel<F> {
 
     fn natural_of(&self, laid: Option<&F::Layout>) -> Option<crate::natural::Natural> {
         let (layout, model) = (laid?, self.model.as_deref()?);
-        F::natural(model, layout, &self.state).filter(|_| !F::empty(model, layout)).map(|natural| natural.at(1.0 / self.fit))
+        F::natural(model, layout, &self.state).filter(|_| !F::empty(model, layout))
     }
 
     pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> bool {
@@ -1014,6 +1134,7 @@ impl<F: Family> Panel<F> {
         let before = self.held(cx);
         self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
         self.playing = clock.playing;
+        self.dirty |= F::running(&mut self.state, clock.playing);
         self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
         self.reduced = clock.reduced;
         let frame = &cx.styles.frame;
@@ -1021,8 +1142,12 @@ impl<F: Family> Panel<F> {
         let said = self.loading_for >= crate::pose::seconds(frame.loading_label_delay_ms);
         self.dirty |= said != std::mem::replace(&mut self.said, said);
         let rest_after = crate::pose::seconds(frame.scroll_rest_ms);
-        if let Some(scroll) = F::scroll(&mut self.state) {
-            self.dirty |= scroll.tick(clock.dt, cx.tokens.motion.get(frame.scroll_motion), rest_after, clock.reduced);
+        if let Some(scroll) = F::scroll(&mut self.state)
+            && self.rail_drag.is_none()
+        {
+            let moved = scroll.tick(clock.dt, cx.tokens.motion.get(frame.scroll_motion), rest_after, clock.reduced);
+            self.dirty |= moved;
+            self.scrolled |= moved;
             self.scroll_due = scroll.due(rest_after);
         }
         let rest = Rested { fraction: clock.fraction, interval: clock.interval, playing: clock.playing, reduced: clock.reduced };
@@ -1030,28 +1155,26 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.scene.advance(clock.dt);
+        self.pose.pass_text(cx.styles.ranked_row.pass_text_opacity);
         let moved = self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
         self.dirty |= self.pose.take_reordered();
         self.rested = (clock.dt > 0.0 && !moved && self.scene.is_settled()).then_some(rest);
-        let epoch = self.scene.pick_epoch();
-        if epoch == self.picked {
+        let Some(at) = self.pointer else { return true };
+        if self.picked == Some(self.scene.pick_epoch()) {
             return true;
         }
-        self.picked = epoch;
-        let Some(at) = self.pointer else { return true };
         let over = self.pick(at);
-        self.under = over.as_ref().map(|h| h.target.clone());
-        self.set_hover(match over.as_ref().map(|h| &h.target) {
-            Some(Target::Frame(c)) => Some(*c),
-            _ => None,
-        });
-        self.relight();
+        let refresh = self.point_at(over.as_ref());
         let Some((model, layout)) = self.shown() else { return true };
         let before = F::hover(&self.state);
-        let hover = F::rest(model, layout, &before, &Rest { at, over: over.and_then(body) });
+        let rest = Rest { at, over: over.and_then(body) };
+        let hover = F::rest(model, layout, &before, &rest);
         if hover != before {
             self.state = F::hovered(&self.state, hover);
             self.dirty = true;
+        }
+        if refresh {
+            self.click = self.click_does(cx, at, rest.over);
         }
         true
     }
@@ -1118,7 +1241,7 @@ impl<F: Family> Panel<F> {
         self.pointer
     }
 
-    pub(crate) fn picked_epoch(&self) -> u64 {
+    pub(crate) fn picked_epoch(&self) -> Option<u64> {
         self.picked
     }
 
@@ -1149,10 +1272,6 @@ impl<F: Family> Panel<F> {
 
     pub fn belongs_to(&self) -> Option<&str> {
         self.model.as_deref().and_then(F::moved)
-    }
-
-    pub fn root_title(&self) -> Option<String> {
-        self.drilling.root_title(self.drillable())
     }
 
     pub fn set_root(&mut self, root: &[String]) {
@@ -1202,15 +1321,24 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn tooltip(&self) -> Option<Tooltip> {
+        if self.rail_drag.is_some() || self.hushed.is_some() {
+            return None;
+        }
+        if matches!(self.hover, Some(FrameControl::Title | FrameControl::Scope))
+            && let (Some(note), Some(anchor)) = (&self.placed.title_note, self.placed.scope)
+        {
+            let title = self.drill().map_or_else(|| self.frame.title.clone(), |d| d.path(&self.frame.title));
+            return Some(Tooltip::new(title, None, Vec::new(), anchor).sub(Some(note.clone())));
+        }
         if self.hover == Some(FrameControl::Total)
             && let (Some(total), Some(anchor)) = (self.foot.total.as_ref(), self.placed.total)
         {
-            return Some(frame::total_tooltip(total, anchor));
+            return Some(frame::total_tooltip(&total.of_all(self.foot.all), anchor));
         }
         if self.hover == Some(FrameControl::Scope)
-            && let (Some(scope), Some(anchor)) = (frame::said_scope(self.foot.scope.as_ref(), self.foot.dash.as_deref(), self.foot.part.as_deref(), self.foot.total.as_ref()), self.placed.scope)
+            && let (Some(scope), Some(anchor)) = (self.foot.scope.as_ref(), self.placed.scope)
         {
-            return Some(Tooltip::new(scope.text, None, Vec::new(), anchor).note(scope.note));
+            return Some(Tooltip::new(scope.text(), None, Vec::new(), anchor));
         }
         if let Some(FrameControl::Crumb(n)) = self.hover
             && self.placed.collapsed == Some(n)
@@ -1222,7 +1350,7 @@ impl<F: Family> Panel<F> {
             && let Some(expand) = self.frame.expand
         {
             let anchor = self.frame_layout.as_ref().and_then(|l| l.controls.iter().find(|p| p.control == FrameControl::Expand)).map(|p| p.rect)?;
-            return Some(Tooltip::new(expand.label(), None, Vec::new(), anchor).keys(self.frame.expand_key.clone()).note(self.frame.expand_note.clone()));
+            return Some(Tooltip::new(expand.label(), None, Vec::new(), anchor).keys(self.frame.expand_key.clone()));
         }
         if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
             && let Some(d) = self.drill()
@@ -1235,23 +1363,33 @@ impl<F: Family> Panel<F> {
             let anchor = self.frame_layout.as_ref().and_then(|l| l.title.as_ref().filter(|(_, t)| t.truncated).map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0)))?;
             return Some(Tooltip::new(self.frame.title.clone(), None, Vec::new(), anchor));
         }
-        if let Some(Hit { target: Target::Note(note), rect, .. }) = self.pointer.and_then(|at| self.pick(at)) {
-            return Some(Tooltip::new(note.to_string(), None, Vec::new(), rect));
+        if self.docks_details() {
+            return None;
         }
         let (model, layout) = self.shown()?;
+        if F::empty(model, layout) {
+            return None;
+        }
+        let inside = self.frame.expand == Some(crate::Expand::Restore);
+        let _within = crate::missing::within(if self.frame.title.is_empty() { &self.subject.subject } else { &self.frame.title });
         if let Some(KeyStop::Body(at)) = self.keyed
             && let Some((target, rect)) = F::stops(model, layout).into_iter().nth(usize::from(at))
         {
-            return F::tooltip(model, layout, &target, Some(rect)).map(|tip| Tooltip { pinned: F::pinned(&self.state, &target), ..tip });
+            return F::tooltip(model, layout, &target, Some(rect)).map(|tip| Tooltip { inside, ..tip });
+        }
+        if self.scroll_due.is_some() {
+            return None;
         }
         let target = F::pointed(model, &self.state, layout)?;
         let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
-        Some(Tooltip { pinned: F::pinned(&self.state, &target), ..tip })
+        Some(Tooltip { click: self.click, inside, ..tip })
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
         self.ensure_zoom(cx);
-        let body_cx = bodied(self.zoomed.as_ref(), self.zoom, self.factor(), cx);
+        let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
+        let was = F::scroll(&mut self.state).map(|scroll| scroll.at());
+        let across = F::scroll_x(&mut self.state).copied();
         let Some((model, layout)) = self.shown() else { return Vec::new() };
         let (mut state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
         let scroll_due = F::scroll(&mut state).map(|scroll| {
@@ -1260,6 +1398,7 @@ impl<F: Family> Panel<F> {
             }
             scroll.due(crate::pose::seconds(cx.styles.frame.scroll_rest_ms))
         });
+        let moved = F::scroll(&mut state).map(|scroll| scroll.at()) != was || F::scroll_x(&mut state).copied() != across;
         let (drills, intents): (Vec<Intent>, Vec<Intent>) = intents.into_iter().partition(|intent| matches!(intent, Intent::Drill(_)));
         let intents = if intents.iter().any(|intent| matches!(intent, Intent::OpenDetail(open) if open.source.is_none())) {
             let source = match &input {
@@ -1279,12 +1418,15 @@ impl<F: Family> Panel<F> {
         if let Some(due) = scroll_due {
             self.scroll_due = due;
         }
+        self.scrolled |= moved;
         if state != self.state {
             self.state = state;
             self.dirty = true;
         }
         for drill in drills {
-            if let Intent::Drill(into) = drill {
+            if let Intent::Drill(into) = drill
+                && !self.frame.pane
+            {
                 self.drilling.drill(into);
                 self.dirty = true;
             }
@@ -1367,38 +1509,103 @@ impl<F: Family> Panel<F> {
         self.pointer.is_some() || self.focused
     }
 
-    pub fn pointer_move(&mut self, cx: &Ctx<'_>, at: Point) -> Vec<Intent> {
-        self.dirty |= self.pointer.is_none();
-        let over = self.pick(at);
-        self.pointer = Some(at);
-        self.picked = self.scene.pick_epoch();
-        self.moved(cx, at, over)
-    }
-
-    fn moved(&mut self, cx: &Ctx<'_>, at: Point, over: Option<Hit<Target<F::Target>>>) -> Vec<Intent> {
-        self.under = over.as_ref().map(|h| h.target.clone());
-        self.set_hover(match over.as_ref().map(|h| &h.target) {
+    fn point_at(&mut self, over: Option<&Hit<Target<F::Target>>>) -> bool {
+        let under = over.map(|h| h.target.clone());
+        let refresh = self.picked.is_none() || self.under != under;
+        self.picked = Some(self.scene.pick_epoch());
+        self.under = under;
+        self.set_hover(match &self.under {
             Some(Target::Frame(c)) => Some(*c),
             _ => None,
         });
         self.relight();
-        self.body_input(cx, Input::Move { at, over: over.and_then(body) })
+        refresh
+    }
+
+    fn drag_rail(&mut self, drag: crate::list::RailDrag, at: Point) {
+        let offset = drag.offset(at);
+        if drag.across {
+            let Some(x) = F::scroll_x(&mut self.state) else { return };
+            if *x == offset {
+                return;
+            }
+            *x = offset;
+        } else {
+            let Some(scroll) = F::scroll(&mut self.state) else { return };
+            if !scroll.follow(offset, offset) {
+                return;
+            }
+        }
+        self.scrolled = true;
+        self.dirty = true;
+    }
+
+    pub fn pointer_move(&mut self, cx: &Ctx<'_>, at: Point) -> Vec<Intent> {
+        if let Some(drag) = self.rail_drag {
+            self.drag_rail(drag, at);
+            return Vec::new();
+        }
+        self.dirty |= self.pointer.is_none();
+        let over = self.pick(at);
+        if self.hushed.as_ref().is_some_and(|(from, on)| *from != at && *on != over.as_ref().map(|hit| hit.target.clone())) {
+            self.hushed = None;
+        }
+        self.pointer = Some(at);
+        let refresh = self.point_at(over.as_ref());
+        let over = over.and_then(body);
+        if !refresh {
+            let intents = self.body_input(cx, Input::Move { at, over });
+            self.hold_details();
+            return intents;
+        }
+        let intents = self.body_input(cx, Input::Move { at, over: over.clone() });
+        self.click = self.click_does(cx, at, over);
+        self.hold_details();
+        intents
+    }
+
+    fn click_does(&self, cx: &Ctx<'_>, at: Point, over: Option<Hit<F::Target>>) -> Option<crate::tooltip::Click> {
+        let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
+        let (model, layout) = self.shown()?;
+        let (pressed, _) = F::reduce(model, layout, &self.state, &Input::Press { at, over: over.clone(), button: Button::Primary }, &body_cx);
+        let (released, intents) = F::reduce(model, layout, &pressed, &Input::Release { at, over, button: Button::Primary }, &body_cx);
+        let drilled = F::back(Some(model), &released).filter(|drill| F::back(Some(model), &self.state).as_ref() != Some(drill)).map(|_| crate::tooltip::Click::Drill);
+        intents.iter().filter(|intent| !(self.frame.pane && matches!(intent, Intent::Drill(_)))).find_map(crate::tooltip::Click::of).or(drilled)
     }
 
     pub fn pointer_leave(&mut self, cx: &Ctx<'_>) -> Vec<Intent> {
+        self.rail_drag = None;
         self.dirty |= self.pointer.is_some();
         self.set_hover(None);
         self.pressed = Presses::NONE;
         self.pointer = None;
         self.under = None;
+        self.click = None;
+        self.hushed = None;
+        if self.detailed.take().is_some() {
+            self.dirty = true;
+        }
         self.relight();
         self.body_input(cx, Input::Leave)
     }
 
     pub fn press(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
         self.set_keyed(None);
+        if button == Button::Primary
+            && let Some(rail) = self.out.rails.iter().find(|rail| rail.hit(cx.styles.frame.click_slop).contains(at))
+        {
+            let drag = rail.grab(at);
+            let _ = self.pointer_leave(cx);
+            self.rail_drag = Some(drag);
+            self.scroll_due = None;
+            self.drag_rail(drag, at);
+            return Vec::new();
+        }
         let over = self.pick(at);
         *self.pressed.of(button) = Some(Press { target: over.as_ref().map(|h| h.target.clone()), lost: false });
+        if button == Button::Primary {
+            self.hushed = Some((at, over.as_ref().map(|h| h.target.clone())));
+        }
         self.relight();
         match over {
             Some(Hit { target: Target::Body(_), .. }) | None => self.body_input(cx, Input::Press { at, over: over.and_then(body), button }),
@@ -1407,17 +1614,25 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn release(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
+        if button == Button::Primary && let Some(drag) = self.rail_drag.take() {
+            self.drag_rail(drag, at);
+            return self.pointer_move(cx, at);
+        }
         let over = self.pick(at);
         let pressed = self.pressed.of(button).take().filter(|p| !p.lost).and_then(|p| p.target);
         self.relight();
         let primary = button == Button::Primary;
         let secondary = button == Button::Secondary;
+        let intents = self.released(cx, at, button, over.clone(), pressed, (primary, secondary));
+        self.click = self.click_does(cx, at, over.and_then(body));
+        intents
+    }
+
+    fn released(&mut self, cx: &Ctx<'_>, at: Point, button: Button, over: Option<Hit<Target<F::Target>>>, pressed: Option<Target<F::Target>>, (primary, secondary): (bool, bool)) -> Vec<Intent> {
         match over.as_ref().map(|h| &h.target) {
-            Some(Target::Frame(FrameControl::Icon)) if secondary && pressed == Some(Target::Frame(FrameControl::Icon)) => vec![Intent::Menu {
-                at: Some((at.x.round() as i32, at.y.round() as i32)),
-                subject: Some(std::sync::Arc::from("icon")),
-                hour: None,
-            }],
+            Some(Target::Frame(FrameControl::Icon)) if secondary && pressed == Some(Target::Frame(FrameControl::Icon)) => {
+                vec![Intent::IconMenu { at: (at.x.round() as i32, at.y.round() as i32) }]
+            }
             Some(Target::Frame(FrameControl::Back)) if primary && pressed == Some(Target::Frame(FrameControl::Back)) => self.went_back(),
             Some(Target::Frame(FrameControl::Crumb(n))) if primary && pressed == Some(Target::Frame(FrameControl::Crumb(*n))) => self.back_to(usize::from(*n)),
             Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![Intent::Control(*c)],
@@ -1428,6 +1643,10 @@ impl<F: Family> Panel<F> {
             Some(t @ Target::Body(_)) if pressed.as_ref() == Some(t) => self.body_input(cx, Input::Release { at, over: over.and_then(body), button }),
             _ => self.body_input(cx, Input::Release { at, over: None, button }),
         }
+    }
+
+    pub fn wheels(&self, at: Point) -> bool {
+        self.shown().is_some_and(|(_, layout)| F::wheels(layout, at))
     }
 
     pub fn wheel(&mut self, cx: &Ctx<'_>, at: Point, delta: Point, step: Step) -> Vec<Intent> {
@@ -1483,7 +1702,6 @@ impl<F: Family> Panel<F> {
                 Target::Frame(FrameControl::Crumb(n)) => self.back_to(usize::from(n)),
                 Target::Frame(other) => vec![Intent::Control(other)],
                 Target::Action(action) => self.act(action),
-                Target::Note(_) => Vec::new(),
                 Target::Body(_) => {
                     let Some(rect) = self.scene.extent(key) else { return Vec::new() };
                     self.click_at(cx, rect.centre())
@@ -1540,6 +1758,7 @@ impl<F: Family> Panel<F> {
         if !on {
             self.keyed = None;
             self.pressed = Presses::NONE;
+            self.rail_drag = None;
             self.relight();
         }
         self.body_input(cx, Input::Focus { on })
@@ -1567,14 +1786,14 @@ const KEYED: &[FrameControl] = &[FrameControl::Back, FrameControl::Measure, Fram
 fn lay_frame<'a>(
     (layout, inputs, stamp): (&'a mut Option<FrameLayout>, &mut Option<FrameInputs>, &mut Stamp),
     content: &FrameContent,
-    (size, column, shows): ((f32, f32), Option<f32>, bool),
+    (size, column, spans, shows): ((f32, f32), Option<f32>, bool, bool),
     (hover, keyed, lit, reduced): (Option<FrameControl>, Option<KeyStop>, bool, bool),
     cx: &Ctx<'_>,
 ) -> &'a FrameLayout {
-    let unchanged = inputs.as_ref().is_some_and(|f| f.content == *content && f.size == size && f.column == column && f.shows == shows && f.hover == hover && f.keyed == keyed && f.lit == lit && f.reduced == reduced);
+    let unchanged = inputs.as_ref().is_some_and(|f| f.content == *content && f.size == size && f.column == column && f.spans == spans && f.shows == shows && f.hover == hover && f.keyed == keyed && f.lit == lit && f.reduced == reduced);
     if !unchanged || layout.is_none() {
-        *layout = Some(frame::layout_in(content, size, shows, column, cx));
-        *inputs = Some(FrameInputs { content: content.clone(), size, column, shows, hover, keyed, lit, reduced });
+        *layout = Some(if spans { frame::layout_spanning(content, size, shows, column, cx) } else { frame::layout_in(content, size, shows, column, cx) });
+        *inputs = Some(FrameInputs { content: content.clone(), size, column, spans, shows, hover, keyed, lit, reduced });
         *stamp = Stamp::fresh();
     }
     layout.as_ref().expect("frame layout")
@@ -1582,7 +1801,7 @@ fn lay_frame<'a>(
 
 fn presented<'a>(frame: &'a FrameContent, steady: Option<TimeChip>, playing: bool, held: HeldLook, drawn: Option<&frame::ViewDrawn>) -> std::borrow::Cow<'a, FrameContent> {
     let views = frame.views.as_ref().zip(drawn).map(|(views, drawn)| views.drawing(drawn)).filter(|views| Some(views) != frame.views.as_ref());
-    let country = frame.country.as_ref().zip(drawn.and_then(|drawn| drawn.shown)).filter(|(chip, shown)| chip.count.is_some_and(|chosen| chosen < *shown)).map(|(chip, shown)| chip.drawing(shown));
+    let country = frame.country.as_ref().zip(drawn.and_then(|drawn| drawn.shown)).filter(|(chip, shown)| chip.count.is_some_and(|chosen| chosen != *shown)).map(|(chip, shown)| chip.drawing(shown));
     let time = frame.time.filter(|chip| matches!(chip.unwrapped(), TimeChip::Held { .. })).map(|chip| {
         let steady = steady.unwrap_or(TimeChip::Live { playing });
         if chip.is_static() { steady.as_static() } else { steady }
@@ -1600,20 +1819,13 @@ fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Optio
         path: frame.back.as_ref().filter(|_| shows && cx.offers(frame::FOOT_PATH)),
         share,
         scope: foot.scope.as_ref(),
-        total: foot.total.as_ref().filter(|_| cx.offers(frame::FOOT_TOTAL)),
-        part: foot.part.as_deref(),
-        dash: foot.dash.as_deref(),
+        total: foot.total.as_ref().filter(|t| t.shown() && cx.offers(frame::FOOT_TOTAL)),
+        all: foot.all,
     }
 }
 
-fn parted(foot: frame::Foot, (part, dash): &(Option<std::sync::Arc<str>>, Option<std::sync::Arc<str>>), counted: Option<&frame::Scope>) -> frame::Foot {
-    let own: Vec<&str> = foot.scope.as_ref().map(|s| s.text.split(" \u{b7} ").collect()).unwrap_or_default();
-    let unsaid = counted.and_then(|c| {
-        let text = c.text.split(" \u{b7} ").filter(|piece| !own.contains(piece)).collect::<Vec<_>>().join(" \u{b7} ");
-        (!text.is_empty()).then(|| frame::Scope { text, note: c.note.clone() })
-    });
-    let foot = frame::Foot { scope: frame::counted_scope(foot.scope.as_ref(), unsaid.as_ref()), ..foot };
-    frame::Foot { part: foot.part.clone().or_else(|| part.clone()), dash: foot.dash.clone().or_else(|| dash.clone()), ..foot }
+fn parted(foot: frame::Foot, counted: Option<&frame::Scope>, header: &[String]) -> frame::Foot {
+    frame::Foot { scope: frame::said_once(frame::counted_scope(foot.scope.as_ref(), counted), header), ..foot }
 }
 
 fn backed(frame: std::borrow::Cow<'_, FrameContent>, back: Option<crate::frame::Drill>) -> std::borrow::Cow<'_, FrameContent> {

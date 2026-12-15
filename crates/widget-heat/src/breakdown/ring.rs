@@ -198,7 +198,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     if has_parts {
         let cols = layout::columns(c.size, c.form);
         let (list_nat_w, list_nat_h) = layout::list_natural(c, &cols);
-        let others = body.height() - upper.height();
+        let others = body.height() - content.height() + crate::breakdown::detail::wanted(c, &details, content.width());
         let dial_nat = natural_dial(c);
         l.natural = match c.size {
             Size::Tiny => widget_core::natural::Natural::size(list_nat_w.max(dial_nat), dial_nat + st.bar_gap + list_nat_h + others),
@@ -210,7 +210,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
             (d, Rect::new(upper.x0, d.y1 + st.bar_gap, upper.x1, upper.y1))
         } else {
             let size = dial_size(c, upper);
-            let size = if size > st.ring_wide { size.min(upper.width() - st.ring_list_gap - list_nat_w).max(st.ring_wide) } else { size };
+            let size = size.min(upper.width() - st.ring_list_gap - list_nat_w).max(st.ring_compressed.min(size));
             let list_w = (upper.width() - size - st.ring_list_gap).clamp(0.0, list_nat_w);
             let list_h = layout::list_rows(c).iter().map(|r| if r.sub { st.sub_row_height } else { st.row_height }).sum::<f32>().min(upper.height());
             let (group_w, group_h) = (size + st.ring_list_gap + list_w, size.max(list_h));

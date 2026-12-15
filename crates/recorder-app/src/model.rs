@@ -36,6 +36,7 @@ pub enum Act {
     Record,
     Open(Option<String>),
     ShowFiles,
+    UserFolder,
     Folder,
     Settings(SettingsPatch),
     Campaign(String, Option<bool>, Option<NextLoad>),
@@ -82,11 +83,12 @@ pub enum Save {
     Patch(SettingsPatch),
     Campaign(String, Option<bool>, Option<NextLoad>),
     SaveFolder,
+    UserFolder,
 }
 
 impl Save {
     pub fn picks(&self) -> bool {
-        matches!(self, Save::SaveFolder)
+        matches!(self, Save::SaveFolder | Save::UserFolder)
     }
 
     fn again(&self) -> Act {
@@ -94,6 +96,7 @@ impl Save {
             Save::Patch(patch) => Act::Settings(*patch),
             Save::Campaign(campaign, record, next) => Act::Campaign(campaign.clone(), *record, *next),
             Save::SaveFolder => Act::SaveFolder,
+            Save::UserFolder => Act::UserFolder,
         }
     }
 
@@ -184,6 +187,10 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
                 Save::Campaign(campaign, record, next) => commands::set_campaign_choice(host, campaign, *record, *next).map(Some),
                 Save::SaveFolder => match pick {
                     Some(pick) => commands::choose_recordings_folder(host, pick),
+                    None => Ok(None),
+                },
+                Save::UserFolder => match pick {
+                    Some(pick) => commands::choose_user_folder(host, pick),
                     None => Ok(None),
                 },
             };
@@ -420,6 +427,7 @@ impl Model {
         if let Some(id) = self.snapshot.prompt.map(|prompt| prompt.id)
             && Some(id) != prompt
         {
+            self.row_menu = None;
             self.view = View::Main;
         }
         self.shown_prompt = self.snapshot.prompt.filter(|prompt| self.asked() == Some((*prompt).into())).map(|prompt| prompt.id);
@@ -468,6 +476,7 @@ impl Model {
             self.focus = Some(Focus::Opens(self.view));
         }
         let was = self.view == View::Recordings;
+        self.row_menu = None;
         self.view = to;
         if was != (to == View::Recordings) {
             self.list_wanted |= !self.compact;
@@ -597,6 +606,7 @@ impl Model {
             }
             Act::Open(path) => self.plain(Plain::Open(path)),
             Act::ShowFiles => self.plain(Plain::ShowFiles),
+            Act::UserFolder => self.save(Save::UserFolder),
             Act::Folder => self.plain(Plain::Folder),
             Act::Reveal(path) => {
                 self.row_menu = None;
@@ -658,6 +668,7 @@ impl Model {
             Act::Minimise => vec![Effect::Hide { keep: true }],
             Act::Escape => {
                 let screen = Screen {
+                    row_menu: self.row_menu.is_some(),
                     update_asked: self.update_asked(),
                     confirming_waiting: self.confirming_waiting.is_some(),
                     prompting: self.prompting(),
@@ -666,6 +677,7 @@ impl Model {
                     up: self.view.parent().is_some(),
                 };
                 match words::escape_step(screen) {
+                    EscapeStep::RowMenu => self.act(Act::RowMenu(None), revision),
                     EscapeStep::Update => {
                         self.dismiss_update();
                         Vec::new()
@@ -766,7 +778,14 @@ impl Model {
                 self.list_out = false;
                 self.relisting = false;
                 match result {
-                    Ok(recordings) => self.recordings = Some(recordings),
+                    Ok(recordings) => {
+                        if let Some(path) = &self.row_menu
+                            && !recordings.saved.iter().any(|row| row.path == *path)
+                        {
+                            self.row_menu = None;
+                        }
+                        self.recordings = Some(recordings);
+                    }
                     Err(fault) => self.fail(Notice::of("Recordings Unavailable", &fault).fix(Fix::Again), Act::Relist),
                 }
                 Vec::new()
@@ -936,10 +955,24 @@ mod tests {
     #[test]
     fn the_row_menu_opens_for_one_recording_and_closes_on_its_choice() {
         let mut model = Model::new("a".into(), Snapshot::default(), false, None);
+        model.act(Act::View(View::Recordings), 0);
         model.act(Act::RowMenu(Some("x".into())), 0);
         assert_eq!(model.row_menu.as_deref(), Some("x"));
         assert_eq!(work(&model.act(Act::Reveal("x".into()), 0)), [Work::Plain(Plain::Reveal("x".into()))]);
         assert_eq!(model.row_menu, None, "choosing a row action closes its menu");
+
+        model.act(Act::RowMenu(Some("x".into())), 0);
+        model.act(Act::Escape, 0);
+        assert_eq!((model.view, model.row_menu.as_deref()), (View::Recordings, None), "Escape closes the menu before leaving Recordings");
+
+        model.act(Act::RowMenu(Some("x".into())), 0);
+        model.act(Act::View(View::Main), 0);
+        model.act(Act::View(View::Recordings), 0);
+        assert_eq!(model.row_menu, None, "a new visit starts without a menu");
+
+        model.act(Act::RowMenu(Some("x".into())), 0);
+        model.reply(Reply::Listed(Ok(Recordings::default())));
+        assert_eq!(model.row_menu, None, "refreshing away the selected recording dismisses its menu");
     }
 
     #[test]

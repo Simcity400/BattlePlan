@@ -1,6 +1,5 @@
 
 pub mod auxiliary;
-mod fixed_tokens;
 pub mod commands;
 pub mod cursors;
 pub mod effect_identity;
@@ -233,8 +232,8 @@ fn register(tables: ExecutableTables) -> Tables {
     if let Some(kept) = registry.iter().find(|kept| {
         kept.identity == tables.identity
             && kept.content_digests() == tables.content_digests()
-            && kept.keywords.as_ref().map(keywords::KeywordTables::fixed_ids)
-                == tables.keywords.as_ref().map(keywords::KeywordTables::fixed_ids)
+            && kept.keywords.as_ref().map(keywords::KeywordTables::fixed_rows)
+                == tables.keywords.as_ref().map(keywords::KeywordTables::fixed_rows)
     }) {
         return kept;
     }

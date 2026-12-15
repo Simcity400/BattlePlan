@@ -74,7 +74,11 @@ pub(crate) fn overrides(args: &Args, set_aside: app_state::settings::Folders) ->
         hour: args.hour,
         camera: args.camera.map(|[x, z, height]| app_state::map::Place { x, z, height }),
     });
-    Overrides { game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch, set_aside, dev_styles: args.dev_styles.clone(), dev_theme: args.dev_theme.clone(), dev_session: args.dev_session.clone() }
+    Overrides {
+        game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch, set_aside,
+        interactive: !args.headless && args.script.is_none(),
+        dev_styles: args.dev_styles.clone(), dev_theme: args.dev_theme.clone(), dev_session: args.dev_session.clone(),
+    }
 }
 
 pub fn launch_request(args: &Args) -> Result<Option<serde_json::Value>, String> {
@@ -141,7 +145,13 @@ fn run(args: Args) -> Result<(), String> {
     let recorder_folders = chosen.clone();
     let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, chosen))?;
     let prepared_gpu = dashboard_base::stamps::span("gpu: startup prep", || crate::gpu_startup::prepare_single_threaded(&folders.data));
-    let overrides = overrides(&args, set_aside);
+    let mut overrides = overrides(&args, set_aside);
+    if !args.headless && let Ok(data) = platform::data_dir() {
+        let reopen = crate::update_host::take_replay(&data, app_update::current_version());
+        if overrides.launch.is_none() {
+            overrides.launch = reopen.map(Into::into);
+        }
+    }
     let size = args.size.unwrap_or(DEFAULT_SIZE);
     if args.headless {
         if std::env::var_os("BATTLEPLAN_MAP_LOAD_RECORD").is_some_and(|v| !v.is_empty()) {
@@ -218,14 +228,20 @@ pub fn is_agent_command(first: &std::ffi::OsStr) -> bool {
     matches!(first, "export-video" | "help" | crate::agent::host::COMMAND) || app_agent::registry::COMMANDS.iter().any(|command| command.words()[0] == first)
 }
 
+pub fn read_weather() {
+    recording_facts::definitions::read_weather_with(|layers| content_reader_weather::weather::temperature::read(layers).map_err(|error| error.to_string()));
+}
+
 pub fn cli() -> ExitCode {
     engine_heap::return_freed_memory_promptly();
+    read_weather();
     dashboard_base::stamps::start();
     platform::meter::anchor();
     ExitCode::from(crate::agent::cli(std::env::args_os().skip(1).collect()))
 }
 
 pub fn main() -> ExitCode {
+    read_weather();
     dashboard_base::stamps::start();
     platform::meter::anchor();
     let mut raw = std::env::args_os().skip(1).peekable();

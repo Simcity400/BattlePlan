@@ -48,6 +48,7 @@ pub fn catalogue() -> Catalogue {
             title: "Division race".into(),
             category: "Army".into(),
             options: BTreeMap::from([("metric".into(), OptionValue::Choice("divisions".into()))]),
+            recorded: false,
         }],
         pages: vec![
             DefaultPage { id: PageId("overview".into()), label: "Overview".into(), views: vec![(view("bars"), twelfths(0, 0, 6, 8)), (view("chart"), twelfths(6, 0, 6, 8))] },
@@ -80,7 +81,7 @@ fn two_layouts() -> Pages {
     let mut doc = catalogue().document();
     let mut second = doc.pages[0].layouts[0].clone();
     second.id = LayoutId(2);
-    second.name = "Second".into();
+    second.name = Some("Second".into());
     second.placements.pop();
     doc.pages[0].layouts.push(second);
     let mut pages = Pages::new(catalogue(), Some(doc));
@@ -96,6 +97,29 @@ fn two_layouts() -> Pages {
     pages.step(PagesEvent::Remove(chart));
     assert_eq!(pages.overriding(crate::widget_defaults::Key::Top).len(), 1, "only the draft on Army holds a top override, and the draft on Overview keeps a top list");
     pages
+}
+
+#[test]
+fn saved_decimal_options_keep_widgets_available_at_the_new_maximum() {
+    let mut catalogue = catalogue();
+    catalogue.views[0].options.push(OptionEntry {
+        name: "decimals".into(),
+        label: "Decimals".into(),
+        kind: OptionKind::Count { min: 0, max: 2, default: Some(0) },
+        single_country: false,
+        when: None,
+    });
+    let mut doc = catalogue.document();
+    let saved = &mut doc.pages[0].layouts[0].placements[0];
+    saved.options.insert("top".into(), OptionValue::Count(Some(5)));
+    saved.options.insert("decimals".into(), OptionValue::Count(Some(3)));
+    saved.aside.insert("fuelDecimals".into(), OptionValue::Count(Some(5)));
+    let pages = Pages::new(catalogue.clone(), Some(doc));
+    let placed = &pages.placements()[0];
+    assert_eq!(catalogue.unavailable(placed), None);
+    assert_eq!(placed.options["top"], OptionValue::Count(Some(5)));
+    assert_eq!(placed.options["decimals"], OptionValue::Count(Some(2)));
+    assert_eq!(placed.aside["fuelDecimals"], OptionValue::Count(Some(2)));
 }
 
 fn top_list(pages: &Pages, pick: u32) -> PlacementId {
@@ -119,7 +143,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         0 | 1 => PagesEvent::Show(page),
         2 => PagesEvent::AddPage,
         3 => PagesEvent::BeginRename(page),
-        32 => PagesEvent::AddRooted { source: id, root: vec!["r:land".into()], title: "Land".into() },
+        32 => PagesEvent::AddRooted { source: id, root: vec!["r:land".into()] },
         4 => PagesEvent::MovePage(page, if pick % 2 == 0 { Shift::Up } else { Shift::Down }),
         5 => PagesEvent::DeletePage(page),
         6 => PagesEvent::ResetPages,
@@ -226,8 +250,9 @@ fn save_as_a_new_page_puts_the_draft_on_a_page_after_this_one_and_leaves_this_pa
     let draft = pages.placements().to_vec();
     let effects = pages.step(PagesEvent::Save(SaveAs::New)).effects();
     let [PagesEffect::Save(doc)] = &effects[..] else { panic!("saving as a page writes the document: {effects:?}") };
-    let labels: Vec<&str> = doc.pages.iter().map(|page| page.label.as_str()).collect();
+    let labels: Vec<&str> = doc.pages.iter().map(|page| pages.label(page)).collect();
     assert_eq!(labels, ["Overview", layout::NEW_PAGE, "Army"], "the new page sits right after the page it came from");
+    assert!(doc.pages.iter().all(|page| page.label.is_none()), "no page saves a name the user did not give it");
     assert_eq!(doc.pages[0].layout().placements, saved, "the page it came from keeps its saved layout");
     assert_eq!((doc.shown().layout().placements.clone(), doc.shown().layouts.len()), (draft, 1), "the new page shows the draft as its one layout");
     assert_ne!(doc.shown, overview);
@@ -236,7 +261,7 @@ fn save_as_a_new_page_puts_the_draft_on_a_page_after_this_one_and_leaves_this_pa
     assert!(crate::document::Document::check(doc).is_ok());
     pages.step(PagesEvent::Name("Logistics".into()));
     pages.step(PagesEvent::Confirm);
-    assert_eq!((pages.kind(), pages.document().shown().label.as_str()), ("viewing", "Logistics"));
+    assert_eq!((pages.kind(), pages.document().shown().label.as_deref()), ("viewing", Some("Logistics")));
 }
 
 #[test]
@@ -263,6 +288,8 @@ fn changes_outside_editing_save_into_the_layout_and_inside_go_to_the_draft() {
     let effects = pages.step(PagesEvent::Change(id, Change::Title(Some(" Mine ".into())))).effects();
     assert!(matches!(&effects[..], [PagesEffect::Save(_)]), "{effects:?}");
     assert_eq!(pages.document().shown().layout().placements[0].title.as_deref(), Some("Mine"));
+    assert!(pages.step(PagesEvent::Change(id, Change::Title(Some("BARS".into())))).applied());
+    assert_eq!((pages.placement(id).unwrap().title.as_deref(), &*pages.title(pages.placement(id).unwrap())), (None, "BARS"), "a widget named back to its built-in title holds no title of its own");
     pages.step(PagesEvent::Edit);
     assert_eq!(pages.step(PagesEvent::Change(id, Change::Zoom(150))), Outcome::none());
     assert_eq!(pages.document().shown().layout().placements[0].zoom, 100);
@@ -313,6 +340,20 @@ fn the_arrangement_previewed_during_a_drag_is_the_one_the_drop_commits() {
 fn page_structure_keeps_one_page_and_one_layout() {
     let mut pages = pages();
     assert!(pages.at_defaults(), "a fresh profile has the built-in pages");
+    let overview = pages.shown().clone();
+    pages.step(PagesEvent::Show(PageId("land".into())));
+    assert!(pages.at_defaults(), "visiting another page changes no layout");
+    pages.step(PagesEvent::Edit);
+    assert!(pages.at_defaults(), "an untouched draft has nothing to reset");
+    pages.step(PagesEvent::Remove(PlacementId(1)));
+    pages.step(PagesEvent::Show(overview));
+    assert!(!pages.at_defaults(), "a changed draft on another page counts");
+    pages.step(PagesEvent::Show(PageId("land".into())));
+    pages.step(PagesEvent::Reset);
+    assert_eq!(pages.kind(), "confirming-reset");
+    pages.step(PagesEvent::Confirm);
+    assert!(pages.at_defaults(), "a reset draft is back at its defaults");
+    pages.step(PagesEvent::Done);
     pages.step(PagesEvent::DeletePage(PageId("land".into())));
     assert_eq!(pages.kind(), "confirming-delete");
     assert_eq!(pages.step(PagesEvent::Edit), Outcome::Ignored(Ignored::NotNow), "a half-done delete takes only its own answer");
@@ -322,11 +363,15 @@ fn page_structure_keeps_one_page_and_one_layout() {
     assert_eq!((pages.shown(), pages.kind()), (&PageId("page-1".into()), "renaming-page"), "a new page opens with its name in edit");
     pages.step(PagesEvent::Name("  Logistics ".into()));
     pages.step(PagesEvent::Confirm);
-    assert_eq!(pages.document().shown().label, "Logistics");
+    assert_eq!(pages.document().shown().label.as_deref(), Some("Logistics"));
     pages.step(PagesEvent::BeginRename(PageId("page-1".into())));
     pages.step(PagesEvent::Name(" ".into()));
     assert_eq!(pages.step(PagesEvent::Confirm), Outcome::none(), "an empty name keeps the old one");
-    assert_eq!(pages.document().shown().label, "Logistics");
+    assert_eq!(pages.document().shown().label.as_deref(), Some("Logistics"));
+    pages.step(PagesEvent::BeginRename(PageId("page-1".into())));
+    pages.step(PagesEvent::Name(layout::NEW_PAGE.into()));
+    assert!(pages.step(PagesEvent::Confirm).applied());
+    assert_eq!((pages.document().shown().label.as_deref(), pages.label(pages.document().shown())), (None, layout::NEW_PAGE), "a page named back to its built-in name holds no name of its own");
     assert_eq!(pages.step(PagesEvent::MovePage(PageId("page-1".into()), Shift::Down)), Outcome::Ignored(Ignored::NotNow));
     assert!(!pages.at_defaults(), "a page added or removed is off the defaults, so Reset pages is offered");
     pages.step(PagesEvent::ResetPages);
@@ -538,7 +583,8 @@ fn a_version_one_pages_document_opens_as_twelfths_of_the_page_exactly_as_it_was_
         }
     }
     let written = serde_json::to_string(&Stored(read.clone())).unwrap();
-    assert!(written.starts_with("{\"version\":2,") && written.contains("\"x\":\"1/3\""), "the converted document is written as version 2 with shares of the page: {written}");
+    let current = format!("{{\"version\":{},", <PagesDocument as crate::document::Document>::VERSION);
+    assert!(written.starts_with(&current) && written.contains("\"x\":\"1/3\""), "the converted document is written at the current version with shares of the page: {written}");
     assert_eq!(serde_json::from_str::<Stored<PagesDocument>>(&written).unwrap().0, read, "and reads back without converting again");
 }
 
@@ -693,7 +739,8 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
 
     let placements = &restored.shown().layout().placements;
     assert_eq!(placements.len(), before + 1);
-    let added = placements.iter().find(|placement| placement.title.as_deref() == Some("Division race")).expect("added preset placement is present");
+    let added = placements.iter().find(|placement| placement.preset.as_ref() == Some(&preset.id)).expect("added preset placement remembers its preset");
+    assert_eq!((added.title.as_deref(), &*catalogue.title(added)), (None, "Division race"), "the preset's title is looked up, never saved as the user's");
     assert_eq!(added.view, view("bars"));
     assert_eq!(added.options.get("metric"), Some(&OptionValue::Choice("divisions".into())));
     assert_eq!(added.options.get("top"), None, "a bound option the preset leaves alone follows Settings › Widgets");
@@ -707,12 +754,59 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
         title: "Category A".into(),
         category: "Army".into(),
         options: BTreeMap::from([("metric".into(), OptionValue::Choice("divisions".into()))]),
+        recorded: true,
     };
     dynamic.set_recording_presets(vec![recorded.clone()]);
     assert!(dynamic.catalogue().preset(&recorded.id).is_some());
+    let placed = dynamic.catalogue().place_preset(&recorded, PlacementId(900), None).expect("the recording preset places");
+    assert_eq!(placed.title.as_deref(), Some("Category A"), "a title the recording gave is game text and is saved, so it shows before and without that recording's presets");
     dynamic.set_recording_presets(Vec::new());
+    assert_eq!(dynamic.catalogue().title(&placed), "Category A");
     assert!(dynamic.catalogue().preset(&recorded.id).is_none(), "a recording preset absent from the next recording is not offered");
     assert!(dynamic.catalogue().preset(&preset.id).is_some(), "static presets survive recording preset updates");
+}
+
+#[test]
+fn settings_saved_by_an_earlier_release_load_with_our_built_in_names_absent_and_a_users_own_names_survive() {
+    let catalogue = catalogue();
+    let mut doc = catalogue.document();
+    let army = doc.pages.iter_mut().find(|page| page.id == PageId("land".into())).expect("the sample Army page");
+    let placements = std::mem::take(&mut army.layout_mut().placements);
+    let mut preset = catalogue.preset_placement(&PresetId("bars:divisions".into()), layout::fresh_placement(&placements), None).expect("the sample preset places");
+    (preset.preset, preset.title) = (None, Some("Division race".into()));
+    let mut renamed = catalogue.placement(&view("chart"), PlacementId(preset.id.0 + 1), None).expect("a chart places");
+    renamed.title = Some("Mine".into());
+    let mut viewed = catalogue.placement(&view("bars"), PlacementId(preset.id.0 + 2), None).expect("bars place");
+    viewed.title = Some("BARS".into());
+    army.layout_mut().placements = [preset, renamed, viewed].into_iter().fold(placements, layout::add);
+    let mut older = serde_json::to_value(&doc).unwrap();
+    for page in older["pages"].as_array_mut().unwrap() {
+        let label = if page["id"] == "land" { "Army" } else { "Logistics" };
+        page["label"] = label.into();
+        for layout in page["layouts"].as_array_mut().unwrap() {
+            layout["name"] = layout::DEFAULT_LAYOUT.into();
+        }
+    }
+    let crate::document::Stored(saved) = serde_json::from_str::<crate::document::Stored<crate::layout::PagesDocument>>(&format!(r#"{{"version":2,"document":{older}}}"#)).expect("a version 2 document is read");
+
+    let pages = Pages::new(catalogue, Some(saved));
+    let loaded = pages.document();
+    let names: Vec<(Option<&str>, &str)> = loaded.pages.iter().map(|page| (page.label.as_deref(), pages.label(page))).collect();
+    assert_eq!(names, [(Some("Logistics"), "Logistics"), (None, "Army")], "a saved built-in page name is dropped and still shows; a rename is kept");
+    assert!(loaded.pages.iter().flat_map(|page| &page.layouts).all(|layout| layout.name.is_none() && layout.shown_name() == layout::DEFAULT_LAYOUT), "the built-in layout name is not the user's");
+    let shown: Vec<(Option<&str>, Option<&str>, std::borrow::Cow<str>)> = loaded.page(&PageId("land".into())).unwrap().layout().placements.iter().map(|placement| (placement.preset.as_ref().map(|id| id.0.as_str()), placement.title.as_deref(), pages.title(placement))).collect();
+    assert_eq!(
+        shown,
+        [(None, None, "TABLE"), (Some("bars:divisions"), None, "Division race"), (None, Some("Mine"), "Mine"), (None, None, "BARS")].map(|(preset, title, shown)| (preset, title, std::borrow::Cow::Borrowed(shown))),
+        "a preset's copied title becomes the preset it came from, a view's own title is dropped, and the user's title is kept"
+    );
+
+    let written = serde_json::to_string(&crate::document::Stored(loaded.clone())).unwrap();
+    for ours in ["\"Army\"", "\"Default\"", "\"Division race\"", "\"BARS\""] {
+        assert!(!written.contains(ours), "{ours} is not written back: {written}");
+    }
+    let crate::document::Stored(again) = serde_json::from_str::<crate::document::Stored<crate::layout::PagesDocument>>(&written).unwrap();
+    assert_eq!(again, *loaded, "the user's own names round-trip through a save");
 }
 
 #[test]
@@ -748,16 +842,42 @@ fn a_drill_added_as_a_widget_takes_the_first_free_slot_keeps_its_root_and_reload
     let source = pages.placements()[0].clone();
     let before = pages.placements().to_vec();
     let root = vec!["r:land".to_owned(), "r:land\u{1f}heavy".to_owned(), "n:Heavy Tank".to_owned()];
-    assert!(matches!(pages.step(PagesEvent::AddRooted { source: source.id, root: root.clone(), title: "Heavy Tank Spending".into() }).effects()[..], [PagesEffect::Save(_)]));
+    assert!(matches!(pages.step(PagesEvent::AddRooted { source: source.id, root: root.clone() }).effects()[..], [PagesEffect::Save(_)]));
     let added = pages.placements().iter().find(|p| !p.root.is_empty()).expect("the drilled widget").clone();
     assert_ne!(added.id, source.id);
-    assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.as_deref(), added.root.clone()), (source.view.clone(), source.options.clone(), source.time, Some("Heavy Tank Spending"), root.clone()), "same view, options and time, the drilled title, rooted at the drilled part");
+    assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.as_deref(), added.root.clone()), (source.view.clone(), source.options.clone(), source.time, None, root.clone()), "same view, options and time, no title of ours, rooted at the drilled part");
+    let derived = format!("{} \u{203a} Heavy Tank", catalogue().view(&source.view).unwrap().title);
+    assert_eq!((&*pages.title(&added), pages.catalogue().named_title(&added).as_deref()), (derived.as_str(), Some(derived.as_str())), "its title is the view's and the drilled part's recorded name, looked up where shown");
+    let purpose = |kind: &str| Placement { root: vec![format!("y:{kind}"), "p:new".to_owned(), format!("n:{kind}"), "n:New Production".to_owned()], ..added.clone() };
+    let (medium, light) = (purpose("Medium Tank"), purpose("Light Tank"));
+    assert_eq!((&*pages.title(&medium), &*pages.title(&light)), (format!("{} \u{203a} Medium Tank \u{203a} New Production", catalogue().view(&source.view).unwrap().title).as_str(), format!("{} \u{203a} Light Tank \u{203a} New Production", catalogue().view(&source.view).unwrap().title).as_str()), "one purpose drilled under two types keeps each type in its title");
     let size = catalogue().default_cell(&source.view).unwrap();
     assert_eq!(added.cell, layout::first_free(&before, size.w, size.h), "the view's default size, in the first free slot, as every add");
     assert!(pages.placements().iter().find(|p| p.id == source.id).is_some_and(|p| p.root.is_empty()), "the source stays as it was");
     let written = serde_json::to_string(&Stored(pages.document().clone())).unwrap();
+    assert!(!written.contains(&derived), "the derived title is not saved: {written}");
     let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
     assert_eq!(read.shown().layout().placements.iter().find(|p| p.id == added.id).map(|p| p.root.clone()), Some(root), "the root is saved by part ids and read back as it was");
+    let mut saved = read;
+    let rooted = saved.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements).find(|p| p.id == added.id).unwrap();
+    rooted.title = Some(derived.clone());
+    let mut older = rooted.clone();
+    older.id = PlacementId(added.id.0 + 100);
+    older.title = Some("Heavy Tank Spending".into());
+    let layout = saved.pages.iter_mut().find(|page| page.id == saved.shown).unwrap().layout_mut();
+    layout.placements = layout::add(std::mem::take(&mut layout.placements), older.clone());
+    let reloaded = Pages::new(catalogue(), Some(saved));
+    let shown = |id: PlacementId| reloaded.placement(id).map(|p| (p.title.as_deref(), reloaded.title(p).into_owned()));
+    assert_eq!(shown(added.id), Some((None, derived)), "a saved title equal to the derived one is dropped on load and still shows");
+    assert_eq!(shown(older.id), Some((Some("Heavy Tank Spending"), "Heavy Tank Spending".to_owned())), "an older saved drill title is kept and shows as before");
+
+    let drawn = Placement { time: crate::layout::TimeMode::Pin(900), title: Some("Germany".into()), ..source.clone() };
+    let before = pages.placements().to_vec();
+    assert!(pages.step(PagesEvent::AddDrawn(Box::new(drawn.clone()))).applied());
+    let added = pages.placements().iter().find(|p| !before.iter().any(|was| was.id == p.id)).expect("the drawn view is added").clone();
+    assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.clone(), added.root.clone()), (drawn.view.clone(), drawn.options.clone(), drawn.time, drawn.title, drawn.root), "a drill drawn by another view is added as that view, with its options and hour");
+    assert_eq!(added.cell, layout::first_free(&before, size.w, size.h), "in the first free slot at the view's default size");
+    assert_eq!(pages.placements().iter().find(|p| p.id == source.id), Some(&source), "the source stays as it was");
 }
 
 #[test]
@@ -784,4 +904,19 @@ fn a_flow_measure_counted_as_a_total_offers_whole_campaign_and_ranges_and_a_rate
     assert_eq!(back.time, TimeMode::Pin(40), "a rate-only measure keeps the range's end as a pinned date");
     let whole = catalogue.changed(&totalled, Change::Time(TimeMode::Campaign)).unwrap();
     assert_eq!(catalogue.changed(&whole, Change::Option("measure".into(), OptionValue::Choice("units".into()))).unwrap().time, TimeMode::Follow, "and Whole Campaign becomes Live");
+}
+
+#[test]
+fn a_saved_factory_spending_equipment_choice_opens_as_its_scope() {
+    let scope = OptionEntry { name: "scope".into(), label: "Scope".into(), kind: OptionKind::Choice { choices: vec!["all".into(), "land".into(), "air".into()], default: "all".into() }, single_country: false, when: None };
+    let kind = "military-factory-spending";
+    let entry = ViewEntry { totals: None, view: view(kind), title: "Military Factory Spending".into(), category: "Production".into(), least_rows: 4, size: Size { w: tw(6), h: 8 }, options: vec![scope], times: vec![TimeKind::Follow], map: false };
+    let catalogue = Catalogue { views: vec![entry], presets: Vec::new(), pages: vec![DefaultPage { id: PageId("p".into()), label: "P".into(), views: vec![(view(kind), twelfths(0, 0, 6, 8))] }], ..Catalogue::default() };
+    let mut doc = catalogue.document();
+    let saved = &mut doc.pages[0].layouts[0].placements[0];
+    saved.options.remove("scope");
+    saved.options.insert("equipment".into(), OptionValue::Choice("air".into()));
+    let pages = Pages::new(catalogue, Some(doc));
+    let options = &pages.placements()[0].options;
+    assert_eq!((options.get("scope"), options.get("equipment")), (Some(&OptionValue::Choice("air".into())), None), "a layout saved before Equipment became Scope keeps its air choice");
 }

@@ -2,6 +2,7 @@ pub mod advisor_modifiers;
 pub mod balance_of_power_view;
 pub mod command_power;
 pub mod command_power_view;
+pub mod country_leaders;
 pub mod elections;
 pub mod exiles;
 pub mod government_changes;
@@ -18,7 +19,7 @@ pub mod stability;
 pub mod stability_markers;
 pub mod stability_view;
 pub mod stability_names;
-pub mod detail;
+pub mod stability_parts;
 pub mod ideas;
 pub mod national_spirits;
 pub mod idea_timelines;
@@ -37,9 +38,11 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&parties::DATASET),
     dataset::Registration::Stream(&government_changes::DATASET),
     dataset::Registration::Stream(&ruling_parties::DATASET),
+    dataset::Registration::Chain(&country_leaders::DATASET),
     dataset::Registration::Chain(&power_balance::DATASET),
     dataset::Registration::Chain(&power_spending::DATASET),
     dataset::Registration::Stream(&stability::DATASET),
+    dataset::Registration::Chain(&stability_parts::DATASET),
     dataset::Registration::Chain(&focus::DATASET),
     dataset::Registration::Stream(&ideas::DATASET),
     dataset::Registration::Chain(&ideas::NAMES_DATASET),
@@ -54,6 +57,7 @@ pub static DATASETS: &[dataset::Registration] = &[
 pub static VIEWS: &[&views::View] = &[
     &command_power_view::DEFAULT,
     &stability_view::DEFAULT,
+    &stability_view::FACTORS,
     &ruling_party_view::DEFAULT,
     &balance_of_power_view::DEFAULT,
     &next_elections::DEFAULT,

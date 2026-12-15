@@ -129,12 +129,12 @@ fn missing_details_sets_na_and_not_recorded_tooltips() {
     let size_el = find_direct(root, "top_left_window/size_icon_window/size").unwrap();
     assert_eq!(
         instance.control(root, size_el).unwrap().text.as_deref(),
-        Some("\u{2014}")
+        Some("")
     );
     let points_el = find_direct(root, "top_left_window/points").unwrap();
     assert_eq!(
         instance.control(root, points_el).unwrap().text.as_deref(),
-        Some("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS \u{2014}")
+        Some("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS")
     );
     let policy_text_el =
         find_direct(root, "open_policies_window/click_to_open_policies_text").unwrap();
@@ -144,11 +144,11 @@ fn missing_details_sets_na_and_not_recorded_tooltips() {
             .unwrap()
             .text
             .as_deref(),
-        Some("\u{2014}")
+        Some("")
     );
     let size_icon = find_direct(root, "top_left_window/size_icon_window/size_icon").unwrap();
     let tip = tooltips.get(&size_icon.path).expect("missing details tooltip");
-    assert_eq!((tip.title.as_str(), tip.body.as_deref()), (crate::DASH, None));
+    assert_eq!((tip.title.as_str(), tip.body.as_deref()), (crate::BLANK_VALUE, None));
     assert!(tip.missing.iter().any(|why| why.contains("table omitted in older format")));
 }
 
@@ -182,7 +182,8 @@ fn unread_scripted_text() -> Result<Arc<ScriptedContent>, String> {
 }
 
 fn spelled_tokens() -> Vec<LexicalTokenRow> {
-    [(10, "synthetic_policy"), (20, "synthetic_first"), (30, "synthetic_third")]
+    let unselected = engine_executable::fixed_tokens::FixedToken::Unselected.id();
+    [(10, "synthetic_policy"), (20, "synthetic_first"), (30, "synthetic_third"), (unselected, "undefined")]
         .into_iter()
         .map(|(token, literal)| LexicalTokenRow {
             token,
@@ -210,8 +211,17 @@ fn unspelled_tokens_keep_their_identity_and_queue_position() {
     assert_eq!(details.queued[2], Spelled::Text("synthetic_third".to_owned()));
     assert!(matches!(details.allowed_policies[1], Spelled::Unspelled { token: 88, .. }));
 
-    row.state.policy = UNSELECTED_POLICY;
+    let unselected = engine_executable::fixed_tokens::FixedToken::Unselected;
+    row.state.policy = unselected.id();
     assert_eq!(extract_details(&row, &lexical).policy, None);
+    let mut renamed = rows.clone();
+    renamed.retain(|row| row.token != unselected.id());
+    renamed.push(LexicalTokenRow { token: unselected.id(), literal: b"none".to_vec() });
+    let renamed: Result<&[LexicalTokenRow], String> = Ok(&renamed);
+    assert!(matches!(
+        extract_details(&row, &renamed).policy,
+        Some(Spelled::Unspelled { reason, .. }) if reason == unselected.mismatch()
+    ));
 
     let unread: Result<&[LexicalTokenRow], String> = Err("truncated".to_owned());
     let details = extract_details(&row, &unread);

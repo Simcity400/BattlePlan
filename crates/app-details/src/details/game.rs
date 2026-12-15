@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use app_state::details::{DetailId, Details, Fit, Window};
+use app_state::details::{Area, DetailId, Details, Fit, Window};
 use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{FamilyStyles, Tokens};
@@ -15,11 +15,6 @@ use super::Spec;
 use app_base::draw_pass::PixelClip;
 use viewer::embed::reader_frames::Frames;
 
-pub const HEADER: f32 = app_state::details::HEADER;
-pub const FOLLOW: &str = "Follow";
-pub const FOLLOW_NAME: &str = "Follow Playback";
-pub const FOLLOWING: &str = "following playback";
-pub const PAUSED: &str = "held at its date";
 pub const READING: &str = crate::missing::BUSY;
 pub const WINDOW: &str = "Game Window";
 pub const NO_FOLDERS: &str = "Choose the game and user folders in Settings: a game window draws with the installed game's art.";
@@ -33,6 +28,7 @@ pub type Read = fn(&Reading<'_>, &AtomicBool) -> Result<Facts, GameWindowError>;
 pub struct Reading<'a> {
     pub asked: &'a Asked,
     pub frames: Option<&'a Arc<Frames>>,
+    pub definitions: Option<&'a Arc<dataset::definitions::Definitions>>,
 }
 
 pub struct Kind {
@@ -61,7 +57,8 @@ fn template_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts,
     let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
     let row = native_land::template_view::TemplateShown::of(&reading.asked.subject).ok_or_else(|| GameWindowError::refused(NO_TEMPLATE))?;
     let shown = games::division_designer::Shown { template: row.template, hour: row.hour, stats: row.stats };
-    Ok(Facts::new(reading.asked.clone(), None, games::division_designer::Read { frames: games::facts::Reads(Arc::clone(frames)), shown }, Vec::new()))
+    let definitions = games::division_designer::Defs(reading.definitions.cloned());
+    Ok(Facts::new(reading.asked.clone(), None, games::division_designer::Read { frames: games::facts::Reads(Arc::clone(frames)), shown, definitions }, Vec::new()))
 }
 
 fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
@@ -74,6 +71,7 @@ fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, Ga
         picture: row.picture,
         stand_in: dataset::art::EVENT_UNKNOWN.to_owned(),
         options: row.options,
+        options_note: row.options_note,
         seen: row.seen,
     };
     Ok(Facts::new(reading.asked.clone(), None, shown, Vec::new()))
@@ -85,7 +83,7 @@ fn through_reader(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, 
 }
 
 pub const fn spec_of(endpoint: &'static str, size: (f32, f32)) -> Spec {
-    Spec { endpoint, size, fit: Fit::Centred, pauses: false, facts: false }
+    Spec { endpoint, size, fit: Fit::Centred, pauses: false }
 }
 
 pub fn kind(endpoint: &str) -> Option<&'static Kind> {
@@ -102,21 +100,15 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
-    Title,
     Close,
-    Follow,
     Body,
-    Notes,
     Region(usize),
 }
 
 pub fn key(hit: Hit) -> Key {
     match hit {
-        Hit::Title => Key::of("game title"),
         Hit::Close => Key::of("game close"),
-        Hit::Follow => Key::of("game follow"),
         Hit::Body => Key::of("game body"),
-        Hit::Notes => Key::of("game notes"),
         Hit::Region(at) => Key::of(("game region", at)),
     }
 }
@@ -240,6 +232,7 @@ pub enum Step {
     Compose(Job),
     Close(DetailId),
     Move { id: DetailId, dx: f32, dy: f32 },
+    Resize { id: DetailId, rect: Area },
 }
 
 pub struct Shown {
@@ -258,7 +251,6 @@ struct Thumb {
 
 pub struct Held {
     subject: String,
-    pub follow: bool,
     target_hour: i32,
     view: View,
     epoch: u64,
@@ -291,7 +283,6 @@ impl Held {
     fn new(subject: String, hour: i32) -> Self {
         Self {
             subject,
-            follow: false,
             target_hour: hour,
             view: View::default(),
             epoch: 0,
@@ -348,29 +339,20 @@ impl Held {
         self.drawn = None;
     }
 
-    pub fn follow_to(&mut self, hour: Option<i32>) -> bool {
-        match hour {
-            Some(hour) if self.follow && hour != self.target_hour => {
-                self.target_hour = hour;
-                true
-            }
-            _ => false,
-        }
+    pub fn own_close(&self) -> bool {
+        !self.regions().iter().any(|region| region.close)
     }
 
-    pub fn toggle_follow(&mut self, campaign: Option<i32>) {
-        self.follow = !self.follow;
-        if self.follow {
-            self.follow_to(campaign);
-        } else {
-            self.target_hour = self.hour();
-            if let Some((_, hour, _, cancel)) = &self.asked
-                && *hour != self.target_hour
-            {
-                cancel.store(true, Ordering::SeqCst);
-            }
+    pub fn drags(&self, hit: Hit) -> bool {
+        match hit {
+            Hit::Body => true,
+            Hit::Region(at) => self.regions().get(at).is_some_and(|region| match control(region) {
+                None | Some(Control::Note) => true,
+                Some(Control::Scroll(_)) => false,
+                Some(Control::Close | Control::View(_)) => region.disabled,
+            }),
+            Hit::Close => false,
         }
-        self.drawn = None;
     }
 
     pub fn scroll_to(&mut self, list: &str, position: f32) -> bool {
@@ -407,13 +389,9 @@ impl Held {
         true
     }
 
-    pub fn press(&mut self, hit: Hit, campaign: Option<i32>, at: Option<[f32; 2]>) -> Press {
+    pub fn press(&mut self, hit: Hit, at: Option<[f32; 2]>) -> Press {
         match hit {
             Hit::Close => Press::Close,
-            Hit::Follow => {
-                self.toggle_follow(campaign);
-                Press::Changed
-            }
             Hit::Region(index) => {
                 let Some(region) = self.regions().get(index).cloned() else { return Press::Nothing };
                 if region.disabled {
@@ -448,7 +426,7 @@ impl Held {
                     Some(Control::Note) | None => Press::Nothing,
                 }
             }
-            Hit::Title | Hit::Body | Hit::Notes => Press::Nothing,
+            Hit::Body => Press::Nothing,
         }
     }
 
@@ -504,8 +482,9 @@ impl Held {
     }
 
     pub fn focus_order(&self) -> Vec<Hit> {
-        let mut order = vec![Hit::Close, Hit::Follow];
-        order.extend(self.regions().iter().enumerate().filter(|(_, region)| actionable(region) && !matches!(control(region), Some(Control::Close))).map(|(at, _)| Hit::Region(at)));
+        let own = self.own_close();
+        let mut order = if own { vec![Hit::Close] } else { Vec::new() };
+        order.extend(self.regions().iter().enumerate().filter(|(_, region)| actionable(region) && !(own && region.close)).map(|(at, _)| Hit::Region(at)));
         order
     }
 
@@ -568,6 +547,13 @@ impl Held {
 pub fn panel_origin(body: Rect, logical: [u32; 2], scale: f32) -> [f32; 2] {
     let width = logical[0] as f32 * scale;
     [(body.x0 + ((body.width() - width) / 2.0).max(0.0)).round(), body.y0.round()]
+}
+
+pub fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Option<Area> {
+    let [w, h] = logical.map(|side| side.max(1) as f32);
+    let shrink = viewport.map_or(1.0, |view| (view.w / w).min(view.h / h)).min(1.0);
+    let (w, h) = ((w * shrink).floor().max(1.0), (h * shrink).floor().max(1.0));
+    ((rect.w - w).abs() >= 1.0 || (rect.h - h).abs() >= 1.0).then(|| Area { x: (rect.x + (rect.w - w) / 2.0).round(), y: (rect.y + (rect.h - h) / 2.0).round(), w, h })
 }
 
 pub fn fit(logical: [u32; 2], body: Rect, ppp: f32) -> f32 {
@@ -666,7 +652,7 @@ impl Games {
         Arc::clone(&self.art)
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, campaign: Option<i32>, ppp: f32, shown: Option<(&str, &str, u64)>, frames: Option<&dyn Fn() -> Arc<Frames>>) -> Vec<Step> {
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, ppp: f32, shown: Option<(&str, &str, u64)>, frames: Option<&dyn Fn() -> Arc<Frames>>) -> Vec<Step> {
         let mut steps = Vec::new();
         let open: Vec<&Window> = details.windows().iter().filter(|window| self.kind(&window.endpoint).is_some()).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
@@ -689,13 +675,17 @@ impl Games {
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
             let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
-            if held.frames.is_none()
+            if window.endpoint != EVENT && held.target_hour != window.hour {
+                held.target_hour = window.hour;
+                held.drawn = None;
+            }
+            if window.endpoint != EVENT && held.frames.is_none()
                 && let Some(made) = frames
             {
                 held.frames = Some(made());
             }
-            if held.follow_to(campaign) {
-                held.drawn = None;
+            if let Some(rect) = held.shown.as_ref().and_then(|shown| snug(shown.composition.logical_size, window.rect, details.viewport())) {
+                steps.push(Step::Resize { id: window.id, rect });
             }
             let scale = held.shown.as_ref().zip(held.body()).map_or(ppp, |(shown, body)| fit(shown.composition.logical_size, body, ppp));
             let Some((epoch, hour, scale)) = held.wanted(scale) else { continue };
@@ -754,7 +744,7 @@ impl Games {
             Err(GameWindowError::Refused(why)) => {
                 crate::missing::met("Game Window", &why, Some(reply.hour));
                 held.shown = None;
-                held.note = Some(crate::missing::NOT_RECORDED.to_owned());
+                held.note = Some(crate::missing::BLANK_VALUE.to_owned());
             }
             Err(why) => {
                 held.shown = None;
@@ -790,6 +780,9 @@ impl Games {
         self.viewport = Some(viewport);
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
+            if window.endpoint == EVENT && held.answered.is_none() {
+                continue;
+            }
             let rect = super::host::pixels(window.rect, ppp);
             let mut placed = |slot: &mut Option<WidgetId>| -> Result<WidgetId, String> {
                 match *slot {
@@ -814,7 +807,7 @@ impl Games {
             if held.drawn == Some(stamp) {
                 continue;
             }
-            let look = Look { title: &window.title, held, ppp, tokens, styles, text };
+            let look = Look { title: &window.title, held, tokens, styles, text };
             let (back, overlay, laid) = lay(&look, (rect.width(), rect.height()));
             held.scene.reconcile(back, Fades::NONE);
             renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
@@ -847,7 +840,7 @@ impl Games {
 
     pub fn hit_of(&self, id: DetailId, key: Key) -> Option<Hit> {
         let held = self.held.get(&id)?;
-        [Hit::Title, Hit::Close, Hit::Follow, Hit::Body, Hit::Notes]
+        [Hit::Close, Hit::Body]
             .into_iter()
             .find(|hit| self::key(*hit) == key)
             .or_else(|| held.regions().iter().position(|region| region_key(region) == key).map(Hit::Region))
@@ -976,7 +969,6 @@ fn stamp(window: &Window, held: &Held, rect: Rect, revision: u64, ppp: f32) -> u
     window.title.hash(&mut hasher);
     [rect.width().to_bits(), rect.height().to_bits(), ppp.to_bits()].hash(&mut hasher);
     revision.hash(&mut hasher);
-    held.follow.hash(&mut hasher);
     held.hour().hash(&mut hasher);
     held.focus.map(key).map(|key| key.0).hash(&mut hasher);
     held.hover.hash(&mut hasher);
@@ -988,7 +980,6 @@ fn stamp(window: &Window, held: &Held, rect: Rect, revision: u64, ppp: f32) -> u
 pub struct Look<'a> {
     pub title: &'a str,
     pub held: &'a Held,
-    pub ppp: f32,
     pub tokens: &'a Tokens,
     pub styles: &'a FamilyStyles,
     pub text: &'a dyn TextMeasure,
@@ -1001,14 +992,14 @@ pub fn hour_text(hour: i32) -> String {
 pub fn tooltip_line(region: &GameWindowRegion) -> Option<String> {
     let tip = region.tooltip.as_ref()?;
     let parts: Vec<&str> = [Some(tip.title.as_str()), tip.body.as_deref(), tip.detail.as_deref()].into_iter().flatten().filter(|part| !part.trim().is_empty()).collect();
-    (!parts.is_empty()).then(|| parts.join(" — "))
+    (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
 pub fn region_name(region: &GameWindowRegion, title: &str) -> String {
     match control(region) {
         Some(Control::Close) => format!("Close {title}"),
         Some(Control::Scroll(_)) if region.tooltip.is_none() => LIST.to_owned(),
-        Some(Control::View(view)) if region.tooltip.is_none() => view,
+        Some(Control::View(view)) if region.tooltip.is_none() => region.label.clone().unwrap_or(view),
         _ => region.tooltip.as_ref().map_or_else(|| region.path.clone(), |tip| tip.title.clone()),
     }
 }
@@ -1070,6 +1061,7 @@ pub struct Inputs {
     pub cache: PathBuf,
     pub service: Arc<Service>,
     pub art: Arc<Mutex<Option<(ArtKey, Arc<Art>)>>>,
+    pub definitions: Option<Arc<dataset::definitions::Definitions>>,
 }
 
 fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> {
@@ -1101,7 +1093,7 @@ pub fn run(job: &Job, inputs: &Inputs, kind: &Kind) -> Result<Arc<Composition>, 
         return Err(GameWindowError::Cancelled);
     }
     let art = resolve_art(job, inputs)?;
-    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref() };
+    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref(), definitions: inputs.definitions.as_ref() };
     let facts = (kind.read)(&reading, &job.cancel)?;
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
@@ -1118,7 +1110,7 @@ mod tests {
     use viewer::game_windows::{GameWindowTooltip, RegionAlphaMask};
 
     fn region(path: &str, rect: [f32; 4]) -> GameWindowRegion {
-        GameWindowRegion { path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: None, alpha_mask: None, scroll: None }
+        GameWindowRegion { label: None, path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: None, alpha_mask: None, scroll: None }
     }
 
     fn list(path: &str, control: GameWindowScrollControl, position: f32) -> GameWindowScroll {
@@ -1198,6 +1190,7 @@ mod tests {
             parent: None,
             pauses: false,
             playing: false,
+            clock: Default::default(),
         }
     }
 
@@ -1232,7 +1225,7 @@ mod tests {
             assert!(kind(endpoint).is_some() && crate::details::spec(endpoint).is_some(), "{endpoint} is registered");
         }
         let asked = Asked { kind: DESIGNER.to_owned(), subject: "design:7".to_owned(), recording: "campaign".to_owned(), revision: "rev-1".to_owned(), branch: 1, hour: 10 };
-        let reading = Reading { asked: &asked, frames: None };
+        let reading = Reading { asked: &asked, frames: None, definitions: None };
         for endpoint in [DESIGNER, ORGANISATION, DIVISION] {
             let read = (kind(endpoint).unwrap().read)(&reading, &AtomicBool::new(false));
             assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");
@@ -1246,10 +1239,11 @@ mod tests {
             description: Err("The window's description was not recorded".to_owned()),
             picture: Ok("GFX_report_event_generic_factory".to_owned()),
             options: vec![(Ok("Hold the line".to_owned()), false), (Ok("Fall back".to_owned()), true)],
+            options_note: None,
             seen: Vec::new(),
         };
         let asked_row = Asked { kind: EVENT.to_owned(), subject: row.subject(), ..asked.clone() };
-        let facts = (kind(EVENT).unwrap().read)(&Reading { asked: &asked_row, frames: None }, &AtomicBool::new(false)).expect("an event window draws its row's own content without the reader");
+        let facts = (kind(EVENT).unwrap().read)(&Reading { asked: &asked_row, frames: None, definitions: None }, &AtomicBool::new(false)).expect("an event window draws its row's own content without the reader");
         let shown = facts.get::<games::event_window::Shown>().expect("the event window's facts");
         assert_eq!((shown.offered, &shown.title, &shown.description, &shown.picture, &shown.options), (row.offered, &row.title, &row.description, &row.picture, &row.options), "the row's content, missing parts and chosen option arrive unchanged");
         assert!(Held::new("design:7".to_owned(), 10).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
@@ -1266,41 +1260,6 @@ mod tests {
     }
 
     #[test]
-    fn follow_moves_the_window_with_playback_and_pause_holds_its_date() {
-        let mut held = Held::new("design:1".to_owned(), 10);
-        assert!(!held.follow, "a game window opens held at the clicked date, as the old one did");
-        assert!(!held.follow_to(Some(40)));
-        assert_eq!(held.hour(), 10);
-        held.toggle_follow(Some(40));
-        assert!(held.follow);
-        assert_eq!(held.hour(), 40, "following jumps to the campaign's hour");
-        assert!(held.follow_to(Some(41)));
-        assert_eq!(held.hour(), 41);
-        held.toggle_follow(Some(50));
-        assert!(!held.follow);
-        assert!(!held.follow_to(Some(60)));
-        assert_eq!(held.hour(), 41, "pause holds the date it was showing");
-
-        let id = DetailId(1);
-        let mut games = Games::with_kinds(KINDS);
-        held.toggle_follow(Some(70));
-        held.asked = Some((0, 70, 1.0, Arc::new(AtomicBool::new(false))));
-        games.held.insert(id, held);
-        let reply = |hour| Reply { id, epoch: 0, hour, scale: 1.0, result: Err(GameWindowError::failed(format!("Hour {hour}"))) };
-        assert!(games.composed(reply(70)));
-        let held = games.get_mut(id).unwrap();
-        assert!(held.follow_to(Some(71)));
-        held.asked = Some((0, 71, 1.0, Arc::new(AtomicBool::new(false))));
-        assert!(held.follow_to(Some(72)));
-        held.toggle_follow(Some(72));
-        assert_eq!(held.hour(), 70, "pausing holds the last answer while playback runs ahead");
-        assert!(games.composed(reply(71)));
-        let held = games.get(id).unwrap();
-        assert_eq!(held.note(), Some("Hour 70"), "a late reply cannot replace the held answer");
-        assert_eq!(held.wanted(1.0), None, "the held answer needs no further request");
-    }
-
-    #[test]
     fn a_reply_for_a_replaced_view_is_rejected_and_the_newest_is_asked_for() {
         let id = DetailId(1);
         let mut held = Held::new("design:1".to_owned(), 10);
@@ -1313,7 +1272,7 @@ mod tests {
         let unheld = Arc::new(unheld::Unheld::default());
         let _entered = unheld.enter();
         assert!(games.composed(reply(0, "Hour 10 is not recorded on this branch")));
-        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::NOT_RECORDED), "a refused window says its data is missing");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::BLANK_VALUE), "a refused window shows a dash");
         assert_eq!(
             unheld.groups(),
             [unheld::Group { cause: None, reason: "Hour 10 is not recorded on this branch".into(), data: vec![("Game Window".into(), Some(10))] }],
@@ -1327,7 +1286,7 @@ mod tests {
         held.asked = Some((1, 10, 1.0, Arc::new(AtomicBool::new(false))));
         assert!(held.show_view("traits"));
         assert!(games.composed(reply(1, "a reply for the policy tab")));
-        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::NOT_RECORDED), "a reply for a replaced tab is rejected");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::BLANK_VALUE), "a reply for a replaced tab is rejected");
         assert_eq!(games.get(id).unwrap().wanted(1.0), Some((2, 10, 1.0)), "and the newest view is asked for");
         assert_eq!(unheld.len(), 1, "a rejected reply names nothing: {:?}", unheld.groups());
     }
@@ -1344,5 +1303,9 @@ mod tests {
         assert!(!covers(&button, [(ox - 1.0 - ox) / scale, (drawn[1] - oy) / scale]));
         assert!(fit([2000, 300], body, scale) < scale, "a game window wider than its body is drawn smaller, never cut");
         assert_eq!(fit([400, 300], body, scale), scale);
+        let opened = Area::new(100.0, 100.0, 620.0, 660.0);
+        assert_eq!(snug([580, 370], opened, Some(Area::new(0.0, 0.0, 1440.0, 900.0))), Some(Area::new(120.0, 245.0, 580.0, 370.0)), "the window shrinks to its game window about its centre");
+        assert_eq!(snug([580, 370], Area::new(120.0, 245.0, 580.0, 370.0), None), None, "a window already the game window's size is left where it was dragged");
+        assert_eq!(snug([1000, 800], opened, Some(Area::new(0.0, 0.0, 800.0, 400.0))), Some(Area::new(160.0, 230.0, 500.0, 400.0)), "a game window larger than the view keeps its shape and fits");
     }
 }

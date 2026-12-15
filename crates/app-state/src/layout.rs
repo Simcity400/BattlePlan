@@ -1,8 +1,9 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::document::Document;
+use crate::document::{Document, Stored};
 use crate::machine::Refusal;
 use crate::session::Role;
 use crate::widget_defaults::{bound, Key};
@@ -64,6 +65,7 @@ pub enum OptionValue {
     Countries(Vec<String>),
     Row(Option<String>),
     Rows(Vec<String>),
+    Text(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,7 +176,10 @@ pub struct Placement {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub aside: BTreeMap<String, OptionValue>,
     pub cell: Cell,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<PresetId>,
     pub zoom: u16,
     pub countries: Countries,
     pub time: TimeMode,
@@ -190,7 +195,8 @@ pub struct Placement {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
     pub id: LayoutId,
-    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub placements: Vec<Placement>,
     #[serde(default, skip_serializing_if = "crate::compare::Alignment::is_calendar")]
     pub alignment: crate::compare::Alignment,
@@ -199,7 +205,8 @@ pub struct Layout {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page {
     pub id: PageId,
-    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub layouts: Vec<Layout>,
     pub current: LayoutId,
 }
@@ -223,6 +230,7 @@ pub enum OptionKind {
     Row { unset: Unset },
     Rows { unset: Unset },
     Keys,
+    Text { max: u16 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -304,6 +312,8 @@ pub struct PresetEntry {
     pub title: String,
     pub category: String,
     pub options: BTreeMap<String, OptionValue>,
+    #[serde(default)]
+    pub recorded: bool,
 }
 
 impl PresetEntry {
@@ -391,6 +401,7 @@ impl OptionKind {
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row { .. } => OptionValue::Row(None),
             OptionKind::Rows { .. } | OptionKind::Keys => OptionValue::Rows(Vec::new()),
+            OptionKind::Text { .. } => OptionValue::Text(String::new()),
         }
     }
 
@@ -406,6 +417,7 @@ impl OptionKind {
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
             (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
             (OptionKind::Rows { .. } | OptionKind::Keys, OptionValue::Rows(keys)) => keys.iter().all(tag),
+            (OptionKind::Text { max }, OptionValue::Text(text)) => text.chars().count() <= usize::from(*max),
             _ => false,
         }
     }
@@ -440,9 +452,9 @@ impl Catalogue {
         for (name, value) in &preset.options {
             placement.options.insert(name.clone(), value.clone());
         }
-        let title = preset.title.trim();
-        if !title.is_empty() {
-            placement.title = Some(title.to_owned());
+        placement.preset = Some(preset.id.clone());
+        if preset.recorded {
+            placement.title = Some(preset.title.clone());
         }
         Some(placement)
     }
@@ -466,6 +478,7 @@ impl Catalogue {
             root: Vec::new(),
             cell: cell.or_else(|| self.default_cell(view))?,
             title: None,
+            preset: None,
             zoom: 100,
             countries: Countries::Follow,
             time: match entry.times.first() {
@@ -478,6 +491,21 @@ impl Catalogue {
         })
     }
 
+    pub fn reset_target(&self, current: &Placement) -> Option<Placement> {
+        let mut target = self.placement(&current.view, current.id, Some(current.cell))?;
+        target.reads = current.reads;
+        target.root.clone_from(&current.root);
+        target.options.retain(|name, _| current.options.contains_key(name));
+        let held_default = |(name, value): (&String, &OptionValue)| {
+            self.views.iter().filter(|entry| entry.view.kind == current.view.kind).flat_map(|entry| &entry.options)
+                .any(|option| option.name == *name && bound(option).is_none() && option.kind.default_value() == *value)
+        };
+        if current.aside.iter().all(held_default) {
+            target.aside.clone_from(&current.aside);
+        }
+        Some(target)
+    }
+
     pub fn defaults(&self, page: &PageId) -> Vec<Placement> {
         let Some(defaults) = self.pages.iter().find(|default| default.id == *page) else { return Vec::new() };
         let placements = defaults.views.iter().enumerate().filter_map(|(at, (view, cell))| self.placement(view, PlacementId(at as u32 + 1), Some(*cell))).map(|placement| self.fitted(placement)).collect();
@@ -486,9 +514,9 @@ impl Catalogue {
 
     pub fn document(&self) -> PagesDocument {
         let pages: Vec<Page> = if self.pages.is_empty() {
-            vec![blank(PageId("page-1".into()), NEW_PAGE.into())]
+            vec![blank(PageId("page-1".into()))]
         } else {
-            self.pages.iter().map(|default| blank(default.id.clone(), default.label.clone()).with(self.defaults(&default.id))).collect()
+            self.pages.iter().map(|default| blank(default.id.clone()).with(self.defaults(&default.id))).collect()
         };
         PagesDocument { shown: pages[0].id.clone(), pages }
     }
@@ -688,7 +716,7 @@ impl Catalogue {
                 }
                 next.time = time;
             }
-            Change::Title(title) => next.title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty()),
+            Change::Title(title) => next.title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty() && *title != self.built_in_title(&next)),
             Change::Zoom(zoom) => next.zoom = zoom,
             Change::Reads(reads) => next.reads = reads,
             Change::Table(table) => {
@@ -705,6 +733,7 @@ impl Catalogue {
                 }
                 let followed: Vec<String> = self.view(&next.view).map(|entry| entry.options.iter().filter(|option| bound(option).is_some() && !settings.options.contains_key(&option.name)).map(|option| option.name.clone()).collect()).unwrap_or_default();
                 let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value)).chain(followed.into_iter().map(Change::UseDefault));
+                next.preset = settings.preset;
                 let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Table(*settings.table), Change::Folded(settings.folded)];
                 for change in options.chain(fields) {
                     let changed = self.one_change(&next, change)?;
@@ -719,8 +748,81 @@ impl Catalogue {
     }
 }
 
-fn blank(id: PageId, label: String) -> Page {
-    Page { id, label, layouts: vec![Layout { id: LayoutId(1), name: DEFAULT_LAYOUT.into(), placements: Vec::new(), alignment: crate::compare::Alignment::Calendar }], current: LayoutId(1) }
+fn blank(id: PageId) -> Page {
+    Page { id, label: None, layouts: vec![Layout { id: LayoutId(1), name: None, placements: Vec::new(), alignment: crate::compare::Alignment::Calendar }], current: LayoutId(1) }
+}
+
+impl Layout {
+    pub fn shown_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(DEFAULT_LAYOUT)
+    }
+}
+
+fn root_name(placement: &Placement) -> Option<String> {
+    let names: Vec<&str> = placement.root.iter().filter_map(|step| step.strip_prefix(widget_data::drill::LABEL)).collect();
+    (!names.is_empty()).then(|| names.join(widget_data::frame::PATH_STEP))
+}
+
+impl Catalogue {
+    pub fn built_in_label(&self, page: &PageId) -> &str {
+        self.pages.iter().find(|default| default.id == *page).map_or(NEW_PAGE, |default| default.label.as_str())
+    }
+
+    pub fn page_label<'a>(&'a self, page: &'a Page) -> &'a str {
+        page.label.as_deref().unwrap_or_else(|| self.built_in_label(&page.id))
+    }
+
+    pub fn own_label(&self, page: &PageId, label: &str) -> Option<String> {
+        let label = label.trim();
+        (!label.is_empty() && label != self.built_in_label(page)).then(|| label.to_owned())
+    }
+
+    fn preset_title(&self, placement: &Placement) -> Option<&str> {
+        placement.preset.as_ref().and_then(|id| self.preset(id)).filter(|preset| !preset.recorded).map(|preset| preset.title.as_str())
+    }
+
+    pub fn built_in_title<'a>(&'a self, placement: &'a Placement) -> Cow<'a, str> {
+        let base = self.preset_title(placement).or_else(|| self.view(&placement.view).map(|entry| entry.title.as_str())).unwrap_or(&placement.view.kind);
+        match root_name(placement) {
+            Some(name) => Cow::Owned(format!("{base}{}{name}", widget_data::frame::PATH_STEP)),
+            None => Cow::Borrowed(base),
+        }
+    }
+
+    pub fn named_title<'a>(&'a self, placement: &'a Placement) -> Option<Cow<'a, str>> {
+        match placement.title.as_deref() {
+            Some(title) => Some(Cow::Borrowed(title)),
+            None => (root_name(placement).is_some() || self.preset_title(placement).is_some()).then(|| self.built_in_title(placement)),
+        }
+    }
+
+    pub fn title<'a>(&'a self, placement: &'a Placement) -> Cow<'a, str> {
+        placement.title.as_deref().map_or_else(|| self.built_in_title(placement), Cow::Borrowed)
+    }
+
+    pub fn own_names(&self, document: &mut PagesDocument) {
+        for page in &mut document.pages {
+            if page.label.as_deref().is_some_and(|label| self.own_label(&page.id, label).is_none()) {
+                page.label = None;
+            }
+            for layout in &mut page.layouts {
+                if layout.name.as_deref() == Some(DEFAULT_LAYOUT) {
+                    layout.name = None;
+                }
+                for placement in &mut layout.placements {
+                    let Some(title) = placement.title.clone() else { continue };
+                    if placement.preset.is_none()
+                        && let Some(preset) = self.presets.iter().find(|preset| preset.title == title && preset.matches(placement))
+                    {
+                        placement.preset = Some(preset.id.clone());
+                    }
+                    if title == self.built_in_title(placement) {
+                        placement.title = None;
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Page {
@@ -757,9 +859,9 @@ impl PagesDocument {
         (1..).map(|n| format!("page-{n}")).find(|id| !taken.contains(id.as_str())).map(PageId).expect("some page number is free")
     }
 
-    pub fn add_page(&mut self, label: &str) -> PageId {
+    pub fn add_page(&mut self) -> PageId {
         let id = self.fresh_page();
-        self.pages.push(blank(id.clone(), label.into()));
+        self.pages.push(blank(id.clone()));
         id
     }
 }
@@ -802,8 +904,20 @@ impl Catalogue {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 2;
-    const CONVERTS: &'static [u32] = &[1];
+    const VERSION: u32 = 3;
+    const CONVERTS: &'static [u32] = &[1, 2];
+
+    fn read(bytes: &[u8]) -> serde_json::Result<Stored<Self>> {
+        serde_json::from_slice(bytes)
+    }
+
+    fn write(stored: &Stored<Self>, out: &mut dyn std::io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer_pretty(out, stored)
+    }
+
+    fn json(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(self)
+    }
 
     fn converted(mut document: serde_json::Value, from: u32) -> serde_json::Value {
         if from != 1 {
@@ -838,7 +952,7 @@ impl Document for PagesDocument {
             let mut layouts = BTreeSet::new();
             let mut names = BTreeSet::new();
             for layout in &page.layouts {
-                if !layouts.insert(layout.id) || !names.insert(layout.name.to_lowercase()) {
+                if !layouts.insert(layout.id) || !names.insert(layout.shown_name().to_lowercase()) {
                     return broken("two layouts on a page share an id or a name");
                 }
                 let mut placements = BTreeSet::new();

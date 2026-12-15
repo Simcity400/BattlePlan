@@ -160,7 +160,6 @@ impl Database {
         self.power_balance_categories.clear();
         self.notes = Vec::new();
         for decision in self.entries.values_mut() {
-            decision.cost = Vec::new();
             decision.days_remove = Vec::new();
             decision.highlight_conditions = Vec::new();
             decision.target_root_trigger = Vec::new();

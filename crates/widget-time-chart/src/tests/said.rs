@@ -161,11 +161,17 @@ fn said_as_drawn(kit: &Kit, m: &TimeChartModel, hour: i32) -> Result<(), String>
             let label = match (share, reading) {
                 (Some(share), _) => share,
                 (None, Some(v)) if m.spec().form != crate::Form::Share && !matches!(v, Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_)) => {
-                    format_value(&v, &m.spec().format, &FormatOptions { compact: true, ..FormatOptions::default() }).map_or_else(|_| want.drawn.clone(), |f| f.drawn)
+                    let figure = |r: Option<&crate::Answer>| match r {
+                        Some(crate::Answer::At { value, .. }) => value.measured().or_else(|| value.is_zero().then_some(Fixed::ZERO)),
+                        _ => None,
+                    };
+                    let set: Vec<Fixed> = l.labels.iter().filter_map(|e| figure(e.reading.as_ref())).collect();
+                    let shared = figure(e.reading.as_ref()).and_then(|f| widget_core::format::set_forms(&set, &m.spec().format).iter().filter_map(|form| widget_core::format::format_shared(f, &m.spec().format, form).ok()).find(|t| *t == printed(&e.value)));
+                    shared.unwrap_or_else(|| format_value(&v, &m.spec().format, &FormatOptions { compact: true, ..FormatOptions::default() }).map_or_else(|_| want.drawn.clone(), |f| f.drawn))
                 }
                 _ => want.drawn.clone(),
             };
-            if shown != widget_core::Shown::of(want.look) || widget_core::format::unpadded(&printed(&e.value)) != widget_core::format::unpadded(&label) {
+            if shown != widget_core::Shown::of(want.look) || printed(&e.value) != label {
                 return Err(format!("{key:?}: end label {:?} drawn {shown:?}, reading {want:?}", printed(&e.value)));
             }
         }

@@ -135,16 +135,7 @@ pub fn flag_pixels(i: usize, w: u32, h: u32, tokens: &Tokens) -> Vec<u8> {
 }
 
 fn group(n: f64) -> String {
-    let v = n.round() as i64;
-    let digits = v.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if v < 0 { format!("\u{2212}{out}") } else { out }
+    widget_core::format::grouped_signed(n.round() as i64)
 }
 
 fn compact(n: f64) -> String {
@@ -688,7 +679,7 @@ impl Widget {
             b.rect(
                 Key::of(("behind", e)),
                 Tween::new(Rect::new(bx1 - wv(k as f64), by, bx1, by + bar_h), Rect::new(bx1 - wv(k as f64 + 1.0), by, bx1, by + bar_h)),
-                &RectStyle::fill(ent.colour.with_alpha(st.behind_bar_opacity)).radius(c.t.radius.get(st.behind_bar_radius)),
+                &RectStyle::fill(ent.colour).radius(c.t.radius.get(st.behind_bar_radius)),
             );
             for (ci, v) in vals.iter().enumerate() {
                 let missing = ci == 2 && e % 7 == 3;

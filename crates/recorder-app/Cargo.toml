@@ -63,6 +63,7 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
+content-reader-abilities = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
@@ -93,7 +94,6 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-naga = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-slotmap = { workspace = true }
 unify-uuid = { workspace = true }
@@ -102,6 +102,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
+content-reader-abilities = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
@@ -132,8 +133,7 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-naga = { workspace = true }
 unify-slotmap = { workspace = true }
-unify-uuid = { package = "uuid", version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
-unify-x11rb = { workspace = true }
+unify-syn = { workspace = true }
+unify-uuid = { package = "uuid", version = "1.29.3", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 widget-models = { workspace = true, features = ["test-support"] }

@@ -88,7 +88,7 @@ struct State {
     #[serde(default)]
     hover_x: Option<f32>,
     #[serde(default)]
-    pin: Option<usize>,
+    focus: Option<usize>,
     #[serde(default)]
     missing: bool,
     #[serde(default)]
@@ -258,13 +258,12 @@ fn shoot_table(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state
     if let Some(at) = pointer {
         panel.pointer_move(&cx, at);
     }
-    if let Some(row) = state.pin {
+    if let Some(row) = state.focus {
         panel.focus(&cx, true);
         panel.key(&cx, Nav::Home, widget_core::Mods::default(), 0);
         for _ in 0..row {
             panel.key(&cx, Nav::Down, widget_core::Mods::default(), 0);
         }
-        panel.key(&cx, Nav::Pin, widget_core::Mods::default(), 0);
     }
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));
@@ -519,7 +518,7 @@ fn shoot_bars(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     let mut panel: Panel<Bars> = Panel::new(frame(spec, state), subject, size);
     let built = bars_model(spec, cfg, state.missing, state.empty)?;
     let body = if state.empty {
-        Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: cfg.empty_message.clone(), why: None } }
+        Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: cfg.empty_message.clone() } }
     } else {
         Body::Picture
     };
@@ -539,13 +538,12 @@ fn shoot_bars(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     if let Some(at) = pointer {
         panel.pointer_move(&cx, at);
     }
-    if let Some(row) = state.pin {
+    if let Some(row) = state.focus {
         panel.focus(&cx, true);
         panel.key(&cx, Nav::Home, widget_core::Mods::default(), 0);
         for _ in 0..row {
             panel.key(&cx, Nav::Down, widget_core::Mods::default(), 0);
         }
-        panel.key(&cx, Nav::Pin, widget_core::Mods::default(), 0);
     }
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));

@@ -325,7 +325,7 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
         [0.0, 0.0],
         &resources,
         &localisation,
-        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &BTreeMap::new(), views: &BTreeMap::new() },
+        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &BTreeMap::new(), views: &BTreeMap::new(), labels: &BTreeMap::new() },
     );
     let tab = root.find(native::Kind::Button, "plain_tab").unwrap().path.clone();
     assert!(regions.iter().all(|region| region.path != tab), "a control with no tooltip and no action has no region");
@@ -336,7 +336,7 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
         [0.0, 0.0],
         &resources,
         &localisation,
-        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &BTreeMap::new(), views: &views },
+        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &BTreeMap::new(), views: &views, labels: &BTreeMap::new() },
     );
     let tab_region = with_view.iter().find(|region| region.path == tab).expect("a tab's action keeps its region without a tooltip");
     assert_eq!((tab_region.view.as_deref(), tab_region.tooltip.is_none()), (Some("history"), true));
@@ -389,7 +389,7 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
         [0.0, 0.0],
         &resources,
         &localisation,
-        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &ghost_tips, views: &BTreeMap::new() },
+        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &ghost_tips, views: &BTreeMap::new(), labels: &BTreeMap::new() },
     );
     for name in ["ghost_icon", "ghost_close"] {
         let ghost = explained
@@ -447,7 +447,7 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
         [0.0, 0.0],
         &alpha_resources,
         &localisation,
-        &RegionActions { close_paths: &["close_button"], tooltips: &BTreeMap::new(), views: &BTreeMap::new() },
+        &RegionActions { close_paths: &["close_button"], tooltips: &BTreeMap::new(), views: &BTreeMap::new(), labels: &BTreeMap::new() },
     );
     let alpha_close = alpha_regions.iter().find(|region| region.close).unwrap();
     let mask = alpha_close.alpha_mask.as_ref().unwrap();
@@ -1274,6 +1274,7 @@ fn a_decoded_hour_is_reused_for_the_same_source_revision_branch_hour_and_tables_
 #[test]
 fn sub_window_regions_take_their_place_in_paint_order() {
     let region = |path: &str| GameWindowRegion {
+        label: None,
         path: path.to_owned(),
         rect: [0.0, 0.0, 1.0, 1.0],
         clip: None,
@@ -1290,9 +1291,18 @@ fn sub_window_regions_take_their_place_in_paint_order() {
         &parts,
         vec![region("root.backdrop"), region("root.close_button")],
         vec![(2, vec![region("sub.slot")]), (9, vec![region("sub.top")])],
+        &[],
     );
     let paths: Vec<&str> = ordered.iter().map(|region| region.path.as_str()).collect();
     assert_eq!(paths, ["root.backdrop", "sub.slot", "root.close_button", "sub.top"]);
+    let covered = paint_ordered_regions(
+        &parts,
+        vec![region("root.backdrop"), region("root.close_button")],
+        vec![(2, vec![region("sub.slot")]), (9, vec![region("sub.top")])],
+        &[(3, [0.0, 0.0, 100.0, 100.0])],
+    );
+    let paths: Vec<&str> = covered.iter().map(|region| region.path.as_str()).collect();
+    assert_eq!(paths, ["root.close_button", "sub.top"], "a window drawn over others takes the clicks and hovers of what it covers");
 }
 
 #[test]
@@ -1585,10 +1595,10 @@ fn a_placeholder_takes_the_place_and_rectangle_of_the_art_it_stands_for() {
 #[test]
 fn a_window_withholds_each_typed_missing_reason_once_under_its_data_and_never_its_art() {
     let tip = |title: &str, body: Option<&str>, missing: &[&str]| GameWindowTooltip { title: title.to_owned(), body: body.map(str::to_owned), detail: None, missing: missing.iter().map(|why| (*why).to_owned()).collect() };
-    let region = |path: &str, tooltip: GameWindowTooltip| GameWindowRegion { path: path.to_owned(), rect: [0.0; 4], clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: Some(tooltip), alpha_mask: None, scroll: None };
+    let region = |path: &str, tooltip: GameWindowTooltip| GameWindowRegion { label: None, path: path.to_owned(), rect: [0.0; 4], clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: Some(tooltip), alpha_mask: None, scroll: None };
     let regions = vec![
         region("funds", tip("Funds", Some("12"), &["funds are unavailable at this hour"])),
-        region("trait", tip(DASH, None, &["the trait's visibility cannot be evaluated"])),
+        region("trait", tip(BLANK_VALUE, None, &["the trait's visibility cannot be evaluated"])),
         region("again", tip("Funds", None, &["funds are unavailable at this hour"])),
         region("cost", tip("Cost", Some("40"), &[])),
     ];
@@ -2189,6 +2199,7 @@ char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=1
         picture: Ok("GFX_mod_plate".to_owned()),
         stand_in: "GFX_mod_missing".to_owned(),
         options: vec![(Ok("Hold the line".to_owned()), false), (Ok("Fall back".to_owned()), true)],
+        options_note: None,
         seen: Vec::new(),
     };
     let service = Service::default();
@@ -2206,6 +2217,7 @@ char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=1
     assert_eq!(said("midsection/Description"), Some((None, Some("The window's description was not recorded".to_owned()))), "a part the recording lacks is named, never guessed");
     assert_eq!(drawn.text.iter().filter(|text| text.path.starts_with("option:")).count(), 2, "every recorded option is laid into the mod's option grid");
     assert!(drawn.text.iter().any(|text| text.label == "Chosen option" && text.value.as_deref() == Some("Fall back")), "the chosen option is marked");
+    assert_eq!(drawn.regions.iter().filter(|region| region.close && region.path.starts_with("option:")).count(), 2, "every option closes the window, as choosing one does in the game");
     let refused = compose(&vanilla).err().expect("a stack without an event window is refused");
     assert!(matches!(&refused, GameWindowError::Refused(_)) && refused.to_string().contains(event_window::COUNTRY_WINDOW), "{refused}");
 }

@@ -823,7 +823,7 @@ pub(crate) fn synthetic_vocabulary(game: synthetic_game::Executable) -> syntheti
     let state = State.bit();
     let combat = Combat.bit();
     let character = Character.bit();
-    game.trigger_at(0x27C3, "if", 0, Reader::Body, 0)
+    game.trigger_at(engine_executable::fixed_tokens::FixedToken::ConditionalEffect.id(), "if", 0, Reader::Body, 0)
         .trigger("and", 0, Reader::Body, 0)
         .trigger("or", 0, Reader::Body, 0)
         .trigger("not", 0, Reader::Body, 0)

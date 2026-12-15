@@ -38,6 +38,7 @@ pub fn saved(table: &TableChoices) -> Saved {
         order: table.order.iter().map(|key| Arc::from(key.as_str())).collect(),
         columns: Arc::new(columns),
         inherited: Inherited::default(),
+        opened: false,
     };
     let sort = table.sort.as_ref().map(|sort| (Arc::from(sort.column.as_str()), if sort.descending { Direction::Descending } else { Direction::Ascending }));
     Saved { choices: Arc::new(choices), sort }
@@ -81,4 +82,20 @@ mod tests {
             assert_eq!(super::chosen(&super::saved(&table)), table, "no choice is lost or invented between the layout and the table");
         }
     }
+}
+
+fn reveal_key(placement: app_state::layout::PlacementId) -> egui::Id {
+    egui::Id::new(("reveal table columns", placement.0))
+}
+
+pub fn reveal_columns(ctx: &egui::Context, placement: app_state::layout::PlacementId) {
+    ctx.data_mut(|data| data.insert_temp(reveal_key(placement), true));
+}
+
+pub fn revealing(ctx: &egui::Context, placement: app_state::layout::PlacementId) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(reveal_key(placement))).unwrap_or(false)
+}
+
+pub fn revealed(ctx: &egui::Context, placement: app_state::layout::PlacementId) {
+    ctx.data_mut(|data| data.remove::<bool>(reveal_key(placement)));
 }

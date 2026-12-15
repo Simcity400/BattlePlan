@@ -749,7 +749,7 @@ impl Counters {
             |token, name| {
                 let tokens = tokens?;
                 let slot = tokens.slot(u128::from(token))?;
-                Some(tokens.text(columns.literal, slot).value().and_then(|id| tokens.string(id)) == Some(name))
+                Some(tokens.text(columns.literal, slot).value().and_then(|id| tokens.string(id)).is_some_and(|literal| name.matches(literal)))
             },
         )
     }

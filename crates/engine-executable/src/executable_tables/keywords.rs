@@ -14,7 +14,8 @@ use iced_x86::{
 use memchr::{memchr_iter, memmem};
 use sha2::{Digest, Sha256};
 
-use super::{fixed_tokens, leak_string, pe::PeImage, verify_digest};
+use super::{leak_string, pe::PeImage, verify_digest};
+use crate::fixed_tokens::FixedToken;
 use crate::build::{BUILD_1_19_4_2, BUILD_1_20_1, BUILD_1_20_2, ExecutableIdentity};
 
 const MODIFIER_ALTERNATIVES: usize = 4;
@@ -30,7 +31,6 @@ const KEYWORDS_DIGEST_1_20_2: &str =
     "3574d20c93d22305ce426e43c7478f543c07986c4aca33101b80ffbd55769af0";
 pub const MODIFIERS_DIGEST: &str =
     "2c399037105446b0acbb08d9865541f94942f8894accd6ba4f91a100e0e57345";
-pub const FIXED_NAMES_WITHHELD: &str = "fixed modifier and token names are withheld on this build";
 
 #[derive(Debug)]
 pub struct KeywordTables {
@@ -43,7 +43,7 @@ pub struct KeywordTables {
 #[derive(Debug)]
 struct NameChecks {
     registry_keywords: Result<(), String>,
-    fixed_keywords: Result<(), &'static str>,
+    fixed_keywords: Box<[bool]>,
     fixed_modifiers: Result<(), String>,
     content: [u8; 32],
 }
@@ -142,7 +142,7 @@ impl KeywordTables {
         modifier_names: Vec<&'static str>,
     ) -> Self {
         let mut tables = Self::recorded(names, modifier_names, None);
-        tables.checks.fixed_keywords = Ok(());
+        tables.checks.fixed_keywords = vec![true; FixedToken::ALL.len()].into();
         tables.checks.fixed_modifiers =
             if tables.modifier_names.len() == crate::build::FIXED_MODIFIER_GAP as usize {
                 Ok(())
@@ -153,12 +153,6 @@ impl KeywordTables {
                 ))
             };
         tables
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn verify_test_row(&mut self, id: u32) {
-        let row = fixed_tokens::ROWS.iter().find(|row| row.id == id).unwrap();
-        self.checks.fixed_keywords = admit_fixed_ids(&self.names, true, std::slice::from_ref(row));
     }
 
     pub fn by_id(&self, id: u32) -> Option<&'static str> {
@@ -194,19 +188,27 @@ impl KeywordTables {
             })
     }
 
-    pub fn fixed_ids(&self) -> Result<(), &'static str> {
-        self.checks.fixed_keywords
+    pub fn proves(&self, token: FixedToken) -> bool {
+        self.checks.fixed_keywords[token as usize]
     }
 
-    pub fn fixed_token(&self, id: u32) -> io::Result<&'static str> {
-        self.fixed_ids()
-            .map_err(|reason| unpinned("token ids", reason))?;
-        self.by_id(id).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("fixed token {id} is absent from the keyword table"),
-            )
-        })
+    pub fn fixed(&self, token: FixedToken) -> Result<&'static str, &'static str> {
+        match self.by_id(token.id()) {
+            Some(name) if self.checks.fixed_keywords[token as usize] => Ok(name),
+            _ => Err(token.mismatch()),
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn prove_fixed_rows(&mut self, unproven: &[FixedToken]) {
+        self.checks.fixed_keywords = FixedToken::ALL
+            .iter()
+            .map(|token| !unproven.contains(token))
+            .collect();
+    }
+
+    pub(super) fn fixed_rows(&self) -> &[bool] {
+        &self.checks.fixed_keywords
     }
 
     pub fn static_keyword(&self, word: &[u8]) -> Option<(u32, &'static str)> {
@@ -1013,16 +1015,6 @@ fn check_names(
     let keyword_rows = canonical_rows(names);
     let modifier_rows = canonical_rows(modifiers);
     let digest = keyword_digest(identity);
-    let reference = fixed_tokens::ROWS;
-    #[cfg(test)]
-    let (digest, reference) = if identity == Some(&tests::CACHE_FIXTURE_BUILD) {
-        (
-            Some(tests::SYNTHETIC_KEYWORDS_DIGEST),
-            tests::SYNTHETIC_REFERENCE,
-        )
-    } else {
-        (digest, reference)
-    };
     let label = if matches!(digest, Some(KEYWORDS_DIGEST_1_20_1 | KEYWORDS_DIGEST_1_20_2)) {
         "registry keywords"
     } else {
@@ -1034,8 +1026,14 @@ fn check_names(
         digest.unwrap_or(KEYWORDS_DIGEST),
     )
     .map_err(|error| error.to_string());
-    let fixed_keywords =
-        admit_fixed_ids(names, digest.is_some() && registry_keywords.is_ok(), reference);
+    let fixed_keywords = FixedToken::ALL
+        .iter()
+        .map(|&token| {
+            names
+                .binary_search_by_key(&token.id(), |(id, _)| *id)
+                .is_ok_and(|at| token.spells(names[at].1.as_bytes()))
+        })
+        .collect();
     let fixed_modifiers = verify_digest("modifiers", modifier_rows.as_bytes(), MODIFIERS_DIGEST)
         .map_err(|error| error.to_string())
         .and_then(|()| {
@@ -1073,16 +1071,6 @@ fn keyword_digest(identity: Option<&ExecutableIdentity>) -> Option<&'static str>
     }
 }
 
-fn admit_fixed_ids(
-    names: &[(u32, impl AsRef<str>)],
-    digest_matches: bool,
-    reference: &[fixed_tokens::ReferenceToken],
-) -> Result<(), &'static str> {
-    if !digest_matches {
-        return Err(FIXED_NAMES_WITHHELD);
-    }
-    fixed_tokens::verify(names, reference)
-}
 
 fn canonical_rows(rows: &[(u32, impl AsRef<str>)]) -> String {
     let mut canonical = String::new();
@@ -1100,25 +1088,6 @@ mod tests {
     const DATA: u32 = 0x2000;
     const TOKEN_INITIALIZER: u32 = 0x1180;
     const REGISTRATION: u32 = 0x1190;
-    pub(super) const CACHE_FIXTURE_BUILD: ExecutableIdentity = ExecutableIdentity {
-        size: 17,
-        sha256: [0x42; 32],
-    };
-    pub(super) const SYNTHETIC_KEYWORDS_DIGEST: &str =
-        "e1c1fdec956e154d4f257b93d5285e85463fd5fc6709f14f397a223627ffa047";
-    pub(super) const SYNTHETIC_REFERENCE: &[fixed_tokens::ReferenceToken] = &[
-        fixed_tokens::ReferenceToken {
-            id: 17,
-            refusal: "first synthetic row differs",
-            digest: "cbd78e9ed8f055294094cbbbad23b90a4ee9f94039c41af407f84a0bb61c0d3b",
-        },
-        fixed_tokens::ReferenceToken {
-            id: 22,
-            refusal: "last synthetic row differs",
-            digest: "32c7ebc3e85b1ff7b791ef56e569d26ef813f6b479c57a95dea4294d4a90d6c5",
-        },
-    ];
-
     #[test]
     fn alternate_keyword_digest_requires_the_verified_executable() {
         let pinned = crate::build::PINNED_BUILD;
@@ -1147,59 +1116,15 @@ mod tests {
     }
 
     #[test]
-    fn fixed_ids_require_the_build_digest_and_every_reference_row() {
-        let first = (17, "synthetic_first");
-        let last = (22, "synthetic_last");
-        let admit = |rows: &[(u32, &str)], digest| {
-            let verified = verify_digest("keywords", canonical_rows(rows).as_bytes(), digest);
-            admit_fixed_ids(rows, verified.is_ok(), SYNTHETIC_REFERENCE)
-        };
-        let reference_rows = [first, last];
-        let alternate_rows = [first, last, (44, "synthetic_added")];
-        let reference_digest = SYNTHETIC_KEYWORDS_DIGEST;
-        let alternate_digest = "a8cae10b97155c91710d2488c00de2228a6f008ce6d26bc44814c70e4e09f81d";
-        assert_eq!(admit(&reference_rows, reference_digest), Ok(()));
-        assert_eq!(admit(&alternate_rows, alternate_digest), Ok(()));
-        assert_eq!(
-            admit(&alternate_rows, reference_digest),
-            Err(FIXED_NAMES_WITHHELD)
+    fn fixed_rows_verify_each_number_against_its_own_spelling() {
+        let unselected = FixedToken::Unselected;
+        let tables = KeywordTables::recorded(
+            vec![(unselected.id(), "synthetic_word")],
+            Vec::new(),
+            None,
         );
-        assert_eq!(
-            admit(
-                &[first, (last.0, "renumbered")],
-                "71d67a8c416fde49a859321cd179503591381f63bff12f1c7991bee9e82ecd16",
-            ),
-            Err(SYNTHETIC_REFERENCE[1].refusal),
-        );
-    }
-
-    #[test]
-    fn recorded_cache_preserves_fixed_id_admission_in_both_load_orders() {
-        use super::super::{initialize_recorded, recorded, synthetic::Parts};
-
-        for (modifier, order) in [("admitted first", [0, 1]), ("rejected first", [1, 0])] {
-            let encode = |names| {
-                let mut parts = Parts::empty().keywords(KeywordTables::recorded(
-                    names,
-                    vec![modifier],
-                    Some(&CACHE_FIXTURE_BUILD),
-                ));
-                parts.identity = CACHE_FIXTURE_BUILD;
-                recorded::encode(parts.assemble())
-            };
-            let bytes = [
-                encode(vec![(17, "synthetic_first"), (22, "synthetic_last")]),
-                encode(vec![(17, "synthetic_first\n22\tsynthetic_last")]),
-            ];
-            assert_ne!(bytes[0], bytes[1]);
-            let loaded = order.map(|index| initialize_recorded(&bytes[index]).unwrap());
-            assert_eq!(loaded[0].identity(), loaded[1].identity());
-            assert_eq!(loaded[0].content_digests(), loaded[1].content_digests());
-            let expected = [Ok(()), Err("first synthetic row differs")];
-            for (tables, index) in loaded.into_iter().zip(order) {
-                assert_eq!(tables.keywords.as_ref().unwrap().fixed_ids(), expected[index]);
-            }
-        }
+        assert_eq!(tables.fixed(unselected), Err(unselected.mismatch()));
+        assert_eq!(tables.fixed(FixedToken::WarRelation), Err(FixedToken::WarRelation.mismatch()));
     }
 
     fn synthetic_image(code: &[u8]) -> PeImage {
@@ -1372,7 +1297,7 @@ mod tests {
             folded: [(b"syntheticentry".to_vec(), (17, "syntheticentry"))].into(),
             checks: NameChecks {
                 registry_keywords: Err("synthetic".into()),
-                fixed_keywords: Err("synthetic"),
+                fixed_keywords: vec![false; FixedToken::ALL.len()].into(),
                 fixed_modifiers: Err("synthetic".into()),
                 content: [0; 32],
             },
@@ -1383,7 +1308,7 @@ mod tests {
             Some((17, "syntheticentry"))
         );
         assert_eq!(tables.static_keyword(b"syntheticentry\xff"), None);
-        assert!(tables.fixed_token(17).is_err());
+        assert!(tables.fixed(FixedToken::Unselected).is_err());
         assert!(tables.fixed_modifiers().is_err());
     }
 }

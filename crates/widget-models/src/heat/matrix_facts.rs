@@ -2,10 +2,12 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub const FACT_CELL: &str = "cell";
+
 use widget_data::format::{FormatOptions, format_text};
 use widget_data::model::{Cell, RowKey, Table};
 use widget_data::tooltip::{TipRow, TipValue};
-use widget_data::{Art, Fact, Formatted, Look, Shown, TextValue, Value};
+use widget_data::{Art, Fact, Formatted, Shown, TextValue, Value};
 
 use super::matrix_model::{Entry, MCell, MatrixModel, Part, TipFact, col};
 use super::scale::Category;
@@ -78,15 +80,18 @@ impl CellFacts<'_> {
 
     pub fn spoken(&self) -> String {
         let said = match &self.said {
-            Said::Figure(f) if f.text().look == Look::NotApplicable => NOT_APPLICABLE.to_owned(),
             Said::Figure(f) => f.text().spoken.clone(),
             Said::Word(w) => (*w).to_owned(),
             Said::Category(c) => c.label.to_string(),
         };
-        if self.own { OWN.to_owned() } else if self.empty { NONE_BETWEEN.to_owned() } else { said }
+        if self.own { OWN.to_owned() } else if self.empty { NONE.to_owned() } else { said }
     }
 
     pub fn tip(&self, label: &str) -> TipRow {
+        self.tip_said(label).about(widget_data::tooltip::Of::field(FACT_CELL))
+    }
+
+    fn tip_said(&self, label: &str) -> TipRow {
         match &self.said {
             Said::Figure(f) => TipRow::of(label, f.text()),
             Said::Word(w) => TipRow::new(label, TipValue::Text((*w).to_owned())),
@@ -167,13 +172,39 @@ pub struct RowFacts<'a> {
     pub trailing: Option<Formatted>,
     pub margin: Option<Fact<'a>>,
     pub cap: Option<Fact<'a>>,
+    pub rest: Option<Fact<'a>>,
     pub art: Option<Arc<str>>,
 }
+
+pub fn rest_of(m: &MatrixModel, i: usize) -> Option<Value> {
+    m.spec.0.margin.as_ref()?.rest.as_ref()?;
+    let total = at(&m.rows, i, col::MARGIN, MCell::base).value()?;
+    let own = m.rows.rows()[i].key.as_str();
+    let cells: Vec<Value> = m.columns.rows().iter().filter(|c| c.key.as_str() != own).map(|c| match entry_of(m, i, c.key.as_str()) {
+        Entry::Value(Value::NotApplicable(_)) | Entry::Word(_) | Entry::Category(_) => Value::Zero,
+        Entry::Value(v) => v.clone(),
+    }).collect();
+    if !matches!(total, Value::Known(_) | Value::Zero) || cells.iter().any(|v| !matches!(v, Value::Known(_) | Value::Zero)) {
+        return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason")));
+    }
+    Some(Value::sum(&cells).and_then(|shown| total.difference(&shown)).unwrap_or_else(|_| Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))))
+}
+
+pub const UNSUMMED: &str = "Some of the row's figures are not known exactly, so what lies outside these countries cannot be worked out.";
 
 pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
     let spec = &m.spec.0;
     let base = |name: &str| at(&m.rows, i, name, MCell::base);
-    let trailing = base(col::TRAILING).text().map(name_of);
+    let trailing = base(col::TRAILING).text().map(|text| {
+        let mut formatted = name_of(text);
+        if let TextValue::NotApplicable(reason) = text {
+            let _ = reason;
+            let word = widget_data::missing::BLANK_VALUE;
+            formatted.drawn = word.to_owned();
+            formatted.spoken = word.to_owned();
+        }
+        formatted
+    });
     let fact = |name: &str| {
         let margin = spec.margin.as_ref()?;
         base(name).value().map(|v| Fact::new(&margin.header, Cow::Borrowed(v), &margin.format))
@@ -183,18 +214,25 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
         (None, Some(_)) => None,
         (None, None) => spec.margin.as_ref().map(|mg| Fact::new(&mg.header, Cow::Owned(Value::NotRecorded(widget_data::value::Reason::new(super::matrix_model::NO_ENTRY).expect("a fixed reason"))), &mg.format)),
     };
-    RowFacts { head: row_head(m, i), trailing, margin, cap: fact(col::CAP), art: None }
+    let rest = spec.margin.as_ref().zip(rest_of(m, i)).and_then(|(mg, v)| Some(Fact::new(mg.rest.as_deref()?, Cow::Owned(v), &mg.format)));
+    RowFacts { head: row_head(m, i), trailing, margin, cap: fact(col::CAP), rest, art: None }
 }
 
 impl RowFacts<'_> {
     pub fn margin_shown(&self) -> Option<Shown> {
+        if let Some(text) = &self.trailing {
+            return Some(Shown::of(text.look));
+        }
         Some(Shown::of(self.margin.as_ref()?.text().look))
     }
 
     pub fn margin_printed(&self) -> Option<String> {
+        if let Some(text) = &self.trailing {
+            return Some(text.drawn.clone());
+        }
         let m = self.margin.as_ref()?;
         Some(match &self.cap {
-            Some(c) => format!("{} / {}", m.text().drawn, c.text().drawn),
+            Some(c) => widget_data::missing::slashed(&m.text().drawn, &c.text().drawn),
             None => m.text().drawn.clone(),
         })
     }
@@ -205,18 +243,24 @@ impl RowFacts<'_> {
             let of = self.cap.as_ref().map(|c| c.text()).filter(|c| !c.look.is_missing()).map(|c| format!(" of {}", c.spoken)).unwrap_or_default();
             said.push(format!("{} {}{of}", m.label, m.text().spoken));
         }
+        if let Some(r) = &self.rest {
+            said.push(format!("{} {}", r.label, r.text().spoken));
+        }
         said.extend(self.trailing.as_ref().map(|t| t.spoken.clone()));
         said.join(", ")
     }
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
-        if let Some(m) = &self.margin {
-            rows.push(TipRow::of(m.label, m.text()));
+        let margin = self.margin.as_ref().map(|m| TipRow::of(m.label, m.text()).about(widget_data::tooltip::Of::field(FACT_CELL)));
+        let cap = self.cap.as_ref().map(|c| TipRow::of("Maximum", c.text()));
+        match (&margin, &cap) {
+            (Some(TipRow { label, value: TipValue::Figure(active), .. }), Some(TipRow { value: TipValue::Figure(maximum), .. })) => {
+                rows.push(TipRow::new(label, TipValue::Figure(format!("{active} / {maximum}"))).about(widget_data::tooltip::Of::field(FACT_CELL)));
+            }
+            _ => rows.extend(margin.into_iter().chain(cap)),
         }
-        if let Some(c) = &self.cap {
-            rows.push(TipRow::of(format!("{} of", c.label), c.text()));
-        }
+        rows.extend(self.rest.as_ref().map(|r| TipRow::of(r.label, r.text()).about(widget_data::tooltip::Of::field(FACT_CELL))));
         if let Some(t) = &self.trailing {
             rows.push(TipRow::of("", t));
         }
@@ -331,7 +375,7 @@ impl Tally {
             (Range::Data, Ramp::Diverging, None) => (unknown(), unknown()),
         };
         let seen = Seen { missing: self.missing > 0, partial: self.partial > 0, not_applicable: self.not_applicable > 0, ..Seen::default() };
-        Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp }, seen, words: self.words.keys().cloned().collect(), none: self.none > 0 }
+        Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp, reversed: scale.reversed }, seen, words: self.words.keys().cloned().collect(), none: self.none > 0 }
     }
 }
 

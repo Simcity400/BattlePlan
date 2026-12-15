@@ -29,20 +29,20 @@ const STATIC_PRESETS: &[StaticPreset] = &[
         choices: &[("scope", "land")],
     },
     StaticPreset {
-        id: "military-factory-spending:equipment=air,view=months",
+        id: "military-factory-spending:scope=air,view=months",
         kind: "military-factory-spending",
         view: "months",
         title: "Air Factory Spending Over Time",
         category: "Economy",
-        choices: &[("equipment", "air")],
+        choices: &[("scope", "air")],
     },
     StaticPreset {
-        id: "military-factory-spending:equipment=land,view=months",
+        id: "military-factory-spending:scope=land,view=months",
         kind: "military-factory-spending",
         view: "months",
         title: "Land Factory Spending Over Time",
         category: "Economy",
-        choices: &[("equipment", "land")],
+        choices: &[("scope", "land")],
     },
     StaticPreset { id: "generals:leaders=navy", kind: "generals", view: "default", title: "Admirals", category: "Navy", choices: &[("leaders", "navy")] },
     StaticPreset { id: "territory:rule=occupied", kind: "territory", view: "race", title: "Occupied Territory", category: "Occupation", choices: &[("rule", "occupied")] },
@@ -74,6 +74,7 @@ pub fn static_presets() -> Vec<PresetEntry> {
             title: preset.title.to_owned(),
             category: preset.category.to_owned(),
             options: preset.choices.iter().map(|&(name, value)| (name.to_owned(), OptionValue::Choice(value.to_owned()))).collect(),
+            recorded: false,
         })
         .collect()
 }
@@ -99,6 +100,7 @@ pub fn idea_category_presets(definitions: &dataset::definitions::Definitions, na
             title,
             category: "Politics".to_owned(),
             options: BTreeMap::from([("categories".to_owned(), OptionValue::Rows(vec![token.to_owned()]))]),
+            recorded: true,
         });
     }
     presets
@@ -176,7 +178,7 @@ mod tests {
             assert!(built.view(&preset.view).is_some(), "preset {} view is in the catalogue", preset.id.0);
 
             let placement = built.place_preset(preset, PlacementId(1), None).unwrap_or_else(|| panic!("preset {} options validate against {}/{}", preset.id.0, preset.view.kind, preset.view.view));
-            assert_eq!(placement.title.as_deref(), Some(preset.title.as_str()));
+            assert_eq!((placement.preset.as_ref(), placement.title.as_deref(), &*built.title(&placement)), (Some(&preset.id), None, preset.title.as_str()), "preset {} is remembered, and its title looked up rather than saved", preset.id.0);
             assert_eq!(built.unavailable(&placement), None, "preset {} placement is available", preset.id.0);
             assert!(preset.matches(&placement), "preset {} matches the placement it creates", preset.id.0);
 

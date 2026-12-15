@@ -11,12 +11,17 @@ use dataset::Instance;
 
 use crate::pool::off_frame;
 
-pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
+pub use app_base::chrome_host::WRONG_FILE_TYPE as NOT_A_RECORDING;
 pub const GONE: &str = "isn’t there any more";
+
+fn campaign_start(live: &Live) -> Option<i32> {
+    let on = live.reader();
+    recording_facts::campaign::start(on.reader(), on.line(), &on.facts().definitions)
+}
 
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
-    crate::native::campaign(path).map_err(io::Error::other)
+    crate::native::campaign(path)
 }
 
 #[derive(Clone)]
@@ -34,6 +39,7 @@ pub struct Reader {
     idea_presets: Mutex<Option<(u64, Vec<app_state::layout::PresetEntry>)>>,
     feed_counts: Mutex<std::collections::BTreeMap<u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>>>,
     pub unheld: Arc<unheld::Unheld>,
+    dlc: Vec<String>,
     native: crate::native::Native,
 }
 
@@ -47,7 +53,7 @@ impl Reader {
             format: recorded.declared_format(),
             recorder: Some(recorded.identity.recorder_version.trim().to_owned()).filter(|version| !version.is_empty()),
             mods: recorded.identity.mods.iter().map(|entry| entry.display_name.clone()).collect(),
-            dlc: recorded.identity.dlc.iter().map(|entry| entry.id.clone()).collect(),
+            dlc: self.dlc.clone(),
             histories: recorded.branches.len(),
         }
     }
@@ -106,7 +112,7 @@ impl Reader {
             return countries.table;
         }
         let live = self.native.live(branch);
-        let game_start = live.as_ref().ok().and_then(|live| live.reader().facts().definitions.game_start().ok());
+        let game_start = live.as_ref().ok().and_then(|live| campaign_start(live));
         let table = live.and_then(|live| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || {
             let on = live.reader();
             let facts = on.facts();
@@ -122,7 +128,7 @@ impl Reader {
         if let Some(countries) = self.cached_countries(branch) {
             return countries.game_start;
         }
-        self.native.facts(branch).ok().and_then(|facts| facts.definitions.game_start().ok())
+        self.native.live(branch).ok().and_then(|live| campaign_start(&live))
     }
 
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
@@ -356,7 +362,8 @@ pub fn refresh_analytics(
 
 fn wrap_opened(path: &Path, crate::native::Opened { native, mut recording, identity, choices }: crate::native::Opened) -> (Recording, Reader) {
     recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
-    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), unheld: Arc::default(), native };
+    let dlc = dashboard_base::stamps::span("open: dlc names", || app_base::art::dlc_names(native.recorded()));
+    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), unheld: Arc::default(), dlc, native };
     (recording, reader)
 }
 
@@ -495,22 +502,21 @@ fn list_inner(
                         .filter(|held| held.len == len && held.mtime_ns == mtime_ns)
                         .map(|held| RecordingId(held.id.clone()))
                 });
-                match hit {
-                    Some(id) => {
+                match hit.map_or_else(|| read_id(&path), Ok) {
+                    Ok(id) => {
                         if let Some((len, mtime_ns)) = stamp {
                             next_cache.insert(path.clone(), CachedRecording { len, mtime_ns, id: id.0.clone() });
                         }
                         entries.push(Entry { id, name: named(&path), path, unread: None });
                     }
-                    None => match read_id(&path) {
-                        Ok(id) => {
-                            if let Some((len, mtime_ns)) = stamp {
-                                next_cache.insert(path.clone(), CachedRecording { len, mtime_ns, id: id.0.clone() });
-                            }
-                            entries.push(Entry { id, name: named(&path), path, unread: None });
+                    Err(error) => {
+                        let refused = error.get_ref().and_then(|cause| cause.downcast_ref::<recording_format::Refused>());
+                        if matches!(refused, Some(recording_format::Refused::NewerFormat { .. })) {
+                            entries.push(Entry { id: RecordingId(String::new()), name: named(&path), path, unread: None });
+                        } else {
+                            entries.push(skipped(path, error.to_string()));
                         }
-                        Err(error) => entries.push(skipped(path, error.to_string())),
-                    },
+                    }
                 }
             }
         }
@@ -550,13 +556,13 @@ pub fn write<T: Document>(published: &crate::publish::Published, path: &Path, do
         std::fs::create_dir_all(folder).map_err(|error| failed(chrome_controls::status::explained(&error)))?;
     }
     let lock = path.with_extension("lock");
-    crate::publish::publish(published, path, Some(&lock), stopped, |out| serde_json::to_writer_pretty(out, document).map_err(io::Error::from)).map_err(failed)
+    crate::publish::publish(published, path, Some(&lock), stopped, |out| T::write(document, out).map_err(io::Error::from)).map_err(failed)
 }
 
 pub fn read<T: Document>(path: &Path) -> Result<Option<T>, String> {
     off_frame();
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Stored<T>>(&bytes).map(|stored| Some(stored.0)).map_err(|error| format!("{}: {error}", path.display())),
+        Ok(bytes) => T::read(&bytes).map(|stored| Some(stored.0)).map_err(|error| format!("{}: {error}", path.display())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
@@ -633,11 +639,17 @@ mod scan_tests {
         let folder = folder("bad-file");
         healthy(&folder.join("north.battleplan"), b"campaign-north");
         healthy(&folder.join("older").join("north.battleplan"), b"campaign-older");
-        let bytes = std::fs::read(folder.join("north.battleplan")).unwrap();
+        let mut bytes = std::fs::read(folder.join("north.battleplan")).unwrap();
         std::fs::write(folder.join("truncated.battleplan"), &bytes[..bytes.len().min(64)]).unwrap();
+        let newer = folder.join("shared.battleplan");
+        let version = recording_format::header::MAGIC.len();
+        bytes[version..version + 4].copy_from_slice(&(recording_format::FORMAT + 1).to_le_bytes());
+        std::fs::write(&newer, bytes).unwrap();
+        assert_eq!(open(&newer, &Default::default()).err().as_deref(), Some(app_base::chrome_host::NEWER_FORMAT));
         let listed = list(&folder).expect("a folder holding one unreadable file is still listed");
-        let readable: Vec<_> = listed.iter().filter(|entry| entry.unread.is_none()).map(|entry| entry.path.clone()).collect();
-        assert_eq!(readable, [folder.join("north.battleplan"), folder.join("older").join("north.battleplan")], "both healthy recordings are listed: {listed:#?}");
+        let selectable: Vec<_> = listed.iter().filter(|entry| entry.unread.is_none()).map(|entry| entry.path.clone()).collect();
+        assert!(listed.iter().find(|entry| entry.path == newer).unwrap().id.0.is_empty());
+        assert_eq!(selectable, [folder.join("north.battleplan"), folder.join("older").join("north.battleplan"), newer], "a newer recording can be opened to update BattlePlan");
         let unread: Vec<_> = listed.iter().filter_map(|entry| entry.unread.as_ref().map(|why| (entry.name.clone(), why.clone()))).collect();
         assert!(matches!(&unread[..], [(name, why)] if name == "truncated" && !why.is_empty()), "the truncated file is named with its reason: {unread:?}");
         let _ = std::fs::remove_dir_all(&folder);

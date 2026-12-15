@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use widget_core::date::format_hour_span;
 use widget_core::model::{Cell, RowKey};
-use widget_core::series::Dealt;
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::{Fact, Formatted, Look, Shown, TextValue, Value};
@@ -12,13 +11,19 @@ use widget_core::{Fact, Formatted, Look, Shown, TextValue, Value};
 use widget_core::model::Log;
 
 use crate::lanes::model::{Gap, LanesModel, Run, Score, Spanned, Tile, col};
+use crate::legend::Legend;
 use crate::matrix::facts::name_of;
 use crate::scale::Category;
 use crate::span::{Seen, Span};
 
 pub const UNCOVERED: &str = "Not recorded at this hour";
-pub const IDLE: &str = "No activity";
-pub const IDLE_MARK: &str = widget_core::format::NOT_APPLICABLE_LABEL;
+pub use crate::legend::IDLE;
+
+pub fn idle_tip() -> widget_core::tooltip::TipValue {
+    widget_core::tooltip::TipValue::NotApplicable
+}
+pub const NOW: &str = "Now";
+pub const OTHERS: &str = "Others";
 const WHEN: &str = "When";
 
 pub fn unread() -> Value {
@@ -29,6 +34,12 @@ pub struct Part<'a> {
     pub category: Option<&'a Category>,
     pub label: &'a str,
     pub share: Fact<'a>,
+}
+
+impl Part<'_> {
+    fn visible(&self, hidden: &[Arc<str>]) -> bool {
+        self.category.is_none_or(|c| !widget_core::legend_toggle::is_hidden(hidden, &c.key))
+    }
 }
 
 pub enum Said<'a> {
@@ -50,7 +61,10 @@ pub fn tile<'a>(m: &'a LanesModel, t: &'a Tile) -> TileFacts<'a> {
         Tile::Level(v) => Said::Figure(Fact::new("", Cow::Borrowed(v), &spec.scale.format)),
         Tile::Category(k) => Said::Category(find(k), k),
         Tile::Parts(parts) => {
-            let list: Vec<Part<'a>> = parts.iter().map(|(k, v)| Part { category: find(k), label: find(k).map_or(&**k, |c| &*c.label), share: Fact::new("", Cow::Borrowed(v), &SHARE) }).collect();
+            let list = parts.iter().map(|(k, v)| {
+                let category = find(k);
+                Part { category, label: category.map_or(&**k, |c| &*c.label), share: Fact::new("", Cow::Borrowed(v), &SHARE) }
+            }).collect();
             let sum = Value::sum(parts.iter().map(|(_, v)| v)).unwrap_or_else(|_| unread());
             Said::Parts(list, sum)
         }
@@ -59,13 +73,6 @@ pub fn tile<'a>(m: &'a LanesModel, t: &'a Tile) -> TileFacts<'a> {
 }
 
 impl TileFacts<'_> {
-    pub fn shown(&self) -> Shown {
-        match &self.said {
-            Said::Figure(f) => Shown::of(f.text().look),
-            Said::Category(..) | Said::Parts(..) => Shown::Exact,
-        }
-    }
-
     pub fn whole(&self) -> bool {
         match &self.said {
             Said::Parts(parts, sum) => sum.exact().is_some_and(|s| s == widget_core::Fixed::integer(1)) && parts.iter().all(|p| matches!(p.share.text().look, Look::Figure | Look::Zero)),
@@ -73,31 +80,46 @@ impl TileFacts<'_> {
         }
     }
 
-    pub fn printed(&self) -> String {
-        match &self.said {
-            Said::Figure(f) => f.text().drawn.clone(),
-            Said::Category(Some(c), _) => c.printed().to_owned(),
-            Said::Category(None, label) => (*label).to_owned(),
-            Said::Parts(parts, _) => parts.iter().max_by_key(|p| p.share.value().measured()).map(|p| p.category.map_or(p.label, |c| c.printed()).to_owned()).unwrap_or_default(),
-        }
+    pub fn printed(&self, hidden: &[Arc<str>]) -> (String, Shown) {
+        let missing = || (widget_core::missing::BLANK_VALUE.to_owned(), Shown::Missing);
+        let label = match &self.said {
+            Said::Figure(f) => {
+                let shown = Shown::of(f.text().look);
+                return if shown == Shown::Missing { missing() } else { (f.text().drawn.clone(), shown) };
+            }
+            Said::Category(Some(c), _) => c.printed(),
+            Said::Category(None, label) => *label,
+            Said::Parts(..) => {
+                let Some((p, _)) = self.lead(hidden) else { return missing() };
+                p.category.map_or(p.label, |c| c.printed())
+            }
+        };
+        (label.to_owned(), Shown::Exact)
     }
 
-    pub fn hidden(&self, hidden: &[std::sync::Arc<str>]) -> bool {
+    pub fn hidden(&self, hidden: &[Arc<str>]) -> bool {
         match &self.said {
             Said::Category(Some(c), _) => widget_core::legend_toggle::is_hidden(hidden, &c.key),
-            Said::Parts(..) => self.lead(hidden).is_none_or(|(c, _)| c.is_some_and(|c| widget_core::legend_toggle::is_hidden(hidden, &c.key))),
+            Said::Parts(parts, _) => !parts.is_empty() && !parts.iter().any(|p| p.visible(hidden)),
             _ => false,
         }
     }
 
-    pub fn lead(&self, hidden: &[std::sync::Arc<str>]) -> Option<(Option<&Category>, f32)> {
+    pub fn lead(&self, hidden: &[Arc<str>]) -> Option<(&Part<'_>, f32)> {
         let Said::Parts(parts, _) = &self.said else { return None };
-        let shown = |p: &&Part<'_>| p.category.is_none_or(|c| !widget_core::legend_toggle::is_hidden(hidden, &c.key));
-        let mut shares: Vec<(&Part<'_>, f64)> = parts.iter().filter(shown).filter_map(|p| p.share.value().measured().map(|v| (p, v.approx_f64()))).collect();
-        shares.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let (top, first) = *shares.first()?;
-        let second = shares.get(1).map_or(0.0, |s| s.1);
-        Some((top.category, ((first - second) / first.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0) as f32))
+        let mut shares = parts.iter().filter(|p| p.visible(hidden)).filter_map(|p| p.share.value().measured().map(|v| (p, v)));
+        let (mut top, mut first) = shares.next()?;
+        let mut second = widget_core::Fixed::ZERO;
+        for (part, share) in shares {
+            if share > first {
+                second = first;
+                (top, first) = (part, share);
+            } else {
+                second = second.max(share);
+            }
+        }
+        let first = first.approx_f64();
+        Some((top, ((first - second.approx_f64()) / first.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0) as f32))
     }
 
     pub fn spoken(&self) -> String {
@@ -108,27 +130,38 @@ impl TileFacts<'_> {
         }
     }
 
-    pub fn tips(&self, label: &str, series: &Dealt<Arc<str>>) -> Vec<TipRow> {
+    pub fn reading(&self, label: &str, legend: &Legend, hidden: &[Arc<str>], unit: Option<&str>) -> TipRow {
         match &self.said {
-            Said::Figure(f) => vec![TipRow::of(label, f.text())],
-            Said::Category(c, l) => {
-                let row = TipRow::new(label, TipValue::Text(c.map_or((*l).to_owned(), |c| c.label.to_string())));
-                vec![match c.and_then(|c| crate::legend::category_paint(c, series)) {
-                    Some(p) => row.swatch(p),
-                    None => row,
-                }]
+            Said::Figure(f) => TipRow::of(label, &exact_where_cut(f.text())).unit(unit),
+            Said::Category(category, key) => {
+                let mut row = TipRow::new(label, TipValue::Text(category.map_or(*key, |c| &c.label).to_owned()));
+                row.swatch = legend.category_swatch(key);
+                row
             }
-            Said::Parts(parts, _) => parts
-                .iter()
-                .map(|p| {
-                    let row = TipRow::of(p.label, p.share.text());
-                    match p.category.and_then(|c| crate::legend::category_paint(c, series)) {
-                        Some(paint) => row.swatch(paint),
-                        None => row,
-                    }
-                })
-                .collect(),
+            Said::Parts(parts, _) => {
+                let Some((part, _)) = self.lead(hidden) else {
+                    let missing = parts.iter().find(|p| p.visible(hidden));
+                    return TipRow::new(label, missing.map_or_else(|| TipValue::NotRecorded, |p| TipValue::of(p.share.text())));
+                };
+                let named = |figure: String| format!("{} {figure}", part.label);
+                let value = match TipValue::of(part.share.text()) {
+                    TipValue::Figure(figure) => TipValue::Text(named(figure)),
+                    other => other,
+                };
+                let mut row = TipRow::new(label, value);
+                row.swatch = part.category.and_then(|c| legend.category_swatch(&c.key));
+                row
+            }
         }
+    }
+
+    pub fn tips(&self, label: &str, legend: &Legend, unit: Option<&str>) -> Vec<TipRow> {
+        let Said::Parts(parts, _) = &self.said else { return vec![self.reading(label, legend, &[], unit)] };
+        parts.iter().map(|p| {
+            let mut row = TipRow::of(p.label, p.share.text());
+            row.swatch = p.category.and_then(|c| legend.category_swatch(&c.key));
+            row
+        }).collect()
     }
 }
 
@@ -145,6 +178,10 @@ pub fn when(first: i32, last: i32) -> TipRow {
 
 pub fn lane_name(m: &LanesModel, i: usize) -> Formatted {
     m.lanes.column(col::NAME).and_then(|c| m.lanes.get(i, c)).and_then(Cell::text).map_or_else(|| name_of(&TextValue::NotRecorded(Reason::new(crate::lanes::model::NO_NAME).expect("a fixed reason"))), name_of)
+}
+
+pub fn lane_art(m: &LanesModel, i: usize) -> Option<&widget_core::Art> {
+    m.lanes.column(col::ART).and_then(|c| m.lanes.get(i, c)).and_then(Cell::art)
 }
 
 pub fn is_section(m: &LanesModel, i: usize) -> bool {
@@ -300,8 +337,8 @@ pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Gap> {
     gap_index(m, hour).map(|i| &m.spec.0.gaps[i])
 }
 
-pub fn gap_said(g: &Gap, span: String) -> String {
-    if g.kind.gives_reason() { format!("{span}. {}", g.reason.as_str()) } else { span }
+pub fn gap_said(_: &Gap, span: String) -> String {
+    span
 }
 
 pub fn idle(v: &Value) -> bool {
@@ -358,15 +395,22 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
         let runs: Vec<&Run> = index.runs(m, &lane.key).collect();
         for (.., why) in uncovered(m, &runs) {
             match why {
-                Some(g) if g.kind.gives_reason() => seen.read_in_part = true,
                 Some(_) => seen.gap = true,
                 None => idle_seen = true,
             }
         }
-        if idle_seen && seen.gap && seen.read_in_part {
+        if idle_seen && seen.gap {
             break;
         }
     }
     let values: Vec<&Value> = values.into_iter().filter(|v| !idle(v)).collect();
     Census { span: Span::of(&spec.scale, values), seen, levels, idle: idle_seen, first }
+}
+
+pub(crate) fn exact_where_cut(text: &Formatted) -> std::borrow::Cow<'_, Formatted> {
+    if text.unabbreviated.contains('<') && !text.exact.is_empty() {
+        std::borrow::Cow::Owned(Formatted { unabbreviated: text.exact.clone(), ..text.clone() })
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }

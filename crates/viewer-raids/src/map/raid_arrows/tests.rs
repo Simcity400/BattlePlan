@@ -672,13 +672,14 @@ fn the_designer_model_follows_resolve_aircraft_designer_model_with_and_without_t
 #[test]
 fn a_building_source_reads_the_recorded_building_arm() {
     let mut raid = RaidRow::default();
-    raid.source.building_type = NO_BUILDING_TYPE;
+    let none = engine_executable::fixed_tokens::FixedToken::Unselected.id();
+    raid.source.building_type = none;
     raid.source.building_location = 10364;
-    assert!(building_source(&raid).is_err());
+    assert!(building_source(&raid, none).is_err());
     raid.source.building_type = 77;
     raid.source.building_location = -1;
-    assert!(building_source(&raid).is_err());
+    assert!(building_source(&raid, none).is_err());
     raid.source.building_location = 7301;
     raid.source.building_country = -1;
-    assert_eq!(building_source(&raid), Ok((77, 7301, -1)));
+    assert_eq!(building_source(&raid, none), Ok((77, 7301, -1)));
 }

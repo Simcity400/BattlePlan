@@ -9,7 +9,7 @@ use dataset::rows::{Population, reason};
 use dataset::uncounted::Uncounted;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use game_model::leader_career::{GAIN_GAINED, LAND_SKILL_ICONS, NAVY_SKILL_ICONS, fold_trait_date, portrait_category};
-use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, Recorded, TableId, UnitLeaderRow, portrait_entry};
+use replay_data::rows::{CharacterPortrait, LandCombatSideDetails, NavalCombatSideDetails, PORTRAIT_LARGE, Recorded, TableId, UnitLeaderRow, portrait_entry};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Art, Fixed, Format, TextValue, Value};
 
@@ -96,11 +96,45 @@ fn battles_of(battles: &In<'_>, columns: [usize; 3], slot: u32) -> [i64; 3] {
     columns.map(|column| battles.number(column, slot).unwrap_or(0))
 }
 
-pub(crate) fn hold_battles(bank: &mut BattleBank, battles: &In<'_>, columns: [usize; 3]) {
+pub(crate) const COMBAT_SIDES: [Input; 2] = [
+    Input { table: TableId::LandCombatDetails, columns: &["sides"], keyed: false },
+    Input { table: TableId::NavalCombatDetails, columns: &["sides"], keyed: false },
+];
+
+pub(crate) fn side_columns() -> [usize; 2] {
+    [fold::column(TableId::LandCombatDetails, "sides"), fold::column(TableId::NavalCombatDetails, "sides")]
+}
+
+fn commanding(land: &In<'_>, naval: &In<'_>, columns: [usize; 2]) -> Option<BTreeMap<u64, [i64; 3]>> {
+    if !land.complete() || !naval.complete() {
+        return None;
+    }
+    let mut fought: BTreeMap<u64, [i64; 3]> = BTreeMap::new();
+    let mut count = |sides: [u64; 2]| {
+        for (at, leader) in sides.into_iter().enumerate() {
+            if leader != 0 && !sides[..at].contains(&leader) {
+                fought.entry(leader).or_default()[0] += 1;
+            }
+        }
+    };
+    for (slot, _) in land.rows() {
+        count(land.opaque::<[LandCombatSideDetails; 2]>(columns[0], slot)?.ok()?.map(|side| side.commander));
+    }
+    for (slot, _) in naval.rows() {
+        count(naval.opaque::<[NavalCombatSideDetails; 2]>(columns[1], slot)?.ok()?.map(|side| side.commander));
+    }
+    Some(fought)
+}
+
+pub(crate) fn hold_battles(bank: &mut BattleBank, battles: &In<'_>, columns: [usize; 3], (land, naval, sides): (&In<'_>, &In<'_>, [usize; 2])) {
+    if !bank.begun() {
+        bank.begin(commanding(land, naval, sides).unwrap_or_default());
+    }
     bank.read(battles, |key| key as u64, |slot| battles_of(battles, columns, slot));
 }
 
 pub(crate) fn battles_joined(bank: &mut BattleBank, uncounted: &mut Uncounted, seam: fold::Seam) {
+    bank.begin([]);
     let lost = uncounted.restarted(seam, bank.is_stale());
     bank.joined(lost);
 }
@@ -496,13 +530,14 @@ impl Leaders {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.listed.clear();
         self.withheld.clear();
         self.skills_written = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -553,7 +588,7 @@ impl Fold for Leaders {
             dirty.extend(self.by_character.get(&(key as u32)).into_iter().flatten().copied());
         }
         self.absorb_trait_dates(&at.input(6), &mut dirty);
-        let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
+        let why = holding.refused().cloned().or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
         if let Some(why) = why {
             if !self.refused || leaders.moved || holders.moved {
                 self.refuse(&why);

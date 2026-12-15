@@ -15,7 +15,7 @@ fn ic() -> Format {
 pub const CHOOSE: &str = "Choose a country to see its refits.";
 const MISSING: &str = "Refits were not recorded";
 
-pub fn table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let c = columns(t, &["country", "parent", "name", "art", "progress", "strength", "dockyards"], MISSING).map_err(views::not_recorded)?;
@@ -34,8 +34,7 @@ pub fn table(options: &Options, state: &State, population: &Population, beside: 
     }
     let lines: Vec<usize> = rows.iter().filter(|(_, parent)| parent.is_none()).map(|&(row, _)| row).collect();
     if lines.is_empty() {
-        let why = views::series::Labels::of(beside).tag_name(tag).filter(|_| held_back.is_none()).map(|name| format!("No ship of {name} is being refitted at this hour"));
-        b.empty("No Refits", why.as_deref());
+        b.empty("No Refits");
     }
     let total = lines.iter().try_fold(0i128, |sum, &row| number(t, row, c[6]).map(|n| sum + n));
     if let Some(total) = total.filter(|_| !lines.is_empty()) {

@@ -11,14 +11,14 @@ use replay_data::rows::{
 };
 use replay_data::war_participation::share;
 use timeline::Span;
-use views::{OptionValue, Program, Side};
+use views::{Base, OptionValue, Program, Read, Side, Slice, Window, WindowSide};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Paint, RowKey};
 use widget_data::{Fixed, TextValue, Value};
-use widget_models::table::TableCell;
+use widget_models::table::{TableCell, TipFigure, TipLine};
 
-use crate::contribution_measure::{MEASURE_VIEW, NO_WAR};
-use crate::contribution_sides::{PARTICIPATION_IS_A_SHARE, SIDES_MEASURES, SIDES_VIEW};
+use crate::contribution_measure::MEASURE_VIEW;
+use crate::contribution_sides::{CAPITULATED, JOINED, LEFT, NO_PARTICIPANTS, PARTICIPATION_IS_A_SHARE, SIDES_MEASURES, SIDES_VIEW};
 use crate::contributions::{self, NO_ORIENTATION, fixed5};
 use crate::war_choice::WAR_CHOICES;
 use crate::war_history::{self, WAR_LABELS};
@@ -393,10 +393,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     let opp = model.rows.column(widget_models::bars::col::OPP).unwrap();
     assert_eq!(model.rows.cell(0, opp).key().map(RowKey::as_str), Some(key("10.0", 2).as_str()), "defenders face them on the right");
     let action = model.rows.column(widget_models::bars::col::ACTION).unwrap();
-    assert!(
-        (0..model.rows.len()).all(|row| model.rows.cell(row, action).text().and_then(widget_data::TextValue::text).map(widget_data::Text::as_str) == Some(crate::contribution_measure::DETAIL)),
-        "every pair row opens the contributor window, its member by its row key and the facing member by its own"
-    );
+    assert!((0..model.rows.len()).all(|row| model.rows.cell(row, action).text().is_none()), "a pair row opens no popup: its bars and hover already show each member's contribution, so a click shows the country");
     let value = model.rows.column(widget_models::bars::col::VALUE).unwrap();
     let whole = 3 * equipment(2) + equipment(0) + equipment(1) + equipment(4);
     let expected = game_model::war_overview::permyriad(i128::from(equipment(4)), i128::from(whole)).unwrap();
@@ -421,17 +418,19 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     assert_eq!(model.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), [key("30.0", 0).as_str()], "choosing X03 as viewpoint picks war 30.0");
 
     let bystander = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("X05"))))]).unwrap();
-    assert!(project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap_err() == views::choices::not_here(&crate::war_choice::WAR_OPTION, crate::war_choice::NOT_IN_A_LISTED_WAR), "a country in no recorded war does not apply here, said as a fact in the game's terms, with the war chooser");
+    assert!(project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap_err() == crate::war_choice::unrecorded_here(), "a country in no recorded war does not apply here, said as a fact in the game's terms, with the war chooser");
     let mut countries = widget_data::model::Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect());
     let named = |text: &str| Cell::Text(TextValue::Known(widget_data::Text::new(text).unwrap()));
-    countries.push(RowKey::from("X05#5"), dataset::countries::COUNTRIES.columns.iter().map(|c| match c.key {
-        "name" => named("Fifth Republic"),
-        "tag" => named("X05"),
-        _ => Cell::Empty,
-    }).collect::<Vec<Cell>>()).unwrap();
+    for (key, name, tag) in [("X00#0", "First Realm", "X00"), ("X05#5", "Fifth Republic", "X05")] {
+        countries.push(RowKey::from(key), dataset::countries::COUNTRIES.columns.iter().map(|c| match c.key {
+            "name" => named(name),
+            "tag" => named(tag),
+            _ => Cell::Empty,
+        }).collect::<Vec<Cell>>()).unwrap();
+    }
     let with_names = [Side::Read(Arc::new(labels[&40].clone())), Side::Read(Arc::new(dataset::testing::holders_of(&State::new(countries), 0)))];
     let named = project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &views::Beside::new(view.beside(), &with_names), 40).unwrap_err();
-    assert!(named == views::choices::not_here(&crate::war_choice::WAR_OPTION, "Fifth Republic has fought in no war the player's war overview lists through this hour."), "and names it by its recorded name where the recording holds one, never its tag: {named:?}");
+    assert!(named == crate::war_choice::unrecorded_here(), "and names it by its recorded name where the recording holds one, never its tag: {named:?}");
 
     let s20 = side_at(20);
     let b20 = views::Beside::new(view.beside(), &s20);
@@ -455,7 +454,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
 
     let s5 = side_at(5);
     let b5 = views::Beside::new(view.beside(), &s5);
-    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap_err(), views::choices::not_here(&crate::war_choice::WAR_OPTION, NO_WAR), "not being at war is said as a fact, with the war chooser beside it");
+    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap_err(), views::choices::not_here(&crate::war_choice::WAR_OPTION), "not being at war is said as a fact, with the war chooser beside it");
 }
 
 #[test]
@@ -484,7 +483,31 @@ fn sides_table_shows_two_panes_with_leads_ten_shares_totals_raw_tips_war_choice_
     let member_row = model.rows().position(&RowKey::from(format!("0:{}", key("10.0", 1)).as_str())).unwrap();
     let info = model.rows().info(member_row);
     assert_eq!(info.pane, Some(0));
-    assert_eq!(info.tips.len(), 10, "each member's tooltip holds all ten raw recorded amounts");
+    assert_eq!(info.tips.len(), 11, "each member's tooltip holds all ten raw recorded amounts and when it joined");
+    assert_eq!(info.tips[10], TipLine::text(JOINED, TextValue::NotRecorded(dataset::rows::reason(NO_PARTICIPANTS))), "the war's participants not read leave the joining not recorded, never a guess");
+    assert!(info.detail.is_none(), "a member row opens no popup: its hover is the summary");
+
+    let camp = campaign(ORDINARY);
+    let history = dataset_fixtures::history(&camp, Registration::Stream(&war_history::HISTORY), &war_history::PARTICIPANTS.instance(war_history::PARTICIPANTS.defaults()));
+    let window = Window::new(Base::History { from: 0 }, 0, 48, crate::war_histories_tests::gains(&history, 48));
+    let window_reads = [Read { dataset: &war_history::PARTICIPANTS, params: &[] }];
+    let tips_at = |options: &views::Options, h: i32, row: &str| {
+        let sides = side_at(h);
+        let windows = [WindowSide::Read(Slice { window: Arc::clone(&window), through: h })];
+        let beside = views::Beside::with_windows(view.beside(), &sides, &window_reads, &windows);
+        let model = project(options, &hours[&h], &dataset::rows::population(&hours[&h]), &beside, h).unwrap();
+        let at = model.rows().position(&RowKey::from(row)).unwrap_or_else(|| panic!("{row} at hour {h}"));
+        model.rows().info(at).tips[10..].iter().map(|tip| (tip.label.to_string(), tip.figure.clone())).collect::<Vec<_>>()
+    };
+    let dated = |h: i32| TipFigure::Text(TextValue::Known(widget_data::Text::new(widget_data::date::format_date_time(h)).unwrap()));
+    assert_eq!(tips_at(&options, 40, &format!("0:{}", key("10.0", 1))), [(JOINED.to_owned(), dated(10))], "a member still in the war gives the hour it joined and no leaving");
+    let fallen = history.runs().iter().find(|run| run.lane == crate::war_choice::rank("30.0") && war_history::run_slot(run.key) == 3).expect("the fallen member's run");
+    let left = fallen.end.expect("the fallen member left the war");
+    assert_eq!(
+        tips_at(&view.options([("war".to_owned(), OptionValue::Row(Some(Arc::from("30.0"))))]).unwrap(), 48, &format!("1:{}", key("30.0", 3))),
+        [(JOINED.to_owned(), dated(30)), (LEFT.to_owned(), dated(left)), (CAPITULATED.to_owned(), dated(40))],
+        "a member of an ended war gives when it joined, left and capitulated, as the popup it replaces did"
+    );
     let part_col = model.column("participation").unwrap();
     let eq_col = model.column("equipment-damage").unwrap();
     assert!(matches!(model.rows().cell(member_row, eq_col), TableCell::Figure(fig) if fig.bar.is_some()), "share cells carry bar fractions");

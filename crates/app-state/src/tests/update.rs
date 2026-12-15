@@ -19,10 +19,11 @@ fn the_update_status_follows_only_its_own_replies_and_never_sticks() {
                 4 => UpdateEvent::Tick([1.0, 20.0, 300.0, -1.0][pick as usize % 4]),
                 5 | 6 => UpdateEvent::Checked {
                     token: t,
-                    found: match pick / 3 % 4 {
+                    found: match pick / 3 % 5 {
                         0 => Found::UpToDate { version: version() },
                         1 => Found::Disabled { why: "Updates are off in builds made outside the release pipeline.".into() },
                         2 => Found::Available { version: version(), offer: Offer::Downgrade },
+                        3 => Found::NoStableRelease,
                         _ => Found::Available { version: version(), offer: Offer::Update },
                     },
                 },

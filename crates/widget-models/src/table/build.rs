@@ -185,11 +185,6 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
-    pub fn hint(mut self, hint: &str) -> Self {
-        self.look().hint = Some(hint.into());
-        self
-    }
-
     pub fn tone(mut self, tone: Tone) -> Self {
         self.look().tone = tone;
         self
@@ -340,6 +335,7 @@ impl RowMut<'_> {
     }
 
     pub fn who(self, col: Col<kind::Who>, who: Who) -> Self {
+        self.b.spec.media |= self.row.is_some() && who.sub.is_some();
         self.put(col.index(), TableCell::Who(Box::new(who)))
     }
 
@@ -449,12 +445,8 @@ impl RowMut<'_> {
         self.info(|i| i.reveal = Some(hour))
     }
 
-    pub fn detail(self, detail: &str, subject: &str) -> Self {
-        self.info(|i| i.detail = Some(Detail { detail: detail.into(), subject: subject.into() }))
-    }
-
-    pub fn seek(self, hour: i32) -> Self {
-        self.info(|i| i.seek = Some(hour))
+    pub fn detail(self, detail: &str, name: &str, subject: &str) -> Self {
+        self.info(|i| i.detail = Some(Detail { detail: detail.into(), name: name.into(), subject: subject.into() }))
     }
 
     pub fn country(self, tag: &str) -> Self {
@@ -469,20 +461,25 @@ impl RowMut<'_> {
         self.info(|i| i.tip_note = Some(note.into()))
     }
 
-    pub fn tip_action(self, action: &str) -> Self {
-        self.info(|i| i.tip_action = Some(action.into()))
-    }
-
     pub fn tips(self, lines: Vec<TipLine>) -> Self {
         self.info(|i| i.tips = lines.into())
     }
 
-    pub fn band(self, names: &str) -> Self {
-        self.info(|i| i.band = Some(names.into()))
+    pub fn band<'n>(self, names: impl IntoIterator<Item = &'n str>) -> Self {
+        let names: Arc<[Arc<str>]> = names.into_iter().map(Arc::from).collect();
+        self.info(|i| i.band = Some(names))
     }
 
     pub fn collect(self, into: &str, option: &str) -> Self {
         self.info(|i| i.collect = Some(Collect { into: into.into(), option: option.into() }))
+    }
+
+    pub fn shows_more(self, shown: u16) -> Self {
+        self.info(|i| i.fold = Some(super::model::Fold::More(shown)))
+    }
+
+    pub fn shows_fewer(self) -> Self {
+        self.info(|i| i.fold = Some(super::model::Fold::Fewer))
     }
 }
 
@@ -630,6 +627,16 @@ impl TableBuilder {
         self
     }
 
+    pub fn stored(&mut self, stored: super::model::Stored, sorted: Option<(&str, Direction)>) -> &mut Self {
+        for (look, column) in self.looks.iter_mut().zip(&self.columns).skip(1) {
+            look.sortable = stored.choice(&column.key).is_some();
+        }
+        self.spec.sort = sorted.and_then(|(key, direction)| Some((u16::try_from(self.columns.iter().position(|c| &*c.key == key)?).ok()?, direction)));
+        self.spec.order = Order::Stored;
+        self.spec.stored = Some(stored);
+        self
+    }
+
     pub fn product_order(&mut self) -> &mut Self {
         self.spec.order = Order::Product;
         self
@@ -706,6 +713,9 @@ impl TableBuilder {
     }
 
     pub fn gap(&mut self, first: i32, last: i32, kind: widget_data::model::Darkness, reason: Reason) -> &mut Self {
+        if !kind.is_gap() {
+            return self;
+        }
         let mut gaps = self.spec.gaps.to_vec();
         gaps.push(super::model::Gap { first, last, kind, reason });
         self.spec.gaps = gaps.into();
@@ -732,28 +742,28 @@ impl TableBuilder {
         self
     }
 
-    pub fn empty(&mut self, message: &str, why: Option<&str>) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), why: why.map(Into::into), unavailable: false });
+    pub fn empty(&mut self, message: &str) -> &mut Self {
+        self.spec.empty = Some(Empty { message: message.into(), unavailable: false, unfiltered: None });
+        self
+    }
+
+    pub fn empty_matching(&mut self, matching: &str, unfiltered: &str) -> &mut Self {
+        self.spec.empty = Some(Empty { message: matching.into(), unavailable: false, unfiltered: Some(unfiltered.into()) });
         self
     }
 
     pub fn unavailable(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), why: None, unavailable: true });
+        self.spec.empty = Some(Empty { message: message.into(), unavailable: true, unfiltered: None });
         self
     }
 
-    pub fn refused(&mut self, reason: &str) -> &mut Self {
+    pub fn refused(&mut self, reason: impl Into<widget_data::missing::Missing>) -> &mut Self {
         self.spec.refused = Some(reason.into());
         self
     }
 
     pub fn end_note(&mut self, note: &str) -> &mut Self {
         self.spec.end_note = Some(note.into());
-        self
-    }
-
-    pub fn end_why(&mut self, why: &str) -> &mut Self {
-        self.spec.end_why = Some(why.into());
         self
     }
 

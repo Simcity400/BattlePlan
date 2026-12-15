@@ -413,9 +413,10 @@ pub struct Inputs {
     map_loading: Option<String>,
     page_note: Option<app_base::chrome_host::PageNote>,
     map_pane_cut: Option<String>,
-    updating: Option<app_base::ui_types::UpdatingRecording>,
+    upgrades: BTreeMap<app_state::session::Role, app_base::ui_types::SaveUpgrade>,
     map_tile: Option<Rect>,
     grid_height: f32,
+    grid_inset: f32,
     spots: Vec<crate::arrange::Spot>,
     unavailable: BTreeMap<app_state::layout::ViewRef, String>,
     header: Option<Header>,
@@ -435,10 +436,10 @@ impl Inputs {
             map_loading: _,
             page_note: _,
             map_pane_cut: _,
-            pin_calendar,
-            updating,
+            upgrades: _,
             map_tile: _,
             grid_height: _,
+            grid_inset: _,
             semantics: _,
             spots: _,
             tooltips,
@@ -472,7 +473,7 @@ impl Inputs {
             full_screen: _,
             agent,
         } = shown;
-        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && pin_calendar.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_ring.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
+        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_ring.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {
@@ -485,9 +486,10 @@ impl Inputs {
             map_loading: shown.map_loading.clone(),
             page_note: shown.page_note.clone(),
             map_pane_cut: shown.map_pane_cut.clone(),
-            updating: shown.updating.cloned(),
+            upgrades: shown.upgrades.clone(),
             map_tile: shown.map_tile,
             grid_height: shown.grid_height,
+            grid_inset: shown.grid_inset,
             spots: shown.spots.to_vec(),
             unavailable: shown.unavailable.clone(),
             header: shown.header.map(Header::of),
@@ -508,9 +510,10 @@ impl Inputs {
             && self.map_loading == shown.map_loading
             && self.page_note == shown.page_note
             && self.map_pane_cut == shown.map_pane_cut
-            && self.updating.as_ref() == shown.updating
+            && self.upgrades == shown.upgrades
             && self.map_tile == shown.map_tile
             && self.grid_height == shown.grid_height
+            && self.grid_inset == shown.grid_inset
             && spots_same(&self.spots, shown.spots, shown.pointer.or(hover))
             && self.unavailable == *shown.unavailable
             && match (&self.header, shown.header) {

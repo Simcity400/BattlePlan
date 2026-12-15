@@ -33,7 +33,7 @@ fn cell_text(c: &Cx<'_, '_>, cell: &DetailCell) -> (String, bool) {
     let format = &Format::Integer;
     let fig = |v: &Value| {
         let f = facts::figure(v, format, c.compact());
-        if f.look.is_missing() { (facts::NOT_RECORDED.to_owned(), true) } else { (f.drawn, false) }
+        if f.look.is_missing() { (facts::MISSING.to_owned(), true) } else { (f.drawn, false) }
     };
     match cell {
         DetailCell::Text(t) => {
@@ -48,7 +48,7 @@ fn cell_text(c: &Cx<'_, '_>, cell: &DetailCell) -> (String, bool) {
         }
         DetailCell::Efficiency(v) => match v.measured() {
             Some(f) => (widget_core::format::format_whole_percent(f.approx_f64()), false),
-            None => (facts::NOT_RECORDED.to_owned(), true),
+            None => (facts::MISSING.to_owned(), true),
         },
     }
 }
@@ -163,7 +163,7 @@ fn pair(c: &Cx<'_, '_>, p: &Pair, rect: Rect, marks: &mut Vec<Mark>) {
     let centre = f32::midpoint(rect.x0, plot_x1);
     let fig = |v: &Value| {
         let f = facts::figure(v, &c.model.spec.0.format, c.compact());
-        if f.look.is_missing() { facts::NOT_RECORDED.to_owned() } else { f.drawn }
+        if f.look.is_missing() { facts::MISSING.to_owned() } else { f.drawn }
     };
     let tf = cx.shape(&fig(&p.taken), st.detail_figure_font, None);
     let df = cx.shape(&fig(&p.dealt), st.detail_figure_font, None);
@@ -182,12 +182,9 @@ fn pair(c: &Cx<'_, '_>, p: &Pair, rect: Rect, marks: &mut Vec<Mark>) {
             marks.push(text_mark(k("right figure"), centre + w + st.pair_figure_gap, y, row, df, ink.primary));
         }
     }
-    let (text, colour) = match (taken, dealt) {
-        (Some(t), Some(d)) if t > 0.0 => {
-            let ratio = d / t;
-            (format!("{ratio:.2}"), if ratio >= 1.0 { cx.ink(st.good_ink) } else { cx.ink(st.bad_ink) })
-        }
-        _ => (facts::NOT_RECORDED.to_owned(), ink.tertiary),
+    let (text, colour) = match facts::ratio(&p.dealt, &p.taken, None) {
+        Some(text) => (text, if dealt >= taken { cx.ink(st.good_ink) } else { cx.ink(st.bad_ink) }),
+        None => (facts::MISSING.to_owned(), ink.tertiary),
     };
     let rt = cx.shape(&text, st.detail_figure_font, None);
     marks.push(text_mark(k("ratio"), rect.x1 - rt.width, y, row, rt, colour));
@@ -203,11 +200,15 @@ fn draw_one(c: &Cx<'_, '_>, d: &Detail, rect: Rect, marks: &mut Vec<Mark>) {
     }
 }
 
+pub fn wanted(c: &Cx<'_, '_>, ds: &[&Detail], width: f32) -> f32 {
+    ds.iter().map(|d| height(c, d, width, f32::INFINITY, false)).sum()
+}
+
 pub fn heights(c: &Cx<'_, '_>, ds: &[&Detail], width: f32, room: f32, alone: bool) -> f32 {
     if ds.is_empty() {
         return 0.0;
     }
-    let want: f32 = ds.iter().map(|d| height(c, d, width, f32::INFINITY, false)).sum();
+    let want = wanted(c, ds, width);
     if alone { room } else { want.min(room * c.cx.styles.breakdown.detail_room_ratio) }
 }
 

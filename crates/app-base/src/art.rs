@@ -16,8 +16,24 @@ use widget_data::{ArtAtlas, ArtLook};
 
 pub const UNLOADED_ONE: &str = "A picture could not be loaded from the game installation; the facts beside it are still shown";
 pub const UNLOADED_MANY: &str = "pictures could not be loaded from the game installation; the facts beside them are still shown";
-pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
+pub const NO_GAME_FOLDER: &str = "Game folder not found.";
+pub const NO_USER_FOLDER: &str = "Paradox user folder not found.";
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
+pub const STORED_PREFIX: &str = "stored-image/1/";
+
+pub fn stored(name: &str, short: &str) -> widget_core::art::Art {
+    widget_core::art::Art::new(format!("{STORED_PREFIX}{name}"), short)
+}
+
+pub fn stored_name(handle: &str) -> Option<&str> {
+    handle.strip_prefix(STORED_PREFIX)
+}
+
+pub fn load_stored((data, largest): (&Path, u32), name: &str, size: ArtSize) -> Result<Image, Unavailable> {
+    let ([width, height], rgba) = crate::theme_file::stored_rgba(data, name, largest).map_err(unavailable)?;
+    let image = Image { name: name.to_owned(), width, height, rgba, fallback: None };
+    Ok(if width > size[0] || height > size[1] { image.sized(contained([width, height], size)) } else { image })
+}
 
 fn unplaced(error: scene_render::ArtError) -> String {
     format!("The picture couldn’t be drawn: {error}.")
@@ -51,6 +67,14 @@ pub trait Loader: Send + Sync {
 
     fn take_caches(&self) -> Option<Arc<dyn Send + Sync>> {
         None
+    }
+}
+
+pub fn load(loader: Option<&dyn Loader>, data: (&Path, u32), handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
+    match (stored_name(handle), loader) {
+        (Some(name), _) => load_stored(data, name, size),
+        (None, Some(loader)) => dispatch(loader, handle, size),
+        (None, None) => Err(unavailable(NO_GAME_FOLDER)),
     }
 }
 
@@ -338,7 +362,7 @@ impl ArtAtlas for Art {
             return Some(id);
         }
         let held = self.sprites.get(handle).and_then(|list| list.iter().find(|held| held.size == size).or_else(|| list.iter().max_by_key(|held| (held.scale, held.pass))));
-        held.map(|held| held.id).or(self.refused.as_ref().map(|(id, _)| *id))
+        held.map(|held| held.id).or(self.refused.as_ref().filter(|_| stored_name(handle).is_none()).map(|(id, _)| *id))
     }
 
     fn shown(&self, handle: &str) -> bool {
@@ -391,6 +415,20 @@ fn session_pack(recorded: &Recorded) -> Result<Arc<Pack>, String> {
     let key = slice.identity_key();
     let length = slice.len();
     Pack::open_shared(key, Arc::new(SliceSource(slice)), 0, length).map_err(|error| format!("Art cannot be drawn: the recording's game facts cannot be read: {error}"))
+}
+
+fn dlc_label(layers: &[content_reader_layers::content::facts::PackLayer], id: &str, hash: [u8; 32]) -> String {
+    layers
+        .iter()
+        .find(|layer| layer.role == content_reader_layers::content::LayerRole::Dlc && layer.id == id && layer.hash == hash)
+        .and_then(|layer| layer.dlc_name.clone())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+pub fn dlc_names(recorded: &Recorded) -> Vec<String> {
+    let pack = session_pack(recorded).ok();
+    let layers = pack.as_deref().map_or(&[][..], |pack| pack.layers.as_slice());
+    recorded.identity.dlc.iter().map(|dlc| dlc_label(layers, &dlc.id, dlc.hash)).collect()
 }
 
 pub fn play(recorded: &Recorded, content: &dashboard_base::products::ContentOptions) -> (Option<Arc<Pack>>, Result<Arc<ResolvedContent>, String>) {
@@ -518,8 +556,9 @@ impl Art {
             self.retire_blank(id);
         }
         self.reading = set.as_ref().is_some_and(|set| set.game.is_some() && set.user.is_some());
-        if self.without_folders() {
-            self.refuse(NO_GAME_FOLDER.to_owned());
+        if let Some(folders) = &set && !self.reading {
+            let missing = if folders.game.is_none() { NO_GAME_FOLDER } else { NO_USER_FOLDER };
+            self.refuse(missing.to_owned());
         }
         set.filter(|_| self.reading)
     }
@@ -550,17 +589,20 @@ impl Art {
         if fresh.is_empty() {
             return fresh;
         }
+        let (mut own, fresh): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|(handle, _)| stored_name(handle).is_some());
+        self.asked.extend(own.iter().cloned());
         if let Some((_, why)) = self.refused.clone() {
             for (handle, _) in fresh {
                 self.withhold(handle, why.clone());
             }
-            return Vec::new();
+            return own;
         }
         if self.loader.is_none() {
-            return Vec::new();
+            return own;
         }
         self.asked.extend(fresh.iter().cloned());
-        fresh
+        own.extend(fresh);
+        own
     }
 
     pub fn reserve(&mut self) -> ArtId {
@@ -761,6 +803,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stored_image_far_larger_than_where_it_is_drawn_loads_fitted_to_that_place() {
+        let data = std::env::temp_dir().join(format!("battleplan-stored-art-{}", std::process::id()));
+        std::fs::create_dir_all(data.join(crate::theme_file::IMAGES)).unwrap();
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 600, 300);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&vec![90; 600 * 300 * 3]).unwrap();
+        std::fs::write(data.join(crate::theme_file::IMAGES).join("big.png"), bytes).unwrap();
+        let image = load(None, (&data, 8192), &format!("{STORED_PREFIX}big.png"), [16, 16]).expect("an icon image wider than its slot still loads");
+        assert_eq!([image.width, image.height], [16, 8], "fitted to its slot, keeping its shape");
+        assert!(load(None, (&data, 8192), &format!("{STORED_PREFIX}gone.png"), [16, 16]).is_err(), "a missing file is named, not drawn");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn a_badge_backs_its_enclosed_hole_with_its_own_rim_and_leaves_the_outside_clear() {
         let mut rgba = vec![0u8; 5 * 5 * 4];
         for y in 1..4 {
@@ -774,6 +832,19 @@ mod tests {
         let px = |x: usize, y: usize| image.rgba[(y * 5 + x) * 4..(y * 5 + x) * 4 + 4].to_vec();
         assert_eq!(px(2, 2), [40, 10, 10, 255], "the hole takes the rim's colour, opaque");
         assert_eq!(px(0, 0)[3], 0, "the outside stays clear");
+    }
+
+    #[test]
+    fn a_recorded_dlc_shows_the_name_its_recording_gives_and_its_folder_when_it_gives_none() {
+        use content_reader_layers::content::LayerRole;
+        use content_reader_layers::content::facts::{LayerFacts, PackLayer};
+        let layer = |role, id: &str, hash: u8, name: Option<&str>| PackLayer { role, id: id.into(), archive: false, hash: [hash; 32], replace_paths: Vec::new(), dlc_name: name.map(str::to_owned), facts: LayerFacts::Withheld(String::new()) };
+        let layers = [layer(LayerRole::Dlc, "dlc014_wtt", 1, Some("Waking the Tiger")), layer(LayerRole::Dlc, "dlc020_unnamed", 2, None), layer(LayerRole::Mod, "dlc099_mod", 3, Some("A Mod"))];
+        assert_eq!(dlc_label(&layers, "dlc014_wtt", [1; 32]), "Waking the Tiger");
+        assert_eq!(dlc_label(&layers, "dlc020_unnamed", [2; 32]), "dlc020_unnamed", "a DLC the recording does not name keeps its folder, never a guess");
+        assert_eq!(dlc_label(&layers, "dlc014_wtt", [9; 32]), "dlc014_wtt", "another build of the DLC is not the recorded one");
+        assert_eq!(dlc_label(&layers, "dlc099_mod", [3; 32]), "dlc099_mod", "a mod layer names no DLC");
+        assert_eq!(dlc_label(&[], "dlc001_x", [0; 32]), "dlc001_x");
     }
 
     struct Stub;
@@ -989,6 +1060,8 @@ mod tests {
         assert_eq!(art.sprite(&dataset::art::sprite("GFX_zz_medal", "medal").handle, [60, 44]), Some(shown), "every kind of picture, at every size");
         assert!(art.wanted(vec![(Arc::clone(&flag), SIZE)]).is_empty());
 
+        assert_eq!(art.show(Some(Set { recording: recording.clone(), game: Some(PathBuf::from("game")), user: None })), None);
+        assert_eq!(art.trouble().as_deref(), Some("Paradox user folder not found."));
         let folders = Set { recording, game: Some(PathBuf::from("game")), user: Some(PathBuf::from("user")) };
         assert!(art.show(Some(folders)).is_some());
         assert_eq!(art.sprite(&flag, SIZE), None, "while the installation is read a picture is loading, not missing");

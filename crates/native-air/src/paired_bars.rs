@@ -11,6 +11,7 @@ use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::body::{Empty, NOTHING_RANKED};
 use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zero};
 use widget_data::{Fixed, Format, TextValue, Value, ValueKind};
+use widget_models::bars::model::incomplete;
 
 const NOT_A_VALUE: &str = "This figure was not recorded";
 const NO_NAME: &str = "This recording does not hold this name";
@@ -38,14 +39,6 @@ enum Pick {
 struct Chosen {
     picks: Vec<Pick>,
     followed: Option<RowKey>,
-}
-
-fn incomplete(n: usize, why: &str) -> String {
-    if n == 1 {
-        format!("The ranking is incomplete: 1 contender is {why}.")
-    } else {
-        format!("The ranking is incomplete: {n} contenders are {why}.")
-    }
 }
 
 fn holders(table: &Table, key: &RowKey, qualified: &mut Option<HashMap<Arc<str>, Vec<usize>>>) -> Vec<usize> {
@@ -267,10 +260,13 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
     };
     if let Some(label) = rank_label {
         let foot = match options.count(TOP.name).filter(|_| options.countries(COUNTRIES.name).is_empty()) {
-            Some(n) => widget_models::bars::top_by(n, label),
+            Some(n) => {
+                builder.counted_of(n, n);
+                widget_models::bars::top_by(n, label)
+            }
             None => widget_models::bars::chosen_by(label),
         };
-        builder.foot(&foot);
+        builder.foot([foot, widget_data::frame::Phrase::said(spec.unit)]);
     }
     builder.unit(spec.unit);
     if let Some(why) = &unranked {
@@ -289,7 +285,9 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
         match pick {
             Pick::Row(i) => {
                 let row = &table.rows()[i];
-                builder.sides_row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[l]), value_of(&row.cells[r]));
+                let mut country = who(table, i, name, paint, art);
+                country.paint = widget_data::series::country_paint(options.country_colours(), row.key.as_str()).or(country.paint);
+                builder.sides_row(row.key.as_str(), country, value_of(&row.cells[l]), value_of(&row.cells[r]));
             }
             Pick::Missing { key, value } => {
                 let who = followed_who.clone().filter(|_| follow.as_ref() == Some(&key)).unwrap_or_else(|| absent_who(&key, spec.no_row));

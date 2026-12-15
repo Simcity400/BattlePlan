@@ -273,7 +273,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 text("KRR"),
                 text("Silver Bureau"),
                 Cell::Value(Value::known(Fixed::from(5i64))),
-                text("0.3"),
+                text("0.30"),
                 Cell::Value(Value::known(Fixed::from(3i64))),
                 Cell::Value(Value::known(Fixed::from(5i64))),
                 Cell::Value(Value::known(Fixed::new(30_000, 5).unwrap())),
@@ -327,7 +327,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 text("MNN"),
                 text("Agency"),
                 Cell::Value(Value::Zero),
-                text("0.1"),
+                text("0.10000"),
                 Cell::Value(Value::Zero),
                 Cell::Value(Value::known(Fixed::from(1i64))),
                 Cell::Value(Value::known(Fixed::new(10_000, 5).unwrap())),
@@ -339,13 +339,13 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let options = view.options(Vec::new()).unwrap();
     let model = program(&options, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["country", "agency", "upgrades", "sort:defense-level", "defense", "active"], "active and maximum operatives share one column");
+    assert_eq!(keys[1..], ["country", "sort:defense-level", "defense", "active", "agency", "upgrades"], "the ranked measure leads, active and maximum operatives share one column, and the agency's name and upgrades give way first");
     let def_col = model.column("defense").unwrap();
     let ops_col = model.column("active").unwrap();
     assert_eq!(&*model.columns()[ops_col].label, "Operatives");
     assert!(model.rows().position(&RowKey::from("MNN#1")).is_none(), "agencies not created are left out by default");
     assert!(!view.options(Vec::new()).unwrap().toggle("uncreated"));
-    assert_eq!(&*model.columns()[def_col].label, "Spy Shield");
+    assert_eq!(&*model.columns()[def_col].label, "CI", "the head is short, so it is never cut");
     assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
     assert_eq!(model.spec().top, None, "the comparison opens on every agency, as the old one did");
     let by_active = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("active"))), ("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
@@ -355,7 +355,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert_eq!(view.options(Vec::new()).unwrap().choice("rank"), "defense", "counter-intelligence by default");
 
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
-    assert!(matches!(model.rows().cell(row_k, def_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
+    assert!(matches!(model.rows().cell(row_k, def_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.30"), "every level at the same two places, so the column reads down");
     let order: Vec<String> = widget_models::table::default_sorted_keys(&model).iter().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(order, ["KRR#0", "ZYY#4", "VXX#3"], "counter-intelligence sorts by the recorded level, not its text, and an unrecorded level sorts last");
     assert!(
@@ -370,9 +370,14 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let with_uncreated = view.options([("uncreated".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let all = program(&with_uncreated, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let row_m = all.rows().position(&RowKey::from("MNN#1")).expect("an agency not created is shown when asked");
-    let tips: Vec<String> = all.rows().info(row_m).tips.iter().map(|tip| format!("{}: {:?}", tip.label, tip.figure)).collect();
-    assert!(tips.len() == 1 && tips[0].starts_with("Agency: ") && tips[0].contains("Not created"), "its hover says it is not created: {tips:?}");
-    assert!(all.rows().info(all.rows().position(&RowKey::from("KRR#0")).unwrap()).tips.is_empty(), "a created agency's hover adds nothing");
+    let agency_col = all.column("agency").unwrap();
+    assert!(matches!(all.rows().cell(row_m, agency_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Not Created"), "an agency not created says so where its name would be, as Agency Upgrades does");
+    assert!(matches!(all.rows().cell(row_m, def_col), widget_models::table::TableCell::Text(TextValue::NotApplicable(_), _)), "no agency, no counter-intelligence: {:?}", all.rows().cell(row_m, def_col));
+    for key in ["upgrades", "active"] {
+        assert!(matches!(all.rows().cell(row_m, all.column(key).unwrap()), widget_models::table::TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_)) && f.of.is_none()), "no agency, no {key}, said once rather than as None/None");
+    }
+    assert_eq!(cell(&state, "KRR#0", "defense"), &text("0.30"), "recorded localization retains the original text");
+    assert!(all.rows().info(row_m).tips.is_empty(), "the row itself says it is not created, so the hover does not repeat it");
     let row_v = model.rows().position(&RowKey::from("VXX#3")).unwrap();
     assert!(matches!(model.rows().cell(row_v, def_col), widget_models::table::TableCell::Text(TextValue::NotRecorded(why), _) if why == &defense_why));
 
@@ -384,7 +389,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert!(model_u.rows().position(&RowKey::from("MNN")).is_none(), "a followed country with no agency is never pinned by its tag");
     let row_u = model_u.rows().position(&RowKey::from("MNN#1")).expect("a followed country with no agency keeps its own row, named as the recording names it");
     assert_eq!(model_u.spec().followed, Some(RowKey::from("MNN#1")));
-    assert!(model_u.rows().info(row_u).tips.iter().any(|tip| format!("{:?}", tip.figure).contains("Not created")), "and its hover says its agency is not created");
+    assert!(matches!(model_u.rows().cell(row_u, model_u.column("agency").unwrap()), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Not Created"), "and the row says its agency is not created");
 
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("VXX")]))]).unwrap();
     let filtered = program(&only, &state, &Population::default(), &Beside::NONE, 10).unwrap();
@@ -637,16 +642,16 @@ fn agency_upgrade_levels_date_every_level_and_the_level_worked_toward_by_when_it
     let h0 = &states[&0];
     assert_eq!(cell(h0, &offensive(1), "branch"), &Cell::Text(TextValue::Known(Text::new("branch_cyber").unwrap())));
     assert_eq!(cell(h0, &offensive(1), "upgrade"), &Cell::Text(TextValue::Known(Text::new("upgrade_offensive_cyber_operations").unwrap())));
-    assert!(late(h0, &offensive(1), "reached", 0), "a level held at the branch's first hour was reached no later than it");
+    assert_eq!(cell(h0, &offensive(1), "reached"), &hour(0), "a level held when the recording began is held as of its first hour, never an upper bound");
     assert_eq!(cell(h0, &offensive(1), "country"), &hour(0), "the holder's slot, which world.countries names");
-    assert!(unreached(h0, &offensive(2)) && late(h0, &offensive(2), "started", 0), "work already under way at the branch's first hour was started no later than it");
+    assert!(unreached(h0, &offensive(2)) && cell(h0, &offensive(2), "started") == &hour(0), "work already under way when the recording began is shown as of its first hour");
     assert!(matches!(cell(h0, "0/#2", "upgrade"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("could not be identified")));
     assert_eq!(cell(h0, "0/#2", "level"), &hour(4), "a refused identity keeps its recorded level");
-    assert!(late(&states[&2], &offensive(2), "started", 0), "an unbroken run keeps the hour it began");
+    assert_eq!(cell(&states[&2], &offensive(2), "started"), &hour(0), "an unbroken run keeps the hour it began");
     let h3 = &states[&3];
     assert_eq!(cell(h3, &elite(1), "started"), &hour(3), "work begun while the hour before was read is exact");
     let h4 = &states[&4];
-    assert!(late(h4, &offensive(1), "reached", 0), "a lower level keeps its own date when the next is reached");
+    assert_eq!(cell(h4, &offensive(1), "reached"), &hour(0), "a lower level keeps its own date when the next is reached");
     assert_eq!(cell(h4, &offensive(2), "reached"), &hour(3), "a level reached while the hour before was read is exact");
     assert!(matches!(cell(h4, &offensive(2), "started"), Cell::Value(Value::NotApplicable(_))), "a held level keeps no start");
     assert_eq!(cell(h4, &elite(1), "reached"), &hour(4));

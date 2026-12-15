@@ -16,6 +16,13 @@ Rules, over first-party files (vendor/ is not read):
   is not hashed input. Debug output is not an identity.
 - test-support-branch: `cfg!` checks of `test-support` and `#[cfg]` predicates that negate it,
   outside test and fixture code in `crates/`.
+- fixed-token: a hexadecimal literal from 0x100 to 0x7FFF that Rust code outside tests reads as a
+  keyword number: the whole value of a `u16` or `u32` constant or static (or of each element of
+  one that is an array or slice), an element of an array literal of two or more hexadecimal
+  literals, a direct operand of `==` or `!=`, or part of a `match` arm's pattern or guard or of a
+  `matches!` pattern. A keyword number gets a row in
+  `crates/engine-reference-values/src/fixed_tokens.rs`, the one file the rule does not read, and is
+  read through that row's check. A bit mask in a comparison is not an operand: `x & 0x400 != 0`.
 
 Test code is a `tests/` target, an item under a test-only `cfg` or `#[test]`, or a file the
 crate's targets reach only through such items (`mod` declarations, `#[path]` included). Files
@@ -44,7 +51,18 @@ import check_support
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_DIGEST = check_support.script_digest(__file__)
-RULES = ("test-clock", "box-leak", "debug-hash", "test-support-branch")
+RULES = ("test-clock", "box-leak", "debug-hash", "test-support-branch", "fixed-token")
+FIXED_TOKEN_TABLE = "crates/engine-reference-values/src/fixed_tokens.rs"
+HEX_LITERAL = re.compile(r"(?<![\w.])0x([0-9A-Fa-f_]+)(?:_?u(?:8|16|32|64|128|size)|_?i(?:8|16|32|64|128|size))?\b")
+KEYWORD_CONST = re.compile(
+    r"\b(?:const|static)\s+(?:mut\s+)?\w+\s*:\s*"
+    r"(?:u16|u32|\[\s*u(?:16|32)\s*;[^\]=]*\]|&\s*(?:'static\s+)?\[\s*u(?:16|32)\s*\])\s*="
+)
+LITERAL_DATA = re.compile(r"[\s\[\]&,0-9A-Fa-fxu_]*")
+COMPARISON = re.compile(r"[=!]=")
+MATCHES_MACRO = re.compile(r"\bmatches\s*!\s*\(")
+HEX_ARRAY = re.compile(r"\[\s*(?:0x[0-9A-Fa-f_]+\w*\s*,\s*)+0x[0-9A-Fa-f_]+\w*\s*,?\s*\]")
+BINARY_BEFORE = re.compile(r"(?:(?<![&|])[&|]|[\^+*/%-]|<<|>>)\s*$")
 JS_TEST = re.compile(r"\.test\.(?:ts|tsx|mts|js|mjs|cjs)$")
 PS_TEST = re.compile(r"\.tests\.ps1$", re.IGNORECASE)
 JS_CLOCK = re.compile(r"\bset(?:Timeout|Interval)\s*\(")
@@ -778,13 +796,69 @@ def test_support_branches(text, code, spans):
                 break
 
 
+def fixed_tokens(code, spans):
+    """The offsets of hexadecimal literals outside tests that code reads as keyword numbers."""
+    found = set()
+
+    def keyword_literals(start, end):
+        for literal in HEX_LITERAL.finditer(code, start, end):
+            value = int(literal.group(1).replace("_", "") or "0", 16)
+            if 0x100 <= value <= 0x7FFF and not within(spans, literal.start()):
+                found.add(literal.start())
+
+    for constant in KEYWORD_CONST.finditer(code):
+        end = item_end(code, constant.end())
+        if LITERAL_DATA.fullmatch(code[constant.end():end].rstrip(";")):
+            keyword_literals(constant.end(), end)
+    for array in HEX_ARRAY.finditer(code):
+        keyword_literals(array.start(), array.end())
+    for comparison in COMPARISON.finditer(code):
+        after = HEX_LITERAL.match(code, skip_space(code, comparison.end()))
+        if after:
+            keyword_literals(after.start(), after.end())
+        before = comparison.start()
+        while before > 0 and code[before - 1].isspace():
+            before -= 1
+        literal = HEX_LITERAL.search(code, max(0, before - 48), before)
+        while literal and literal.end() != before:
+            literal = HEX_LITERAL.search(code, literal.end(), before)
+        if literal and not BINARY_BEFORE.search(code, max(0, literal.start() - 4), literal.start()):
+            keyword_literals(literal.start(), literal.end())
+    arrow = code.find("=>")
+    while arrow >= 0:
+        depth, at = 0, arrow - 1
+        while at >= 0:
+            char = code[at]
+            if char in ")]":
+                depth += 1
+            elif char in "([":
+                if not depth:
+                    break
+                depth -= 1
+            elif not depth and char in ",{};":
+                break
+            at -= 1
+        keyword_literals(at + 1, arrow)
+        arrow = code.find("=>", arrow + 2)
+    for macro in MATCHES_MACRO.finditer(code):
+        end = closing(code, macro.end() - 1) - 1
+        depth, at = 0, macro.end()
+        while at < end and (depth or code[at] != ","):
+            depth += code[at] in "([{"
+            depth -= code[at] in ")]}"
+            at += 1
+        keyword_literals(at, end)
+    return sorted(found)
+
+
 def _rust_file_facts(text, revision, name):
     """Per-file Rust rule line numbers split by whether the file is test-only, pure in file content."""
     may_clock = "sleep" in text or "Instant" in text or "SystemTime" in text
     may_leak = "Box" in text and "leak" in text
     may_debug_hash = "?" in text and ("format" in text or "write" in text)
     may_ts_branch = "test-support" in text
-    if not (may_clock or may_leak or may_debug_hash or may_ts_branch):
+    may_token = "0x" in text and name.startswith("crates/") and name != FIXED_TOKEN_TABLE
+    if not (may_clock or may_leak or may_debug_hash or may_ts_branch or may_token):
         return None
     clock_all = []
     clock_spans = []
@@ -814,16 +888,22 @@ def _rust_file_facts(text, revision, name):
         branch_code = revision.code(name, True)
         branch_spans, _ = revision.spans(name, True)
         ts_branch_prod = [line_of(text, offset) for offset in test_support_branches(text, branch_code, branch_spans)]
-    if not (clock_all or clock_spans or leak_prod or debug_prod or ts_branch_prod):
+    token_prod = []
+    if may_token:
+        spans, _ = revision.spans(name, False)
+        token_prod = [line_of(text, offset) for offset in fixed_tokens(revision.code(name, False), spans)]
+    if not (clock_all or clock_spans or leak_prod or debug_prod or ts_branch_prod or token_prod):
         return None
-    return [clock_all, clock_spans, leak_prod, debug_prod, ts_branch_prod]
+    return [clock_all, clock_spans, leak_prod, debug_prod, ts_branch_prod, token_prod]
 
 
 def _facts_to_matches(name, revision, facts):
     found = {rule: [] for rule in RULES}
     if not facts:
         return found
-    clock_all, clock_spans, leak_prod, debug_prod, ts_branch_prod = facts
+    clock_all, clock_spans, leak_prod, debug_prod, ts_branch_prod, token_prod = facts
+    if token_prod and not revision.test_file(name, False):
+        found["fixed-token"] = list(token_prod)
     if clock_all or leak_prod or debug_prod:
         test = revision.test_file(name, False)
         if test:
@@ -962,6 +1042,7 @@ def _batch_rust_matches(names, revision):
             or ("Box" in text and "leak" in text)
             or ("?" in text and ("format" in text or "write" in text))
             or "test-support" in text
+            or "0x" in text
         ):
             digest = check_support.content_digest(text)
             digests[name] = digest

@@ -857,6 +857,7 @@ fn write_second_capture(session: &Path, hours: std::ops::RangeInclusive<i32>, fi
             frame.tables[TableId::Campaign.index()] = replay_frame::frame::TableUpdate::Snapshot(
                 replay_data::rows::TableRows::Campaign(vec![replay_data::rows::CampaignRow {
                     id: SECOND.as_bytes().to_vec(),
+                    start: Default::default(),
                 }]),
             );
         }

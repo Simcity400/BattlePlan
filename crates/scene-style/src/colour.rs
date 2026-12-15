@@ -164,8 +164,11 @@ pub fn relative_luminance(colour: Srgb8) -> f32 {
 }
 
 pub fn art_luminance(rgba: &[u8]) -> Option<f32> {
-    let (sum, n) = rgba.chunks_exact(4).filter(|px| px[3] > 128).fold((0.0f64, 0u32), |(sum, n), px| (sum + luminance_encoded([px[0], px[1], px[2]].map(|c| f64::from(c) / 255.0)), n + 1));
-    (n > 0).then(|| (sum / f64::from(n)) as f32)
+    let (sum, weight) = rgba.chunks_exact(4).filter(|px| px[3] > 0).fold((0.0f64, 0.0f64), |(sum, weight), px| {
+        let alpha = f64::from(px[3]);
+        (sum + alpha * luminance_encoded([px[0], px[1], px[2]].map(|c| f64::from(c) / 255.0)), weight + alpha)
+    });
+    (weight > 0.0).then(|| (sum / weight) as f32)
 }
 
 pub fn art_opaque(rgba: &[u8]) -> bool {
@@ -198,6 +201,13 @@ pub fn art_lift(art: f32, panel: f32, floor: f32) -> Option<f32> {
     }
     let target = if panel < 0.2 { floor * (panel + 0.05) - 0.05 } else { (panel + 0.05) / floor - 0.05 };
     Some((encode(target.clamp(0.0, 1.0)) / encode(art.max(0.001))).clamp(0.2, 4.0) as f32)
+}
+
+pub fn art_reaches(art: f32, panel: f32, floor: f32) -> bool {
+    let Some(lift) = art_lift(art, panel, floor) else { return true };
+    let lifted = decode((encode(f64::from(art).max(0.001)) * f64::from(lift)).clamp(0.0, 1.0));
+    let panel = f64::from(panel);
+    (lifted.max(panel) + 0.05) / (lifted.min(panel) + 0.05) >= f64::from(floor) * 0.999
 }
 
 pub fn mark_floor() -> f32 {

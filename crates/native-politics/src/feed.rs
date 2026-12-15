@@ -10,10 +10,11 @@ use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::tenures::{Tenures, unique};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Scripted, Shape, Stream, StreamDataset};
-use game_model::decisions::{self, CostAccumulator, CostReading, CurrencyCost, Lifecycle};
+use game_model::decisions::{CostAccumulator, CostReading, CurrencyCost, Lifecycle};
 use game_model::factions as faction_rules;
 use game_model::guarantees;
 use game_model::nuclear_strikes;
+use engine_reference_values::fixed_tokens::FixedToken;
 use game_model::special_projects::{self, HistoryEntry};
 use game_model::subjects::{self, SubjectRelation};
 use game_model::war_transitions::{
@@ -62,6 +63,8 @@ pub const FACTION_LEFT: &str = "Left faction";
 pub const BECAME_SUBJECT: &str = "Became subject";
 pub const PROJECT_FINISHED: &str = "Project finished";
 pub const NUCLEAR_STRIKE: &str = "Nuclear strike";
+pub const AIR_ACE_EVENT: &str = "Air ace event";
+pub const ACE_UNTOLD: &str = "Whether this country event is an air ace event is not known";
 
 pub const NO_ITEM: &str = "This kind of event names no item";
 pub const NO_ROLE: &str = "No country in this role";
@@ -179,10 +182,10 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 12,
+    version: 13,
     title: "Event feed",
     shape: Shape::Log,
-    key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
+    key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country, air ace or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour of the event; on a child row, the hour the detail is dated").label("Date"),
         ColumnSpec::new("kind", CellKind::Text, "What happened, as the feed words it; on a child row, which detail").label("Kind"),
@@ -197,7 +200,7 @@ pub static FEED_LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose holders are not known is dark and emits no events; an hour where any input table (feed events, nuclear strikes, countries, country links, war relations, capitulation, factions, faction members, subjects, slice reads, projects or project history) is not complete is dark and skips only the kinds that need it; an hour whose feed read in part (a recorded incomplete read or refused script families), whose event windows were not recorded, or whose inferred peace or unattributed war/capitulation/subject transition could not be resolved is dark and still lists proven events; an hour no session recorded is dark; a country no slot holds is not recorded naming why; when country appearance, political parties or event feed history are unavailable at the hour, affected decision names and mission lifecycle details are marked partial or not recorded naming why",
+    missing: "An hour whose holders are not known is dark and emits no events; an hour where any input table (feed events, nuclear strikes, countries, country links, war relations, capitulation, factions, faction members, subjects, slice reads, projects or project history) is not complete is dark and skips only the kinds that need it; an hour whose feed read in part (a recorded incomplete read or refused script families), whose event windows were not recorded, or whose inferred peace or unattributed war/capitulation/subject transition could not be resolved is dark and still lists proven events; an hour no session recorded is dark; a country no slot holds is not recorded naming why; when country appearance, political parties or event feed history are unavailable at the hour, affected decision names and mission lifecycle details are marked partial or not recorded naming why; where the recorded content's air ace on_action hooks cannot be read, a country event stays a country event marked partial naming why",
 };
 
 pub static DATASET: StreamDataset = StreamDataset { descriptor: &FEED_LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::RunStart, open };
@@ -561,12 +564,20 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
 
 pub fn named_shallow(facts: &Facts, cells: &[Cell], key: Option<&NameKey>) -> Option<Vec<Cell>> {
     let is_news = matches!(cells.get(column::KIND), Some(Cell::Text(text)) if text.text().map(Text::as_str) == Some("News event"));
-    if is_news {
-        return None;
-    }
-    let [date, _] = key?.list() else { return None };
+    let [date, event] = key?.list() else { return None };
+    let identity = if is_news {
+        let [NameKey::Code(words::EVENT), token, ..] = event.list() else { return None };
+        Cell::Text(words(token.text()?))
+    } else {
+        Cell::Empty
+    };
     let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
-    Some(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Empty, Cell::Empty])
+    Some(vec![Cell::Int(i64::from(context.date(date)?)), identity, Cell::Empty])
+}
+
+pub(crate) fn description_token(detail: &Child) -> Option<&str> {
+    let [NameKey::Code(words::DESCRIPTION), token, ..] = detail.named.as_ref()?.list() else { return None };
+    token.text()
 }
 
 pub const CHILD_NAMED: &[&str] = &["event"];
@@ -826,10 +837,10 @@ impl Firing {
         Ok(Self { born: i32_of(r)?, id: r.u64()?, date: i32_of(r)?, kind: r.u8()?, receiver: Party::take(r)?, event: NameKey::take(r)? })
     }
 
-    fn answered(self, option: &mut Occurrence, ordinal: Option<i64>) -> AmendEntry {
+    fn answered(self, kind: TextValue, option: &mut Occurrence, ordinal: Option<i64>) -> AmendEntry {
         let slots: Vec<_> = self.receiver.slot().into_iter().collect();
         let prior_index = slots.iter().copied().map(u64::from).collect();
-        let mut occurrence = Occurrence::new(self.date, label(self.kind).unwrap_or("Recorded event"), POLITICS, self.event, [self.receiver, Party::Nobody], slots);
+        let mut occurrence = Occurrence { kind, ..Occurrence::new(self.date, label(self.kind).unwrap_or("Recorded event"), POLITICS, self.event, [self.receiver, Party::Nobody], slots) };
         occurrence.answer(option, ordinal);
         AmendEntry { born: self.born, id: self.id, prior_index, occurrence }
     }
@@ -1679,10 +1690,11 @@ impl Feed {
             let state = self.history.resolve(history, history_cache, generation, sequence, read, kind, actor_id, instance, lifecycle_raw);
             let report_lifecycle = match state {
                 Lifecycle::NotApplicable { .. } => false,
-                Lifecycle::NotRecorded { reason: why } => {
+                Lifecycle::NotRecorded { .. } => {
                     matches!(kind, code::DECISION_TIMED_OUT | code::DECISION_COMPLETED | code::MISSION_ACTIVATED)
                         || lifecycle_raw.is_some()
-                        || why != decisions::EVENT_FEED_HISTORY_NOT_RECORDED
+                        || actor_id.is_none()
+                        || !feed_logs::HistoryReader::unread(history)
                 }
                 _ => true,
             };
@@ -1700,7 +1712,7 @@ impl Feed {
             let mut cost = CostAccumulator::default();
             cost.push(reading);
             for (what, currency) in [("Political power cost", cost.political()), ("Command power cost", cost.command())] {
-                if !matches!(currency, CurrencyCost::NotApplicable(_)) {
+                if !matches!(currency, CurrencyCost::NoSelectionCost | CurrencyCost::NotApplicable(_)) {
                     details.push(Detail::amount(date, what, feed_logs::cost_cell(currency)));
                 }
             }
@@ -1720,7 +1732,17 @@ impl Feed {
             (code(words::EVENT, [optional(token.as_deref()), fired]), [receiver, Party::Nobody])
         };
         let involved = involved(parties.iter().map(Party::slot));
-        Occurrence { details, ..Occurrence::new(date, label(kind).unwrap_or("Recorded event"), category(kind), event, parties, involved) }
+        Occurrence { details, kind: self.scripted_kind(kind, token.as_deref()), ..Occurrence::new(date, label(kind).unwrap_or("Recorded event"), category(kind), event, parties, involved) }
+    }
+
+    fn scripted_kind(&self, kind: u8, token: Option<&str>) -> TextValue {
+        let worded = label(kind).unwrap_or("Recorded event");
+        let Some(token) = token.filter(|_| kind == code::SCRIPT_EVENT) else { return words(worded) };
+        match self.definitions.ace_event(token) {
+            Ok(true) => words(AIR_ACE_EVENT),
+            Ok(false) => words(worded),
+            Err(why) => partial(worded, &format!("{ACE_UNTOLD}: {why}")),
+        }
     }
 
     fn window(&self, events: &In<'_>, at: u32, date: i32) -> Occurrence {
@@ -1790,7 +1812,8 @@ impl Feed {
     fn weapon(&self, tokens: &In<'_>, nuke_type: Option<i64>) -> NameKey {
         let Some(ordinal) = nuke_type.and_then(|ordinal| u32::try_from(ordinal).ok()) else { return kept(&TextValue::NotRecorded(reason("The strike's nuclear type was not recorded"))) };
         let Some(token) = game_model::nukes::type_token(ordinal) else { return kept(&TextValue::NotRecorded(reason("This nuclear weapon is not one the game names"))) };
-        match self.lexicon.spelling(tokens, token) {
+        match self.lexicon.spelling(tokens, token.id()) {
+            Ok(Some(spelled)) if !token.spells(spelled.as_bytes()) => kept(&TextValue::NotRecorded(reason(token.mismatch()))),
             Ok(Some(spelled)) => code(words::WEAPON, [spelling(spelled)]),
             Ok(None) => kept(&TextValue::NotRecorded(reason("This nuclear weapon's name was not recorded"))),
             Err(why) => kept(&TextValue::NotRecorded(reason(&why))),
@@ -1985,7 +2008,8 @@ impl Feed {
                     if let Some(index) = current {
                         born[index].occurrence.answer(&mut occurrence, ordinal);
                     } else if let Some(firing) = instance.and_then(|key| self.pending.remove(&key)) {
-                        amended.push(firing.answered(&mut occurrence, ordinal));
+                        let kind = self.scripted_kind(firing.kind, firing.event.list().get(1).and_then(NameKey::text));
+                        amended.push(firing.answered(kind, &mut occurrence, ordinal));
                     }
                 } else if let Some(key) = instance {
                     just_fired.insert(key, born.len());
@@ -2022,13 +2046,13 @@ impl Feed {
     fn war_rows(&mut self, wars: &In<'_>, countries: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         let (wars_ok, countries_ok, links_ok) = (wars.complete(), countries.complete(), links.complete());
         if !wars_ok {
-            dark.push(wars.refused("War relations are"));
+            dark.push((wars.refused("War relations are")).to_string());
         }
         if !countries_ok {
-            dark.push(countries.refused("Countries are"));
+            dark.push((countries.refused("Countries are")).to_string());
         }
         if !links_ok {
-            dark.push(links.refused("Countries are"));
+            dark.push((links.refused("Countries are")).to_string());
         }
         if wars_ok && links_ok {
             let scan = if (wars.whole && !wars.resumed) || !self.war_starts_synced || wars.moved || links.moved { wars.rows() } else { wars.touched() };
@@ -2183,7 +2207,7 @@ impl Feed {
     fn capitulation_rows(&mut self, caps: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         if !caps.complete() {
             self.caps_synced = false;
-            dark.push(caps.refused("Capitulations are"));
+            dark.push((caps.refused("Capitulations are")).to_string());
             return;
         }
         if !links.complete() {
@@ -2216,10 +2240,10 @@ impl Feed {
     fn faction_rows(&mut self, factions: &In<'_>, members: &In<'_>, links: &In<'_>, tokens: &In<'_>, holders_changed: bool, at_hour: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         let (factions_ok, members_ok) = (factions.complete(), members.complete());
         if !factions_ok {
-            dark.push(factions.refused("Factions are"));
+            dark.push((factions.refused("Factions are")).to_string());
         }
         if !members_ok {
-            dark.push(members.refused("Faction members are"));
+            dark.push((members.refused("Faction members are")).to_string());
         }
         if !factions_ok || !members_ok {
             self.prev_factions = None;
@@ -2310,7 +2334,7 @@ impl Feed {
     fn subject_rows(&mut self, subjects_in: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         if !subjects_in.complete() {
             self.subjects_synced = false;
-            dark.push(subjects_in.refused("Subject relations are"));
+            dark.push((subjects_in.refused("Subject relations are")).to_string());
             return;
         }
         let scan = if (subjects_in.whole && !subjects_in.resumed) || !self.subjects_synced || subjects_in.moved || links.moved { subjects_in.rows() } else { subjects_in.touched() };
@@ -2397,7 +2421,7 @@ impl Feed {
             self.history_synced = true;
         } else {
             self.history_synced = false;
-            dark.push(history.refused("Special project history is"));
+            dark.push((history.refused("Special project history is")).to_string());
         }
 
         if projects.complete() {
@@ -2430,12 +2454,12 @@ impl Feed {
             self.projects_synced = true;
         } else {
             self.projects_synced = false;
-            dark.push(projects.refused("Special projects are"));
+            dark.push((projects.refused("Special projects are")).to_string());
         }
 
         if !slices.complete() {
             self.slices_synced = false;
-            dark.push(slices.refused("Special projects are"));
+            dark.push((slices.refused("Special projects are")).to_string());
             return;
         }
         let scan_all = (slices.whole && !slices.resumed) || !self.slices_synced || history_recovered;
@@ -2443,6 +2467,13 @@ impl Feed {
         if !history.complete() {
             return;
         }
+        let marker = match self.lexicon.fixed(tokens, FixedToken::Unselected) {
+            Ok(marker) => marker,
+            Err(why) => {
+                dark.push(why);
+                return;
+            }
+        };
         let slice_rows = if scan_all { slices.rows() } else { slices.touched() };
         let mut updated_owners: Vec<(u32, i32)> = Vec::new();
         for (row, key) in slice_rows {
@@ -2479,7 +2510,7 @@ impl Feed {
                         .filter(|&&(_, offset, not_completed)| special_projects::is_project_completed(offset, not_completed))
                         .map(|&(def, _, _)| (def, ps))
                 });
-                for completion in special_projects::collect_completions(&mut self.seen_completions, first, h_stamp, owner, local, &entries, completed_project) {
+                for completion in special_projects::collect_completions(&mut self.seen_completions, first, h_stamp, owner, local, &entries, completed_project, marker) {
                     let date = completion.date.min(at_hour);
                     let actor = if links_ok {
                         match self.link(links, owner) {
@@ -2634,12 +2665,12 @@ impl Stream for Feed {
         if events.complete() {
             self.feed_rows(&events, &appearance, &parties, &history, at.hour, first, &mut born, &mut amended, &mut dark);
         } else {
-            dark.push(events.refused("Events are"));
+            dark.push((events.refused("Events are")).to_string());
         }
         if strikes.complete() {
             self.strike_rows(&strikes, &tokens, at.hour, &mut born);
         } else {
-            dark.push(strikes.refused("Nuclear strikes are"));
+            dark.push((strikes.refused("Nuclear strikes are")).to_string());
         }
         self.war_rows(&wars, &countries, &links, at.hour, first, &mut born, &mut dark);
         self.capitulation_rows(&caps, &links, at.hour, first, &mut born, &mut dark);

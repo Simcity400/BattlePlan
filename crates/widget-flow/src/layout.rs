@@ -17,7 +17,7 @@ use widget_core::{Art, Ctx, Drawn, Formatted, ListState, Look, Previous, Rows, S
 use crate::facts::{Cols, Index, Unaccounted, compose_edge, compose_node, ends_named, glides, name_of, others_label, shown_of, title};
 use crate::family::Flow;
 use crate::model::{FlowModel, Form, Side, Tint};
-use crate::plan::{End, Entry, EntryRead, Geo, LinkGeo, NodeGeo, Plan, Reading, Sizes, fold, geometry, node_reads, read, slots};
+use crate::plan::{End, Entry, EntryRead, Geo, LinkGeo, NodeGeo, Order, Plan, Reading, Sizes, ends_of, fold, geometry, in_order, node_reads, read, slots};
 use crate::ribbon::{Curve, Ends};
 
 
@@ -78,6 +78,9 @@ impl FlowTarget {
 pub struct FlowState {
     pub list: ListState<FlowTarget>,
     pub legend_open: bool,
+    pub others: Option<(Side, u16)>,
+    pub order: Option<Order>,
+    pub playing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +115,7 @@ pub struct Placed {
     pub row: Option<RowKey>,
     pub edge: bool,
     pub unshown: Vec<Arc<str>>,
+    pub said: widget_core::tooltip::Seen,
     pub enter: Option<Enter>,
     pub receded: bool,
     pub stamp: Stamp,
@@ -143,7 +147,9 @@ pub struct Fixed {
 pub struct FlowLayout {
     pub body: Rect,
     pub cols: Cols,
+    pub striped_parts: Vec<RowKey>,
     pub plan: Plan,
+    pub natural: Vec<End>,
     pub stops: Vec<Stop>,
     pub content_top: f32,
     pub viewport: f32,
@@ -153,6 +159,7 @@ pub struct FlowLayout {
     pub nodes: Vec<Placed>,
     pub present: Vec<Key>,
     pub size: Size,
+    pub max_aspect: f32,
 }
 
 impl FlowLayout {
@@ -184,6 +191,9 @@ impl Rows<FlowTarget> for RowsOf<'_> {
     }
 
     fn position(&self, target: &FlowTarget) -> Option<usize> {
+        if let FlowTarget::Legend(_) = target {
+            return self.layout.fixed.legend_stops.iter().any(|(t, _)| t == target).then_some(0);
+        }
         self.layout.stops.iter().position(|s| &s.target == target)
     }
 
@@ -220,6 +230,7 @@ struct Columns {
     centre: f32,
     left_label: f32,
     right_label: f32,
+    cued: (bool, bool),
 }
 
 impl Columns {
@@ -251,20 +262,26 @@ impl Columns {
             }
         };
 
+        let side_cued = |side: Side| plan.entries.iter().any(|e| e.side == side && drills(model, &e.end));
+        let cued = (side_cued(Side::Left), side_cued(Side::Right));
         let (mut want_left, mut want_right) = (0.0f32, 0.0f32);
+        let (mut bare_left, mut bare_right) = (0.0f32, 0.0f32);
         let mut left_indices = Vec::new();
         let mut right_indices = Vec::new();
         let mut flagged = Vec::new();
         for (i, e) in plan.entries.iter().enumerate() {
-            let (want, indices) = match e.side {
-                Side::Left => (&mut want_left, &mut left_indices),
-                Side::Right => (&mut want_right, &mut right_indices),
+            let (want, bare, indices) = match e.side {
+                Side::Left => (&mut want_left, &mut bare_left, &mut left_indices),
+                Side::Right => (&mut want_right, &mut bare_right, &mut right_indices),
                 Side::Centre => continue,
             };
             let (flag_w, fig_w, drawn, held, flag) = entry_info(i);
             let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, if held { &strong_style } else { &name_style }) } else { 0.0 };
-            let need = flag_w + fig_w + st.label_gap + st.label_gap + name_w;
+            let side_has_cue = if e.side == Side::Left { cued.0 } else { cued.1 };
+            let cue = if side_has_cue { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+            let need = flag_w + fig_w + st.label_gap + st.label_gap + cue + name_w;
             *want = want.max(need);
+            *bare = bare.max(if flag { need - name_w } else { need });
             if flag {
                 flagged.push((e.side, drawn, need - name_w, held));
             }
@@ -300,14 +317,18 @@ impl Columns {
             }
         };
 
+        let fits_side = |side: Side, room: f32| cx.flag_set_in(flagged.iter().filter(|(s, ..)| *s == side).map(|(_, name, chrome, held)| (name.as_str(), if *held { st.name_strong_font } else { st.name_font }, room - chrome))).named();
+        let (left_named, _, right_named) = rooms(want_left, want_right);
+        let want_left = if fits_side(Side::Left, left_named) { want_left } else { bare_left };
+        let want_right = if fits_side(Side::Right, right_named) { want_right } else { bare_right };
         let (left_label, ribbon, right_label) = rooms(want_left, want_right);
         let spare = (total - left_label - ribbon - right_label).max(0.0);
         let x0 = body.x0 + f32::midpoint(spare, 0.0).floor();
         let left = x0 + left_label;
         let right = (x0 + total + st.node_bar_width - spare - right_label).max(left + st.node_bar_width);
         let centre = (f32::midpoint(left + st.node_bar_width, right) - f32::midpoint(st.centre_bar_width, 0.0)).round();
-        let names = |side: Side, room: f32| FlagSet::all(flagged.iter().filter(|(s, ..)| *s == side).all(|(_, name, chrome, held)| cx.shows_a_word(name, if *held { st.name_strong_font } else { st.name_font }, room - chrome)));
-        Columns { named, names: (names(Side::Left, left_label), names(Side::Right, right_label)), left, right, centre, left_label, right_label }
+        let names = |side: Side, room: f32| FlagSet::all(fits_side(side, room));
+        Columns { named, names: (names(Side::Left, left_label), names(Side::Right, right_label)), left, right, centre, left_label, right_label, cued }
     }
 
     fn bar(&self, side: Side) -> f32 {
@@ -322,6 +343,14 @@ impl Columns {
         if side == Side::Right { self.names.1 } else { self.names.0 }
     }
 
+    fn cued(&self, side: Side) -> bool {
+        match side {
+            Side::Left => self.cued.0,
+            Side::Right => self.cued.1,
+            Side::Centre => false,
+        }
+    }
+
     fn label_room(&self, side: Side) -> f32 {
         match side {
             Side::Left => self.left_label,
@@ -329,6 +358,10 @@ impl Columns {
             Side::Centre => 0.0,
         }
     }
+}
+
+fn drills(model: &FlowModel, end: &End) -> bool {
+    matches!(end, End::Node(k) if model.spec.0.drill.as_ref().is_some_and(|d| d.part(k.as_str()).is_some()))
 }
 
 fn width_of(side: Side, cx: &Ctx<'_>) -> f32 {
@@ -341,7 +374,7 @@ fn alpha(c: Color, opacity: f32) -> Color {
 
 fn lens(state: &FlowState) -> Option<&FlowTarget> {
     let l = &state.list;
-    l.hover.as_ref().or(l.pinned.as_ref()).or(if l.keyboard { l.focus.as_ref() } else { None })
+    l.hover.as_ref().or(if l.keyboard { l.focus.as_ref() } else { None })
 }
 
 fn focused<'a>(state: &'a FlowState) -> Option<&'a FlowTarget> {
@@ -353,6 +386,7 @@ struct Pen<'a, 'b> {
     cx: &'a Ctx<'b>,
     marks: Vec<Mark>,
     unshown: Vec<Arc<str>>,
+    said: widget_core::tooltip::Seen,
 }
 
 impl Pen<'_, '_> {
@@ -391,19 +425,24 @@ struct Label<'a> {
     named: bool,
     names: FlagSet,
     counted: Option<usize>,
+    drills: bool,
+    slot: bool,
 }
 
 fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f32, l: &Label<'_>) {
     let cx = pen.cx;
     let st = &cx.styles.flow;
     let flag = if l.art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
-    let avail = (room - flag - st.label_gap - st.label_gap).max(0.0);
+    let cue = l.drills.then(|| widget_core::paint::drill_cue(cx));
+    let cue_w = if l.slot || l.drills { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let avail = (room - flag - st.label_gap - st.label_gap - cue_w).max(0.0);
     let min_name = st.name_min_width.min(avail);
     let fig_max = (avail - min_name).max(0.0);
     let room_beside = |figure: &ShapedText| (avail - figure.width).max(0.0);
     let figure = {
         let raw = cx.shape(&figure_text(&l.figure), st.figure_font, None);
         if raw.width <= fig_max || l.figure.look.is_missing() {
+            pen.said.shows(widget_core::tooltip::Of::field(crate::facts::FACT_FIGURE), figure_text(&l.figure));
             raw
         } else {
             let mut shortest = raw;
@@ -435,32 +474,25 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
             }
         }
     };
-    match side {
-        Side::Left => {
-            let mut x = bar_x - st.label_gap;
-            x -= figure.width;
-            pen.text(x, row, figure, fig_ink);
-            if name.width > 0.0 {
-                x -= st.label_gap + name.width;
-                pen.text(x, row, name, name_ink);
-                x -= st.flag_gap;
-            } else {
-                x -= st.label_gap;
-            }
-            picture(pen, x - st.flag_w);
-        }
-        _ => {
-            let mut x = bar_x + width_of(side, cx) + st.label_gap;
-            if l.art.is_some() {
-                picture(pen, x);
-                x += st.flag_w + st.flag_gap;
-            }
-            if name.width > 0.0 {
-                x += pen.text(x, row, name, name_ink) + st.label_gap;
-            }
-            pen.text(x, row, figure, fig_ink);
-        }
+    let (start, end) = match side {
+        Side::Left => (bar_x - room, bar_x - st.label_gap),
+        _ => (bar_x + width_of(side, cx) + st.label_gap, bar_x + width_of(side, cx) + room),
+    };
+    let mut x = start;
+    if l.art.is_some() {
+        picture(pen, x);
+        x += st.flag_w + st.flag_gap;
     }
+    if name.width > 0.0 {
+        if !name.truncated && l.counted.is_none() {
+            pen.said.shows(widget_core::tooltip::Of::name(), l.name.drawn.clone());
+        }
+        pen.text(x, row, name, name_ink);
+    }
+    if let Some((text, ink)) = cue {
+        pen.text(end - text.width, row, text, ink);
+    }
+    pen.text(end - cue_w - figure.width, row, figure, fig_ink);
     pen.shows("name", Shown::of(l.name.look));
     pen.shows("figure", Shown::of(l.figure.look));
 }
@@ -478,6 +510,7 @@ struct Ctxs<'a, 'b> {
     state: &'a FlowState,
     senders: &'a Dealt<RowKey>,
     alike: &'a [RowKey],
+    followed: &'a [&'a End],
 }
 
 fn bar_rect(x: f32, w: f32, g: &NodeGeo, h: f32) -> Rect {
@@ -493,7 +526,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     let x = c.columns.bar(e.side);
     let w = width_of(e.side, cx);
     let target = FlowTarget::Node(e.end.clone());
-    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let radius = cx.radius(RadiusRole::Mark).min(f32::midpoint(w, 0.0));
     let (ink, muted) = match (&e.end, e.side) {
         (End::Others(_), _) => (cx.ink(st.others_mark), true),
@@ -553,7 +586,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
                     None => {}
                 }
             }
-            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), unabbreviated: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None, at_least: false };
+            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), unabbreviated: label_text.clone(), exact: label_text.clone(), spoken: label_text };
             (name, None, spoken, figure)
         }
         End::Node(k) => {
@@ -578,6 +611,9 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     if e.side == Side::Centre {
         let room = (c.columns.right - c.columns.left - st.node_bar_width).max(0.0);
         let text = cx.fit_whole(&name.drawn, st.name_strong_font, room);
+        if !text.truncated && !text.glyphs.is_empty() {
+            pen.said.shows(widget_core::tooltip::Of::name(), name.drawn.clone());
+        }
         let tx = x + f32::midpoint(w, 0.0) - f32::midpoint(text.width, 0.0);
         let ink = ink_of(&name, cx.ink(st.name_ink), cx);
         pen.text(tx, (g.bar.0 - st.centre_label_gap - st.centre_label_height, st.centre_label_height), text, ink);
@@ -589,7 +625,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             x,
             row,
             c.columns.label_room(e.side),
-            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()) },
+            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()), drills: drills(m, &e.end), slot: c.columns.cued(e.side) },
         );
     }
     pen.marks.push(Mark::Follow(None));
@@ -621,6 +657,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         row: row_key,
         edge: false,
         unshown: pen.unshown,
+        said: pen.said,
         enter: None,
         receded: false,
         stamp: Stamp::fresh(),
@@ -713,8 +750,9 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let target = FlowTarget::Ribbon(link.from.clone(), link.to.clone());
     let lit = lens(c.state).is_some_and(|t| t == &target || matches!(t, FlowTarget::Node(e) if target.touches(e)));
     let others = matches!(link.from, End::Others(_)) || matches!(link.to, End::Others(_));
-    let opacity = if lit { st.ribbon_hover_opacity } else { st.ribbon_opacity } * if others { st.others_opacity } else { 1.0 };
-    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
+    let unfollowed = lens(c.state).is_none() && !c.followed.is_empty() && !c.followed.iter().any(|f| *f == &link.from || *f == &link.to);
+    let opacity = if lit { st.ribbon_hover_opacity } else { st.ribbon_opacity } * if others { st.others_opacity } else { 1.0 } * if unfollowed { st.unfollowed_opacity } else { 1.0 };
+    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let now = Ends { a: g.a, b: g.b, width: g.band };
     let then = c.then.filter(|(_, r)| glides(value, &r.links[l])).map(|(t, _)| t.links[l]).map(|t| Ends { a: t.a, b: t.b, width: t.band });
     let single = (link.edges.len() == 1 && !others).then(|| c.model.edges.position(&link.edges[0])).flatten();
@@ -785,6 +823,18 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let (from_name, to_name) = ends_names(c, link);
     let t = title(c.model, &from_name, &to_name);
     let printed = widget_core::fact::printed_to_magnitude(value, &crate::facts::format_of(c.model, c.cols));
+    if c.plan.links.len() == 1 && g.band > 0.0 && !printed.look.is_missing() {
+        let unit = c.model.spec.0.unit.as_deref().unwrap_or_default();
+        let figure = figure_text(&printed);
+        let said = if unit.is_empty() { format!("{t} \u{b7} {figure}") } else { format!("{t} \u{b7} {figure} {unit}") };
+        let (x0, x1) = (c.columns.left - c.columns.left_label, c.columns.right + st.node_bar_width + c.columns.right_label);
+        if let Some(shaped) = cx.fit_entire(&said, st.name_font, x1 - x0) {
+            pen.said.shows(widget_core::tooltip::Of::name(), t.clone());
+            pen.said.shows(widget_core::tooltip::Of::field(crate::facts::FACT_AMOUNT), if unit.is_empty() { figure } else { format!("{figure} {unit}") });
+            let x = (bounds.centre().x - f32::midpoint(shaped.width, 0.0)).clamp(x0, (x1 - shaped.width).max(x0));
+            pen.text(x, (bounds.y1 + st.label_gap, cx.ty(st.name_font).line_height), shaped, cx.ink(st.figure_ink));
+        }
+    }
     let spoken = match &facts {
         Some(f) => f.speech(&t),
         None => format!("{t}, {}", printed.spoken),
@@ -801,6 +851,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
         row: single.map(|e| c.model.edges.rows()[e].key.clone()),
         edge: true,
         unshown: Vec::new(),
+        said: pen.said,
         enter: None,
         receded: false,
         stamp: Stamp::fresh(),
@@ -827,26 +878,47 @@ fn ends_names(c: &Ctxs<'_, '_>, link: &crate::plan::Link) -> (String, String) {
     (end_name(c.model, c.cols, c.plan, &link.from), end_name(c.model, c.cols, c.plan, &link.to))
 }
 
-fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], alike: &[RowKey], cx: &Ctx<'_>) -> Vec<LegendEntry> {
+fn sender_keys(c: &Ctxs<'_, '_>) -> Vec<LegendEntry> {
+    let mut keys: Vec<(&RowKey, f64)> = Vec::new();
+    for (link, value) in c.plan.links.iter().zip(&c.now.links) {
+        let End::Node(k) = &link.from else { continue };
+        let amount = value.measured().map_or(0.0, |v| v.approx_f64().abs());
+        match keys.iter_mut().find(|(seen, _)| *seen == k) {
+            Some((_, sum)) => *sum += amount,
+            None => keys.push((k, amount)),
+        }
+    }
+    keys.into_iter()
+        .map(|(k, size)| {
+            let from = End::Node(k.clone());
+            let pattern = if c.alike.contains(k) { widget_core::paint::Pattern::Striped } else { widget_core::paint::Pattern::Solid };
+            LegendEntry { pattern, ..LegendEntry::new(end_name(c.model, c.cols, c.plan, &from), band_ink(c, &from)) }.sized(Some(size))
+        })
+        .collect()
+}
+
+fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], alike: &[RowKey], senders: Vec<LegendEntry>, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let shown = |fields: &[&str], s: &[Shown]| nodes.iter().chain(links).any(|p| p.marks.iter().any(|m| matches!(m, Mark::Shown { field, shown } if fields.contains(field) && s.contains(shown))));
     let spec = &model.spec.0;
-    let mut entries = Vec::new();
+    let mut entries = senders;
     if spec.legend.is_some() && spec.tint == Tint::Own && cols.parts.len() > 1 {
         let size = |c: usize| (0..model.edges.rows().len()).filter_map(|e| model.edges.cell(e, c).value().and_then(widget_core::Value::measured)).map(|f| f.approx_f64().abs()).sum::<f64>();
         for &(c, p) in &cols.parts {
             let r = &model.parts.rows()[p];
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
             let colour = cols.part_paint(r).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
-            let pattern = if alike.contains(&r.key) { widget_core::paint::Pattern::Striped } else { widget_core::paint::Pattern::Solid };
-            entries.push(LegendEntry { pattern, ..LegendEntry::new(label, colour) }.toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
+            let pattern = crate::facts::part_pattern(&r.key, alike);
+            let art = cols.part_art.and_then(|k| r.cells.get(k)?.art()).filter(|a| a.is_flag()).cloned();
+            entries.push(LegendEntry { pattern, art, ..LegendEntry::new(label, colour) }.toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
         }
     }
     let ground = cx.ink(cx.styles.missing.hatch_ground);
-    if shown(&["bar", "amount", "unaccounted"], &[Shown::Missing]) {
-        entries.push(LegendEntry::new(widget_core::missing::NOT_RECORDED, ground));
-    }
     if shown(&["unaccounted", "rest"], &[Shown::Exact]) {
         entries.push(LegendEntry::new(crate::facts::UNACCOUNTED, ground));
+    }
+    let keyed = |e: &LegendEntry| e.label != crate::facts::UNACCOUNTED && (e.hidden || e.size != Some(0.0));
+    if entries.iter().filter(|e| keyed(e)).count() == 1 {
+        entries.retain(|e| !keyed(e));
     }
     entries
 }
@@ -868,7 +940,7 @@ fn headers(model: &FlowModel, body: Rect, top: f32, columns: &Columns, size: Siz
     if left.is_empty() && right.is_empty() && unit.is_none() {
         return None;
     }
-    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let row = (top, st.header_height);
     let ink = cx.ink(st.header_ink);
     let half = f32::midpoint(body.width(), 0.0);
@@ -1050,16 +1122,25 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let split = legend_at::split(body, at, wide, strip.0, strip.1, if strip.0 > 0.0 || strip.1 > 0.0 { gap } else { 0.0 });
         let plot = if strip.0 > 0.0 || strip.1 > 0.0 { split.plot } else { body };
         let viewport = (plot.y1 - (plot.y0 + header_h + st.body_gap) - sizes.top).max(0.0);
-        let plan = fold(model, &cols, &ix, &reads, slots(viewport, cx), top);
+        let natural = fold(model, &cols, &ix, &reads, slots(viewport, cx), top, state.others);
+        let folded_next = next.filter(|n| compatible(model, n)).map(|n| {
+            let nc = Cols::of(n).dealt(n, cx.tokens);
+            let nix = Index::of(n, &nc);
+            let nreads = node_reads(n, &nc, &nix);
+            let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top, state.others);
+            (n, nc, nreads, nplan)
+        });
+        let order = ends_of(&natural);
+        let plan = match &state.order {
+            Some(held) => in_order(natural, &held.ends, model, &cols),
+            None => natural,
+        };
         let now = read(&plan, model, &cols, &reads);
         let geo = geometry(&plan, &now, viewport, &sizes);
         let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
         let columns = Columns::of_plan(plot, centred, size.named(), model, &cols, &plan, &now, sparse, cx);
-        let next_geo = next.filter(|n| compatible(model, n)).map(|n| {
-            let nc = Cols::of(n).dealt(n, cx.tokens);
-            let nix = Index::of(n, &nc);
-            let nreads = node_reads(n, &nc, &nix);
-            let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top);
+        let next_geo = folded_next.map(|(n, nc, nreads, nplan)| {
+            let nplan = in_order(nplan, &ends_of(&plan), n, &nc);
             let nread = read(&nplan, n, &nc, &nreads);
             let ngeo = geometry(&nplan, &nread, viewport, &sizes);
             let (g, r) = aligned(&plan, &geo, &nplan, &ngeo, &nread);
@@ -1067,19 +1148,22 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         });
         let senders = senders(model, &cols, &plan, cx);
         let alike = alike(model, &cols, &plan, &senders, cx);
-        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state, senders: &senders, alike: &alike };
+        let followed: Vec<&End> = plan.entries.iter().filter(|e| matches!(&e.end, End::Node(k) if model.nodes.position(k).is_some_and(|i| model.nodes.cell(i, cols.held).int().is_some_and(|h| h != 0)))).map(|e| &e.end).collect();
+        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state, senders: &senders, alike: &alike, followed: &followed };
         let next_pair = next.zip(next_geo.as_ref().map(|g| &g.1));
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();
         let side_w = cx.styles.legend.side_width;
-        let entries = legend_fit(legend(model, &cols, &nodes, &links, &alike, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
+        let senders = if model.spec.0.tint == Tint::Sender { sender_keys(&c) } else { Vec::new() };
+        let entries = legend_fit(legend(model, &cols, &nodes, &links, &alike, senders, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
         let band = if entries.is_empty() || at == LegendAt::Side { 0.0 } else { legend_height(&entries, body.width(), body.height(), None, cx) };
         let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_w };
-        (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend)
+        let striped_parts = if model.spec.0.tint == Tint::Own { alike } else { Vec::new() };
+        (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend, striped_parts, order)
     };
-    let guess = if parts || unsure(&model.nodes) || unsure(&model.edges) { (cx.styles.legend.row_height, 0.0) } else { (0.0, 0.0) };
+    let guess = if parts || model.spec.0.tint == Tint::Sender || unsure(&model.nodes) || unsure(&model.edges) { (cx.styles.legend.row_height, 0.0) } else { (0.0, 0.0) };
     let first = pass(guess);
-    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect) = if first.6 == guess { first } else { pass(first.6) };
+    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect, striped_parts, natural) = if first.6 == guess { first } else { pass(first.6) };
     let legend_rect = match at {
         LegendAt::Side => Rect::new(legend_rect.x0, legend_rect.y0, legend_rect.x1, (legend_rect.y0 + entries.len() as f32 * cx.styles.legend.row_height).min(body.y1)),
         _ => legend_rect,
@@ -1103,7 +1187,14 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     all_nodes.retain(|p| visible(&p.sem.rect));
     if let Some(prev) = &previous {
         let mut placed: Vec<&mut Placed> = all_links.iter_mut().chain(all_nodes.iter_mut()).collect();
-        entering(prev, model, &cols, &present, &mut placed, cx);
+        if prev.model == model {
+            let entered: HashMap<Key, Option<Enter>> = prev.layout.links.iter().chain(&prev.layout.nodes).map(|p| (p.group, p.enter)).collect();
+            for p in &mut placed {
+                p.enter = entered.get(&p.group).copied().flatten();
+            }
+        } else {
+            entering(prev, model, &cols, &present, &mut placed, cx);
+        }
     }
     let prev_model = previous.as_ref().map(|p| p.model);
     let prev_layout = previous.as_ref().map(|p| &p.layout);
@@ -1130,7 +1221,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         (marks, stamp)
     });
     let none = plan.entries.is_empty().then(|| {
-        let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
+        let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: widget_core::tooltip::Seen::new() };
         pen.shows("flows", Shown::Exact);
         let stamp = match fixed_prev.and_then(|f| f.none.as_ref()) {
             Some((m, s)) if *m == pen.marks => *s,
@@ -1138,7 +1229,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
+    FlowLayout { body: plot, cols, striped_parts, plan, natural, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size, max_aspect: cx.styles.flow.max_aspect }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

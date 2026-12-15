@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, NOT_OPENED, ResearchFolder};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{ResearchAssignmentRow, ResearchModifierRow as M, TableId};
 use widget_data::model::{Cell, Column, Paint, RowKey};
@@ -43,7 +43,7 @@ const MODIFIERS_TABLE: u32 = TableId::ResearchModifiers.index() as u32;
 
 pub static SLOTS: Descriptor = Descriptor {
     name: "research.slots",
-    version: 1,
+    version: 2,
     title: "Research slots",
     shape: Shape::Table,
     key: "The country's TAG#slot and slot index (TAG#slot/s/{index}), or TAG#slot when the country's research read is unavailable at the hour",
@@ -673,7 +673,7 @@ impl Fold for ResearchFolders {
             Err(why) => {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             }
         }
     }
@@ -682,7 +682,7 @@ impl Fold for ResearchFolders {
         self.shown.clear();
         self.populated = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -1432,8 +1432,8 @@ impl Slots {
                 Cell::Text(known_text(STATUS_IDLE)),
                 Cell::Text(known_text(STATUS_IDLE)),
                 Cell::Empty,
-                Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
-                Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
+                Cell::Value(Value::NotApplicable(label(IDLE_NOT_APPLICABLE))),
+                Cell::Value(Value::NotApplicable(label(IDLE_NOT_APPLICABLE))),
                 Cell::Value(banked),
                 read_cell,
                 Cell::Empty,
@@ -1483,7 +1483,7 @@ impl Fold for Slots {
         let refusal = holders
             .holding()
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
             .or_else(|| (!coverage.complete()).then(|| coverage.refused("Research is")))
             .or_else(|| (!slices.complete()).then(|| slices.refused("Research is")))
@@ -1491,7 +1491,7 @@ impl Fold for Slots {
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.refused = true;
             return;
         }
@@ -1558,7 +1558,7 @@ impl Fold for Slots {
     fn gap(&mut self, reason: &str) {
         self.clear_cache();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(reason)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(reason)));
         self.refused = true;
     }
 
@@ -1712,7 +1712,7 @@ pub(crate) mod tests {
                         cost_scale_raw: 100_000,
                         research_speed_raw: 100_000,
                         speed_bonus_raw: if h >= 25 { 100_000 } else { 0 },
-                        banked_days_raw: 0,
+                        banked_days_raw: if h >= 25 { 250_000 } else { 0 },
                         ..Default::default()
                     },
                     ResearchInputRow {

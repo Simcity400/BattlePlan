@@ -139,7 +139,6 @@ pub struct Look {
     pub short: Option<Arc<str>>,
     pub widest: Arc<[Arc<str>]>,
     pub unit: Option<Arc<str>>,
-    pub hint: Option<Arc<str>>,
     pub tone: Tone,
     pub head: Option<HeadGroup>,
     pub narrow: Narrow,
@@ -178,7 +177,6 @@ impl Look {
             short: None,
             widest: Arc::from([]),
             unit: None,
-            hint: None,
             tone: Tone::Plain,
             head: None,
             narrow: Narrow::Keep,
@@ -201,9 +199,30 @@ pub enum Order {
     Sorted,
     Product,
     ProductTies,
+    Stored,
 }
 
-const ORDERS: &[Order] = &[Order::Sorted, Order::Product, Order::ProductTies];
+impl Order {
+    pub fn local(self) -> bool {
+        matches!(self, Order::Sorted | Order::ProductTies)
+    }
+}
+
+const ORDERS: &[Order] = &[Order::Sorted, Order::Product, Order::ProductTies, Order::Stored];
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Stored {
+    pub option: Arc<str>,
+    pub reverse: Arc<str>,
+    pub reversed: bool,
+    pub columns: Arc<[(Arc<str>, Arc<str>)]>,
+}
+
+impl Stored {
+    pub fn choice(&self, column: &str) -> Option<&Arc<str>> {
+        self.columns.iter().find(|(key, _)| &**key == column).map(|(_, choice)| choice)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Ranks {
@@ -277,8 +296,8 @@ pub const FEEDS: &[Feed] = &[Feed::Day, Feed::Cards];
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Empty {
     pub message: Arc<str>,
-    pub why: Option<Arc<str>>,
     pub unavailable: bool,
+    pub unfiltered: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -301,9 +320,8 @@ pub struct TableSpec {
     pub emphasis: bool,
     pub warnings: Arc<[Arc<str>]>,
     pub empty: Option<Empty>,
-    pub refused: Option<Arc<str>>,
+    pub refused: Option<widget_data::missing::Missing>,
     pub end_note: Option<Arc<str>>,
-    pub end_why: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
     pub paged: Option<Paged>,
     pub noun: Option<(Arc<str>, Arc<str>)>,
@@ -312,6 +330,7 @@ pub struct TableSpec {
     pub total: Option<widget_data::frame::Total>,
     pub counts: Arc<[(Arc<str>, u64)]>,
     pub picks: Option<Arc<str>>,
+    pub stored: Option<Stored>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -343,7 +362,6 @@ impl Default for TableSpec {
             empty: None,
             refused: None,
             end_note: None,
-            end_why: None,
             title: None,
             paged: None,
             noun: None,
@@ -352,6 +370,7 @@ impl Default for TableSpec {
             total: None,
             counts: Arc::from([]),
             picks: None,
+            stored: None,
         }
     }
 }
@@ -380,15 +399,64 @@ pub struct TipLine {
     pub indent: bool,
     pub divider: bool,
     pub strong: bool,
+    pub restates: Option<Restates>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Restates {
+    Column(Arc<str>),
+    Note(Arc<str>),
+    Sub,
+}
+
+const RESTATES_COLUMN: u8 = 0;
+const RESTATES_NOTE: u8 = RESTATES_COLUMN + 1;
+const RESTATES_SUB: u8 = RESTATES_NOTE + 1;
+
+impl Restates {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Restates::Column(column) => {
+                w.u8(RESTATES_COLUMN);
+                w.str(column);
+            }
+            Restates::Note(column) => {
+                w.u8(RESTATES_NOTE);
+                w.str(column);
+            }
+            Restates::Sub => w.u8(RESTATES_SUB),
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        match r.u8()? {
+            RESTATES_COLUMN => Ok(Restates::Column(r.str()?)),
+            RESTATES_NOTE => Ok(Restates::Note(r.str()?)),
+            RESTATES_SUB => Ok(Restates::Sub),
+            tag => Err(CodecError::BadTag(tag)),
+        }
+    }
 }
 
 impl TipLine {
+    pub fn of_column(self, column: impl Into<Arc<str>>) -> Self {
+        Self { restates: Some(Restates::Column(column.into())), ..self }
+    }
+
+    pub fn of_note(self, column: impl Into<Arc<str>>) -> Self {
+        Self { restates: Some(Restates::Note(column.into())), ..self }
+    }
+
+    pub fn of_sub(self) -> Self {
+        Self { restates: Some(Restates::Sub), ..self }
+    }
+
     pub fn value(label: impl Into<Arc<str>>, value: Value, format: Format) -> Self {
-        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false }
+        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
     }
 
     pub fn text(label: impl Into<Arc<str>>, text: TextValue) -> Self {
-        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false }
+        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
     }
 
     pub fn tone(self, tone: TipTone) -> Self {
@@ -411,6 +479,7 @@ impl TipLine {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Detail {
     pub detail: Arc<str>,
+    pub name: Arc<str>,
     pub subject: Arc<str>,
 }
 
@@ -428,14 +497,19 @@ pub struct RowInfo {
     pub hour: Option<i32>,
     pub reveal: Option<i32>,
     pub detail: Option<Detail>,
-    pub seek: Option<i32>,
     pub country: Option<Arc<str>>,
     pub tip_title: Option<Arc<str>>,
     pub tip_note: Option<Arc<str>>,
-    pub tip_action: Option<Arc<str>>,
     pub tips: Arc<[TipLine]>,
-    pub band: Option<Arc<str>>,
+    pub band: Option<Arc<[Arc<str>]>>,
     pub collect: Option<Collect>,
+    pub fold: Option<Fold>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fold {
+    More(u16),
+    Fewer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -459,14 +533,13 @@ impl RowInfo {
             hour: None,
             reveal: None,
             detail: None,
-            seek: None,
             country: None,
             tip_title: None,
             tip_note: None,
-            tip_action: None,
             tips: Arc::from([]),
             band: None,
             collect: None,
+            fold: None,
         }
     }
 }
@@ -721,9 +794,14 @@ pub enum StatusMark {
     Dot,
     Outline,
     Fill,
+    Half,
+    Cross,
+    Dash,
+    Won,
+    Lost,
 }
 
-const STATUS_MARKS: &[StatusMark] = &[StatusMark::Dot, StatusMark::Outline, StatusMark::Fill];
+const STATUS_MARKS: &[StatusMark] = &[StatusMark::Dot, StatusMark::Outline, StatusMark::Fill, StatusMark::Half, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Status {
@@ -1080,6 +1158,31 @@ impl TableModel {
         readings.peek().is_some() && readings.all(|cell| !cell.applies())
     }
 
+    pub fn constant(&self, column: usize) -> Option<usize> {
+        let look = self.look(column);
+        let worded = matches!(look.kind, Kind::Text | Kind::Who | Kind::Date | Kind::Status | Kind::Pair | Kind::Flags);
+        let counted = matches!(look.kind, Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share);
+        if column == INFO + 1 || look.pinned || !(worded || counted) {
+            return None;
+        }
+        let zero = |cell: &TableCell| cell.value().is_some_and(Value::is_zero);
+        let mut rows = (0..self.rows.len()).filter(|&row| !self.rows.info(row).total && !self.heading(row));
+        let first = rows.next()?;
+        let cell = self.rows.cell(first, column);
+        if !cell.applies() || cell.unrecorded().is_some() || (counted && !zero(cell)) {
+            return None;
+        }
+        let mut others = 0;
+        for row in rows {
+            let other = self.rows.cell(row, column);
+            if if worded { other != cell } else { !zero(other) } {
+                return None;
+            }
+            others += 1;
+        }
+        (others > 0).then_some(first)
+    }
+
     pub fn unheld(&self, column: usize) -> Option<Vec<Reason>> {
         if let Some(reason) = &self.look(column).missing {
             return Some(vec![reason.clone()]);
@@ -1098,7 +1201,7 @@ impl TableModel {
         use widget_data::body::{EmptyReason, Refusal};
         let spec = self.spec();
         if let Some(reason) = &spec.refused {
-            let refusal = Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() };
+            let refusal = Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.clone(), detail: reason.to_string() };
             return Some(widget_data::Body::Refused { refusal });
         }
         let rows = !self.is_empty() && super::order::shown_rows(&self.rows, self.hour).is_none_or(|v| v.contains(&true));
@@ -1109,7 +1212,7 @@ impl TableModel {
         if empty.is_some_and(|e| e.unavailable) {
             return Some(widget_data::Body::NotApplicable { reason: empty.map_or_else(String::new, |e| e.message.to_string()) });
         }
-        Some(widget_data::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()), why: empty.and_then(|e| e.why.as_deref()).map(str::to_owned) } })
+        Some(widget_data::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()) } })
     }
 }
 
@@ -1287,7 +1390,6 @@ impl Codec for Look {
         opt_str(w, &self.short);
         w.list(&self.widest, |w, s| w.str(s));
         opt_str(w, &self.unit);
-        opt_str(w, &self.hint);
         put_tag(w, TONES, &self.tone);
         w.opt(&self.head, |w, h| h.encode(w));
         put_tag(w, NARROWS, &self.narrow);
@@ -1321,7 +1423,6 @@ impl Codec for Look {
             names,
             widest,
             unit: read_opt_str(r)?,
-            hint: read_opt_str(r)?,
             tone: read_tag(r, TONES)?,
             head: r.opt(HeadGroup::decode)?,
             narrow: read_tag(r, NARROWS)?,
@@ -1390,12 +1491,12 @@ impl Codec for Gap {
 impl Codec for Empty {
     fn encode(&self, w: &mut Writer) {
         w.str(&self.message);
-        opt_str(w, &self.why);
         w.bool(self.unavailable);
+        w.opt(&self.unfiltered, |w, message| w.str(message));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Empty { message: r.str()?, why: read_opt_str(r)?, unavailable: r.bool()? })
+        Ok(Empty { message: r.str()?, unavailable: r.bool()?, unfiltered: r.opt(Reader::str)? })
     }
 }
 
@@ -1425,9 +1526,8 @@ impl Codec for TableSpec {
         w.bool(self.emphasis);
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.empty, |w, e| e.encode(w));
-        opt_str(w, &self.refused);
+        w.opt(&self.refused, |w, why| why.encode(w));
         opt_str(w, &self.end_note);
-        opt_str(w, &self.end_why);
         opt_str(w, &self.title);
         w.opt(&self.paged, |w, p| {
             w.u64(p.newer);
@@ -1445,6 +1545,15 @@ impl Codec for TableSpec {
             w.u64(*n);
         });
         opt_str(w, &self.picks);
+        w.opt(&self.stored, |w, s| {
+            w.str(&s.option);
+            w.str(&s.reverse);
+            w.bool(s.reversed);
+            w.list(&s.columns, |w, (key, choice)| {
+                w.str(key);
+                w.str(choice);
+            });
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1467,9 +1576,8 @@ impl Codec for TableSpec {
             emphasis: r.bool()?,
             warnings: r.list(Reader::str)?.into(),
             empty: r.opt(Empty::decode)?,
-            refused: read_opt_str(r)?,
+            refused: r.opt(widget_data::missing::Missing::decode)?,
             end_note: read_opt_str(r)?,
-            end_why: read_opt_str(r)?,
             title: read_opt_str(r)?,
             paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
             noun: r.opt(|r| Ok((r.str()?, r.str()?)))?,
@@ -1478,6 +1586,7 @@ impl Codec for TableSpec {
             total: r.opt(widget_data::frame::Total::decode)?,
             counts: r.list(|r| Ok((r.str()?, r.u64()?)))?.into(),
             picks: read_opt_str(r)?,
+            stored: r.opt(|r| Ok(Stored { option: r.str()?, reverse: r.str()?, reversed: r.bool()?, columns: r.list(|r| Ok((r.str()?, r.str()?)))?.into() }))?,
         })
     }
 }
@@ -1510,10 +1619,11 @@ impl Codec for TipLine {
         w.bool(self.indent);
         w.bool(self.divider);
         w.bool(self.strong);
+        w.opt(&self.restates, |w, restates| restates.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()? })
+        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()?, restates: r.opt(Restates::decode)? })
     }
 }
 
@@ -1530,18 +1640,24 @@ impl Codec for RowInfo {
         w.opt(&self.reveal, |w, h| put_i32(w, *h));
         w.opt(&self.detail, |w, d| {
             w.str(&d.detail);
+            w.str(&d.name);
             w.str(&d.subject);
         });
-        w.opt(&self.seek, |w, h| put_i32(w, *h));
         opt_str(w, &self.country);
         opt_str(w, &self.tip_title);
         opt_str(w, &self.tip_note);
-        opt_str(w, &self.tip_action);
         list(w, &self.tips);
-        opt_str(w, &self.band);
+        w.opt(&self.band, |w, names| w.list(names, |w, name| w.str(name)));
         w.opt(&self.collect, |w, c| {
             w.str(&c.into);
             w.str(&c.option);
+        });
+        w.opt(&self.fold, |w, fold| match fold {
+            Fold::More(shown) => {
+                w.u8(0);
+                put_u16(w, *shown);
+            }
+            Fold::Fewer => w.u8(1),
         });
     }
 
@@ -1561,15 +1677,18 @@ impl Codec for RowInfo {
             pane: r.opt(u16_of)?,
             hour: r.opt(i32_of)?,
             reveal: r.opt(i32_of)?,
-            detail: r.opt(|r| Ok(Detail { detail: r.str()?, subject: r.str()? }))?,
-            seek: r.opt(i32_of)?,
+            detail: r.opt(|r| Ok(Detail { detail: r.str()?, name: r.str()?, subject: r.str()? }))?,
             country: read_opt_str(r)?,
             tip_title: read_opt_str(r)?,
             tip_note: read_opt_str(r)?,
-            tip_action: read_opt_str(r)?,
             tips: arc_list(r)?,
-            band: read_opt_str(r)?,
+            band: r.opt(|r| r.list(Reader::str).map(Arc::from))?,
             collect: r.opt(|r| Ok(Collect { into: r.str()?, option: r.str()? }))?,
+            fold: r.opt(|r| match r.u8()? {
+                0 => Ok(Fold::More(u16_of(r)?)),
+                1 => Ok(Fold::Fewer),
+                tag => Err(CodecError::BadTag(tag)),
+            })?,
         })
     }
 }

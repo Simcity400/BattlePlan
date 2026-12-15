@@ -61,7 +61,7 @@ pub const DIVISIONS: &str = "Divisions";
 
 const CHIPS: &[&str] = &["export limit", "export country", "export unit", "export slot 0", "export slot 1", "export widgets", "export size"];
 
-fn chip(m: &mut Menu<'_>, id: Id, text: &str, spoken: &str, warn: Option<&str>, body: impl FnOnce(&mut Menu<'_>, &mut dyn FnMut())) {
+fn chip(m: &mut Menu<'_>, id: Id, text: &str, spoken: &str, warn: Option<&str>, listed: bool, body: impl FnOnce(&mut Menu<'_>, &mut dyn FnMut())) {
     let c = m.kit.c;
     let ctx = m.ctx();
     let open = kit_ui::popover_is_open(&ctx, id);
@@ -72,7 +72,8 @@ fn chip(m: &mut Menu<'_>, id: Id, text: &str, spoken: &str, warn: Option<&str>, 
     if !kit_ui::popover_is_open(&ctx, id) {
         return;
     }
-    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), spoken).align(kit_ui::PopoverAlign::End).min_width(trigger.rect.width().max(c.widget_menu_min_width)).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), spoken).align(kit_ui::PopoverAlign::End).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
+    let config = if listed { config.width(trigger.rect.width().max(c.country_menu_width)) } else { config.min_width(trigger.rect.width().max(c.widget_menu_min_width)) };
     let out = crate::menu::popover(&ctx, &m.kit, config, |pm| {
         let mut close = false;
         body(pm, &mut || close = true);
@@ -194,10 +195,10 @@ pub(super) fn widgets_row(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
     let placements = f.app.pages().placements_of(page).unwrap_or_default();
     let order: Vec<PlacementId> = crate_order(placements);
     let chosen: Vec<PlacementId> = if job.framed.layout.widgets.is_empty() { order.iter().copied().take(app_state::export::DEFAULT_WIDGETS).collect() } else { job.framed.layout.widgets.clone() };
-    let names: Vec<(PlacementId, String)> = order.iter().filter_map(|id| placements.iter().find(|placement| placement.id == *id).map(|placement| (*id, title(placement)))).collect();
+    let names: Vec<(PlacementId, String)> = order.iter().filter_map(|id| placements.iter().find(|placement| placement.id == *id).map(|placement| (*id, f.app.pages().title(placement).into_owned()))).collect();
     let text = names.iter().filter(|(id, _)| chosen.contains(id)).map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
     row(m, WIDGETS, None, |m| {
-        chip(m, Id::new("export widgets"), &text, WIDGETS, None, |pm, _| {
+        chip(m, Id::new("export widgets"), &text, WIDGETS, None, false, |pm, _| {
             let listed = names.iter().filter(|(id, _)| chosen.contains(id)).chain(names.iter().filter(|(id, _)| !chosen.contains(id)));
             for (id, name) in listed {
                 let on = chosen.contains(id);
@@ -217,17 +218,27 @@ fn crate_order(placements: &[app_state::layout::Placement]) -> Vec<PlacementId> 
     app_state::export::page_widgets(placements, &[], Shape::Wide).into_iter().map(|placement| placement.id).collect()
 }
 
-fn title(placement: &app_state::layout::Placement) -> String {
-    placement.title.clone().or_else(|| app_base::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.kind.clone())
+pub(super) enum Unsized {
+    Estimating,
+    Refused(String),
 }
 
-pub(super) fn estimate_of(f: &Form<'_>) -> Option<Result<Estimate, String>> {
+impl Unsized {
+    fn why(&self) -> &str {
+        match self {
+            Unsized::Estimating => export_plan::ESTIMATING,
+            Unsized::Refused(why) => why,
+        }
+    }
+}
+
+pub(super) fn estimate_of(f: &Form<'_>) -> Option<Result<Estimate, Unsized>> {
     let config = f.job.config;
     config.size_limit?;
     let summary = f.shown.summary?;
     let need = f.shown.need?;
     let frames = u32::try_from(summary.total_frames).unwrap_or(u32::MAX);
-    Some(need.as_ref().map_err(Clone::clone).and_then(|need| export_plan::estimate(&config, summary.output_seconds, frames, need).ok_or_else(|| export_plan::ESTIMATING.to_owned())))
+    Some(need.as_ref().map_err(|why| Unsized::Refused(why.clone())).and_then(|need| export_plan::estimate(&config, summary.output_seconds, frames, need).ok_or(Unsized::Estimating)))
 }
 
 pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit: &mut dyn FnMut(ExportConfig)) {
@@ -269,7 +280,7 @@ pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit
     hair(m, true);
     let text = config.size_limit.map_or_else(|| NO_LIMIT.to_owned(), app_state::export::megabytes_label);
     row(m, SIZE_LIMIT, None, |m| {
-        chip(m, Id::new("export limit"), &text, SIZE_LIMIT, None, |pm, close| {
+        chip(m, Id::new("export limit"), &text, SIZE_LIMIT, None, false, |pm, close| {
             pm.caption(SIZE_LIMIT);
             let set = |limit: Option<f64>| {
                 let video = config.output == Output::Video;
@@ -310,7 +321,7 @@ pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit
         None => m.text(export_plan::ESTIMATING, TypeRole::Label, c.shell_faint_ink),
         Some(Err(why)) => {
             let (response, ()) = m.hit(Id::new("export estimate refused"), Look::Bare, Sense::hover(), build::row(0.0), |m, _| m.text(super::MISSING, TypeRole::Label, c.negative_ink));
-            crate::components::on_hover_tooltip(response, &m.kit, why, false);
+            crate::components::on_hover_tooltip(response, &m.kit, why.why(), false);
         }
         Some(Ok(estimate)) => {
             let ink = match (estimate.too_long(), estimate.level()) {
@@ -359,8 +370,8 @@ pub(super) fn held_reason(f: &Form<'_>) -> Option<String> {
     match estimate_of(f)? {
         Ok(estimate) if estimate.too_long() => Some(estimate.too_long_reason()),
         Ok(_) => None,
-        Err(why) if why == export_plan::ESTIMATING => None,
-        Err(why) => Some(why),
+        Err(Unsized::Estimating) => None,
+        Err(Unsized::Refused(why)) => Some(why),
     }
 }
 
@@ -464,7 +475,7 @@ pub(super) fn camera_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
                 });
                 let text = chosen.map_or_else(|| camera.country.clone().unwrap_or_else(|| CHOOSE_COUNTRY.to_owned()), crate::header::Country::title);
                 row(m, COUNTRY, None, |m| {
-                    chip(m, Id::new("export country"), &text, COUNTRY, None, |pm, close| {
+                    chip(m, Id::new("export country"), &text, COUNTRY, None, true, |pm, close| {
                         let entries: Vec<PickerEntry<'_>> = f.shown.countries.iter().filter_map(|country| picker::country_entry(country, chosen.is_some_and(|held| held.tag == country.tag))).collect();
                         let countries = PickerConfig { no_match: picker::NO_MATCHING_COUNTRIES, ..config_of(Id::new("export country picker"), FIND_COUNTRY, &pm.kit) };
                         let action = picker::picker(pm, countries, &entries);
@@ -523,7 +534,7 @@ fn unit_row(m: &mut Menu<'_>, f: &Form<'_>, camera: &CameraSpec, acts: &mut Vec<
     };
     let warn = chosen.and_then(|choice| choice.ended.as_deref());
     row(m, UNIT, None, |m| {
-        chip(m, Id::new("export unit"), &text, UNIT, warn, |pm, close| {
+        chip(m, Id::new("export unit"), &text, UNIT, warn, true, |pm, close| {
             let all = units.unwrap_or_default();
             let keys: Vec<String> = all.iter().map(|choice| unit_key(choice.unit)).collect();
             let notes: Vec<Option<String>> = all.iter().map(|choice| choice.ended.clone().or_else(|| choice.commander.clone())).collect();
@@ -538,6 +549,7 @@ fn unit_row(m: &mut Menu<'_>, f: &Form<'_>, camera: &CameraSpec, acts: &mut Vec<
                     accessible: std::borrow::Cow::Borrowed(&all[at].name),
                     search: format!("{} {}", all[at].name.to_lowercase(), all[at].commander.as_deref().unwrap_or_default().to_lowercase()),
                     art: None,
+                    swatch: None,
                     leading_icon: Some(if matches!(all[at].unit, UnitRef::Army(_)) { Icon::Grid } else { Icon::Flag }),
                     note: notes[at].as_deref(),
                     selected: Some(all[at].unit) == camera.unit,
@@ -616,20 +628,20 @@ pub(super) fn layout_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
         for slot in 0..layout.template.slots() {
             hair(m, true);
             let held = layout.slots.get(slot).cloned().flatten();
-            let name = held.as_ref().and_then(|(page, id)| f.app.pages().placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == *id)).map(title)).unwrap_or_else(|| CHOOSE_WIDGET.to_owned());
+            let name = held.as_ref().and_then(|(page, id)| f.app.pages().placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == *id)).map(|placement| f.app.pages().title(placement).into_owned())).unwrap_or_else(|| CHOOSE_WIDGET.to_owned());
             let label = if layout.template.slots() > 1 { format!("{WIDGET} {}", slot + 1) } else { WIDGET.to_owned() };
             row(m, &label, None, |m| {
-                chip(m, Id::new(format!("export slot {slot}")), &name, &label, None, |pm, close| {
+                chip(m, Id::new(format!("export slot {slot}")), &name, &label, None, false, |pm, close| {
                     for page in &pages {
                         let Some(layout_of) = page.layouts.first() else { continue };
                         let placements: Vec<&app_state::layout::Placement> = layout_of.placements.iter().filter(|placement| placement.view != app_base::catalogue::map_view()).collect();
                         if placements.is_empty() {
                             continue;
                         }
-                        pm.caption(&page.label);
+                        pm.caption(f.app.pages().label(page));
                         for placement in placements {
                             let on = held.as_ref() == Some(&(page.id.clone(), placement.id));
-                            if pm.choice(Id::new(("export slot pick", slot, page.id.0.as_str(), placement.id.0)), &title(placement), on).clicked() {
+                            if pm.choice(Id::new(("export slot pick", slot, page.id.0.as_str(), placement.id.0)), &f.app.pages().title(placement), on).clicked() {
                                 let mut next = layout.clone();
                                 if next.slots.len() <= slot {
                                     next.slots.resize(slot + 1, None);
@@ -881,10 +893,8 @@ pub(super) fn timeline(m: &mut Menu<'_>, f: &Form<'_>, width: f32, ready: bool, 
     let span = (to - from).max(1) as f32;
     let preview = job.preview_hour();
     let year = |hour: i32| widget_core::date::date_parts(hour).map_or_else(String::new, |parts| parts.year);
-    let key = Id::new("export timeline held");
     m.boxed(Style { size: Size { width: length(width), height: auto() }, align_items: AlignItems::CENTER, ..build::row(c.menu_item_gap + c.menu_item_gap) }, |m| {
-        let held: Option<f64> = m.ctx().data(|data| data.get_temp(key));
-        let mut at = held.unwrap_or(f64::from(preview));
+        let mut at = f64::from(preview);
         let playing_key = Id::new("export timeline playing");
         let playing: Option<f64> = m.ctx().data(|data| data.get_temp(playing_key));
         let toggle = m.icon_toggle(Id::new("export timeline play"), if playing.is_some() { Icon::Pause } else { Icon::Play }, if playing.is_some() { PAUSE } else { PLAY }, playing.is_some(), Availability::Open);
@@ -944,13 +954,16 @@ pub(super) fn timeline(m: &mut Menu<'_>, f: &Form<'_>, width: f32, ready: bool, 
             let fill = if chosen { m.kit.ink(c.primary_band) } else { m.kit.ink(c.overlay_ground) };
             painter.add(egui::Shape::convex_polygon(points, fill, egui::Stroke::new(c.control_stroke, m.kit.ink(c.primary_band))));
         }
-        if response.dragged() {
-            m.ctx().data_mut(|data| data.insert_temp(key, at));
-        } else if response.changed() || response.drag_stopped() {
-            m.ctx().data_mut(|data| data.remove::<f64>(key));
+        if response.changed() || response.drag_stopped() {
             let hour = at.round() as i32;
-            let snapped = job.framed.camera.framings.iter().map(|framing| framing.hour).find(|held| (x(*held) - x(hour)).abs() <= diamond * c.export_snap_ratio).unwrap_or(hour);
-            acts.push(export(ExportEvent::Seek(snapped)));
+            let snapped = if job.framed.camera.mode == CameraMode::Scripted {
+                job.framed.camera.framings.iter().map(|framing| framing.hour).find(|held| (x(*held) - x(hour)).abs() <= diamond * c.export_snap_ratio).unwrap_or(hour)
+            } else {
+                hour
+            };
+            if snapped != preview {
+                acts.push(export(ExportEvent::Seek(snapped)));
+            }
         }
         m.text(&year(to), TypeRole::Label, c.overlay_quiet_ink);
     });

@@ -1647,7 +1647,7 @@ fn input_failure(owner: &Owner) -> Option<&'static str> {
 /// Caller must run on the admitted hourly observer boundary as the sole consumer preparing the
 /// event-feed interval with teardown excluded; a stable absent owner (hooks disabled) is permitted
 /// and returns unavailable.
-pub unsafe fn prepare_growing(hour: i32, partial: bool) -> Result<(), &'static str> {
+pub unsafe fn prepare_growing(hour: i32) -> Result<(), &'static str> {
     let generation = crate::world_lifetime::generation();
     let owner =
         unsafe { SHARED.load(Ordering::SeqCst).as_ref() }.ok_or("Event feed hooks unavailable")?;
@@ -1659,7 +1659,7 @@ pub unsafe fn prepare_growing(hour: i32, partial: bool) -> Result<(), &'static s
             let boundary = crate::event_feed_history::OwnerBoundary {
                 generation,
                 read_hour: hour,
-                coverage: coverage(partial),
+                coverage: coverage(false),
                 failure,
             };
             let result = if failure.is_none() {
@@ -2042,6 +2042,24 @@ impl StagingTest {
             })
             .unwrap()
             .unwrap();
+    }
+    pub(crate) fn seal(&self, hour: i32) -> crate::event_feed_history::Prepared {
+        let mut snapshot = Snapshot::new(0);
+        self._owner
+            .worker(Role::BoundarySeal, |store| {
+                store.seal(
+                    &mut snapshot,
+                    crate::event_feed_history::OwnerBoundary {
+                        generation: 1,
+                        read_hour: hour,
+                        coverage: replay_data::event_feed_rows::EventFeedCoverage::Complete,
+                        failure: None,
+                    },
+                )
+            })
+            .unwrap()
+            .unwrap();
+        snapshot.prepare_pack().unwrap()
     }
     pub(crate) fn failure(&self) -> (Option<&'static str>, u64) {
         let store = unsafe { &*self._owner.store.get() };

@@ -9,7 +9,7 @@ pub use families::{CategoryFamilies, ModularDesigner, category_families, modular
 pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleValidity};
 mod groups;
 pub use design::{
-    Amount, ModuleConversion, ModuleDesign, ModuleXpRules, ResourcePool, StatComponents,
+    Amount, DesignParts, ModuleConversion, ModuleDesign, ModuleXpRules, ResourcePool, StatComponents,
     StatContribution, StatGroup, StatValue, UpgradeCurrency, UpgradeDesign, UpgradeXpRules,
     module_save_xp,
 };
@@ -629,6 +629,7 @@ struct Duplicate {
     no_slots: bool,
     category: u64,
     sprite: Vec<u8>,
+    air_map_icon_frame: Option<i32>,
     operations: Vec<(usize, Operation, i64)>,
 }
 
@@ -1421,6 +1422,7 @@ impl Database {
                         no_slots: false,
                         category: 0,
                         sprite: Vec::new(),
+                        air_map_icon_frame: None,
                         operations: Vec::new(),
                     });
                     definitions.len() - 1
@@ -1517,6 +1519,9 @@ impl Database {
             copy.category = definition.category;
             if !definition.sprite.is_empty() {
                 copy.sprite.clone_from(&definition.sprite);
+            }
+            if let Some(frame) = definition.air_map_icon_frame {
+                copy.air_map_icon_frame = frame;
             }
             copy.duplicate = true;
             for &(stat, operation, value) in &definition.operations {
@@ -1730,6 +1735,11 @@ fn read_duplicate(definition: &mut Duplicate, fields: &[Item]) {
             b"type" => definition.category = category_list(&field.value, field.quoted()),
             b"sprite" => {
                 definition.sprite = field.value.read_string().unwrap_or(b"{").to_vec();
+            }
+            b"air_map_icon_frame" => {
+                if let Some(frame) = field.value.scalar() {
+                    definition.air_map_icon_frame = Some(content_reader_parser::fixed5::decimal_i32(frame));
+                }
             }
             b"for_each" => {
                 for entry in field.value.items().unwrap_or_default() {

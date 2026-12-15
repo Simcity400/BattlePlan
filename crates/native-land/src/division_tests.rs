@@ -245,19 +245,28 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     let stat = model.columns().iter().position(|c| &*c.key == "soft-attack").unwrap();
     assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept division designer stats"), "a recording without the designer's inputs says it was made before they were recorded");
     assert!(model.look(model.columns().iter().position(|c| &*c.key == "defense").unwrap()).optional, "every other stat is in the columns menu");
+    let look = |key: &str| model.look(model.columns().iter().position(|c| &*c.key == key).unwrap());
+    assert!(look("soft-attack").optional, "designer stats the recording does not hold wait in the columns menu, never shown as columns not recorded");
+    assert!(["width", "manpower", "training-time"].iter().all(|key| !look(key).optional), "the stats it does hold take the room instead");
+    assert_eq!(look("priority").tone, widget_models::table::Tone::Secondary, "a priority most templates leave at its default reads quietly");
     let detail = model.rows().info(0).detail.as_ref().expect("a template row opens the division designer");
     let shown = crate::template_view::TemplateShown::of(&detail.subject).expect("the row names its template");
     assert_eq!((&*detail.detail, shown.template, shown.hour, shown.stats.len()), (crate::template_view::DETAIL, 501, 1, designer.len()));
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["501", "500", "obsolete", "505"], "current templates in roster order, then the obsolete ones under their own row");
+    let fielded = model.column("fielded").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(fielded).unwrap(), widget_data::Direction::Descending)), "the templates in use lead, the roster order breaking ties");
+    let priority = model.column("priority").unwrap();
+    assert!(matches!(model.rows().cell(1, priority), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Zmedium"), "a priority reads as the game names it, not a glyph");
+    assert!(matches!(model.rows().cell(0, priority), widget_models::table::TableCell::Text(TextValue::NotRecorded(_), _)), "a priority the game holds no name for is not recorded");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("obsolete"));
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 template")), "{:?}", model.spec().warnings);
     let labels = |row: usize| model.rows().info(row).tips.iter().map(|t| t.label.to_string()).collect::<Vec<_>>();
     assert_eq!(labels(1), ["Line Battalions", "Support Companies", "Locked", "Recruits Regardless Of Manpower", "Accepts New Equipment", "Accepts Foreign Equipment", "Manpower"], "a template's hover lists its units and settings");
     assert_eq!(labels(3).last().map(String::as_str), Some("Obsolete Since"), "an obsolete template's hover names when it was marked");
-    let host = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("countFor".to_owned(), OptionValue::Choice(Arc::from("host")))]).unwrap();
-    assert_eq!(view.sources(&host).unwrap()[0], host_templates(), "expeditionary forces count for the host when the option says so");
-    assert_eq!(view.sources(&chosen(view, "KRR")).unwrap()[0], instance(&crate::templates::TEMPLATES), "and for their owner by default");
+    let owner = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("countFor".to_owned(), OptionValue::Choice(Arc::from("owner")))]).unwrap();
+    assert_eq!(view.sources(&owner).unwrap()[0], instance(&crate::templates::TEMPLATES), "expeditionary forces count for the sending country when the option says so");
+    assert_eq!(view.sources(&chosen(view, "KRR")).unwrap()[0], host_templates(), "and for the commanding country by default");
     let other = program(view)(&chosen(view, "MNN"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let rows: Vec<&str> = (0..other.len()).map(|row| other.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["status-unknown", "502", "obsolete", "506"], "a template whose settings were not read sits under a row that says so, apart from the obsolete ones");
@@ -335,6 +344,10 @@ impl DefinitionSource for LandDefs {
             requirements: vec![("zq_rifle_kit".to_owned(), 10_000_000)],
             role: Err("Not a test fact".to_owned()),
         }))
+    }
+
+    fn equipment_rank(&self, query: &definitions::EquipmentRankQuery<'_>) -> Result<Option<definitions::EquipmentRank>, String> {
+        Ok((query.equipment == "zq_rifle_1").then(|| definitions::EquipmentRank { depth: 1, modular: false, failures: Vec::new() }))
     }
 
     fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
@@ -437,7 +450,7 @@ fn equipment_campaign() -> Campaign {
                 TableId::DivisionEquipmentByType,
                 &[
                     by_type(0, OWNER, None, 50_000_000, None, 0, 0, 0),
-                    replay_data::rows::DivisionEquipmentTypeRow { stock: Recorded::Value(500_000_000), ..by_type(0, OWNER, Some(7), 1_234_500_000, Some(1_500_000_000), 1_200_000_000, 300_000_000, 4) },
+                    replay_data::rows::DivisionEquipmentTypeRow { stock: Recorded::Value(500_000_000), ..by_type(0, OWNER, Some(7), 1_234_500_000, Some(1_500_000_000), 1_200_000_000, 299_950_000, 4) },
                     by_type(0, OWNER, Some(8), 1_000_000, Some(0), 0, 0, 0),
                     by_type(0, HOST, Some(7), 7_700_000, Some(7_700_000), 7_700_000, 0, 0),
                     by_type(1, OWNER, Some(7), 100_000_000, Some(200_000_000), 100_000_000, 100_000_000, 1),
@@ -484,7 +497,7 @@ fn division_equipment_lists_each_type_the_divisions_hold_or_need_with_its_design
     assert_eq!(cell(h1, "s0/unclassified", "art"), &Cell::Empty);
     assert_eq!(value(cell(h1, "s0/t7", "held")), &whole(12_345), "whole items, the fraction cut off");
     assert_eq!(value(cell(h1, "s0/t7", "needed")), &whole(15_000));
-    assert_eq!(value(cell(h1, "s0/t7", "missing")), &whole(3_000));
+    assert_eq!(value(cell(h1, "s0/t7", "missing")), &whole(3_000), "a shortfall of 2,999.5 items takes 3,000 to fill: rounded up, so it reconciles with the whole items held");
     assert_eq!(value(cell(h1, "s0/t7", "fill")), &fixed(8_000_000), "filled over needed, in points");
     assert_eq!(value(cell(h1, "s0/t7", "short")), &whole(4));
     assert_eq!((value(cell(h1, "s0/t7", "stock")), value(cell(h1, "s0/t7", "stock-hour"))), (&whole(5_000), &whole(1)), "the type's stockpile in whole items and the hour it was read");
@@ -549,13 +562,14 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     let model = program(equipment)(&chosen(equipment, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["type", "held", "needed", "missing", "fill", "short"]);
+    assert_eq!(&*model.columns()[model.column("missing").unwrap()].label, "Short");
     assert_eq!(model.len(), 6, "only the chosen country's rows");
     let missing = model.column("missing").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(missing).unwrap(), widget_data::Direction::Descending)), "the largest shortfall first");
     let row = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7").unwrap();
     let who_col = model.column("type").unwrap();
     assert!(matches!(model.rows().cell(row, who_col), widget_models::table::TableCell::Who(who) if who.art.as_ref().is_some_and(|art| &*art.handle == "equipment/1/sprite/GFX_KRR_zq_rifle_kit_medium")));
-    assert!(matches!(model.rows().cell(row, missing), widget_models::table::TableCell::Figure(f) if f.value == whole(-3_000) && f.alert), "a shortfall shows as a negative count, marked");
+    assert!(matches!(model.rows().cell(row, missing), widget_models::table::TableCell::Figure(f) if f.value == whole(3_000) && f.alert), "a shortfall reads as the count short, marked");
     let design = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7/v1001").unwrap();
     assert_eq!(model.rows().info(design).parent.as_ref().map(RowKey::as_str), Some("s0/t7"));
     let labels = |model: &widget_models::table::TableModel, key: &str| {
@@ -573,7 +587,7 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     assert_eq!(model.len(), 2);
     let fill = model.column("fill").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(fill).unwrap(), widget_data::Direction::Ascending)), "the emptiest template first");
-    assert_eq!((labels(&model, "s0/501"), labels(&model, "s0/500")), (vec!["Divisions not recorded".to_owned()], Vec::new()), "a template names its divisions whose equipment went unread");
+    assert!(labels(&model, "s0/501").is_empty() && labels(&model, "s0/500").is_empty(), "a template never counts its divisions whose equipment went unread");
 }
 
 const NO_MANPOWER: u32 = 4;
@@ -736,11 +750,25 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     assert_eq!(division.len(), 1, "a division's row carries no order details, only its equipment needs");
     assert!(matches!(&division[0], (label, widget_models::table::TipFigure::Text(TextValue::Known(t))) if label == "Zeqq rifle kit" && t.as_str() == "100 / 200"), "held out of needed, by type: {division:?}");
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
-    assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
+    assert_eq!(rows[0], "o9002", "orders in queue order");
+    assert_eq!(rows.iter().filter(|key| key.starts_with("o9001/")).count(), 2, "each order with its divisions beneath");
+    let training_of = |key: &str| match model.rows().cell(model.rows().position(&RowKey::from(key)).unwrap(), model.column("training").unwrap()) {
+        widget_models::table::TableCell::Figure(f) => f.value.measured(),
+        other => panic!("training is a figure: {other:?}"),
+    };
+    let under: Vec<_> = rows.iter().filter(|key| key.starts_with("o9001/")).map(|key| training_of(key)).collect();
+    assert!(under.windows(2).all(|pair| pair[0] <= pair[1]), "an order's divisions lead with the least trained: {under:?}");
     assert!(model.rows().info(0).open, "the first order is open");
+    assert_eq!(model.spec().end_note.as_deref(), Some("3 Divisions"), "the foot counts the divisions, not the orders that group them");
+    assert_eq!(model.spec().bars, widget_models::table::BarsMode::All, "equipment draws its bar as training does");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("o9001"));
     let training = model.column("training").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_data::Direction::Descending)));
+    assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_data::Direction::Ascending)), "the divisions furthest from ready lead");
+    let note = |row: usize| match model.rows().cell(row, model.column("division").unwrap()) {
+        widget_models::table::TableCell::Who(who) => who.note.as_ref().map(|n| n.as_str().to_owned()),
+        other => panic!("a division is named: {other:?}"),
+    };
+    assert!(note(2).is_some_and(|n| n.contains(" Divisions \u{b7} ") || n.contains(" Division \u{b7} ")), "an order's row says how many divisions it trains and how far their training has come: {:?}", note(2));
     let equipment = model.column("equipment").unwrap();
     assert!(matches!(model.rows().cell(3, equipment), widget_models::table::TableCell::Figure(f) if f.value == fixed(5_000_000)));
     let manpower = model.column("manpower").unwrap();
@@ -755,4 +783,109 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     let instance = instance(&crate::training::TRAINING_QUEUE);
     let campaign = training_campaign();
     dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
+}
+
+fn designed_campaign(rows: &DesignedRows) -> Campaign {
+    let rows = rows.clone();
+    let recording = recording(1, move |s, _| {
+        holders!(s);
+        snapshot(s, TableId::SubunitDesigns, &rows.designs);
+        snapshot(s, TableId::VariantDefinitions, &rows.variants);
+        snapshot(s, TableId::VariantStats, &rows.lanes);
+        snapshot::<replay_data::rows::VariantUpgradeRow>(s, TableId::VariantUpgrades, &[]);
+        snapshot::<replay_data::rows::VariantModuleRow>(s, TableId::VariantModules, &[]);
+        snapshot(s, TableId::AvailableEquipmentVariants, &rows.rosters);
+        snapshot(s, TableId::SimulationFeatures, &[replay_data::rows::SimulationFeatureRow::default()]);
+        snapshot(s, TableId::LexicalTokens, &rows.lexical);
+        snapshot(s, TableId::DivisionTemplates, &[DivisionTemplateRow { template: 500, owner: KRR, name: b"Zed Rifles".to_vec(), ..Default::default() }]);
+        snapshot(s, TableId::DivisionTemplateIcons, std::slice::from_ref(&rows.icon));
+        snapshot::<DivisionEquipmentCountRow>(s, TableId::DivisionEquipmentCounts, &[]);
+        snapshot::<DivisionEquipmentTemplateRow>(s, TableId::DivisionEquipmentByTemplate, &[]);
+    });
+    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LandDefs))), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[derive(Clone)]
+struct DesignedRows {
+    designs: Vec<replay_data::rows::SubunitDesignRow>,
+    variants: Vec<VariantDefinitionRow>,
+    lanes: Vec<replay_data::rows::VariantStatsRow>,
+    rosters: Vec<replay_data::rows::AvailableEquipmentVariantRow>,
+    lexical: Vec<LexicalTokenRow>,
+    links: Vec<replay_data::rows::CountryLinkRow>,
+    icon: DivisionTemplateIconRow,
+}
+
+fn designed_rows() -> DesignedRows {
+    use replay_data::rows::{ArchetypeWeight, AvailableEquipmentVariantRow, CountryLinkRow, LocalSubunitRequirement, SubunitDesign, SubunitDesignRow, TemplateCell, TemplateGrid, TemplateLayout, UnitBonusGrant, UnitBonusStat, VariantDesignState, VariantStatsRow};
+    use crate::template_stats::division::stat;
+    const KIT: u32 = 30;
+    const LINE: u32 = 40;
+    let block = |own: &[(usize, i64)]| {
+        let mut stats = vec![0; VariantStatsRow::BASE_STAT_COUNT];
+        for &(index, value) in own {
+            stats[index] = value;
+        }
+        stats
+    };
+    let needs = |amount| (vec![LocalSubunitRequirement { archetype_token: KIT, amount_raw: amount }], vec![ArchetypeWeight { archetype_token: KIT, weight_raw: 100_000 }]);
+    let (requirements, fill_weights) = needs(10_000_000);
+    let infantry = SubunitDesign { stats: block(&[(stat::MAXIMUM_ORGANISATION, 6_000_000), (0x04, 20_000)]), combat_width: 200_000, group: 21, affects_speed: 1, requirements, fill_weights, categories: vec![LINE], ..SubunitDesign::default() };
+    let (requirements, fill_weights) = needs(1_000_000);
+    let grant = UnitBonusGrant { category_token: LINE, add: 1, display_as_percentage: 0, stats: vec![UnitBonusStat { selector: stat::MAXIMUM_ORGANISATION as u32, value_raw: 500_000 }] };
+    let engineers = SubunitDesign { stats: block(&[(stat::MAXIMUM_ORGANISATION, 2_000_000)]), group: 20, types: 1, requirements, fill_weights, battalion_mults: vec![grant], ..SubunitDesign::default() };
+    let design = |token, design| SubunitDesignRow { scope: SubunitDesignRow::GLOBAL, token, design, listing: Recorded::NotRecorded };
+    let handle = design_handle(1);
+    let stat_cache = [(0x04_u32, 300_000), (0x01, 2_000_000)].map(|(index, value)| replay_data::rows::VariantStatEntry { index, value }).to_vec();
+    let variant = VariantDefinitionRow { id: handle, equipment_token: 31, archetype_token: KIT, creator_link: KRR, design: Recorded::Value(VariantDesignState { stat_cache, ..VariantDesignState::default() }), ..Default::default() };
+    let lane = VariantStatsRow { variant: handle, values: [Some(0), Some(0), Some(0), Some(0), Some(400_000), Some(90_000), Some(0), Some(0), Some(0), Some(50_000)], ..Default::default() };
+    let roster = |roster_kind| AvailableEquipmentVariantRow { country: KRR, roster_kind, ordinal: 0, variant: handle };
+    let cell = |token| TemplateCell { token, local: 0, occupied: token != 0 };
+    let layout = TemplateLayout {
+        regiments: TemplateGrid { columns: 2, rows: 2, cells: vec![cell(7), cell(7), cell(7), cell(0)] },
+        support: TemplateGrid { columns: 1, rows: 2, cells: vec![cell(8), cell(0)] },
+        regimental_support: TemplateGrid::default(),
+    };
+    let subunits = crate::template_stats::grouped(&layout);
+    let icon = DivisionTemplateIconRow { subunits, country: KRR as i32, layout: Recorded::Value(Some(Arc::new(layout))), ..icon(500, TemplateGrids { regiments: vec![unit(7, 3)], regimental_support: vec![], support: vec![unit(8, 1)] }, Some(settings(1, 1, 0))) };
+    DesignedRows {
+        designs: vec![design(7, infantry), design(8, engineers)],
+        variants: vec![variant],
+        lanes: vec![lane],
+        rosters: vec![roster(0), roster(2)],
+        lexical: vec![literal(7, "zq_inf"), literal(8, "zq_eng"), literal(20, "support"), literal(21, "zq_line"), literal(KIT, "zq_rifle_kit"), literal(31, "zq_rifle_1")],
+        links: vec![CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }, CountryLinkRow { id: SECOND_LINK, canonical_slot: 0 }],
+        icon,
+    }
+}
+
+#[test]
+fn a_template_read_from_the_frame_has_the_designer_stats_the_dashboard_gives_it_and_an_edit_changes_them() {
+    use crate::template_stats::{Framed, Rows, Template, grouped};
+    use replay_data::rows::{SimulationFeatureRow, TemplateSubunit};
+    let fixture = designed_rows();
+    let by_hour = states(&designed_campaign(&fixture), &crate::templates::DATASET);
+    let features = [SimulationFeatureRow::default()];
+    let rows = Rows { designs: &fixture.designs, variants: &fixture.variants, lanes: &fixture.lanes, upgrades: &[], modules: &[], rosters: &fixture.rosters, features: &features, lexical: &fixture.lexical, links: &fixture.links };
+    let mut framed = Framed::new(Arc::new(Definitions::with_source(Arc::new(LandDefs))), rows);
+    let Recorded::Value(Some(layout)) = &fixture.icon.layout else { unreachable!() };
+    assert_eq!(grouped(layout), [TemplateSubunit { token: 7, local: 0, count: 3 }, TemplateSubunit { token: 8, local: 0, count: 1 }], "a layout groups its sub-units in the order the game first meets them, battalions before support");
+    let unedited = framed.figures(&Template { subunits: &fixture.icon.subunits, scope: KRR, owner: KRR, excluded: &[], own: &[] }).expect("the recorded template computes");
+    for (key, cell) in crate::template_stats::COLUMNS.iter().map(|spec| spec.key).zip(unedited.cells()) {
+        assert_eq!(value(&cell), value(self::cell(&by_hour[&1], "500", key)), "{key}: the window's own calculation of the recorded template is the table's");
+    }
+    assert!(matches!(value(self::cell(&by_hour[&1], "500", "soft-attack")), Value::Known(_)), "the fixture equips its battalions");
+    assert_eq!(unedited.width, 600_000, "three battalions of width two");
+    let added = [TemplateSubunit { token: 7, local: 0, count: 4 }, TemplateSubunit { token: 8, local: 0, count: 1 }];
+    let edited = framed.figures(&Template { subunits: &added, scope: KRR, owner: KRR, excluded: &[], own: &[] }).expect("an edited layout computes");
+    assert_eq!(edited.width, 800_000);
+    let attack = |figures: &crate::template_stats::Figures| figures.raw("soft-attack").and_then(Result::ok).unwrap();
+    assert_eq!(attack(&edited) - attack(&unedited), 360_000, "a fourth battalion adds its rifles' 3 soft attack at one plus its own 0.2");
+    let shown = edited.shown();
+    assert_eq!(shown.iter().find(|(key, _)| key == "soft-attack").map(|(_, value)| value.clone()), Some(Ok("17.4".to_owned())), "shown with the table's own format");
+    assert!(edited.changed(&unedited).contains(&("soft-attack", "17.4".to_owned(), "+3.6".to_owned())), "the change a pick makes reads as the game's signed difference: {:?}", edited.changed(&unedited));
+    assert!(unedited.changed(&unedited).is_empty(), "no change, no difference");
+    let unknown = [TemplateSubunit { token: 9, local: 0, count: 1 }];
+    assert!(framed.figures(&Template { subunits: &unknown, scope: KRR, owner: KRR, excluded: &[], own: &[] }).is_err_and(|why| why.contains("stat block")), "a sub-unit the recording holds no stat block of is refused by name");
 }

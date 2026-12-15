@@ -303,7 +303,7 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = (stepping.project)(&chosen, &slice_full, &beside, 10).unwrap();
-    assert_eq!((model.spec().form, model.spec().area), (Form::Share, true));
+    assert_eq!((model.spec().form, model.spec().area, model.spec().axis.full), (Form::Stacked, true, Some(widget_data::Fixed::integer(100))), "popularity is already a share of 100, so it stacks to 100 and draws no second plot of its values");
     let ordered: Vec<&str> = model.looks.rows().iter().map(|row| row.key.as_str()).collect();
     assert_eq!(ordered, [line(0, kral), line(0, velor)], "ideologies follow authored order");
     let look_paint = widget_models::time_chart::LOOK_COLS.paint;
@@ -358,7 +358,7 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
     };
     let page = dataset::log_read::Page {
         hour: 10,
-        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
+        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None, sift: Default::default() },
         total: 3,
         bounded: false,
         rows: vec![change(0, 4, 0, "kral_party"), change(1, 5, 1, "velor_party"), change(2, 8, 0, "zz_unlisted")],
@@ -415,4 +415,58 @@ fn politics_ruling_party_runs_the_party_each_country_marks_ruling_from_where_it_
     assert!(runs(0, ordered_part(0).unwrap()).is_empty(), "a party not marked ruling has no run");
     let modded = runs(1, fallback_part(b"tuv_mod_party"));
     assert!(modded.iter().any(|run| run.1 == Some(24)) && modded.iter().any(|run| run.0 == 28), "hours without the country's parties end the run: {modded:?}");
+}
+
+#[test]
+fn country_leaders_name_the_ruling_partys_first_leader_their_ideology_and_the_party_as_the_game_does() {
+    use native_politics::country_leaders::{COUNTRY_LEADERS, DATASET as LEADERS, IDEOLOGY, LEADER, NO_LEADER, PARTY};
+    use replay_data::rows::{CharacterRow, CountryAppearanceRow, CountryLeaderRoleRow, LexicalTokenRow, PartyLeaderRow, Recorded};
+    let recording = recording(1, |synthetic, _| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"QRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("QRR", 2, 2, 102)]);
+        let party = |country, id, ruling, token: &[u8], name: &[u8]| PoliticalPartyRow { country, id, is_ruling: ruling, token: token.to_vec(), tag: country, name_default: u8::from(name.is_empty()), name: name.to_vec(), ..Default::default() };
+        snapshot(synthetic, TableId::PoliticalParties, &[party(100, 1, 1, b"zz_fascism", b""), party(100, 2, 0, b"velor_party", b""), party(101, 1, 1, b"velor_party", b"zz_mnn_party_name"), party(102, 1, 1, b"sorn_party", b"")]);
+        let leader = |country, party, ordinal, character| PartyLeaderRow { country, party, ordinal, character: Some(character), leader_id: 0, role: Some(3) };
+        snapshot(synthetic, TableId::PartyLeaders, &[leader(100, 1, 1, 501), leader(100, 1, 0, 500), leader(100, 2, 0, 502)]);
+        snapshot(synthetic, TableId::Characters, &[CharacterRow { id: 500, name: b"zz_velik_marr".to_vec(), ..Default::default() }, CharacterRow { id: 501, name: b"zz_second".to_vec(), ..Default::default() }]);
+        snapshot(synthetic, TableId::CountryLeaderRoles, &[CountryLeaderRoleRow { character: 500, ideology: 3, country: 100, current_ideology: Recorded::Value(Some(Some(77))) }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 77, literal: b"zz_despotism".to_vec() }]);
+        snapshot(synthetic, TableId::CountryAppearance, &[CountryAppearanceRow { country: 100, original_tag: Recorded::Value(Some(b"KRO".to_vec())), original_tag_reference: Recorded::Value(Some(1)), ..Default::default() }, CountryAppearanceRow { country: 102, original_tag_reference: Recorded::Value(Some(0)), ..Default::default() }]);
+    });
+    let mut names = names();
+    names.insert("zz_velik_marr", "Velik Marr");
+    names.insert("zz_despotism", "Despotism");
+    names.insert("zz_fascism", "Fascism");
+    names.insert("KRO_zz_fascism_party", "Kral Old Guard");
+    names.insert("zz_mnn_party_name", "Mennish Union");
+    let campaign = Campaign {
+        facts: Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(PartyDefs))), ..Facts::default() },
+        recording,
+        stretches: vec![(0, 0, 0)],
+        span: Span::new(0, 0).unwrap(),
+        witnessed: BTreeMap::new(),
+    };
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&LEADERS), &COUNTRY_LEADERS.instance(COUNTRY_LEADERS.defaults()));
+    let state = &states[&0];
+    assert_eq!(state.missing, None);
+    let text = |key: &str, column: &str| {
+        let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no row {key}"));
+        state.table.cell(row, state.table.column(column).unwrap()).text().cloned().unwrap()
+    };
+    let known = |key: &str, column: &str| text(key, column).text().map(|t| t.as_str().to_owned());
+    assert_eq!(known("KRR#0", LEADER).as_deref(), Some("Velik Marr"), "the ruling party's first leader, never a later one or another party's");
+    assert_eq!(known("KRR#0", IDEOLOGY).as_deref(), Some("Despotism"), "the leader's own ideology, named through the lexical tokens");
+    assert_eq!(known("KRR#0", PARTY).as_deref(), Some("Kral Old Guard"), "a default-named party with no TAG_ideology_party text falls back to the original tag's");
+    assert_eq!(known("MNN#1", PARTY).as_deref(), Some("Mennish Union"), "a party the game holds a name for is named by it");
+    assert_eq!(known("QRR#2", PARTY).as_deref(), Some("Sorn Union"), "else the ideology's own name");
+    assert!(matches!(text("MNN#1", LEADER), TextValue::NotRecorded(why) if why.as_str() == NO_LEADER), "a ruling party listing no leader says so");
+
+    let view: &View = &ruling_party_view::DEFAULT;
+    let reads = view.beside();
+    let at = reads.iter().position(|read| read.dataset.name == COUNTRY_LEADERS.name).expect("the view reads the country leaders");
+    let sides: Vec<Side> = reads.iter().enumerate().map(|(i, _)| if i == at { Side::Read(Arc::new(state.clone())) } else { Side::Without("unread".into()) }).collect();
+    let beside = Beside::new(reads, &sides);
+    let chosen = |tag: &str| view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    assert_eq!(ruling_party_view::summary(&chosen("KRR"), &beside).as_deref(), Some("Velik Marr \u{b7} Despotism \u{b7} Kral Old Guard"), "the summary gives the leader, their ideology and the ruling party");
+    assert_eq!(ruling_party_view::summary(&chosen("MNN"), &beside).as_deref(), Some("Mennish Union"), "and leaves out what is not recorded");
 }

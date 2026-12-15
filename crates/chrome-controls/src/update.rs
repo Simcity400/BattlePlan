@@ -40,15 +40,14 @@ pub fn sidebar_button(ui: &mut egui::Ui, c: &ChromeStyle, tokens: &Tokens, glyph
     } else {
         colour(tokens, c.button_band)
     };
-    let outline = Stroke::new(c.control_stroke, colour(tokens, c.control_line));
-    let radius = size.hit * 0.5;
-    ui.painter().circle(rect.center(), radius - outline.width * 0.5, fill, outline);
+    let radius = rect.width().min(rect.height()) / 2.0;
+    ui.painter().circle_filled(rect.center(), radius, fill);
     let ink = if glyph == Glyph::Check && !active { c.overlay_quiet_ink } else { c.overlay_ink };
     let ink = colour(tokens, ink);
     let ink = if !open && glyph == Glyph::Check { ink.gamma_multiply(c.disabled_opacity) } else { ink };
     glyph::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(size.glyph)), glyph.icon(), ink);
     if focused {
-        focus::paint_ring(ui, tokens, rect, radius.into(), false);
+        focus::paint_ring(ui, tokens, rect, egui::CornerRadius::same(radius.round() as u8), false);
     }
     access::button(&response, name, availability);
     response

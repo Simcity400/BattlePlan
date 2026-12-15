@@ -4,18 +4,28 @@ use recorder_derive_equipment::{division_equipment, equipment_losses, stock};
 use recorder_derive_land::{army, casualties, deployed, division_events, division_kills, experience, garrison_strength, land_battles, leader_battles, leader_commands, leader_traits};
 use recorder_derive_naval::{dockyard_repairs, naval_battles, naval_control, naval_losses, navy};
 use recorder_derive_politics::{faction_accounts, faction_totals, game_score, peace, power_ledger, research, stability, stability_parts, threat_totals, threats};
-use recorder_derive_world::{drops, feed, groups, identity, looks, occupation, territory, territory_regions};
-use recorder_derive_framework::framework::{Columns, Writer, Writers};
+use recorder_derive_world::{drops, feed, groups, identity, looks, occupation, temperature_content, territory, territory_regions};
+use recorder_derive_framework::framework::{Columns, Writer, Writers, definitions::{self, Definition, Definitions, Facts}};
+use replay_data::identity::Identity;
 
 #[cfg(test)]
 mod tests;
 
 pub fn writers() -> Writers {
-    Writers::new(writer_list())
+    reading(Writers::new(writer_list()))
+}
+
+fn reading(mut writers: Writers) -> Writers {
+    writers.read_definitions_with(read_definitions);
+    writers
+}
+
+fn read_definitions(facts: &Facts, identity: &Identity, wanted: &[Definition]) -> Definitions {
+    definitions::read_with(facts, identity, wanted, |layers| content_reader_weather::weather::temperature::read(layers).map_err(|error| error.to_string()))
 }
 
 pub fn writers_within(columns: &[usize], current: &[usize]) -> Writers {
-    Writers::new(
+    reading(Writers::new(
         writer_list()
             .into_iter()
             .filter(|writer| {
@@ -34,7 +44,7 @@ pub fn writers_within(columns: &[usize], current: &[usize]) -> Writers {
                 })
             })
             .collect(),
-    )
+    ))
 }
 
 fn writer_list() -> Vec<Box<dyn Writer>> {
@@ -51,6 +61,7 @@ fn writer_list() -> Vec<Box<dyn Writer>> {
         Box::new(stability_parts::StabilityParts::default()),
         Box::new(territory::Territory::default()),
         Box::new(territory_regions::TerritoryRegions::default()),
+        Box::new(temperature_content::TemperatureContent),
         Box::new(groups::Groups::default()),
         Box::new(looks::Looks::default()),
         Box::new(drops::Drops::default()),

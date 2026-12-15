@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
+use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::naval_management as rules;
 use game_model::naval_yards::ship_maximum;
@@ -46,6 +47,7 @@ pub const ROLE: &str = "role";
 pub const PREFERENCE: &str = "preference";
 pub const PROGRESS: &str = "progress";
 pub const COST: &str = "cost";
+pub const COST_READ: &str = "cost-read";
 pub const HULL: &str = "hull";
 pub const MAXIMUM: &str = "maximum";
 pub const POSITION: &str = "position";
@@ -74,7 +76,7 @@ const NOT_HERE: &str = "Not shown here";
 
 pub static NAVAL_MANAGEMENT: Descriptor = Descriptor {
     name: "naval.management",
-    version: 1,
+    version: 3,
     title: "A country's standing naval orders at the hour",
     shape: Shape::Table,
     key: "<slot> the country; <slot>/f<fleet>; <slot>/t<task force>, with /d<ordinal> each repair detachment, /c<kind>.<ordinal> each composition entry (kind 0 intended, 1 composition count) and /s<ship> each ship on a refit line; <slot>/p<province> each repair port, with /q<ordinal> each ship queued there",
@@ -98,6 +100,7 @@ pub static NAVAL_MANAGEMENT: Descriptor = Descriptor {
         ColumnSpec::new(PREFERENCE, CellKind::Value, "Composition entry: its design preference as recorded").label("Design Preference"),
         ColumnSpec::new(PROGRESS, CellKind::Value, "Ship on a refit line: the line's recorded progress, IC").label("Refit Progress").unit("IC"),
         ColumnSpec::new(COST, CellKind::Value, "Ship on a refit line: the line's cost from its last daily record, IC").label("Refit Cost").unit("IC"),
+        ColumnSpec::new(COST_READ, CellKind::Value, "Ship on a refit line: the game hour of that daily record, the last read of ProductionLines").label("Cost Read"),
         ColumnSpec::new(HULL, CellKind::Value, "Queued ship: its recorded hull strength").label("Hull").unit("HP"),
         ColumnSpec::new(MAXIMUM, CellKind::Value, "Queued ship: its maximum strength, at least 100 as the game holds it").label("Maximum Hull").unit("HP"),
         ColumnSpec::new(POSITION, CellKind::Value, "Detachment and queued ship: the recorded ordinal plus one").label("Position"),
@@ -229,6 +232,7 @@ pub struct Management {
     c: Columns,
     seen: u64,
     refused: bool,
+    lines_read: Option<i32>,
 }
 
 fn whole(n: i64) -> Value {
@@ -281,7 +285,7 @@ fn found(input: &In<'_>, key: u128) -> Option<u32> {
 }
 
 fn absent(input: &In<'_>, why: &str) -> String {
-    if input.complete() { why.to_owned() } else { input.refusal() }
+    if input.complete() { why.to_owned() } else { input.refusal().to_string() }
 }
 
 struct Row {
@@ -290,7 +294,7 @@ struct Row {
 
 impl Row {
     fn new(name: TextValue, kind: i64) -> Self {
-        let mut cells = vec![Cell::Value(Value::NotApplicable(reason(NOT_HERE))); NAVAL_MANAGEMENT.columns.len()];
+        let mut cells = vec![Cell::Value(Value::NotApplicable(label(NOT_HERE))); NAVAL_MANAGEMENT.columns.len()];
         for (at, spec) in NAVAL_MANAGEMENT.columns.iter().enumerate() {
             if matches!(spec.kind, CellKind::Text) {
                 cells[at] = Cell::Empty;
@@ -353,15 +357,17 @@ impl Management {
             },
             seen: u64::MAX,
             refused: false,
+            lines_read: None,
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.designs.forget();
         self.places.forget();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 
@@ -376,6 +382,13 @@ impl Management {
             Some(0) => known(NONE),
             Some(variant) => self.designs.design(at, held, variant).name,
         }
+    }
+
+    fn unselected(&self, tokens: &In<'_>, token: u32) -> Result<bool, &'static str> {
+        let unselected = FixedToken::Unselected;
+        let spelling = tokens.find(u128::from(unselected.id())).and_then(|row| tokens.text(self.c.literal, row));
+        spelling.map_or(Err(unselected.unproven()), |spelling| unselected.verify(spelling))?;
+        Ok(!rules::composition_chosen(token, unselected.id()))
     }
 
     fn spelling(&self, tokens: &In<'_>, token: u32) -> TextValue {
@@ -497,8 +510,12 @@ impl Management {
                         out.text(DESIGN, refit);
                         let after = self.design(at, held, field(5));
                         out.text(AFTER, after);
-                        if let Some(token) = field(6).and_then(|token| u32::try_from(token).ok()).filter(|&token| rules::composition_chosen(token)) {
-                            out.text(TEMPLATE, self.spelling(&tokens, token));
+                        if let Some(token) = field(6).and_then(|token| u32::try_from(token).ok()) {
+                            match self.unselected(&tokens, token) {
+                                Ok(true) => {}
+                                Ok(false) => out.text(TEMPLATE, self.spelling(&tokens, token)),
+                                Err(why) => out.text(TEMPLATE, TextValue::NotRecorded(reason(why))),
+                            }
                         }
                         if let Some(target) = field(2).and_then(|target| u32::try_from(target).ok()).filter(|&target| target != 0) {
                             out.text(PLACE, self.places.port(at, held, &self.designs, target));
@@ -552,6 +569,7 @@ impl Management {
                     };
                     out.text(DESIGN, target);
                     out.value(COST, line_field(3).map_or_else(|| Value::NotRecorded(reason(&why)), exact));
+                    out.value(COST_READ, daily.and(lines.sampled()).map_or_else(|| Value::NotRecorded(reason(&why)), |hour| whole(i64::from(hour))));
                     out.value(USED, line_field(2).map_or_else(|| Value::NotRecorded(reason(&why)), whole));
                     rows.insert(Id::Task(slot, task, 3, ship), (RowKey::new(format!("{slot}/t{task}/s{ship}")), out.cells));
                 }
@@ -599,7 +617,7 @@ impl Management {
 
         listed.extend(budget_of.keys().copied());
         for slot in listed {
-            let mut out = Row::new(TextValue::NotApplicable(reason(NOT_HERE)), COUNTRY);
+            let mut out = Row::new(TextValue::NotApplicable(label(NOT_HERE)), COUNTRY);
             let budget = budget_of.get(&slot).map(|&(_, row)| row);
             let why = absent(&budgets, NO_BUDGET);
             out.value(FACTORIES, number_of(&budgets, self.c.budget[0], budget, &why));
@@ -610,9 +628,9 @@ impl Management {
                 Err(why) => Value::NotRecorded(reason(&why)),
             };
             let complete = |input: &In<'_>| if input.complete() { Ok(()) } else { Err(input.refusal()) };
-            out.value(FLEETS, collection(complete(&fleets), fleet_count.get(&slot)));
-            out.value(TASK_FORCES, collection(complete(&tasks), task_count.get(&slot)));
-            out.value(PORTS, collection(complete(&bases).and(complete(&repairs)), port_count.get(&slot)));
+            out.value(FLEETS, collection(complete(&fleets).map_err(String::from), fleet_count.get(&slot)));
+            out.value(TASK_FORCES, collection(complete(&tasks).map_err(String::from), task_count.get(&slot)));
+            out.value(PORTS, collection(complete(&bases).and(complete(&repairs)).map_err(String::from), port_count.get(&slot)));
             rows.insert(Id::Country(slot), (country_key(slot), out.cells));
         }
 
@@ -632,7 +650,7 @@ impl Fold for Management {
         let held = at.holders();
         let holding = held.holding();
         let links = at.input(DESIGNS + 3);
-        let why = holding.refused().map(str::to_owned).or_else(|| (!links.complete()).then(|| links.refusal()));
+        let why = holding.refused().cloned().or_else(|| (!links.complete()).then(|| links.refusal()));
         if let Some(why) = why {
             if !self.refused || at.input(0).moved || links.moved {
                 self.refuse(&why);
@@ -646,7 +664,10 @@ impl Fold for Management {
             let input = at.input(input);
             input.whole || input.moved || !input.quiet()
         });
-        let all = self.refused || holders_changed || designs.all || !designs.variants.is_empty() || moved || self.places.changed(at);
+        let lines_read = at.input(LINES).sampled();
+        let reread = lines_read != self.lines_read;
+        self.lines_read = lines_read;
+        let all = self.refused || holders_changed || designs.all || !designs.variants.is_empty() || moved || reread || self.places.changed(at);
         if all {
             self.places.forget();
         }
