@@ -173,19 +173,14 @@ pub fn reachable(design: Option<&content_reader_key_names::equipment::UpgradeDes
     Ok(())
 }
 
-pub fn role_equipment<'a>(database: &'a Database, equipment: &'a Equipment, mask: u64) -> Option<&'a Equipment> {
-    let mut best: Option<(&Equipment, u32)> = None;
-    for candidate in database.equipment.iter().filter(|candidate| !candidate.is_archetype && candidate.family == equipment.family) {
-        let category = database.category(candidate);
-        if category & mask != category {
-            continue;
-        }
-        let bits = category.count_ones();
-        if best.is_none_or(|(_, held)| bits > held) {
-            best = Some((candidate, bits));
-        }
+pub fn role_equipment<'a>(database: &'a Database, equipment: &'a Equipment, mask: u64, added: u64) -> Option<&'a Equipment> {
+    let copies: Vec<&Equipment> = database.equipment.iter().filter(|candidate| !candidate.is_archetype && candidate.family == equipment.family).collect();
+    let known = copies.iter().fold(0, |all, copy| all | database.category(copy));
+    if added & !known != 0 {
+        return None;
     }
-    best.map(|(found, _)| found)
+    let wanted = mask & known;
+    copies.into_iter().find(|copy| database.category(copy) == wanted)
 }
 
 pub fn experience(rules: &ModuleXpRules, database: &Database, target: Option<&str>, parent: Option<&str>) -> Result<i64, String> {
@@ -508,8 +503,10 @@ mod tests {
         let scout = content_reader_script::equipment_stats::category_mask("anti_tank").unwrap();
         let name = |equipment: Option<&Equipment>| equipment.map(|equipment| String::from_utf8_lossy(&equipment.name).into_owned());
         let kite = database.named("kite_mk2").unwrap();
-        assert_eq!(name(role_equipment(&database, kite, interceptor | scout)), Some("spotter_mk2".to_owned()), "a role's copy of the same level");
+        assert_eq!(name(role_equipment(&database, kite, interceptor | scout, scout)), Some("spotter_mk2".to_owned()), "a role's copy of the same level");
         let spotter = database.named("spotter_mk2").unwrap();
-        assert_eq!(name(role_equipment(&database, spotter, interceptor)), Some("kite_mk2".to_owned()), "and back to the base role");
+        assert_eq!(name(role_equipment(&database, spotter, interceptor, 0)), Some("kite_mk2".to_owned()), "and back to the base role");
+        let artillery = content_reader_script::equipment_stats::category_mask("artillery").unwrap();
+        assert_eq!(name(role_equipment(&database, kite, interceptor | artillery, artillery)), None, "a role the chassis has no copy for is refused, never shown with the base chassis");
     }
 }

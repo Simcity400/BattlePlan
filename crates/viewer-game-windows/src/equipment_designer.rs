@@ -1260,7 +1260,7 @@ fn made(
         let role_equipment = if data.category_mask == data.editing.recorded_flags {
             Ok(equipment)
         } else {
-            edit::role_equipment(&equipment_db, equipment, data.category_mask).ok_or_else(|| "The game has no equipment of this chassis for that role".to_owned())
+            edit::role_equipment(&equipment_db, equipment, data.category_mask, data.category_mask & !data.editing.recorded_flags).ok_or_else(|| "The game has no equipment of this chassis for that role".to_owned())
         };
         let role_definition = VariantDefinitionRow {
             archetype_token: role_equipment
@@ -1282,6 +1282,18 @@ fn made(
             layers,
             dlc_mask: dlc_mask.as_ref().ok().copied(),
         };
+        if let Ok(found) = role_equipment
+            && !std::ptr::eq(found, equipment)
+            && let Ok(name) = found.name_str()
+        {
+            data.equipment_key = name.to_owned();
+            data.air_map_icon_frame = collect_air_map_icon_frame(name, found, &equipment_db);
+        }
+        if kind == DesignerKind::Tank
+            && let Some(base) = equipment_db.equipment.get(equipment.family).and_then(|base| base.archetype).and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.name_str().ok())
+        {
+            data.archetype_key = base.to_owned();
+        }
         if data.editing.edit.edited() {
             let editing = data.editing.clone();
             if let Err(why) = role_equipment.as_ref().map(|_| ()).map_err(Clone::clone).and_then(|()| apply_edit(&mut data, &editing, &inputs)) {
