@@ -477,6 +477,13 @@ pub const DESIGN_ORGANISATION_CHANGE: Family = Family {
     tables: &[TableId::DesignCountryModifiers],
 };
 
+pub const DIVISION_BRIGADE_HEIGHT: Family = Family {
+    name: "division brigade height",
+    keys: &[keys::DIVISION_BRIGADE_HEIGHT],
+    tokens: &[],
+    tables: &[TableId::DesignCountryModifiers],
+};
+
 pub const ORGANISATION_POLICY_COST: Family = Family {
     name: "organisation policy cost",
     keys: &[keys::MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST],
@@ -495,6 +502,7 @@ pub const FAMILIES: &[Family] = &[
     PRODUCTION_MODIFIERS,
     CIVILIAN_FACTORY_USE,
     DESIGN_ORGANISATION_CHANGE,
+    DIVISION_BRIGADE_HEIGHT,
     ORGANISATION_POLICY_COST,
     MOVEMENT,
     STRATEGIC_ACTION,

@@ -83,7 +83,113 @@ impl Owners {
     }
 }
 #[derive(Default)]
+struct Division {
+    keys: Vec<u32>,
+    countries: Vec<u32>,
+    content: Option<(usize, Vec<u32>)>,
+    censused: bool,
+    arrivals: Vec<u32>,
+}
+fn implied_zero(division: &Division, row: &rows::DesignCountryModifierRow) -> bool {
+    row.failure == 0
+        && row.value == Some(0)
+        && row.modifier != rows::DesignCountryModifierRow::BRIGADE_HEIGHT
+        && division.keys.binary_search(&row.modifier).is_ok()
+        && division.countries.binary_search(&row.country).is_ok()
+}
+fn put_value(
+    division: &Division,
+    values: &mut BTreeMap<(u32, u32), rows::DesignCountryModifierRow>,
+    changed: &mut bool,
+    row: rows::DesignCountryModifierRow,
+) {
+    let key = (row.country, row.modifier);
+    if implied_zero(division, &row) {
+        *changed |= values.remove(&key).is_some();
+    } else if values.get(&key) != Some(&row) {
+        values.insert(key, row);
+        *changed = true;
+    }
+}
+fn subunit_cost_keys(memory: &impl Memory, base: usize) -> Result<Vec<u32>, &'static str> {
+    use engine_native_parts::csub_unit_definition as definition;
+    let vtable = engine_sites::at(base, definition::VTABLE_RVA)
+        .ok_or("design sub-unit definition vtable address overflow")? as u64;
+    let globals = definition::Database::read(memory, base)?.vector();
+    let mut keys = engine_allocation::vec(globals.count as usize)
+        .map_err(|_| "design context allocation failed")?;
+    engine_native_memory::cpdx_array::pointers(
+        memory,
+        globals,
+        "design sub-unit database entry unreadable",
+        |index, pointer| {
+            if index == 0 {
+                return Ok(());
+            }
+            if pointer == 0 {
+                return Err("design sub-unit database entry null");
+            }
+            let field = |offset: usize| {
+                pointer
+                    .checked_add(offset)
+                    .ok_or("design sub-unit definition address overflow")
+            };
+            if engine_native_memory::read::<u64>(memory, pointer) != Some(vtable)
+                || engine_native_memory::read::<u8>(memory, field(definition::IS_REAL)?) != Some(1)
+            {
+                return Err("design sub-unit definition identity mismatch");
+            }
+            let group = engine_native_memory::read::<u32>(
+                memory,
+                field(engine_sites::after_strength(definition::GROUP))?,
+            )
+            .ok_or("design sub-unit group unreadable")?;
+            if group != 0 {
+                keys.push(
+                    engine_native_memory::read::<u32>(
+                        memory,
+                        field(engine_sites::after_strength(definition::DESIGN_COST_MODIFIER))?,
+                    )
+                    .ok_or("design sub-unit edit cost modifier unreadable")?,
+                );
+            }
+            Ok(())
+        },
+    )?;
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(keys)
+}
+fn division_census(
+    memory: &impl Memory,
+    base: usize,
+    division: &mut Division,
+) -> Result<(Vec<u32>, Vec<u32>), &'static str> {
+    if !matches!(&division.content, Some((content_base, _)) if *content_base == base) {
+        division.content = Some((base, subunit_cost_keys(memory, base)?));
+    }
+    let content = &division.content.as_ref().expect("sub-unit cost keys read above").1;
+    let mut keys = engine_allocation::vec(content.len() + 1)
+        .map_err(|_| "design context allocation failed")?;
+    keys.extend_from_slice(content);
+    keys.push(rows::DesignCountryModifierRow::BRIGADE_HEIGHT);
+    keys.sort_unstable();
+    keys.dedup();
+    let reader = country_reader(memory, base)?;
+    let mut countries = engine_allocation::vec(reader.count() as usize)
+        .map_err(|_| "design context allocation failed")?;
+    for slot in 1..reader.count() {
+        if let Some(country) = reader.at(slot)? {
+            countries.push(country.id);
+        }
+    }
+    countries.sort_unstable();
+    countries.dedup();
+    Ok((countries, keys))
+}
+#[derive(Default)]
 struct Cache {
+    division: Division,
     designs: HashMap<u64, Demand>,
     organisation_demands: HashMap<u64, u32>,
     template_demands: HashMap<u32, usize>,
@@ -134,6 +240,77 @@ fn reserve<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) -> Result<(), &'
     engine_allocation::reserve_map(map, 1).map_err(|_| "design context allocation failed")
 }
 impl Cache {
+    fn add_key(&mut self, country: u32, key: u32) -> Result<(), &'static str> {
+        reserve(&mut self.countries)?;
+        let counts = self.countries.entry(country).or_default();
+        let before = counts.capacity();
+        reserve(counts)?;
+        self.owner_key_bytes += (counts.capacity() - before) * size_of::<(u32, usize)>();
+        let count = counts.entry(key).or_default();
+        let new_key = *count == 0;
+        *count = count
+            .checked_add(1)
+            .ok_or("design context demand overflow")?;
+        if new_key {
+            reserve(&mut self.dirty)?;
+            self.dirty.entry(country).or_insert(false);
+        }
+        Ok(())
+    }
+    fn seed_division(&mut self, countries: Vec<u32>, keys: Vec<u32>) -> Result<(), &'static str> {
+        let old_keys = std::mem::take(&mut self.division.keys);
+        let mut held = std::mem::take(&mut self.division.countries);
+        let rekeyed = old_keys != keys;
+        for &country in &held {
+            if !rekeyed && countries.binary_search(&country).is_ok() {
+                continue;
+            }
+            for &key in &old_keys {
+                self.remove_key(country, key)?;
+            }
+            if self.countries.contains_key(&country) {
+                self.dirty(country)?;
+            }
+        }
+        if rekeyed {
+            held.clear();
+        }
+        for &country in &countries {
+            if held.binary_search(&country).is_ok() {
+                continue;
+            }
+            for &key in &keys {
+                self.add_key(country, key)?;
+            }
+        }
+        self.division.keys = keys;
+        self.division.countries = countries;
+        Ok(())
+    }
+    fn admit_division(&mut self, country: u32) -> Result<(), &'static str> {
+        let Err(at) = self.division.countries.binary_search(&country) else {
+            return Ok(());
+        };
+        engine_allocation::reserve(&mut self.division.countries, 1)
+            .map_err(|_| "design context allocation failed")?;
+        self.division.countries.insert(at, country);
+        for index in 0..self.division.keys.len() {
+            self.add_key(country, self.division.keys[index])?;
+        }
+        Ok(())
+    }
+    fn census_division(&mut self, memory: &impl Memory, base: usize) -> Result<(), &'static str> {
+        self.division.censused = true;
+        self.division.arrivals.clear();
+        match division_census(memory, base, &mut self.division) {
+            Ok((countries, keys)) => self.seed_division(countries, keys),
+            Err(reason) => {
+                self.failures = self.failures.saturating_add(1);
+                self.last_refusal = Some(reason);
+                self.seed_division(Vec::new(), Vec::new())
+            }
+        }
+    }
     fn dirty(&mut self, country: u32) -> Result<(), &'static str> {
         reserve(&mut self.dirty)?;
         self.dirty.insert(country, true);
@@ -468,10 +645,7 @@ impl Cache {
                     },
                 };
                 self.failures = self.failures.saturating_add(u64::from(value.is_err()));
-                if self.values.get(&(country, key)) != Some(&row) {
-                    self.values.insert((country, key), row);
-                    self.changed = true;
-                }
+                put_value(&self.division, &mut self.values, &mut self.changed, row);
             };
             match address {
                 Ok(address) => {
@@ -920,6 +1094,9 @@ fn seed_demands(
     for id in removed {
         cache.remove(id)?;
     }
+    if full || !cache.division.censused {
+        cache.census_division(memory, base)?;
+    }
     if full {
         cache.epoch = changes::Observer.take(changes::Table::Designs, &mut |_| {});
         let owners = engine_allocation::collect_vec(cache.countries.keys().copied())
@@ -1048,16 +1225,30 @@ fn capture_inner(
                 owners,
                 countries,
                 dirty,
+                division,
                 ..
             } = &mut *cache;
             if owners.mark(countries, dirty, id).is_err() {
                 allocation_failed = true;
+            }
+            if !division.keys.is_empty() && division.countries.binary_search(&id).is_err() {
+                if engine_allocation::reserve(&mut division.arrivals, 1).is_err() {
+                    allocation_failed = true;
+                } else {
+                    division.arrivals.push(id);
+                }
             }
         }
     });
     if allocation_failed {
         return Err("design context mark allocation failed");
     }
+    let mut arrivals = std::mem::take(&mut cache.division.arrivals);
+    for &country in &arrivals {
+        cache.admit_division(country)?;
+    }
+    arrivals.clear();
+    cache.division.arrivals = arrivals;
     let Some(epoch) = epoch else {
         cache.snapshot = None;
         return Err("design country modifier writer certificate unavailable");
@@ -1456,6 +1647,101 @@ mod tests {
         cache.remove(5).unwrap();
         assert_eq!(cache.countries.len(), 9);
         assert!(!cache.dirty.contains_key(&5));
+    }
+
+    #[test]
+    fn every_country_records_its_brigade_height_and_each_non_zero_sub_unit_edit_cost_factor() {
+        use engine_native_parts::csub_unit_definition as definition;
+        const DATABASE: usize = 0x16000;
+        const GLOBALS: usize = 0x16100;
+        const UNITS: [(usize, u32, u32); 3] = [(0x17000, 7, 3), (0x18000, 0, 9), (0x19000, 8, 4)];
+        struct Units<'a>(&'a World);
+        impl Memory for Units<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if address == definition::DATABASE_RVA.0 && output.len() == 8 {
+                    output.copy_from_slice(&(DATABASE as u64).to_le_bytes());
+                    return true;
+                }
+                self.0.copy(address, output)
+            }
+        }
+        let mut bytes = super::super::production_rest_test_kit::fixture();
+        bytes.resize(0x26000, 0);
+        let put = |bytes: &mut [u8], address: usize, value: &[u8]| {
+            bytes[address - 0x1000..address - 0x1000 + value.len()].copy_from_slice(value);
+        };
+        let accumulator = 0x3000 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR;
+        put(&mut bytes, accumulator, &0x13500_u64.to_le_bytes());
+        put(&mut bytes, accumulator + 8, &2_u32.to_le_bytes());
+        put(&mut bytes, accumulator + 12, &2_u32.to_le_bytes());
+        put(&mut bytes, 0x13500, &3_u32.to_le_bytes());
+        put(&mut bytes, 0x13508, &(-20_000_i64).to_le_bytes());
+        put(&mut bytes, 0x13510, &rows::DesignCountryModifierRow::BRIGADE_HEIGHT.to_le_bytes());
+        put(&mut bytes, 0x13518, &100_000_i64.to_le_bytes());
+        put(&mut bytes, DATABASE + definition::DATABASE_VECTOR, &(GLOBALS as u64).to_le_bytes());
+        put(&mut bytes, DATABASE + definition::DATABASE_VECTOR + 8, &4_u32.to_le_bytes());
+        put(&mut bytes, DATABASE + definition::DATABASE_VECTOR + 12, &4_u32.to_le_bytes());
+        for (index, (at, group, key)) in UNITS.into_iter().enumerate() {
+            put(&mut bytes, GLOBALS + (index + 1) * 8, &(at as u64).to_le_bytes());
+            put(&mut bytes, at, &(definition::VTABLE_RVA.0 as u64).to_le_bytes());
+            put(&mut bytes, at + definition::IS_REAL, &[1]);
+            put(&mut bytes, at + definition::GROUP, &group.to_le_bytes());
+            put(&mut bytes, at + definition::DESIGN_COST_MODIFIER, &key.to_le_bytes());
+        }
+        let world = World {
+            bytes,
+            reads: Cell::new(0),
+        };
+        let memory = Units(&world);
+        let mut cache = Cache::default();
+        cache.census_division(&memory, 0).unwrap();
+        let first_census = world.reads.get();
+        assert_eq!(
+            cache.division.keys,
+            [3, 4, rows::DesignCountryModifierRow::BRIGADE_HEIGHT],
+            "the brigade height and the edit cost key of every sub-unit a template can hold; a plane's has no group"
+        );
+        assert_eq!(cache.division.countries, [2], "every country, AI or not");
+        let shown = |cache: &mut Cache| {
+            cache
+                .refresh(&memory, 0)
+                .unwrap()
+                .unwrap()
+                .rows::<tables::DesignCountryModifiers>()
+                .unwrap()
+                .iter()
+                .map(|row| (row.country, row.modifier, row.value, row.failure))
+                .collect::<Vec<_>>()
+        };
+        let recorded = vec![
+            (2, 3, Some(-20_000), 0),
+            (2, rows::DesignCountryModifierRow::BRIGADE_HEIGHT, Some(100_000), 0),
+        ];
+        assert_eq!(
+            shown(&mut cache),
+            recorded,
+            "a zero edit cost factor is implied by the brigade height row, never written"
+        );
+        cache.replace(70, 2, vec![4]).unwrap();
+        assert_eq!(shown(&mut cache), recorded, "a design that also demands a sub-unit key leaves its zero implied");
+        cache.remove(70).unwrap();
+        let reads = world.reads.get();
+        cache.census_division(&memory, 0).unwrap();
+        assert!(
+            world.reads.get() - reads < first_census,
+            "the sub-unit content is read once per load, the countries at each full seed"
+        );
+        let reads = world.reads.get();
+        assert_eq!(shown(&mut cache), recorded);
+        assert_eq!(world.reads.get(), reads, "an unchanged census reads no country again");
+        let keys = cache.division.keys.clone();
+        cache.seed_division(Vec::new(), keys).unwrap();
+        assert_eq!(shown(&mut cache), [], "a departed country leaves the census and its rows");
+        assert!(cache.countries.is_empty());
+        cache.admit_division(2).unwrap();
+        assert_eq!(shown(&mut cache), recorded, "a country the input observer first marks joins with every key");
+        cache.admit_division(2).unwrap();
+        assert_eq!(cache.countries[&2][&3], 1, "admitting a held country adds no demand");
     }
 
     #[test]
@@ -2152,10 +2438,7 @@ impl Cache {
             }
             for row in part.modifiers {
                 self.failures = self.failures.saturating_add(u64::from(row.failure != 0));
-                if self.values.get(&(row.country, row.modifier)) != Some(&row) {
-                    self.values.insert((row.country, row.modifier), row);
-                    self.changed = true;
-                }
+                put_value(&self.division, &mut self.values, &mut self.changed, row);
             }
             for row in part.templates {
                 put_template(

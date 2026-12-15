@@ -95,6 +95,8 @@ fn fixture() -> Fixture {
     memory.put(MULT_STATS, &0x3c_u32.to_le_bytes());
     memory.put(MULT_STATS + unit_bonuses::GRANT_STAT_AMOUNT, &4_000_i64.to_le_bytes());
     memory.0[CLONE + definition::UNLOCKED] = 1;
+    memory.put(GLOBAL_DEFINITION + definition::DESIGN_COST_MODIFIER, &0x2a7_u32.to_le_bytes());
+    memory.put(CLONE + definition::DESIGN_COST_MODIFIER, &0x2a7_u32.to_le_bytes());
     memory.array(CLONE + definition::MODULE_NEEDS, NEED_GROUPS, 2);
     memory.array(NEED_GROUPS, NEEDS, 2);
     memory.array(NEED_GROUPS + definition::MODULE_NEED_GROUP_STRIDE, NEEDS + 2 * definition::MODULE_NEED_STRIDE, 1);
@@ -159,6 +161,7 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
     assert_eq!(captured.requirements[clone.weights.start..clone.weights.start + clone.weights.len], [weight, weight], "each needed and essential archetype's fill weight, in order");
     assert_eq!((global.ordinal, global.unlocked, global.module_needs.len), (1, 0, 0), "a global definition is listed at its database index");
     assert_eq!((clone.ordinal, clone.unlocked), (0, 1), "a clone is listed at its place in the country's own list, with its unlocked byte");
+    assert_eq!((global.cost_modifier, clone.cost_modifier), (0x2a7, 0x2a7), "every definition names the country modifier that scales its designer edit cost (+0x5f0)");
     let needs = |captured: &Captured, row: Row| captured.module_needs[row.module_needs.start..row.module_needs.start + row.module_needs.len].to_vec();
     let expected = vec![
         ModuleNeed { group: 0, token: 0x400, amount: 1 },
@@ -169,7 +172,7 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
     engine_sites::with_postern_1_20_2(|| {
         let mut expanded = fixture();
         let first = CLONE + definition::MAXIMUM_SPEED;
-        expanded.0.copy_within(first..CLONE + definition::DESIGN_SPAN, first + 8);
+        expanded.0.copy_within(first..CLONE + definition::DESIGNER_SPAN, first + 8);
         expanded.word(first, 333);
         expanded.word(INFANTRY_EQUIPMENT + cequipment_type::FILL_WEIGHT + 8, 333_000);
         expanded.put(MULT_STATS, &63_u32.to_le_bytes());
@@ -184,6 +187,7 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
         assert_eq!(row.group, clone.group);
         assert_eq!(row.affects_speed, clone.affects_speed);
         assert_eq!(row.unlocked, clone.unlocked);
+        assert_eq!(row.cost_modifier, clone.cost_modifier, "the edit cost key moves with the inserted stat");
         assert_eq!(needs(&updated, row), expected);
     });
 }

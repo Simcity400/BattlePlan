@@ -823,6 +823,7 @@ fn subunit(scope: u32, token: u32, ordinal: u32, unlocked: bool, archetype: u32,
             ..Default::default()
         },
         listing: Recorded::Value(replay_data::rows::SubunitListing { ordinal, unlocked, module_needs: Vec::new() }),
+        cost_modifier: Recorded::NotRecorded,
     }
 }
 

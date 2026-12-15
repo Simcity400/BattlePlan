@@ -605,6 +605,9 @@ pub struct DesignCountryModifierRow {
     pub value: Option<i64>,
     pub failure: u8,
 }
+impl DesignCountryModifierRow {
+    pub const BRIGADE_HEIGHT: u32 = engine_reference_values::modifier_keys::DIVISION_BRIGADE_HEIGHT;
+}
 typed_codec!(DesignCountryModifierRow, 64,
 |row| (row.country as u128) << 32 | row.modifier as u128,
 |key| Self { country: (key >> 32) as u32, modifier: key as u32, ..Default::default() },
@@ -1189,5 +1192,11 @@ mod design_contract_tests {
                 assert!(row.check_key_fields().is_err());
             }
         }
+        row.design.stats.resize(78, 0);
+        row.cost_modifier = Recorded::Value(0x2a7);
+        let delta = row.delta(None).unwrap().unwrap();
+        assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row, "the sub-unit's edit cost key rides its own trailing column");
+        row.cost_modifier = Recorded::NotRecorded;
+        assert_eq!(row.not_recorded_fields() & (1 << 2), 1 << 2, "a recording made before the column reads the key as not recorded");
     }
 }

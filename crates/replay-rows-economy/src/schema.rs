@@ -220,13 +220,14 @@ pub struct SubunitDesignRow {
     pub token: u32,
     pub design: SubunitDesign,
     pub listing: Recorded<SubunitListing>,
+    pub cost_modifier: Recorded<u32>,
 }
 impl SubunitDesignRow {
     pub const GLOBAL: u32 = 0;
 }
 typed_codec!(SubunitDesignRow, 64, |row| (row.scope as u128) << 32 | row.token as u128,
  |key| Self { scope: (key >> 32) as u32, token: key as u32, ..Default::default() },
- { 0 => (design): Opaque, 1 => (listing): Opaque }, |row| {
+ { 0 => (design): Opaque, 1 => (listing): Opaque, 2 => (cost_modifier): U32 }, |row| {
     row.design.check_stats()
  });
 
