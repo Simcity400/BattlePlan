@@ -56,8 +56,51 @@ struct LazyEntry {
     files_len: u16,
 }
 
+#[derive(Clone, Copy)]
+struct ParsedEntry {
+    name_off: u32,
+    name_len: u32,
+    val_off: u32,
+    val_len: u32,
+    is_err: bool,
+}
+
 struct ParsedGfxFile {
-    sprites: HashMap<String, Result<SpriteType, String>>,
+    source_file: Arc<str>,
+    blob: Box<[u8]>,
+    entries: Box<[ParsedEntry]>,
+}
+
+impl ParsedGfxFile {
+    fn get(&self, name: &str) -> Option<Result<SpriteType, String>> {
+        let target = name.as_bytes();
+        let idx = self
+            .entries
+            .binary_search_by(|e| {
+                let start = e.name_off as usize;
+                let end = start + e.name_len as usize;
+                self.blob[start..end].cmp(target)
+            })
+            .ok()?;
+        let e = self.entries[idx];
+        let val = &self.blob[e.val_off as usize..(e.val_off + e.val_len) as usize];
+        if e.is_err {
+            let why = std::str::from_utf8(val).ok()?.to_owned();
+            return Some(Err(why));
+        }
+        let mut input = Input::new(val, 0);
+        let has_tex = input.take(1).ok()?[0];
+        let texture = if has_tex != 0 { Some(input.text().ok()?) } else { None };
+        let frames = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
+        let facts = sprites::decode_facts(input.bytes().ok()?).ok()?;
+        Some(Ok(SpriteType {
+            name: name.to_owned(),
+            texture,
+            frames,
+            source_file: Arc::clone(&self.source_file),
+            facts,
+        }))
+    }
 }
 
 struct LazyInner {
@@ -210,68 +253,53 @@ fn scan_gfx_candidate_names_flat(bytes: &[u8]) -> (Vec<u8>, Vec<(u32, u32)>) {
 }
 
 fn encode_parsed_gfx_file(file: &ParsedGfxFile) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(file.sprites.len() * 96 + 16);
-    out.extend((file.sprites.len() as u64).to_le_bytes());
-    for (name, res) in &file.sprites {
-        put_bytes(&mut out, name.as_bytes());
-        match res {
-            Ok(sp) => {
-                out.push(0);
-                match &sp.texture {
-                    Some(tex) => {
-                        out.push(1);
-                        put_bytes(&mut out, tex.as_bytes());
-                    }
-                    None => out.push(0),
-                }
-                out.extend(sp.frames.to_le_bytes());
-                put_bytes(&mut out, sp.source_file.as_bytes());
-                let facts = sprites::encode_facts(&sp.facts).ok()?;
-                put_bytes(&mut out, &facts);
-            }
-            Err(why) => {
-                out.push(1);
-                put_bytes(&mut out, why.as_bytes());
-            }
-        }
+    let mut out = Vec::with_capacity(file.source_file.len() + file.entries.len() * 17 + file.blob.len() + 32);
+    put_bytes(&mut out, file.source_file.as_bytes());
+    out.extend((file.entries.len() as u64).to_le_bytes());
+    for e in &file.entries {
+        out.extend(e.name_off.to_le_bytes());
+        out.extend(e.name_len.to_le_bytes());
+        out.extend(e.val_off.to_le_bytes());
+        out.extend(e.val_len.to_le_bytes());
+        out.push(u8::from(e.is_err));
     }
+    out.extend((file.blob.len() as u64).to_le_bytes());
+    out.extend_from_slice(&file.blob);
     Some(out)
 }
 
 fn decode_parsed_gfx_file(bytes: &[u8]) -> Option<Arc<ParsedGfxFile>> {
     let mut input = Input::new(bytes, 0);
+    let source_file: Arc<str> = Arc::from(input.text().ok()?);
     let count = usize::try_from(input.u64().ok()?).ok()?;
-    let mut sprites_map: HashMap<String, Result<SpriteType, String>> = HashMap::with_capacity(count);
-    let mut cached_source: Option<Arc<str>> = None;
-    for _ in 0..count {
-        let name = input.text().ok()?;
-        let tag = input.take(1).ok()?[0];
-        if tag == 0 {
-            let has_tex = input.take(1).ok()?[0];
-            let texture = if has_tex != 0 { Some(input.text().ok()?) } else { None };
-            let frames = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
-            let src_str = input.text().ok()?;
-            let source_file = match &cached_source {
-                Some(existing) if existing.as_ref() == src_str => Arc::clone(existing),
-                _ => {
-                    let s: Arc<str> = Arc::from(src_str);
-                    cached_source = Some(Arc::clone(&s));
-                    s
-                }
-            };
-            let facts = sprites::decode_facts(input.bytes().ok()?).ok()?;
-            sprites_map.insert(name.clone(), Ok(SpriteType { name, texture, frames, source_file, facts }));
-        } else if tag == 1 {
-            let why = input.text().ok()?;
-            sprites_map.insert(name, Err(why));
-        } else {
-            return None;
-        }
+    let raw_entries = input.take(count.checked_mul(17)?).ok()?;
+    let mut entries = Vec::with_capacity(count);
+    for chunk in raw_entries.chunks_exact(17) {
+        entries.push(ParsedEntry {
+            name_off: u32::from_le_bytes(chunk[0..4].try_into().ok()?),
+            name_len: u32::from_le_bytes(chunk[4..8].try_into().ok()?),
+            val_off: u32::from_le_bytes(chunk[8..12].try_into().ok()?),
+            val_len: u32::from_le_bytes(chunk[12..16].try_into().ok()?),
+            is_err: chunk[16] != 0,
+        });
     }
+    let blob_len = usize::try_from(input.u64().ok()?).ok()?;
+    let blob = input.take(blob_len).ok()?.to_vec().into_boxed_slice();
     if input.at() != bytes.len() {
         return None;
     }
-    Some(Arc::new(ParsedGfxFile { sprites: sprites_map }))
+    for e in &entries {
+        let name_end = (e.name_off as usize).checked_add(e.name_len as usize)?;
+        let val_end = (e.val_off as usize).checked_add(e.val_len as usize)?;
+        if name_end > blob.len() || val_end > blob.len() {
+            return None;
+        }
+    }
+    Some(Arc::new(ParsedGfxFile {
+        source_file,
+        blob,
+        entries: entries.into_boxed_slice(),
+    }))
 }
 
 impl LazyInner {
@@ -298,12 +326,12 @@ impl LazyInner {
         slot.get_or_init(|| {
             let file_path = &self.order[file_idx];
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-            hasher.update_str("lazy_gfx_file/v1");
+            hasher.update_str("lazy_gfx_file/v2");
             hasher.update_fixed(&self.layers.context_digest());
             hasher.update_bytes(file_path);
             let key = hasher.finish();
             let cache_name = format!("lazy_file_{file_idx:04}");
-            if let Some(hit) = self.layers.cached_entry("gfx", &cache_name, 1, key, |bytes, at| {
+            if let Some(hit) = self.layers.cached_entry("gfx", &cache_name, 2, key, |bytes, at| {
                 decode_parsed_gfx_file(&bytes[at..])
             }) {
                 return Ok(hit);
@@ -319,38 +347,75 @@ impl LazyInner {
                         .map_err(|e| e.to_string())
                 })?;
                 let source_file: Arc<str> = Arc::from(path.as_str());
-                let mut sprites_map: HashMap<String, Result<SpriteType, String>> =
-                    HashMap::with_capacity(file.sprites.len());
+                // Deduplicate by sprite name (last definition wins, matching HashMap::insert).
+                let mut winners: HashMap<String, usize> = HashMap::with_capacity(file.sprites.len());
+                let mut validated: Vec<Option<(String, Result<(Option<String>, u32, sprites::SpriteFacts), String>)>> =
+                    Vec::with_capacity(file.sprites.len());
                 for facts in file.sprites {
                     match validate_sprite_facts(&facts) {
                         Ok((name, texture, frames)) => {
                             let name_owned = name.to_owned();
-                            let sprite = SpriteType {
-                                name: name_owned.clone(),
-                                texture: texture.map(std::borrow::Cow::into_owned),
-                                frames,
-                                source_file: Arc::clone(&source_file),
-                                facts,
-                            };
-                            sprites_map.insert(name_owned, Ok(sprite));
+                            let tex_owned = texture.map(std::borrow::Cow::into_owned);
+                            let idx = validated.len();
+                            if let Some(prev) = winners.insert(name_owned.clone(), idx) {
+                                validated[prev] = None;
+                            }
+                            validated.push(Some((name_owned, Ok((tex_owned, frames, facts)))));
                         }
                         Err(reason) => {
                             if let Ok(name) = std::str::from_utf8(&facts.name) {
-                                sprites_map.insert(name.to_owned(), Err(format!("{path}: {reason}")));
+                                let name_owned = name.to_owned();
+                                let idx = validated.len();
+                                if let Some(prev) = winners.insert(name_owned.clone(), idx) {
+                                    validated[prev] = None;
+                                }
+                                validated.push(Some((name_owned, Err(format!("{path}: {reason}")))));
                             }
                         }
                     }
                 }
-                Ok(Arc::new(ParsedGfxFile { sprites: sprites_map }))
+                let mut kept: Vec<_> = validated.into_iter().flatten().collect();
+                kept.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+                let mut blob: Vec<u8> = Vec::with_capacity(kept.len() * 96);
+                let mut entries: Vec<ParsedEntry> = Vec::with_capacity(kept.len());
+                for (name, res) in kept {
+                    let Ok(name_off) = u32::try_from(blob.len()) else { break };
+                    let Ok(name_len) = u32::try_from(name.len()) else { continue };
+                    blob.extend_from_slice(name.as_bytes());
+                    let Ok(val_off) = u32::try_from(blob.len()) else { break };
+                    let is_err = match res {
+                        Ok((texture, frames, facts)) => {
+                            match &texture {
+                                Some(tex) => {
+                                    blob.push(1);
+                                    put_bytes(&mut blob, tex.as_bytes());
+                                }
+                                None => blob.push(0),
+                            }
+                            blob.extend(frames.to_le_bytes());
+                            let encoded = sprites::encode_facts(&facts)?;
+                            put_bytes(&mut blob, &encoded);
+                            false
+                        }
+                        Err(why) => {
+                            blob.extend_from_slice(why.as_bytes());
+                            true
+                        }
+                    };
+                    let Ok(val_len) = u32::try_from(blob.len() - val_off as usize) else { break };
+                    entries.push(ParsedEntry { name_off, name_len, val_off, val_len, is_err });
+                }
+                Ok(Arc::new(ParsedGfxFile {
+                    source_file,
+                    blob: blob.into_boxed_slice(),
+                    entries: entries.into_boxed_slice(),
+                }))
             });
-            if !self.layers.is_loading() {
-                self.layers.release_caches();
-            }
             let built = built_res?;
             if let Some(cache_path) = self.layers.cache_entry_path("gfx", &cache_name)
                 && let Some(payload) = encode_parsed_gfx_file(&built)
             {
-                content_reader_layers::disk_cache::write_witnessed(cache_path, 1, key, &witnesses, &payload);
+                content_reader_layers::disk_cache::write_witnessed(cache_path, 2, key, &witnesses, &payload);
             }
             Ok(built)
         })
@@ -376,9 +441,9 @@ impl LazyInner {
                     Ok(p) => p,
                     Err(why) => return Some(Err(why)),
                 };
-                if let Some(res) = parsed.sprites.get(name) {
+                if let Some(res) = parsed.get(name) {
                     return Some(match res {
-                        Ok(sprite) => Ok(Box::new(sprite.clone())),
+                        Ok(sprite) => Ok(Box::new(sprite)),
                         Err(reason) => Err(format!("sprite {name} is refused: {reason}")),
                     });
                 }

@@ -671,6 +671,7 @@ impl<'r> Ctx<'r> {
     }
 
     fn locate_rest(&self, needs: &mut [Need]) {
+        let t_loc_p = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         let missing_entries: Vec<usize> = needs.iter().enumerate().filter(|(_, need)| need.entry.is_none()).map(|(at, _)| at).collect();
         if !self.inner.threads.spread(missing_entries.len(), self.inner.inline) {
             for at in missing_entries {
@@ -762,6 +763,7 @@ impl<'r> Ctx<'r> {
                 }
             }
         }
+        let t_loc_k = t_loc_p.map(|_| Instant::now());
         let mut missing_keys: Vec<(RunId, TableId)> = needs
             .iter()
             .filter(|need| need.keys.is_none() && matches!(need.entry, Some(Ok(_))))
@@ -799,6 +801,18 @@ impl<'r> Ctx<'r> {
                 && let Ok(idx) = resolved.binary_search_by_key(&(need.run, need.table), |&(k, _)| k)
             {
                 need.keys = resolved[idx].1.clone();
+            }
+        }
+        if let (Some(tp), Some(tk)) = (t_loc_p, t_loc_k) {
+            let tot = tp.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 15.0 {
+                eprintln!(
+                    "[PROF batch-loc] {:.1}ms (pages={:.1} keys={:.1}[n={}])",
+                    tot,
+                    tk.duration_since(tp).as_secs_f64() * 1000.0,
+                    tk.elapsed().as_secs_f64() * 1000.0,
+                    resolved.len(),
+                );
             }
         }
     }

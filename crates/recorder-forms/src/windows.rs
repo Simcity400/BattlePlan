@@ -971,6 +971,36 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
     page_with_cursor_shallow(reader, line, generation, form, hour, ask, prev, true)
 }
 
+fn check_companion_amended(reader: &Reader, line: &Line, amended: Option<recording::FormId>, lo: i32, hi: i32) -> (bool, Option<TableId>) {
+    let Some(amended) = amended else {
+        return (false, None);
+    };
+    let table = TableId::Form(amended);
+    let mut any_held = false;
+    let mut any_missing = false;
+    for stretch in line.stretches.iter() {
+        if stretch.last <= lo || stretch.first > hi {
+            continue;
+        }
+        if reader.run_holds(stretch.run, table) {
+            any_held = true;
+        } else {
+            any_missing = true;
+        }
+    }
+    if any_held && any_missing {
+        (true, None)
+    } else if any_held {
+        if reader.log_amended(line, table, (lo + 1)..=hi) {
+            (true, None)
+        } else {
+            (false, Some(table))
+        }
+    } else {
+        (false, None)
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "incremental log paging takes the reader, line, generation, form, hour, ask, prior cursor and whether child rows are wanted")]
 pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, prev: Option<&LogCursor>, include_children: bool) -> Result<LogCursor, Refusal> {
     let include_children = include_children || form.name == native_world::threat_events::THREAT_EVENTS.name;
@@ -985,32 +1015,9 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
     {
         let index = TableId::Form(form.index);
         let exact_amended = reader.log_amended_rows(line, index, (hour + 1)..=prev.hour);
-        let comp_am = form.amended.is_some_and(|amended| reader.log_amended(line, TableId::Form(amended), (hour + 1)..=prev.hour));
-        let query_amended = if !comp_am && exact_amended.as_ref().is_some_and(Vec::is_empty)
-            && let Some(amended) = form.amended
-        {
-            let amended_table = TableId::Form(amended);
-            let mut any_held = false;
-            let mut any_missing = false;
-            for stretch in line.stretches.iter() {
-                if stretch.last <= hour || stretch.first > prev.hour {
-                    continue;
-                }
-                if reader.run_holds(stretch.run, amended_table) {
-                    any_held = true;
-                } else {
-                    any_missing = true;
-                }
-            }
-            if any_held && any_missing {
-                None
-            } else if any_held {
-                Some(Some(amended_table))
-            } else {
-                Some(None)
-            }
-        } else if !comp_am && exact_amended.as_ref().is_some_and(Vec::is_empty) {
-            Some(None)
+        let (comp_am, comp_table) = check_companion_amended(reader, line, form.amended, hour, prev.hour);
+        let query_amended = if !comp_am && exact_amended.as_ref().is_some_and(Vec::is_empty) {
+            Some(comp_table)
         } else {
             None
         };
@@ -1190,35 +1197,9 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
             }
             None => reader.log_amended(line, index, (prev.hour + 1)..=hour),
         };
-        let comp_am = form.amended.is_some_and(|amended| reader.log_amended(line, TableId::Form(amended), (prev.hour + 1)..=hour));
-        let mut amended_in_range = idx_am || comp_am;
-        let query_amended = if !amended_in_range
-            && let Some(amended) = form.amended
-        {
-            let amended_table = TableId::Form(amended);
-            let mut any_held = false;
-            let mut any_missing = false;
-            for stretch in line.stretches.iter() {
-                if stretch.last <= prev.hour || stretch.first > hour {
-                    continue;
-                }
-                if reader.run_holds(stretch.run, amended_table) {
-                    any_held = true;
-                } else {
-                    any_missing = true;
-                }
-            }
-            if any_held && any_missing {
-                amended_in_range = true;
-                None
-            } else if any_held {
-                Some(amended_table)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let (comp_am, comp_table) = check_companion_amended(reader, line, form.amended, prev.hour, hour);
+        let amended_in_range = idx_am || comp_am;
+        let query_amended = if !amended_in_range { comp_table } else { None };
         if !amended_in_range {
             let (births_carried, delta_standings, child_births, amended_births) = {
                 let mut batch = reader.batch(generation);
