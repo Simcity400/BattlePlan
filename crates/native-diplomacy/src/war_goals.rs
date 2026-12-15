@@ -323,6 +323,11 @@ impl Hourly<'_> {
         [Cell::Text(self.kind(fields, goal.goal_type, goal.actor, goal.recipient)), target, art, self.place(fields, goal.country, 0, goal.ordinal, &[(1, "Liberate"), (2, "Puppet")])]
     }
 
+    fn removable(&self, fields: &Fields, goal: &Goal) -> [Cell; 3] {
+        let target = self.slot(goal.recipient).map_or_else(|| Cell::Value(Value::NotRecorded(reason(TARGET_UNHELD))), |slot| count(Some(i64::from(slot)), None, None));
+        [Cell::Text(self.kind(fields, goal.goal_type, goal.actor, goal.recipient)), target, self.place(fields, goal.country, 0, goal.ordinal, &[(1, "Liberate"), (2, "Puppet")])]
+    }
+
     fn at_war(&self, actor: u32, recipient: u32) -> Cell {
         let live = match &self.wars {
             Ok(live) => live,
@@ -605,9 +610,8 @@ pub static WAR_GOAL_REMOVALS: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the country first no longer held the war goal").label("Removed"),
         ColumnSpec::new("country", CellKind::Value, "The holder slot that held the goal's country the hour before: the column a view filters on").label("Country").indexed(),
-        ColumnSpec::new(NAME, CellKind::Text, "The war goal's kind, named as diplomacy.war-goals named it the last hour it was held").label("Kind"),
-        ColumnSpec::new(TARGET, CellKind::Text, "The target country's name the last hour the goal was held; not recorded where no slot held the target").label("Target"),
-        ColumnSpec::new(TARGET_ART, CellKind::Art, "The target country's recorded flag chain the last hour the goal was held; empty where no slot held it"),
+        ColumnSpec::new("kind", CellKind::Text, "The war goal's kind, named as diplomacy.war-goals named it the last hour it was held").label("Kind"),
+        ColumnSpec::new(TARGET, CellKind::Value, "The holder slot that held the target country the last hour the goal was held; not recorded where no slot held it").label("Target"),
         ColumnSpec::new(PLACE, CellKind::Text, "The states the goal claimed and the countries it would liberate or puppet, as diplomacy.war-goals listed them the last hour it was held; empty where it listed none").label("Targets"),
     ],
     cadence: Cadence::Hourly,
@@ -618,10 +622,9 @@ pub static WAR_GOAL_REMOVALS: Descriptor = Descriptor {
 
 pub const REMOVED_DATE: usize = 0;
 pub const REMOVED_COUNTRY: usize = 1;
-pub const REMOVED_NAME: usize = 2;
+pub const REMOVED_KIND: usize = 2;
 pub const REMOVED_TARGET: usize = 3;
-pub const REMOVED_TARGET_ART: usize = 4;
-pub const REMOVED_PLACE: usize = 5;
+pub const REMOVED_PLACE: usize = 4;
 
 pub static REMOVALS_DATASET: dataset::stream::StreamDataset =
     dataset::stream::StreamDataset { descriptor: &WAR_GOAL_REMOVALS, inputs: DATASET.inputs, kind: dataset::stream::Kind::Log, seed: Seed::HourBefore, open: open_removals };
@@ -645,7 +648,7 @@ const HELD_GOALS: u8 = dataset::handover::OWN + 1;
 #[derive(Clone, Debug, PartialEq)]
 struct HeldGoal {
     owners: Vec<u32>,
-    cells: [Cell; 4],
+    cells: [Cell; 3],
 }
 
 fn held_key(country: u32, handle: i64) -> u128 {
@@ -663,7 +666,7 @@ fn put_held(held: &HeldGoal, w: &mut widget_data::model::Writer) {
 fn take_held(r: &mut widget_data::model::Reader<'_>) -> Result<HeldGoal, widget_data::model::CodecError> {
     use widget_data::model::Codec;
     let owners = r.list(|r| r.u64().and_then(|owner| u32::try_from(owner).map_err(|_| widget_data::model::CodecError::BadNumber)))?;
-    let cells = [Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?];
+    let cells = [Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?];
     Ok(HeldGoal { owners, cells })
 }
 
@@ -729,16 +732,16 @@ impl dataset::stream::Stream for WarGoalRemovals {
             states: inputs[STATES - GOALS],
             links: inputs[LINKS - GOALS],
         };
-        let next: BTreeMap<u128, HeldGoal> = goals.iter().map(|goal| (held_key(goal.country, goal.handle), HeldGoal { owners: hourly.slots(goal.country).collect(), cells: hourly.named(&self.fields, goal) })).collect();
+        let next: BTreeMap<u128, HeldGoal> = goals.iter().map(|goal| (held_key(goal.country, goal.handle), HeldGoal { owners: hourly.slots(goal.country).collect(), cells: hourly.removable(&self.fields, goal) })).collect();
         let gone: Vec<u128> = self.held.keys().copied().filter(|key| !next.contains_key(key)).collect();
         let mut id = 0_u64;
         for key in gone {
-            let Some(HeldGoal { owners, cells: [kind, target, art, place] }) = self.held.remove(&key) else { continue };
+            let Some(HeldGoal { owners, cells: [kind, target, place] }) = self.held.remove(&key) else { continue };
             if !self.primed {
                 continue;
             }
             for owner in owners {
-                let cells = vec![Cell::Int(i64::from(at.hour)), count(Some(i64::from(owner)), None, None), kind.clone(), target.clone(), art.clone(), place.clone()];
+                let cells = vec![Cell::Int(i64::from(at.hour)), count(Some(i64::from(owner)), None, None), kind.clone(), target.clone(), place.clone()];
                 let birth = dataset::log::Birth { id, index: vec![(REMOVED_COUNTRY as u8, u64::from(owner))], cells, children: Vec::new() };
                 id += 1;
                 self.out.born_closed(birth);
@@ -919,10 +922,9 @@ pub(crate) mod tests {
         let mut baked = dataset_fixtures::log(&campaign, dataset::Registration::Stream(&REMOVALS_DATASET), &WAR_GOAL_REMOVALS.instance(WAR_GOAL_REMOVALS.defaults()));
         let page = baked.page(5, dataset::log_read::Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         let text = |cell: &Cell| cell.text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-        let rows: Vec<(i32, Cell, Option<String>, Option<String>)> = page.rows.iter().map(|row| (row.occurrence.born, row.occurrence.cells[REMOVED_DATE].clone(), text(&row.occurrence.cells[REMOVED_NAME]), text(&row.occurrence.cells[REMOVED_TARGET]))).collect();
-        assert_eq!(rows, [(2, Cell::Int(2), Some("Qarn Union binds Zedland".to_owned()), Some("Zedland".to_owned()))], "the goal gone at hour 2 is logged once with the names it last had; the one gone across the unread hour 3 is not");
+        let rows: Vec<(i32, Cell, Option<String>, Option<i64>)> = page.rows.iter().map(|row| (row.occurrence.born, row.occurrence.cells[REMOVED_DATE].clone(), text(&row.occurrence.cells[REMOVED_KIND]), views::series::int_cell(&row.occurrence.cells[REMOVED_TARGET]))).collect();
+        assert_eq!(rows, [(2, Cell::Int(2), Some("Qarn Union binds Zedland".to_owned()), Some(2))], "the goal gone at hour 2 is logged once with the names it last had; the one gone across the unread hour 3 is not");
         assert_eq!(page.rows[0].occurrence.index, [(REMOVED_COUNTRY as u8, 0)], "indexed by the holder slot that held it");
-        assert!(matches!(page.rows[0].occurrence.cells[REMOVED_TARGET_ART], Cell::Art(_)), "with the target's flag");
         assert_eq!(page.gaps.iter().map(|g| (g.first, g.last)).collect::<Vec<_>>(), [(3, 3)], "the hour war goals were not read is placed as a gap");
     }
 

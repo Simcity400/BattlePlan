@@ -2724,6 +2724,13 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
 }
 
 #[test]
+fn the_removed_war_goals_log_keeps_every_column_so_its_windows_read_without_a_resolver() {
+    let decl = crate::decl::written_of("diplomacy.war-goal-removals").expect("the removed war goals log is a form");
+    let registration = registration(decl.name).expect("a registered dataset");
+    assert_eq!(crate::back::names_resolve(decl, registration), Ok(()));
+}
+
+#[test]
 fn every_live_fold_hands_over_its_state() {
     let facts = Facts::default();
     let mut silent = BTreeSet::new();
