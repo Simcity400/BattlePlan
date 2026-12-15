@@ -66,6 +66,17 @@ impl DefinitionSource for Places {
         })
     }
 
+    fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
+        match (section, name) {
+            ("NProduction", "MAX_CIV_FACTORIES_PER_LINE") => Ok(15),
+            _ => Err(format!("{section}.{name} is not defined here")),
+        }
+    }
+
+    fn gui_icon_sprite(&self, window: &str, icon: &str) -> Result<Option<String>, String> {
+        Ok(((window, icon) == ("production_building_line_entry", "picture")).then(|| "GFX_zq_strip".to_owned()))
+    }
+
     fn building(&self, token: &str) -> Result<Option<Building>, String> {
         Ok(match token {
             "zq_plant" => Some(Building { name_key: "zq_plant_name".to_owned(), icon_frame: Some(1), special_icon: None }),
@@ -98,7 +109,7 @@ fn identities() -> Identities {
 }
 
 fn plant(h: i32) -> Option<P> {
-    let row = P { line: PLANT, kind: P::BUILDING, country: KRR, building_type: Some(11), target_state: Some(5), created_hour: Some(1), first_read: 1, factories: Recorded::Value(5), remaining: Recorded::Value(3), repair_levels: Recorded::Value(0), ..Default::default() };
+    let row = P { line: PLANT, kind: P::BUILDING, country: KRR, building_type: Some(11), target_state: Some(5), created_hour: Some(1), first_read: 1, factories: Recorded::Value(5), remaining: Recorded::Value(3), repair_levels: Recorded::Value(0), cost: Some(1_080_000_000), construction_raw: Recorded::Value(500_000), observed_since_creation: true, ..Default::default() };
     match h {
         1..=3 => Some(row),
         4 | 5 => Some(P { built: 1, remaining: Recorded::Value(2), ..row }),
@@ -108,7 +119,7 @@ fn plant(h: i32) -> Option<P> {
 }
 
 fn rail(h: i32) -> Option<P> {
-    (h >= 2).then(|| P { line: RAIL, kind: P::RAILWAY, country: MNN, building_type: Some(12), target_state: Some(5), to_state: Some(6), created_hour: Some(2), first_read: 2, earlier_unknown: true, factories: Recorded::Value(0), remaining: Recorded::Value(4), repair_levels: Recorded::Value(0), ..Default::default() })
+    (h >= 2).then(|| P { line: RAIL, kind: P::RAILWAY, country: MNN, building_type: Some(12), target_state: Some(5), to_state: Some(6), created_hour: Some(2), first_read: 2, earlier_unknown: true, factories: Recorded::Value(0), remaining: Recorded::Value(4), repair_levels: Recorded::Value(0), census_read: Some(2), route_provinces: Some(7), base_level: Some(1), target_level: Some(3), cost: Some(5_000_000_000), first_repair_tick: Some(2), observed_since_creation: true, left_unbuilt: Recorded::NotRecorded, ..Default::default() })
 }
 
 fn seen(h: i32) -> Option<P> {
@@ -176,18 +187,25 @@ fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_a
     let works = row(&early, PLANT);
     assert_eq!(works[log::DATE], Cell::Int(1));
     assert_eq!(said(&works[log::BUILDING]), Some("Zeqq works"), "named through the recorded building definitions");
-    assert_eq!(works[log::ART], Cell::Empty, "a building drawn from the queue's strip has no art the definitions name");
+    assert_eq!(works[log::ART], Cell::Art(dataset::art::sprite_frame("GFX_zq_strip", 1, "zq_plant")), "a building is drawn from the queue's strip at its icon frame");
     assert_eq!(works[log::COUNTRY], Cell::Int(0));
     assert_eq!(said(&works[log::PLACE]), Some("Alder Reach"));
     assert_eq!(said(&works[log::LEVELS]), Some("1 / 3 levels"));
     assert_eq!(works[log::FACTORIES], Cell::Int(5));
     assert_eq!(said(&works[log::STATUS]), Some(log::BUILDING_NOW));
+    assert_eq!(works[log::MOST_FACTORIES], Cell::Int(15), "the most a line takes, from the recording's own defines");
+    assert_eq!(works[log::COST], Cell::Value(Value::known(widget_data::Fixed::integer(10_800))));
+    assert_eq!(works[log::CONSTRUCTION_OUTPUT], Cell::Value(Value::known(widget_data::Fixed::from_i64(500_000, 5).unwrap())), "read from its creation, its output is whole");
+    assert_eq!((works[log::ENDED].clone(), works[log::RAILWAY].clone()), (Cell::Empty, Cell::Int(0)));
 
     let track = row(&early, RAIL);
     assert_eq!(said(&track[log::PLACE]), Some("Alder Reach \u{2013} Brisk Fold"), "a railway runs between two states");
     assert_eq!(said(&track[log::STATUS]), Some(log::WAITING), "no factories on it");
-    assert_eq!(said(&track[log::LEVELS]), Some("0+ / 4+ levels"), "earlier work is not known");
+    assert_eq!(said(&track[log::LEVELS]), Some("0 / 4 levels"), "a project read before levels were counted shows the levels its queue reads support, as of its first read");
     assert!(matches!(track[log::ART], Cell::Art(_)), "a special icon is the building's own sprite");
+    assert_eq!(track[log::MOST_FACTORIES], Cell::Empty, "the game settles a railway line's most factories only once factories arrive");
+    assert_eq!((track[log::ROUTE_PROVINCES].clone(), said(&track[log::RAILWAY_LEVELS])), (Cell::Int(7), Some("1 \u{2192} 3")), "the census reads a railway's route and levels");
+    assert_eq!((track[log::CONSTRUCTION_OUTPUT].clone(), track[log::REPAIR_OUTPUT].clone()), (Cell::Value(Value::Zero), Cell::Value(Value::Zero)), "a line waiting for factories has put nothing into new levels yet, and a repair begun without output is an exact zero");
 
     let alone = row(&early, SEEN);
     assert!(why(&alone[log::COUNTRY]).is_some_and(|w| w.contains("owner")), "{:?}", alone[log::COUNTRY]);
@@ -199,6 +217,7 @@ fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_a
     assert_eq!(said(&works[log::STATUS]), Some(log::BUILT), "amended at its end");
     assert_eq!(said(&works[log::LEVELS]), Some("3 / 3 levels"));
     assert!(why(&works[log::FACTORIES]).is_some_and(|w| w.contains("No longer in queue")));
+    assert_eq!((works[log::ENDED].clone(), works[log::MOST_FACTORIES].clone()), (Cell::Int(6), Cell::Empty), "the hour its end was known, and no factory cap once out of the queue");
     assert_eq!(done.total, 3, "an ended project keeps its place");
 
     let blind = baked.page(9, all());
@@ -224,12 +243,13 @@ fn a_project_open_at_a_load_goes_on_in_its_own_occurrence_when_the_loaded_game_k
         snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
         let literal = |token: u32, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
         snapshot(s, TableId::LexicalTokens, &[literal(11, "zq_plant"), literal(12, "zq_track")]);
-        let works = P { line: PLANT, kind: P::BUILDING, country: KRR, building_type: Some(11), target_state: Some(5), created_hour: Some(1), first_read: 1, factories: Recorded::Value(5), remaining: Recorded::Value(3), repair_levels: Recorded::Value(0), ..Default::default() };
+        let works = P { line: PLANT, kind: P::BUILDING, country: KRR, building_type: Some(11), target_state: Some(5), created_hour: Some(1), first_read: 1, factories: Recorded::Value(5), remaining: Recorded::Value(3), repair_levels: Recorded::Value(0), construction_raw: Recorded::Value(500_000), observed_since_creation: true, ..Default::default() };
+        let loaded = P { first_read: 6, construction_raw: Recorded::Value(100_000), observed_since_creation: false, ..works.clone() };
         let rows: Vec<P> = match h {
             0 => Vec::new(),
             1..=5 => [Some(works), rail(h)].into_iter().flatten().collect(),
-            6..=7 => vec![P { first_read: 6, ..works }],
-            _ => vec![P { first_read: 6, built: 1, remaining: Recorded::Value(2), ..works }],
+            6..=7 => vec![loaded],
+            _ => vec![P { built: 1, remaining: Recorded::Value(2), ..loaded }],
         };
         snapshot(s, TableId::ConstructionProjects, &rows);
     });
@@ -246,6 +266,7 @@ fn a_project_open_at_a_load_goes_on_in_its_own_occurrence_when_the_loaded_game_k
     let works = row(&page, PLANT);
     assert_eq!(page.rows.iter().find(|r| r.occurrence.id == PLANT).unwrap().occurrence.born, 1, "it keeps the hour it was first seen");
     assert_eq!(said(&works[log::LEVELS]), Some("1 / 3 levels"), "and is amended by the session that loaded the game");
+    assert_eq!(works[log::CONSTRUCTION_OUTPUT], Cell::Value(Value::known(widget_data::Fixed::integer(6))), "the loaded game's count starts again, so it adds to what the earlier session read");
     let track = row(&page, RAIL);
     assert!(why(&track[log::STATUS]).is_some_and(|w| w.contains("not recorded")), "the railway the loaded game no longer holds ended while construction was not recorded: {:?}", track[log::STATUS]);
 }
@@ -271,6 +292,20 @@ fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_a
     assert!(text.contains("Korr Republic"), "the owner named through world.countries: {text}");
     assert_eq!(model.spec().gaps.len(), 1);
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Construction Projects"), "{:?}", model.spec().end_note);
+    let tips = |model: &widget_models::table::TableModel, row: usize| model.rows().info(row).tips.iter().map(|tip| tip.label.to_string()).collect::<Vec<_>>();
+    assert_eq!(tips(&model, works), ["Started", "Finished", "Cost Per Level", "Construction Output"], "an ended project's lifecycle and what went into it");
+    let track = model.rows().position(&RowKey::from("2-2")).expect("the railway's row");
+    assert_eq!(tips(&model, track), ["Factories", "Started", "Route Cost", "Construction Output", "Repair Output", "Railway Level", "Provinces On Route"]);
+    assert_eq!(widget_models::table::exact_text(&model, track, model.column("factories").unwrap()), "0", "a railway with no factories has no most to show yet");
+    let bare = CONSTRUCTION_LOG.options([("art".to_owned(), OptionValue::Toggle(false))]).unwrap();
+    let plain = construction_table(&bare, &page, &beside, 9).unwrap();
+    let track = plain.rows().position(&RowKey::from("2-2")).unwrap();
+    assert_eq!(tips(&plain, track).len(), 7, "game artwork off keeps every fact");
+    let art = |model: &widget_models::table::TableModel, row: usize| match model.rows().cell(row, model.column("building").unwrap()) {
+        widget_models::table::TableCell::Who(who) => who.art.is_some(),
+        _ => false,
+    };
+    assert!(art(&model, track) && !art(&plain, track), "the toggle shows and hides the building's game artwork");
 
     let chosen = CONSTRUCTION_LOG.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1"))))]).unwrap();
     assert_eq!(views::log::country(&LOG, "country", &chosen, "country"), Some(Filter::one(log::COUNTRY as u8, 1)), "the country option is the store's filter");

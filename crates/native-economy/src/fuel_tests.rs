@@ -14,7 +14,7 @@ use widget_data::{Fixed, TextValue, Value};
 
 use crate::fuel_branches::{self, FUEL_BRANCHES, NO_REQUEST, received_share};
 use crate::fuel_branches_view::{BARS_VIEW, NONE_REQUESTED, PROMPT, TIME_VIEW};
-use crate::fuel_consumers::{self, BEYOND, FUEL_CONSUMERS, RECEIVED, REQUESTED};
+use crate::fuel_consumers::{self, BEYOND, FUEL_CONSUMERS, PRIORITY, RECEIVED, REQUESTED};
 use crate::tests::{HANDOVER, KRR, MNN, UNLINKED, at, cell, facts, holders, known, says, tag_names, value};
 use crate::trade_aid_tests::{baked_countries, country, line_name, line_value, series_source, slice};
 
@@ -31,7 +31,7 @@ fn fuel_facts() -> Facts {
 }
 
 fn consumer(country: u32, index: u32, requested_raw: i64, received_raw: i64) -> CountryFuelConsumerRow {
-    CountryFuelConsumerRow { country, index, priority: 0, requested_raw, received_raw }
+    CountryFuelConsumerRow { country, index, priority: i32::try_from(index).unwrap() + 1, requested_raw, received_raw }
 }
 
 fn campaign() -> Campaign {
@@ -85,6 +85,7 @@ fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() 
     assert!(says(cell(h0, "branch#4", "name"), BEYOND));
     assert_eq!(cell(h0, "0/0", REQUESTED), &value(24_000_000, 5), "the game shows a branch's hourly request over 24 hours as its fuel a day");
     assert_eq!(cell(h0, "0/0", RECEIVED), &value(19_200_000, 5));
+    assert_eq!(cell(h0, "0/4", PRIORITY), &value(5, 0), "each consumer keeps the priority the game holds for it");
     assert_eq!(h0.population.unplaced, 1);
     assert!(at(&states, CONSUMERS_GONE).missing.as_ref().is_some_and(|why| why.contains("Fuel consumers are")));
 }
@@ -113,6 +114,8 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     assert_eq!(of("0", bars_col::NAME), known("Zeqq land arm"));
     assert_eq!((of("0", bars_col::READOUT), of("0", bars_col::READOUT_NOTE)), (known("192"), known("Need 240")), "each branch names what it used and what it needed");
     assert_eq!(of("2", bars_col::READOUT_NOTE), known("Need 0"), "a branch that requested nothing shows its zero request, as the game's fuel tooltip prints it");
+    assert_eq!(&*model.rows.columns()[model.rows.column(&bars_col::fact(0)).unwrap()].label, "Priority", "each branch's hover names the priority the game gives it");
+    assert_eq!(of("4", &bars_col::fact(0)), value(5, 0));
     assert!(model.spec.0.tracks && model.spec.0.axis == widget_models::bars::AxisChoice::Off, "use is drawn on its need track, not against a value axis");
     let opened = model.spec.0.drill.as_ref().and_then(|drill| drill.part(&format!("{slot}/0"))).expect("a branch's bar drills");
     assert_eq!((&*opened.name, opened.view.clone()), ("Over Time", Some(widget_data::drill::Sibling::new("time", &[("country", "KRR")]))), "a branch's bar opens the country's branches over time, named as all of them, since every branch is drawn there");

@@ -2106,6 +2106,16 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     assert_eq!((cell("g1", since.index()), cell("g2", since.index())), (Some(0), Some(0)), "nor a fact every child shares with its parent");
     assert!(cell("g1", last.index()).is_some_and(|marks| marks > 0), "but keeps one that tells it from its siblings, even where it equals its parent's");
     assert!(cell("g1", held.index()).is_some_and(|marks| marks > 0), "and draws the facts it adds");
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Equipment").id();
+    let held = t.figure("held", "In Divisions", Format::Integer).id();
+    t.row("g").label(name, "Truck").value(held, known(9)).branch();
+    t.row("g1").label(name, "Truck").value(held, known(6)).parent("g");
+    t.row("g2").label(name, "Truck").value(held, known(3)).parent("g");
+    let named = t.build().unwrap().into_model();
+    let d = draw(&kit, &named, None, &state, page);
+    let cell = |key: &str, column: usize| d.layout.placed(&RowKey::from(key)).unwrap().outs.iter().find(|o| o.column == column).map(|o| o.marks.iter().filter(|m| !m.is_shown()).count());
+    assert!(["g1", "g2"].iter().all(|key| cell(key, name.index()).is_some_and(|marks| marks > 0)), "a child named as its parent still draws its name, so no row is blank");
 
     let mut t = TableBuilder::log(60_759_360, None);
     let date = t.date("date", "Date").id();
@@ -5623,6 +5633,27 @@ fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag()
     }
 }
 
+
+#[test]
+fn a_name_column_is_as_wide_as_its_widest_name_however_many_rows_repeat_a_longer_spelling() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let building = t.who("building", "Building").id();
+    let count = t.figure("count", "Count", Format::Integer).id();
+    let art = Art::new("sprite:0/GFX_zq_strip", "zq");
+    for i in 0..200 {
+        t.row(&format!("f{i}")).who(building, Who::named("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}").art(art.clone())).value(count, known(i));
+    }
+    t.row("n").who(building, Who::named("Zeqq Dockyard").art(art)).value(count, known(1));
+    let m = t.build().unwrap().into_model();
+    let st = &kit.styles.table;
+    let l = draw(&kit, &m, None, &TableState::default(), body(1400.0, 300.0)).layout;
+    let col = l.fit.cols.iter().find(|x| x.column == building.index()).unwrap();
+    let name = cx.ty(st.name_font);
+    let widest = cx.text.width("Zeqq Dockyard", &name).max(cx.text.width("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}", &name)) + st.flag_w + st.flag_gap;
+    assert!(col.width - col.lead - col.trail + 0.5 >= widest + st.cell_pad_x + st.cell_pad_x, "the column is {} wide for {widest} of name: each distinct name is measured once, so two hundred repeats of one spelling cannot crowd out another", col.width);
+}
 
 #[test]
 fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_after_them() {

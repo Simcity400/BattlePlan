@@ -2213,7 +2213,7 @@ impl Families {
 
     fn repeats(&self, model: &TableModel, row: usize, column: usize) -> bool {
         let Some(p) = self.parent.get(row).copied().flatten() else { return false };
-        if !telling(model, column) {
+        if !telling(model, column) || self.name == Some(column) {
             return false;
         }
         let said = |row: usize| self.printed[row * self.columns + column].as_str();

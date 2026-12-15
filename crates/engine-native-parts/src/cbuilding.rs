@@ -9,6 +9,8 @@ use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x02a0_65c8);
 pub const TYPE_ID: usize = 0x08;
+pub const PRIMARY_CONSTRUCTION_LINES: usize = 0x10;
+pub const SECONDARY_CONSTRUCTION_LINES: usize = 0x28;
 pub const LEVEL: usize = 0x40;
 pub const HEALTHY_LEVEL: usize = 0x42;
 pub const PARTIAL_HEALTH: usize = 0x48;
