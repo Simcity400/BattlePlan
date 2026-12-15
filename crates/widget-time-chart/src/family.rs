@@ -720,8 +720,10 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     } else {
         said.reverse();
     }
-    let room = l.tip_rows.saturating_sub(usize::from(stacked));
-    let cut = said.len() + usize::from(stacked) > l.tip_rows + 1;
+    let wide: Vec<TipRow> = if stacked { fact_rows(exact_read.map_or(model, |read| &**read), "", h, false).collect() } else { Vec::new() };
+    let head = usize::from(stacked) + wide.len();
+    let room = l.tip_rows.saturating_sub(head);
+    let cut = said.len() + head > l.tip_rows + 1;
     let kept = room.saturating_sub(1).max(1);
     if let Some(at) = model.spec().followed.as_ref().and_then(|f| said.iter().position(|(k, _)| *k == f)).filter(|&at| cut && room > 0 && at >= kept) {
         let followed = said.remove(at);
@@ -754,7 +756,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
             (None, None) => stack_sum(model, &said, h),
         };
         rows.push(TipRow::of(TOTAL, &formatted(&total, model)).unit(model.spec().unit.as_deref()).strong());
-        rows.extend(fact_rows(exact_read.map_or(model, |read| &**read), "", h, false));
+        rows.extend(wide);
     }
     for ((key, _), row) in said.iter().zip(lines) {
         let row = row.about(series_fact(key));
