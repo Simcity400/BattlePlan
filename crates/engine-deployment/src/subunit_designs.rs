@@ -34,6 +34,7 @@ pub struct Row {
     pub unlocked: u8,
     pub module_needs: Span,
     pub cost_modifier: u32,
+    pub adjusters: Option<Span>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +149,11 @@ impl<'a, T: Default> Sink<'a, T> {
 
     fn span(&self, start: usize) -> Span {
         Span { start, len: self.len - start }
+    }
+
+    fn rewind(&mut self, len: usize, required: usize) {
+        self.len = len;
+        self.required = required;
     }
 }
 
@@ -408,6 +414,16 @@ fn copy_held(held: HeldDesigns<'_>, output: &mut Output<'_>) -> Result<(), &'sta
         fits &= output.module_needs.push_slice(src_needs)?;
         let module_needs = output.module_needs.span(first_need);
 
+        let adjusters = match row.adjusters {
+            Some(span) => {
+                let first = output.values.len;
+                let src = held.values.get(span.start..span.start + span.len).ok_or("held sub-unit adjusters outside arena")?;
+                fits &= output.values.push_slice(src)?;
+                Some(output.values.span(first))
+            }
+            None => None,
+        };
+
         fits &= output.rows.push(Row {
             scope: row.scope,
             token: row.token,
@@ -427,6 +443,7 @@ fn copy_held(held: HeldDesigns<'_>, output: &mut Output<'_>) -> Result<(), &'sta
             unlocked: row.unlocked,
             module_needs,
             cost_modifier: row.cost_modifier,
+            adjusters,
         })?;
         if !fits {
             output.withdraw(marks)?;
@@ -819,6 +836,14 @@ fn read_definition(
         }
     }
     let module_needs = output.module_needs.span(first_need);
+    let first_adjuster = output.values.len;
+    let adjusters = match push_adjusters(memory, base, &bytes, &mut output.values)? {
+        Some(pushed) => {
+            fits &= pushed;
+            Some(output.values.span(first_adjuster))
+        }
+        None => None,
+    };
     fits &= output.rows.push(Row {
         scope,
         token,
@@ -838,11 +863,51 @@ fn read_definition(
         unlocked: bytes[after_strength(definition::UNLOCKED)],
         module_needs,
         cost_modifier: dword(&bytes, after_strength(definition::DESIGN_COST_MODIFIER)),
+        adjusters,
     })?;
     if !fits {
         output.withdraw(marks)?;
     }
     Ok(())
+}
+
+fn adjuster_values(entry: &[u8]) -> [i64; 3] {
+    [definition::UNIT_ADJUSTER_ATTACK, definition::UNIT_ADJUSTER_DEFENCE, definition::UNIT_ADJUSTER_MOVEMENT].map(|at| word(entry, at) as i64)
+}
+
+fn push_adjusters(memory: &impl Memory, base: usize, bytes: &[u8], values: &mut Sink<'_, i64>) -> Result<Option<bool>, &'static str> {
+    const STRIDE: usize = definition::UNIT_ADJUSTER_STRIDE;
+    const BATCH: usize = 32;
+    let vtable = engine_sites::at(base, definition::UNIT_ADJUSTER_VTABLE_RVA).ok_or("sub-unit design module address overflow")? as u64;
+    let (len, required) = (values.len, values.required);
+    let mut fits = true;
+    for at in definition::DESIGNER_ADJUSTERS {
+        let entry = &bytes[after_strength(at)..after_strength(at) + STRIDE];
+        if word(entry, 0) != vtable {
+            values.rewind(len, required);
+            return Ok(None);
+        }
+        fits &= values.push_slice(&adjuster_values(entry))?;
+    }
+    let Some(terrain) = header(bytes, after_strength(definition::MOVEMENT_TERRAIN_ADJUSTERS), STRIDE) else {
+        values.rewind(len, required);
+        return Ok(None);
+    };
+    let mut raw = [0u8; BATCH * STRIDE];
+    let mut index = 0u32;
+    while index < terrain.count {
+        let chunk = ((terrain.count - index) as usize).min(BATCH);
+        let read = terrain.element(index, STRIDE).is_some_and(|address| read_slice(memory, address, &mut raw[..chunk * STRIDE]));
+        if !read || raw[..chunk * STRIDE].chunks_exact(STRIDE).any(|entry| word(entry, 0) != vtable) {
+            values.rewind(len, required);
+            return Ok(None);
+        }
+        for entry in raw[..chunk * STRIDE].chunks_exact(STRIDE) {
+            fits &= values.push_slice(&adjuster_values(entry))?;
+        }
+        index += chunk as u32;
+    }
+    Ok(Some(fits))
 }
 
 #[cfg(test)]

@@ -1098,6 +1098,11 @@ sample_struct!(SubunitListing {
     unlocked: bool,
     module_needs: Vec<SubunitModuleNeed>
 });
+sample_struct!(SubunitAdjuster {
+    attack: i64,
+    defence: i64,
+    movement: i64
+});
 impl Fixture for SubunitDesignRow {
     fn fixture(key: u128, tick: usize) -> Self {
         let stats = engine_reference_values::native_values::equipment_variant::STAT_COUNT;
@@ -1124,6 +1129,10 @@ impl Fixture for SubunitDesignRow {
             },
             listing: Recorded::Value(SubunitListing::sample(tick)),
             cost_modifier: Recorded::Value(tick as u32),
+            adjusters: Recorded::Value(SubunitAdjusters {
+                fixed: (0..SubunitAdjusters::FIXED).map(|at| SubunitAdjuster::sample(tick + at)).collect(),
+                terrain: Vec::sample(tick),
+            }),
         }
     }
 }

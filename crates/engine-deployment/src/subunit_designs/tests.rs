@@ -29,6 +29,12 @@ impl Fixture {
         self.put(at + cequipment_type::TOKEN, &token.to_le_bytes());
         self.0[at + cequipment_type::ACTIVE] = 1;
     }
+    fn adjuster(&mut self, at: usize, [attack, defence, movement]: [i64; 3]) {
+        self.word(at, definition::UNIT_ADJUSTER_VTABLE_RVA.0 as u64);
+        self.put(at + definition::UNIT_ADJUSTER_ATTACK, &attack.to_le_bytes());
+        self.put(at + definition::UNIT_ADJUSTER_DEFENCE, &defence.to_le_bytes());
+        self.put(at + definition::UNIT_ADJUSTER_MOVEMENT, &movement.to_le_bytes());
+    }
     fn definition(&mut self, at: usize, token: u32) {
         self.word(at, definition::VTABLE_RVA.0 as u64);
         self.put(at + definition::TOKEN, &token.to_le_bytes());
@@ -51,6 +57,9 @@ const MULTS: usize = 0x6700;
 const MULT_STATS: usize = 0x6800;
 const NEED_GROUPS: usize = 0x6900;
 const NEEDS: usize = 0x6a00;
+const TERRAIN: usize = 0x6b00;
+
+const ADJUSTED: [[i64; 3]; 7] = [[-10_000, 0, 0], [0, 15_000, 0], [-20_000, 0, -5_000], [-30_000, -1, 0], [0, 0, -40_000], [5_000, 6_000, 7_000], [-8_000, 0, 1]];
 
 fn fixture() -> Fixture {
     let mut memory = Fixture(vec![0; 0x7000]);
@@ -97,6 +106,12 @@ fn fixture() -> Fixture {
     memory.0[CLONE + definition::UNLOCKED] = 1;
     memory.put(GLOBAL_DEFINITION + definition::DESIGN_COST_MODIFIER, &0x2a7_u32.to_le_bytes());
     memory.put(CLONE + definition::DESIGN_COST_MODIFIER, &0x2a7_u32.to_le_bytes());
+    for (at, offset) in definition::DESIGNER_ADJUSTERS.into_iter().enumerate() {
+        memory.adjuster(CLONE + offset, ADJUSTED[at]);
+    }
+    memory.array(CLONE + definition::MOVEMENT_TERRAIN_ADJUSTERS, TERRAIN, 2);
+    memory.adjuster(TERRAIN, ADJUSTED[5]);
+    memory.adjuster(TERRAIN + definition::UNIT_ADJUSTER_STRIDE, ADJUSTED[6]);
     memory.array(CLONE + definition::MODULE_NEEDS, NEED_GROUPS, 2);
     memory.array(NEED_GROUPS, NEEDS, 2);
     memory.array(NEED_GROUPS + definition::MODULE_NEED_GROUP_STRIDE, NEEDS + 2 * definition::MODULE_NEED_STRIDE, 1);
@@ -169,6 +184,9 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
         ModuleNeed { group: 1, token: 0x402, amount: 1 },
     ];
     assert_eq!(needs(&captured, clone), expected, "every module need in group order, each with its group");
+    let adjusters = |captured: &Captured, row: Row| row.adjusters.map(|span| captured.values[span.start..span.start + span.len].to_vec());
+    assert_eq!(adjusters(&captured, clone), Some(ADJUSTED.concat()), "the night, fort, river, amphibious and snow adjusters, then each terrain's, as attack, defence and movement");
+    assert_eq!(global.adjusters, None, "a definition whose adjusters do not verify keeps every other fact and holds no adjusters");
     engine_sites::with_postern_1_20_2(|| {
         let mut expanded = fixture();
         let first = CLONE + definition::MAXIMUM_SPEED;
@@ -189,7 +207,13 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
         assert_eq!(row.unlocked, clone.unlocked);
         assert_eq!(row.cost_modifier, clone.cost_modifier, "the edit cost key moves with the inserted stat");
         assert_eq!(needs(&updated, row), expected);
+        assert_eq!(adjusters(&updated, row), Some(ADJUSTED.concat()), "the adjusters move with the inserted stat");
     });
+    let mut unreadable = fixture();
+    unreadable.array(CLONE + definition::MOVEMENT_TERRAIN_ADJUSTERS, 0x7000 - definition::UNIT_ADJUSTER_STRIDE, 2);
+    let (walk, captured) = capture(&unreadable);
+    assert_eq!((walk.outcome, captured.rows[1].adjusters), (Outcome::Rows { len: 2 }, None), "an unreadable terrain adjuster leaves the row's adjusters unrecorded");
+    assert_eq!(walk.written, walk.required, "and takes back the values it had counted");
 }
 
 #[test]

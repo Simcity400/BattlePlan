@@ -5,11 +5,12 @@ mod picker;
 use super::{
     ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender, GameWindowTooltip, Made, Modifiers, Prepared, Service, Wanted,
     compose::{collect_template_assets, find_direct, hide_by_name, set_frame_by_name, set_sprite_by_name, set_text_by_name, spell},
-    equipment_designer::{loc_or, witnessed_rows, witnessed_single_key},
+    equipment_designer::{cached_resource_db, loc_or, witnessed_rows, witnessed_single_key},
     facts::{Art, Facts, Reads, View, Window, request_of},
     layout_window, missing_window_refusal,
 };
 use content_reader_gui::gui::native::{self, Element};
+use content_reader_key_names::{equipment::Database as EquipmentDatabase, resources::Resources as ResourceDatabase};
 use content_reader_localisation::localisation::{Argument, Localisation};
 use dashboard_text::{
     catalogue::CachedResult,
@@ -82,12 +83,22 @@ const ADD_FILL_FROM_PICK: &str = "DESIGNER_ADD_FILL_REGIMENT_FROM_PICK";
 const ADD_COPY_LEFT: &str = "DESIGNER_ADD_COPY_LEFT_REGIMENT";
 const ADD_FILL_FROM_LEFT: &str = "DESIGNER_ADD_FILL_REGIMENT_FROM_LEFT";
 const HQ_ADD_COPY_ABOVE: &str = "DESIGNER_HQ_ADD_COPY_ABOVE";
+const DUPLICATE_TO_MODIFY: &str = "DESIGNER_DUPLICATE_TO_MODIFY";
+const BLOCKED: &str = "DESIGNER_BLOCKED";
+const BLOCKED_REGIMENTAL: &str = "DESIGNER_BLOCKED_REGIMENTAL_SUPPORT";
+const BLOCKED_BY_BATTALIONS: &str = "DESIGNER_BLOCKED_BY_REGIMENT_BATTALIONS";
+const BLOCKED_BY_TECH: &str = "DESIGNER_BLOCKED_BY_TECH";
+const BLOCKED_NOT_HANDLED: &str = "DESIGNER_BLOCKED_BY_NOT_HANDLED";
+const NO_DOCTRINE_SOURCES: &str = "What would open this battalion row is listed from the recorded mod stack's doctrines that raise the country's division brigade height modifier";
 const EQUIPMENT_CHANGE: &str = "DESIGNER_EQUIPMENT_CHANGE";
 const DEPLOY_DAYS: &str = "HQ_TEMPLATE_DEPLOY_DAYS_SHORT";
 const CONTENT_COMMAND_POWER: &str = "The recorded mod stack's sub-units' deployment costs do not add up to this army headquarters' recorded command power cost, so an edited one's is left blank";
 const NO_EDIT_COMMAND_POWER: &str = "An edited army headquarters' command power cost is the sum of its sub-units' deployment costs, which is not calculated while the template cannot be edited";
 const NO_TERRAIN: &str = "The recorded mod stack's terrain types are not readable, so only the night, fort, river, amphibious and snow adjusters are drawn";
-const COUNTRY_BONUSES: &str = "The template's terrain adjusters are its sub-units' own from the recorded mod stack; the recording does not hold the bonuses a country's technologies add to its own sub-units' adjusters, so a country with such bonuses has other figures in the game";
+const COUNTRY_BONUSES: &str = "The template's terrain adjusters are its sub-units' own from the recorded mod stack, without the bonuses a country's technologies add to its own sub-units' adjusters, so a country with such bonuses has other figures in the game";
+const RESOURCE_LINE: &str = "production_resources";
+const NO_RESOURCES: &str = "The strategic resources a template's equipment needs are read from the recorded mod stack's equipment and resource definitions";
+const NO_RECORDED_ADJUSTERS: &str = "The recording does not hold the country's own sub-unit adjusters, which carry its technology bonuses";
 const NO_PRIORITY_COUNT: &str = "How many priority buttons the window holds is set by NCountry REINFORCEMENT_DIVISION_PRIORITY_COUNT, which the recording's definitions do not give";
 const NO_DIVISIONS: &str = "How many divisions use this template is read from the recorded divisions, which are not complete at this hour";
 const NO_STOCKPILE: &str = "The country's stock of this equipment is read from the recorded stockpile by design, which is not complete at this hour";
@@ -108,7 +119,7 @@ const UNIT_ICON_FRAME: i32 = 1;
 const NOT_READ: &str = "The template's composition was not read at this hour";
 const NO_SETTINGS: &str = "The template's settings were not read at this hour";
 const NO_WIDTH: &str = "The template's base combat width was not recorded at this hour";
-const HIDDEN: [&str; 23] = [
+const HIDDEN: [&str; 22] = [
     "select_model",
     "toggle_model_selector_button",
     "experience",
@@ -123,7 +134,6 @@ const HIDDEN: [&str; 23] = [
     "division_equipment_view",
     "div_templ_custom_icon_view",
     "div_template_select_model",
-    "production_resources",
     "non_hq_view/division_equipment_btn",
     "non_hq_view/equipment_warning",
     "non_hq_view/niche_icon_bg",
@@ -312,6 +322,7 @@ struct Stats {
     training: Result<String, String>,
     command_power: Result<String, String>,
     deploy_days: Result<i32, String>,
+    changes: [Option<(i64, i64)>; 2],
 }
 
 impl Stats {
@@ -323,6 +334,7 @@ impl Stats {
             training: template.training.clone(),
             command_power: template.command_power.clone().map(|raw| game_base::fixed5::format_fixed5(raw, true, 5)),
             deploy_days: Err(NO_DEPLOY_DEFINES.to_owned()),
+            changes: [None; 2],
         }
     }
 
@@ -603,6 +615,8 @@ struct Opened {
 enum Hint {
     Keys(Vec<&'static str>),
     HqAdd(Option<String>),
+    Duplicate,
+    Blocked(u8, Option<u32>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -630,11 +644,20 @@ fn slot_plans(edit: &Edit, editing: Option<&Editing<'_>>, layout: &TemplateLayou
                     Some(editing) => slot_plan(edit, editing, layout, at, state, current),
                     None => SlotPlan { state, view: None, modified: Vec::new(), hint: Hint::Keys(Vec::new()) },
                 };
-                plans.insert(at, plan);
+                let hint = editing.and_then(|editing| shut_hint(&editing.limits, at, state));
+                plans.insert(at, SlotPlan { hint: hint.unwrap_or(plan.hint), ..plan });
             }
         }
     }
     plans
+}
+
+fn shut_hint(limits: &Limits, (kind, _, row): edit::Slot, state: State) -> Option<Hint> {
+    match state {
+        State::Locked | State::Blocked if !limits.editable => Some(Hint::Duplicate),
+        State::Blocked => Some(Hint::Blocked(kind, limits.regimental.as_ref().filter(|_| kind == edit::REGIMENTAL).and_then(|needed| needed.get(usize::from(row)).copied()))),
+        _ => None,
+    }
 }
 
 fn slot_plan(edit: &Edit, editing: &Editing<'_>, layout: &TemplateLayout, at: edit::Slot, state: State, current: &str) -> SlotPlan {
@@ -779,7 +802,12 @@ fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout,
         training: training.and_then(|()| totals.training.map(|value| value.to_string()).ok_or_else(|| CONTENT_TRAINING.to_owned())),
         command_power: command_power.and_then(|()| totals.command_power.map(|raw| game_base::fixed5::format_fixed5(raw, true, 5)).ok_or_else(|| CONTENT_COMMAND_POWER.to_owned())),
         deploy_days: Err(NO_DEPLOY_DEFINES.to_owned()),
+        changes: [None; 2],
     };
+    let before = [editing.raw.manpower.map(i64::from), editing.raw.training.map(i64::from)];
+    let shown = [stats.manpower.is_ok(), stats.training.is_ok()];
+    let now = [totals.manpower, totals.training];
+    let stats = Stats { changes: std::array::from_fn(|at| now[at].zip(before[at]).filter(|_| shown[at])), ..stats };
     (stats, figures.ok())
 }
 
@@ -872,7 +900,8 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
     };
     let tag = country_tag(&frame, raw.owner);
     let panels = Panels {
-        adjusters: adjusters_of(art, &template, &sheets),
+        adjusters: adjusters_of(art, &template, layout.as_ref(), rows(&frame).map(|rows| (rows, raw.scope)), &sheets),
+        resources: resources_of(layout.as_ref(), rows(&frame), raw.scope, &sheets, cached_resource_db(&art.layers)),
         needs: needs_of(&frame, &raw, layout.as_ref(), read.shown.template),
         priorities: read.definitions.0.as_deref().ok_or_else(|| NO_DEFINITIONS.to_owned()).and_then(|definitions| definitions.define_i32("NCountry", "REINFORCEMENT_DIVISION_PRIORITY_COUNT").map_err(|why| format!("{NO_PRIORITY_COUNT}: {why}"))),
     };
@@ -889,6 +918,9 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             collect_template_assets(shared.guis.as_ref(), shared.localisation.as_ref(), &[REGIMENT_ENTRY, SUPPORT_ENTRY, STAT_ENTRY, CATEGORY_ENTRY, SUBUNIT_ENTRY, ADJUSTER_ENTRY], &mut assets);
             for need in panels.needs.iter().flatten() {
                 assets.add_text(&need_value(need));
+            }
+            if let Ok(line) = &panels.resources {
+                assets.add_text(line);
             }
             let declared = |sprite: &str| shared.registry.sprite(sprite.as_bytes()).is_some();
             let mut units = BTreeMap::new();
@@ -923,13 +955,14 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             fingerprint[..8].copy_from_slice(&digest.finish().to_le_bytes());
             Ok(Prepared { assets, state: Drawn { units, template_sprite, declared: kept }, fingerprint: Some(fingerprint) })
         },
-        |root, _, _, localisation, instance, tooltips, state| configure(root, localisation, instance, tooltips, &template, &stats, opened.is_some(), &panels.priorities, state),
+        |root, _, _, localisation, instance, tooltips, state| configure(root, localisation, instance, tooltips, &template, &stats, opened.is_some(), &panels, state),
         |plan, layout, root, guis, resources, localisation, state| {
             plan.title = Some(display_name(&template, localisation));
             if let Err(why) = &sheets {
                 plan.warnings.push(why.to_string());
             }
-            let ctx = Slots { plans: &plans, state, localisation, tag: &tag };
+            let sources = if plans.values().any(|plan| matches!(plan.hint, Hint::Blocked(LINE, _))) { brigade_sources(art, &frame, localisation, raw.scope) } else { Ok(Vec::new()) };
+            let ctx = Slots { plans: &plans, state, localisation, tag: &tag, sources: &sources };
             match &template.grids {
                 Ok([regiments, support, regimental]) => {
                     let (lead, rest) = regiments_split(regiments, template.hq);
@@ -954,7 +987,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 let mut rows: Vec<StatRow> = DIVISION
                     .into_iter()
                     .filter(|line| line.panel == panel && line.listed())
-                    .map(|line| StatRow { label: label(localisation, line.label_key), value: value(&line, &stats), tooltip: None })
+                    .map(|line| content_row(localisation, &line, &stats).unwrap_or_else(|| StatRow { label: label(localisation, line.label_key), value: value(&line, &stats), tooltip: None }))
                     .collect();
                 if panel == Panel::Cost {
                     match &panels.needs {
@@ -1020,7 +1053,7 @@ fn missing(why: &str) -> GameWindowTooltip {
 }
 
 #[expect(clippy::too_many_arguments, reason = "the window's root, its instance and every fact it shows")]
-fn configure(root: &Element, localisation: &Localisation, instance: &mut Instance, tooltips: &mut BTreeMap<String, GameWindowTooltip>, template: &Template, stats: &Stats, picking: bool, priorities: &Result<i32, String>, state: &Drawn) {
+fn configure(root: &Element, localisation: &Localisation, instance: &mut Instance, tooltips: &mut BTreeMap<String, GameWindowTooltip>, template: &Template, stats: &Stats, picking: bool, panels: &Panels, state: &Drawn) {
     let no_stat = loc_or(localisation, NO_STAT);
     for name in HIDDEN {
         hide_by_name(instance, root, name);
@@ -1042,7 +1075,17 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
             hide_by_name(instance, root, name);
         }
     }
-    priority_buttons(root, localisation, instance, tooltips, view, template.priority, priorities);
+    priority_buttons(root, localisation, instance, tooltips, view, template.priority, &panels.priorities);
+    match &panels.resources {
+        Ok(line) if line.is_empty() => hide_by_name(instance, root, RESOURCE_LINE),
+        Ok(line) => set_text_by_name(instance, root, RESOURCE_LINE, line.clone()),
+        Err(why) => {
+            set_text_by_name(instance, root, RESOURCE_LINE, no_stat.clone());
+            if let Some(element) = find_direct(root, RESOURCE_LINE) {
+                tooltips.insert(element.path.clone(), missing(why));
+            }
+        }
+    }
     set_text_by_name(instance, root, &format!("{view}/divisions/name"), display_name(template, localisation));
     set_sprite_by_name(instance, root, &format!("{view}/div_templ_symbol_button"), &state.template_sprite);
     match template.priority {
@@ -1122,6 +1165,55 @@ struct Slots<'a> {
     state: &'a Drawn,
     localisation: &'a Localisation,
     tag: &'a str,
+    sources: &'a Result<Vec<String>, String>,
+}
+
+fn shut_tooltip(localisation: &Localisation, hint: &Hint, sources: &Result<Vec<String>, String>) -> Option<GameWindowTooltip> {
+    let tooltip = |title: String, body: Option<String>, missing: Vec<String>| GameWindowTooltip { title, body, detail: None, missing };
+    Some(match hint {
+        Hint::Duplicate => tooltip(loc_or(localisation, DUPLICATE_TO_MODIFY), None, Vec::new()),
+        Hint::Blocked(LINE, _) => match sources {
+            Ok(sources) if sources.is_empty() => tooltip(loc_or(localisation, BLOCKED), Some(loc_or(localisation, BLOCKED_NOT_HANDLED)), Vec::new()),
+            Ok(sources) => {
+                let listed: String = sources.iter().map(|source| format!("\n{source}")).collect();
+                tooltip(loc_or(localisation, BLOCKED), Some(localised(localisation, BLOCKED_BY_TECH, &[("TECH", Argument::Text(&listed))])), Vec::new())
+            }
+            Err(why) => tooltip(loc_or(localisation, BLOCKED), None, vec![why.clone()]),
+        },
+        Hint::Blocked(edit::REGIMENTAL, Some(battalions)) => {
+            let battalions = i32::try_from(*battalions).unwrap_or(i32::MAX);
+            tooltip(loc_or(localisation, BLOCKED_REGIMENTAL), Some(localised(localisation, BLOCKED_BY_BATTALIONS, &[("NUM_BATTALIONS", Argument::Int32(battalions))])), Vec::new())
+        }
+        Hint::Blocked(edit::REGIMENTAL, None) => tooltip(loc_or(localisation, BLOCKED_REGIMENTAL), None, vec![NO_REGIMENTAL.to_owned()]),
+        Hint::Blocked(..) => tooltip(loc_or(localisation, BLOCKED_NOT_HANDLED), None, Vec::new()),
+        Hint::Keys(_) | Hint::HqAdd(_) => return None,
+    })
+}
+
+fn brigade_sources(art: &Art, frame: &DecodedFrame, localisation: &Localisation, country: u32) -> Result<Vec<String>, String> {
+    let name = modifier_name(frame, DesignCountryModifierRow::BRIGADE_HEIGHT).map_err(|why| format!("{NO_DOCTRINE_SOURCES}: {why}"))?;
+    let scripted = super::industrial_organisation::cached_scripted_content(&art.layers, &art.content, &art.language).map_err(|why| format!("{NO_DOCTRINE_SOURCES}: {why}"))?;
+    let doctrines = art
+        .layers
+        .derived::<CachedResult<content_reader_military::doctrines::Database>>()
+        .get_or_init(|| content_reader_military::doctrines::read(&art.layers))
+        .map_err(|why| format!("{NO_DOCTRINE_SOURCES}: {why}"))?;
+    let text = dashboard_text::scripted_text::ScriptedText::new(frame, localisation, &scripted, 0);
+    let content = dashboard_effects::effect_description::Content { doctrines: Some(doctrines.as_ref()), ..Default::default() };
+    let context = dashboard_effects::effect_description::Context::new(&text, localisation, country, "division designer window", content);
+    let mut refused = BTreeMap::new();
+    let listed = dashboard_effects::effect_description::doctrine_modifier_sources(&context, country, &name, &mut refused)?;
+    match refused.keys().next() {
+        None => Ok(listed),
+        Some(_) => Err(format!("{NO_DOCTRINE_SOURCES}: {}", refused.keys().cloned().collect::<Vec<_>>().join("; "))),
+    }
+}
+
+fn modifier_name(frame: &DecodedFrame, index: u32) -> Result<String, String> {
+    let definitions = frame.complete::<tables::ModifierDefinitions>().map_err(|why| why.to_string())?;
+    let row = definitions.binary_search_by_key(&index, |row| row.index).ok().map(|at| &definitions[at]).ok_or_else(|| format!("the recording's modifier definitions hold no modifier {index:#x}"))?;
+    let lexical = frame.complete::<tables::LexicalTokens>().map_err(|why| why.to_string())?;
+    spell(lexical, row.token).ok_or_else(|| format!("lexical tokens do not spell modifier {index:#x}"))
 }
 
 fn hint_text(localisation: &Localisation, tag: &str, hint: &Hint) -> Option<String> {
@@ -1131,6 +1223,7 @@ fn hint_text(localisation: &Localisation, tag: &str, hint: &Hint) -> Option<Stri
             let unit = above.as_deref().map(|key| short_name(localisation, tag, key))?;
             localised(localisation, HQ_ADD_COPY_ABOVE, &[("UNIT", Argument::Text(&unit))])
         }
+        Hint::Duplicate | Hint::Blocked(..) => return None,
     };
     (!text.is_empty()).then_some(text)
 }
@@ -1210,7 +1303,12 @@ fn slots(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
         let mut overrides = BTreeMap::new();
         let mut views = BTreeMap::new();
         let change = hint_text(ctx.localisation, ctx.tag, &slot.hint);
-        if let (Some(Ok(Some(Unit { name: Ok(name), sprite: Some(_) }))), Some(icon)) = (&unit, find_direct(entry, "unit_icon")) {
+        let shut = shut_tooltip(ctx.localisation, &slot.hint, ctx.sources);
+        if let (None, Some(tooltip)) = (&unit, shut) {
+            for hovered in icon_paths(entry, &["unit_icon", "invisible_icon", "Background"]) {
+                overrides.insert(hovered.to_owned(), tooltip.clone());
+            }
+        } else if let (Some(Ok(Some(Unit { name: Ok(name), sprite: Some(_) }))), Some(icon)) = (&unit, find_direct(entry, "unit_icon")) {
             overrides.insert(icon.path.clone(), GameWindowTooltip { title: name.clone(), body: change, detail: None, missing: Vec::new() });
         } else if let (None, Some(text)) = (&unit, change) {
             for clicked in icon_paths(entry, &["unit_icon", "invisible_icon", "Background"]) {
@@ -1424,12 +1522,13 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Panels {
     adjusters: Adjusters,
+    resources: Result<String, String>,
     needs: Result<Vec<Need>, String>,
     priorities: Result<i32, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Adjusters(Result<Vec<Adjusted>, String>, Option<String>);
+struct Adjusters(Result<Vec<Adjusted>, String>, Option<String>, Option<String>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Adjusted {
@@ -1439,37 +1538,71 @@ struct Adjusted {
     companies: Vec<(String, [i64; 3])>,
 }
 
-fn adjusters_of(art: &Art, template: &Template, sheets: &Result<Arc<SubUnitSheets>, GameWindowError>) -> Adjusters {
+fn adjusters_of(art: &Art, template: &Template, layout: Option<&TemplateLayout>, recorded: Result<(Rows<'_>, u32), String>, sheets: &Result<Arc<SubUnitSheets>, GameWindowError>) -> Adjusters {
     let (terrains, unread) = match content_reader_key_names::terrain::read_definitions(&art.layers) {
-        Ok(definitions) => (definitions.categories.iter().map(|category| String::from_utf8_lossy(&category.name).into_owned()).collect(), None),
+        Ok(definitions) => (definitions.categories.iter().map(|category| String::from_utf8_lossy(&category.name).into_owned()).collect::<Vec<_>>(), None),
         Err(why) => (Vec::new(), Some(format!("{NO_TERRAIN}: {why}"))),
     };
+    let terrain_count = unread.is_none().then_some(terrains.len());
     let names: Vec<String> = terrains.into_iter().chain(FIXED_ADJUSTERS.map(str::to_owned)).collect();
-    let adjusted = match (&template.grids, sheets) {
-        (Ok(grids), Ok(sheets)) => adjusted(grids, &names, |key, name| {
-            sheets.subunit(key).map(|unit| {
-                let adjuster = unit.sheet.adjuster(name);
-                [adjuster.movement, adjuster.attack, adjuster.defence]
-            })
-        }),
-        (Err(why), _) => Err(why.clone()),
-        (_, Err(why)) => Err(format!("{NO_RULES}: {why}")),
+    let grids = match &template.grids {
+        Ok(grids) => grids,
+        Err(why) => return Adjusters(Err(why.clone()), unread, None),
     };
-    Adjusters(adjusted, unread)
+    let own = match (layout, recorded) {
+        (Some(layout), Ok((rows, scope))) => recorded_adjusters(grids, layout, &rows, scope, terrain_count),
+        (_, Err(why)) => Err(format!("{NO_RECORDED_ADJUSTERS}: {why}")),
+        (None, Ok(_)) => Err(NOT_READ.to_owned()),
+    };
+    match (own, sheets) {
+        (Ok(own), _) => Adjusters(adjusted(grids, &names, |key, at| own.get(key).and_then(|values| values.get(at).copied()).ok_or_else(|| format!("The recording holds no {} adjuster for sub-unit {key}", names[at]))), unread, None),
+        (Err(why), Ok(sheets)) => {
+            let adjusted = adjusted(grids, &names, |key, at| {
+                let unit = sheets.subunit(key).ok_or_else(|| format!("Sub-unit {key} is not defined in the recorded mod stack, so the template's {} adjuster is not known", names[at]))?;
+                let adjuster = unit.sheet.adjuster(&names[at]);
+                Ok([adjuster.movement, adjuster.attack, adjuster.defence])
+            });
+            Adjusters(adjusted, unread, Some(format!("{COUNTRY_BONUSES}: {why}")))
+        }
+        (Err(why), Err(sheets)) => Adjusters(Err(format!("{why}; {NO_RULES}: {sheets}")), unread, None),
+    }
 }
 
-fn adjusted(grids: &[Grid; 3], names: &[String], of: impl Fn(&str, &str) -> Option<[i64; 3]>) -> Result<Vec<Adjusted>, String> {
+fn recorded_adjusters(grids: &[Grid; 3], layout: &TemplateLayout, rows: &Rows<'_>, scope: u32, terrain_count: Option<usize>) -> Result<BTreeMap<String, Vec<[i64; 3]>>, String> {
+    let mut own = BTreeMap::new();
+    let TemplateLayout { regiments, support, regimental_support } = layout;
+    for (grid, cells) in grids.iter().zip([regiments, support, regimental_support]) {
+        for (key, cell) in grid.cells.iter().zip(&cells.cells) {
+            let (Some(Ok(key)), true) = (key, cell.occupied && cell.token != 0) else { continue };
+            let at = if cell.local != 0 { scope } else { SubunitDesignRow::GLOBAL };
+            let row = rows.design_row(at, cell.token).ok_or_else(|| format!("{NO_RECORDED_ADJUSTERS}: the recording holds no stat block for sub-unit {key}"))?;
+            let Recorded::Value(adjusters) = &row.adjusters else {
+                return Err(format!("{NO_RECORDED_ADJUSTERS}: sub-unit {key}'s were not recorded"));
+            };
+            let terrain: &[_] = match terrain_count {
+                Some(count) if count == adjusters.terrain.len() => &adjusters.terrain[..],
+                Some(count) => return Err(format!("{NO_RECORDED_ADJUSTERS}: sub-unit {key} has {} terrain adjusters in the recording and the recorded mod stack defines {count} terrain types", adjusters.terrain.len())),
+                None => &[],
+            };
+            let values = terrain.iter().chain(&adjusters.fixed).map(|adjuster| [adjuster.movement, adjuster.attack, adjuster.defence]).collect();
+            own.insert(key.clone(), values);
+        }
+    }
+    Ok(own)
+}
+
+fn adjusted(grids: &[Grid; 3], names: &[String], of: impl Fn(&str, usize) -> Result<[i64; 3], String>) -> Result<Vec<Adjusted>, String> {
     let keys = |grid: &Grid| grid.cells.iter().flatten().cloned().collect::<Result<Vec<String>, String>>();
     let line = keys(&grids[0])?;
     let companies: Vec<String> = keys(&grids[1])?.into_iter().chain(keys(&grids[2])?).collect();
     let count = i64::try_from(line.len()).unwrap_or(i64::MAX);
     names
         .iter()
-        .map(|name| {
-            let value = |key: &str| of(key, name).ok_or_else(|| format!("Sub-unit {key} is not defined in the recorded mod stack, so the template's {name} adjuster is not known"));
+        .enumerate()
+        .map(|(at, name)| {
             let mut sum = [0_i64; 3];
             for key in &line {
-                for (sum, own) in sum.iter_mut().zip(value(key)?) {
+                for (sum, own) in sum.iter_mut().zip(of(key, at)?) {
                     *sum = sum.wrapping_add(own);
                 }
             }
@@ -1477,7 +1610,7 @@ fn adjusted(grids: &[Grid; 3], names: &[String], of: impl Fn(&str, &str) -> Opti
             let mut total = base.unwrap_or_default();
             let mut held = Vec::with_capacity(companies.len());
             for key in &companies {
-                let own = value(key)?;
+                let own = of(key, at)?;
                 for (total, own) in total.iter_mut().zip(own) {
                     *total = total.wrapping_add(own);
                 }
@@ -1486,6 +1619,47 @@ fn adjusted(grids: &[Grid; 3], names: &[String], of: impl Fn(&str, &str) -> Opti
             Ok(Adjusted { name: name.clone(), total, base, companies: held })
         })
         .collect()
+}
+
+fn resources_of(layout: Option<&TemplateLayout>, rows: Result<Rows<'_>, String>, scope: u32, sheets: &Result<Arc<SubUnitSheets>, GameWindowError>, strategic: Result<Arc<ResourceDatabase>, String>) -> Result<String, String> {
+    let layout = layout.ok_or_else(|| NOT_READ.to_owned())?;
+    let rows = rows?;
+    let sheets = sheets.as_ref().map_err(|why| format!("{NO_RESOURCES}: {why}"))?;
+    let strategic = strategic.map_err(|why| format!("{NO_RESOURCES}: {why}"))?;
+    let mut archetypes = Vec::new();
+    for unit in template_stats::grouped(layout) {
+        let at = if unit.local != 0 { scope } else { SubunitDesignRow::GLOBAL };
+        let row = rows.design_row(at, unit.token).ok_or_else(|| format!("The recording holds no stat block for sub-unit token {}, so the equipment it needs is not known", unit.token))?;
+        for need in &row.design.requirements {
+            if !archetypes.contains(&need.archetype_token) {
+                archetypes.push(need.archetype_token);
+            }
+        }
+    }
+    resource_line(&archetypes, |token| spell(rows.lexical, token), sheets.equipment_content(), &strategic)
+}
+
+fn resource_line(archetypes: &[u32], spelled: impl Fn(u32) -> Option<String>, equipment: &EquipmentDatabase, strategic: &ResourceDatabase) -> Result<String, String> {
+    let mut seen: Vec<&[u8]> = Vec::new();
+    let mut line = String::new();
+    for &token in archetypes {
+        let name = spelled(token).ok_or_else(|| format!("Lexical tokens do not spell equipment token {token}"))?;
+        let held = equipment.get(&name).map(|at| &equipment.equipment[at]).ok_or_else(|| format!("{NO_RESOURCES}: equipment {name} is not defined in the recorded mod stack"))?;
+        for (resource, _) in &held.resources {
+            if seen.contains(&resource.as_slice()) {
+                continue;
+            }
+            seen.push(resource);
+            let frame = strategic
+                .numbered()
+                .iter()
+                .find(|declared| declared.token.as_bytes().eq_ignore_ascii_case(resource))
+                .and_then(|declared| declared.icon_frame)
+                .ok_or_else(|| format!("{NO_RESOURCES}: strategic resource {} has no icon frame in the recorded mod stack", String::from_utf8_lossy(resource)))?;
+            line.push_str(&format!("{ICON}resources_strip|{frame} "));
+        }
+    }
+    Ok(line)
 }
 
 fn adjuster_sprite(name: &str) -> String {
@@ -1537,7 +1711,7 @@ fn adjuster_tooltips(localisation: &Localisation, tag: &str, adjusted: &Adjusted
 
 #[expect(clippy::too_many_arguments, reason = "the window's adjuster panel and every fact it shows")]
 fn adjuster_panel(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, localisation: &Localisation, adjusters: &Adjusters, tag: &str, state: &Drawn) -> Result<(), GameWindowError> {
-    let Adjusters(adjusted, unread) = adjusters;
+    let Adjusters(adjusted, unread, inexact) = adjusters;
     if let Some(why) = unread {
         plan.text(ADJUSTER_PANEL, "Terrain", Err(why.clone()));
         plan.warnings.push(why.clone());
@@ -1553,7 +1727,9 @@ fn adjuster_panel(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis
     if shown.is_empty() {
         return Ok(());
     }
-    plan.warnings.push(COUNTRY_BONUSES.to_owned());
+    if let Some(why) = inexact {
+        plan.warnings.push(why.clone());
+    }
     let Some(grid) = find_direct(root, ADJUSTER_GRID) else {
         plan.warnings.push(format!("Window '{WINDOW}' has no '{ADJUSTER_GRID}', so the template's terrain adjusters are not drawn."));
         return Ok(());
@@ -1685,6 +1861,28 @@ fn with_icon(number: i32, change: i32) -> String {
     format!("{number}{icon}")
 }
 
+fn content_row(localisation: &Localisation, line: &DivisionStat, stats: &Stats) -> Option<StatRow> {
+    let (at, desc) = match line.source {
+        DivisionSource::Manpower => (0, "DESIGNER_MANPOWER_DESC"),
+        DivisionSource::Training => (1, "DESIGNER_TRAINING_TIME_DESC"),
+        _ => return None,
+    };
+    let (value, body) = match stats.changes[at] {
+        Some((now, before)) => content_change(&loc_or(localisation, line.label_key), now, before),
+        None => (value(line, stats), None),
+    };
+    let tooltip = GameWindowTooltip { title: super::strip_markup(&loc_or(localisation, desc)), body, detail: None, missing: Vec::new() };
+    Some(StatRow { label: label(localisation, line.label_key), value, tooltip: Some(tooltip) })
+}
+
+fn content_change(label: &str, now: i64, before: i64) -> (Result<String, String>, Option<String>) {
+    let change = now.wrapping_sub(before);
+    let icon = |change: i64| change_icon(change.wrapping_mul(100_000)).map(|icon| format!("{ICON}{icon} ")).unwrap_or_default();
+    let colour = if change > 0 { 'R' } else { 'G' };
+    let body = (change != 0).then(|| format!("{label}{COLOR}{colour}{change}{}{COLOR}!", icon(change)));
+    (Ok(format!("{now}{}", icon(change))), body)
+}
+
 fn need_value(need: &Need) -> String {
     let colour = if need.then < need.now { 'R' } else { 'G' };
     format!("{COLOR}{colour}{}{COLOR}!", with_icon(need.now, need.now.wrapping_sub(need.then)))
@@ -1716,6 +1914,12 @@ struct StatRow {
     tooltip: Option<GameWindowTooltip>,
 }
 
+fn scrolled(plan: &mut ComposedPlan, panel: &str, area: Option<[f32; 4]>, slot_height: i32, rows: usize) -> (usize, usize) {
+    let Some(rect) = area else { return (0, rows) };
+    let page = ((rect[3] / slot_height.max(1) as f32) as usize).max(1);
+    (plan.scroll_steps(panel, rect, rows.saturating_sub(page), page), page)
+}
+
 #[expect(clippy::too_many_arguments, reason = "one stats panel of the window and every row it shows")]
 fn stats_panel(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, panel: &str, lines: &[StatRow], no_stat: String) -> Result<(), GameWindowError> {
     let path = format!("{panel}/stats_grid");
@@ -1726,11 +1930,14 @@ fn stats_panel(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &
     };
     let entry = guis.template(STAT_ENTRY.as_bytes()).ok_or_else(|| GameWindowError::refused(missing_window_refusal(STAT_ENTRY)))?;
     let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);
-    let rows = (0..lines.len()).map(|at| (entry, [0, i32::try_from(at).unwrap_or(i32::MAX)]));
+    let slot_height = grid.grid().map_or(1, |fields| fields.slot_size.size[1].value.max(1));
+    let area = find_direct(root, panel).and_then(|element| layout.regions.iter().find(|region| region.path == element.path)).map(|region| region.rect);
+    let (first, page) = scrolled(plan, panel, area, slot_height, lines.len());
+    let rows = (0..page.min(lines.len().saturating_sub(first))).map(|at| (entry, [0, i32::try_from(at).unwrap_or(i32::MAX)]));
     let places = native_gui::finalize_grid_positions(grid, holder.content, viewport, rows, holder.position)
         .map(|laid| laid.places())
         .map_err(|refusal| GameWindowError::failed(refusal.to_string()))?;
-    for (index, (line, place)) in lines.iter().zip(places).enumerate() {
+    for ((index, line), place) in lines.iter().enumerate().skip(first).zip(places) {
         let item = format!("{panel}:{index}");
         let layout = layout_window(entry, resources, viewport, |instance| {
             set_text_by_name(instance, entry, "label", line.label.clone());
@@ -1919,6 +2126,7 @@ mod tests {
             },
             listing: Recorded::Value(SubunitListing { ordinal, unlocked: true, module_needs: Vec::new() }),
             cost_modifier: Recorded::Value(0x300 + token - 7),
+            adjusters: Recorded::NotRecorded,
         };
         let designs = [design(7, 10_000_000, &[(0x3c, 6_000_000)], 0), design(8, 5_000_000, &[(0x04, 500_000)], 1)];
         let handle = (1_u64 << 32) | 7;
@@ -2003,6 +2211,7 @@ mod tests {
         let plans = slot_plans(&Edit::default(), Some(&editing), &recorded, "{}");
         assert!(plans[&(edit::REGIMENTAL, 0, 0)].view.is_some(), "a column of three battalions opens a regimental support slot");
         assert_eq!((plans[&(edit::REGIMENTAL, 1, 0)].state, plans[&(edit::REGIMENTAL, 1, 0)].view.as_deref()), (State::Blocked, None), "an empty column's regimental support slot is blocked");
+        assert_eq!(plans[&(edit::REGIMENTAL, 1, 0)].hint, Hint::Blocked(edit::REGIMENTAL, Some(3)), "and its hover names the battalions its row needs");
         let changes = |view: Option<&str>| Edit::of(view).unwrap().changes;
         let held = |at: (u8, u8, u8), keys: Modifiers| plans[&at].modified.iter().find(|(held, _)| *held == keys).map(|(_, view)| view.clone());
         let first = &plans[&(LINE, 0, 0)];
@@ -2041,6 +2250,29 @@ mod tests {
         editing.limits.editable = false;
         let locked = slot_plans(&Edit::default(), Some(&editing), &recorded, "{}");
         assert!(locked.values().all(|plan| plan.view.is_none() && plan.modified.is_empty()), "a locked template's slots do nothing, as the game ignores a click on them");
+        let shut: Vec<&SlotPlan> = locked.values().filter(|plan| matches!(plan.state, State::Locked | State::Blocked)).collect();
+        assert!(!shut.is_empty() && shut.iter().all(|plan| plan.hint == Hint::Duplicate), "and its locked and blocked slots say to duplicate it");
+        let words: Localisation = [
+            ("DESIGNER_BLOCKED", "Blocked"),
+            ("DESIGNER_BLOCKED_BY_TECH", "Opened by:$TECH$"),
+            ("DESIGNER_BLOCKED_BY_NOT_HANDLED", "Nothing opens it"),
+            ("DESIGNER_BLOCKED_REGIMENTAL_SUPPORT", "Blocked support"),
+            ("DESIGNER_BLOCKED_BY_REGIMENT_BATTALIONS", "Needs $NUM_BATTALIONS$ battalions"),
+            ("DESIGNER_DUPLICATE_TO_MODIFY", "Duplicate to modify"),
+        ]
+        .into_iter()
+        .map(|(key, text)| (key.to_owned(), text.to_owned()))
+        .collect();
+        let tooltip = |hint: Hint, sources: Result<Vec<String>, String>| shut_tooltip(&words, &hint, &sources).map(|tooltip| (tooltip.title, tooltip.body, tooltip.missing));
+        let (title, body, _) = tooltip(Hint::Blocked(LINE, None), Ok(vec!["Grand".to_owned(), "Mobile".to_owned()])).unwrap();
+        let body = body.expect("a blocked battalion row lists what would open it");
+        assert!(title == "Blocked" && body.starts_with("Opened by:") && body.contains("Grand") && body.contains("Mobile"), "{title}: {body}");
+        assert_eq!(tooltip(Hint::Blocked(LINE, None), Ok(Vec::new())), Some(("Blocked".to_owned(), Some("Nothing opens it".to_owned()), Vec::new())), "with no doctrine that raises the height, the game says nothing handles it");
+        assert_eq!(tooltip(Hint::Blocked(LINE, None), Err("doctrines unread".to_owned())).map(|(_, body, missing)| (body, missing)), Some((None, vec!["doctrines unread".to_owned()])), "a listing the recording cannot give is named, never left empty");
+        assert_eq!(tooltip(Hint::Blocked(edit::REGIMENTAL, Some(3)), Ok(Vec::new())), Some(("Blocked support".to_owned(), Some("Needs 3 battalions".to_owned()), Vec::new())));
+        assert_eq!(tooltip(Hint::Blocked(SUPPORT, None), Ok(Vec::new())).map(|(title, _, _)| title), Some("Nothing opens it".to_owned()), "the game handles no blocked support slot");
+        assert_eq!(tooltip(Hint::Duplicate, Ok(Vec::new())).map(|(title, _, _)| title), Some("Duplicate to modify".to_owned()));
+        assert_eq!(tooltip(Hint::Keys(vec![ADD]), Ok(Vec::new())), None, "an open slot keeps its own hover");
         editing.limits.editable = true;
         let unrecorded = Edit::default().opened((LINE, 0, 3), None);
         editing.listed = Err(picker::NO_LIST.to_owned());
@@ -2117,18 +2349,116 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_that_changes_manpower_or_training_marks_the_row_and_its_hover_as_the_game_does() {
+        let (value, body) = content_change("Manpower: ", 11_000, 10_000);
+        assert_eq!(value, Ok(format!("11000{ICON}decrease_reversed_texticon ")), "more is the game's reversed decrease icon");
+        assert_eq!(body, Some(format!("Manpower: {COLOR}R1000{ICON}decrease_reversed_texticon {COLOR}!")), "and the hover's difference is red");
+        let (value, body) = content_change("Training: ", 80, 90);
+        assert_eq!(value, Ok(format!("80{ICON}increase_reversed_texticon ")));
+        assert_eq!(body, Some(format!("Training: {COLOR}G-10{ICON}increase_reversed_texticon {COLOR}!")), "less is green");
+        assert_eq!(content_change("Manpower: ", 5, 5), (Ok("5".to_owned()), None), "an unchanged figure has no icon and no difference");
+        let stats = Stats {
+            values: Ok(Vec::new()),
+            width: Err(String::new()),
+            manpower: Ok("11000".to_owned()),
+            training: Ok("90".to_owned()),
+            command_power: Err(String::new()),
+            deploy_days: Err(String::new()),
+            changes: [Some((11_000, 10_000)), None],
+        };
+        let localisation: Localisation = [("DESIGNER_MANPOWER", "Manpower: "), ("DESIGNER_MANPOWER_DESC", "Men the division needs"), ("DESIGNER_TRAINING_TIME_DESC", "Days to train")]
+            .into_iter()
+            .map(|(key, text)| (key.to_owned(), text.to_owned()))
+            .collect();
+        let of = |source: fn(&DivisionSource) -> bool| content_row(&localisation, &DIVISION.into_iter().find(|line| source(&line.source)).unwrap(), &stats).unwrap();
+        let manpower = of(|source| matches!(source, DivisionSource::Manpower));
+        let tooltip = manpower.tooltip.expect("the row carries the game's description");
+        assert_eq!((manpower.value, tooltip.title.as_str()), (Ok(format!("11000{ICON}decrease_reversed_texticon ")), "Men the division needs"));
+        assert!(tooltip.body.is_some_and(|body| body.starts_with("Manpower: ")), "with the change under it");
+        let training = of(|source| matches!(source, DivisionSource::Training));
+        assert_eq!((training.value, training.tooltip.and_then(|tooltip| tooltip.body)), (Ok("90".to_owned()), None), "an unedited row is the plain figure with its description");
+    }
+
+    #[test]
+    fn the_strategic_resource_line_shows_each_resource_of_the_template_s_equipment_once_in_the_order_the_game_meets_it() {
+        use content_reader_key_names::resources::Resource;
+        content_reader_script::test_game::enter();
+        let dir = std::env::temp_dir().join(format!("battleplan-division-resources-test-{}", uuid::Uuid::new_v4()));
+        let folder = dir.join("common").join("units").join("equipment");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("land.txt"),
+            b"equipments = { zq_rifle = { is_archetype = yes type = infantry resources = { steel = 2 } } zq_gun = { is_archetype = yes type = artillery resources = { tungsten = 1 steel = 1 } } zq_cart = { is_archetype = yes type = motorized } }",
+        )
+        .unwrap();
+        let layers = content_reader_layers::ResolvedLayers::from_folders(&[(&dir, &[][..])]).unwrap();
+        let equipment = EquipmentDatabase::load(&layers).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let resource = |token: &str, icon_frame| Resource { token: token.to_owned(), icon_frame };
+        let strategic = ResourceDatabase::new(vec![resource("oil", Some(1)), resource("steel", Some(3)), resource("tungsten", Some(4))]);
+        let names = |token: u32| Some(match token { 1 => "zq_rifle", 2 => "zq_gun", 3 => "zq_cart", _ => return None }.to_owned());
+        assert_eq!(
+            resource_line(&[1, 2, 3], names, &equipment, &strategic),
+            Ok(format!("{ICON}resources_strip|3 {ICON}resources_strip|4 ")),
+            "each archetype's resources in its own order, each resource once, as the game's text icon without an amount"
+        );
+        assert_eq!(resource_line(&[3], names, &equipment, &strategic), Ok(String::new()), "equipment needing no resource leaves the line empty, and the window hides it");
+        assert!(resource_line(&[9], names, &equipment, &strategic).is_err_and(|why| why.contains("9")), "an unspelled equipment token is named");
+        let unframed = ResourceDatabase::new(vec![resource("steel", None)]);
+        assert!(resource_line(&[1], names, &equipment, &unframed).is_err_and(|why| why.contains("steel")), "a resource without an icon frame is named, never dropped");
+    }
+
+    #[test]
+    fn a_country_s_own_recorded_adjusters_carry_its_technology_bonuses_into_the_template_s() {
+        use replay_data::rows::{SubunitAdjuster, SubunitAdjusters, SubunitDesign, SubunitDesignRow, TemplateCell};
+        const OWN: u32 = 100;
+        let adjuster = |attack, defence, movement| SubunitAdjuster { attack, defence, movement };
+        let row = |scope, token, adjusters: Recorded<SubunitAdjusters>| SubunitDesignRow { scope, token, design: SubunitDesign::default(), listing: Recorded::NotRecorded, cost_modifier: Recorded::NotRecorded, adjusters };
+        let held = |forest: SubunitAdjuster, night| Recorded::Value(SubunitAdjusters { fixed: vec![night, adjuster(0, 0, 0), adjuster(0, 0, 0), adjuster(0, 0, 0), adjuster(0, 0, 0)], terrain: vec![adjuster(0, 0, 0), forest] });
+        let designs = vec![
+            row(SubunitDesignRow::GLOBAL, 7, held(adjuster(-20_000, 0, 0), adjuster(0, 0, 0))),
+            row(SubunitDesignRow::GLOBAL, 9, held(adjuster(0, 0, 0), adjuster(0, 0, 0))),
+            row(OWN, 7, held(adjuster(-10_000, 0, 5_000), adjuster(3_000, 0, 0))),
+        ];
+        let rows = Rows { designs: &designs, variants: &[], lanes: &[], upgrades: &[], modules: &[], rosters: &[], features: &[], lexical: &[], links: &[] };
+        let cell = |token, local| TemplateCell { token, local, occupied: true };
+        let empty = TemplateCell::default();
+        let layout = TemplateLayout {
+            regiments: TemplateGrid { columns: 1, rows: 2, cells: vec![cell(7, 1), empty] },
+            support: TemplateGrid { columns: 1, rows: 1, cells: vec![cell(9, 0)] },
+            regimental_support: TemplateGrid { columns: 1, rows: 1, cells: vec![empty] },
+        };
+        let grids = [keyed(1, 2, &["inf"]), keyed(1, 1, &["eng"]), keyed(1, 1, &[""])];
+        let own = recorded_adjusters(&grids, &layout, &rows, OWN, Some(2)).expect("every placed sub-unit's adjusters are recorded");
+        assert_eq!(own["inf"][1], [5_000, -10_000, 0], "the country's own clone, with its technology bonus, as movement, attack and defence");
+        assert_eq!(own["inf"][2], [0, 3_000, 0], "the terrains in the recorded order, then night");
+        assert_eq!(own["eng"][1], [0; 3], "a global pick takes the global definition's");
+        let names = ["plains", "forest", "night", "fort", "river", "amphibious", "snow"].map(str::to_owned);
+        let adjusted = adjusted(&grids, &names, |key, at| Ok(own[key][at])).unwrap();
+        assert_eq!(adjusted[1].total, [5_000, -10_000, 0], "the template's adjuster is the country's, not the mod stack's");
+        let only_fixed = recorded_adjusters(&grids, &layout, &rows, OWN, None).unwrap();
+        assert_eq!(only_fixed["inf"], vec![[0, 3_000, 0], [0; 3], [0; 3], [0; 3], [0; 3]], "without the mod stack's terrain types only the fixed adjusters are matched");
+        let mismatch = recorded_adjusters(&grids, &layout, &rows, OWN, Some(3)).unwrap_err();
+        assert!(mismatch.contains("3 terrain types"), "a terrain database that is not the recording's is named: {mismatch}");
+        let older = vec![row(SubunitDesignRow::GLOBAL, 9, Recorded::NotRecorded), row(OWN, 7, Recorded::NotRecorded)];
+        let rows = Rows { designs: &older, ..rows };
+        let unread = recorded_adjusters(&grids, &layout, &rows, OWN, Some(2)).unwrap_err();
+        assert!(unread.starts_with(NO_RECORDED_ADJUSTERS), "a recording made before the column says so, and the window falls back with the warning: {unread}");
+    }
+
+    #[test]
     fn a_template_s_terrain_adjusters_average_its_battalions_and_add_its_companies_as_the_game_sums_them() {
-        let of = |key: &str, name: &str| -> Option<[i64; 3]> {
-            Some(match (key, name) {
+        let names = ["plains", "forest", "night"].map(str::to_owned);
+        let of = |key: &str, at: usize| -> Result<[i64; 3], String> {
+            Ok(match (key, names[at].as_str()) {
                 ("inf", "forest") => [0, -10_000, 0],
                 ("mot", "forest") => [-30_000, -20_000, 0],
                 ("eng", "forest") => [10_000, 0, 5_000],
                 ("eng" | "inf" | "mot" | "art", _) => [0; 3],
-                _ => return None,
+                _ => return Err(format!("no {key}")),
             })
         };
         let grids = [keyed(2, 2, &["inf", "inf", "mot", ""]), keyed(1, 2, &["eng", ""]), keyed(2, 1, &["art", ""])];
-        let names = ["plains", "forest", "night"].map(str::to_owned);
         let adjusted = adjusted(&grids, &names, of).expect("every sub-unit is defined");
         assert_eq!(adjusted.iter().map(|adjusted| adjusted.name.as_str()).collect::<Vec<_>>(), ["plains", "forest", "night"], "terrains in the database's order, then the fixed adjusters");
         let forest = &adjusted[1];

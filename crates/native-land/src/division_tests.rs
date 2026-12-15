@@ -835,7 +835,7 @@ fn designed_rows() -> DesignedRows {
     let (requirements, fill_weights) = needs(1_000_000);
     let grant = UnitBonusGrant { category_token: LINE, add: 1, display_as_percentage: 0, stats: vec![UnitBonusStat { selector: stat::MAXIMUM_ORGANISATION as u32, value_raw: 500_000 }] };
     let engineers = SubunitDesign { stats: block(&[(stat::MAXIMUM_ORGANISATION, 2_000_000)]), group: 20, types: 1, requirements, fill_weights, battalion_mults: vec![grant], ..SubunitDesign::default() };
-    let design = |token, design| SubunitDesignRow { scope: SubunitDesignRow::GLOBAL, token, design, listing: Recorded::NotRecorded, cost_modifier: Recorded::NotRecorded };
+    let design = |token, design| SubunitDesignRow { scope: SubunitDesignRow::GLOBAL, token, design, listing: Recorded::NotRecorded, cost_modifier: Recorded::NotRecorded, adjusters: Recorded::NotRecorded };
     let handle = design_handle(1);
     let stat_cache = [(0x04_u32, 300_000), (0x01, 2_000_000)].map(|(index, value)| replay_data::rows::VariantStatEntry { index, value }).to_vec();
     let variant = VariantDefinitionRow { id: handle, equipment_token: 31, archetype_token: KIT, creator_link: KRR, design: Recorded::Value(VariantDesignState { stat_cache, ..VariantDesignState::default() }), ..Default::default() };
