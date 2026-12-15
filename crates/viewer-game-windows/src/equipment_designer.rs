@@ -1310,7 +1310,7 @@ fn made(
         let mut shown = |name: &str| match defines.as_ref().map_err(Clone::clone).and_then(|defines| defines.int32("NInterface", name).map_err(|error| error.to_string())) {
             Ok(value) => value != 0,
             Err(why) => {
-                extra_warnings.push(format!("The module role icons that NInterface {name} switches on are not shown: {why}"));
+                extra_warnings.push(format!("The module entries draw no role icons for NInterface {name}, which the mod stack's defines do not give: {why}"));
                 false
             }
         };

@@ -676,7 +676,7 @@ pub struct CachedWindow {
 fn tooltip_defines(layers: &ResolvedLayers) -> Result<TooltipDefines, String> {
     content_reader_defines::defines::for_layers(layers)
         .and_then(|defines| TooltipDefines::read(&defines))
-        .map_err(|error| format!("The tooltip defines are unreadable ({error}): a tooltip shows at once and keeps no screen margin."))
+        .map_err(|error| format!("The mod stack's tooltip defines fail to load ({error}): a tooltip opens at once and keeps no screen margin."))
 }
 
 fn resolve_map_size(recorded_layers: &ResolvedLayers, warnings: &mut Vec<String>) -> [u32; 2] {

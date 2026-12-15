@@ -1605,7 +1605,7 @@ fn recorded_adjusters(grids: &[Grid; 3], layout: &TemplateLayout, rows: &Rows<'_
             let at = if cell.local != 0 { scope } else { SubunitDesignRow::GLOBAL };
             let row = rows.design_row(at, cell.token).ok_or_else(|| format!("{NO_RECORDED_ADJUSTERS}: the recording holds no stat block for sub-unit {key}"))?;
             let Recorded::Value(adjusters) = &row.adjusters else {
-                return Err(format!("{NO_RECORDED_ADJUSTERS}: sub-unit {key}'s were not recorded"));
+                return Err(format!("{NO_RECORDED_ADJUSTERS}: the recording holds none for sub-unit {key}"));
             };
             let terrain: &[_] = match terrain_count {
                 Some(count) if count == adjusters.terrain.len() => &adjusters.terrain[..],
