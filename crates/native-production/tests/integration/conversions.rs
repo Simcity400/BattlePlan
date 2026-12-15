@@ -6,7 +6,7 @@ use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use dataset_fixtures::{hands_over, keyed_states, states};
 use native_production::conversions;
 use replay_data::rows::{
-    ConversionSource, CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, OutputPurpose, ProductionLineConversionRow, ProductionLineOutputRow, ProductionLineRow, Recorded, TableId, TagNameRow,
+    CampaignRow, ConversionSource, CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, OutputPurpose, ProductionLineConversionRow, ProductionLineOutputRow, ProductionLineRow, Recorded, TableId, TagNameRow,
     VariantDefinitionRow,
 };
 use timeline::Span;
@@ -50,8 +50,20 @@ fn source(line: u64, ordinal: u32, design: Option<u64>, latest_hour: i32) -> Pro
 }
 
 fn campaign(sources: bool) -> Campaign {
+    campaign_read(sources, None)
+}
+
+fn campaign_read(sources: bool, start_gone_from: Option<i32>) -> Campaign {
     let recorded = recording(6, |s, h| {
         let h = h as i32;
+        if let Some(gone) = start_gone_from {
+            if h < gone {
+                snapshot(s, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: Some(0).into() }]);
+            } else {
+                snapshot::<CampaignRow>(s, TableId::Campaign, &[]);
+            }
+        }
+        let watched = |row: ProductionLineOutputRow| ProductionLineOutputRow { observed_since_creation: start_gone_from.is_none(), ..row };
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }]);
@@ -65,15 +77,19 @@ fn campaign(sources: bool) -> Campaign {
             snapshot::<ProductionLineRow>(s, TableId::ProductionLines, &[]);
         }
         let hour = i64::from(h);
-        let mut outputs = vec![output(502, 0, 0, 0, h >= 4)];
+        let mut outputs = vec![watched(output(502, 0, 0, 0, h >= 4))];
         let mut converted = vec![source(502, 0, None, 0)];
         if h < 5 {
-            outputs.push(output(501, 0, hour.min(2), 100_000 * (hour.min(2) + 1), h >= 4));
+            outputs.push(watched(output(501, 0, hour.min(2), 100_000 * (hour.min(2) + 1), h >= 4)));
             converted.push(source(501, 0, Some(OLD), h.min(2)));
         }
         if (2..5).contains(&h) {
-            outputs.push(output(501, 1, hour - 2, 50_000 * (hour - 1), h >= 4));
+            outputs.push(watched(output(501, 1, hour - 2, 50_000 * (hour - 1), h >= 4)));
             converted.push(source(501, 1, Some(OLDER), h));
+        }
+        if start_gone_from.is_some_and(|gone| h > gone) {
+            outputs.push(watched(output(503, 0, 1, 100_000, false)));
+            converted.push(source(503, 0, None, h));
         }
         snapshot(s, TableId::ProductionLineOutput, &outputs);
         if sources {
@@ -157,6 +173,10 @@ fn conversions_hand_over_at_any_hour_and_read_back_from_their_stored_form() {
         hands_over(&campaign, Registration::Chain(&conversions::DATASET), &instance()).unwrap();
         dataset_fixtures::shapes::property(&campaign, Registration::Chain(&conversions::DATASET), &instance(), 16).unwrap();
     }
+    let started = campaign_read(true, Some(2));
+    let at = &states(&started, Registration::Chain(&conversions::DATASET), &instance())[&5];
+    assert_eq!(cell(at, "KRR#0/t7/v1003/l503/none", "ic"), &ic(100_000), "a line first seen after the Campaign row was gone, counted from the campaign's start read before then, is counted its whole life");
+    hands_over(&started, Registration::Chain(&conversions::DATASET), &instance()).unwrap();
 }
 
 #[test]
