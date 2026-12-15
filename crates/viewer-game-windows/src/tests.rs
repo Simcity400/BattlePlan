@@ -2225,7 +2225,7 @@ char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=1
     assert_eq!(drawn.regions.iter().filter(|region| region.close && region.path.starts_with("option:")).count(), 2, "every option closes the window, as choosing one does in the game");
     let refused = compose(&vanilla, &shown).err().expect("a stack without an event window is refused");
     assert!(matches!(&refused, GameWindowError::Refused(_)) && refused.to_string().contains(event_window::COUNTRY_WINDOW), "{refused}");
-    let unrecorded = event_window::Shown { options: Vec::new(), options_note: None, ..shown.clone() };
+    let unrecorded = event_window::Shown { options: Vec::new(), options_note: None, ..shown };
     let fallback = compose(&modded, &unrecorded).expect("an event with no recorded option composes");
     let closes: Vec<_> = fallback.regions.iter().filter(|region| region.close && region.path.starts_with("option:")).collect();
     assert_eq!(closes.len(), 1, "the game gives an event with no option its one fallback option button, which closes the window");

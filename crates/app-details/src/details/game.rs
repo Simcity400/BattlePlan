@@ -267,7 +267,7 @@ pub struct Reply {
 }
 
 pub enum Step {
-    Compose(Job),
+    Compose(Box<Job>),
     Close(DetailId),
     Move { id: DetailId, dx: f32, dy: f32 },
     Resize { id: DetailId, rect: Area },
@@ -897,7 +897,7 @@ impl Games {
             let Some((epoch, hour, scale, refused)) = held.wanted(scale) else { continue };
             let cancel = Arc::new(AtomicBool::new(false));
             held.asked = Some(Asking { epoch, hour, scale, cancel: Arc::clone(&cancel), naming: refused.is_some() });
-            steps.push(Step::Compose(Job {
+            steps.push(Step::Compose(Box::new(Job {
                 id: window.id,
                 endpoint: kind.spec.endpoint,
                 asked: Asked {
@@ -913,7 +913,7 @@ impl Games {
                 cancel,
                 frames: held.frames.clone(),
                 refused,
-            }));
+            })));
         }
         steps
     }

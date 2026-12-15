@@ -9882,7 +9882,7 @@ impl Shell {
                 Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
                 Step::Move { id, dx, dy } => self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy })),
                 Step::Resize { id, rect } => self.act(AppEvent::Details(DetailsEvent::Resize { id, rect })),
-                Step::Compose(job) => self.compose_game(job, Arc::clone(&service)),
+                Step::Compose(job) => self.compose_game(*job, Arc::clone(&service)),
             }
         }
         self.games.panels(&device, &queue, format);
