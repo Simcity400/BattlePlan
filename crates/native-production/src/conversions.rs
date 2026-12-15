@@ -525,7 +525,7 @@ fn counted_since(hour: i32) -> String {
 
 impl Fold for Conversions {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.start.read(&at.input(CAMPAIGN));
+        let _ = self.start.read(&at.input(CAMPAIGN));
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);

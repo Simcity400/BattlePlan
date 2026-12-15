@@ -329,7 +329,7 @@ impl MonthTotals {
 
 impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.start.read(&at.input(CAMPAIGN_AT));
+        let started = self.start.read(&at.input(CAMPAIGN_AT));
         if (at.fresh && !self.counting.joining()) || self.from.is_none() {
             self.from = Some(at.hour);
         }
@@ -337,7 +337,7 @@ impl Fold for MonthTotals {
         self.close_before(month);
         let closing = month_last_hour(month) == at.hour;
         let was_refused = self.refused;
-        let need_publish = closing || was_refused || at.fresh || self.open.is_empty();
+        let need_publish = closing || was_refused || at.fresh || self.open.is_empty() || started;
         let prev_unknown = (!need_publish).then(|| self.standing(month));
         match self.counting.hour(at) {
             Err(why) => {

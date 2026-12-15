@@ -631,8 +631,9 @@ impl Carried {
         }
     }
 
-    pub fn read_start(&mut self, campaign: &In<'_>) {
-        self.start.read(campaign);
+    #[must_use = "the months are judged again when the start they are judged by changes"]
+    pub fn read_start(&mut self, campaign: &In<'_>) -> bool {
+        self.start.read(campaign)
     }
 
     fn read_late(&self, since: i32, month: i32) -> bool {
@@ -1238,7 +1239,7 @@ impl MonthTotals {
 impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
         self.last_hour = Some(at.hour);
-        self.carried.read_start(&at.input(9));
+        let started = self.carried.read_start(&at.input(9));
         let held = at.holders();
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
         let checked = [&links, &orders, &groups, &manpower];
@@ -1253,7 +1254,7 @@ impl Fold for MonthTotals {
         }
         let stale = self.stale;
         let held_changed = held.whole() || !held.changed().is_empty();
-        let mut dirty_all = stale || held_changed;
+        let mut dirty_all = stale || held_changed || started;
         dirty_all |= self.armies.update(&links, &orders, &groups, stale);
         let cols = self.mp_cols;
         let mut dirty_countries: BTreeSet<u32> = BTreeSet::new();

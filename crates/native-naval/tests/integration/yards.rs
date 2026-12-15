@@ -377,14 +377,12 @@ fn refit_campaign() -> Campaign {
     refit_campaign_read(None)
 }
 
-fn refit_campaign_read(start_gone_from: Option<i32>) -> Campaign {
+fn refit_campaign_read(campaign_row: Option<fn(u32) -> Option<Option<i32>>>) -> Campaign {
     let recorded = recording(6, |s, h| {
-        if let Some(gone) = start_gone_from {
-            if (h as i32) < gone {
-                snapshot(s, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: Some(0).into() }]);
-            } else {
-                snapshot::<CampaignRow>(s, TableId::Campaign, &[]);
-            }
+        match campaign_row.map(|row| row(h)) {
+            Some(Some(start)) => snapshot(s, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]),
+            Some(None) => snapshot::<CampaignRow>(s, TableId::Campaign, &[]),
+            None => {}
         }
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
@@ -414,7 +412,7 @@ fn refit_campaign_read(start_gone_from: Option<i32>) -> Campaign {
             variant,
             units,
             exact: true,
-            observed_since_creation: start_gone_from.is_none(),
+            observed_since_creation: campaign_row.is_none(),
             ended,
             spent_raw: Recorded::Value(Some(spent)),
             purpose: Recorded::Value(OutputPurpose::Refit.raw()),
@@ -469,9 +467,21 @@ fn refit_instance() -> dataset::Instance {
 #[test]
 fn refit_history_hands_over_at_any_hour_and_reads_back_from_its_stored_form() {
     hands_over(&refit_campaign(), Registration::Chain(&refit_history::DATASET), &refit_instance()).unwrap();
-    let started = refit_campaign_read(Some(2));
-    let at = &states(&started, Registration::Chain(&refit_history::DATASET), &refit_instance())[&5];
-    assert_eq!(cell(at, "KRR#0/t7/v1002/r501", "ic"), &Cell::Value(Value::known(Fixed::new(400_000, 5).unwrap())), "a line counted from the campaign's start, read before the Campaign row was gone, is counted its whole life");
+    let row: fn(u32) -> Option<Option<i32>> = |h| match h {
+        0..=1 => Some(Some(0)),
+        2..=4 => None,
+        _ => Some(None),
+    };
+    let started = refit_campaign_read(Some(row));
+    let by_hour = states(&started, Registration::Chain(&refit_history::DATASET), &refit_instance());
+    let single = "MNN#1/t7/v1001/r502";
+    assert_eq!(cell(&by_hour[&4], single, "ic"), &Cell::Value(Value::known(Fixed::new(7_000, 5).unwrap())), "a line counted from the campaign's start, read before the Campaign row was gone, is counted its whole life");
+    assert!(
+        matches!(cell(&by_hour[&5], single, "ic"), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })),
+        "a start the game no longer gives makes a line still read counted only since it was first seen, at that hour, though nothing else changed: {:?}",
+        cell(&by_hour[&5], single, "ic")
+    );
+    assert_eq!(cell(&by_hour[&5], "KRR#0/t7/v1002/r501", "ic"), &Cell::Value(Value::known(Fixed::new(400_000, 5).unwrap())), "a line no longer read keeps what it was counted as");
     hands_over(&started, Registration::Chain(&refit_history::DATASET), &refit_instance()).unwrap();
     dataset_fixtures::shapes::property(&refit_campaign(), Registration::Chain(&refit_history::DATASET), &refit_instance(), 16).unwrap();
 }

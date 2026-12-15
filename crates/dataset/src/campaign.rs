@@ -24,14 +24,17 @@ impl Start {
         Self { read: false, recorded: None, define, told: Scalars::default(), told_kept: Scalars::default() }
     }
 
-    pub fn read(&mut self, campaign: &In<'_>) {
+    #[must_use = "a fold judges again what it judged by the start when the start changes"]
+    pub fn read(&mut self, campaign: &In<'_>) -> bool {
         if campaign.quiet() && self.read {
-            return;
+            return false;
         }
-        let Some(slot) = campaign.find(0) else { return };
+        let Some(slot) = campaign.find(0) else { return false };
         let at = column(TableId::Campaign, "start");
+        let was = self.hour();
         self.read = true;
         self.recorded = campaign.recorded(at, slot).then(|| campaign.number(at, slot).and_then(|start| i32::try_from(start).ok())).flatten();
+        self.hour() != was
     }
 
     pub fn hour(&self) -> Option<i32> {

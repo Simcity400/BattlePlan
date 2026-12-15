@@ -780,38 +780,70 @@ fn equipment_tables(synthetic: &mut replay_journal::synthetic::Synthetic) {
     );
 }
 
-#[test]
-fn a_campaign_start_read_before_a_handover_still_judges_its_months_after_it_once_the_campaign_row_is_gone() {
-    let (first, gone, last) = (LOSSES_JAN_END, LOSSES_JAN_END + 2, LOSSES_FEB_START + 3);
-    let recording = recording(2, move |synthetic, hour| {
-        equipment_tables(synthetic);
-        snapshot(synthetic, TableId::CombatLogManpower, &[CombatLogManpowerRow { country: 100, group: 1, ordinal: 0, reason: 0, date: JAN_DATE, losses_0: 420, losses_1: 80, losses_2: 15 }]);
-        if (hour as i32) < gone {
-            snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: Some(first).into() }]);
-        } else {
-            snapshot::<CampaignRow>(synthetic, TableId::Campaign, &[]);
-        }
-    });
-    let campaign = Campaign { facts: equipment_facts(), recording, stretches: vec![(0, first, last)], span: Span::new(first, last).unwrap(), witnessed: BTreeMap::new() };
-    let jan = month_bucket(JAN_DATE);
-    let totals = dataset_fixtures::states(&campaign, Registration::Chain(&losses_month_totals::DATASET), &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
-    assert_eq!(
-        whole_at(&totals[&(LOSSES_FEB_START + 1)], &format!("s0/m{jan}/ground"), "amount"),
-        Some(420),
-        "the recording began at the campaign's own start, read before the Campaign row was gone, so January was read whole: {:?}",
-        amount_at(&totals[&(LOSSES_FEB_START + 1)], &format!("s0/m{jan}/ground"))
-    );
-    for stack in losses_month_totals::STACK.choices {
-        let instance = LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.params([("stack", *stack)]).unwrap());
-        dataset_fixtures::hands_over(&campaign, Registration::Chain(&losses_month_totals::DATASET), &instance).unwrap_or_else(|why| panic!("{instance}: {why}"));
+const START_GONE: i32 = LOSSES_JAN_END + 2;
+const START_BACK: i32 = LOSSES_JAN_END + 4;
+
+fn started_tables(synthetic: &mut replay_journal::synthetic::Synthetic, hour: i32, back: Option<i32>) {
+    equipment_tables(synthetic);
+    snapshot(synthetic, TableId::CombatLogManpower, &[CombatLogManpowerRow { country: 100, group: 1, ordinal: 0, reason: 0, date: JAN_DATE, losses_0: 420, losses_1: 80, losses_2: 15 }]);
+    let start = match back {
+        _ if hour < START_GONE => Some(LOSSES_JAN_END),
+        Some(start) if hour >= START_BACK => Some(start),
+        _ => None,
+    };
+    match start {
+        Some(start) => snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: Some(start).into() }]),
+        None => snapshot::<CampaignRow>(synthetic, TableId::Campaign, &[]),
     }
+}
+
+fn land_month_instances() -> Vec<(Registration, dataset::Instance)> {
+    let mut all: Vec<(Registration, dataset::Instance)> = losses_month_totals::STACK
+        .choices
+        .iter()
+        .map(|stack| (Registration::Chain(&losses_month_totals::DATASET), LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.params([("stack", *stack)]).unwrap())))
+        .collect();
     for ledger in equipment_losses_months::LEDGER.choices {
         for stack in equipment_losses_months::STACK.choices {
-            let instance = EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.params([("ledger", *ledger), ("stack", *stack)]).unwrap());
-            dataset_fixtures::hands_over(&campaign, Registration::Chain(&equipment_losses_months::DATASET), &instance).unwrap_or_else(|why| panic!("{instance}: {why}"));
+            all.push((Registration::Chain(&equipment_losses_months::DATASET), EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.params([("ledger", *ledger), ("stack", *stack)]).unwrap())));
         }
     }
-    dataset_fixtures::hands_over(&campaign, Registration::Stream(&losses_months::DATASET), &LOSSES_MONTHS.instance(LOSSES_MONTHS.defaults())).unwrap_or_else(|why| panic!("land.losses-months: {why}"));
+    all.push((Registration::Stream(&losses_months::DATASET), LOSSES_MONTHS.instance(LOSSES_MONTHS.defaults())));
+    all
+}
+
+#[test]
+fn a_month_fold_keeps_the_campaign_start_across_a_handover_or_a_load_once_its_row_is_gone_and_judges_again_when_it_changes() {
+    let (first, last) = (LOSSES_JAN_END, LOSSES_FEB_START + 3);
+    let recording = recording(2, |synthetic, hour| started_tables(synthetic, hour as i32, Some(700)));
+    let campaign = Campaign { facts: equipment_facts(), recording, stretches: vec![(0, first, last)], span: Span::new(first, last).unwrap(), witnessed: BTreeMap::new() };
+    let jan = month_bucket(JAN_DATE);
+    let ground = format!("s0/m{jan}/ground");
+    let totals = dataset_fixtures::states(&campaign, Registration::Chain(&losses_month_totals::DATASET), &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
+    assert_eq!(
+        whole_at(&totals[&(START_BACK - 1)], &ground, "amount"),
+        Some(420),
+        "the recording began at the campaign's own start, read before the Campaign row was gone, so January is read whole: {:?}",
+        amount_at(&totals[&(START_BACK - 1)], &ground)
+    );
+    assert!(
+        matches!(amount_at(&totals[&START_BACK], &ground), Some(widget_data::Value::Partial { reason, .. }) if reason.as_str() == losses_month_totals::READ_LATE),
+        "a start that comes back before the recording began makes January read late at that hour, though nothing else changed: {:?}",
+        amount_at(&totals[&START_BACK], &ground)
+    );
+    let read = dataset_fixtures::series(&campaign, Registration::Stream(&losses_months::DATASET), &LOSSES_MONTHS.instance(LOSSES_MONTHS.defaults()));
+    let key = views::series::part_key(0, GROUND_PART);
+    assert_eq!(read.at(START_BACK - 1, key), Held::Value(420));
+    assert_eq!(read.at(START_BACK, key), Held::AtLeast(420, Arc::from(losses_month_totals::READ_LATE)), "the month so far is judged again when the start changes");
+    for (registration, instance) in land_month_instances() {
+        dataset_fixtures::hands_over(&campaign, registration, &instance).unwrap_or_else(|why| panic!("{instance}: {why}"));
+    }
+
+    let recording = dataset::testing::recording_runs(&[(first, 4), (first + 4, 9)], |synthetic, run, ordinal| started_tables(synthetic, first + 4 * run as i32 + ordinal as i32, None));
+    let loaded = Campaign { facts: equipment_facts(), recording, stretches: vec![(0, first, first + 3), (1, first + 4, last)], span: Span::new(first, last).unwrap(), witnessed: BTreeMap::new() };
+    for (registration, instance) in land_month_instances() {
+        dataset_fixtures::carries_over_a_load(&loaded, registration, &instance).unwrap_or_else(|why| panic!("{instance}: {why}"));
+    }
 }
 
 fn played(synthetic: &mut replay_journal::synthetic::Synthetic, viewing: i32, countries: &[u32]) {

@@ -299,7 +299,7 @@ impl LossesMonths {
 impl Stream for LossesMonths {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
-        self.start.read(&at.input(9));
+        let started = self.start.read(&at.input(9));
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
         for input in [
@@ -315,7 +315,7 @@ impl Stream for LossesMonths {
             }
         }
 
-        let mut dirty = self.stale || !rekeyed.is_empty();
+        let mut dirty = self.stale || !rekeyed.is_empty() || started;
 
         if links.whole || self.stale {
             self.links = links

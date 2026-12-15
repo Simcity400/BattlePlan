@@ -508,11 +508,11 @@ impl RefitHistory {
 
 impl Fold for RefitHistory {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.start.read(&at.input(CAMPAIGN));
+        let started = self.start.read(&at.input(CAMPAIGN));
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);
-        let moved = [PROGRESS, LINES, OUTPUT, ON_LINE, MODELS].iter().any(|&input| stirred(&at.input(input)));
+        let moved = started || [PROGRESS, LINES, OUTPUT, ON_LINE, MODELS].iter().any(|&input| stirred(&at.input(input)));
         if moved || at.fresh {
             self.read(at);
         }

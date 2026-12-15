@@ -533,7 +533,7 @@ impl EquipmentMonths {
 impl Fold for EquipmentMonths {
     fn hour(&mut self, at: &Hour<'_>) {
         self.last_hour = Some(at.hour);
-        self.carried.read_start(&at.input(15));
+        let started = self.carried.read_start(&at.input(15));
         let held = at.holders();
         let (links, orders, groups, headers) = (at.input(2), at.input(3), at.input(4), at.input(5));
         let own = self.ledger != Ledger::Enemy;
@@ -565,7 +565,7 @@ impl Fold for EquipmentMonths {
         let stale = self.stale;
         let ledger = self.ledger;
         let held_changed = held.whole() || !held.changed().is_empty();
-        let mut dirty_all = stale || held_changed;
+        let mut dirty_all = stale || held_changed || started;
         let mut dirty_countries: BTreeSet<u32> = BTreeSet::new();
         dirty_all |= self.armies.update(&links, &orders, &groups, stale);
         let header_date = self.header_date;

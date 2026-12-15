@@ -667,7 +667,7 @@ impl ProductionLines {
 impl Fold for ProductionLines {
     fn hour(&mut self, at: &Hour<'_>) {
         self.hour = at.hour;
-        self.start.read(&at.input(CAMPAIGN));
+        let started = self.start.read(&at.input(CAMPAIGN));
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);
@@ -685,7 +685,7 @@ impl Fold for ProductionLines {
         let (lines, output) = (at.input(PROD_LINES), at.input(LINE_OUTPUT));
         let other_moved = [ORGS, LEXICAL, LINKS, DEFINITIONS].iter().any(|&i| stirred(&at.input(i)));
         let moved = other_moved || stirred(&lines) || stirred(&output);
-        if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
+        if !(self.refused || at.fresh || held || started || changed.all || !changed.variants.is_empty() || moved) {
             return;
         }
         let output_refused = !output.complete();
@@ -693,6 +693,7 @@ impl Fold for ProductionLines {
             || self.refused
             || at.fresh
             || held
+            || started
             || changed.all
             || !changed.variants.is_empty()
             || other_moved

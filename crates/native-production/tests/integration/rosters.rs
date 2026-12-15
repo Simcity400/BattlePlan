@@ -135,7 +135,7 @@ fn campaign_of(loaded: bool, stats: usize) -> Campaign {
     campaign_read(loaded, stats, None)
 }
 
-fn campaign_read(loaded: bool, stats: usize, start_gone_from: Option<u32>) -> Campaign {
+fn campaign_read(loaded: bool, stats: usize, campaign_row: Option<fn(u32) -> Option<Option<i32>>>) -> Campaign {
     let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
     let links = [CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }];
     let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }, CountryAppearanceRow { country: KQB, ..Default::default() }];
@@ -163,12 +163,10 @@ fn campaign_read(loaded: bool, stats: usize, start_gone_from: Option<u32>) -> Ca
         }
     };
     let write = |synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, run: u32| {
-        if let Some(gone) = start_gone_from {
-            if h < gone {
-                snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: Some(game_model::calendar::HOUR_EPOCH + 24 * 10).into() }]);
-            } else {
-                snapshot::<CampaignRow>(synthetic, TableId::Campaign, &[]);
-            }
+        match campaign_row.map(|row| row(h)) {
+            Some(Some(start)) => snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]),
+            Some(None) => snapshot::<CampaignRow>(synthetic, TableId::Campaign, &[]),
+            None => {}
         }
         snapshot(synthetic, TableId::TagNames, &tags);
         snapshot(synthetic, TableId::TagHolders, &holders_at(h));
@@ -485,10 +483,21 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
 }
 
 #[test]
-fn a_line_counted_from_the_campaign_start_read_before_a_handover_keeps_its_whole_life_once_the_campaign_row_is_gone() {
-    let campaign = Campaign { stretches: vec![(0, 0, 6)], span: Span::new(0, 6).unwrap(), ..campaign_read(false, 78, Some(2)) };
+fn a_line_keeps_the_campaign_start_across_a_handover_once_its_row_is_gone_and_is_judged_again_when_it_changes() {
+    let row: fn(u32) -> Option<Option<i32>> = |h| match h {
+        0..=1 => Some(Some(game_model::calendar::HOUR_EPOCH + 24 * 10)),
+        2..=8 => None,
+        _ => Some(Some(game_model::calendar::HOUR_EPOCH)),
+    };
+    let campaign = Campaign { stretches: vec![(0, 0, 12)], span: Span::new(0, 12).unwrap(), ..campaign_read(false, 78, Some(row)) };
     let row_b = format!("KQA#0/{LINE_B}");
-    assert_eq!(cell(&states(&campaign, &lines::DATASET)[&6], &row_b, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(80))), "the line was first counted at the campaign's own start, read before the Campaign row was gone, so it was counted its whole life");
+    let by_hour = states(&campaign, &lines::DATASET);
+    assert_eq!(cell(&by_hour[&8], &row_b, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(80))), "the line was first counted at the campaign's own start, read before the Campaign row was gone, so it was counted its whole life");
+    assert!(
+        matches!(cell(&by_hour[&9], &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(80) && reason.as_str().contains("Counted since")),
+        "a start that comes back after the line was first counted makes it counted only since then, at that hour, though nothing else changed: {:?}",
+        cell(&by_hour[&9], &row_b, lines::PRODUCED.key)
+    );
     let instance = lines::DATASET.descriptor.instance(lines::DATASET.descriptor.params([]).unwrap());
     dataset_fixtures::hands_over(&campaign, Registration::Chain(&lines::DATASET), &instance).unwrap();
 }
