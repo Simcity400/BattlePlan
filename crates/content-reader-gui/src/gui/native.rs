@@ -1925,10 +1925,16 @@ fn collect_gui_window_names(bytes: &[u8]) -> Vec<Vec<u8>> {
 fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWindowIndex>> {
     layers.retained_recorded_product("gui window index", 3, &[], |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("gui_window_index/v3");
-        hasher.update_fixed(&layers.context_digest());
+        hasher.update_str("gui_window_index/v4");
+        if let Some(fp) = layers.carried_fingerprint() {
+            hasher.update_u8(1);
+            hasher.update_fixed(&fp);
+        } else {
+            hasher.update_u8(0);
+            hasher.update_fixed(&layers.context_digest());
+        }
         let key = hasher.finish();
-        layers.cached_serde("gui", "window_index", 3, key, |layers| {
+        layers.cached_serde("gui", "window_index", 4, key, |layers| {
             let listed = layers.listed_layer_paths(b"interface/")?;
             let paths: Vec<Vec<u8>> = content_reader_defines::defines::load_order_paths(
                 b"interface/",

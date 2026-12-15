@@ -4208,7 +4208,7 @@ impl ResolvedLayers {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        if !self.all_carried() {
+        if !self.layers.iter().any(|layer| layer.facts.is_some()) {
             let results: Vec<io::Result<T>> = crate::parallel::map(paths, |path| {
                 let bytes = self.read_path(path.as_ref())?;
                 Ok(f(&bytes))

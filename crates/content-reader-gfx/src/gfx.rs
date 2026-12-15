@@ -126,6 +126,7 @@ struct LazyInner {
     layers: ResolvedLayers,
     tables: Option<content_reader_script::ExecutableTables>,
     order: Box<[Vec<u8>]>,
+    clean_files: Box<[bool]>,
     text: Box<[u8]>,
     entries: Box<[LazyEntry]>,
     file_indices: Box<[u16]>,
@@ -139,6 +140,194 @@ struct Lazy(Arc<LazyInner>);
 
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn scan_gfx_clean_plain(bytes: &[u8]) -> Option<(Vec<u8>, Vec<(u32, u32)>)> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if std::str::from_utf8(bytes).is_err() {
+        return None;
+    }
+    let len = bytes.len();
+    let mut i = 0usize;
+    let skip_ws = |i: &mut usize| {
+        while *i < len {
+            let b = bytes[*i];
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                *i += 1;
+            } else if b == b'#' {
+                while *i < len && bytes[*i] != b'\n' {
+                    *i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    };
+    let read_word = |i: &mut usize| -> Option<&[u8]> {
+        let start = *i;
+        while *i < len && is_ident_byte(bytes[*i]) {
+            *i += 1;
+        }
+        (*i > start).then_some(&bytes[start..*i])
+    };
+    let read_scalar = |i: &mut usize| -> Option<&[u8]> {
+        if *i >= len {
+            return None;
+        }
+        if bytes[*i] == b'"' {
+            *i += 1;
+            let start = *i;
+            while *i < len {
+                let c = bytes[*i];
+                if c == b'\\' {
+                    return None;
+                }
+                if c == b'"' {
+                    let s = &bytes[start..*i];
+                    *i += 1;
+                    return Some(s);
+                }
+                *i += 1;
+            }
+            None
+        } else {
+            let start = *i;
+            while *i < len && !matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n' | b'#' | b'{' | b'}' | b'=') {
+                if bytes[*i] == b'@' {
+                    return None;
+                }
+                *i += 1;
+            }
+            (*i > start).then_some(&bytes[start..*i])
+        }
+    };
+    let mut slab = Vec::with_capacity(bytes.len() / 8);
+    let mut spans: Vec<(u32, u32)> = Vec::with_capacity(bytes.len() / 128);
+    loop {
+        skip_ws(&mut i);
+        if i >= len {
+            break;
+        }
+        let top = read_word(&mut i)?;
+        if !top.eq_ignore_ascii_case(b"spriteTypes") {
+            return None;
+        }
+        skip_ws(&mut i);
+        if i >= len || bytes[i] != b'=' {
+            return None;
+        }
+        i += 1;
+        skip_ws(&mut i);
+        if i >= len || bytes[i] != b'{' {
+            return None;
+        }
+        i += 1;
+        loop {
+            skip_ws(&mut i);
+            if i >= len {
+                return None;
+            }
+            if bytes[i] == b'}' {
+                i += 1;
+                break;
+            }
+            let kind = read_word(&mut i)?;
+            let is_animated = kind.eq_ignore_ascii_case(b"frameAnimatedSpriteType");
+            if !is_animated && !kind.eq_ignore_ascii_case(b"spriteType") {
+                return None;
+            }
+            skip_ws(&mut i);
+            if i >= len || bytes[i] != b'=' {
+                return None;
+            }
+            i += 1;
+            skip_ws(&mut i);
+            if i >= len || bytes[i] != b'{' {
+                return None;
+            }
+            i += 1;
+            let mut sprite_name: Option<&[u8]> = None;
+            loop {
+                skip_ws(&mut i);
+                if i >= len {
+                    return None;
+                }
+                if bytes[i] == b'}' {
+                    i += 1;
+                    break;
+                }
+                let key = read_word(&mut i)?;
+                skip_ws(&mut i);
+                if i >= len || bytes[i] != b'=' {
+                    return None;
+                }
+                i += 1;
+                skip_ws(&mut i);
+                if i >= len || bytes[i] == b'{' {
+                    return None;
+                }
+                let val = read_scalar(&mut i)?;
+                if key.eq_ignore_ascii_case(b"name") {
+                    sprite_name = Some(val);
+                } else if key.eq_ignore_ascii_case(b"noOfFrames") {
+                    let parsed = std::str::from_utf8(val).ok()?.parse::<i32>().ok()?;
+                    if parsed < 0 {
+                        return None;
+                    }
+                } else if key.eq_ignore_ascii_case(b"texturefile")
+                    || key.eq_ignore_ascii_case(b"legacy_lazy_load")
+                    || key.eq_ignore_ascii_case(b"transparencecheck")
+                    || key.eq_ignore_ascii_case(b"alwaystransparent")
+                    || key.eq_ignore_ascii_case(b"allwaystransparent")
+                    || key.eq_ignore_ascii_case(b"can_be_lowres")
+                    || key.eq_ignore_ascii_case(b"generate_mip_maps")
+                    || key.eq_ignore_ascii_case(b"norefcount")
+                    || key.eq_ignore_ascii_case(b"loadtype")
+                    || key.eq_ignore_ascii_case(b"effectfile")
+                    || key.eq_ignore_ascii_case(b"clicksound")
+                    || key.eq_ignore_ascii_case(b"flip_u")
+                    || key.eq_ignore_ascii_case(b"defaultanimationtime")
+                    || (is_animated
+                        && (key.eq_ignore_ascii_case(b"animation_rate_fps")
+                            || key.eq_ignore_ascii_case(b"animation_rate_spf")
+                            || key.eq_ignore_ascii_case(b"looping")
+                            || key.eq_ignore_ascii_case(b"play_on_show")
+                            || key.eq_ignore_ascii_case(b"pause_on_loop")))
+                {
+                    // Valid harmless scalar field for PlainSprite / FrameAnimated.
+                } else {
+                    return None;
+                }
+            }
+            if let Some(name) = sprite_name
+                && !name.is_empty()
+            {
+                let off = u32::try_from(slab.len()).ok()?;
+                let nlen = u32::try_from(name.len()).ok()?;
+                slab.extend_from_slice(name);
+                spans.push((off, nlen));
+            }
+        }
+    }
+    spans.sort_unstable_by(|a, b| {
+        let sa = &slab[a.0 as usize..(a.0 + a.1) as usize];
+        let sb = &slab[b.0 as usize..(b.0 + b.1) as usize];
+        sa.cmp(sb)
+    });
+    spans.dedup_by(|a, b| {
+        let sa = &slab[a.0 as usize..(a.0 + a.1) as usize];
+        let sb = &slab[b.0 as usize..(b.0 + b.1) as usize];
+        sa == sb
+    });
+    Some((slab, spans))
+}
+
+fn scan_gfx_file(bytes: &[u8]) -> (Vec<u8>, Vec<(u32, u32)>, bool) {
+    if let Some((slab, spans)) = scan_gfx_clean_plain(bytes) {
+        return (slab, spans, true);
+    }
+    let (slab, spans) = scan_gfx_candidate_names_flat(bytes);
+    (slab, spans, false)
 }
 
 fn scan_gfx_candidate_names_flat(bytes: &[u8]) -> (Vec<u8>, Vec<(u32, u32)>) {
@@ -497,6 +686,9 @@ impl LazyInner {
         let f_end = f_start + e.files_len as usize;
         let files = &self.file_indices[f_start..f_end];
         for &file_u16 in files.iter().rev() {
+            if self.clean_files.get(file_u16 as usize).copied().unwrap_or(false) {
+                return Ok(true);
+            }
             let parsed = self.parse_file(file_u16 as usize)?;
             if let Some(res) = parsed.declared(name) {
                 return match res {
@@ -510,8 +702,13 @@ impl LazyInner {
 }
 
 fn encode_lazy_index(inner: &LazyInner) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(inner.text.len() + inner.entries.len() * 14 + inner.file_indices.len() * 2 + 32);
+    let mut out = Vec::with_capacity(
+        inner.text.len() + inner.entries.len() * 14 + inner.file_indices.len() * 2 + inner.clean_files.len() + 40,
+    );
     out.extend((inner.order.len() as u64).to_le_bytes());
+    for &clean in &inner.clean_files {
+        out.push(u8::from(clean));
+    }
     out.extend((inner.text.len() as u64).to_le_bytes());
     out.extend_from_slice(&inner.text);
     out.extend((inner.entries.len() as u64).to_le_bytes());
@@ -528,12 +725,14 @@ fn encode_lazy_index(inner: &LazyInner) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn decode_lazy_index(bytes: &[u8], expected_order_len: usize) -> Option<(Box<[u8]>, Box<[LazyEntry]>, Box<[u16]>)> {
+fn decode_lazy_index(bytes: &[u8], expected_order_len: usize) -> Option<(Box<[bool]>, Box<[u8]>, Box<[LazyEntry]>, Box<[u16]>)> {
     let mut input = Input::new(bytes, 0);
     let order_len = usize::try_from(input.u64().ok()?).ok()?;
     if order_len != expected_order_len {
         return None;
     }
+    let clean_raw = input.take(order_len).ok()?;
+    let clean_files: Box<[bool]> = clean_raw.iter().map(|&b| b != 0).collect();
     let text_len = usize::try_from(input.u64().ok()?).ok()?;
     let text = input.take(text_len).ok()?.to_vec().into_boxed_slice();
     let entry_count = usize::try_from(input.u64().ok()?).ok()?;
@@ -555,7 +754,7 @@ fn decode_lazy_index(bytes: &[u8], expected_order_len: usize) -> Option<(Box<[u8
     if input.at() != bytes.len() {
         return None;
     }
-    Some((text, entries.into_boxed_slice(), file_indices.into_boxed_slice()))
+    Some((clean_files, text, entries.into_boxed_slice(), file_indices.into_boxed_slice()))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1328,13 +1527,13 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             return Ok(SpriteSet::new(&sprites::read_layers_direct(layers)?));
         }
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("lazy_sprite_index/v1");
+        hasher.update_str("lazy_sprite_index/v2");
         hasher.update_fixed(&layers.context_digest());
         hasher.update_u64(order.len() as u64);
         let key = hasher.finish();
         let order_len = order.len();
-        if let Some((text, entries, file_indices)) =
-            layers.cached_entry("gfx", "lazy_sprites", 1, key, |bytes, at| {
+        if let Some((clean_files, text, entries, file_indices)) =
+            layers.cached_entry("gfx", "lazy_sprites", 2, key, |bytes, at| {
                 decode_lazy_index(&bytes[at..], order_len)
             })
         {
@@ -1345,6 +1544,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 layers: layers.clone(),
                 tables: content_reader_script::current_tables(),
                 order: order.into_boxed_slice(),
+                clean_files,
                 text,
                 entries,
                 file_indices,
@@ -1361,14 +1561,15 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
         let cache_path = layers.cache_entry_path("gfx", "lazy_sprites");
         let (per_file, witnesses) = if cache_path.is_some() {
             let (scanned_res, witnesses) = layers.witnessed(|layers| {
-                layers.scan_paths(&order, scan_gfx_candidate_names_flat)
+                layers.scan_paths(&order, scan_gfx_file)
             });
             (scanned_res?, Some(witnesses))
         } else {
-            (layers.scan_paths(&order, scan_gfx_candidate_names_flat)?, None)
+            (layers.scan_paths(&order, scan_gfx_file)?, None)
         };
-        let total_slab: usize = per_file.iter().map(|(s, _)| s.len()).sum();
-        let total_spans: usize = per_file.iter().map(|(_, sp)| sp.len()).sum();
+        let total_slab: usize = per_file.iter().map(|(s, _, _)| s.len()).sum();
+        let total_spans: usize = per_file.iter().map(|(_, sp, _)| sp.len()).sum();
+        let mut clean_files = Vec::with_capacity(per_file.len());
         let mut raw_text = Vec::with_capacity(total_slab);
         let mut all: Vec<(u64, u64, u32, u32, u16)> = Vec::with_capacity(total_spans);
         let pack_u64 = |bytes: &[u8]| -> u64 {
@@ -1377,7 +1578,8 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             buf[..n].copy_from_slice(&bytes[..n]);
             u64::from_be_bytes(buf)
         };
-        for (file_idx, (slab, spans)) in per_file.into_iter().enumerate() {
+        for (file_idx, (slab, spans, clean)) in per_file.into_iter().enumerate() {
+            clean_files.push(clean);
             let f = file_idx as u16;
             let base = raw_text.len();
             let Ok(base32) = u32::try_from(base) else { break };
@@ -1437,6 +1639,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             layers: layers.clone(),
             tables: content_reader_script::current_tables(),
             order: order.into_boxed_slice(),
+            clean_files: clean_files.into_boxed_slice(),
             text: text.into_boxed_slice(),
             entries: entries.into_boxed_slice(),
             file_indices: file_indices.into_boxed_slice(),
@@ -1447,7 +1650,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
         if let (Some(cache_path), Some(witnesses)) = (cache_path, witnesses)
             && let Some(payload) = encode_lazy_index(&inner)
         {
-            content_reader_layers::disk_cache::write_witnessed(cache_path, 1, key, &witnesses, &payload);
+            content_reader_layers::disk_cache::write_witnessed(cache_path, 2, key, &witnesses, &payload);
         }
         Ok(SpriteSet {
             sprites: Declared::Lazy(Lazy(inner)),

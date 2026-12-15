@@ -960,36 +960,6 @@ impl CarriedView {
                 }
                 Ok(Some(out))
             }
-            CarriedViewBody::Table { columns: 2, keys, cells }
-                if keys.len() >= 4_096 && reader.inner.threads.spread(keys.len(), 4_096) =>
-            {
-                let len = keys.len();
-                let chunk_size = len.div_ceil(12).max(128);
-                let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
-                let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
-                    ranges
-                        .into_par_iter()
-                        .map(|range| {
-                            let mut local = Vec::with_capacity(range.len());
-                            for at in range {
-                                let row = &cells[at * 2..(at + 1) * 2];
-                                let Some((rank, bytes)) = extract(&row[rank_col], &row[bytes_col]) else { return Ok(None) };
-                                local.push(f(keys[at], rank, bytes)?);
-                            }
-                            Ok(Some(local))
-                        })
-                        .collect()
-                });
-                let mut out = Vec::with_capacity(len);
-                for part in parts {
-                    if let Some(v) = part? {
-                        out.extend(v);
-                    } else {
-                        return Ok(None);
-                    }
-                }
-                Ok(Some(out))
-            }
             _ => Ok(None),
         }
     }

@@ -1688,8 +1688,8 @@ impl RecordedIcons {
 
     fn sprite(&self, name: &str) -> Result<Option<Icon>, String> {
         self.base
-            .sprite(name)
-            .map(|found| found.map(|_| Icon::Sprite(name.to_owned())))
+            .sprite_declared(name)
+            .map(|found| found.then(|| Icon::Sprite(name.to_owned())))
     }
 
     fn full(&self) -> Result<&IconContent, String> {

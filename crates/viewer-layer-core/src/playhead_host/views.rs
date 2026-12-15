@@ -326,6 +326,44 @@ impl Columns {
     }
 
     pub fn remake(&mut self, table: TableId, columns: u64, previous: Option<SharedView>, since: Result<&[(u128, u64)], Whole>, from: Source<'_>, order: &mut Vec<(u128, u32)>) -> (TableView, view::Made, Make) {
+        if table == TableId::LexicalTokens
+            && columns == 1
+            && !from.2
+            && matches!(from.0.status(), Some(replay_columnar::manifest::Status::Complete))
+            && matches!(since, Err(Whole::Reset))
+        {
+            let mut candidate: Option<SharedView> = None;
+            let mut hold_prev: Option<SharedView> = None;
+            if let Some(prev) = previous {
+                if !prev.is_shared() && holds_rows(&prev) {
+                    candidate = Some(prev);
+                } else {
+                    if let Some(at) = self.spares.iter().position(|(spare, _)| !spare.is_shared() && holds_rows(spare)) {
+                        candidate = Some(self.spares.remove(at).0);
+                    }
+                    if holds_rows(&prev) {
+                        hold_prev = Some(prev);
+                    }
+                }
+            } else if let Some(at) = self.spares.iter().position(|(spare, _)| !spare.is_shared() && holds_rows(spare)) {
+                candidate = Some(self.spares.remove(at).0);
+            }
+            if let Some(prev) = hold_prev {
+                if self.spares.len() >= FRAMES_KEPT {
+                    self.spares.remove(0);
+                }
+                self.spares.push((prev, Vec::new()));
+            }
+            if let Some(held) = candidate
+                && let Ok(TableView::Complete(replay_data::rows::TableRows::LexicalTokens(mut rows))) = held.try_unwrap()
+            {
+                let mut made = view::Made::default();
+                if matches!(view::sync_lexical_tokens(from.0, &mut rows, &mut made), Ok(true)) {
+                    return (TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows)), made, Make::InPlace);
+                }
+            }
+            return self.whole(table, columns, Whole::Reset, from, order);
+        }
         let (previous, touched) = match (previous, since) {
             (Some(previous), Ok(touched)) if holds_rows(&previous) => (previous, touched),
             (previous, since) => {

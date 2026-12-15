@@ -37,6 +37,84 @@ pub struct Made {
     pub failure: Option<HeadFailureKind>,
 }
 
+pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows::LexicalTokenRow>, made: &mut Made) -> io::Result<bool> {
+    use replay_data::rows::LexicalTokenRow;
+    const MAX_DIRECT_TOKENS: usize = 262_144;
+    let mut max_key = 0usize;
+    let mut in_order = true;
+    let mut prev_key: Option<u128> = None;
+    for slot in mirror.rows() {
+        let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
+        if key >= MAX_DIRECT_TOKENS as u128 {
+            return Ok(false);
+        }
+        if let Some(prev) = prev_key
+            && key <= prev
+        {
+            in_order = false;
+        }
+        prev_key = Some(key);
+        let k = key as usize;
+        if k > max_key {
+            max_key = k;
+        }
+    }
+    let col0 = mirror.resolve(0);
+    let mut untold = 0u64;
+    let mut idx = 0usize;
+    let mut apply_one = |token: u32, slot: u32, previous: &mut Vec<LexicalTokenRow>| -> bool {
+        let bytes: &[u8] = match col0.bits(slot) {
+            Cell::Value(id) => match mirror.string(id as u32) {
+                Some(text) => text,
+                None => {
+                    untold += 1;
+                    &[]
+                }
+            },
+            _ => &[],
+        };
+        if idx < previous.len() {
+            if previous[idx].token != token {
+                return false;
+            }
+            if previous[idx].literal.as_slice() != bytes {
+                previous[idx].literal.clear();
+                previous[idx].literal.extend_from_slice(bytes);
+            }
+        } else {
+            previous.push(LexicalTokenRow { token, literal: bytes.to_vec() });
+        }
+        idx += 1;
+        true
+    };
+    if in_order {
+        for slot in mirror.rows() {
+            let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
+            if !apply_one(key as u32, slot, previous) {
+                return Ok(false);
+            }
+        }
+    } else {
+        let mut direct = vec![u32::MAX; max_key + 1];
+        for slot in mirror.rows() {
+            let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
+            direct[key as usize] = slot;
+        }
+        for (token, &slot) in direct.iter().enumerate() {
+            if slot == u32::MAX {
+                continue;
+            }
+            if !apply_one(token as u32, slot, previous) {
+                return Ok(false);
+            }
+        }
+    }
+    previous.truncate(idx);
+    made.rows = idx;
+    made.untold += untold;
+    Ok(true)
+}
+
 pub fn make(table: TableId, mirror: &Mirror, held: (&[Kind], u64), gap: bool, order: &mut Vec<(u128, u32)>) -> (TableView, Made) {
     make_of(table, mirror, held, gap, |_| true, order)
 }

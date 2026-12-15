@@ -2721,7 +2721,10 @@ impl<P: PlaybackProducts> MapSide<P> {
             let moved = self.export.moved().unwrap_or_default();
             let asked = self.ask_overlay_step(true, lay, moved);
             self.post_makers();
-            if !self.makers_home() || !asked || !self.join_overlay(Settling::Whole) {
+            if !self.makers_home() && !self.settle_makers()? {
+                return Ok(false);
+            }
+            if !asked || !self.join_overlay(Settling::Whole) {
                 return Ok(false);
             }
             if (!self.makers_home() || !self.head_products_reached(head)) && !self.settle_makers()? {

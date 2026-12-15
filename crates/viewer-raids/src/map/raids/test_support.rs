@@ -86,6 +86,7 @@ pub fn unnamed_assets() -> RaidAssets {
         template_names: Default::default(),
         glyph_keys: Default::default(),
         template_keys: Default::default(),
+        country_only_show: Default::default(),
         source_distances: Default::default(),
         regions: shared.regions,
         region_provinces: BTreeMap::new(),

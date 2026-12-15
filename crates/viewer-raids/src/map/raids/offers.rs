@@ -370,15 +370,17 @@ impl<'s, 'f> Sweep<'s, 'f> {
         });
         let levels = needs_levels.then(|| BuildingLevels::read(world));
         let scripted = &assets.trigger_content.triggers.scripted;
-        let country_only_show: Vec<bool> = assets
-            .catalog
-            .types
-            .iter()
-            .map(|kind| {
-                let mut visited = std::collections::HashSet::new();
-                !items_use_target_location(&kind.show_target, scripted, &mut visited)
-            })
-            .collect();
+        let country_only_show = assets.country_only_show.get_or_init(|| {
+            assets
+                .catalog
+                .types
+                .iter()
+                .map(|kind| {
+                    let mut visited = std::collections::HashSet::new();
+                    !items_use_target_location(&kind.show_target, scripted, &mut visited)
+                })
+                .collect()
+        });
         let mut unique_countries: BTreeSet<Option<u32>> = BTreeSet::new();
         for row in targets {
             if row.valid != 0
@@ -444,7 +446,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             by_province,
             state_kinds,
             leader_kinds,
-            country_only_show,
+            country_only_show: country_only_show.clone(),
             country_show,
             launcher: super::launch::Launcher::new(assets, world, ours, paths),
         });
