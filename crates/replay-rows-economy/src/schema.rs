@@ -248,7 +248,7 @@ value_struct!(SubunitAdjuster {
     movement: i64
 });
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct SubunitAdjusters {
     pub fixed: Vec<SubunitAdjuster>,
@@ -256,6 +256,11 @@ pub struct SubunitAdjusters {
 }
 impl SubunitAdjusters {
     pub const FIXED: usize = 5;
+}
+impl Default for SubunitAdjusters {
+    fn default() -> Self {
+        Self { fixed: vec![SubunitAdjuster::default(); Self::FIXED], terrain: Vec::new() }
+    }
 }
 value_struct!(SubunitAdjusters {
     fixed: Vec<SubunitAdjuster>,

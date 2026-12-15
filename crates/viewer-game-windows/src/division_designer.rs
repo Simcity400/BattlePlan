@@ -2411,7 +2411,7 @@ mod tests {
         let manpower = of(|source| matches!(source, DivisionSource::Manpower));
         let tooltip = manpower.tooltip.expect("the row carries the game's description");
         assert_eq!((manpower.value, tooltip.title.as_str()), (Ok(format!("11000{ICON}decrease_reversed_texticon ")), "Men the division needs"));
-        assert!(tooltip.body.is_some_and(|body| body.starts_with("Manpower: ")), "with the change under it");
+        assert!(tooltip.body.as_ref().is_some_and(|body| body.starts_with("Manpower:") && body.contains(&format!("{COLOR}R1000"))), "with the label and its red difference under it: {:?}", tooltip.body);
         let training = of(|source| matches!(source, DivisionSource::Training));
         assert_eq!((training.value, training.tooltip.and_then(|tooltip| tooltip.body)), (Ok("90".to_owned()), None), "an unedited row is the plain figure with its description");
     }

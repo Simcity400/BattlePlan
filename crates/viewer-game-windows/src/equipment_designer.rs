@@ -648,9 +648,13 @@ pub fn changed_stat_lines(original: &BTreeMap<usize, i64>, edited: &BTreeMap<usi
     let mut undecided = Vec::new();
     for index in game_stat_order(metadata.len()) {
         let Some(&(keyword, label, positive)) = metadata.get(index) else { continue };
-        let (Some(&now), Some(&then)) = (edited.get(&index), original.get(&index)) else {
-            undecided.push(keyword);
-            continue;
+        let (now, then) = match (edited.get(&index), original.get(&index)) {
+            (Some(&now), Some(&then)) => (now, then),
+            (None, None) => continue,
+            _ => {
+                undecided.push(keyword);
+                continue;
+            }
         };
         let change = now.wrapping_sub(then);
         if change == 0 {
@@ -1212,6 +1216,22 @@ fn made(
             data.archetype_key = base.to_owned();
         }
         if data.editing.edit.edited() {
+            if matches!(kind, DesignerKind::Upgrade(_)) {
+                let mut base = data.clone();
+                if let RecordedUpgrades::Available { entries, .. } = &mut base.upgrades {
+                    for (key, level) in entries.iter_mut() {
+                        if let Some(recorded) = base.editing.recorded_levels.get(&key.to_ascii_lowercase()) {
+                            *level = Some(*recorded);
+                        }
+                    }
+                }
+                let plain = Editing { edit: edit::Edit::default(), ..base.editing.clone() };
+                if apply_edit(&mut base, &plain, &inputs).is_ok()
+                    && let RecordedStats::Available { residuals, .. } = base.stats
+                {
+                    data.editing.original = residuals;
+                }
+            }
             let editing = data.editing.clone();
             if let Err(why) = role_equipment.as_ref().map(|_| ()).map_err(Clone::clone).and_then(|()| apply_edit(&mut data, &editing, &inputs)) {
                 data.stats = RecordedStats::Unavailable { reason: why.clone(), residuals: BTreeMap::new() };
