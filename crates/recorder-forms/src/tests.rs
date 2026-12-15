@@ -2435,7 +2435,7 @@ fn every_form_is_declared_once_and_every_live_one_is_registered() {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }
     let streams: BTreeSet<&str> = crate::decl::STREAMS.iter().map(|decl| decl.name).collect();
-    assert_eq!((crate::decl::STREAMS.len(), streams.len()), (18, 18), "the 18 streams are declared once each");
+    assert_eq!((crate::decl::STREAMS.len(), streams.len()), (19, 19), "the 19 streams are declared once each");
     for decl in crate::decl::STREAMS {
         let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered by any native crate", decl.name));
         assert!(!names.contains(&decl.name), "{} is declared among the forms and the streams", decl.name);
@@ -2697,7 +2697,7 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
     let stream = |name: &str| crate::decl::STREAMS.iter().any(|decl| decl.name == name);
     let mut reports = Vec::new();
     let mut failed = 0usize;
-    for (streams, title, of) in [(false, "PROOF", "50 folds"), (true, "STREAM PROOF", "19 streams")] {
+    for (streams, title, of) in [(false, "PROOF", "50 folds"), (true, "STREAM PROOF", "20 streams")] {
         let mut lines = Vec::new();
         let mut fails = 0usize;
         let mut held_by = 0usize;
