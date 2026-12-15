@@ -753,8 +753,8 @@ impl Traits {
 
     pub fn registered(layers: &ResolvedLayers) -> io::Result<Self> {
         layers
-            .retained_product("registered unit leader traits", 1, &[], |layers| {
-                layers.cached_content(
+            .retained_recorded_product("registered unit leader traits", 1, &[], |layers| {
+                layers.cached_recorded_content(
                     "combat",
                     "unit_leader_traits",
                     1,

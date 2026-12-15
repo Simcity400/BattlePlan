@@ -1950,14 +1950,28 @@ impl FormedRead {
                         }
                     }
                 }
-                if ctx.cache_mode == RawCacheMode::ProductionLines && !sample_indices.is_empty() {
+                if !sample_indices.is_empty() && matches!(name, "production.lines" | "production.produced-models" | "economy.licence-totals") {
                     let mut design_keys: Vec<NameKey> = Vec::with_capacity(sample_indices.len());
                     for &idx in &sample_indices {
                         if let Some(raw) = ordered[idx].4.as_deref()
                             && let Ok(decoded) = NameKey::of(raw)
-                            && let [design, _mio] = decoded.list()
                         {
-                            design_keys.push(design.clone());
+                            match name {
+                                "production.lines" => {
+                                    if let [design, _mio] = decoded.list() {
+                                        design_keys.push(design.clone());
+                                    }
+                                }
+                                "production.produced-models" => {
+                                    if let [design, _, ..] = decoded.list() {
+                                        design_keys.push(design.clone());
+                                    }
+                                }
+                                "economy.licence-totals" => {
+                                    design_keys.push(decoded);
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     dataset::designs::warm_design_keys(&ctx.facts.names, &ctx.facts.definitions, &design_keys);

@@ -82,11 +82,41 @@ fn trait_date(t: &Table, row: usize, date: usize, gain: usize) -> TextValue {
     Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(UNDATED)), TextValue::Known)
 }
 
-type Held<'a> = (HashMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)>, HashMap<&'a str, Art>);
+#[derive(Default)]
+struct FnvHasher(u64);
+
+impl std::hash::Hasher for FnvHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 { 0xcbf29ce484222325 } else { self.0 };
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FnvBuild;
+
+impl std::hash::BuildHasher for FnvBuild {
+    type Hasher = FnvHasher;
+    fn build_hasher(&self) -> Self::Hasher {
+        FnvHasher::default()
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, FnvBuild>;
+
+type Held<'a> = (FastMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)>, HashMap<&'a str, Art>);
 
 fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
     let [parent, name, art, date, gain] = *columns;
-    let mut by_parent: HashMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)> = HashMap::new();
+    let mut by_parent: FastMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)> = HashMap::with_hasher(FnvBuild);
     let mut skill_sprites: HashMap<&'a str, Art> = HashMap::new();
     let fallback_name = Text::new(NO_TRAITS_NAMED).expect("fixed text");
     for row in 0..t.len() {
@@ -117,7 +147,7 @@ fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
 }
 
 struct Battles<'a> {
-    career: Result<(&'a Table, [usize; 3], HashMap<&'a str, usize>), Reason>,
+    career: Result<(&'a Table, [usize; 3], FastMap<&'a str, usize>), Reason>,
 }
 
 impl<'a> Battles<'a> {
@@ -132,9 +162,12 @@ impl<'a> Battles<'a> {
                         .into_iter()
                         .collect::<Option<Vec<usize>>>()
                         .map(|at| {
-                            let mut pos = HashMap::with_capacity(t.len());
+                            let mut pos = HashMap::with_capacity_and_hasher((t.len() / 8).max(64), FnvBuild);
                             for (row, entry) in t.rows().iter().enumerate() {
-                                pos.insert(entry.key.as_str(), row);
+                                let key = entry.key.as_str();
+                                if !key.as_bytes().contains(&b'/') {
+                                    pos.insert(key, row);
+                                }
                             }
                             (t, [at[0], at[1], at[2]], pos)
                         })

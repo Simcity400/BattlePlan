@@ -7,7 +7,7 @@ use content_reader_focus::focus::{Database as FocusDatabase, StaticFocuses, Stat
 use content_reader_gfx::gfx::SpriteSet;
 use content_reader_key_names::characters::{Authored, Characters, PORTRAIT_ROLES, StaticAdvisor, StaticCharacters};
 use content_reader_key_names::equipment::Database as Equipment;
-use content_reader_key_names::unit_leader::Leaders;
+use content_reader_key_names::unit_leader::{Leaders, Traits as LeaderTraits};
 use content_reader_key_names::unit_leader::needs::SubUnitNeeds;
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::ResolvedContent;
@@ -297,6 +297,7 @@ pub struct Decoded {
     technologies: Loaded<Technologies>,
     defines: Loaded<Defines>,
     leaders: Loaded<Leaders<String>>,
+    leader_traits: Loaded<LeaderTraits>,
     decisions: Loaded<Decisions>,
     focuses: Loaded<StaticFocuses>,
     continuous_focuses: Loaded<StaticFocuses>,
@@ -1211,8 +1212,15 @@ impl Decoded {
         }
     }
 
+    fn leader_traits(&self, from: &dyn Holder) -> Result<&LeaderTraits, String> {
+        if let Some(Ok(leaders)) = self.leaders.get() {
+            return Ok(&leaders.traits);
+        }
+        self.read(from, &self.leader_traits, "unit leader traits", LeaderTraits::registered)
+    }
+
     pub fn leader_trait(&self, from: &dyn Holder, ordinal: u32) -> Result<Option<LeaderTrait>, String> {
-        let traits = &self.leaders(from)?.traits;
+        let traits = self.leader_traits(from)?;
         let Some(token) = traits.by_ordinal(ordinal) else { return Ok(None) };
         let sprite = traits.assignment_sprite(token).map_err(str::to_owned)?;
         Ok(Some(LeaderTrait { token: token.to_owned(), sprite }))
@@ -1260,7 +1268,7 @@ impl Decoded {
     }
 
     pub fn leader_trait_name_key(&self, from: &dyn Holder, token: &str, tag: &str) -> Result<Option<String>, String> {
-        let traits = &self.leaders(from)?.traits;
+        let traits = self.leader_traits(from)?;
         let localisation = from.localisation()?;
         traits.name_key(token, tag, |key| localisation.get(key).is_some()).map_err(str::to_owned)
     }

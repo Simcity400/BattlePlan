@@ -700,16 +700,76 @@ pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: O
 
 pub type Held = std::collections::BTreeMap<std::sync::Arc<str>, Shared>;
 
+struct FitCache {
+    kept: (Vec<usize>, Vec<usize>, Vec<usize>),
+    natural: std::collections::HashMap<(usize, bool, u8, u32), f32>,
+    desired: std::collections::HashMap<usize, f32>,
+    flag_names: std::collections::HashMap<usize, f32>,
+    whole_names: std::collections::HashMap<(usize, bool, u32), f32>,
+    least_names: std::collections::HashMap<usize, f32>,
+    compact: std::collections::HashMap<(usize, u8), f32>,
+}
+
+impl FitCache {
+    fn new(model: &TableModel, choices: &Choices) -> Self {
+        Self {
+            kept: kept(model, choices),
+            natural: std::collections::HashMap::new(),
+            desired: std::collections::HashMap::new(),
+            flag_names: std::collections::HashMap::new(),
+            whole_names: std::collections::HashMap::new(),
+            least_names: std::collections::HashMap::new(),
+            compact: std::collections::HashMap::new(),
+        }
+    }
+
+    fn measure_tag(m: Measure) -> u8 {
+        match m {
+            Measure::AtRest => 0,
+            Measure::Drawn => 1,
+            Measure::Least => 2,
+        }
+    }
+
+    fn natural_with(&mut self, model: &TableModel, c: usize, sorted: Option<usize>, named: bool, measure: Measure, lane: f32, cx: &Ctx<'_>) -> f32 {
+        let key = (c, named, Self::measure_tag(measure), lane.to_bits());
+        *self.natural.entry(key).or_insert_with(|| natural_with(model, c, sorted, named, measure, lane, cx))
+    }
+
+    fn desired_content(&mut self, model: &TableModel, c: usize, cx: &Ctx<'_>) -> f32 {
+        *self.desired.entry(c).or_insert_with(|| desired_content(model, c, cx))
+    }
+
+    fn flag_names_width(&mut self, model: &TableModel, c: usize, cx: &Ctx<'_>) -> f32 {
+        *self.flag_names.entry(c).or_insert_with(|| flag_names_width(model, c, cx))
+    }
+
+    fn whole_names_width(&mut self, model: &TableModel, c: usize, placed: &[usize], named: bool, lane: f32, cx: &Ctx<'_>) -> f32 {
+        let key = (c, named, lane.to_bits());
+        *self.whole_names.entry(key).or_insert_with(|| whole_names_width(model, c, placed, named, lane, cx))
+    }
+
+    fn least_name_width(&mut self, model: &TableModel, c: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
+        *self.least_names.entry(c).or_insert_with(|| least_name_width(model, c, placed, cx))
+    }
+
+    fn compact_width(&mut self, model: &TableModel, c: usize, sorted: Option<usize>, placed: &[usize], measure: Measure, cx: &Ctx<'_>) -> f32 {
+        let key = (c, Self::measure_tag(measure));
+        *self.compact.entry(key).or_insert_with(|| compact_width(model, c, sorted, placed, measure, cx))
+    }
+}
+
 pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, (placed, shown): (&[usize], &[usize]), (choices, held): (&Choices, &Held), cx: &Ctx<'_>) -> Fit {
+    let mut cache = FitCache::new(model, choices);
     let mut hide = Vec::new();
     loop {
-        let fit = fit_with(model, room, sorted, (placed, shown), (choices, held), &hide, cx);
+        let fit = fit_with(model, room, sorted, (placed, shown), (choices, held), &hide, &mut cache, cx);
         if fit.content <= fit.room + 0.5 || model.spec().narrow != NarrowMode::Hide {
             return fit;
         }
-        let (candidates, ..) = kept(model, choices);
+        let candidates = &cache.kept.0;
         let identity = candidates.first().copied();
-        let logged = logged_name(model, &candidates);
+        let logged = logged_name(model, candidates);
         let victim = fit
             .cols
             .iter()
@@ -744,9 +804,8 @@ fn logged_name(model: &TableModel, candidates: &[usize]) -> Option<usize> {
     model.spec().log.and_then(|_| candidates.iter().skip(1).copied().find(|&c| matches!(model.look(c).kind, Kind::Who | Kind::Text)))
 }
 
-fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted: Option<usize>, rows: (&[usize], &[usize]), (choices, held): (&Choices, &Held), hide: &[usize], cx: &Ctx<'_>) -> Fit {
-    let fit_in = |width: f32| fit_in(model, width, sorted, rows, (choices, held), hide, cx);
-    let base = fit_in(width);
+fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted: Option<usize>, rows: (&[usize], &[usize]), (choices, held): (&Choices, &Held), hide: &[usize], cache: &mut FitCache, cx: &Ctx<'_>) -> Fit {
+    let base = fit_in(model, width, sorted, rows, (choices, held), hide, cache, cx);
     if base.hidden.is_empty() || !model.spec().head || full <= 0.0 {
         return base;
     }
@@ -763,20 +822,20 @@ fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorte
     if model.spec().log.is_some() {
         return Fit { more_folded: true, ..base };
     }
-    let named = fit_in((width - full).max(0.0));
+    let named = fit_in(model, (width - full).max(0.0), sorted, rows, (choices, held), hide, cache, cx);
     let pad2 = cx.styles.table.cell_pad_x + cx.styles.table.cell_pad_x;
     let inner = |c: &Col| c.width - c.lead - c.trail;
     let starved = named.cols.iter().any(|c| {
         let look = model.look(c.column);
         let was = base.cols.iter().find(|b| b.column == c.column).map_or(0.0, inner);
-        let want = (desired_content(model, c.column, cx) + pad2).ceil();
+        let want = (cache.desired_content(model, c.column, cx) + pad2).ceil();
         look.kind.text_like() && (want.min(was) - inner(c)).round() > 0.0
     });
     let overflows = named.content > named.room;
     if named.hidden.len() == base.hidden.len() && (base.squeezed || !named.squeezed) && !starved && !overflows {
         return named;
     }
-    Fit { terse: true, ..fit_in((width - terse).max(0.0)) }
+    Fit { terse: true, ..fit_in(model, (width - terse).max(0.0), sorted, rows, (choices, held), hide, cache, cx) }
 }
 
 pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
@@ -811,11 +870,11 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
     (kept, idle, folded)
 }
 
-fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown): (&[usize], &[usize]), (choices, held): (&Choices, &Held), hide: &[usize], cx: &Ctx<'_>) -> Fit {
+fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown): (&[usize], &[usize]), (choices, held): (&Choices, &Held), hide: &[usize], cache: &mut FitCache, cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let (ranked, markers) = rank_width(model, choices, cx);
     let rank = std::cell::Cell::new(ranked);
-    let (mut candidates, idle, folded) = kept(model, choices);
+    let (mut candidates, idle, folded) = cache.kept.clone();
     let hide: Vec<usize> = hide.iter().copied().filter(|c| candidates.contains(c)).collect();
     candidates.retain(|c| !hide.contains(c));
     let identity = candidates.first().copied();
@@ -837,7 +896,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     let widths: Vec<(usize, f32)> = candidates
         .iter()
         .map(|&c| {
-            let fitted = natural_with(model, c, sorted, names(c), Measure::AtRest, lane(c), cx);
+            let fitted = cache.natural_with(model, c, sorted, names(c), Measure::AtRest, lane(c), cx);
             let w = match set(c) {
                 Some(w) if model.look(c).kind == Kind::Figure => w.max(fitted).max(widest_placed(model, c, placed, cx)),
                 Some(w) if model.look(c).kind.numeric() => w.max(fitted),
@@ -855,9 +914,9 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     let wish = ranked + edges + widths.iter().map(|&(c, w)| {
         let l = model.look(c);
         if l.grow && l.kind.text_like() && set(c).is_none() {
-            w.max((desired_content(model, c, cx) + pad2).ceil())
+            w.max((cache.desired_content(model, c, cx) + pad2).ceil())
         } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
-            w.max((flag_names_width(model, c, cx) + pad2).ceil())
+            w.max((cache.flag_names_width(model, c, cx) + pad2).ceil())
         } else {
             w
         }
@@ -865,12 +924,12 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     let mut shown = widths;
     let shrinks = |c: usize| model.look(c).kind.text_like() && set(c).is_none();
     if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
-        let whole: Vec<Option<f32>> = shown.iter().map(|&(c, _)| shrinks(c).then(|| whole_names_width(model, c, placed, names(c), lane(c), cx))).collect();
+        let whole: Vec<Option<f32>> = shown.iter().map(|&(c, _)| shrinks(c).then(|| cache.whole_names_width(model, c, placed, names(c), lane(c), cx))).collect();
         let over = total(&shown) - width;
         give_way(&mut shown, &whole, over);
         for (c, w) in &mut shown {
             if model.look(*c).kind.numeric() && set(*c).is_none() {
-                *w = w.min(natural_with(model, *c, sorted, names(*c), Measure::Drawn, lane(*c), cx));
+                *w = w.min(cache.natural_with(model, *c, sorted, names(*c), Measure::Drawn, lane(*c), cx));
             }
         }
     }
@@ -883,7 +942,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
                 break;
             }
             let (c, w) = &mut shown[i];
-            *w = w.min(compact_width(model, *c, sorted, placed, Measure::Drawn, cx));
+            *w = w.min(cache.compact_width(model, *c, sorted, placed, Measure::Drawn, cx));
             compacted.push(*c);
         }
     }
@@ -921,7 +980,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     hidden.extend(hide);
     for c in compacted.clone().into_iter().rev() {
         let Some(i) = shown.iter().position(|&(k, _)| k == c) else { continue };
-        let whole = natural_with(model, c, sorted, names(c), Measure::Drawn, lane(c), cx);
+        let whole = cache.natural_with(model, c, sorted, names(c), Measure::Drawn, lane(c), cx);
         if total(&shown) - shown[i].1 + whole <= width {
             shown[i].1 = whole;
             compacted.retain(|&k| k != c);
@@ -937,10 +996,10 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             .iter()
             .map(|&(c, _)| {
                 if worded(model, c) {
-                    return shrinks(c).then(|| whole_names_width(model, c, placed, true, lane(c), cx));
+                    return shrinks(c).then(|| cache.whole_names_width(model, c, placed, true, lane(c), cx));
                 }
                 let named = names(c) || model.look(c).kind != Kind::Who;
-                let name = if named { least_name_width(model, c, placed, cx) + lane(c) } else { 0.0 };
+                let name = if named { cache.least_name_width(model, c, placed, cx) + lane(c) } else { 0.0 };
                 shrinks(c).then_some(st.slim_width.max(name).max(least_head(model, c, sorted, cx)))
             })
             .collect();
@@ -955,9 +1014,9 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
                 if shrinks(c) || set(c).is_some() {
                     None
                 } else if compacted.contains(&c) {
-                    Some(compact_width(model, c, sorted, placed, Measure::Least, cx))
+                    Some(cache.compact_width(model, c, sorted, placed, Measure::Least, cx))
                 } else {
-                    Some(natural_with(model, c, sorted, names(c), Measure::Least, lane(c), cx))
+                    Some(cache.natural_with(model, c, sorted, names(c), Measure::Least, lane(c), cx))
                 }
             })
             .collect();
@@ -994,7 +1053,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         if total(&sized) > width {
             for (c, w) in &mut sized {
                 if Some(*c) == country && names(*c) && set(*c).is_none() {
-                    let flags = w.min(natural_with(model, *c, sorted, false, Measure::Least, lane(*c), cx));
+                    let flags = w.min(cache.natural_with(model, *c, sorted, false, Measure::Least, lane(*c), cx));
                     squeezed |= flags < *w;
                     *w = flags;
                     flags_only.push(*c);
@@ -1015,7 +1074,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             squeezed |= cut > 0.0;
         }
         if model.spec().log.is_some() && total(&sized) > width {
-            let words: Vec<Option<f32>> = sized.iter().map(|&(c, _)| worded(model, c).then(|| st.slim_width.max(least_name_width(model, c, placed, cx)).max(least_head(model, c, sorted, cx)))).collect();
+            let words: Vec<Option<f32>> = sized.iter().map(|&(c, _)| worded(model, c).then(|| st.slim_width.max(cache.least_name_width(model, c, placed, cx)).max(least_head(model, c, sorted, cx)))).collect();
             let over = total(&sized) - width;
             squeezed |= give_way(&mut sized, &words, over);
         }
@@ -1039,13 +1098,13 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             .map(|&(c, w)| {
                 let l = model.look(c);
                 if grows(c) && l.kind.text_like() {
-                    let want = desired_content(model, c, cx);
+                    let want = cache.desired_content(model, c, cx);
                     if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
                 } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
-                    let want = flag_names_width(model, c, cx);
+                    let want = cache.flag_names_width(model, c, cx);
                     if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
                 } else if l.kind == Kind::Who && names(c) && set(c).is_none() && !flags_only.contains(&c) {
-                    (whole_names_width(model, c, placed, true, lane(c), cx).ceil() - w).max(0.0)
+                    (cache.whole_names_width(model, c, placed, true, lane(c), cx).ceil() - w).max(0.0)
                 } else if wide && l.subject.is_some() && set(c).is_none() {
                     (subject_want(model, c, cx) - w).max(0.0)
                 } else {

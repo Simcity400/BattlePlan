@@ -4596,6 +4596,7 @@ dependencies = [
  "engine-heap",
  "job-priority",
  "miniz_oxide 0.8.9",
+ "rayon",
  "replay-identity",
  "replay-spool",
  "rmp-serde",
