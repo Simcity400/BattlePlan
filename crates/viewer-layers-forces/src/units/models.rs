@@ -350,6 +350,7 @@ impl Models {
     pub fn new(select: Arc<dyn Select>, views: &views::Views, learned: &[TableId]) -> Self {
         let tables = declared(learned);
         let reader = Arc::new(views.reader_at("unit_models", &tables.iter().copied().map(Need::every).collect::<Vec<Need>>(), views::Pace::Ready));
+        reader.set_lagging(true);
         reader.ready();
         let maker = timeline::maker("unit_models");
         let shared = Arc::new(Shared { held: Mutex::new(Held { tables, ..Held::default() }), done: Condvar::new() });

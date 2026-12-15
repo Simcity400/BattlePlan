@@ -132,21 +132,69 @@ fn table_columns() -> Vec<Column> {
         .collect()
 }
 
+#[derive(Clone, Copy, Default)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        self.write_u64(i as u64);
+        self.write_u64((i >> 64) as u64);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct KeyHash;
+
+impl std::hash::BuildHasher for KeyHash {
+    type Hasher = KeyHasher;
+    #[inline]
+    fn build_hasher(&self) -> KeyHasher {
+        KeyHasher(0)
+    }
+}
+
 #[derive(Default)]
 struct CustomisableKeys {
-    keys: HashSet<u128>,
-    counts: HashMap<u64, u32>,
+    keys: HashSet<u128, KeyHash>,
+    counts: HashMap<u64, u32, KeyHash>,
 }
 
 impl CustomisableKeys {
-    fn from_input(input: &In<'_>) -> Self {
-        let mut out = Self::default();
-        for (_, key) in input.rows() {
-            if out.keys.insert(key) {
-                *out.counts.entry((key >> 32) as u64).or_insert(0) += 1;
+    fn from_input(input: &In<'_>, variants_only: bool) -> Self {
+        let rows = input.rows();
+        if variants_only {
+            let mut counts: HashMap<u64, u32, KeyHash> =
+                HashMap::with_capacity_and_hasher(rows.len() / 4, KeyHash);
+            for (_, key) in rows {
+                counts.insert((key >> 32) as u64, 1);
+            }
+            return Self { keys: HashSet::with_hasher(KeyHash), counts };
+        }
+        let mut keys: HashSet<u128, KeyHash> =
+            HashSet::with_capacity_and_hasher(rows.len(), KeyHash);
+        let mut counts: HashMap<u64, u32, KeyHash> =
+            HashMap::with_capacity_and_hasher(rows.len() / 4, KeyHash);
+        for (_, key) in rows {
+            if keys.insert(key) {
+                *counts.entry((key >> 32) as u64).or_insert(0) += 1;
             }
         }
-        out
+        Self { keys, counts }
     }
 
     fn contains_variant(&self, variant: u64) -> bool {
@@ -412,8 +460,8 @@ impl EquipmentDesigns {
         let (modules, upgrades) = (at.input(MODULES), at.input(UPGRADES));
         match (modules.complete(), upgrades.complete()) {
             (true, true) => {
-                self.module_keys = CustomisableKeys::from_input(&modules);
-                self.upgrade_keys = CustomisableKeys::from_input(&upgrades);
+                self.module_keys = CustomisableKeys::from_input(&modules, at.fresh);
+                self.upgrade_keys = CustomisableKeys::from_input(&upgrades, at.fresh);
                 self.customised_err = None;
             }
             (false, _) => {
@@ -596,7 +644,7 @@ impl EquipmentDesigns {
                                 key_buf.clear();
                                 let _ = write!(&mut key_buf, "{}/{variant}", country.key.as_str());
                                 let row_key = RowKey::new(key_buf.as_str());
-                                let mut cells = Vec::with_capacity(14);
+                                let mut cells = Vec::with_capacity(16);
                                 cells.push(design.name_cell());
                                 cells.push(design.art_cell());
                                 cells.push(Cell::Text(equipment));
@@ -916,7 +964,10 @@ mod tests {
     fn moving_last_module_key_in_same_tick_preserves_customisable() {
         let variant = 5001u64;
         let key = (u128::from(variant) << 32) | 1;
-        let mut keys = CustomisableKeys { keys: HashSet::from([key]), counts: HashMap::from([(variant, 1)]) };
+        let mut keys = CustomisableKeys {
+            keys: [key].into_iter().collect(),
+            counts: [(variant, 1)].into_iter().collect(),
+        };
         let mut dirty = BTreeSet::new();
         // When a module row moves to a new physical slot, the same key appears in both deleted and touched.
         keys.apply_keys([key], [key], &mut dirty);

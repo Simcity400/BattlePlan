@@ -3718,7 +3718,7 @@ impl Viewer {
             .and_then(|side| viewer_playback::side::SideThread::new(side, wake))
             {
                 Ok(side) => {
-                    if self.rendered.is_some() {
+                    if self.rendered.is_some() && !self.chrome_hidden {
                         self.head_rows.open_clicks(side.views());
                     }
                     self.presented.reopened = true;
@@ -4761,7 +4761,7 @@ impl Viewer {
                     self.playhead_opened = false;
                 }
                 Ok(side) => {
-                    if self.rendered.is_some() {
+                    if self.rendered.is_some() && !self.chrome_hidden {
                         self.head_rows.open_clicks(side.views());
                     }
                     self.presented.reopened = true;
@@ -4901,6 +4901,7 @@ impl Viewer {
                     && self.rendered.is_none()
                     && !self.playing
                     && !self.scrubbing
+                    && self.exported.is_none()
                     && !matches!(at, crate::playhead_host::Head::Sample(_, true))
                     && (self.overlay_frame.is_none()
                         || (side.has_campaign_scripts()
@@ -6908,8 +6909,7 @@ impl Viewer {
             let map_hit = self.map_tooltip(document, tooltip_point, extent, ctx);
             self.combat_rows.end_frame();
             self.head_rows.end_frame(
-                self.rendered
-                    .is_some()
+                (self.rendered.is_some() && !self.chrome_hidden)
                     .then(|| head_rows::head(live_of(&self.playhead_map)))
                     .flatten(),
             );

@@ -69,7 +69,7 @@ fn city_class(health: Option<Option<i64>>, (damaged, destroyed): (i64, i64)) -> 
 
 const FULL_HEALTH: i64 = 100_000;
 
-pub trait Seen {
+pub trait Seen: Sync {
     fn ours(&self) -> u32;
     fn byte(&self, province: u32) -> Option<u8>;
 }
@@ -1232,19 +1232,83 @@ impl Buildings {
         let found = Found { tables: TABLES.map(|table| rows(mirrors.get(table))), columns, tokens_of: &self.tokens_of };
         let unreadable = std::cell::Cell::new(0u64);
         let (slots, gate_reads, chunks, scoped) = (&mut self.slots, &mut self.gate_reads, &mut self.chunks_changed, &mut self.scoped);
-        self.slot_dirty.settle(|id| {
-            match assets.slot_province(id) {
-                Some(province) => scoped.province(province),
-                None => scoped.unplaced(),
+        if self.slot_dirty.len() >= 512 {
+            let mut dirty_ids: Vec<u32> = Vec::with_capacity(self.slot_dirty.len());
+            self.slot_dirty.settle(|id| {
+                dirty_ids.push(id);
+                Ok(())
+            })?;
+            let workers = std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(8)
+                .min(dirty_ids.len() / 256)
+                .max(1);
+            if workers > 1 {
+                let chunk_len = dirty_ids.len().div_ceil(workers);
+                let found_ref = &found;
+                let gates_ref = &gates;
+                let results: Vec<(Vec<(u32, PreparedSlot, u8)>, u64)> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = dirty_ids
+                        .chunks(chunk_len)
+                        .map(|slice| {
+                            scope.spawn(move || {
+                                let local_unreadable = std::cell::Cell::new(0u64);
+                                let mut out = Vec::with_capacity(slice.len());
+                                for &id in slice {
+                                    let (slot, reads) = assets.slot_value(id, |key| found_ref.row(key, &local_unreadable), gates_ref);
+                                    out.push((id, slot, reads));
+                                }
+                                (out, local_unreadable.get())
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().map(|h| h.join().expect("buildings slot worker panicked")).collect()
+                });
+                let mut total_unreadable = unreadable.get();
+                for (part, part_unreadable) in results {
+                    total_unreadable += part_unreadable;
+                    for (id, slot, reads) in part {
+                        match assets.slot_province(id) {
+                            Some(province) => scoped.province(province),
+                            None => scoped.unplaced(),
+                        }
+                        if slots[id as usize] != slot {
+                            slots[id as usize] = slot;
+                            chunks.insert(id as usize / CHUNK);
+                        }
+                        gate_reads[id as usize] = reads;
+                    }
+                }
+                unreadable.set(total_unreadable);
+            } else {
+                for id in dirty_ids {
+                    match assets.slot_province(id) {
+                        Some(province) => scoped.province(province),
+                        None => scoped.unplaced(),
+                    }
+                    let (slot, reads) = assets.slot_value(id, |key| found.row(key, &unreadable), &gates);
+                    if slots[id as usize] != slot {
+                        slots[id as usize] = slot;
+                        chunks.insert(id as usize / CHUNK);
+                    }
+                    gate_reads[id as usize] = reads;
+                }
             }
-            let (slot, reads) = assets.slot_value(id, |key| found.row(key, &unreadable), &gates);
-            if slots[id as usize] != slot {
-                slots[id as usize] = slot;
-                chunks.insert(id as usize / CHUNK);
-            }
-            gate_reads[id as usize] = reads;
-            Ok(())
-        })?;
+        } else {
+            self.slot_dirty.settle(|id| {
+                match assets.slot_province(id) {
+                    Some(province) => scoped.province(province),
+                    None => scoped.unplaced(),
+                }
+                let (slot, reads) = assets.slot_value(id, |key| found.row(key, &unreadable), &gates);
+                if slots[id as usize] != slot {
+                    slots[id as usize] = slot;
+                    chunks.insert(id as usize / CHUNK);
+                }
+                gate_reads[id as usize] = reads;
+                Ok(())
+            })?;
+        }
         let ordinary = assets.ordinary_slots();
         let (slots, harbours, deployments, chunks, warned, scoped) = (&mut self.slots, &mut self.harbours, &self.deployments, &mut self.chunks_changed, &mut self.warned, &mut self.scoped);
         self.harbour_dirty.settle(|index| {

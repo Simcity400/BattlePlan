@@ -628,7 +628,11 @@ impl SideThread {
     pub fn export(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
         let mut held = lock(&self.shared.held);
         let result = held.side.export(ask);
-        if matches!(result, viewer_layer_core::playhead_host::fixed_turn::Exported::Ready(_)) {
+        if matches!(
+            result,
+            viewer_layer_core::playhead_host::fixed_turn::Exported::Ready(_)
+                | viewer_layer_core::playhead_host::fixed_turn::Exported::Waiting(_)
+        ) {
             self.products.on_screen = held.side.on_screen();
             self.products.composing = held.side.composing();
             self.products.applied = held.side.applied();
