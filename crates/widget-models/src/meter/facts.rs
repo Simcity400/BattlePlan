@@ -349,11 +349,10 @@ impl Facts<'_> {
     fn reading_rows(&self) -> Vec<TipRow> {
         let value = TipRow::of(self.value.label, self.value.text()).about(widget_data::tooltip::Of::field(FACT_VALUE));
         let max = self.max.text();
-        if self.figure == Figure::OfMax && !max.look.is_missing() && max.reason.is_none() {
+        if self.figure == Figure::OfMax && self.max.value().exact().is_some() {
             let of = |figure: String| format!("{figure} / {}", max.unabbreviated);
             let joined = match value.value {
                 TipValue::Figure(f) => TipValue::Figure(of(f)),
-                TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: of(figure), reason, bound },
                 other => other,
             };
             return vec![TipRow { value: joined, ..value }];
@@ -378,7 +377,6 @@ impl Facts<'_> {
             let value = match (&t.reached, row.value.clone()) {
                 (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
                 (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
-                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.clone(), bound: Bound::Partial },
                 (_, other) => other,
             };
             rows.push(TipRow { value, ..row });
@@ -395,7 +393,7 @@ impl Facts<'_> {
 
 fn text_row(label: &str, n: &TextValue) -> TipRow {
     TipRow::new(label, match n.text() {
-        Some(text) if matches!(n, TextValue::Known(_)) => TipValue::Text(text.as_str().to_owned()),
+        Some(text) => TipValue::Text(text.as_str().to_owned()),
         _ => TipValue::of(&text_of(n, label)),
     })
 }

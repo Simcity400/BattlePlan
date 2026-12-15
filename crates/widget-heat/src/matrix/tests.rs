@@ -44,7 +44,7 @@ fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
     assert_eq!(shown(&d.layout, "GER", "FRA"), Some(Shown::Missing));
     assert_eq!(shown(&d.layout, "GER", "ENG"), Some(Shown::Exact), "a word cell is a known state");
     let tip = crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("FRA"))).unwrap();
-    assert_eq!(tip.rows[0].value, TipValue::NotRecorded("Opinions not recorded".into()));
+    assert_eq!(tip.rows[0].value, TipValue::NotRecorded);
     assert_eq!(tip.title, "German Reich → France");
     let words = crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("ENG"))).unwrap();
     assert_eq!(words.rows[0].value, TipValue::Text("No relation".into()));
@@ -1131,11 +1131,11 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
     assert_eq!(full.title, "GER \u{2192} ENG");
     assert_eq!((full.rows[0].label.as_str(), &full.rows[0].value), ("GER \u{2192} ENG", &TipValue::Figure("2".into())), "the cell's own value leads under its pair: {:?}", full.rows);
     assert!(full.rows.iter().any(|r| r.label == "Operatives" && r.value == TipValue::Text("Hans, Greta".into())), "{:?}", full.rows);
-    assert!(full.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded(_))), "an unread fact is a dash: {:?}", full.rows);
+    assert!(full.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded)), "an unread fact is a dash: {:?}", full.rows);
     let empty = tip("FRA", "ENG").rows;
     assert!(matches!(&empty[..], [r] if r.label == "FRA \u{2192} ENG" && r.value == TipValue::Text(crate::matrix::facts::NONE.into())), "a pair known to hold none says None under its directed pair and nothing else: {empty:?}");
     let apart = tip("FRA", "GER").rows;
-    assert!(matches!(&apart[..], [r] if r.value == TipValue::NotApplicable(reason("Not at war with each other"))), "a pair the reading does not apply to says so with its reason, never that nothing was recorded: {apart:?}");
+    assert!(matches!(&apart[..], [r] if r.value == TipValue::NotApplicable), "a pair the reading does not apply to says so with its reason, never that nothing was recorded: {apart:?}");
     let spoken = |row: &str, column: &str| crate::matrix::facts::cell(&m, m.rows.position(&RowKey::from(row)).unwrap(), column).spoken();
     assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE.to_owned(), String::new()), "and speech says None for the one and nothing for the other");
     assert!(crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("GER"))).is_none(), "a country's cell with itself has nothing to add, so it shows no card");

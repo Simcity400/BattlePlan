@@ -688,7 +688,7 @@ fn hover_reads_exact_recorded_values_and_a_lower_bound_as_its_figure_and_a_plus(
     assert_eq!(shared.hour, Some(H1936), "readings that share an hour date the heading with it");
     assert!(shared.rows.iter().all(|r| shared.row_hour(r).is_none()), "and no row repeats it: {:?}", shared.rows);
     let gap = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 45)).unwrap();
-    assert_eq!(gap.rows[1].value, TipValue::NotRecorded("Country unread".into()), "a reading not recorded sorts after every value");
+    assert_eq!(gap.rows[1].value, TipValue::NotRecorded, "a reading not recorded sorts after every value");
     let points = d.scene.semantics().into_iter().filter(|n| n.role == Role::Point).count();
     assert_eq!(points, 1);
 }
@@ -3397,7 +3397,7 @@ fn row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> TipValue {
 
 fn exact_text(row: &widget_core::TipRow) -> String {
     match &row.value {
-        TipValue::Figure(t) | TipValue::Partial { figure: t, .. } => t.clone(),
+        TipValue::Figure(t) => t.clone(),
         other => panic!("not a value: {other:?}"),
     }
 }
@@ -3486,7 +3486,7 @@ fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive(
     let unread = hovered.read(at, Err(reason("The collector was not attached at this hour.")));
     let d = draw(&kit, &m, None, &unread, 800.0, 320.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
-    assert_eq!(value(&tip, "Italy"), Some(TipValue::NotRecorded(reason("The collector was not attached at this hour."))), "an unrecorded hour says so with its reason: {tip:?}");
+    assert_eq!(value(&tip, "Italy"), Some(TipValue::NotRecorded), "an unrecorded hour says so with its reason: {tip:?}");
 
     let exact = ChartState { hover: Some(H1936 + 127), ..ChartState::default() };
     assert_eq!(exact.wanted(&parted(false)), None, "a chart that holds every hour asks for nothing");
@@ -3509,8 +3509,8 @@ fn a_stacked_hover_over_a_summarised_column_says_its_summary_and_a_layer_with_no
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
     let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
     assert_eq!(row("Infantry Battalions").value, TipValue::Figure("20".into()), "a layer the column holds says its summary: {tip:?}");
-    assert!(matches!(row("Mobile Battalions").value, TipValue::NotRecorded(_)), "a layer whose summary holds no reading is not recorded, never being read: {tip:?}");
-    assert!(matches!(row(crate::family::TOTAL).value, TipValue::NotRecorded(_)), "and the total it cannot sum is not known: {tip:?}");
+    assert!(matches!(row("Mobile Battalions").value, TipValue::NotRecorded), "a layer whose summary holds no reading is not recorded, never being read: {tip:?}");
+    assert!(matches!(row(crate::family::TOTAL).value, TipValue::NotRecorded), "and the total it cannot sum is not known: {tip:?}");
 
     let mut r = TimeChartBuilder::stacked(at, at, "Line Battalions", Format::Integer);
     r.line("inf", who("Infantry Battalions", 0)).reading(at, known(20));
@@ -3518,7 +3518,7 @@ fn a_stacked_hover_over_a_summarised_column_says_its_summary_and_a_layer_with_no
     let d = draw(&kit, &m, None, &arrived, 800.0, 320.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
     let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
-    assert!(matches!(row("Mobile Battalions").value, TipValue::NotApplicable(_)) && row("Mobile Battalions").hour.is_none(), "a layer the hour's read does not hold has nothing then, with no stray date: {tip:?}");
+    assert!(matches!(row("Mobile Battalions").value, TipValue::NotApplicable) && row("Mobile Battalions").hour.is_none(), "a layer the hour's read does not hold has nothing then, with no stray date: {tip:?}");
     assert_eq!(row(crate::family::TOTAL).value, TipValue::Figure("20".into()), "and the total is the read's own sum: {tip:?}");
 }
 
@@ -3699,8 +3699,8 @@ fn a_listed_country_with_a_missing_score_is_not_absent_where_recorded() {
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
     let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 2)).unwrap();
     let row = |name: &str| tip.rows.iter().find(|r| r.label == name).map(|r| r.value.clone()).unwrap();
-    assert!(matches!(row("Country 7"), TipValue::NotRecorded(ref t) if t != crate::family::PARTLY_ABSENT && !t.starts_with("Absent")), "a listed country with a missing score is never called absent: {:?}", row("Country 7"));
-    assert_eq!(row("Country 9"), TipValue::NotRecorded(crate::family::PARTLY_ABSENT.into()), "an omitted country is absent where recorded");
+    assert!(matches!(row("Country 7"), TipValue::NotRecorded), "a listed country with a missing score is never called absent: {:?}", row("Country 7"));
+    assert_eq!(row("Country 9"), TipValue::NotRecorded, "an omitted country is absent where recorded");
 }
 
 #[test]
@@ -3715,7 +3715,7 @@ fn a_coverage_only_blindness_suppresses_the_head_and_end_label() {
     assert_eq!(d.layout.lines[0].head, None, "a dark playhead draws no head dot");
     assert!(d.layout.labels.iter().all(|e| e.key.as_str() != "A"), "and no end label with a carried value");
     let legend = crate::family::tooltip(&m, &d.layout, &ChartTarget::Legend(RowKey::from("A"))).unwrap();
-    assert!(matches!(&legend.rows[0].value, TipValue::NotRecorded(t) if t.contains("the score input was not read")), "the legend's last reading is the blindness: {:?}", legend.rows[0].value);
+    assert!(matches!(&legend.rows[0].value, TipValue::NotRecorded), "the legend's last reading is the blindness: {:?}", legend.rows[0].value);
 }
 
 #[test]

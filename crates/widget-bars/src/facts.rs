@@ -6,7 +6,7 @@ use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
-use widget_core::{Bound, Fact, Fixed, Format, Formatted, Look, Share, Shown, Text, TextValue, Value};
+use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, Text, TextValue, Value};
 
 use crate::layout::{Cols, Side, cell, name_of, unrecorded};
 use crate::model::{BarsModel, BarsSpec, Form};
@@ -84,7 +84,7 @@ pub fn text_of(t: &TextValue) -> Formatted {
 }
 
 fn tip_text(f: Formatted, printed: String) -> TipValue {
-    if matches!(f.look, Look::Figure | Look::Zero) && f.reason.is_none() { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), unabbreviated: printed.clone(), drawn: printed, ..f }) }
+    if matches!(f.look, Look::Figure | Look::Zero) { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), unabbreviated: printed.clone(), drawn: printed, ..f }) }
 }
 
 pub fn tween_to<'a>(model: &BarsModel, next: Option<&'a BarsModel>) -> Option<&'a BarsModel> {
@@ -145,7 +145,7 @@ impl Said<'_> {
 
     fn tip(&self) -> Option<TipValue> {
         let printed = self.printed()?;
-        let worst = self.items().map(text_of).max_by_key(|f| (Shown::of(f.look), f.reason.is_some()))?;
+        let worst = self.items().map(text_of).max_by_key(|f| Shown::of(f.look))?;
         Some(tip_text(worst, printed))
     }
 }
@@ -274,11 +274,7 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
             let share = s.text();
             let percent = p.count.format().is_percent();
             let figure = if percent { share.unabbreviated.clone() } else { count.unabbreviated.clone() };
-            let value = match count.reason.as_ref().or(share.reason.as_ref()) {
-                Some(reason) => TipValue::Partial { figure, reason: reason.clone(), bound: Bound::Partial },
-                None => TipValue::Figure(figure),
-            };
-            let row = TipRow::new(p.count.label, value);
+            let row = TipRow::new(p.count.label, TipValue::Figure(figure));
             let row = if percent { row.about(fact(SHARE).part(p.key.clone())) } else { row.about(fact(PART).part(p.key.clone())).aside(fact(SHARE).part(p.key.clone()), share.unabbreviated.clone()) };
             rows.push(dress(row));
         }
@@ -385,7 +381,7 @@ impl Facts<'_> {
             }
             Shape::Shares { whole, parts } => {
                 rows.push(row_of(whole, WHOLE));
-                let mut held: Vec<&Part<'_>> = parts.iter().filter(|p| p.count.text().look != Look::Zero || p.share.as_ref().is_some_and(|s| s.text().reason.is_some())).collect();
+                let mut held: Vec<&Part<'_>> = parts.iter().filter(|p| p.count.text().look != Look::Zero || p.share.as_ref().is_some_and(|s| s.value().reason().is_some())).collect();
                 held.sort_by(|a, b| b.count.amount().unwrap_or(f64::NEG_INFINITY).total_cmp(&a.count.amount().unwrap_or(f64::NEG_INFINITY)));
                 for p in held {
                     part_rows(p, &mut rows);
@@ -395,10 +391,9 @@ impl Facts<'_> {
                 rows.extend([(About::Side(Side::Left), tip_row(left).about(fact(LEFT))), (About::Side(Side::Right), tip_row(right).about(fact(RIGHT)))]);
                 if let Some((r, decimals)) = ratio {
                     let value = match r {
-                        Ratio::Of(_) => TipValue::Figure(r.text(*decimals)),
-                        Ratio::Bounded(_, why) => TipValue::Partial { figure: r.text(*decimals), reason: why.clone(), bound: Bound::Partial },
-                        Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
-                        Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
+                        Ratio::Of(_) | Ratio::Bounded(..) => TipValue::Figure(r.text(*decimals)),
+                        Ratio::Undivided => TipValue::NotApplicable,
+                        Ratio::Unknown(_) => TipValue::NotRecorded,
                     };
                     rows.push((About::Row, TipRow::new(ratio::named(left.label, right.label), value).about(fact(RATIO))));
                 }

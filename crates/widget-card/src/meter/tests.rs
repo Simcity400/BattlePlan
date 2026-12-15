@@ -420,7 +420,7 @@ fn autonomy_keeps_the_product_order_and_lists_an_unread_subject_as_missing() {
     assert_eq!(placed(&d.layout, "RAJ").row.spoken.printed, "97%");
     assert_eq!(shown_as(&m, &d.layout, "SLO", "value"), Some(Shown::Missing), "an unread subject is listed and marked, not drawn as zero");
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("SLO"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Within Level" && matches!(&r.value, TipValue::NotRecorded(why) if why == "Autonomy is not recorded at this hour")), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Within Level" && matches!(&r.value, TipValue::NotRecorded)), "{:?}", tip.rows);
     let full = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("RAJ"))).unwrap();
     assert!(full.rows.iter().any(|r| r.label == "Within Level") && !full.rows.iter().any(|r| r.label == "Next level"), "a share of a whole track says no 100% ceiling beside it: {:?}", full.rows);
     let ceiling = crate::meter::tooltip(&one(known(30), known(80)), &draw(&kit, &one(known(30), known(80)), 480.0, 120.0).layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
@@ -1119,8 +1119,8 @@ fn pending_extent_stays_pending() {
     let said = &placed(&d.layout, "r").row.spoken.spoken;
     assert!(said.contains("Loading") && !said.contains("Loading hour 12") && !said.contains("Not Recorded"), "pending, said without its reason and never as missing: {said}");
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Fill" && r.value == TipValue::Pending("Loading hour 12".into())), "{:?}", tip.rows);
-    assert!(!tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Fill" && r.value == TipValue::Pending), "{:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded)), "{:?}", tip.rows);
     use widget_core::value::ValueKind as K;
     let cases = [
         (known(25), loading.clone(), K::Pending),

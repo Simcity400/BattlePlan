@@ -144,7 +144,6 @@ impl Family for Bars {
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
         let spec = &model.spec.0;
         let list = spec.caption.as_ref().filter(|_| layout.caption.is_some()).map(|c| Drawn { subject: Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) });
-        let info = layout.info.as_ref().map(|_| Drawn { subject: Arc::from(""), fact: "information".into(), shown: widget_core::Shown::Exact });
         layout
             .visible
             .iter()
@@ -156,7 +155,6 @@ impl Family for Bars {
                 })
             })
             .chain(list)
-            .chain(info)
             .collect()
     }
 }
@@ -275,7 +273,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         && !rows.iter().any(|r| r.strong)
         && let Some((_, label)) = placed.and_then(|p| p.entering.iter().find(|(k, _)| k == part))
     {
-        rows.push(TipRow::new(&**label, TipValue::NotRecorded("Not in this reading yet".into())).strong());
+        rows.push(TipRow::new(&**label, TipValue::NotRecorded).strong());
     }
     rows.extend(facts::fact_rows(t, i));
     let name = match (&facts.shape, target) {
@@ -287,8 +285,8 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     {
         rows.insert(0, facts::status_row(&t.columns()[k].label, status));
     }
-    if let Some(TextValue::Pending(reason)) = name {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+    if let Some(TextValue::Pending(_)) = name {
+        rows.insert(0, TipRow::new("Name", TipValue::Pending));
     }
     let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
     let flag = |art| cell(t, i, art).art().filter(|a| a.is_flag());

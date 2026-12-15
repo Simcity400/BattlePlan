@@ -5,7 +5,7 @@ use widget_core::date::format_hour_span;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::{Cell, RowKey};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::value::Reason;
+
 use widget_core::{Button, Ctx, Drawn, Family, Input, Intent, Out, Previous, Rows, Shown, TextValue};
 
 use crate::lanes::facts;
@@ -239,7 +239,6 @@ fn scored(value: TipValue, score: Option<&Score>) -> TipValue {
     match value {
         TipValue::Figure(f) => TipValue::Text(format!("{f}{sep}{pair}")),
         TipValue::Text(t) => TipValue::Text(crate::lanes::scores::state_and_share(&t, score).unwrap_or_else(|| format!("{t}{sep}{pair}"))),
-        TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("{figure}{sep}{pair}"), reason, bound },
         other => other,
     }
 }
@@ -314,11 +313,11 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         LaneTarget::Lane(_) | LaneTarget::Readout(_) => vec![reading_at(model, layout, lane, model.hour, label, None)],
         LaneTarget::Remove(_) | LaneTarget::Legend(_) => return None,
     };
-    if let Some(TextValue::Pending(reason)) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+    if let Some(TextValue::Pending(_)) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
+        rows.insert(0, TipRow::new("Name", TipValue::Pending));
     }
-    if let Some(TextValue::Partial { reason, .. }) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
-        rows.insert(0, TipRow::new("Name", TipValue::NotRecorded(Reason::from(reason.as_str()))));
+    if let Some(TextValue::Partial { .. }) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
+        rows.insert(0, TipRow::new("Name", TipValue::NotRecorded));
     }
     let anchor = layout.lane_rect(model, lane).unwrap_or(layout.geo.body);
     let named = layout.visible.iter().find(|placed| &placed.key == lane).and_then(|placed| placed.name.as_ref()).is_some_and(|(.., text, _)| !text.truncated && !text.glyphs.is_empty());

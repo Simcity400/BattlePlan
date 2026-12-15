@@ -983,9 +983,9 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::App,
             args: act(vec![TARGET, ROLE, WITHIN]),
             actions: &[],
-            result: || settled(vec![("target", any()), ("tooltip", opt(obj(&[("title", s()), ("rows", arr(obj(&[("label", s()), ("value", any())])))])))]),
+            result: || settled(vec![("target", any()), ("tooltip", opt(obj(&[("title", s()), ("rows", arr(obj(&[("label", s()), ("value", s())])))])))]),
             errors: errors!(UI_ERRORS, SESSION_ERRORS),
-            notes: "A widget's hover card comes back in full with typed values; a control has no card, and its accessible name and value (from `app ui`) say what it is.",
+            notes: "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is.",
             example: "app hover \"Manpower\" --role chart",
         },
         Command {

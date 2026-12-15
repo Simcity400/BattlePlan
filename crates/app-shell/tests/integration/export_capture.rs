@@ -812,7 +812,7 @@ fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_
             playing: false,
             clock: Default::default(),
         }));
-        let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded("not named".into()))];
+        let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded)];
         host.adopt(details.top().unwrap().id, Arc::new(widget_core::Tooltip::new(format!("{subject} partners"), Some(12), rows, Rect::new(0.0, 0.0, 1.0, 1.0))));
     }
     let styles = scene_style::FamilyStyles::at(Scale::ONE);

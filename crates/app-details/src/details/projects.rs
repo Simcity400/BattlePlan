@@ -9,7 +9,7 @@ use widget_data::date::format_date_time;
 use widget_data::format::{MAX_DISPLAY_DECIMALS, RationalOptions, format_rational, format_rational_nearest};
 use widget_data::model::{Cell, RowKey};
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
-use widget_data::{Reason, TextValue};
+use widget_data::TextValue;
 
 use super::Spec;
 use super::game_text::{Described, ProjectAt, Text};
@@ -110,12 +110,9 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
     })
 }
 
-fn why(text: &str) -> Reason {
-    dataset::rows::reason(text)
-}
-
 fn dash(reason: &str) -> TipValue {
-    TipValue::NotRecorded(why(reason))
+    widget_data::missing::met(reason, None, None);
+    TipValue::NotRecorded
 }
 
 fn text(value: impl Into<String>) -> TipValue {
@@ -171,7 +168,6 @@ fn option_label(names: &dataset::Names, option: &content_reader_military::specia
 fn plain(value: &TipValue) -> String {
     match value {
         TipValue::Text(text) | TipValue::Figure(text) => text.clone(),
-        TipValue::Partial { figure, .. } => figure.clone(),
         _ => widget_data::missing::BLANK_VALUE.to_owned(),
     }
 }

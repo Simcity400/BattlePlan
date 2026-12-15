@@ -561,12 +561,9 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             .tip_rows(focus, &title, whole && unit.is_none())
             .into_iter()
             .map(|tip| tip.unit(unit))
-            .filter(|tip| !(unsaid && matches!(tip.value, TipValue::NotApplicable(_))))
+            .filter(|tip| !(unsaid && matches!(tip.value, TipValue::NotApplicable)))
             .filter(|tip| !shown_whole || !tip.value.is_missing());
-        listed.extend(tips.map(|tip| {
-            let part = shown_whole && matches!(tip.value, TipValue::Partial { .. });
-            tip.seen(part)
-        }));
+        listed.extend(tips.map(|tip| tip.seen(false)));
     }
     rows.extend(listed.into_iter().map(|row| {
         let dated = seen.dated(&row);
@@ -602,7 +599,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
 
 fn list_row(cell: &facts::CellFacts<'_>) -> Option<TipRow> {
     let facts::Shape::List(list) = &cell.shape else { return None };
-    if list.items.iter().any(|item| item.text().reason.is_some() || item.text().look.is_missing()) {
+    if list.items.iter().any(|item| item.partial() || item.text().look.is_missing()) {
         return None;
     }
     let names: Vec<String> = list.items.iter().map(|item| item.text().unabbreviated.clone()).filter(|name| !name.is_empty()).collect();

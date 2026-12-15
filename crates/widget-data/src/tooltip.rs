@@ -5,7 +5,6 @@ use scene_marks::Rect;
 use crate::art::Art;
 use crate::format::{Formatted, Look};
 use crate::model::Paint;
-use crate::value::{Bound, NO_VALUE, Reason};
 
 pub fn more(count: usize) -> String {
     format!("+{count} More")
@@ -179,7 +178,7 @@ impl Seen {
 
     pub fn shows_row(&self, row: &TipRow) -> bool {
         let Some(of) = &row.of else { return false };
-        row.figure().is_some_and(|value| self.has(of, value)) || row.least.as_deref().is_some_and(|value| self.has(of, value))
+        row.figure().is_some_and(|value| self.has(of, value))
     }
 }
 
@@ -249,10 +248,9 @@ pub enum Tone {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TipValue {
     Figure(String),
-    Partial { figure: String, reason: Reason, bound: Bound },
-    NotRecorded(Reason),
-    NotApplicable(Reason),
-    Pending(Reason),
+    NotRecorded,
+    NotApplicable,
+    Pending,
     Text(String),
     List(Listed),
     Pair(Pair),
@@ -260,18 +258,17 @@ pub enum TipValue {
 
 impl TipValue {
     pub fn of(formatted: &Formatted) -> TipValue {
-        let reason = || formatted.reason.clone().unwrap_or_else(|| Reason::label(NO_VALUE).expect("a fixed label"));
         match formatted.look {
             Look::Figure | Look::Zero => TipValue::Figure(formatted.unabbreviated.clone()),
-            Look::NotRecorded => TipValue::NotRecorded(reason()),
-            Look::NotApplicable => TipValue::NotApplicable(reason()),
-            Look::Pending => TipValue::Pending(reason()),
+            Look::NotRecorded => TipValue::NotRecorded,
+            Look::NotApplicable => TipValue::NotApplicable,
+            Look::Pending => TipValue::Pending,
         }
     }
 
     pub fn unit(mut self, unit: Option<&str>) -> TipValue {
         let Some(unit) = unit.filter(|u| !u.is_empty()) else { return self };
-        if let TipValue::Figure(figure) | TipValue::Partial { figure, .. } = &mut self
+        if let TipValue::Figure(figure) = &mut self
             && !figure.strip_suffix(unit).is_some_and(|before| unit == "%" || before.ends_with(char::is_whitespace))
         {
             figure.push(' ');
@@ -282,17 +279,16 @@ impl TipValue {
 
     pub fn printed(&self) -> (String, bool) {
         match self {
-            TipValue::Figure(text) | TipValue::Text(text) | TipValue::Partial { figure: text, .. } => (text.clone(), false),
+            TipValue::Figure(text) | TipValue::Text(text) => (text.clone(), false),
             TipValue::List(list) => (list.words(), false),
             TipValue::Pair(pair) => (pair.words(), false),
-            TipValue::NotApplicable(_) => (crate::missing::BLANK_VALUE.to_owned(), true),
-            TipValue::NotRecorded(_) => (crate::missing::BLANK_VALUE.to_owned(), true),
-            TipValue::Pending(_) => (crate::missing::BUSY.to_owned(), true),
+            TipValue::NotApplicable | TipValue::NotRecorded => (crate::missing::BLANK_VALUE.to_owned(), true),
+            TipValue::Pending => (crate::missing::BUSY.to_owned(), true),
         }
     }
 
     pub fn is_missing(&self) -> bool {
-        matches!(self, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_))
+        matches!(self, TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending)
     }
 }
 
@@ -331,7 +327,6 @@ pub struct TipRow {
     pub art: Option<Art>,
     pub pair_art: Option<Art>,
     pub pair: Option<Pair>,
-    pub least: Option<String>,
     pub tone: Tone,
     pub hour: Option<i32>,
     pub indent: bool,
@@ -345,7 +340,7 @@ pub struct TipRow {
 
 impl TipRow {
     pub fn new(label: impl Into<String>, value: TipValue) -> Self {
-        Self { label: label.into(), value, swatch: None, art: None, pair_art: None, pair: None, least: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None }
+        Self { label: label.into(), value, swatch: None, art: None, pair_art: None, pair: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None }
     }
 
     pub fn about(self, of: Of) -> Self {
@@ -362,10 +357,8 @@ impl TipRow {
 
     fn with_aside(self) -> Self {
         let Some((_, aside)) = &self.aside else { return self };
-        let joined = |figure: &str| format!("{figure} ({aside})");
         let value = match &self.value {
-            TipValue::Figure(figure) => TipValue::Figure(joined(figure)),
-            TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: joined(figure), reason: reason.clone(), bound: *bound },
+            TipValue::Figure(figure) => TipValue::Figure(format!("{figure} ({aside})")),
             other => other.clone(),
         };
         Self { value, aside: None, ..self }
@@ -381,8 +374,7 @@ impl TipRow {
 
     pub fn of(label: impl Into<String>, formatted: &Formatted) -> Self {
         let value = TipValue::of(formatted);
-        let least = matches!(value, TipValue::Partial { bound: Bound::AtLeast, .. }).then(|| formatted.unabbreviated.clone());
-        Self { least, ..Self::new(label, value) }
+        Self::new(label, value)
     }
 
     pub fn unit(self, unit: Option<&str>) -> Self {
@@ -411,8 +403,8 @@ impl TipRow {
 
     fn figure(&self) -> Option<&str> {
         match &self.value {
-            TipValue::Figure(text) | TipValue::Text(text) | TipValue::Partial { figure: text, .. } => Some(text),
-            TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) | TipValue::List(_) | TipValue::Pair(_) => None,
+            TipValue::Figure(text) | TipValue::Text(text) => Some(text),
+            TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending | TipValue::List(_) | TipValue::Pair(_) => None,
         }
     }
 
@@ -521,7 +513,7 @@ impl Tooltip {
         let mut lines: Vec<TipRow> = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
             let row = row.clone().with_aside();
-            let blank = matches!(row.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_));
+            let blank = matches!(row.value, TipValue::NotRecorded | TipValue::NotApplicable);
             if blank || row.seen || row.heads(&self.title, self.sub.as_deref()) || row.figure().is_some_and(identity) || lines.iter().any(|earlier| row.repeats(earlier)) {
                 continue;
             }
@@ -589,7 +581,7 @@ mod tests {
         let eighth = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(8)));
         let share = TipRow::of("Share", eighth.text());
         let percent = TipRow::of("Resistance", &crate::fact::printed(&Value::known(Fixed::new(2_233_012, 5).unwrap()), &crate::Format::RecordedPercent(1))).unit(Some("%"));
-        let partial = TipValue::Partial { figure: "40%".into(), reason: "Gaps".into(), bound: crate::Bound::Partial };
+        let partial = TipValue::Figure("40%".into());
         assert_eq!(partial.clone().unit(Some("%")), partial);
         let tip = Tooltip::new("t", None, vec![short, gap, share, percent], Rect::new(0.0, 0.0, 1.0, 1.0));
         let values: Vec<_> = tip.lines().into_iter().map(|row| row.value).collect();
@@ -640,10 +632,9 @@ mod tests {
 
     #[test]
     fn a_card_drops_what_its_row_already_shows_in_full_and_with_nothing_left_is_bare() {
-        use crate::value::Reason;
         let at = Rect::new(0.0, 0.0, 1.0, 1.0);
         let figure = |label: &str, value: &str| TipRow::new(label, TipValue::Figure(value.into()));
-        let part = |label: &str, value: &str| TipRow::new(label, TipValue::Partial { figure: value.into(), reason: Reason::from("Part of this period was not recorded; its orders are left out."), bound: crate::value::Bound::Partial });
+        let part = |label: &str, value: &str| TipRow::new(label, TipValue::Figure(value.into()));
         let of = super::Of::field;
         let rows = vec![figure("Rank", "7").about(of("rank")), figure("Factories", "1,081").about(of("factories")), figure("Share", "12%").about(of("share")), part("Actions", "171").about(of("actions")), part("Played", "0:08:26").about(of("played")), figure("Joined", "1 Jan 1936").about(of("joined"))];
         let shown = |pairs: &[(&'static str, &str)]| pairs.iter().fold(super::Seen::new(), |seen, (field, value)| seen.with(if *field == "name" { super::Of::name() } else { of(field) }, *value));
@@ -676,15 +667,12 @@ mod tests {
 
     #[test]
     fn a_card_leaves_out_a_missing_value_and_never_says_its_reason() {
-        use crate::value::{Bound, Reason};
-        let why = "Political power spending is not available at this hour";
-        let tip = Tooltip::new("Advisors", Some(100), vec![TipRow::new("PP Spent", TipValue::Partial { figure: "550".into(), reason: Reason::from(why), bound: Bound::Partial }), TipRow::new("Chief of Army", TipValue::NotRecorded(Reason::from(why)))], Rect::new(0.0, 0.0, 1.0, 1.0));
+        let tip = Tooltip::new("Advisors", Some(100), vec![TipRow::new("PP Spent", TipValue::Figure("550".into())), TipRow::new("Chief of Army", TipValue::NotRecorded), TipRow::new("Ended", TipValue::NotApplicable)], Rect::new(0.0, 0.0, 1.0, 1.0));
         let printed: Vec<_> = tip.lines().iter().map(|row| row.value.printed()).collect();
-        assert_eq!(printed, [("550".to_owned(), false)], "a figure is shown as it is, and a missing value leaves its row out, with no words");
-        assert_eq!(TipValue::Pending(Reason::from(why)).printed(), (crate::missing::BUSY.to_owned(), true));
-        assert_eq!(TipValue::NotApplicable(Reason::label("Ongoing").unwrap()).printed(), (String::new(), true), "a value that does not apply is blank, never an app word");
-        assert_eq!(TipValue::NotApplicable(Reason::from("No war is being fought at this hour")).printed(), (String::new(), true), "and never a sentence or None");
-        assert_eq!(TipValue::NotRecorded(Reason::label("Before recording").unwrap()).printed(), (crate::missing::BLANK_VALUE.to_owned(), true), "a missing value never says why, however short");
+        assert_eq!(printed, [("550".to_owned(), false)], "a figure is shown as it is, and a missing or inapplicable value leaves its row out, with no words");
+        assert_eq!(TipValue::Pending.printed(), (crate::missing::BUSY.to_owned(), true));
+        assert_eq!(TipValue::NotApplicable.printed(), (String::new(), true), "a value that does not apply is blank, never a word");
+        assert_eq!(TipValue::NotRecorded.printed(), (String::new(), true), "a missing value never says why");
     }
 
     #[test]
@@ -704,7 +692,7 @@ mod tests {
     fn a_card_caps_each_list_folds_repeats_leaves_out_each_missing_field_and_shows_no_identities() {
         let at = Rect::new(0.0, 0.0, 1.0, 1.0);
         let text = |label: &str, value: &str| TipRow::new(label, TipValue::Text(value.into()));
-        let missing = |label: &str| TipRow::new(label, TipValue::NotRecorded(crate::value::Reason::from("The game kept no record of this field at this hour")));
+        let missing = |label: &str| TipRow::new(label, TipValue::NotRecorded);
         let trait_row = |n: usize| TipRow { indent: true, ..text(&format!("Trait {n}"), "Gained") };
         let aircraft = super::Listed::of(["Fighter I", "Fighter I", "Fighter I", "Fighter I", "Fighter II", "Heavy Fighter I", "Naval Bomber I"].map(str::to_owned));
         let mut rows = vec![TipRow::new("Aircraft", TipValue::List(aircraft)), text("Prose", "Fighter I, Fighter II and others"), text("Content Identity", "news.135"), text("Good", "SWE_trade_ball_bearings"), missing("Attack"), missing("Defence"), text("Traits", "")];

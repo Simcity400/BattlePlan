@@ -35,8 +35,8 @@ impl Shown {
 pub const UNSHARED: &str = "This share cannot be worked out from the recorded figures.";
 
 fn unprintable(error: impl std::fmt::Display) -> Formatted {
-    let reason = Reason::new(format!("This figure cannot be printed: {error}.")).expect("a non-empty reason");
-    Formatted { look: Look::NotApplicable, drawn: BLANK_VALUE.to_owned(), unabbreviated: BLANK_VALUE.to_owned(), exact: BLANK_VALUE.to_owned(), spoken: BLANK_VALUE.to_owned(), reason: Some(reason) }
+    crate::missing::met(&format!("This figure cannot be printed: {error}."), None, None);
+    Formatted { look: Look::NotApplicable, drawn: BLANK_VALUE.to_owned(), unabbreviated: BLANK_VALUE.to_owned(), exact: BLANK_VALUE.to_owned(), spoken: BLANK_VALUE.to_owned() }
 }
 
 pub fn printed(value: &Value, format: &Format) -> Formatted {
@@ -67,8 +67,8 @@ pub struct Fact<'a> {
 }
 
 pub fn said_as(f: &Formatted, word: &str) -> Formatted {
-    let _ = word;
-    Formatted { look: Look::NotApplicable, drawn: BLANK_VALUE.to_owned(), unabbreviated: BLANK_VALUE.to_owned(), exact: BLANK_VALUE.to_owned(), spoken: BLANK_VALUE.to_owned(), reason: f.reason.clone() }
+    let _ = (f, word);
+    Formatted { look: Look::NotApplicable, drawn: BLANK_VALUE.to_owned(), unabbreviated: BLANK_VALUE.to_owned(), exact: BLANK_VALUE.to_owned(), spoken: BLANK_VALUE.to_owned() }
 }
 
 impl<'a> Fact<'a> {
@@ -158,7 +158,6 @@ mod tests {
         let third = Ratio::of(Fixed::integer(1), Fixed::integer(3)).unwrap().unwrap();
         let given = Share::new(Value::partial(third, Reason::new("Some battles unread").unwrap(), Bound::Partial));
         assert_eq!(given.text().look, Look::Figure);
-        assert_eq!(given.text().reason.as_ref().map(Reason::as_str), Some("Some battles unread"));
         assert!(given.fraction().is_some_and(|f| (f - 1.0 / 3.0).abs() < 1e-12));
         let worked = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(3)));
         assert_eq!(Share::new(worked.value.clone()).text(), worked.text());
