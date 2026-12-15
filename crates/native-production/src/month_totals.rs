@@ -33,7 +33,7 @@ pub const COLUMNS: [ColumnSpec; 4] = [SLOT, MONTH, PART, AMOUNT];
 
 pub static MONTH_TOTALS: Descriptor = Descriptor {
     name: "production.spending-month-totals",
-    version: 6,
+    version: 7,
     title: "Production spending of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month the branch has read and part, and one row per slot and month with an empty part that says whether the whole month is recorded",
@@ -60,6 +60,7 @@ const WHOLE: u32 = u32::MAX;
 const OWN: u8 = FIRST_FREE;
 const CLOSED_ROWS: u8 = FIRST_FREE + 1;
 const OPEN_ROWS: u8 = FIRST_FREE + 2;
+const START: u8 = FIRST_FREE + 3;
 
 type Id = (u32, i32, u32);
 
@@ -398,11 +399,12 @@ impl Fold for MonthTotals {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(OWN, 0), self.scalars().as_slice());
+        self.start.export(START, out);
         self.counting.export(out) && self.shown.export(handover::SHOWN, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[CLAIMED.as_slice(), &[handover::SHOWN, OWN]].concat())?;
+        handover::claimed(records, &[CLAIMED.as_slice(), &[handover::SHOWN, OWN, START]].concat())?;
         let mut own = handover::of(records, OWN);
         let (Some((0, bytes)), None) = (own.next(), own.next()) else {
             return Err("the spending month totals' loose fields are not one record".to_owned());
@@ -413,6 +415,7 @@ impl Fold for MonthTotals {
         self.closed = closed;
         self.gapped = gapped;
         self.told.import();
+        self.start.import(START, records)?;
         self.counting.import(records)?;
         self.shown.import(handover::SHOWN, records)?;
         self.refused = self.shown.is_missing();
@@ -447,9 +450,10 @@ impl Fold for MonthTotals {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(OWN, 0), self.scalars(), out);
+        let start = self.start.changed(START, out);
         let counting = self.counting.changed(out);
         let shown = self.shown.changed(handover::SHOWN, out);
-        own && counting && shown
+        own && start && counting && shown
     }
 
     fn reach(&self) -> Option<u32> {
@@ -458,6 +462,7 @@ impl Fold for MonthTotals {
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(OWN, 0), self.scalars().as_slice());
+        self.start.export(START, out);
         if self.refused
             && let Some(blob) = self.open_blob()
         {
@@ -488,7 +493,7 @@ impl Fold for MonthTotals {
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[KEPT_CLAIMED.as_slice(), &[OWN, CLOSED_ROWS, OPEN_ROWS]].concat())?;
+        handover::claimed(records, &[KEPT_CLAIMED.as_slice(), &[OWN, CLOSED_ROWS, OPEN_ROWS, START]].concat())?;
         let mut own = handover::of(records, OWN);
         let (Some((0, bytes)), None) = (own.next(), own.next()) else {
             return Err("the spending month totals' loose fields are not one record".to_owned());
@@ -499,6 +504,7 @@ impl Fold for MonthTotals {
         self.closed = closed;
         self.gapped = gapped;
         self.told.import();
+        self.start.import(START, records)?;
         self.counting.import_kept(records)?;
         self.closed_dirty.clear();
         self.closed_told = true;
@@ -533,6 +539,7 @@ impl Fold for MonthTotals {
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(OWN, 0), self.scalars(), out);
+        let start = self.start.changed_kept(START, out);
         let counting = self.counting.changed_kept(out);
         let closed_ok = if !self.closed_told {
             self.closed_told = true;
@@ -553,7 +560,7 @@ impl Fold for MonthTotals {
         };
         let keep_open = self.refused && !self.open.is_empty();
         let was = std::mem::replace(&mut self.kept_open, keep_open);
-        if !(own && counting && closed_ok) {
+        if !(own && start && counting && closed_ok) {
             return false;
         }
         if keep_open {

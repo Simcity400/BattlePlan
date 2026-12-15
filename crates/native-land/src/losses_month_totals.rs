@@ -43,7 +43,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 9,
+    version: 10,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",
@@ -553,6 +553,7 @@ const OPEN_ROWS: u8 = handover::OWN + 2;
 const READ_SINCE: u8 = handover::OWN + 5;
 const UNLOGGED: u8 = handover::OWN + 6;
 const OPEN_IDS: u8 = handover::OWN + 7;
+const START: u8 = handover::OWN + 8;
 const MAX_CELL_CACHE: usize = 2_048;
 
 type KeptRow = (Arc<str>, Arc<SharedKey>, Value);
@@ -997,12 +998,14 @@ impl Carried {
     pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(READ_SINCE, 0), self.since_record().as_slice());
         out(handover::key(OPEN_IDS, 0), &self.open_ids());
+        self.start.export(START, out);
         self.shown.export(handover::SHOWN, out) && self.frozen.export(handover::OWN, out, |_, _| {}) && self.unlogged.export(UNLOGGED, out, |code, w| w.u8(*code)) && self.keyed.export(out)
     }
 
     pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES, READ_SINCE, UNLOGGED, OPEN_IDS])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES, READ_SINCE, UNLOGGED, OPEN_IDS, START])?;
         self.import_since(records)?;
+        self.start.import(START, records)?;
         self.shown.import(handover::SHOWN, records)?;
         self.frozen.import(handover::OWN, records, |_| Ok(()))?;
         self.unlogged.import(UNLOGGED, records, |r| r.u8())?;
@@ -1015,15 +1018,17 @@ impl Carried {
     pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let since = self.told_since.changed(handover::key(READ_SINCE, 0), self.since_record(), out);
         let open = self.told_open_ids.changed(handover::key(OPEN_IDS, 0), self.open_ids(), out);
+        let start = self.start.changed(START, out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let frozen = self.frozen.changed(handover::OWN, out, |_, _| {});
         let unlogged = self.unlogged.changed(UNLOGGED, out, |code, w| w.u8(*code));
         let keyed = self.keyed.changed(out);
-        since && open && shown && frozen && unlogged && keyed
+        since && open && start && shown && frozen && unlogged && keyed
     }
 
     pub fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(READ_SINCE, 0), self.since_record().as_slice());
+        self.start.export(START, out);
         if self.refused
             && let Some(blob) = self.open_blob()
         {
@@ -1033,8 +1038,9 @@ impl Carried {
     }
 
     pub fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS, PLACED, GROUP_NAMES, READ_SINCE, UNLOGGED])?;
+        handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS, PLACED, GROUP_NAMES, READ_SINCE, UNLOGGED, START])?;
         self.import_since(records)?;
+        self.start.import(START, records)?;
         self.frozen.import_packed(handover::OWN, records, |_| Ok(()))?;
         self.unlogged.import_packed(UNLOGGED, records, |r| r.u8())?;
         self.kept_rows.import_by_key(KEPT_ROWS, records, kept_row_of)?;
@@ -1069,12 +1075,13 @@ impl Carried {
 
     pub fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let since = self.told_since_kept.changed(handover::key(READ_SINCE, 0), self.since_record(), out);
+        let start = self.start.changed_kept(START, out);
         let frozen = self.frozen.changed_packed(handover::OWN, out, |_, _| {});
         let unlogged = self.unlogged.changed_packed(UNLOGGED, out, |code, w| w.u8(*code));
         let kept = self.kept_rows.changed_by_key(KEPT_ROWS, out, put_kept_row);
         let keep_open = self.refused && !self.open_rows.is_empty();
         let was = std::mem::replace(&mut self.kept_open, keep_open);
-        if !(since && frozen && unlogged && kept) {
+        if !(since && start && frozen && unlogged && kept) {
             return false;
         }
         if keep_open {

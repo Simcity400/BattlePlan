@@ -33,7 +33,7 @@ const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, categorie
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
-    version: 10,
+    version: 11,
     title: "Production lines",
     shape: Shape::Table,
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
@@ -167,6 +167,7 @@ const HELD: u8 = handover::OWN;
 const BANKED: u8 = handover::OWN + 1;
 const SCALARS: u8 = handover::OWN + 2;
 const UNCOUNTED: u8 = handover::OWN + 3;
+const START: u8 = UNCOUNTED + Uncounted::PARTS;
 
 pub fn resolve_line(facts: &Facts, key: &NameKey, hour: i32) -> Option<(Vec<Cell>, bool)> {
     let [design, mio] = key.list() else { return None };
@@ -777,11 +778,12 @@ impl Fold for ProductionLines {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.start.export(START, out);
         self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_summary) && self.banked.export(BANKED, out, put_summary) && self.uncounted.export(UNCOUNTED, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::KEYS, HELD, BANKED, SCALARS, UNCOUNTED, UNCOUNTED + 1])?;
+        handover::claimed(records, &[handover::SHOWN, handover::KEYS, HELD, BANKED, SCALARS, UNCOUNTED, UNCOUNTED + 1, START])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the production lines' loose fields are not one record".to_owned());
@@ -790,6 +792,7 @@ impl Fold for ProductionLines {
         self.stale = stale;
         self.missed = missed;
         self.told.import();
+        self.start.import(START, records)?;
         self.shown.import(handover::SHOWN, records)?;
         self.held.import(HELD, records, summary_of)?;
         self.banked.import(BANKED, records, summary_of)?;
@@ -800,12 +803,13 @@ impl Fold for ProductionLines {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let start = self.start.changed(START, out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let held = self.held.changed(HELD, out, put_summary);
         let banked = self.banked.changed(BANKED, out, put_summary);
         let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
-        own && shown && held && banked && uncounted && keyed
+        own && start && shown && held && banked && uncounted && keyed
     }
 
     fn reach(&self) -> Option<u32> {
@@ -814,12 +818,13 @@ impl Fold for ProductionLines {
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.start.export(START, out);
         let need_held = self.stale || self.refused;
         self.banked.export_packed(BANKED, out, put_summary) && self.uncounted.export_packed(UNCOUNTED, out) && (!need_held || self.held.export_packed(HELD, out, put_summary))
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, BANKED, HELD, UNCOUNTED, UNCOUNTED + 1])?;
+        handover::claimed(records, &[SCALARS, BANKED, HELD, UNCOUNTED, UNCOUNTED + 1, START])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the production lines' loose fields are not one record".to_owned());
@@ -835,6 +840,7 @@ impl Fold for ProductionLines {
         }
         self.kept_held = has_held;
         self.told.import();
+        self.start.import(START, records)?;
         self.seeded = false;
         self.refused = true;
         Ok(())
@@ -842,6 +848,7 @@ impl Fold for ProductionLines {
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let start = self.start.changed_kept(START, out);
         let banked = self.banked.changed_packed(BANKED, out, put_summary);
         let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let need_held = self.stale || self.refused;
@@ -861,7 +868,7 @@ impl Fold for ProductionLines {
             }
             true
         };
-        own && banked && uncounted && held
+        own && start && banked && uncounted && held
     }
 
     fn keys(&self) -> Option<&Keyed> {

@@ -1,15 +1,18 @@
 use replay_data::rows::TableId;
+use widget_data::model::CodecError;
 
 use crate::definitions::Definitions;
 use crate::fold::{In, Input, column};
+use crate::handover::{self, Scalars};
 
 pub const INPUT: Input = Input { table: TableId::Campaign, columns: &["start"], keyed: false };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Start {
     read: bool,
     recorded: Option<i32>,
     define: Option<i32>,
+    told: Scalars,
+    told_kept: Scalars,
 }
 
 impl Start {
@@ -18,7 +21,7 @@ impl Start {
     }
 
     pub fn with_define(define: Option<i32>) -> Self {
-        Self { read: false, recorded: None, define }
+        Self { read: false, recorded: None, define, told: Scalars::default(), told_kept: Scalars::default() }
     }
 
     pub fn read(&mut self, campaign: &In<'_>) {
@@ -37,5 +40,36 @@ impl Start {
 
     pub fn began_by(&self, hour: i64) -> bool {
         self.hour().is_some_and(|start| hour <= i64::from(start))
+    }
+
+    fn record(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.bool(self.read);
+            w.opt(&self.recorded, |w, start| w.i64(i64::from(*start)));
+        })
+    }
+
+    pub fn export(&self, part: u8, out: &mut dyn FnMut(u128, &[u8])) {
+        out(handover::key(part, 0), &self.record());
+    }
+
+    pub fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.told.import();
+        self.told_kept.import();
+        (self.read, self.recorded) = (false, None);
+        for (_, bytes) in handover::of(records, part) {
+            (self.read, self.recorded) = handover::read("campaign start", bytes, |r| Ok((r.bool()?, r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?)))?;
+        }
+        Ok(())
+    }
+
+    pub fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let now = self.record();
+        self.told.changed(handover::key(part, 0), now, out)
+    }
+
+    pub fn changed_kept(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let now = self.record();
+        self.told_kept.changed(handover::key(part, 0), now, out)
     }
 }
