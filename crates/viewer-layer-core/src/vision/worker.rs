@@ -73,7 +73,7 @@ struct Work {
     reread: bool,
     rebuilds: [u64; 4],
     reported: ([u64; 2], [u64; 4]),
-    controllers: BTreeMap<u32, u32>,
+    controllers: Vec<u32>,
     controllers_dirty: BTreeSet<u32>,
     controllers_all: bool,
     columns: Columns,
@@ -102,7 +102,7 @@ impl Work {
             reread: true,
             rebuilds: [0; 4],
             reported: ([0; 2], [0; 4]),
-            controllers: BTreeMap::new(),
+            controllers: Vec::new(),
             controllers_dirty: BTreeSet::new(),
             controllers_all: true,
             columns,
@@ -221,35 +221,45 @@ impl Work {
     }
 
     fn settle_controllers(&mut self) -> (Option<Vec<(u32, u32)>>, Vec<(u32, Option<u32>)>) {
+        const NONE: u32 = u32::MAX;
         let rows = self.tables.get(TableId::Provinces).filter(|rows| rows.complete());
         if mem::take(&mut self.controllers_all) {
             self.controllers_dirty.clear();
+            let mut max_prov = self.controllers.len();
             let mut whole = Vec::new();
             if let Some(rows) = rows {
+                whole.reserve(rows.slots());
                 for slot in rows.rows() {
                     if let (Some(key), Some(raw)) = (rows.key(slot), rows.number(self.columns.controller, slot).value())
                         && let Some(&controller) = self.global.links.get(&raw)
                     {
-                        whole.push((key as u32, controller));
+                        let p = key as u32;
+                        if (p as usize) >= max_prov {
+                            max_prov = p as usize + 1;
+                        }
+                        whole.push((p, controller));
                     }
                 }
             }
             if self.fresh {
-                self.controllers = whole.iter().copied().collect();
+                self.controllers.clear();
+                self.controllers.resize(max_prov, NONE);
+                for &(p, controller) in &whole {
+                    self.controllers[p as usize] = controller;
+                }
                 return (Some(whole), Vec::new());
             }
-            let next: BTreeMap<u32, u32> = whole.into_iter().collect();
-            let mut changed = Vec::new();
-            for (&province, &old) in &self.controllers {
-                if !next.contains_key(&province) {
-                    changed.push((province, None));
-                } else if next.get(&province) != Some(&old) {
-                    changed.push((province, next.get(&province).copied()));
-                }
+            let mut next = vec![NONE; max_prov];
+            for &(p, controller) in &whole {
+                next[p as usize] = controller;
             }
-            for (&province, &slot) in &next {
-                if !self.controllers.contains_key(&province) {
-                    changed.push((province, Some(slot)));
+            let mut changed = Vec::new();
+            let old_len = self.controllers.len();
+            for p in 0..max_prov {
+                let old = if p < old_len { self.controllers[p] } else { NONE };
+                let cur = next[p];
+                if old != cur {
+                    changed.push((p as u32, (cur != NONE).then_some(cur)));
                 }
             }
             self.controllers = next;
@@ -261,11 +271,16 @@ impl Work {
             let controller = rows
                 .and_then(|rows| rows.slot(u128::from(province)).and_then(|slot| rows.number(self.columns.controller, slot).value()))
                 .and_then(|raw| self.global.links.get(&raw).copied());
-            let old = match controller {
-                Some(slot) => self.controllers.insert(province, slot),
-                None => self.controllers.remove(&province),
-            };
-            if old != controller {
+            let idx = province as usize;
+            let old = self.controllers.get(idx).copied().unwrap_or(NONE);
+            let cur = controller.unwrap_or(NONE);
+            if old != cur {
+                if cur != NONE && idx >= self.controllers.len() {
+                    self.controllers.resize(idx + 1, NONE);
+                }
+                if idx < self.controllers.len() {
+                    self.controllers[idx] = cur;
+                }
                 changed.push((province, controller));
             }
         }
@@ -312,11 +327,15 @@ impl Work {
 
     fn make(&mut self, content: &Content, epoch: u64) -> Made {
         let started = Instant::now();
+        let prof_v = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
         let frame = self.frame;
         let fresh = self.fresh;
         let global = self.reread(content);
+        let t_reread = prof_v.then(Instant::now);
         let (controllers_whole, controllers) = self.settle_controllers();
+        let t_ctrl = prof_v.then(Instant::now);
         self.fold.settle(content, &self.global, &self.columns, &self.tables, frame);
+        let t_fold = prof_v.then(Instant::now);
         let changed = std::mem::take(&mut self.fold.changed);
         let sight = self.fold.sight();
         let gap = self.fold.gap(content);
@@ -338,6 +357,25 @@ impl Work {
             self.notes = notes.clone();
             notes
         });
+        if let (Some(tr), Some(tc), Some(tf)) = (t_reread, t_ctrl, t_fold) {
+            let tot = started.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 5.0 {
+                eprintln!(
+                    "[PROF vision-make] {:.1}ms (reread={:.1} ctrl={:.1} fold={:.1}[cut={:.1} src={:.1} prov={:.1} sea={:.1}] tail={:.1}) fog={} fresh={}",
+                    tot,
+                    tr.duration_since(started).as_secs_f64() * 1000.0,
+                    tc.duration_since(tr).as_secs_f64() * 1000.0,
+                    tf.duration_since(tc).as_secs_f64() * 1000.0,
+                    (spent[0] - self.reported.1[0]) as f64 / 1e6,
+                    (spent[1] - self.reported.1[1]) as f64 / 1e6,
+                    (spent[2] - self.reported.1[2]) as f64 / 1e6,
+                    (spent[3] - self.reported.1[3]) as f64 / 1e6,
+                    tf.elapsed().as_secs_f64() * 1000.0,
+                    self.global.fog,
+                    fresh,
+                );
+            }
+        }
         let made = Made {
             epoch,
             stamp: self.stamp,

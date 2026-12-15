@@ -56,6 +56,11 @@ impl DirtyCells {
         self.list.len()
     }
 
+    #[inline]
+    fn bits(&self) -> &[u64] {
+        &self.bits
+    }
+
     fn clear(&mut self) {
         if self.list.len() >= self.bits.len().saturating_mul(4) {
             self.bits.fill(0);
@@ -599,39 +604,53 @@ impl Fold {
                     changed_cells.extend(part);
                 }
             } else if dirty.len() >= 4096 {
-                let dirty_cells = dirty.take_list();
-                let chunk_len = dirty_cells.len().div_ceil(12).max(1024);
-                let chunks: Vec<&[u32]> = dirty_cells.chunks(chunk_len).collect();
-                let texels_ro: &[[u8; 4]] = texels;
-                let unknown_ro: &[u8] = unknown_buf;
-                let parts: Vec<Vec<(u32, [u8; 4], u8)>> = viewer_runtime::parallel::map(&chunks, |slice| {
-                    let mut diffs = Vec::new();
-                    for &cell in *slice {
-                        let idx = cell as usize;
-                        let [snow, mud] = content
-                            .cells
-                            .cell_bytes(idx, |province| display_ref.get(province as usize).copied().unwrap_or([0; 2]));
-                        let unknown = if complete {
-                            0
-                        } else {
-                            content
-                                .cells
-                                .cell_unknown(idx, |province| provinces.get(province as usize).is_some_and(Option::is_some))
-                        };
-                        let texel = [mud, snow, snow, mud];
-                        if (texels_ro[idx], unknown_ro[idx]) != (texel, unknown) {
-                            diffs.push((cell, texel, unknown));
+                let chunk_len = ((texels.len().div_ceil(12).max(4096) + 63) & !63).max(64);
+                let dirty_bits = dirty.bits();
+                let parts: Vec<Vec<u32>> = viewer_runtime::parallel::map_chunks_mut(
+                    texels,
+                    unknown_buf,
+                    chunk_len,
+                    |start, tex_slice, unk_slice| {
+                        let mut changed = Vec::new();
+                        let first_word = start >> 6;
+                        let end_idx = start + tex_slice.len();
+                        let last_word = end_idx.div_ceil(64).min(dirty_bits.len());
+                        for word_idx in first_word..last_word {
+                            let mut w = dirty_bits[word_idx];
+                            while w != 0 {
+                                let tz = w.trailing_zeros() as usize;
+                                w &= w - 1;
+                                let idx = (word_idx << 6) + tz;
+                                if idx >= end_idx {
+                                    break;
+                                }
+                                let local = idx - start;
+                                let [snow, mud] = content
+                                    .cells
+                                    .cell_bytes(idx, |province| display_ref.get(province as usize).copied().unwrap_or([0; 2]));
+                                let unknown = if complete {
+                                    0
+                                } else {
+                                    content
+                                        .cells
+                                        .cell_unknown(idx, |province| provinces.get(province as usize).is_some_and(Option::is_some))
+                                };
+                                let texel = [mud, snow, snow, mud];
+                                if (tex_slice[local], unk_slice[local]) != (texel, unknown) {
+                                    tex_slice[local] = texel;
+                                    unk_slice[local] = unknown;
+                                    changed.push(idx as u32);
+                                }
+                            }
                         }
-                    }
-                    diffs
-                });
+                        changed
+                    },
+                );
+                dirty.clear();
+                let total_changed: usize = parts.iter().map(Vec::len).sum();
+                changed_cells.reserve(total_changed);
                 for part in parts {
-                    for (cell, texel, unknown) in part {
-                        let idx = cell as usize;
-                        texels[idx] = texel;
-                        unknown_buf[idx] = unknown;
-                        changed_cells.push(cell);
-                    }
+                    changed_cells.extend(part);
                 }
             } else {
                 let dirty_cells = dirty.take_list();
