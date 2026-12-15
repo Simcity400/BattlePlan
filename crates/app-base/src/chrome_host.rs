@@ -226,7 +226,7 @@ pub trait ChromeHost: PreparedPass {
     fn tokens(&self) -> Tokens;
     fn reduced(&self) -> bool;
     fn header_flag_size(&self) -> egui::Vec2;
-    fn card_lines(&self, tip: &widget_core::Tooltip) -> Vec<widget_core::TipRow>;
+    fn card_printed(&self, tip: &widget_core::Tooltip) -> Vec<(String, String)>;
     fn any_popover_open(&self) -> bool;
     fn plate_holds_escape(&self) -> bool;
     fn note_input(&self, events: &[egui::Event]);

@@ -4082,9 +4082,9 @@ impl Shell {
         egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
     }
 
-    pub(crate) fn hover_lines(&self) -> Option<(widget_core::Tooltip, Vec<widget_core::TipRow>)> {
+    pub(crate) fn hover_lines(&self) -> Option<(widget_core::Tooltip, Vec<(String, String)>)> {
         let (tip, ..) = self.tooltips().into_iter().next()?;
-        let lines = self.chrome.card_lines(&tip);
+        let lines = self.chrome.card_printed(&tip);
         Some((tip, lines))
     }
 
@@ -6527,11 +6527,10 @@ impl Shell {
             let reader = Arc::clone(&reader);
             let (id, ticket, hour) = (job.id, job.ticket, job.hour);
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
-            let subject = title.clone();
             self.pool.run(
                 move || {
                     let _unheld = reader.unheld.enter();
-                    let _within = widget_core::missing::within(&subject);
+                    let _within = widget_core::missing::within(title);
                     let (handle, facts, links) = crate::details::reader::run(&job, || reader.native().live(branch));
                     Done::ReaderWindow { id, ticket, handle, facts, links }
                 },

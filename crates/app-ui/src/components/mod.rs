@@ -1282,10 +1282,22 @@ fn row_card_origin(c: &ChromeStyle, x: f32, anchor: egui::Rect, body: egui::Rect
     egui::pos2(x, y)
 }
 
-pub fn card_lines(c: &ChromeStyle, tip: &Tooltip) -> Vec<widget_core::TipRow> {
+fn card_lines(c: &ChromeStyle, tip: &Tooltip) -> Vec<widget_core::TipRow> {
     let mut lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
     lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
     lines
+}
+
+fn drawn_key() -> egui::Id {
+    egui::Id::new("tooltip drawn lines")
+}
+
+pub fn card_printed(ctx: &egui::Context, c: &ChromeStyle, tip: &Tooltip) -> Vec<(String, String)> {
+    let drawn = ctx.data(|d| d.get_temp::<std::sync::Arc<(Tooltip, Vec<(String, String)>)>>(drawn_key()));
+    match drawn {
+        Some(drawn) if drawn.0 == *tip => drawn.1.clone(),
+        _ => card_lines(c, tip).into_iter().map(|row| (row.label, row.value.printed().0)).collect(),
+    }
 }
 
 pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect, within: egui::Rect, pointer: Option<egui::Pos2>) {
@@ -1375,6 +1387,18 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         .fold(0.0, f32::max);
     let outer = c.tooltip_max_width.max(pair_line).max(row_pairs).min(viewport.width() - c.popover_edge - c.popover_edge);
     let inner = (outer - padding.x - padding.x).max(0.0);
+    let fitted: Vec<Option<String>> = lines
+        .iter()
+        .map(|row| match &row.value {
+            TipValue::List(list) => {
+                let (_, value_role, _) = tip_value(c, &row.value, row.tone);
+                fit_list(list, (inner - c.tooltip_swatch_size - c.tooltip_mark_gap).max(0.0), |said| natural(said, value_role))
+            }
+            _ => None,
+        })
+        .collect();
+    let printed: Vec<(String, String)> = lines.iter().zip(&fitted).map(|(row, fit)| (row.label.clone(), fit.clone().unwrap_or_else(|| row.value.printed().0))).collect();
+    ctx.data_mut(|d| d.insert_temp(drawn_key(), std::sync::Arc::new((tip.clone(), printed))));
     let keyed = tip.keys.as_deref().and_then(|text| text.parse::<app_state::keys::Chord>().ok()).map_or(0.0, |chord| {
         let caps = chrome_controls::metrics::keycap(c, chrome_controls::Density::Menu);
         let parts = chord.parts();
@@ -1457,7 +1481,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                 m.space(c.tooltip_rule_below);
             }
             m.column(c.tooltip_row_gap, |m| {
-                for row in &lines {
+                for (row, fit) in lines.iter().zip(&fitted) {
                     if row.divider {
                         m.space(c.tooltip_mark_gap);
                         m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
@@ -1546,10 +1570,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         });
                         continue;
                     }
-                    let text = match &row.value {
-                        TipValue::List(list) => fit_list(list, (inner - c.tooltip_swatch_size - c.tooltip_mark_gap).max(0.0), |said| natural(said, value_role)).unwrap_or(text),
-                        _ => text,
-                    };
+                    let text = fit.clone().unwrap_or(text);
                     let lead: f32 = [row.indent.then_some(c.tooltip_swatch_size), row.swatch.map(|_| c.tooltip_swatch_size), row.art.as_ref().map(|_| c.tooltip_row_flag_width)].into_iter().flatten().map(|width| width + c.tooltip_mark_gap).sum();
                     m.row(c.tooltip_mark_gap, |m| {
                         if row.indent {
@@ -1895,6 +1916,8 @@ mod tests {
         assert_eq!(sheet.laid.items.iter().filter(|placed| matches!(placed.kind, crate::menu::Kind::Art { .. })).count(), 2, "with a flag before each name, and no heading flag");
         let list = texts.iter().find(|text| text.starts_with("Electrolux")).expect("the list is drawn");
         assert!(list.contains(" +") && !list.contains("Other designs"), "a list too long for one line names what fits and counts the rest: {list}");
+        let printed = card_printed(&ctx, &kit.c, &seen);
+        assert!(printed.iter().any(|(label, value)| label == "Designs" && value == list), "and the agent reads the list as the card drew it: {printed:?}");
 
         let mut back = widget_core::TipRow::new("", TipValue::Figure("17,351".into())).paired(widget_core::tooltip::Pair::new("Protektorat B\u{f6}hmen-M\u{e4}hren", "United States")).art(Some(flag("BOH")));
         back.pair_art = Some(flag("USA"));
