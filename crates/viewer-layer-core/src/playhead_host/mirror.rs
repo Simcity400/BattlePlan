@@ -780,6 +780,10 @@ impl Mirror {
         self.live.get(slot as usize)
     }
 
+    pub(crate) fn live_words(&self) -> &[u64] {
+        &self.live.0
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = u32> + '_ {
         #[cfg(any(test, feature = "test-support"))]
         probe::read();
@@ -1184,7 +1188,7 @@ impl Mirrors {
         }
         self.tables[at]
             .replace(Arc::from(*mirror))
-            .map(|prev| Box::new(Arc::try_unwrap(prev).unwrap_or_else(|shared| (*shared).clone())))
+            .and_then(|prev| Arc::try_unwrap(prev).ok().map(Box::new))
     }
 
     pub(crate) fn reseat(&mut self, rebuilt: Box<Mirror>) -> (bool, Option<Box<Mirror>>) {
@@ -1198,7 +1202,7 @@ impl Mirrors {
         self.tables
             .get_mut(table)
             .and_then(Option::take)
-            .map(|prev| Box::new(Arc::try_unwrap(prev).unwrap_or_else(|shared| (*shared).clone())))
+            .and_then(|prev| Arc::try_unwrap(prev).ok().map(Box::new))
     }
 
     pub(crate) fn take_for_fill(&mut self, table: usize) -> Option<Box<Mirror>> {

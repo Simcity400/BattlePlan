@@ -646,6 +646,8 @@ impl Rails {
         if self.held != Some(held) {
             self.restart(mirrors, held);
         }
+        let prof_s = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let st0 = prof_s.then(Instant::now);
         let mut done = 0;
         while done < self.edge_keys.len() {
             let key = self.edge_keys[done];
@@ -657,6 +659,7 @@ impl Rails {
         if self.edge_keys.is_empty() {
             self.edges_since = None;
         }
+        let st1 = prof_s.then(Instant::now);
         for province in std::mem::take(&mut self.supply_gone) {
             let source = self.source(mirrors, province);
             self.settle_supply(province, source);
@@ -675,6 +678,7 @@ impl Rails {
             Ok(())
         })?;
         self.ports = dirty;
+        let st2 = prof_s.then(Instant::now);
         let mut dirty = std::mem::take(&mut self.strips);
         let mut provinces = Vec::new();
         let _ = dirty.settle(|province| {
@@ -682,8 +686,9 @@ impl Rails {
             Ok(())
         });
         self.strips = dirty;
+        let n_provs = provinces.len();
         if provinces.len() > 16 {
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(12).min(provinces.len());
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6).min(provinces.len());
             let chunk = provinces.len().div_ceil(threads);
             let content = &self.content;
             let network = &self.network;
@@ -714,12 +719,29 @@ impl Rails {
                 self.settle_strip(province)?;
             }
         }
+        let st3 = prof_s.then(Instant::now);
+        let n_pairs = self.pairs.len();
         while let Some(&key) = self.pairs.first() {
             self.pairs.remove(&key);
             self.settle_pair(key);
         }
         if self.pairs.is_empty() {
             self.pairs_since = None;
+        }
+        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (st0, st1, st2, st3) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 8.0 {
+                eprintln!(
+                    "[PROF rails-settle] {:.1}ms (edges={:.1} sup_port={:.1} strips={:.1}[n={}] pairs={:.1}[n={}])",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    n_provs,
+                    t3.elapsed().as_secs_f64() * 1000.0,
+                    n_pairs,
+                );
+            }
         }
         Ok(())
     }

@@ -185,8 +185,8 @@ fn tables_shown_for(shown: Shown, operatives: bool, left_out: Kinds) -> Vec<Tabl
         .chain(family(shown.land_combats && !left_out.has(Kinds::LAND_MARKERS), LAND_COMBATS))
         .chain(family(shown.naval_missions, NAVAL_MISSIONS))
         .chain(family(shown.naval_missions, NAVAL_LOOKUPS))
-        .chain(family(shown.bases, BASE_ICONS))
-        .chain(family(shown.bases, AIR_LOOKUPS))
+        .chain(family(shown.bases && !left_out.has(Kinds::BASES), BASE_ICONS))
+        .chain(family(shown.bases && !left_out.has(Kinds::BASES), AIR_LOOKUPS))
         .copied()
         .collect();
     if left_out.has(Kinds::NAVAL_MARKERS) {
@@ -197,7 +197,7 @@ fn tables_shown_for(shown: Shown, operatives: bool, left_out: Kinds) -> Vec<Tabl
     tables
 }
 
-const DEFERRED_BY_KEY: &[TableId] = &[
+const ALWAYS_DEFERRED_BY_KEY: &[TableId] = &[
     TableId::Characters,
     TableId::ProvinceBuildings,
     TableId::ScriptVariables,
@@ -215,6 +215,12 @@ const DEFERRED_BY_KEY: &[TableId] = &[
     TableId::RaidEquipment,
     TableId::RaidSpeedInputs,
     TableId::WeatherRegions,
+    TableId::CountryGameScoreInputs,
+    TableId::Capitulation,
+    TableId::LexicalTokens,
+];
+
+const NAVAL_DEFERRED_BY_KEY: &[TableId] = &[
     TableId::Ships,
     TableId::ShipModels,
     TableId::TaskForces,
@@ -235,15 +241,15 @@ const DEFERRED_BY_KEY: &[TableId] = &[
     TableId::NavalResultCountries,
     TableId::NavalTransferUnits,
     TableId::NavalAccidentReports,
+];
+
+const AIR_DEFERRED_BY_KEY: &[TableId] = &[
     TableId::AirBases,
     TableId::AirBaseRegistrations,
     TableId::AirWings,
     TableId::AirReferenceWitnesses,
     TableId::AirRegionalMissions,
     TableId::AceRangeInputs,
-    TableId::CountryGameScoreInputs,
-    TableId::Capitulation,
-    TableId::LexicalTokens,
 ];
 
 const BASE_DEFERRED_EXTRAS: &[TableId] = &[
@@ -304,15 +310,21 @@ fn declared_for(shown: Shown, by_key: bool, left_radar: bool, operatives: bool, 
     if shown.naval_missions {
         tables.extend(NAVAL_LOOKUPS.iter().copied());
     }
-    if shown.bases {
+    if shown.bases && !left_out.has(Kinds::BASES) {
         tables.extend(AIR_LOOKUPS.iter().copied());
     }
     if left_radar {
         tables.retain(|&table| table != TableId::RadarCoverage);
     }
-    if by_key && !shown.units && !shown.bases && !shown.naval_missions {
-        tables.retain(|table| !DEFERRED_BY_KEY.contains(table));
-        if !shown.land_combats {
+    if by_key {
+        tables.retain(|table| !ALWAYS_DEFERRED_BY_KEY.contains(table));
+        if !shown.naval_missions && !shown.units {
+            tables.retain(|table| !NAVAL_DEFERRED_BY_KEY.contains(table));
+        }
+        if !shown.bases || left_out.has(Kinds::BASES) {
+            tables.retain(|table| !AIR_DEFERRED_BY_KEY.contains(table));
+        }
+        if !shown.land_combats && !shown.units && !shown.bases && !shown.naval_missions {
             tables.retain(|&table| table != TableId::LandCombats);
         }
     }
@@ -1341,7 +1353,12 @@ impl Maker {
     fn make(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Hour, Option<LayOutcome>), Gave> {
         let _stage = viewer_runtime::load_record::stage("overlay.make");
         let need = want.ask.need(&self.content.counters.defines);
-        self.declare(need.shown, need.by_key, want.left.radar, want.ask.view.operatives, self.left_out);
+        let published_kinds = want.published.kinds();
+        let effective_left_out = Kinds::ALL
+            .into_iter()
+            .filter(|&kind| self.left_out.has(kind) || (want.draws.has(kind) && published_kinds.has(kind)))
+            .fold(Kinds::default(), Kinds::with);
+        self.declare(need.shown, need.by_key, want.left.radar, want.ask.view.operatives, effective_left_out);
         let (rows, stands, seek, waited_from) = self.rows_at(want, loading)?;
         timeline::mark(self.marks, Mark::Rows);
         note_us("overlay.rows_us", waited_from);

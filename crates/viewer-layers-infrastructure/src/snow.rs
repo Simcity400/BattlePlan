@@ -612,7 +612,7 @@ impl Layer for Snow {
         }
         self.epoch += 1;
         self.fed.compose(mirrors.get(TableId::WeatherProvinces).and_then(Mirror::head));
-        let table = mirrors.get(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_mirror(mirror, &columns.shape())));
+        let table = mirrors.get_arc(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_arc(mirror, columns.shape())));
         if let Some(jobs) = &self.jobs {
             let _ = jobs.send(Job::Reset { epoch: self.epoch, table, columns, stamp: None });
         }
@@ -635,7 +635,7 @@ impl Layer for Snow {
         let (Some(columns), Some(jobs)) = (self.columns, &self.jobs) else { return };
         self.epoch += 1;
         self.fed.void();
-        let table = mirrors.get(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_mirror(mirror, &columns.shape())));
+        let table = mirrors.get_arc(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_arc(mirror, columns.shape())));
         let _ = jobs.send(Job::Reset { epoch: self.epoch, table, columns, stamp: self.fed.applied_hour() });
     }
 

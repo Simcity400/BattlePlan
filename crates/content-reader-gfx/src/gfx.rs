@@ -79,8 +79,9 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn scan_gfx_candidate_names(bytes: &[u8]) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
+fn scan_gfx_candidate_names_flat(bytes: &[u8]) -> (Vec<u8>, Vec<(u32, u32)>) {
+    let mut slab = Vec::with_capacity(bytes.len() / 8);
+    let mut spans: Vec<(u32, u32)> = Vec::with_capacity(bytes.len() / 128);
     let len = bytes.len();
     let mut i = 0;
     while i < len {
@@ -142,21 +143,28 @@ fn scan_gfx_candidate_names(bytes: &[u8]) -> Vec<Vec<u8>> {
                             j += 1;
                         }
                         if j > start {
+                            let off = slab.len();
                             if escaped {
-                                let mut unescaped = Vec::with_capacity(j - start);
                                 let mut k = start;
                                 while k < j {
                                     if bytes[k] == b'\\' && k + 1 < j {
-                                        unescaped.push(bytes[k + 1]);
+                                        slab.push(bytes[k + 1]);
                                         k += 2;
                                     } else {
-                                        unescaped.push(bytes[k]);
+                                        slab.push(bytes[k]);
                                         k += 1;
                                     }
                                 }
-                                out.push(unescaped);
                             } else {
-                                out.push(bytes[start..j].to_vec());
+                                slab.extend_from_slice(&bytes[start..j]);
+                            }
+                            let nlen = slab.len() - off;
+                            if std::str::from_utf8(&slab[off..off + nlen]).is_ok()
+                                && let (Ok(o), Ok(l)) = (u32::try_from(off), u32::try_from(nlen))
+                            {
+                                spans.push((o, l));
+                            } else {
+                                slab.truncate(off);
                             }
                         }
                         if j < len && bytes[j] == b'"' {
@@ -171,8 +179,14 @@ fn scan_gfx_candidate_names(bytes: &[u8]) -> Vec<Vec<u8>> {
                         {
                             j += 1;
                         }
-                        if j > start {
-                            out.push(bytes[start..j].to_vec());
+                        if j > start && std::str::from_utf8(&bytes[start..j]).is_ok() {
+                            let off = slab.len();
+                            slab.extend_from_slice(&bytes[start..j]);
+                            if let (Ok(o), Ok(l)) = (u32::try_from(off), u32::try_from(j - start)) {
+                                spans.push((o, l));
+                            } else {
+                                slab.truncate(off);
+                            }
                         }
                         i = j;
                         continue;
@@ -182,9 +196,17 @@ fn scan_gfx_candidate_names(bytes: &[u8]) -> Vec<Vec<u8>> {
         }
         i += 1;
     }
-    out.sort_unstable();
-    out.dedup();
-    out
+    spans.sort_unstable_by(|a, b| {
+        let sa = &slab[a.0 as usize..(a.0 + a.1) as usize];
+        let sb = &slab[b.0 as usize..(b.0 + b.1) as usize];
+        sa.cmp(sb)
+    });
+    spans.dedup_by(|a, b| {
+        let sa = &slab[a.0 as usize..(a.0 + a.1) as usize];
+        let sb = &slab[b.0 as usize..(b.0 + b.1) as usize];
+        sa == sb
+    });
+    (slab, spans)
 }
 
 fn encode_parsed_gfx_file(file: &ParsedGfxFile) -> Option<Vec<u8>> {
@@ -1224,36 +1246,59 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             });
         }
         let (scanned_res, witnesses) = layers.witnessed(|layers| {
-            let per_file: Vec<std::io::Result<Vec<Vec<u8>>>> =
+            let per_file: Vec<std::io::Result<(Vec<u8>, Vec<(u32, u32)>)>> =
                 content_reader_layers::parallel::map(&order, |path| {
                     let bytes = layers.read_path(path)?;
-                    Ok(scan_gfx_candidate_names(&bytes))
+                    Ok(scan_gfx_candidate_names_flat(&bytes))
                 });
             per_file.into_iter().collect::<std::io::Result<Vec<_>>>()
         });
         let per_file = scanned_res?;
-        let mut by_name: HashMap<Vec<u8>, Vec<u16>> = HashMap::with_capacity(16_384);
-        for (file_idx, names) in per_file.into_iter().enumerate() {
+        let total_slab: usize = per_file.iter().map(|(s, _)| s.len()).sum();
+        let total_spans: usize = per_file.iter().map(|(_, sp)| sp.len()).sum();
+        let mut raw_text = Vec::with_capacity(total_slab);
+        let mut all: Vec<(u32, u32, u16)> = Vec::with_capacity(total_spans);
+        for (file_idx, (slab, spans)) in per_file.into_iter().enumerate() {
             let f = file_idx as u16;
-            for name in names {
-                if std::str::from_utf8(&name).is_ok() {
-                    by_name.entry(name).or_default().push(f);
+            let base = raw_text.len();
+            let Ok(base32) = u32::try_from(base) else { break };
+            raw_text.extend_from_slice(&slab);
+            for (off, nlen) in spans {
+                if let Some(abs) = base32.checked_add(off) {
+                    all.push((abs, nlen, f));
                 }
             }
         }
-        let mut pairs: Vec<(Vec<u8>, Vec<u16>)> = by_name.into_iter().collect();
-        pairs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let mut text = Vec::with_capacity(pairs.len() * 32);
-        let mut entries = Vec::with_capacity(pairs.len());
-        let mut file_indices = Vec::with_capacity(pairs.len());
-        for (name, files) in pairs {
+        all.sort_unstable_by(|a, b| {
+            let sa = &raw_text[a.0 as usize..(a.0 + a.1) as usize];
+            let sb = &raw_text[b.0 as usize..(b.0 + b.1) as usize];
+            sa.cmp(sb).then(a.2.cmp(&b.2))
+        });
+        let mut text = Vec::with_capacity(total_slab);
+        let mut entries = Vec::with_capacity(all.len());
+        let mut file_indices = Vec::with_capacity(all.len());
+        let mut i = 0usize;
+        while i < all.len() {
+            let (off, nlen, first_f) = all[i];
+            let name = &raw_text[off as usize..(off + nlen) as usize];
+            let mut end = i + 1;
+            while end < all.len() {
+                let (e_off, e_len, _) = all[end];
+                if &raw_text[e_off as usize..(e_off + e_len) as usize] != name {
+                    break;
+                }
+                end += 1;
+            }
             let Ok(name_off) = u32::try_from(text.len()) else { break };
-            let Ok(name_len) = u32::try_from(name.len()) else { continue };
             let Ok(files_off) = u32::try_from(file_indices.len()) else { break };
-            let Ok(files_len) = u16::try_from(files.len()) else { continue };
-            text.extend_from_slice(&name);
-            file_indices.extend_from_slice(&files);
-            entries.push(LazyEntry { name_off, name_len, files_off, files_len });
+            let files_len = (end - i).min(u16::MAX as usize) as u16;
+            text.extend_from_slice(name);
+            file_indices.push(first_f);
+            for item in &all[i + 1..i + files_len as usize] {
+                file_indices.push(item.2);
+            }
+            entries.push(LazyEntry { name_off, name_len: nlen, files_off, files_len });
+            i = end;
         }
         let chunks = entries.len().div_ceil(DECODE_CHUNK);
         let decoded = (0..chunks).map(|_| OnceLock::new()).collect();
