@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::log::{Filter, Occurrence};
+use dataset::log::{Child, Filter, Occurrence};
 use dataset::log_read::Page;
 use dataset::log_sift::{Keep, Sift, Vacant, Word};
 use dataset::rows::reason;
@@ -103,16 +103,57 @@ fn when_text(hour: i32) -> TextValue {
     Text::new(format_date_time(hour)).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known)
 }
 
-fn lifecycle(o: &Occurrence) -> Vec<TipLine> {
+pub const SHOWN_EVENTS: u16 = 32;
+pub const SHOW_FEWER: &str = "Show Fewer Events";
+
+fn is_terms(child: &Child) -> bool {
+    written(&child.cells[ledger::STATUS]) == Some(ledger::TERMS)
+}
+
+fn delivered_of(o: &Occurrence, terms: &Child) -> Value {
+    let mut delivered = Value::Zero;
+    for child in o.children.iter().filter(|child| written(&child.cells[ledger::STATUS]) == Some(ledger::DELIVERY) && child.named.is_some() && child.named == terms.named) {
+        let amount = value(&child.cells[ledger::DELIVERED]);
+        delivered = Value::sum([&delivered, &amount]).unwrap_or(amount);
+    }
+    delivered
+}
+
+fn item_name(child: &Child) -> String {
+    written(&child.cells[ledger::EQUIPMENT]).map_or_else(|| ledger::NO_DESIGN.to_owned(), str::to_owned)
+}
+
+fn lifecycle(o: &Occurrence, hour: i32) -> Vec<TipLine> {
     let first = |word: &str| o.children.iter().find(|child| written(&child.cells[ledger::STATUS]) == Some(word)).map(|child| child.hour);
+    let amount = Format::Number(NumberFormat::new(FIXED5));
     let mut tips = Vec::new();
+    if let Some(id) = value(&o.cells[ledger::CONTRACT_ID]).exact() {
+        tips.push(TipLine::text("Contract ID", Text::new(id.to_string()).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known)));
+    }
+    tips.push(TipLine::text("Totals At", when_text(hour)));
+    if let Some(events) = value(&o.cells[ledger::EVENTS]).exact() {
+        tips.push(TipLine::value("Events In Range", Value::known(events), Format::Integer));
+    }
+    if first(ledger::REQUEST_POSTED).is_none() && first(ledger::CONTRACT_STARTED).is_none() {
+        tips.push(TipLine::text("First Seen", when_text(started(o))));
+    }
     for (label, words) in [("Requested", &[ledger::REQUEST_POSTED][..]), ("Started", &[ledger::CONTRACT_STARTED][..]), ("Ended", &[ledger::CONTRACT_ENDED, ledger::REQUEST_ENDED][..])] {
         if let Some(hour) = words.iter().find_map(|word| first(word)) {
             tips.push(TipLine::text(label, when_text(hour)));
         }
     }
-    if let Some(events) = value(&o.cells[ledger::EVENTS]).exact() {
-        tips.push(TipLine::value("Events", Value::known(events), Format::Integer));
+    let items: Vec<&Child> = o.children.iter().filter(|child| is_terms(child)).collect();
+    let price = Format::Number(NumberFormat::new(FIXED5).unit("CIC"));
+    for item in &items {
+        let label = if items.len() > 1 { format!("Price ({})", item_name(item)) } else { "Price".to_owned() };
+        tips.push(TipLine::value(label, value(&item.cells[ledger::PRICE]), price.clone()));
+    }
+    if items.len() > 1 {
+        for item in &items {
+            let progress = format!("{} / {}", widget_data::fact::printed(&delivered_of(o, item), &amount).drawn, widget_data::fact::printed(&value(&item.cells[ledger::CONTRACTED]), &amount).drawn);
+            tips.push(TipLine::text(item_name(item), Text::new(progress).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known)));
+        }
+        return tips;
     }
     let mut designs: BTreeMap<String, Value> = BTreeMap::new();
     for child in o.children.iter().filter(|child| written(&child.cells[ledger::STATUS]) == Some(ledger::DELIVERY)) {
@@ -122,10 +163,16 @@ fn lifecycle(o: &Occurrence) -> Vec<TipLine> {
         *held = Value::sum([&*held, &amount]).unwrap_or(amount.clone());
     }
     if designs.len() > 1 {
-        let amount = Format::Number(NumberFormat::new(FIXED5));
         tips.extend(designs.into_iter().map(|(name, delivered)| TipLine::value(name, delivered, amount.clone())));
     }
     tips
+}
+
+fn started(o: &Occurrence) -> i32 {
+    match o.cells[ledger::DATE] {
+        Cell::Int(at) => i32::try_from(at).unwrap_or(o.born),
+        _ => o.born,
+    }
 }
 
 fn value(cell: &Cell) -> Value {
@@ -213,10 +260,6 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     views::log::stored(&mut t, SORTS, options);
     views::log::gaps(&mut t, page);
     let deal = |hour: i32, o: &Occurrence| (hour, o.cells[ledger::SELLER].clone(), o.cells[ledger::BUYER].clone());
-    let started = |o: &Occurrence| match o.cells[ledger::DATE] {
-        Cell::Int(at) => i32::try_from(at).unwrap_or(o.born),
-        _ => o.born,
-    };
     let contracts: Vec<((i32, Cell, Cell), &[Cell])> = page.rows.iter().map(|row| &row.occurrence).filter(|o| matches!(written(&o.cells[ledger::STATUS]), Some(ledger::CONTRACT_STARTED | ledger::CONTRACT_ENDED)) && written(&o.cells[ledger::EQUIPMENT]).is_some()).map(|o| (deal(started(o), o), o.cells.as_slice())).collect();
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
@@ -249,11 +292,30 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
             .figure(delivered, Figure::of(none_yet(value(&cells[ledger::DELIVERED]))).out_of(value(&cells[ledger::CONTRACTED])))
             .figure(paid, Figure::of(paid_on(cells, signed(value(&cells[ledger::PAID]), bought))))
             .status(state, status(&cells[ledger::STATUS]))
-            .tips(lifecycle(o));
-        if !o.children.is_empty() {
+            .tips(lifecycle(o, page.hour));
+        let events: Vec<&Child> = o.children.iter().filter(|child| !is_terms(child)).collect();
+        if !events.is_empty() {
             r.branch();
         }
-        for (n, child) in o.children.iter().enumerate() {
+        if events.len() > usize::from(SHOWN_EVENTS) {
+            let newest = events.iter().map(|child| child.hour).max().unwrap_or(o.born);
+            let blank = || Value::NotApplicable(reason(NOT_A_FIGURE));
+            for (fold, name) in [("all", format!("Show All {} Events", events.len())), ("fewer", SHOW_FEWER.to_owned())] {
+                let row = t
+                    .row(&format!("{key}/{fold}"))
+                    .parent(&key)
+                    .hour(newest)
+                    .date(date, blank())
+                    .who(equipment, Who::new(Text::new(name).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known)))
+                    .flags(parties, Vec::new())
+                    .figure(delivered, Figure::of(blank()))
+                    .figure(paid, Figure::of(blank()))
+                    .status(state, Status { word: TextValue::NotApplicable(reason(NOT_A_FIGURE)), mark: StatusMark::Outline, tone: Tone::Grey })
+                    .muted();
+                if fold == "all" { row.shows_more(SHOWN_EVENTS) } else { row.shows_fewer() };
+            }
+        }
+        for (n, child) in events.into_iter().enumerate() {
             let cells = &child.cells;
             let item = equipment_who(cells);
             t.row(&format!("{key}/{n}"))

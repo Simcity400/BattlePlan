@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use dataset::definitions::Definitions;
+use dataset::definitions::{Building, Definitions};
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
@@ -15,7 +15,7 @@ use widget_data::{Fixed, Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
     name: "production.construction-log",
-    version: 6,
+    version: 7,
     title: "Construction log",
     shape: Shape::Log,
     key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen and amended as it changes, across a load too, by the game's construction line",
@@ -36,6 +36,9 @@ pub static LOG: Descriptor = Descriptor {
         ColumnSpec::new("route-provinces", CellKind::Value, "The provinces a railway line's route runs through, from the construction census; empty for a building").label("Provinces On Route"),
         ColumnSpec::new("railway-levels", CellKind::Text, "A railway line's level before and after, from the construction census; empty for a building or a level the census did not read").label("Railway Level"),
         ColumnSpec::new("railway", CellKind::Value, "1 for a railway line, 0 for a building").label("Railway"),
+        ColumnSpec::new("building-key", CellKind::Text, "The building's token as the recording spells it, the key a building-type filter matches; empty when the recording does not spell it").label("Building Token"),
+        ColumnSpec::new("work", CellKind::Text, "new when the project builds new levels, repair when it repairs damaged ones, new+repair when it does both, from every read of it so far; empty while no read shows which").label("Work"),
+        ColumnSpec::new("first-seen", CellKind::Value, "The game hour the recording first read the project in this stretch, the hour its occurrence was born").label("First Seen"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -59,6 +62,12 @@ pub const REPAIR_OUTPUT: usize = 12;
 pub const ROUTE_PROVINCES: usize = 13;
 pub const RAILWAY_LEVELS: usize = 14;
 pub const RAILWAY: usize = 15;
+pub const BUILDING_KEY: usize = 16;
+pub const WORK: usize = 17;
+pub const FIRST_SEEN: usize = 18;
+pub const NEW_WORK: &str = "new";
+pub const REPAIR_WORK: &str = "repair";
+pub const BOTH_WORK: &str = "new+repair";
 const OUTPUT_DECIMALS: u8 = 5;
 const LINE_ENTRY: &str = "production_building_line_entry";
 const LINE_PICTURE: &str = "picture";
@@ -207,6 +216,15 @@ const UNREAD: u8 = 2;
 const NOT_UTF8: u8 = 3;
 const UNSPELLED: u8 = 4;
 
+pub fn building_art(definitions: &Definitions, spelling: &str, building: &Building) -> Cell {
+    let strip = || definitions.gui_icon_sprite(LINE_ENTRY, LINE_PICTURE).ok().flatten().filter(|sprite| !sprite.is_empty());
+    match (building.special_icon.as_deref(), building.icon_frame) {
+        (Some(sprite), _) => Cell::Art(dataset::art::sprite(sprite, spelling)),
+        (None, Some(frame)) => strip().map_or(Cell::Empty, |sprite| Cell::Art(dataset::art::sprite_frame(&sprite, frame, spelling))),
+        (None, None) => Cell::Empty,
+    }
+}
+
 fn building_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(Cell, Cell)> {
     let spelling = match key.list() {
         [NameKey::Spelling(spelling)] => spelling,
@@ -217,15 +235,7 @@ fn building_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Op
         _ => return None,
     };
     Some(match definitions.building(spelling) {
-        Ok(Some(building)) => {
-            let strip = || definitions.gui_icon_sprite(LINE_ENTRY, LINE_PICTURE).ok().flatten().filter(|sprite| !sprite.is_empty());
-            let art = match (building.special_icon.as_deref(), building.icon_frame) {
-                (Some(sprite), _) => Cell::Art(dataset::art::sprite(sprite, &**spelling)),
-                (None, Some(frame)) => strip().map_or(Cell::Empty, |sprite| Cell::Art(dataset::art::sprite_frame(&sprite, frame, &**spelling))),
-                (None, None) => Cell::Empty,
-            };
-            (Cell::Text(names.text(&building.name_key)), art)
-        }
+        Ok(Some(building)) => (Cell::Text(names.text(&building.name_key)), building_art(definitions, spelling, &building)),
         Ok(None) => (Cell::Text(names.text(spelling)), Cell::Empty),
         Err(why) => (missing(&why), Cell::Empty),
     })
@@ -401,7 +411,23 @@ impl ConstructionLog {
         }
     }
 
-    fn cells(&self, rows: &In<'_>, lexical: &In<'_>, row: u32, owner: Cell, earlier: Counts) -> (Vec<Cell>, NameKey) {
+    fn work(&self, rows: &In<'_>, row: u32, held: Option<&Cell>) -> Cell {
+        let n = |field| self.number(rows, field, row).unwrap_or(0) > 0;
+        let (held_new, held_repair) = match held {
+            Some(Cell::Key(key)) => (key.as_str() != REPAIR_WORK, key.as_str() != NEW_WORK),
+            _ => (false, false),
+        };
+        let new = held_new || [10, 12, 15, 19, 29].into_iter().any(n);
+        let repair = held_repair || [11, 13, 16, 20].into_iter().any(n) || self.number(rows, 28, row).is_some();
+        match (new, repair) {
+            (true, true) => Cell::Key(RowKey::new(BOTH_WORK)),
+            (true, false) => Cell::Key(RowKey::new(NEW_WORK)),
+            (false, true) => Cell::Key(RowKey::new(REPAIR_WORK)),
+            (false, false) => Cell::Empty,
+        }
+    }
+
+    fn cells(&self, rows: &In<'_>, lexical: &In<'_>, row: u32, owner: Cell, earlier: Counts, born: i32, held: Option<&[Cell]>) -> (Vec<Cell>, NameKey) {
         let live = self.number(rows, 17, row).is_none_or(|e| e == i64::from(P::OPEN));
         let date = self.number(rows, 6, row).or_else(|| self.number(rows, 7, row)).map_or_else(|| missing("The project's start was not recorded"), Cell::Int);
         let building_key = self.building_key(lexical, self.number(rows, 3, row));
@@ -416,6 +442,12 @@ impl ConstructionLog {
         let levels = Self::levels(self.level_counts(rows, row, live), earlier.done);
         let mut cells = vec![date, building, art, owner, place, levels, factories, self.status(rows, row)];
         cells.extend(self.facts(rows, row, live, earlier));
+        cells.push(match &building_key {
+            NameKey::Spelling(spelling) => Cell::Key(RowKey::new(Arc::clone(spelling))),
+            _ => Cell::Empty,
+        });
+        cells.push(self.work(rows, row, held.and_then(|cells| cells.get(WORK))));
+        cells.push(Cell::Int(i64::from(born)));
         (cells, NameKey::List(vec![building_key, place_key]))
     }
 
@@ -529,7 +561,7 @@ impl Stream for ConstructionLog {
             match self.open.get(&id) {
                 Some(project) => {
                     let sessions = self.sessions(&rows, row, live, Some(project.sessions));
-                    let (cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone(), sessions.earlier);
+                    let (cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone(), sessions.earlier, project.born, Some(&project.cells));
                     if cells != project.cells || project.named.as_ref() != Some(&named) || sessions != project.sessions {
                         let born = project.born;
                         if cells != project.cells || project.named.as_ref() != Some(&named) {
@@ -542,7 +574,7 @@ impl Stream for ConstructionLog {
                 None => {
                     let (owner, slot) = self.owner(&rows, row);
                     let sessions = self.sessions(&rows, row, live, None);
-                    let (cells, named) = self.cells(&rows, &lexical, row, owner, sessions.earlier);
+                    let (cells, named) = self.cells(&rows, &lexical, row, owner, sessions.earlier, at.hour, None);
                     let index = slot.map(|slot| vec![(COUNTRY as u8, slot)]).unwrap_or_default();
                     self.keyed.set(&RowKey::new(id.to_string()), named.clone());
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });

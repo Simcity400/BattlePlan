@@ -1276,6 +1276,20 @@ impl Decoded {
         Ok(self.buildings(from)?.by_token(token).map_err(|error| error.to_string())?.map(building_of))
     }
 
+    pub fn building_types(&self, from: &dyn Holder) -> Result<Vec<(String, Building)>, String> {
+        let buildings = self.buildings(from)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::with_capacity(buildings.types.len());
+        for token in &buildings.declaration_order {
+            if seen.insert(token.as_str())
+                && let Some(building) = buildings.types.get(token)
+            {
+                out.push((token.clone(), building_of(building)));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn sprite(&self, from: &dyn Holder, name: &str) -> Result<Option<Sprite>, String> {
         Ok(self.sprites(from)?.find(name)?.map(|sprite| Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
     }
@@ -1853,6 +1867,10 @@ mod source {
 
         fn building(&self, token: &str) -> Result<Option<Building>, String> {
             self.decoded().building(&*self.content, token)
+        }
+
+        fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
+            self.decoded().building_types(&*self.content)
         }
 
         fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {

@@ -50,7 +50,8 @@ fn campaign() -> Campaign {
         snapshot(synthetic, TableId::CountryAppearance, &appearance());
         snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
         let live = (2..8).contains(&hour) || hour >= 12;
-        snapshot(synthetic, TableId::MarketContractTerms, &if live { vec![terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000)], &[])] } else { Vec::new() });
+        let sale = replay_data::rows::MarketContractTermsRow { prices: pool(&[(SUFFIXED, 1_250_000)]), ..terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000)], &[]) };
+        snapshot(synthetic, TableId::MarketContractTerms, &if live { vec![sale] } else { Vec::new() });
         snapshot(synthetic, TableId::MarketEvents, &events(hour));
     });
     Campaign { facts: facts(), recording, stretches: vec![(0, 0, 9), (0, 12, 19)], span: Span::new(0, 19).unwrap(), witnessed: Default::default() }
@@ -96,12 +97,19 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
     assert_eq!(value(&sale.cells[ledger::DELIVERED]), &amount(100_000), "the delivery witnessed by hour 4");
     assert_eq!(value(&sale.cells[ledger::CONTRACTED]), &amount(500_000), "from the terms at its start");
     assert_eq!(named(&sale.cells[ledger::STATUS]), Some(ledger::CONTRACT_STARTED));
-    assert_eq!(sale.children.len(), 2, "started and one delivery by hour 4");
+    assert_eq!(sale.children.len(), 3, "its terms, then started and one delivery by hour 4");
     assert_eq!(named(&sale.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2"), "named through the recording's designs");
+    assert_eq!(value(&sale.cells[ledger::CONTRACT_ID]), &Value::known(Fixed::from(i64::try_from(SALE).unwrap())), "the id the game gives the contract");
+    let item = &sale.children[0];
+    assert_eq!((named(&item.cells[ledger::STATUS]), item.hour), (Some(ledger::TERMS), 2), "a Terms row for the design its terms list, dated the hour the terms were read");
+    assert_eq!((value(&item.cells[ledger::CONTRACTED]), value(&item.cells[ledger::PRICE])), (&amount(500_000), &amount(1_250_000)), "with the units and the price the terms agree for it");
+    assert!(item.named.is_some(), "and named by the design's key when the file is read");
 
     let ended = baked.page(9, all());
     let sale = &ended.rows[1].occurrence;
-    assert_eq!(sale.children.len(), 7, "every event a child: start, three deliveries, a payment, a refusal and the end");
+    assert_eq!(sale.children.len(), 8, "its terms, then every event a child: start, three deliveries, a payment, a refusal and the end");
+    let late = &ended.rows[0].occurrence;
+    assert!(late.children.iter().all(|child| named(&child.cells[ledger::STATUS]) != Some(ledger::TERMS)), "a contract whose terms were never read has no Terms row");
     assert_eq!(named(&sale.cells[ledger::STATUS]), Some(ledger::CONTRACT_ENDED));
     assert_eq!(value(&sale.cells[ledger::PAID]), &amount(250_000));
     match value(&sale.cells[ledger::DELIVERED]) {
@@ -144,6 +152,13 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
     assert_eq!((window.total, window.rows.len(), window.rows[0].occurrence.born), (3, 1, 1), "a window below the newest row");
 }
 
+fn tip_text(tip: &widget_models::table::TipLine) -> String {
+    match &tip.figure {
+        widget_models::table::TipFigure::Text(text) => text.text().map_or_else(String::new, |text| text.as_str().to_owned()),
+        widget_models::table::TipFigure::Value(value, format) => widget_data::fact::printed(value, format).drawn,
+    }
+}
+
 fn labels(campaign: &Campaign, hour: i32) -> State {
     let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
     dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
@@ -168,6 +183,23 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     let sale = model.rows().position(&RowKey::from("2-1")).expect("the contract's row, keyed by its birth hour and id");
     let request = model.rows().position(&RowKey::from("1-0")).expect("the request's row");
     assert_eq!(model.rows().position(&RowKey::from("2-1/0")).map(|_| ()), Some(()), "its events are child rows");
+    let children = (0..model.rows().len()).filter(|&row| model.rows().info(row).parent.as_ref() == Some(&RowKey::from("2-1"))).count();
+    assert_eq!(children, 7, "every event is a row, its terms only in the hover");
+    let tips = |model: &widget_models::table::TableModel, key: &str| {
+        let info = model.rows().info(model.rows().position(&RowKey::from(key)).unwrap());
+        info.tips.iter().map(|tip| (tip.label.to_string(), tip_text(tip))).collect::<Vec<_>>()
+    };
+    let sold = tips(&model, "2-1");
+    let label = |label: &str| sold.iter().find(|(held, _)| held == label).map(|(_, text)| text.clone());
+    assert_eq!(label("Contract ID"), Some(SALE.to_string()), "the game's contract id: {sold:?}");
+    assert_eq!(label("Totals At"), Some(widget_data::date::format_date_time(11)), "the totals are as of the hour shown");
+    assert_eq!(label("Events In Range"), Some("7".to_owned()));
+    assert_eq!(label("Price"), Some("12.5 CIC".to_owned()), "the price its terms agree");
+    assert_eq!(label("First Seen"), None, "a contract whose start was read needs no first-seen hour");
+    let again = table(&baked.page(13, all()), labels(&campaign, 9), &[]);
+    let first_seen = tips(&again, "12-0");
+    assert!(first_seen.iter().any(|(held, text)| held == "First Seen" && *text == widget_data::date::format_date_time(12)), "a contract read whole from its terms, its start unseen, says when it was first seen: {first_seen:?}");
+    assert!(first_seen.iter().any(|(held, text)| held == "Price" && text == "12.5 CIC"), "{first_seen:?}");
     let parties = model.column("parties").unwrap();
     let text = widget_models::table::exact_text(&model, sale, parties);
     assert!(text.contains("Korr Republic") && text.contains("Menn Directorate"), "both parties named through world.countries: {text}");
@@ -202,6 +234,18 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     let model = table(&named_late, labels(&campaign, 9), &[]);
     let shown = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).unwrap(), equipment);
     assert_eq!(shown("2-9"), shown("3-1"), "a contract started while designs were unavailable is born the next hour, when it is named, and the request it accepted still shows its equipment");
+
+    let mut busy = baked.page(11, all());
+    let sold = busy.rows.iter_mut().map(|row| &mut row.occurrence).find(|o| (o.born, o.id) == (2, 1)).expect("the contract");
+    let delivery = sold.children.iter().find(|child| named(&child.cells[ledger::STATUS]) == Some(ledger::DELIVERY)).expect("a delivery").clone();
+    sold.children.extend(std::iter::repeat_n(delivery, 30));
+    let model = table(&busy, labels(&campaign, 9), &[]);
+    let equipment = model.column("equipment").unwrap();
+    let more = model.rows().position(&RowKey::from("2-1/all")).expect("a contract with more events than its list shows offers to show them all");
+    assert_eq!((model.rows().info(more).fold, widget_models::table::exact_text(&model, more, equipment)), (Some(widget_models::table::Fold::More(crate::ledger_view::SHOWN_EVENTS)), "Show All 37 Events".to_owned()), "it names how many events there are and shows the newest 32 before it");
+    let fewer = model.rows().position(&RowKey::from("2-1/fewer")).expect("and a row to show fewer again");
+    assert_eq!((model.rows().info(fewer).fold, widget_models::table::exact_text(&model, fewer, equipment)), (Some(widget_models::table::Fold::Fewer), crate::ledger_view::SHOW_FEWER.to_owned()));
+    assert!(model.rows().position(&RowKey::from("1-0/all")).is_none(), "a short list shows every event with no such row");
 
     let filtered = baked.page(11, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 0)), ..all() });
     let model = table(&filtered, labels(&campaign, 9), &["KRR#0"]);
@@ -332,7 +376,18 @@ fn a_request_withdrawn_between_two_reads_takes_its_terms_from_the_copy_made_as_i
     let want = &page.rows[0].occurrence;
     assert_eq!(named(&want.cells[ledger::STATUS]), Some(ledger::REQUEST_ENDED));
     assert_eq!(value(&want.cells[ledger::CONTRACTED]), &amount(250_000), "both items of the terms copied as it ended");
+    let items: Vec<_> = want.children.iter().filter(|child| named(&child.cells[ledger::STATUS]) == Some(ledger::TERMS)).map(|child| (value(&child.cells[ledger::CONTRACTED]).clone(), value(&child.cells[ledger::PRICE]).clone())).collect();
+    assert_eq!(items, [(amount(200_000), Value::NotRecorded(dataset::rows::reason(ledger::COPIED_TERMS))), (amount(50_000), Value::NotRecorded(dataset::rows::reason(ledger::COPIED_TERMS)))], "each copied item is a Terms row, and the copy says it holds no price");
     assert_eq!(named(&want.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2 +1"), "named from its terms, the first and the count of the rest");
+    let campaign = withdrawn_within_the_hour(true);
+    let model = table(&page, labels(&campaign, 3), &[]);
+    let tips: Vec<(String, String)> = model.rows().info(0).tips.iter().map(|tip| (tip.label.to_string(), tip_text(tip))).collect();
+    let fixed = ["Contract ID", "Totals At", "Events In Range", "First Seen", "Requested", "Started", "Ended"];
+    let items: Vec<&(String, String)> = tips.iter().filter(|(label, _)| !fixed.contains(&label.as_str())).collect();
+    assert_eq!(items.len(), 4, "a request of two designs prices each and gives each one's progress: {tips:?}");
+    assert!(tips.iter().any(|(label, text)| label == "Korr pattern rifle Mk 2" && text == "0 / 2"), "delivered out of the units its terms ask for that design: {tips:?}");
+    let unpriced = model.rows().info(0).tips.iter().find(|tip| &*tip.label == "Price (Korr pattern rifle Mk 2)").map(|tip| tip.figure.clone());
+    assert!(matches!(unpriced, Some(widget_models::table::TipFigure::Value(Value::NotRecorded(why), _)) if why.as_str() == ledger::COPIED_TERMS), "a copy with no price says it holds none: {tips:?}");
     let mut old = dataset_fixtures::log(&withdrawn_within_the_hour(false), Registration::Stream(&DATASET), &instance());
     let page = old.page(3, all());
     assert!(matches!(value(&page.rows[0].occurrence.cells[ledger::CONTRACTED]), Value::NotRecorded(why) if why.as_str() == ledger::NO_TERMS), "a recording made before the copy keeps saying its terms were not recorded");
