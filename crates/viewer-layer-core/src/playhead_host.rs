@@ -2909,7 +2909,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                         }
                         if let Some(t) = t_l {
                             let ms = t.elapsed().as_secs_f64() * 1000.0;
-                            if ms >= 5.0 {
+                            if ms >= 1.5 {
                                 slow_layers.push((self.names[at], ms));
                             }
                         }
@@ -2923,7 +2923,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                         self.standing.settled_whole(at, rest[0].published());
                         if let Some(t) = t_l {
                             let ms = t.elapsed().as_secs_f64() * 1000.0;
-                            if ms >= 5.0 {
+                            if ms >= 1.5 {
                                 slow_layers.push((self.names[at], ms));
                             }
                         }
@@ -2967,7 +2967,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
         if let Some(t0) = prof_t0 {
             let total = t0.elapsed().as_secs_f64() * 1000.0;
-            if total >= 15.0 {
+            if total >= 4.0 {
                 slow_layers.sort_by(|a, b| b.1.total_cmp(&a.1));
                 eprintln!(
                     "[PROF settle-makers] {:.1}ms (step={:.1} post={:.1} layers={:.1}) ok={} top={:?}",

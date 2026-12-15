@@ -353,11 +353,77 @@ impl Names {
         default_map: &crate::terrain::DefaultMap,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
+        let continent_file = default_map.file("continent")?;
+        if !layers.shows_visual_mods() {
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("equipment_graphics/names_bin/v1");
+            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_str(&continent_file);
+            let (countries, continents, warning): (BTreeSet<String>, BTreeSet<String>, Option<String>) =
+                layers.cached_bytes(
+                    "equipment_graphics",
+                    "names_bin",
+                    1,
+                    hasher.finish(),
+                    |layers| {
+                        let index = crate::country_tags::country_tag_index(layers)?;
+                        let warning = index.warning();
+                        let countries: BTreeSet<String> = index.files.into_keys().collect();
+                        let continents: BTreeSet<String> =
+                            context::continent_names(&layers.read(&continent_file)?)?
+                                .into_iter()
+                                .collect();
+                        Ok((countries, continents, warning))
+                    },
+                    |(countries, continents, warning)| {
+                        let mut out = Vec::with_capacity(countries.len() * 8 + continents.len() * 12 + 32);
+                        put_u32(&mut out, countries.len() as u32);
+                        for c in countries {
+                            put_str(&mut out, c);
+                        }
+                        put_u32(&mut out, continents.len() as u32);
+                        for c in continents {
+                            put_str(&mut out, c);
+                        }
+                        match warning {
+                            Some(w) => {
+                                out.push(1);
+                                put_str(&mut out, w);
+                            }
+                            None => out.push(0),
+                        }
+                        Some(out)
+                    },
+                    |bytes| {
+                        let mut pos = 0;
+                        let n_countries = get_u32(bytes, &mut pos)? as usize;
+                        let mut countries = BTreeSet::new();
+                        for _ in 0..n_countries {
+                            countries.insert(get_str(bytes, &mut pos)?);
+                        }
+                        let n_continents = get_u32(bytes, &mut pos)? as usize;
+                        let mut continents = BTreeSet::new();
+                        for _ in 0..n_continents {
+                            continents.insert(get_str(bytes, &mut pos)?);
+                        }
+                        let warning = match get_u8(bytes, &mut pos)? {
+                            0 => None,
+                            1 => Some(get_str(bytes, &mut pos)?),
+                            _ => return None,
+                        };
+                        (pos == bytes.len()).then_some((countries, continents, warning))
+                    },
+                )?;
+            if let Some(w) = warning {
+                warnings.push(w);
+            }
+            return Ok(Self { countries, continents });
+        }
         let index = crate::country_tags::country_tag_index(layers)?;
         warnings.extend(index.warning());
         Ok(Self {
             countries: index.files.into_keys().collect(),
-            continents: context::continent_names(&layers.read(&default_map.file("continent")?)?)?
+            continents: context::continent_names(&layers.read(&continent_file)?)?
                 .into_iter()
                 .collect(),
         })
@@ -424,9 +490,9 @@ fn document(bytes: &[u8], names: &Names, key_names: Option<&KeyNames>) -> io::Re
 }
 
 impl Content {
-    pub fn load(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {
+    pub fn load_shared(layers: &ResolvedLayers, names: &Names) -> io::Result<Arc<Self>> {
         if layers.shows_visual_mods() {
-            return Self::read(layers, names);
+            return Self::read(layers, names).map(Arc::new);
         }
         let mut key = Vec::new();
         for roster in [&names.countries, &names.continents] {
@@ -436,7 +502,10 @@ impl Content {
             }
         }
         layers.retained_recorded_product("equipment graphic pools", 1, &key, |layers| Self::read(layers, names))
-            .map(|content| content.as_ref().clone())
+    }
+
+    pub fn load(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {
+        Self::load_shared(layers, names).map(|content| content.as_ref().clone())
     }
 
     fn read(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {

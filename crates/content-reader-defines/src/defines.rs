@@ -498,17 +498,16 @@ pub fn load_order_paths<'a>(
         .map(|path| &path[root.len()..])
         .collect();
     paths.sort_by(|a, b| {
-        let (a, b) = (
-            a.split(|byte| *byte == b'/').collect::<Vec<_>>(),
-            b.split(|byte| *byte == b'/').collect::<Vec<_>>(),
-        );
-        for (index, (x, y)) in a.iter().zip(&b).enumerate() {
-            let (x_file, y_file) = (index + 1 == a.len(), index + 1 == b.len());
+        let mut ai = a.split(|byte| *byte == b'/').peekable();
+        let mut bi = b.split(|byte| *byte == b'/').peekable();
+        while let (Some(x), Some(y)) = (ai.next(), bi.next()) {
+            let x_file = ai.peek().is_none();
+            let y_file = bi.peek().is_none();
             if x != y || x_file != y_file {
                 return y_file.cmp(&x_file).then_with(|| x.cmp(y));
             }
         }
-        a.len().cmp(&b.len())
+        ai.peek().is_some().cmp(&bi.peek().is_some())
     });
     paths
         .into_iter()

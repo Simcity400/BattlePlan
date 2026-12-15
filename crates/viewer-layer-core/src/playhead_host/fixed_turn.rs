@@ -1240,7 +1240,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
         if self.overlay.as_deref().is_some_and(|overlay| overlay.asked()) && self.vision_refused().is_none() {
             self.post_makers();
-            let _ = self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
+            let _ = self.ask_overlay_step(true, ask.next.is_none(), self.export.moved().unwrap_or_default());
         }
         match self.settle_makers() {
             Err(error) => return failed(error),

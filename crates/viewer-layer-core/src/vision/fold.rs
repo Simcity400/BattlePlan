@@ -365,8 +365,8 @@ pub(super) struct Fold {
     province_dirty: Dirty,
     controller_of: Vec<Option<u32>>,
     state_of: Vec<u32>,
-    controlled: FastMap<u32, FastSet<u32>>,
-    states: FastMap<u32, FastSet<u32>>,
+    controlled: FastMap<u32, Vec<u32>>,
+    states: FastMap<u32, Vec<u32>>,
     fleet_tasks: FastMap<u64, FastSet<u64>>,
     task_fleet: FastMap<u64, u64>,
     host_slots: FastSet<u32>,
@@ -731,12 +731,12 @@ impl Fold {
             let at_id = id as usize;
             self.controller_of[at_id] = slot;
             if let Some(new) = slot {
-                self.controlled.entry(new).or_default().insert(id);
+                self.controlled.entry(new).or_default().push(id);
             }
             let next_state = if row.is_some() { state } else { 0 };
             self.state_of[at_id] = next_state;
             if next_state != 0 {
-                self.states.entry(next_state).or_default().insert(id);
+                self.states.entry(next_state).or_default().push(id);
             }
             let allied = slot.is_some_and(&mut is_allied);
             if allied {
@@ -898,67 +898,76 @@ impl Fold {
         let mut errors = Vec::new();
         match source {
             Source::Controlled(id) => {
-                let row = reads.province_row(id);
-                let (raw, state) = row.unwrap_or((0, 0));
-                if row.is_some() && content.neighbors(id).is_none() {
-                    errors.push(((INPUTS, at(group::TOPOLOGY, u128::from(id))), "visibility province topology"));
-                }
-                let owned = if row.is_some() { reads.owned(raw) } else { Ok(None) };
-                if let Err(reason) = owned {
-                    errors.push(((INPUTS, at(group::CONTROLLED, u128::from(id))), reason));
-                }
-                let slot = owned.ok().flatten();
-                let at_id = id as usize;
-                if at_id >= self.controller_of.len() {
-                    self.controller_of.resize(at_id + 1, None);
-                    self.state_of.resize(at_id + 1, 0);
-                }
-                let old = std::mem::replace(&mut self.controller_of[at_id], slot);
-                if old != slot {
-                    if let Some(old) = old {
-                        if let Some(set) = self.controlled.get_mut(&old) {
-                            set.remove(&id);
+                if bulk {
+                    let at_id = id as usize;
+                    let slot = self.controller_of.get(at_id).copied().flatten();
+                    if slot.is_some() && content.neighbors(id).is_none() {
+                        errors.push(((INPUTS, at(group::TOPOLOGY, u128::from(id))), "visibility province topology"));
+                    }
+                    for (order, _) in slot.map(|slot| Self::walked(global, slot)).unwrap_or_default() {
+                        Self::reveal(content, id, 150, Order { phase: PHASE_CONTROLLED, a: u64::from(id), ..order }, &mut terms);
+                    }
+                } else {
+                    let row = reads.province_row(id);
+                    let (raw, state) = row.unwrap_or((0, 0));
+                    if row.is_some() && content.neighbors(id).is_none() {
+                        errors.push(((INPUTS, at(group::TOPOLOGY, u128::from(id))), "visibility province topology"));
+                    }
+                    let owned = if row.is_some() { reads.owned(raw) } else { Ok(None) };
+                    if let Err(reason) = owned {
+                        errors.push(((INPUTS, at(group::CONTROLLED, u128::from(id))), reason));
+                    }
+                    let slot = owned.ok().flatten();
+                    let at_id = id as usize;
+                    if at_id >= self.controller_of.len() {
+                        self.controller_of.resize(at_id + 1, None);
+                        self.state_of.resize(at_id + 1, 0);
+                    }
+                    let old = std::mem::replace(&mut self.controller_of[at_id], slot);
+                    if old != slot {
+                        if let Some(old) = old {
+                            if let Some(list) = self.controlled.get_mut(&old)
+                                && let Ok(pos) = list.binary_search(&id)
+                            {
+                                list.remove(pos);
+                            }
                         }
-                    }
-                    if let Some(new) = slot {
-                        self.controlled.entry(new).or_default().insert(id);
-                    }
-                    if !bulk && (old.is_some_and(|old| self.host_slots.contains(&old)) || slot.is_some_and(|new| self.host_slots.contains(&new))) {
-                        self.mark_source(Source::Hosts);
-                    }
-                    if !bulk {
+                        if let Some(new) = slot {
+                            let list = self.controlled.entry(new).or_default();
+                            if let Err(pos) = list.binary_search(&id) {
+                                list.insert(pos, id);
+                            }
+                        }
+                        if old.is_some_and(|old| self.host_slots.contains(&old)) || slot.is_some_and(|new| self.host_slots.contains(&new)) {
+                            self.mark_source(Source::Hosts);
+                        }
                         self.mark_province(id, frame);
                         for &next in content.neighbors(id).into_iter().flatten() {
                             self.mark_province(next, frame);
                         }
-                    } else {
-                        for &next in content.neighbors(id).into_iter().flatten() {
-                            if !self.held.get(next as usize).copied().unwrap_or(false) {
-                                self.mark_province(next, frame);
-                            }
-                        }
                     }
-                }
-                let next_state = if row.is_some() { state } else { 0 };
-                let old_state = std::mem::replace(&mut self.state_of[at_id], next_state);
-                if old_state != next_state {
-                    if old_state != 0 {
-                        if let Some(set) = self.states.get_mut(&old_state) {
-                            set.remove(&id);
-                        }
-                        if !bulk {
+                    let next_state = if row.is_some() { state } else { 0 };
+                    let old_state = std::mem::replace(&mut self.state_of[at_id], next_state);
+                    if old_state != next_state {
+                        if old_state != 0 {
+                            if let Some(list) = self.states.get_mut(&old_state)
+                                && let Ok(pos) = list.binary_search(&id)
+                            {
+                                list.remove(pos);
+                            }
                             self.mark_source(Source::Occupied(old_state));
                         }
-                    }
-                    if next_state != 0 {
-                        self.states.entry(next_state).or_default().insert(id);
-                        if !bulk {
+                        if next_state != 0 {
+                            let list = self.states.entry(next_state).or_default();
+                            if let Err(pos) = list.binary_search(&id) {
+                                list.insert(pos, id);
+                            }
                             self.mark_source(Source::Occupied(next_state));
                         }
                     }
-                }
-                for (order, _) in slot.map(|slot| Self::walked(global, slot)).unwrap_or_default() {
-                    Self::reveal(content, id, 150, Order { phase: PHASE_CONTROLLED, a: u64::from(id), ..order }, &mut terms);
+                    for (order, _) in slot.map(|slot| Self::walked(global, slot)).unwrap_or_default() {
+                        Self::reveal(content, id, 150, Order { phase: PHASE_CONTROLLED, a: u64::from(id), ..order }, &mut terms);
+                    }
                 }
             }
             Source::Occupied(state) => {
@@ -1527,7 +1536,7 @@ impl Fold {
             + self.sources.values().map(|placed| placed.capacity() * std::mem::size_of::<(u32, Order)>()).sum::<usize>()
             + self.province_dirty.bytes()
             + (self.controller_of.capacity() + self.state_of.capacity()) * 16
-            + self.controlled.values().chain(self.states.values()).map(|set| set.len() * 8).sum::<usize>()
+            + self.controlled.values().chain(self.states.values()).map(|list| list.capacity() * 4).sum::<usize>()
             + self.cutoffs.capacity() * 64
             + self.cutoffs.values().map(|(_, readers)| readers.capacity() * 8).sum::<usize>()
             + self.pairs.values().map(|pairs| pairs.capacity() * 8 + 32).sum::<usize>()
