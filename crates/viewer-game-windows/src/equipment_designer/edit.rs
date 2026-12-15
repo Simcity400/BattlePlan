@@ -1047,6 +1047,34 @@ mod tests {
     }
 
     #[test]
+    fn a_module_hover_shows_its_manpower_in_h_before_its_missions_named_in_y_with_their_stats_indented() {
+        content_reader_script::test_game::enter();
+        let database = content_reader_key_names::equipment::fixture::load(&[(
+            "common/units/equipment/modules/m.txt",
+            "equipment_modules = {
+                gun_pod = { category = air_guns manpower = 50 mission_type_stats = { limit = { cas } add_stats = { air_attack = 1 } } }
+            }",
+        )])
+        .0;
+        let localisation: Localisation = [
+            ("gun_pod", "Gun Pod"),
+            ("cas", "Close Air Support"),
+            ("DESIGNER_MANPOWER", "Manpower:"),
+            ("MODULE_MISSION_RESTRICTED_STATS_HEADER", "On $MISSIONS$:"),
+        ]
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+        let tip = module_tip(&localisation, &database, "AAA", "gun_pod", None, &[], None);
+        let manpower = tip.body.iter().position(|line| line == "Manpower:\u{11}H50\u{11}!").unwrap_or_else(|| panic!("the module's manpower in the game's H colour: {:?}", tip.body));
+        let header = tip.body.iter().position(|line| line == "On \u{11}YClose Air Support\u{11}!:").unwrap_or_else(|| panic!("each mission named in the game's Y colour: {:?}", tip.body));
+        assert!(manpower < header, "manpower comes before the missions, as the game writes them: {:?}", tip.body);
+        assert_eq!(tip.body[header - 1], "", "a blank line sets the missions apart");
+        let stat = &tip.body[header + 1];
+        assert!(stat.starts_with(MISSION_STAT_INDENT) && !stat[MISSION_STAT_INDENT.len()..].starts_with(' '), "a mission's stats sit under it at the game's indent: {stat:?}");
+    }
+
+    #[test]
     fn required_slots_are_listed_after_the_slot_errors_and_a_count_limit_replaces_the_text_as_the_game_does() {
         content_reader_script::test_game::enter();
         let localisation = tip_localisation();

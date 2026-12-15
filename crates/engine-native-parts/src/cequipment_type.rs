@@ -25,6 +25,7 @@ pub const ARCHETYPE: usize = 0x538;
 pub const PARENT: usize = 0x540;
 pub const STOCKPILE_INDEX: usize = 0x598;
 pub const IS_ARCHETYPE: usize = 0x5b5;
+pub const PRODUCTION_COST_MAX_MODIFIER: usize = 0x5b8;
 pub const DESIGN_COST_MODIFIER: usize = 0x5bc;
 pub const PRIMARY_CATEGORY_FLAGS: usize = 0x5a0;
 pub const CONVERSION_FAMILY: usize = 0x5b6;

@@ -413,26 +413,46 @@ fn a_stat_hover_lists_each_source_of_the_stat_as_the_game_writes_it() {
     assert!(warnings.iter().any(|warning| warning.contains("the idea synthetic_unnamed")), "a source the window cannot name is left out and named in the warnings, never guessed: {warnings:?}");
     let mut stats = vec![0; content_reader_script::equipment_stats::STAT_COUNT];
     stats[soft] = 200_000;
+    let bonus = |name: BonusName, scale: i64, steps: Vec<BTreeMap<usize, i64>>| SubunitBonus { name, scale, steps };
     data.subunit = Some(Ok(SubunitPart {
         key: "light_armor".to_owned(),
         stats,
         support: false,
         fuel_factor: 100_000,
         equipment: BTreeMap::from([(soft, 1_500_000)]),
+        limits: Ok(designer_rules::Limits { max_casualty_trickleback: 100_000 }),
         bonuses: Ok(vec![
-            (BonusName::Key("DOCTRINE_ARMOR".to_owned()), BTreeMap::from([(soft, 100_000)])),
-            (BonusName::Unknown("a doctrine's sub-unit bonus".to_owned()), BTreeMap::from([(soft, 50_000)])),
-            (BonusName::Key("DOCTRINE_ARMOR_OTHER".to_owned()), BTreeMap::new()),
+            bonus(BonusName::Key("DOCTRINE_ARMOR".to_owned()), 100_000, vec![BTreeMap::from([(soft, 100_000)])]),
+            bonus(BonusName::Unknown("a doctrine's sub-unit bonus".to_owned()), 100_000, vec![BTreeMap::from([(soft, 50_000)])]),
+            bonus(BonusName::Key("DOCTRINE_ARMOR_OTHER".to_owned()), 100_000, vec![BTreeMap::new()]),
+            bonus(BonusName::Doctrine("mobile_warfare".to_owned()), 100_000, vec![BTreeMap::from([(soft, 20_000)]), BTreeMap::from([(soft, 10_000)])]),
+        ]),
+        technologies: Ok(vec![
+            Ok(bonus(BonusName::Country("tank_tech".to_owned()), 200_000, vec![BTreeMap::from([(soft, 5_000)])])),
+            Err("the technology broken_tech, whose sub-unit bonuses cannot be read".to_owned()),
         ]),
     }));
+    let loc = localisation(&[
+        ("AAA_light_tank_chassis_1", "\u{a7}YLight Tank\u{a7}!"),
+        ("BONUS_PREFIX", "Spirit: "),
+        ("BONUS_NAME", "Steel"),
+        ("SYN_spirit", "Spirit of Steel"),
+        ("light_armor", "Light Armor"),
+        ("DOCTRINE_ARMOR", "Armor Doctrine"),
+        ("MODIFIER_DOCTRINE_PREFIX", "Doctrine: "),
+        ("mobile_warfare", "Mobile Warfare"),
+        ("AAA_tank_tech", "Basic Tanks"),
+        ("STAT_SYNTHETIC_SOFT_ATTACK_DIFF", "\u{a7}G+$VALUE|1$\u{a7}!"),
+    ]);
     let mut warnings = Vec::new();
     assert_eq!(
         stat_breakdown(&data, soft, true, &loc, &mut warnings),
-        "Light Armor: \u{11}G+31.4\u{11}!\nArmor Doctrine: \u{11}G+15.0\u{11}!\n\u{11}YLight Tank\u{11}!: \u{11}G+10.0\u{11}!\nSpirit of Steel: \u{11}G+2.0\u{11}!\nSpirit: Steel: \u{11}G+1.0\u{11}!\nTank Expert: \u{11}G+0.5\u{11}!\n",
-        "the sub-unit's line is its stat with the equipment, (1 + 2) × 15 = 45, less the equipment's own 13.6; a country bonus's line is the sub-unit rebuilt with the bonus less that; a bonus that leaves the stat unchanged is no line; the lines join the design's in the game's ranking"
+        "Light Armor: \u{11}G+31.4\u{11}!\nArmor Doctrine: \u{11}G+15.0\u{11}!\n\u{11}YLight Tank\u{11}!: \u{11}G+10.0\u{11}!\nDoctrine: Mobile Warfare: \u{11}G+4.5\u{11}!\nSpirit of Steel: \u{11}G+2.0\u{11}!\nBasic Tanks: \u{11}G+1.5\u{11}!\nSpirit: Steel: \u{11}G+1.0\u{11}!\nTank Expert: \u{11}G+0.5\u{11}!\n",
+        "the sub-unit's line is its stat with the equipment, (1 + 2) × 15 = 45, less the equipment's own 13.6; a country bonus's line is the sub-unit rebuilt with the bonus less that; a doctrine's bonus is named MODIFIER_DOCTRINE_PREFIX and the doctrine's name, its exact and category parts each added; a researched technology's line is its bonus times its level, (1 + 2 + 0.05 × 2) × 15 less 45, named for the country; a bonus that leaves the stat unchanged is no line; the lines join the design's in the game's ranking"
     );
     assert!(warnings.iter().any(|warning| warning.contains("a doctrine's sub-unit bonus")), "a country bonus the window cannot name is left out by name: {warnings:?}");
-    assert!(warnings.iter().any(|warning| warning.contains("technology's sub-unit line")), "the technologies' lines the window leaves out are named: {warnings:?}");
+    assert!(warnings.iter().any(|warning| warning.contains("broken_tech")), "a technology whose bonus cannot be read is left out by name: {warnings:?}");
+    assert!(!warnings.iter().any(|warning| warning.contains("technology's sub-unit line")), "the technologies' lines are no longer left out: {warnings:?}");
     data.subunit = Some(Err("the sub-unit the design fits, from sub-units missing at this hour".to_owned()));
     let mut warnings = Vec::new();
     assert!(!stat_breakdown(&data, soft, true, &loc, &mut warnings).contains("Light Armor"));
@@ -738,6 +758,33 @@ fn a_picker_entry_acts_from_one_region_and_previews_its_module_while_hovered() {
     let previewing = picker::Picking { data: &hovered, equipment: Some(equipment), database: &db, xp: None, role_icons: None, admission: None };
     assert_eq!(previewing.shown_module("main_armament_slot"), Some("heavy_cannon"), "while an entry is hovered the picker's slot art is the hovered module, as the game's hover sets icon_module_slot");
     assert_eq!(previewing.shown_module("turret_type_slot"), None, "and only for the picker's own slot");
+}
+
+#[test]
+fn a_required_slots_hover_says_so_in_red_only_while_the_slot_is_empty() {
+    let (db, _) = content_reader_key_names::equipment::fixture::load(&[
+        ("common/units/equipment/modules/m.txt", "equipment_modules = {
+            light_cannon = { category = tank_small_main_armament }
+        }"),
+        ("common/units/equipment/t.txt", "equipments = {
+            light_tank_chassis = { is_archetype = yes type = armor module_slots = { main_armament_slot = { required = yes allowed_module_categories = { tank_small_main_armament } } } }
+            light_tank_chassis_1 = { archetype = light_tank_chassis module_slots = inherit }
+        }"),
+    ]);
+    let equipment = db.named("light_tank_chassis_1").unwrap();
+    let definition = VariantDefinitionRow::default();
+    let data = extract_design_data(inputs(DesignerKind::Tank, equipment, &db, &definition));
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &db, xp: None, role_icons: None, admission: None };
+    let loc = localisation(&[
+        ("light_cannon", "Light Cannon"),
+        ("EQUIPMENT_DESIGNER_SLOT_EMPTY_TOOLTIP", "Empty"),
+        ("EQUIPMENT_DESIGNER_SLOT_MODULE_TOOLTIP", "Fitted: $NAME$"),
+        ("EQUIPMENT_DESIGNER_SLOT_REQUIRED_TOOLTIP", "This slot must be filled"),
+    ]);
+    let empty = picking.slot_tooltip(&loc, "main_armament_slot", None).body.unwrap_or_default();
+    assert_eq!(empty.lines().last(), Some("\u{11}RThis slot must be filled\u{11}!"), "an empty required slot says so in the game's red: {empty:?}");
+    let fitted = picking.slot_tooltip(&loc, "main_armament_slot", Some("light_cannon")).body.unwrap_or_default();
+    assert_eq!(fitted.lines().last(), Some("This slot must be filled"), "a filled one says it in plain text: {fitted:?}");
 }
 
 #[test]
@@ -1495,3 +1542,91 @@ fn the_cached_frame_changes_with_the_selected_icon() {
 }
 
 
+
+#[test]
+fn a_doctrine_bonus_is_named_from_the_registry_its_source_kind_picks_as_the_game_looks_it_up() {
+    use content_reader_military::doctrines::{Database as Doctrines, Name};
+    use content_reader_parser::tokens::Token;
+    let lexical = vec![
+        LexicalTokenRow { token: 900, literal: b"mobile_warfare".to_vec() },
+        LexicalTokenRow { token: 901, literal: b"blitzkrieg".to_vec() },
+    ];
+    let mut database = Doctrines::default();
+    database.grand.insert(Token::c_str(b"mobile_warfare"), Name { value: b"MOBILE_WARFARE_NAME".to_vec(), refusal: None });
+    database.sub.insert(Token::c_str(b"blitzkrieg"), Name { value: b"BLITZKRIEG_NAME".to_vec(), refusal: None });
+    database.sub.insert(Token::c_str(b"mobile_warfare"), Name { value: Vec::new(), refusal: Some("a bound name".to_owned()) });
+    let database = Arc::new(database);
+    let doctrines = || -> Result<Arc<Doctrines>, String> { Ok(Arc::clone(&database)) };
+    let row = |source_kind: u8, source_id: u32| replay_data::rows::CountryUnitBonusRow { source_kind, source_id, ..Default::default() };
+    let doctrine = |key: &str| BonusName::Doctrine(key.to_owned());
+    assert_eq!(bonus_name(&row(3, 900), &lexical, &doctrines), doctrine("MOBILE_WARFARE_NAME"), "a grand doctrine's bonus");
+    assert_eq!(bonus_name(&row(6, 900), &lexical, &doctrines), doctrine("MOBILE_WARFARE_NAME"), "a grand doctrine milestone's bonus is named from the grand doctrines too");
+    assert_eq!(bonus_name(&row(4, 901), &lexical, &doctrines), doctrine("BLITZKRIEG_NAME"), "a sub-doctrine's bonus");
+    assert_eq!(bonus_name(&row(5, 901), &lexical, &doctrines), doctrine("BLITZKRIEG_NAME"), "a mastery reward's bonus is named from the sub-doctrines");
+    assert_eq!(bonus_name(&row(3, 901), &lexical, &doctrines), BonusName::Empty, "a token the registry does not hold names nothing, as the game's lookup misses");
+    assert!(matches!(bonus_name(&row(4, 900), &lexical, &doctrines), BonusName::Unknown(why) if why.contains("a bound name")), "a name the window cannot read is left out by name");
+    assert!(matches!(bonus_name(&row(3, 902), &lexical, &doctrines), BonusName::Unknown(why) if why.contains("902")), "an unspelled token is left out by name");
+    let unread = || -> Result<Arc<Doctrines>, String> { Err("no doctrines".to_owned()) };
+    assert!(matches!(bonus_name(&row(3, 900), &lexical, &unread), BonusName::Unknown(why) if why.contains("no doctrines")));
+    let labelled = replay_data::rows::CountryUnitBonusRow { label: b"SPIRIT_KEY".to_vec(), ..row(3, 900) };
+    assert_eq!(bonus_name(&labelled, &lexical, &unread), BonusName::Key("SPIRIT_KEY".to_owned()), "a label wins before any doctrine lookup");
+}
+
+#[test]
+fn a_technologys_sub_unit_bonus_is_its_exact_block_then_each_of_the_sub_units_categories_in_order() {
+    content_reader_script::test_game::enter();
+    let items = content_reader_parser::parser::parse(
+        b"category_other = { soft_attack = 1 } category_tanks = { soft_attack = 0.05 hard_attack = 0.02 } light_armor = { soft_attack = 0.1 breakthrough = 0.2 } infantry = { soft_attack = 3 }",
+    )
+    .unwrap()
+    .items;
+    let technology = content_reader_military::technology::Definition { id: b"tank_tech".to_vec(), unit_bonus: items, ..Default::default() };
+    let [soft, hard, breakthrough] = [b"soft_attack".as_slice(), b"hard_attack", b"breakthrough"].map(|key| stat_index(key).unwrap());
+    assert_eq!(
+        technology_steps(&technology, "light_armor", &["category_tanks".to_owned(), "category_missing".to_owned()]),
+        [BTreeMap::from([(soft, 10_000), (breakthrough, 20_000)]), BTreeMap::from([(soft, 5_000), (hard, 2_000)])],
+        "the sub-unit's own block first, then each of its categories in the sub-unit's order; another unit's or category's block is not its bonus"
+    );
+    assert!(technology_steps(&technology, "artillery", &[]).is_empty(), "a technology with no block for the sub-unit grants it nothing");
+}
+
+#[test]
+fn a_ship_over_its_countrys_production_cost_cap_says_so_in_the_production_cost_hover() {
+    use replay_data::rows::{DesignCountryModifierRow, ModifierDefinitionRow};
+    let lexical = vec![
+        LexicalTokenRow { token: 40, literal: b"ship_hull_heavy".to_vec() },
+        LexicalTokenRow { token: 41, literal: b"production_cost_max_ship_hull_heavy".to_vec() },
+        LexicalTokenRow { token: 42, literal: b"light_tank_chassis".to_vec() },
+    ];
+    let definition = VariantDefinitionRow { creator_link: 7, archetype_token: 40, ..Default::default() };
+    let frame = |value: Option<Option<i64>>| {
+        frame_with(vec![
+            (TableId::ModifierDefinitions, TableView::Complete(TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: 0x2c5, token: 41, ..Default::default() }]))),
+            (
+                TableId::DesignCountryModifiers,
+                TableView::Complete(TableRows::DesignCountryModifiers(value.into_iter().map(|value| DesignCountryModifierRow { country: 7, modifier: 0x2c5, value, failure: u8::from(value.is_none()) }).collect())),
+            ),
+        ])
+    };
+    let modifier = "production_cost_max_ship_hull_heavy".to_owned();
+    assert_eq!(production_cost_cap(&frame(Some(Some(2_450_000))), &lexical, &definition), Some(Ok(ProductionCostCap { modifier: modifier.clone(), value: 2_450_000 })), "the country's production_cost_max_ modifier for the design's archetype");
+    assert!(matches!(production_cost_cap(&frame(None), &lexical, &definition), Some(Err(why)) if why.contains("does not hold")), "a recording made before the value was recorded says so");
+    assert!(matches!(production_cost_cap(&frame(Some(None)), &lexical, &definition), Some(Err(why)) if why.contains("not readable")));
+    let tank = VariantDefinitionRow { archetype_token: 42, ..definition.clone() };
+    assert_eq!(production_cost_cap(&frame(None), &lexical, &tank), None, "an archetype the game registers no cap for has no line");
+    let unnamed = VariantDefinitionRow { classifier_flags: engine_executable::native_values::equipment_type::SHIP_MASK, ..tank.clone() };
+    assert!(matches!(production_cost_cap(&frame(None), &lexical, &unnamed), Some(Err(why)) if why.contains("do not name")), "a ship's archetype always has a cap, so a missing definition is named");
+
+    let db = test_database();
+    let equipment = db.named("ship_hull_light_2").unwrap();
+    let mut data = extract_design_data(inputs(DesignerKind::Ship, equipment, &db, &VariantDefinitionRow::default()));
+    let loc = localisation(&[("EQUIPMENT_DESIGNER_PRODUCTION_COST_DESC", "What one costs to build."), ("COST_RESTRICTED_DESIGN", "Designs costing over $MAX$ cannot be produced")]);
+    data.restricted = Some(Ok(ProductionCostCap { modifier: modifier.clone(), value: 2_450_000 }));
+    let tooltip = production_cost_tooltip(&data, &loc);
+    assert_eq!(tooltip.body.as_deref(), Some("\nDesigns costing over 25 cannot be produced\n\n"), "a blank line, then the line with the cap rounded to a whole as the game rounds it");
+    assert!(tooltip.missing.iter().any(|why| why.contains(&modifier) && why.contains("sources")), "the modifier's breakdown by source, which the recording lacks, is named: {:?}", tooltip.missing);
+    data.restricted = Some(Ok(ProductionCostCap { modifier: modifier.clone(), value: 49_999 }));
+    assert_eq!(production_cost_tooltip(&data, &loc).body, None, "a cap that rounds to zero adds nothing");
+    data.restricted = Some(Err("the country's production_cost_max_ship_hull_heavy, which this recording does not hold".to_owned()));
+    assert!(production_cost_tooltip(&data, &loc).missing.iter().any(|why| why.contains("does not hold")));
+}

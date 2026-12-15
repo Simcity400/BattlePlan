@@ -60,6 +60,8 @@ The division designer reads two kinds of country modifier from the country's mod
 
 A sub-unit key whose value reads exactly zero is not written for a country in the census. Most countries hold no such modifier, so this keeps the table near one row per country rather than one per country and sub-unit. A consumer reads an absent sub-unit key as zero only when the same frame holds that country's 0x264 row; without that row the factor is not recorded. A failed read is always written, with its failure. A census that cannot read the sub-unit database or the countries drops the demand with a counted refusal, so the designer names the missing fact instead of guessing it. A recording made before the column reads the key as not recorded.
 
+The tank, plane and ship designers' production cost hover reads one more country modifier: the `production_cost_max_<archetype>` cap the game registers for every ship type and keeps at the archetype's +0x5b8 (ADR 1446). A design whose archetype holds a non-zero index there also demands that key for its creator, through the same per-archetype read and cache as its design cost key, so a design without a cap reads nothing more. A recording made before this demand holds no row for the key, and the hover names the line as missing.
+
 The division designer's equipment filter also needs each country's available stockpile (`Logistics_GetAvailableEquipmentStockpile`). The daily logistics row holds it only for countries no AI controls, so `EquipmentAvailability` records whether it is positive for every country, AI included (ADR 0309). A recording made before that table keeps the filter's "could not decide" for an AI country.
 
 ## Preserve production roster order and stored factory totals

@@ -195,6 +195,7 @@ struct Cache {
     template_demands: HashMap<u32, usize>,
     countries: HashMap<u32, HashMap<u32, usize>>,
     types: HashMap<u32, u32>,
+    production_caps: HashMap<u32, u32>,
     modules: HashMap<u32, u32>,
     upgrade_currencies: HashMap<u32, u32>,
     owners: Owners,
@@ -547,9 +548,19 @@ impl Cache {
             definition.archetype_pointer,
             engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
         )?;
-        engine_allocation::reserve(&mut keys, modules.len() + 1)
+        let cap = immutable_key(
+            memory,
+            &mut self.production_caps,
+            token,
+            definition.archetype_pointer,
+            engine_sites::after_strength(engine_native_parts::cequipment_type::PRODUCTION_COST_MAX_MODIFIER),
+        )?;
+        engine_allocation::reserve(&mut keys, modules.len() + 2)
             .map_err(|_| "design context allocation failed")?;
         keys.push(key);
+        if cap != 0 {
+            keys.push(cap);
+        }
         for module in modules {
             keys.push(immutable_key(
                 memory,
@@ -1829,6 +1840,39 @@ mod tests {
     }
 
     #[test]
+    fn a_design_demands_its_archetypes_production_cost_cap_only_when_the_archetype_has_one() {
+        let mut bytes = vec![0; 0x2000];
+        for (archetype, cost) in [(0x1000, 777_u32), (0x2000, 778)] {
+            let at = archetype - 0x1000 + engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER;
+            bytes[at..at + 4].copy_from_slice(&cost.to_le_bytes());
+        }
+        let cap = engine_native_parts::cequipment_type::PRODUCTION_COST_MAX_MODIFIER;
+        bytes[cap..cap + 4].copy_from_slice(&0x2c5_u32.to_le_bytes());
+        let world = World {
+            bytes,
+            reads: Cell::new(0),
+        };
+        let design = |id: u64, token: u32, archetype: usize| -> cequipment_variant::DefinitionRow<Arc<rows::VariantDesignState>> { cequipment_variant::DefinitionRow {
+            identity: cequipment_variant::Row {
+                id,
+                creator_link: 5_000,
+                archetype_token: token,
+                classifier_flags: engine_native_parts::cequipment_type::SHIP_MASK,
+                ..Default::default()
+            },
+            archetype_pointer: archetype,
+            ..Default::default()
+        } };
+        let mut cache = Cache::default();
+        cache.track(&world, &design(70, 1, 0x1000), &[], None, None).unwrap();
+        cache.track(&world, &design(71, 2, 0x2000), &[], None, None).unwrap();
+        assert!(cache.designs[&70].keys.contains(&0x2c5), "a ship hull's production_cost_max_ modifier is demanded for its designs");
+        assert!(!cache.designs[&71].keys.contains(&0), "an archetype without the modifier demands nothing for it");
+        assert_eq!(cache.designs[&71].keys.len() + 1, cache.designs[&70].keys.len());
+        assert!(cache.countries[&5_000].contains_key(&0x2c5));
+    }
+
+    #[test]
     fn variant_country_context_routes_owner_marks_to_demanded_raw_aliases_only() {
         let mut cache = Cache::default();
         cache.replace(1, 99, vec![1]).unwrap();
@@ -2051,6 +2095,14 @@ fn seed_operands(cache: &mut Cache, parts: &mut [CountryPart], memory: &impl Mem
                         input.definition.identity.archetype_token,
                         input.definition.archetype_pointer,
                         engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
+                    )?;
+                    seed_operand(
+                        memory,
+                        &mut cache.production_caps,
+                        &mut seed.cache.production_caps,
+                        input.definition.identity.archetype_token,
+                        input.definition.archetype_pointer,
+                        engine_sites::after_strength(engine_native_parts::cequipment_type::PRODUCTION_COST_MAX_MODIFIER),
                     )?;
                     for module in &seed.modules[input.modules.clone()] {
                         seed_operand(
@@ -2904,6 +2956,7 @@ mod cold_seed_tests {
         assert_eq!(cache.countries, expected.countries);
         assert_eq!(cache.template_demands, expected.template_demands);
         assert_eq!(cache.types, expected.types);
+        assert_eq!(cache.production_caps, expected.production_caps);
         assert_eq!(cache.modules, expected.modules);
         assert_eq!(cache.upgrade_currencies, expected.upgrade_currencies);
     }
