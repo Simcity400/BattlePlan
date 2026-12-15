@@ -229,7 +229,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["crates/app-agent/schema-v1.json", "tools/check-agent-schema.py"]
+inputs = ["crates/app-agent/schema-v2.json", "tools/check-agent-schema.py"]
 command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
 
 [[job]]

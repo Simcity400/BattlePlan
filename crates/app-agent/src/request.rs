@@ -446,7 +446,7 @@ pub fn help(command: &Command) -> String {
 
 pub fn overview() -> String {
     let mut out = String::from(
-        "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":1,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":1,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n",
+        "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":2,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":2,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n",
     );
     for group in Group::SHOWN {
         out.push_str(&format!("{}:\n", group.title()));
@@ -529,6 +529,9 @@ mod tests {
         assert!(leading.code == "command.unknown" && leading.message.contains("--version"), "an option before any command is named: {}", leading.message);
         let older = run(&["schema", "--schema-version", "0"]).unwrap_err();
         assert_eq!((older.code.as_str(), older.class), ("schema.older", Class::Failed));
+        let first = run(&["schema", "--schema-version", "1"]).unwrap_err();
+        assert_eq!(first.code, "schema.older", "a client pinning version 1, before list cells were arrays, is refused by name");
+        assert!(run(&["schema", "--schema-version", "2"]).is_ok(), "the version served is accepted");
     }
 
     #[test]
@@ -594,8 +597,8 @@ mod tests {
 mod committed {
     #[test]
     fn the_committed_schema_is_the_registry() {
-        let committed: serde_json::Value = serde_json::from_str(include_str!("../schema-v1.json")).expect("schema-v1.json is JSON");
+        let committed: serde_json::Value = serde_json::from_str(include_str!("../schema-v2.json")).expect("schema-v2.json is JSON");
         let generated = super::document("", &[]);
-        assert!(committed == generated, "crates/app-agent/schema-v1.json differs from the registry: write `battleplan-cli schema --pretty`'s result there with \"build\": \"\", then run tools/check-agent-schema.py");
+        assert!(committed == generated, "crates/app-agent/schema-v2.json differs from the registry: write `battleplan-cli schema --pretty`'s result there with \"build\": \"\", then run tools/check-agent-schema.py");
     }
 }
