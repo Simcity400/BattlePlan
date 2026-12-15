@@ -2549,7 +2549,7 @@ mod tests {
         assert_eq!((unchanged.label.as_str(), unchanged.tooltip.as_ref().map(|tooltip| (tooltip.title.as_str(), tooltip.body.is_none()))), ("Rif.", Some(("Rifles", true))), "the row names the type short and its hover in full");
         let changed = need_row(&localisation, "", &need(320, 310));
         let body = changed.tooltip.as_ref().and_then(|tooltip| tooltip.body.clone()).unwrap();
-        assert!(body.ends_with("4 divisions, Rifles by 40, 1000 stored, 960 left"), "an edit's change names the divisions using the template and the stock it leaves: {body}");
+        assert!(body.ends_with(&format!("4 divisions, Rifles by 40, 1000 stored, {COLOR}G960{COLOR}! left")), "an edit's change names the divisions using the template and the stock it leaves: {body}");
         let unknown = need_row(&localisation, "", &Need { units: Err(NO_DIVISIONS.to_owned()), ..need(320, 310) });
         assert_eq!(unknown.tooltip.unwrap().missing, [NO_DIVISIONS], "a count the recording lacks is named, never guessed");
     }

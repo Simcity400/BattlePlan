@@ -238,7 +238,7 @@ fn stat_columns_distinguish_recorded_values_from_not_recorded_rows() {
         "only the stats that differ from the design as recorded, in the game's stat order, each as its _VALUE with the change icon past a thousandth"
     );
     assert_eq!(changed.lines[0].stat, Some(soft));
-    assert_eq!(changed.lines[0].change.as_deref(), Some("Unsaved changes:  2.0"), "the hover ends with the game's unsaved-change line and the stat's _DIFF");
+    assert_eq!(changed.lines[0].change, Some(format!("Unsaved changes:  2.0{ICON}increase_texticon ")), "the hover ends with the game's unsaved-change line and the stat's _DIFF");
     assert!(changed.lines[1].change.as_deref().is_some_and(|change| change.starts_with("Unsaved changes:  0.00")), "any change at all lists the stat: {:?}", changed.lines[1].change);
     assert_eq!(changed.undecided, ["breakthrough"], "a stat the recording holds no value of its own for is named, never guessed");
     assert_eq!(changed.missing_keys, ["STAT_SYNTHETIC_RELIABILITY_VALUE"]);
@@ -1393,8 +1393,8 @@ fn stat_rows_follow_the_declared_grid_show_a_missing_key_by_name_and_refuse_a_re
             .next()
             .map(|tip| tip.title.clone())
     };
-    assert_eq!(missing_title(0).as_deref(), Some("Alpha"));
-    assert_eq!(missing_title(1).as_deref(), Some("STAT_SYNTHETIC_B"));
+    assert_eq!(missing_title(0), Some(format!("{COLOR}YAlpha{COLOR}!")), "the game writes the stat's name in yellow");
+    assert_eq!(missing_title(1), Some(format!("{COLOR}YSTAT_SYNTHETIC_B{COLOR}!")), "a name the localisation lacks shows its key");
     let body = |index: usize| plan.sub_windows[index].tooltip_overrides.values().next().and_then(|tip| tip.body.clone());
     assert_eq!(body(0).as_deref(), Some("What alpha does\n\nUnsaved changes:  +1"), "an edited stat's hover ends, after a blank line, with its unsaved change");
     assert_eq!(body(1), None);
