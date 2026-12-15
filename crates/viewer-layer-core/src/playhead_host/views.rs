@@ -245,6 +245,17 @@ impl Columns {
             self.built = Some((self.stamp, previous.clone()));
             return previous.clone();
         }
+        if TableId::ALL[table] == TableId::LexicalTokens
+            && columns == 1
+            && !from.2
+            && matches!(from.0.status(), Some(replay_columnar::manifest::Status::Complete))
+            && let Some(previous) = &previous
+            && let TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows)) = &**previous
+            && view::lexical_tokens_unchanged(from.0, rows)
+        {
+            self.built = Some((self.stamp, previous.clone()));
+            return previous.clone();
+        }
         let (view, built, how) = build(self, previous, since.as_deref().map_err(|why| *why), order);
         let took = started.elapsed();
         self.last_ns = took.as_nanos() as u64;
@@ -1108,9 +1119,6 @@ impl Store {
     pub fn use_columns(&self, table: TableId) {
         let at = table.index();
         let Origin::Playhead(entry) = &self.shared.origin else {
-            if lock(&self.shared.wide).insert(at) {
-                self.shared.note_demand();
-            }
             return;
         };
         let mut kept = writing(&self.shared);

@@ -37,6 +37,32 @@ pub struct Made {
     pub failure: Option<HeadFailureKind>,
 }
 
+pub fn lexical_tokens_unchanged(mirror: &Mirror, previous: &[replay_data::rows::LexicalTokenRow]) -> bool {
+    if mirror.live_count() != previous.len() {
+        return false;
+    }
+    let col0 = mirror.resolve(0);
+    let mut rows_iter = previous.iter();
+    for slot in mirror.rows() {
+        let Some(row) = rows_iter.next() else { return false };
+        let Some(key) = mirror.key(slot) else { return false };
+        if key != u128::from(row.token) {
+            return false;
+        }
+        let bytes: &[u8] = match col0.bits(slot) {
+            Cell::Value(id) => match mirror.string(id as u32) {
+                Some(text) => text,
+                None => return false,
+            },
+            _ => &[],
+        };
+        if row.literal.as_slice() != bytes {
+            return false;
+        }
+    }
+    rows_iter.next().is_none()
+}
+
 pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows::LexicalTokenRow>, made: &mut Made) -> io::Result<bool> {
     use replay_data::rows::LexicalTokenRow;
     const MAX_DIRECT_TOKENS: usize = 262_144;

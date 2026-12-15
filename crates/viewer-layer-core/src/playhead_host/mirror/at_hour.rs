@@ -4,7 +4,7 @@ use std::io;
 use std::sync::{Arc, OnceLock};
 
 use playhead::changes::{Changes, Written};
-use recording::{AliveAt, Born, Cell as Read, ColumnAt, Key, LogAt, Sampled, Scalar, Standing};
+use recording::{AliveAt, Born, Cell as Read, ColumnAt, Key, LogAt, RawPlane, STATE_ABSENT, STATE_MISSING, STATE_VALUE, Sampled, Scalar, Standing};
 use replay_columnar::{manifest::Status, state::Kind, store::Value};
 use replay_data::{Hour, rows::TableId, scope::CaptureMode};
 
@@ -250,6 +250,28 @@ impl Names {
         id
     }
 
+    pub fn find(&self, text: &[u8]) -> Option<u32> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut at = (self.hasher.hash_one(text) as usize) & mask;
+        loop {
+            let slot = self.slots[at];
+            if slot == EMPTY_SLOT {
+                return None;
+            }
+            if self.get(slot) == Some(text) {
+                return Some(slot);
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    pub(crate) fn pages(&self) -> &[Arc<TextPage>] {
+        &self.pages
+    }
+
     pub(crate) fn seal(&mut self) -> &[Arc<TextPage>] {
         if !self.pending_ends.is_empty() {
             let bytes = std::mem::take(&mut self.pending_bytes).into_boxed_slice();
@@ -439,12 +461,14 @@ impl Mirror {
         touched: &Touched<'_>,
         from: Hour,
         hour: Hour,
-        names: &std::sync::Mutex<Names>,
+        names: &std::sync::RwLock<Names>,
         marks: &mut Marks,
     ) -> io::Result<(Changes, Visited)> {
         self.step_with(kinds, alive, columns, touched, from, hour, marks, |f| {
-            let mut guard = names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            f(&mut guard)
+            let mut guard = names.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let res = f(&mut guard);
+            let _ = guard.seal();
+            res
         })
     }
 
@@ -811,7 +835,7 @@ impl Mirror {
     pub(crate) fn fill(&mut self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], hour: Hour, names: &mut Names) {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         self.fill_standing(&alive.standing, sampled, names);
-        self.fill_cells(kinds, alive, columns, hour, |put_fn| put_fn(names));
+        self.fill_cells(kinds, alive, columns, hour, NamesAccess::Mut(names));
     }
 
     pub(crate) fn fill_shared(
@@ -820,20 +844,18 @@ impl Mirror {
         alive: &AliveAt<'_>,
         columns: &[ColumnAt<'_>],
         hour: Hour,
-        names: &std::sync::Mutex<Names>,
+        names: &std::sync::RwLock<Names>,
     ) {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         if matches!(alive.standing, Standing::Complete) {
             self.status = (Status::Complete, sampled);
             self.reason = None;
         } else {
-            let mut guard = names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = names.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.fill_standing(&alive.standing, sampled, &mut guard);
+            let _ = guard.seal();
         }
-        self.fill_cells(kinds, alive, columns, hour, |put_fn| {
-            let mut guard = names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            put_fn(&mut guard);
-        });
+        self.fill_cells(kinds, alive, columns, hour, NamesAccess::Shared(names));
     }
 
     fn fill_cells(
@@ -842,25 +864,45 @@ impl Mirror {
         alive: &AliveAt<'_>,
         columns: &[ColumnAt<'_>],
         hour: Hour,
-        mut with_names: impl FnMut(&mut dyn FnMut(&mut Names)),
+        mut names_access: NamesAccess<'_>,
     ) {
         (self.gap, self.head, self.rows_from) = (false, Some(hour), Some(hour));
         let slots = alive.keys.ordinals();
         let words = slots.div_ceil(64);
         self.live.0.clear();
         self.live.0.resize(words, 0);
-        let unread = |ordinal: u32| columns.first().is_some_and(|column| !column.values.read(ordinal));
-        for ordinal in 0..slots {
-            if alive.keys.born(ordinal as u32).is_some() && !unread(ordinal as u32) {
-                self.live.set(ordinal, true);
+        let no_read_mask = columns.first().is_none_or(|column| !column.values.has_read_mask());
+        if no_read_mask
+            && let Some(states) = alive.keys.raw_states()
+        {
+            let full = slots / 64;
+            for wi in 0..full {
+                let chunk = &states[wi * 64..(wi + 1) * 64];
+                let mut w = 0u64;
+                for (b, &st) in chunk.iter().enumerate() {
+                    w |= u64::from(st == STATE_VALUE) << b;
+                }
+                self.live.0[wi] = w;
+            }
+            if slots > full * 64 {
+                let mut w = 0u64;
+                for (b, &st) in states[full * 64..slots].iter().enumerate() {
+                    w |= u64::from(st == STATE_VALUE) << b;
+                }
+                self.live.0[full] = w;
+            }
+        } else {
+            let unread = |ordinal: u32| columns.first().is_some_and(|column| !column.values.read(ordinal));
+            for ordinal in 0..slots {
+                if alive.keys.born(ordinal as u32).is_some() && !unread(ordinal as u32) {
+                    self.live.set(ordinal, true);
+                }
             }
         }
         if let Some(keys) = &mut self.keys {
             keys.clear();
             keys.resize(slots, 0);
-            for ordinal in self.live.ones() {
-                keys[ordinal as usize] = alive.keys.key(ordinal).unwrap_or(0);
-            }
+            alive.keys.fill_live_keys(&self.live.0, keys);
             self.index.take();
         }
         let Mirror { columns: held, live, texts, .. } = self;
@@ -872,51 +914,188 @@ impl Mirror {
             }
             if text {
                 let mut needs_intern: Vec<u32> = Vec::new();
-                {
+                if let Some(RawPlane::Bytes(raw)) = answer.values.raw_plane() {
                     let Column { cells, missing, unrecorded, .. } = &mut *column;
-                    for slot in live.ones() {
-                        let at = slot as usize;
-                        match &answer.values.at(slot) {
-                            Read::Value(Scalar::Bytes(bytes)) => {
-                                let prev = cells.raw(at) as u32;
-                                if texts.get(prev) != Some(bytes.as_ref()) {
-                                    needs_intern.push(slot);
+                    match &mut names_access {
+                        NamesAccess::Shared(rw) => {
+                            let guard = rw.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let mut any_text = false;
+                            for slot in live.ones() {
+                                let at = slot as usize;
+                                match raw.state(at) {
+                                    STATE_VALUE => {
+                                        any_text = true;
+                                        let bytes = raw.bytes(at);
+                                        if let Some(id) = guard.find(bytes) {
+                                            cells.put(at, u64::from(id));
+                                        } else {
+                                            needs_intern.push(slot);
+                                        }
+                                    }
+                                    STATE_MISSING => mark(missing, at, true),
+                                    _ => mark(unrecorded, at, true),
                                 }
                             }
-                            Read::Value(scalar) => cells.put(at, bits(scalar)),
-                            Read::Missing(_) => mark(missing, at, true),
-                            Read::Unrecorded | Read::Absent => mark(unrecorded, at, true),
+                            if any_text && needs_intern.is_empty() {
+                                texts.sync_from(guard.pages());
+                            }
+                        }
+                        NamesAccess::Mut(names) => {
+                            for slot in live.ones() {
+                                let at = slot as usize;
+                                match raw.state(at) {
+                                    STATE_VALUE => {
+                                        let id = names.id(raw.bytes(at));
+                                        cells.put(at, u64::from(id));
+                                    }
+                                    STATE_MISSING => mark(missing, at, true),
+                                    _ => mark(unrecorded, at, true),
+                                }
+                            }
+                            texts.sync_from(names.seal());
                         }
                     }
-                }
-                if !needs_intern.is_empty() {
-                    with_names(&mut |names| {
-                        let mut put = Put { column, text: true, names };
+                    if !needs_intern.is_empty()
+                        && let NamesAccess::Shared(rw) = &mut names_access
+                    {
+                        let mut guard = rw.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        for &slot in &needs_intern {
+                            let at = slot as usize;
+                            let id = guard.id(raw.bytes(at));
+                            column.cells.put(at, u64::from(id));
+                        }
+                        texts.sync_from(guard.seal());
+                    }
+                } else {
+                    {
+                        let Column { cells, missing, unrecorded, .. } = &mut *column;
+                        match &mut names_access {
+                            NamesAccess::Shared(rw) => {
+                                let guard = rw.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let mut any_text = false;
+                                for slot in live.ones() {
+                                    let at = slot as usize;
+                                    match &answer.values.at(slot) {
+                                        Read::Value(Scalar::Bytes(bytes)) => {
+                                            any_text = true;
+                                            if let Some(id) = guard.find(bytes.as_ref()) {
+                                                cells.put(at, u64::from(id));
+                                            } else {
+                                                needs_intern.push(slot);
+                                            }
+                                        }
+                                        Read::Value(scalar) => cells.put(at, bits(scalar)),
+                                        Read::Missing(_) => mark(missing, at, true),
+                                        Read::Unrecorded | Read::Absent => mark(unrecorded, at, true),
+                                    }
+                                }
+                                if any_text && needs_intern.is_empty() {
+                                    texts.sync_from(guard.pages());
+                                }
+                            }
+                            NamesAccess::Mut(names) => {
+                                let mut put = Put { column, text: true, names };
+                                for slot in live.ones() {
+                                    put.cell(slot as usize, &answer.values.at(slot));
+                                }
+                                texts.sync_from(names.seal());
+                            }
+                        }
+                    }
+                    if !needs_intern.is_empty()
+                        && let NamesAccess::Shared(rw) = &mut names_access
+                    {
+                        let mut guard = rw.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let mut put = Put { column, text: true, names: &mut guard };
                         for &slot in &needs_intern {
                             put.cell(slot as usize, &answer.values.at(slot));
                         }
-                        texts.sync_from(names.seal());
-                    });
+                        texts.sync_from(guard.seal());
+                    }
                 }
             } else {
                 let Column { cells, missing, unrecorded, lists, .. } = column;
-                for slot in live.ones() {
-                    let at = slot as usize;
-                    match &answer.values.at(slot) {
-                        Read::Value(scalar) => match (&mut *cells, scalar) {
-                            (Cells::Lists(held), Scalar::Bytes(bytes)) => {
-                                let cell = &mut held[at];
-                                *lists -= cell.capacity();
-                                cell.clear();
-                                cell.extend_from_slice(bytes);
-                                *lists += cell.capacity();
+                let mut fast_done = false;
+                if let Some(raw) = answer.values.raw_plane() {
+                    match (&mut *cells, raw) {
+                        (Cells::W1(dst), RawPlane::U8 { states, values, is_bool }) => {
+                            let n = slots.min(values.len());
+                            if is_bool {
+                                for (d, &s) in dst[..n].iter_mut().zip(&values[..n]) {
+                                    *d = u8::from(s != 0);
+                                }
+                            } else {
+                                dst[..n].copy_from_slice(&values[..n]);
                             }
-                            (Cells::Lists(held), _) => held[at].clear(),
-                            (_, Scalar::Bytes(_)) => mark(unrecorded, at, true),
-                            (cells, scalar) => cells.put(at, bits(scalar)),
-                        },
-                        Read::Missing(_) => mark(missing, at, true),
-                        Read::Unrecorded | Read::Absent => mark(unrecorded, at, true),
+                            mark_non_value_states(live, states, missing, unrecorded);
+                            fast_done = true;
+                        }
+                        (Cells::W2(dst), RawPlane::U16 { states, values }) => {
+                            let n = slots.min(values.len());
+                            dst[..n].copy_from_slice(&values[..n]);
+                            mark_non_value_states(live, states, missing, unrecorded);
+                            fast_done = true;
+                        }
+                        (Cells::W4(dst), RawPlane::U32 { states, values }) => {
+                            let n = slots.min(values.len());
+                            dst[..n].copy_from_slice(&values[..n]);
+                            mark_non_value_states(live, states, missing, unrecorded);
+                            fast_done = true;
+                        }
+                        (Cells::W8(dst), RawPlane::U64 { states, values }) => {
+                            let n = slots.min(values.len());
+                            dst[..n].copy_from_slice(&values[..n]);
+                            mark_non_value_states(live, states, missing, unrecorded);
+                            fast_done = true;
+                        }
+                        (Cells::W4(dst), RawPlane::Opt32 { states, values }) => {
+                            let n = slots.min(values.len());
+                            for (d, &s) in dst[..n].iter_mut().zip(&values[..n]) {
+                                *d = s as u32;
+                            }
+                            mark_non_value_states(live, states, missing, unrecorded);
+                            fast_done = true;
+                        }
+                        (Cells::Lists(held), RawPlane::Bytes(raw)) => {
+                            for slot in live.ones() {
+                                let at = slot as usize;
+                                match raw.state(at) {
+                                    STATE_VALUE => {
+                                        let bytes = raw.bytes(at);
+                                        let cell = &mut held[at];
+                                        *lists -= cell.capacity();
+                                        cell.clear();
+                                        cell.extend_from_slice(bytes);
+                                        *lists += cell.capacity();
+                                    }
+                                    STATE_MISSING => mark(missing, at, true),
+                                    _ => mark(unrecorded, at, true),
+                                }
+                            }
+                            fast_done = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if !fast_done {
+                    for slot in live.ones() {
+                        let at = slot as usize;
+                        match &answer.values.at(slot) {
+                            Read::Value(scalar) => match (&mut *cells, scalar) {
+                                (Cells::Lists(held), Scalar::Bytes(bytes)) => {
+                                    let cell = &mut held[at];
+                                    *lists -= cell.capacity();
+                                    cell.clear();
+                                    cell.extend_from_slice(bytes);
+                                    *lists += cell.capacity();
+                                }
+                                (Cells::Lists(held), _) => held[at].clear(),
+                                (_, Scalar::Bytes(_)) => mark(unrecorded, at, true),
+                                (cells, scalar) => cells.put(at, bits(scalar)),
+                            },
+                            Read::Missing(_) => mark(missing, at, true),
+                            Read::Unrecorded | Read::Absent => mark(unrecorded, at, true),
+                        }
                     }
                 }
             }
@@ -952,6 +1131,52 @@ impl Mirror {
         }
         if *has_text {
             texts.sync_from(names.seal());
+        }
+    }
+}
+
+enum NamesAccess<'a> {
+    Mut(&'a mut Names),
+    Shared(&'a std::sync::RwLock<Names>),
+}
+
+#[inline]
+fn mark_non_value_states(live: &Bits, states: &[u8], missing: &mut Option<Bits>, unrecorded: &mut Option<Bits>) {
+    for (wi, &word) in live.0.iter().enumerate() {
+        if word == 0 {
+            continue;
+        }
+        let base = wi * 64;
+        if base + 64 <= states.len() {
+            let chunk = &states[base..base + 64];
+            let mut any_non_zero = 0u64;
+            for i in 0..8 {
+                let off = i * 8;
+                any_non_zero |= u64::from_ne_bytes([
+                    chunk[off],
+                    chunk[off + 1],
+                    chunk[off + 2],
+                    chunk[off + 3],
+                    chunk[off + 4],
+                    chunk[off + 5],
+                    chunk[off + 6],
+                    chunk[off + 7],
+                ]);
+            }
+            if any_non_zero == 0 {
+                continue;
+            }
+        }
+        let mut left = word;
+        while left != 0 {
+            let bit = left.trailing_zeros() as usize;
+            left &= left - 1;
+            let at = base + bit;
+            match states.get(at).copied().unwrap_or(STATE_ABSENT) {
+                STATE_VALUE => {}
+                STATE_MISSING => mark(missing, at, true),
+                _ => mark(unrecorded, at, true),
+            }
         }
     }
 }

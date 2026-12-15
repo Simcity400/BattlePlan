@@ -454,18 +454,16 @@ impl Rails {
         self.edges_since = None;
         self.held = Some(held);
         self.inputs.clear();
-        if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
-            && let Some(columns) = self.columns
-        {
-            for slot in supply.rows() {
-                let at = slot as usize;
-                if self.inputs.len() <= at {
-                    self.inputs.resize(at + 1, 0);
-                }
-                self.inputs[at] = Source::of(&columns, supply, slot);
-            }
-        }
         if !held.naval_whole {
+            if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
+                && let Some(columns) = self.columns
+            {
+                let slots = supply.slots();
+                self.inputs.resize(slots, 0);
+                for slot in supply.rows() {
+                    self.inputs[slot as usize] = Source::of(&columns, supply, slot);
+                }
+            }
             return;
         }
         if held.edges
@@ -952,18 +950,16 @@ impl Rails {
         self.pairs_since = None;
         self.edges_since = None;
         self.inputs.clear();
-        if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
-            && let Some(columns) = self.columns
-        {
-            for slot in supply.rows() {
-                let at = slot as usize;
-                if self.inputs.len() <= at {
-                    self.inputs.resize(at + 1, 0);
-                }
-                self.inputs[at] = Source::of(&columns, supply, slot);
-            }
-        }
         if !held.naval_whole {
+            if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
+                && let Some(columns) = self.columns
+            {
+                let slots = supply.slots();
+                self.inputs.resize(slots, 0);
+                for slot in supply.rows() {
+                    self.inputs[slot as usize] = Source::of(&columns, supply, slot);
+                }
+            }
             return;
         }
         if held.edges {
@@ -1029,18 +1025,22 @@ impl Rails {
             }
             type FastU32Build = std::hash::BuildHasherDefault<FastU32>;
             let mut seen_sources: HashSet<u32, FastU32Build> = HashSet::with_capacity_and_hasher(self.network.sources.len() * 2, FastU32Build::default());
-            if let Some(supply) = mirrors.get(TableId::ProvinceSupply) {
+            if let Some(supply) = mirrors.get(TableId::ProvinceSupply)
+                && let Some(columns) = self.columns
+            {
+                let slots = supply.slots();
+                self.inputs.resize(slots, 0);
                 for slot in supply.rows() {
-                    let Some(key) = supply.key(slot) else { continue };
-                    let province = key as u32;
-                    let is_src = self.inputs.get(slot as usize).copied().unwrap_or(0) != 0;
-                    if is_src {
+                    let src_bits = Source::of(&columns, supply, slot);
+                    self.inputs[slot as usize] = src_bits;
+                    if src_bits != 0
+                        && let Some(key) = supply.key(slot)
+                    {
+                        let province = key as u32;
                         seen_sources.insert(province);
                         if !self.network.sources.contains(&province) {
                             self.supply.mark(slot, self.frame);
                         }
-                    } else if self.network.sources.contains(&province) {
-                        self.supply.mark(slot, self.frame);
                     }
                 }
             }
@@ -1048,6 +1048,14 @@ impl Rails {
                 if !seen_sources.contains(&old_src) {
                     self.supply_gone.push(old_src);
                 }
+            }
+        } else if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
+            && let Some(columns) = self.columns
+        {
+            let slots = supply.slots();
+            self.inputs.resize(slots, 0);
+            for slot in supply.rows() {
+                self.inputs[slot as usize] = Source::of(&columns, supply, slot);
             }
         }
         let mut seen_ports: HashSet<u32> = HashSet::new();

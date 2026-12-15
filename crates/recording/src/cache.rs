@@ -150,6 +150,56 @@ impl KeyMap {
         self.keys.get(ordinal)
     }
 
+    pub fn fill_live_keys(&self, live_words: &[u64], out: &mut [Key]) {
+        match &self.keys {
+            CompactKeys::U32(v) => {
+                let len = v.len().min(out.len());
+                for (wi, &word) in live_words.iter().enumerate() {
+                    let mut left = word;
+                    let base = wi * 64;
+                    while left != 0 {
+                        let bit = left.trailing_zeros() as usize;
+                        left &= left - 1;
+                        let slot = base + bit;
+                        if slot < len {
+                            out[slot] = u128::from(v[slot]);
+                        }
+                    }
+                }
+            }
+            CompactKeys::U64(v) => {
+                let len = v.len().min(out.len());
+                for (wi, &word) in live_words.iter().enumerate() {
+                    let mut left = word;
+                    let base = wi * 64;
+                    while left != 0 {
+                        let bit = left.trailing_zeros() as usize;
+                        left &= left - 1;
+                        let slot = base + bit;
+                        if slot < len {
+                            out[slot] = u128::from(v[slot]);
+                        }
+                    }
+                }
+            }
+            CompactKeys::U128(v) => {
+                let len = v.len().min(out.len());
+                for (wi, &word) in live_words.iter().enumerate() {
+                    let mut left = word;
+                    let base = wi * 64;
+                    while left != 0 {
+                        let bit = left.trailing_zeros() as usize;
+                        left &= left - 1;
+                        let slot = base + bit;
+                        if slot < len {
+                            out[slot] = v[slot];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn ordinal(&self, key: Key) -> Option<u32> {
         self.index.get_or_init(|| KeyIndex::from_slots(&self.keys, 0..self.keys.len() as u32, self.keys.len())).find(key, &self.keys)
     }

@@ -769,6 +769,10 @@ impl Mirror {
         self.live.0.len() * 64
     }
 
+    pub fn live_count(&self) -> usize {
+        self.live.count()
+    }
+
     pub(crate) fn columns_count(&self) -> usize {
         self.columns.len()
     }

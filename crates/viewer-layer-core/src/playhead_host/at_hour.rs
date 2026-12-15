@@ -94,7 +94,7 @@ pub struct Reading {
     line: Line,
     kinds: Arc<Vec<Vec<Kind>>>,
     capture: Option<CaptureMode>,
-    names: Arc<std::sync::Mutex<Names>>,
+    names: Arc<std::sync::RwLock<Names>>,
 }
 
 impl Reading {
@@ -150,7 +150,7 @@ pub struct HourTables {
     follow: recording::Follow,
     declared: Vec<Declared>,
     interest: Vec<Interest>,
-    names: Arc<std::sync::Mutex<Names>>,
+    names: Arc<std::sync::RwLock<Names>>,
     mirrors: Arc<Mirrors>,
     shown: Option<At>,
     standing_in: Vec<(TableId, Hour)>,
@@ -317,7 +317,7 @@ impl HourTables {
         Self::with_asker(reader, asker, line, kinds, capture, Arc::default())
     }
 
-    fn with_asker(reader: Reader, asker: recording::Asker, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>, names: Arc<std::sync::Mutex<Names>>) -> Self {
+    fn with_asker(reader: Reader, asker: recording::Asker, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>, names: Arc<std::sync::RwLock<Names>>) -> Self {
         Self {
             asker: Some(asker),
             reader,
@@ -473,7 +473,7 @@ impl HourTables {
 
     pub fn bytes(&self) -> usize {
         self.mirrors.iter().map(Mirror::bytes).sum::<usize>()
-            + self.names.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bytes()
+            + self.names.read().unwrap_or_else(std::sync::PoisonError::into_inner).bytes()
             + self.marks.bytes()
     }
 
@@ -726,7 +726,7 @@ impl HourTables {
                 answered[index] = Some(Answer { table: Answered::Log(log_answers.take(slot)), columns: Vec::new() });
             }
         }
-        let mut names_guard = names_mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let names = &mut *names_guard;
         let mut event_hours: Vec<Option<Vec<Changes>>> = (0..declared.len()).map(|_| None).collect();
         let mut fallback_walk = vec![false; declared.len()];
@@ -1073,11 +1073,12 @@ impl HourTables {
                 }
             } else {
                 parallel_steps.sort_unstable_by(|a, b| b.alive.keys.ordinals().cmp(&a.alive.keys.ordinals()));
+                let _ = names_guard.seal();
                 drop(names_guard);
                 let slots: Vec<std::sync::Mutex<Option<PendingStep<'_>>>> =
                     parallel_steps.into_iter().map(|job| std::sync::Mutex::new(Some(job))).collect();
                 let next = std::sync::atomic::AtomicUsize::new(0);
-                let shared_names: &std::sync::Mutex<Names> = names_mutex;
+                let shared_names: &std::sync::RwLock<Names> = names_mutex;
                 let kinds_ref: &[Vec<Kind>] = kinds;
                 static FILL_WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
                 let pool = FILL_WORKERS.get_or_init(|| {
@@ -1131,7 +1132,7 @@ impl HourTables {
                     }
                     filling.insert(mirror);
                 }
-                names_guard = names_mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         }
         let parallel_fills_count = parallel_fills.len();
@@ -1147,6 +1148,7 @@ impl HourTables {
                     filling.insert(mirror);
                 }
             } else {
+                let _ = names_guard.seal();
                 drop(names_guard);
                 let slots: Vec<std::sync::Mutex<Option<(Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)>>> =
                     parallel_fills
@@ -1154,7 +1156,7 @@ impl HourTables {
                         .map(|(_, mirror, alive, cols)| std::sync::Mutex::new(Some((mirror, alive, cols))))
                         .collect();
                 let next = std::sync::atomic::AtomicUsize::new(0);
-                let shared_names: &std::sync::Mutex<Names> = names_mutex;
+                let shared_names: &std::sync::RwLock<Names> = names_mutex;
                 let kinds_ref: &[Vec<Kind>] = kinds;
                 static FILL_WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
                 let pool = FILL_WORKERS.get_or_init(|| {
