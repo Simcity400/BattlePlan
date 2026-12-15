@@ -248,8 +248,8 @@ fn stat_columns_distinguish_recorded_values_from_not_recorded_rows() {
     let equipment = db.named("light_tank_chassis_1").unwrap();
     let definition = VariantDefinitionRow::default();
     let mut data = extract_design_data(inputs(DesignerKind::Upgrade(UpgradeDomain::Land), equipment, &db, &definition));
-    data.stats = RecordedStats::Available { values, residuals: edited.clone() };
-    data.editing.original = original.clone();
+    data.stats = RecordedStats::Available { values, residuals: edited };
+    data.editing.original = original;
     let mut warnings = Vec::new();
     assert!(upgrade_stat_lines(&data, &loc, &mut warnings).is_empty() && warnings.is_empty(), "the game's working copy of an unedited design is the design itself, so its grid is empty");
     data.editing.edit.levels.insert("synthetic_upgrade".to_owned(), 2);
