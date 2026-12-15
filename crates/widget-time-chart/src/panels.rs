@@ -290,6 +290,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         mark_ring: cx.ink(st.mark_ring),
         last_gap_end: 0,
         labels: Vec::new(),
+        label_order: Vec::new(),
         label_x: plot.x1,
         label_lane: (plot.y0, plot.y1),
         label_more: None,
