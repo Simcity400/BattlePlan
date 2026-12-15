@@ -527,7 +527,7 @@ impl EquipmentDesigns {
                     (out, t_o.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
                 });
                 let t_b = prof_t0.map(|_| std::time::Instant::now());
-                let resolved_designs = designs_mut.design_batch_with_slots(at, holders, &variant_slots);
+                let resolved_designs = designs_mut.design_batch_held_with_slots(at, holders, &variant_slots);
                 let batch_ms = t_b.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
                 let orgs_res = org_handle.join().unwrap_or_default();
                 (orgs_res, (resolved_designs, batch_ms))

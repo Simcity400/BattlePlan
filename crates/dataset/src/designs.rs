@@ -167,6 +167,18 @@ pub(crate) struct ResolvedDesign {
     shared: std::sync::OnceLock<Arc<SharedKey>>,
 }
 
+#[derive(Clone)]
+pub struct HeldDesign(Arc<ResolvedDesign>);
+
+impl std::ops::Deref for HeldDesign {
+    type Target = Design;
+
+    #[inline]
+    fn deref(&self) -> &Design {
+        &self.0.design
+    }
+}
+
 impl ResolvedDesign {
     fn new(design: Design, shared: Arc<SharedKey>) -> Self {
         let cell = std::sync::OnceLock::new();
@@ -196,8 +208,8 @@ struct SharedDesignInner {
     facts_tick: u64,
     hour_facts: Option<Arc<Result<HourFacts, String>>>,
     facts_owner: Option<Weak<Result<HourFacts, String>>>,
-    designer_cache: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey)>,
-    owner_cache: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey)>,
+    designer_cache: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])>,
+    owner_cache: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])>,
 }
 
 impl SharedDesignInner {
@@ -322,29 +334,31 @@ impl SharedDesignCache {
         if miss_creators.is_empty() && miss_pairs.is_empty() {
             return;
         }
-        let built_d: Vec<(u32, Result<Option<IconDesigner>, String>, NameKey)> = miss_creators
+        let built_d: Vec<(u32, Result<Option<IconDesigner>, String>, NameKey, [u8; 16])> = miss_creators
             .into_iter()
             .map(|c| {
                 let d = variant_icons::designer(icon_facts, c);
                 let dk = designer_key(&d);
-                (c, d, dk)
+                let dd = query_digest(&d);
+                (c, d, dk, dd)
             })
             .collect();
-        let built_o: Vec<((u32, u32), Result<Option<IconOwner>, String>, NameKey)> = miss_pairs
+        let built_o: Vec<((u32, u32), Result<Option<IconOwner>, String>, NameKey, [u8; 16])> = miss_pairs
             .into_iter()
             .map(|(c, o)| {
                 let ov = variant_icons::owner_of(icon_facts, c, o);
                 let ok = owner_key(&ov);
-                ((c, o), ov, ok)
+                let od = query_digest(&ov);
+                ((c, o), ov, ok, od)
             })
             .collect();
         let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.ensure_facts(facts);
-        for (c, d, dk) in built_d {
-            guard.designer_cache.entry(c).or_insert((d, dk));
+        for (c, d, dk, dd) in built_d {
+            guard.designer_cache.entry(c).or_insert((d, dk, dd));
         }
-        for (pair, ov, ok) in built_o {
-            guard.owner_cache.entry(pair).or_insert((ov, ok));
+        for (pair, ov, ok, od) in built_o {
+            guard.owner_cache.entry(pair).or_insert((ov, ok, od));
         }
     }
 
@@ -352,7 +366,7 @@ impl SharedDesignCache {
         {
             let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.matches_facts(facts)
-                && let Some((d, _)) = guard.designer_cache.get(&creator)
+                && let Some((d, _, _)) = guard.designer_cache.get(&creator)
             {
                 return d.clone();
             }
@@ -360,14 +374,15 @@ impl SharedDesignCache {
         let Ok(icon_facts) = facts.as_ref() else { return Ok(None) };
         let d = variant_icons::designer(icon_facts, creator);
         let dk = designer_key(&d);
+        let dd = query_digest(&d);
         let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.ensure_facts(facts);
-        guard.designer_cache.entry(creator).or_insert_with(|| (d.clone(), dk)).0.clone()
+        guard.designer_cache.entry(creator).or_insert_with(|| (d.clone(), dk, dd)).0.clone()
     }
 
     fn designer_key_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32) -> Option<NameKey> {
         let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.matches_facts(facts).then(|| guard.designer_cache.get(&creator).map(|(_, k)| k.clone())).flatten()
+        guard.matches_facts(facts).then(|| guard.designer_cache.get(&creator).map(|(_, k, _)| k.clone())).flatten()
     }
 
     fn owner_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32, origin: u32) -> Result<Option<IconOwner>, String> {
@@ -375,7 +390,7 @@ impl SharedDesignCache {
         {
             let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.matches_facts(facts)
-                && let Some((o, _)) = guard.owner_cache.get(&key)
+                && let Some((o, _, _)) = guard.owner_cache.get(&key)
             {
                 return o.clone();
             }
@@ -383,14 +398,15 @@ impl SharedDesignCache {
         let Ok(icon_facts) = facts.as_ref() else { return Ok(None) };
         let o = variant_icons::owner_of(icon_facts, creator, origin);
         let ok = owner_key(&o);
+        let od = query_digest(&o);
         let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.ensure_facts(facts);
-        guard.owner_cache.entry(key).or_insert_with(|| (o.clone(), ok)).0.clone()
+        guard.owner_cache.entry(key).or_insert_with(|| (o.clone(), ok, od)).0.clone()
     }
 
     fn owner_key_for(&self, facts: &Arc<Result<HourFacts, String>>, key: (u32, u32)) -> Option<NameKey> {
         let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.matches_facts(facts).then(|| guard.owner_cache.get(&key).map(|(_, k)| k.clone())).flatten()
+        guard.matches_facts(facts).then(|| guard.owner_cache.get(&key).map(|(_, k, _)| k.clone())).flatten()
     }
 
     fn get_resolved(&self, names: &Arc<Names>, query: &DesignQuery) -> Option<Arc<ResolvedDesign>> {
@@ -967,8 +983,8 @@ impl Designs {
         holders: &Holders,
         slot: Option<u32>,
         links_map: Option<&FastMap<u32, u32>>,
-        designer_map: &FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])>,
-        owner_map: &FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])>,
+        designer_digests: &FastMap<u32, [u8; 16]>,
+        owner_digests: &FastMap<(u32, u32), [u8; 16]>,
         token_bytes: &mut FastMap<u32, Option<&'a [u8]>>,
     ) -> Option<(u128, u32, Option<(Option<u32>, Option<u32>)>)> {
         let links_map = links_map?;
@@ -1051,9 +1067,9 @@ impl Designs {
             feed!(1u8);
             let pool = kind == 1 && icon == b".";
             if pool {
-                feed!(&designer_map.get(&creator)?.2);
+                feed!(designer_digests.get(&creator)?);
             }
-            feed!(&owner_map.get(&(creator, origin))?.2);
+            feed!(owner_digests.get(&(creator, origin))?);
         } else {
             feed!(0u8);
         }
@@ -1211,9 +1227,9 @@ impl Designs {
         variants.iter().map(|v| self.memo[v].0.design.clone()).collect()
     }
 
-    pub fn design_batch_with_slots(&mut self, at: &Hour<'_>, holders: &Holders, pairs: &[(u64, u32)]) -> Vec<Design> {
+    pub fn design_batch_held_with_slots(&mut self, at: &Hour<'_>, holders: &Holders, pairs: &[(u64, u32)]) -> Vec<HeldDesign> {
         if pairs.len() < 128 {
-            return pairs.iter().map(|&(v, _)| self.design(at, holders, v)).collect();
+            return pairs.iter().map(|&(v, _)| HeldDesign(Arc::clone(&self.held_arc(at, holders, v)))).collect();
         }
         let defs_complete = self.input(at, DEFINITIONS).complete();
         let missing_slots: Vec<(u64, Option<u32>)> = pairs
@@ -1224,12 +1240,18 @@ impl Designs {
         if !missing_slots.is_empty() {
             self.resolve_missing_slots(at, holders, missing_slots);
         }
-        pairs.iter().map(|&(v, _)| self.memo[&v].0.design.clone()).collect()
+        pairs.iter().map(|&(v, _)| HeldDesign(Arc::clone(&self.memo[&v].0))).collect()
+    }
+
+    pub fn design_batch_with_slots(&mut self, at: &Hour<'_>, holders: &Holders, pairs: &[(u64, u32)]) -> Vec<Design> {
+        self.design_batch_held_with_slots(at, holders, pairs)
+            .into_iter()
+            .map(|h| h.0.design.clone())
+            .collect()
     }
 
     fn resolve_missing_slots(&mut self, at: &Hour<'_>, holders: &Holders, missing_slots: Vec<(u64, Option<u32>)>) {
-            // Snapshot links, variant slots, designer_cache, and owner_cache ONCE before spawning
-            // workers so workers do zero contended locks and zero repeated table finds.
+            // Snapshot links and lightweight designer/owner digests ONCE before spawning workers.
             let defs = self.input(at, DEFINITIONS);
             let lexical = self.input(at, LEXICAL);
             let links = self.input(at, LINKS);
@@ -1246,8 +1268,8 @@ impl Designs {
                 None
             };
             let cache = self.definitions.design_cache();
-            let mut designer_map: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
-            let mut owner_map: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
+            let mut designer_digests: FastMap<u32, [u8; 16]> = HashMap::with_hasher(FastHash);
+            let mut owner_digests: FastMap<(u32, u32), [u8; 16]> = HashMap::with_hasher(FastHash);
             let has_fast;
             if self.facts.is_ok() {
                 let mut creators = HashSet::with_hasher(FastHash);
@@ -1270,13 +1292,13 @@ impl Designs {
                 let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                 has_fast = guard.matches_names(&self.names) && !guard.fast_resolved.is_empty();
                 if guard.matches_facts(&self.facts) {
-                    designer_map.reserve(guard.designer_cache.len());
-                    for (&creator, (d, k)) in &guard.designer_cache {
-                        designer_map.insert(creator, (d.clone(), k.clone(), query_digest(d)));
+                    designer_digests.reserve(guard.designer_cache.len());
+                    for (&creator, (_, _, digest)) in &guard.designer_cache {
+                        designer_digests.insert(creator, *digest);
                     }
-                    owner_map.reserve(guard.owner_cache.len());
-                    for (&pair, (o, k)) in &guard.owner_cache {
-                        owner_map.insert(pair, (o.clone(), k.clone(), query_digest(o)));
+                    owner_digests.reserve(guard.owner_cache.len());
+                    for (&pair, (_, _, digest)) in &guard.owner_cache {
+                        owner_digests.insert(pair, *digest);
                     }
                 }
             } else {
@@ -1287,11 +1309,11 @@ impl Designs {
             let chunk = missing_slots.len().div_ceil(12).max(64);
             let this: &Self = self;
             let links_map_ref = links_map.as_ref();
-            let designer_map_ref = &designer_map;
-            let owner_map_ref = &owner_map;
+            let designer_digests_ref = &designer_digests;
+            let owner_digests_ref = &owner_digests;
             type BatchItem = (u64, Option<DesignQuery>, Option<u128>, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>);
             type MissedItem = (u64, Option<u128>, DesignQuery, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>);
-            let phase1: Vec<(Vec<BatchItem>, Vec<MissedItem>)> = missing_slots
+            let fast_phase: Vec<(Vec<BatchItem>, Vec<(u64, Option<u32>, Option<u128>)>)> = missing_slots
                 .par_chunks(chunk)
                 .map(|slice| {
                     let cache = this.definitions.design_cache();
@@ -1302,7 +1324,7 @@ impl Designs {
                         let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                         let fast_ok = guard.matches_names(&this.names) && !guard.fast_resolved.is_empty();
                         for &(variant, slot) in slice {
-                            let fp_info = this.raw_fingerprint_fast(&defs, &lexical, holders, slot, links_map_ref, designer_map_ref, owner_map_ref, &mut token_bytes_local);
+                            let fp_info = this.raw_fingerprint_fast(&defs, &lexical, holders, slot, links_map_ref, designer_digests_ref, owner_digests_ref, &mut token_bytes_local);
                             if fast_ok
                                 && let Some((fp, token, slots)) = fp_info
                                 && let Some((hit, digest)) = guard.fast_resolved.get(&(variant, fp))
@@ -1316,37 +1338,67 @@ impl Designs {
                         slow_variants.reserve(slice.len());
                         for &(variant, slot) in slice {
                             let fp_opt = this
-                                .raw_fingerprint_fast(&defs, &lexical, holders, slot, links_map_ref, designer_map_ref, owner_map_ref, &mut token_bytes_local)
+                                .raw_fingerprint_fast(&defs, &lexical, holders, slot, links_map_ref, designer_digests_ref, owner_digests_ref, &mut token_bytes_local)
                                 .map(|(fp, ..)| fp);
                             slow_variants.push((variant, slot, fp_opt));
                         }
                     }
-                    if slow_variants.is_empty() {
-                        return (out, Vec::new());
+                    (out, slow_variants)
+                })
+                .collect();
+            let mut resolved = Vec::with_capacity(missing_slots.len());
+            let mut all_slow: Vec<(u64, Option<u32>, Option<u128>)> = Vec::new();
+            for (o, s) in fast_phase {
+                resolved.extend(o);
+                all_slow.extend(s);
+            }
+            let mut all_missed: Vec<MissedItem> = Vec::new();
+            if !all_slow.is_empty() {
+                let mut designer_map: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
+                let mut owner_map: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
+                if self.facts.is_ok() {
+                    let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.matches_facts(&self.facts) {
+                        designer_map.reserve(guard.designer_cache.len());
+                        for (&creator, (d, k, digest)) in &guard.designer_cache {
+                            designer_map.insert(creator, (d.clone(), k.clone(), *digest));
+                        }
+                        owner_map.reserve(guard.owner_cache.len());
+                        for (&pair, (o, k, digest)) in &guard.owner_cache {
+                            owner_map.insert(pair, (o.clone(), k.clone(), *digest));
+                        }
                     }
-                    let mut token_local: FastMap<u32, Result<String, String>> = HashMap::with_hasher(FastHash);
-                    let mut naming_tag_local: FastMap<(u32, u32), Result<Option<String>, String>> = HashMap::with_hasher(FastHash);
-                    let queries: Vec<_> = slow_variants
-                        .into_iter()
-                        .map(|(variant, slot, fp_opt)| {
-                            let (query, token, slots, designer_id, owner_id) = this.query_fast(
-                                at,
-                                &defs,
-                                holders,
-                                variant,
-                                slot,
-                                links_map_ref,
-                                designer_map_ref,
-                                owner_map_ref,
-                                &mut token_local,
-                                &mut naming_tag_local,
-                            );
-                            let digest = query_digest(&query);
-                            (variant, fp_opt, query, digest, token, slots, designer_id, owner_id)
-                        })
-                        .collect();
-                    let mut missed = Vec::new();
-                    {
+                }
+                let designer_map_ref = &designer_map;
+                let owner_map_ref = &owner_map;
+                let slow_chunk = all_slow.len().div_ceil(12).max(64);
+                let slow_phase: Vec<(Vec<BatchItem>, Vec<MissedItem>)> = all_slow
+                    .par_chunks(slow_chunk)
+                    .map(|slice| {
+                        let cache = this.definitions.design_cache();
+                        let mut out = Vec::new();
+                        let mut missed = Vec::new();
+                        let mut token_local: FastMap<u32, Result<String, String>> = HashMap::with_hasher(FastHash);
+                        let mut naming_tag_local: FastMap<(u32, u32), Result<Option<String>, String>> = HashMap::with_hasher(FastHash);
+                        let queries: Vec<_> = slice
+                            .iter()
+                            .map(|&(variant, slot, fp_opt)| {
+                                let (query, token, slots, designer_id, owner_id) = this.query_fast(
+                                    at,
+                                    &defs,
+                                    holders,
+                                    variant,
+                                    slot,
+                                    links_map_ref,
+                                    designer_map_ref,
+                                    owner_map_ref,
+                                    &mut token_local,
+                                    &mut naming_tag_local,
+                                );
+                                let digest = query_digest(&query);
+                                (variant, fp_opt, query, digest, token, slots, designer_id, owner_id)
+                            })
+                            .collect();
                         let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                         let names_ok = guard.matches_names(&this.names);
                         for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in queries {
@@ -1358,15 +1410,13 @@ impl Designs {
                                 missed.push((variant, fp_opt, query, digest, token, slots, designer_id, owner_id));
                             }
                         }
-                    }
-                    (out, missed)
-                })
-                .collect();
-            let mut resolved = Vec::with_capacity(missing_slots.len());
-            let mut all_missed: Vec<MissedItem> = Vec::new();
-            for (o, m) in phase1 {
-                resolved.extend(o);
-                all_missed.extend(m);
+                        (out, missed)
+                    })
+                    .collect();
+                for (o, m) in slow_phase {
+                    resolved.extend(o);
+                    all_missed.extend(m);
+                }
             }
             let mut extra_names: Vec<(NameQuery, TextValue)> = Vec::new();
             let mut extra_cats: Vec<(String, Result<Option<Category>, String>)> = Vec::new();
@@ -1537,13 +1587,17 @@ impl Designs {
             }
     }
 
-    fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &ResolvedDesign {
+    fn held_arc(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &Arc<ResolvedDesign> {
         if !self.memo.contains_key(&variant) {
             let (entry, digest, token, slots) = self.resolve_entry(at, holders, variant);
             self.index_variant(variant, token, slots);
             self.memo.insert(variant, (entry, digest));
         }
         &self.memo[&variant].0
+    }
+
+    fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &ResolvedDesign {
+        self.held_arc(at, holders, variant)
     }
 
     fn query(&self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {

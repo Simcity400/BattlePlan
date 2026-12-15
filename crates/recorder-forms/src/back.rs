@@ -443,44 +443,7 @@ impl dataset::source::DirectTable for DirectRead<'_, '_> {
         }
         let Some(rowed) = self.rowed else { return Vec::new() };
         let Some(col) = self.col(column) else { return Vec::new() };
-        let n = rowed.alive.keys.ordinals() as u32;
-        let mut min_len = usize::MAX;
-        let mut max_len = 0usize;
-        for t in targets {
-            min_len = min_len.min(t.len());
-            max_len = max_len.max(t.len());
-        }
-        let empty_ok = targets.iter().any(|t| t.is_empty());
-        let mut out = Vec::new();
-        for ordinal in 0..n {
-            let bytes = match col.values.at(ordinal) {
-                Cell::Value(Scalar::Bytes(std::borrow::Cow::Borrowed(bytes))) => bytes,
-                Cell::Absent if empty_ok => &[],
-                _ => continue,
-            };
-            let len = bytes.len();
-            if len < min_len {
-                continue;
-            }
-            let c_bytes = if len > max_len {
-                match bytes.iter().position(|&b| b == 0) {
-                    Some(z) => &bytes[..z],
-                    None => continue,
-                }
-            } else {
-                match bytes.iter().position(|&b| b == 0) {
-                    Some(z) => &bytes[..z],
-                    None => bytes,
-                }
-            };
-            if targets.iter().any(|t| c_bytes.len() == t.len() && c_bytes.eq_ignore_ascii_case(t))
-                && rowed.alive.keys.born(ordinal).is_some()
-                && let Some(key) = rowed.alive.keys.key(ordinal)
-            {
-                out.push(key);
-            }
-        }
-        out
+        col.values.find_text_icase_keys(&rowed.alive.keys, targets)
     }
 }
 

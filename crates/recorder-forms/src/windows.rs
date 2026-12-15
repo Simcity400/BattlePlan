@@ -274,6 +274,63 @@ impl LogForm {
         let cells = self.cells(cells, FIRST_CELL, &id.to_string(), asked, name_key.as_ref(), include_children)?;
         Ok(Occurrence { born: row.born, id, index, cells, children: Vec::new(), amended })
     }
+
+    fn occurrence_cached(
+        &self,
+        row: &recording::LogRow,
+        cells: &[Cell<'static>],
+        asked: i32,
+        include_children: bool,
+        raw_cache: &mut HashMap<Box<[u8]>, Option<Arc<[widget_data::model::Cell]>>, crate::chain::FastHash>,
+    ) -> Result<Occurrence, Refusal> {
+        let Some((naming, columns, covered)) = &self.named else {
+            return self.occurrence(row, cells, asked, include_children);
+        };
+        let Some(resolver) = naming.resolver.filter(|r| r.pure) else {
+            return self.occurrence(row, cells, asked, include_children);
+        };
+        if naming.country.is_some() || (!include_children && naming.shallow.is_some()) {
+            return self.occurrence(row, cells, asked, include_children);
+        }
+        let cell = |at: u16| cells.get(usize::from(at)).ok_or_else(|| damaged(self.name, "a row shorter than its form"));
+        let id = number(cell(ID)?).ok_or_else(|| damaged(self.name, "an occurrence with no id"))? as u64;
+        let index = index_of(bytes(cell(INDEX)?).ok_or_else(|| damaged(self.name, "an occurrence with no index"))?).map_err(|why| damaged(self.name, format!("{why:?}")))?;
+        let amended = match cell(AMENDED)? {
+            Cell::Missing(_) => None,
+            held => Some(i32::try_from(number(held).ok_or_else(|| damaged(self.name, "an amendment hour that is no number"))?).map_err(|_| damaged(self.name, "an amendment hour out of range"))?),
+        };
+        let mut out = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(at, field)| match field {
+                Some(field) => {
+                    let held = cells.get(usize::from(FIRST_CELL + field)).and_then(bytes).ok_or_else(|| damaged(self.name, "a cell with no bytes"))?;
+                    cells::cell(held).map_err(|why| damaged(self.name, format!("{why:?}")))
+                }
+                None if covered[at] => Ok(widget_data::model::Cell::Empty),
+                None => Err(damaged(self.name, "a column the form does not keep")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let found: Option<Arc<[widget_data::model::Cell]>> = match self.raw_key(cells) {
+            None => None,
+            Some(raw) => {
+                if let Some(hit) = raw_cache.get(raw) {
+                    hit.clone()
+                } else {
+                    let name_key = NameKey::of(raw).map_err(|why| damaged(self.name, format!("a name key that does not read: {why:?}")))?;
+                    let resolved = self.facts.resolved.cells(naming.dataset, &name_key, || match (resolver.resolve)(&self.facts, "", Some(&name_key), asked) {
+                        Some(Named::Cells(found)) => Some(found),
+                        _ => None,
+                    });
+                    raw_cache.insert(Box::from(raw), resolved.clone());
+                    resolved
+                }
+            }
+        };
+        columns.fill_pure_cached(naming, "", found.as_deref(), &mut out, asked, &self.facts, None);
+        Ok(Occurrence { born: row.born, id, index, cells: out, children: Vec::new(), amended })
+    }
 }
 
 struct Piece {
@@ -1104,7 +1161,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                 let new_gaps = dark_runs(form.name, &delta_standings, &reader.loads(line))?;
                 let new_child_stretches: Vec<(Stretch, Range<u64>)> = child_births.map_or_else(Vec::new, |births| births.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end).collect());
                 if let Some(added) = births_extend(&prev.births, &births)
-                    && (piece_row_count(&added) <= 512 || form.numbering.is_some())
+                    && (piece_row_count(&added) <= 512 || ask.limit == u32::MAX || form.numbering.is_some())
                 {
                     let mut gaps = prev.gaps.clone();
                     for run in new_gaps {
@@ -1129,22 +1186,63 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                             let mut answers = batch.run(None);
                             slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
                         };
-                        for (piece, held) in added.iter().zip(&read) {
-                            if held.rows.len() as u64 != piece.rows.end - piece.rows.start {
-                                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), piece.rows.end - piece.rows.start)));
+                        let added_rows: usize = read.iter().map(|h| h.rows.len()).sum();
+                        if ask.filter.is_none() && added_rows > 128 {
+                            for (piece, held) in added.iter().zip(&read) {
+                                if held.rows.len() as u64 != piece.rows.end - piece.rows.start {
+                                    return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), piece.rows.end - piece.rows.start)));
+                                }
                             }
-                            for (at, row) in held.rows.iter().enumerate() {
-                                let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                                if let Some(filter) = &ask.filter {
-                                    let idx = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?).map_err(|why| damaged(form.name, format!("{why:?}")))?;
-                                    if !filter.matches_pairs(&idx) {
-                                        continue;
+                            let slice_len = added_rows.div_ceil(12).max(128);
+                            let mut slices: Vec<(u64, RunId, usize, usize, usize)> = Vec::new();
+                            let mut pos = total;
+                            for (piece_idx, (piece, held)) in added.iter().zip(&read).enumerate() {
+                                let len = held.rows.len();
+                                let mut start = 0;
+                                while start < len {
+                                    let end = (start + slice_len).min(len);
+                                    slices.push((pos + start as u64, piece.stretch.run, piece_idx, start, end));
+                                    start = end;
+                                }
+                                pos += len as u64;
+                            }
+                            total = pos;
+                            let read_ref = &read;
+                            let parts = reader.spread(slices, |(base_pos, run, piece_idx, start, end)| -> Result<Vec<(u64, RunId, u64, Occurrence)>, Refusal> {
+                                let held = &read_ref[piece_idx];
+                                let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                                let mut local = Vec::with_capacity(end - start);
+                                for at in start..end {
+                                    let row = &held.rows[at];
+                                    let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                                    if !form.hidden(cells)? {
+                                        local.push((base_pos + (at - start) as u64, run, row.row, form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?));
                                     }
                                 }
-                                if !form.hidden(cells)? {
-                                    found.push((total, piece.stretch.run, row.row, form.occurrence(row, cells, hour, include_children)?));
+                                Ok(local)
+                            });
+                            for part in parts {
+                                found.extend(part?);
+                            }
+                        } else {
+                            let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                            for (piece, held) in added.iter().zip(&read) {
+                                if held.rows.len() as u64 != piece.rows.end - piece.rows.start {
+                                    return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), piece.rows.end - piece.rows.start)));
                                 }
-                                total += 1;
+                                for (at, row) in held.rows.iter().enumerate() {
+                                    let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                                    if let Some(filter) = &ask.filter {
+                                        let idx = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?).map_err(|why| damaged(form.name, format!("{why:?}")))?;
+                                        if !filter.matches_pairs(&idx) {
+                                            continue;
+                                        }
+                                    }
+                                    if !form.hidden(cells)? {
+                                        found.push((total, piece.stretch.run, row.row, form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?));
+                                    }
+                                    total += 1;
+                                }
                             }
                         }
                         let lo = total.saturating_sub(u64::from(ask.limit));
@@ -1335,18 +1433,29 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
         for wave in chunks.chunks(wave_size) {
             let pairs: Vec<(Stretch, Range<u64>)> = wave.iter().map(|(s, r, _)| (*s, r.clone())).collect();
             let read = read_log_wave(reader, line, generation, form, hour, &pairs)?;
-            if total_wanted > 128 && read.len() > 1 {
-                let items: Vec<(u64, RunId, LogAt)> = wave
-                    .iter()
-                    .zip(read)
-                    .map(|(&(_, _, pos), (run, held))| (pos, run, held))
-                    .collect();
-                let parts = reader.spread(items, |(base_pos, run, held)| -> Result<Vec<(u64, RunId, u64, Occurrence)>, Refusal> {
-                    let mut local = Vec::with_capacity(held.rows.len());
-                    for (at, row) in held.rows.iter().enumerate() {
+            if total_wanted > 128 {
+                let wave_rows: usize = read.iter().map(|(_, h)| h.rows.len()).sum();
+                let slice_len = wave_rows.div_ceil(12).max(128);
+                let mut slices: Vec<(u64, RunId, usize, usize, usize)> = Vec::new();
+                for (item_idx, (&(_, _, base_pos), (run, held))) in wave.iter().zip(&read).enumerate() {
+                    let len = held.rows.len();
+                    let mut start = 0;
+                    while start < len {
+                        let end = (start + slice_len).min(len);
+                        slices.push((base_pos + start as u64, *run, item_idx, start, end));
+                        start = end;
+                    }
+                }
+                let read_ref = &read;
+                let parts = reader.spread(slices, |(base_pos, run, item_idx, start, end)| -> Result<Vec<(u64, RunId, u64, Occurrence)>, Refusal> {
+                    let held = &read_ref[item_idx].1;
+                    let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                    let mut local = Vec::with_capacity(end - start);
+                    for at in start..end {
+                        let row = &held.rows[at];
                         let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                         if !form.hidden(cells)? {
-                            local.push((base_pos + at as u64, run, row.row, form.occurrence(row, cells, hour, include_children)?));
+                            local.push((base_pos + (at - start) as u64, run, row.row, form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?));
                         }
                     }
                     Ok(local)
@@ -1355,11 +1464,12 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
                     found.extend(part?);
                 }
             } else {
+                let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
                 for (&(_, _, base_pos), (run, held)) in wave.iter().zip(read) {
                     for (at, row) in held.rows.iter().enumerate() {
                         let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                         if !form.hidden(cells)? {
-                            found.push((base_pos + at as u64, run, row.row, form.occurrence(row, cells, hour, include_children)?));
+                            found.push((base_pos + at as u64, run, row.row, form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?));
                         }
                     }
                 }

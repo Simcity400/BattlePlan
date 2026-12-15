@@ -147,20 +147,12 @@ const OVERLAY: &[TableId] = &[
 ];
 
 static OVERLAY_LEARNED: Mutex<Vec<TableId>> = Mutex::new(Vec::new());
-static OVERLAY_WEATHER_WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn overlay_learned() -> Vec<TableId> {
     lock(&OVERLAY_LEARNED).clone()
 }
 
-fn overlay_weather_wide() -> bool {
-    OVERLAY_WEATHER_WIDE.load(std::sync::atomic::Ordering::Acquire)
-}
-
-fn remember_overlay_learned(missed: &[TableId], already_declared_weather: bool) {
-    if already_declared_weather && missed.contains(&TableId::WeatherProvinces) {
-        OVERLAY_WEATHER_WIDE.store(true, std::sync::atomic::Ordering::Release);
-    }
+fn remember_overlay_learned(missed: &[TableId]) {
     let mut held = lock(&OVERLAY_LEARNED);
     held.extend(missed.iter().copied());
     held.sort_unstable_by_key(|table| table.index());
@@ -1010,7 +1002,7 @@ impl Overlay {
         let tables = self.content.tables;
         store.use_columns(TableId::VariantDefinitions);
         let initial_learned = overlay_learned();
-        let initial_wide = overlay_weather_wide();
+        let initial_wide = false;
         let mut initial_declared = overlay_tables();
         initial_declared.extend(BASE_DEFERRED_EXTRAS.iter().copied());
         initial_declared.extend(initial_learned.iter().copied());
@@ -1029,6 +1021,7 @@ impl Overlay {
             rows: Arc::clone(&rows),
             declared: initial_declared,
             learned: initial_learned,
+            weather_wide: initial_wide,
             shown: Shown::EVERY,
             by_key: false,
             left_radar: false,
@@ -1235,6 +1228,7 @@ struct Maker {
     rows: Arc<views::Reader>,
     declared: Vec<TableId>,
     learned: Vec<TableId>,
+    weather_wide: bool,
     shown: Shown,
     by_key: bool,
     left_radar: bool,
@@ -1403,9 +1397,12 @@ impl Maker {
 
     fn learn(&mut self, missed: &[TableId]) {
         let already_weather = self.declared.contains(&TableId::WeatherProvinces);
-        let was_wide = overlay_weather_wide();
-        remember_overlay_learned(missed, already_weather);
-        let now_wide = overlay_weather_wide();
+        let was_wide = self.weather_wide;
+        if already_weather && missed.contains(&TableId::WeatherProvinces) {
+            self.weather_wide = true;
+        }
+        remember_overlay_learned(missed);
+        let now_wide = self.weather_wide;
         if now_wide != was_wide && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
             eprintln!("[PROF overlay-weather-wide] missed={missed:?} shown={:?} by_key={}", self.shown, self.by_key);
         }
@@ -1434,7 +1431,7 @@ impl Maker {
         tables.dedup();
         (self.shown, self.by_key, self.left_radar) = (shown, by_key, left_radar);
         if self.declared != tables {
-            let weather_wide = overlay_weather_wide();
+            let weather_wide = self.weather_wide;
             let needs: Vec<RowNeed> = tables
                 .iter()
                 .copied()

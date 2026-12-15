@@ -128,6 +128,71 @@ impl<'r> ColumnRef<'r> {
         alive_plane.states[both..].contains(&VALUE)
     }
 
+    pub fn find_text_icase_keys(&self, alive: &AliveRef<'_>, targets: &[&[u8]]) -> Vec<Key> {
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let Some(plane) = self.plane.as_deref() else { return Vec::new() };
+        let Some(alive_plane) = alive.plane.as_deref() else { return Vec::new() };
+        if plane.kind != Kind::Bytes {
+            return Vec::new();
+        }
+        let crate::plane::Words::Var(spans) = &plane.words else { return Vec::new() };
+        let empty_ok = targets.iter().any(|t| t.is_empty());
+        let mut min_len = usize::MAX;
+        for t in targets {
+            min_len = min_len.min(t.len());
+        }
+        let n = alive_plane.len().min(spans.len()).min(plane.states.len());
+        let heap = &plane.heap;
+        let states = &plane.states[..n];
+        let spans = &spans[..n];
+        let mut out = Vec::new();
+        for ord in 0..n {
+            let state = states[ord];
+            let matched = if state == VALUE {
+                let span = spans[ord];
+                let len = span.len as usize;
+                if len < min_len {
+                    false
+                } else {
+                    let at = span.at as usize;
+                    let end = at.saturating_add(len);
+                    if end <= heap.len() {
+                        let bytes = &heap[at..end];
+                        targets.iter().any(|t| {
+                            let tl = t.len();
+                            (len == tl && bytes.eq_ignore_ascii_case(t))
+                                || (len > tl && bytes[tl] == 0 && bytes[..tl].eq_ignore_ascii_case(t))
+                        })
+                    } else {
+                        false
+                    }
+                }
+            } else {
+                empty_ok && state == ABSENT
+            };
+            if matched
+                && alive_plane.state(ord) == VALUE
+                && self.read(ord as u32)
+                && let Some(key) = alive.key(ord as u32)
+            {
+                out.push(key);
+            }
+        }
+        if empty_ok && alive_plane.len() > n {
+            for ord in n..alive_plane.len() {
+                if alive_plane.state(ord) == VALUE
+                    && self.read(ord as u32)
+                    && let Some(key) = alive.key(ord as u32)
+                {
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
+
     pub fn detach(self) -> ColumnRef<'static> {
         ColumnRef { plane: self.plane, keys: self.keys, run: self.run, filter: self.filter, read: self.read, _reader: PhantomData }
     }

@@ -630,7 +630,7 @@ impl Fold {
         marked
     }
 
-    fn start_over(&mut self, reads: &Reads<'_>, frame: u64) {
+    fn start_over(&mut self, reads: &Reads<'_>, _frame: u64) {
         let (kept_marked, changed, spent) = (self.marked, std::mem::take(&mut self.changed), self.spent);
         *self = Self { marked: kept_marked, changed, spent, ..Self::default() };
         self.touch_all();

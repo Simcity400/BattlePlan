@@ -762,7 +762,7 @@ impl Folder {
 
 #[cfg(test)]
 mod tests {
-    use super::{Work, global, kind, shapes};
+    use super::{Work, global, kind, shapes_for};
     use crate::{owned::{Standing, Tables}, vision::Vision};
     use crate::test_support::vision_recording;
     use replay_data::rows::TableId;
@@ -778,12 +778,12 @@ mod tests {
             }
             let columns = layer.any().downcast_ref::<Vision>().unwrap().columns.unwrap();
             let work = |choice: Choice, native: u128| {
-                let mut tables = Tables::from_mirrors(mirrors, &shapes(&columns));
+                let mut tables = Tables::from_mirrors(mirrors, &shapes_for(&columns, true));
                 let countries = tables.get_mut(TableId::Countries).unwrap();
                 let row = countries.slot(native).expect("the country's row");
                 countries.unname(columns.country_tag, row, 77);
                 let status_only = global::STATUS_ONLY.iter().filter_map(|&table| Some((table, Standing::of(mirrors.get(table)?)))).collect();
-                let kinds = shapes(&columns).iter().map(|shape| shape.table).chain(global::STATUS_ONLY).filter_map(|table| Some((table, kind(mirrors.get(table)?.status())))).collect();
+                let kinds = shapes_for(&columns, true).iter().map(|shape| shape.table).chain(global::STATUS_ONLY).filter_map(|table| Some((table, kind(mirrors.get(table)?.status())))).collect();
                 Work::new(tables, status_only, kinds, columns, choice)
             };
             let made = work(Choice::default(), 101).make(&content, 1);

@@ -226,8 +226,8 @@ impl Layer for SoundsFed {
         }
         let mut copies = Box::<Mirrors>::default();
         for table in TABLES {
-            if let Some(mirror) = mirrors.get(table) {
-                copies.insert(Box::new(mirror.clone()));
+            if let Some(mirror) = mirrors.get_arc(table) {
+                copies.insert_arc(mirror);
             }
         }
         let mut model = Box::new(self.fresh());

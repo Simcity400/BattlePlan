@@ -236,8 +236,8 @@ impl Layer for BaseCountersFed {
         }
         let mut copies = Box::<Mirrors>::default();
         for table in TABLES {
-            if let Some(mirror) = mirrors.get(table) {
-                copies.insert(Box::new(mirror.clone()));
+            if let Some(mirror) = mirrors.get_arc(table) {
+                copies.insert_arc(mirror);
             }
         }
         self.spec.vision_new.store(false, Ordering::Release);

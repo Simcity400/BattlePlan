@@ -1812,29 +1812,49 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
     {
         files.push((LOAD_SCREEN.to_owned(), context.read(&bytes)));
     }
-    let listed = layers.listed_layer_paths(b"interface/")?;
-    let paths: Vec<Vec<u8>> =
-        content_reader_defines::defines::load_order_paths(b"interface/", b".gui", listed.iter().map(Vec::as_slice))
-            .into_iter()
-            .filter(|path| path != LOAD_SCREEN.as_bytes())
-            .collect();
-    let scanned: Vec<io::Result<Option<(Vec<u8>, content_reader_layers::content::Bytes)>>> =
-        content_reader_layers::parallel::map(&paths, |path| {
-            let bytes = layers.read_path(path)?;
-            if contains_ascii_icase(&bytes, needle) {
-                Ok(Some((path.clone(), bytes)))
-            } else {
-                Ok(None)
+    let lower = window.as_bytes().to_ascii_lowercase();
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("gui_window_paths/v1");
+    hasher.update_fixed(&layers.context_digest());
+    hasher.update_bytes(&lower);
+    let key = hasher.finish();
+    let cache_name = format!("win_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
+    let mut miss_texts: Option<Vec<content_reader_layers::content::Bytes>> = None;
+    let matched_paths: Vec<Vec<u8>> = layers.cached_serde("gui", &cache_name, 1, key, |layers| {
+        let listed = layers.listed_layer_paths(b"interface/")?;
+        let paths: Vec<Vec<u8>> =
+            content_reader_defines::defines::load_order_paths(b"interface/", b".gui", listed.iter().map(Vec::as_slice))
+                .into_iter()
+                .filter(|path| path != LOAD_SCREEN.as_bytes())
+                .collect();
+        let scanned: Vec<io::Result<Option<(Vec<u8>, content_reader_layers::content::Bytes)>>> =
+            content_reader_layers::parallel::map(&paths, |path| {
+                let bytes = layers.read_path(path)?;
+                if contains_ascii_icase(&bytes, needle) {
+                    Ok(Some((path.clone(), bytes)))
+                } else {
+                    Ok(None)
+                }
+            });
+        let mut out_paths = Vec::new();
+        let mut out_texts = Vec::new();
+        for item in scanned {
+            if let Some((path, bytes)) = item? {
+                out_paths.push(path);
+                out_texts.push(bytes);
             }
-        });
-    let mut matched_paths = Vec::new();
-    let mut matched_texts = Vec::new();
-    for item in scanned {
-        if let Some((path, bytes)) = item? {
-            matched_paths.push(path);
-            matched_texts.push(bytes);
         }
-    }
+        miss_texts = Some(out_texts);
+        Ok(out_paths)
+    })?;
+    let matched_texts: Vec<content_reader_layers::content::Bytes> = match miss_texts {
+        Some(texts) => texts,
+        None if matched_paths.is_empty() => Vec::new(),
+        None => layers
+            .read_paths(&matched_paths)
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()?,
+    };
     if !matched_paths.is_empty() {
         for (path, gui) in matched_paths.iter().zip(context.read_all(&matched_texts)) {
             files.push((label(path), gui));

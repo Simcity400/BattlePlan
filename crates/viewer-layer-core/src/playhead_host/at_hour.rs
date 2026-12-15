@@ -873,11 +873,12 @@ impl HourTables {
                     Err(refusal) => refused = refused.or_else(|| Some(named(&refusal))),
                 }
             }
-            let Some(mirror) = filling.get_mut(table.table) else { continue };
+            let Some(mirror) = filling.get(table.table) else { continue };
             let table_kinds = kinds.get(table.table.index()).map_or(&[][..], Vec::as_slice);
             let alive = match answer {
                 Answered::State(alive) => alive,
                 Answered::LogUnchanged => {
+                    let mirror = filling.get_mut(table.table).expect("mirror checked above");
                     mirror.set_head(hour);
                     mirror.reached(hour);
                     if !mirror.complete()
@@ -898,6 +899,7 @@ impl HourTables {
                     }
                     table.log_state = None;
                     let why = |refusal: String| format!("{:?} cannot be read: {refusal}", table.table);
+                    let mirror = filling.get_mut(table.table).expect("mirror checked above");
                     match log {
                         _ if gap => mirror.fill_gap(hour),
                         Err(refusal) => mirror.fill_refused(&why(named(&refusal)), hour, names),
@@ -928,6 +930,7 @@ impl HourTables {
                 && let Some(prev) = any_from
                 && mirror.unchanged_since(alive, &held_columns, prev.hour, names)
             {
+                let mirror = filling.get_mut(table.table).expect("mirror checked above");
                 mirror.set_head(hour);
                 mirror.reached(hour);
                 if !mirror.complete()
@@ -952,6 +955,7 @@ impl HourTables {
                 && mirror.stands_as(&alive.standing, names)
             {
                 if mirror.unchanged_since(alive, &held_columns, from.hour, names) {
+                    let mirror = filling.get_mut(table.table).expect("mirror checked above");
                     mirror.set_head(hour);
                     mirror.reached(hour);
                     if !mirror.complete()
@@ -989,6 +993,7 @@ impl HourTables {
                 && let Some(prev) = any_from
                 && mirror.unchanged_since(alive, &held_columns, prev.hour, names)
             {
+                let mirror = filling.get_mut(table.table).expect("mirror checked above");
                 mirror.set_head(hour);
                 mirror.reached(hour);
                 if !mirror.complete()
@@ -1009,23 +1014,24 @@ impl HourTables {
             let why = |refusal: String| format!("{:?} cannot be read: {refusal}", table.table);
             table.steps = false;
             match alive {
-                _ if gap => mirror.fill_gap(hour),
-                Err(refusal) => mirror.fill_refused(&why(named(&refusal)), hour, names),
-                Ok(_) if refused.is_some() => mirror.fill_refused(&why(refused.take().unwrap_or_default()), hour, names),
+                _ if gap => filling.get_mut(table.table).expect("mirror checked above").fill_gap(hour),
+                Err(refusal) => filling.get_mut(table.table).expect("mirror checked above").fill_refused(&why(named(&refusal)), hour, names),
+                Ok(_) if refused.is_some() => filling.get_mut(table.table).expect("mirror checked above").fill_refused(&why(refused.take().unwrap_or_default()), hour, names),
                 Ok(alive) if matches!(alive.standing, Standing::NotRecorded(_) | Standing::Unavailable(_)) => {
                     table.steps = true;
-                    if let Some(from_hour) = mirror.fill_standing_in(&alive.standing, hour, names) {
+                    if let Some(from_hour) = filling.get_mut(table.table).expect("mirror checked above").fill_standing_in(&alive.standing, hour, names) {
                         standing_in.push((table.table, from_hour));
                     }
                 }
                 Ok(alive) => {
                     table.steps = true;
                     if alive.keys.ordinals() > 0 {
-                        if let Some(owned) = filling.remove(table.table.index()) {
+                        if let Some(owned) = filling.take_for_fill(table.table.index()) {
                             parallel_fills.push((table.table, owned, alive, held_columns));
                         }
-                    } else {
-                        mirror.fill(table_kinds, &alive, &held_columns, hour, names);
+                    } else if let Some(mut owned) = filling.take_for_fill(table.table.index()) {
+                        owned.fill(table_kinds, &alive, &held_columns, hour, names);
+                        filling.insert(owned);
                     }
                 }
             }
