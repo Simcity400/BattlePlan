@@ -138,6 +138,10 @@ pub fn control(region: &GameWindowRegion) -> Option<Control> {
     region.tooltip.as_ref().map(|_| Control::Note)
 }
 
+pub fn pressed_view(region: &GameWindowRegion, view: String, shift: bool) -> String {
+    region.shift_view.clone().filter(|_| shift).unwrap_or(view)
+}
+
 pub fn actionable(region: &GameWindowRegion) -> bool {
     !region.disabled
         && match control(region) {
@@ -416,7 +420,7 @@ impl Held {
         }
     }
 
-    pub fn press(&mut self, hit: Hit, at: Option<[f32; 2]>) -> Press {
+    pub fn press(&mut self, hit: Hit, at: Option<[f32; 2]>, shift: bool) -> Press {
         match hit {
             Hit::Close => Press::Close,
             Hit::Region(index) => {
@@ -427,6 +431,7 @@ impl Held {
                 match control(&region) {
                     Some(Control::Close) => Press::Close,
                     Some(Control::View(view)) => {
+                        let view = pressed_view(&region, view, shift);
                         if self.show_view(&view) { Press::Changed } else { Press::Nothing }
                     }
                     Some(Control::Scroll(scroll)) => {
@@ -1260,7 +1265,7 @@ mod tests {
     use viewer::game_windows::{GameWindowTooltip, RegionAlphaMask};
 
     fn region(path: &str, rect: [f32; 4]) -> GameWindowRegion {
-        GameWindowRegion { label: None, path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, preview: None, tooltip: None, alpha_mask: None, scroll: None }
+        GameWindowRegion { label: None, path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, preview: None, shift_view: None, tooltip: None, alpha_mask: None, scroll: None }
     }
 
     fn list(path: &str, control: GameWindowScrollControl, position: f32) -> GameWindowScroll {
@@ -1288,6 +1293,12 @@ mod tests {
         assert!(!actionable(&tab));
         assert_eq!(region_value(&tab).as_deref(), Some("unavailable, Needs a design team"));
         assert_eq!(region_name(&close, "Equipment Designer"), "Close Equipment Designer");
+        let mut slot = region("root.slot", [0.0, 0.0, 10.0, 10.0]);
+        slot.view = Some("open".to_owned());
+        assert_eq!(pressed_view(&slot, "open".to_owned(), true), "open", "a region with no Shift+Click action acts as a click");
+        slot.shift_view = Some("removed".to_owned());
+        assert_eq!(pressed_view(&slot, "open".to_owned(), false), "open");
+        assert_eq!(pressed_view(&slot, "open".to_owned(), true), "removed", "Shift+Click takes the region's own Shift+Click view, as the game's designer slot removes on Shift+Click");
     }
 
     #[test]

@@ -1,9 +1,21 @@
 use super::edit::{self, LINE, REGIMENTAL, SUPPORT, Slot};
 use native_land::template_stats::Rows;
-use replay_data::rows::{Recorded, SubunitDesignRow, TemplateLayout};
+use replay_data::rows::{LendLeaseAgreementRow, LogisticsEquipmentRow, Recorded, SubunitDesignRow, TemplateLayout};
+use std::collections::{BTreeSet, HashMap};
 
 pub const NO_LIST: &str = "The recording holds no list of this country's own sub-units at this hour";
 pub const NO_SUBUNITS: &str = "The recording holds no sub-units at this hour";
+pub const NO_STOCK: &str = "Whether the country holds this equipment in its stockpile is read from its daily logistics row, which the recording does not hold for this country at this hour";
+pub const INCOMING: &str = "The country receives lend-lease, and whether a shipment names this equipment type is not recorded in the form the game tests (the receiving exchange's equipment terms by archetype)";
+pub const NO_INCOMING: &str = "Whether the country receives this equipment through lend-lease is read from the recorded lend-lease agreements, which are not complete at this hour";
+const AVAILABLE_ROSTER: u8 = 0;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Fielding {
+    Fielded,
+    Lacking,
+    Unknown(String),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Listed {
@@ -13,6 +25,65 @@ pub struct Listed {
     pub group: u32,
     pub group_key: String,
     pub support: bool,
+    pub needs: Vec<u32>,
+    pub fielding: Fielding,
+}
+
+pub struct Supply<'a> {
+    pub country: u32,
+    pub available: BTreeSet<u32>,
+    pub stock: Result<&'a [LogisticsEquipmentRow], String>,
+    pub incoming: Result<bool, String>,
+}
+
+impl<'a> Supply<'a> {
+    pub fn of(rows: &Rows<'_>, country: u32, stock: Result<&'a [LogisticsEquipmentRow], String>, agreements: Result<&[LendLeaseAgreementRow], String>) -> Self {
+        let archetypes: HashMap<u64, u32> = rows.variants.iter().map(|variant| (variant.id, variant.archetype_token)).collect();
+        let available = rows.rosters.iter().filter(|row| row.country == country && row.roster_kind == AVAILABLE_ROSTER).filter_map(|row| archetypes.get(&row.variant).copied()).collect();
+        let incoming = agreements.map(|agreements| agreements.iter().any(|agreement| agreement.receiver == country && !agreement.monthly.items.is_empty()));
+        Self { country, available, stock, incoming }
+    }
+
+    fn fields(&self, archetype: u32) -> Result<bool, String> {
+        if self.available.contains(&archetype) {
+            return Ok(true);
+        }
+        let stock = match &self.stock {
+            Ok(rows) => match rows.iter().find(|row| row.country == self.country && row.token == archetype).map(|row| &row.available_raw) {
+                Some(Recorded::Value(Some(available))) => Ok(*available > 0),
+                _ => Err(NO_STOCK.to_owned()),
+            },
+            Err(why) => Err(format!("{NO_STOCK}: {why}")),
+        };
+        let incoming = match &self.incoming {
+            Ok(false) => Ok(false),
+            Ok(true) => Err(INCOMING.to_owned()),
+            Err(why) => Err(format!("{NO_INCOMING}: {why}")),
+        };
+        match (stock, incoming) {
+            (Ok(true), _) | (_, Ok(true)) => Ok(true),
+            (Ok(false), Ok(false)) => Ok(false),
+            (Err(why), _) | (_, Err(why)) => Err(why),
+        }
+    }
+
+    pub fn fielding(&self, needs: &[u32]) -> Fielding {
+        let mut unknown = None;
+        for &need in needs {
+            match self.fields(need) {
+                Ok(true) => {}
+                Ok(false) => return Fielding::Lacking,
+                Err(why) => unknown = unknown.or(Some(why)),
+            }
+        }
+        unknown.map_or(Fielding::Fielded, Fielding::Unknown)
+    }
+}
+
+pub fn field(listed: &mut [Listed], supply: Option<&Supply<'_>>) {
+    for unit in listed {
+        unit.fielding = supply.map_or(Fielding::Fielded, |supply| supply.fielding(&unit.needs));
+    }
 }
 
 pub fn listing(rows: &Rows<'_>, scope: u32, support_category: u64, unlocked_only: bool, spell: impl Fn(u32) -> Result<String, String>) -> Result<Vec<Listed>, String> {
@@ -56,6 +127,8 @@ pub fn listing(rows: &Rows<'_>, scope: u32, support_category: u64, unlocked_only
                 group: row.design.group,
                 group_key: if row.design.group == 0 { String::new() } else { spell(row.design.group)? },
                 support: row.design.types & support_category != 0,
+                needs: row.design.requirements.iter().map(|need| need.archetype_token).collect(),
+                fielding: Fielding::Fielded,
             })
         })
         .collect()
@@ -142,12 +215,12 @@ pub fn picker(slot: Slot, group: Option<u32>, layout: &TemplateLayout, listed: &
     if current.is_some() {
         entries.push(Entry::Remove);
     }
-    let takes = |at: usize| rules.get(at).is_some_and(|own| own.takes(hq));
+    let takes = |at: usize| rules.get(at).is_some_and(|own| own.takes(hq)) && listed.get(at).is_some_and(|unit| unit.fielding != Fielding::Lacking);
     let takes = &takes;
     match kind {
         LINE => {
             let offered = || listed.iter().enumerate().filter(move |&(at, unit)| !unit.support && unit.group != 0 && takes(at));
-            let decided = group.or_else(|| cell(column, 0).and_then(|(token, local)| know.group(token, local)));
+            let decided = group.or_else(|| if row > 0 { cell(column, 0).and_then(|(token, local)| know.group(token, local)) } else { only_group(listed, false) });
             match decided {
                 Some(group) => entries.extend(offered().filter(|(_, unit)| unit.group == group).map(|(at, _)| Entry::Unit(at))),
                 None => {
@@ -157,21 +230,13 @@ pub fn picker(slot: Slot, group: Option<u32>, layout: &TemplateLayout, listed: &
                             groups.push((unit.group, at));
                         }
                     }
-                    if groups.len() > 1 {
-                        entries.extend(groups.into_iter().map(|(_, at)| Entry::Group(at)));
-                    } else {
-                        entries.extend(offered().map(|(at, _)| Entry::Unit(at)));
-                    }
+                    entries.extend(groups.into_iter().map(|(_, at)| Entry::Group(at)));
                 }
             }
         }
         SUPPORT | REGIMENTAL => {
             let Some(grid) = grid else { return Picker { slot, current, entries } };
-            let decided = (row > 0).then(|| cell(column, 0)).flatten().and_then(|(token, local)| know.group(token, local)).or_else(|| {
-                let mut groups = listed.iter().filter(|unit| unit.support && unit.group != 0).map(|unit| unit.group);
-                let first = groups.next()?;
-                groups.all(|group| group == first).then_some(first)
-            });
+            let decided = if row > 0 { cell(column, 0).and_then(|(token, local)| know.group(token, local)) } else { only_group(listed, true) };
             let Some(decided) = decided else { return Picker { slot, current, entries } };
             let placed: Vec<(String, Rules)> = (0..grid.columns)
                 .flat_map(|across| (0..grid.rows).map(move |down| (across, down)))
@@ -189,6 +254,7 @@ pub fn picker(slot: Slot, group: Option<u32>, layout: &TemplateLayout, listed: &
                 if unit.support
                     && unit.group == decided
                     && own.takes(hq)
+                    && unit.fielding != Fielding::Lacking
                     && slot_takes
                     && current.is_none_or(|(token, _)| token != unit.token)
                     && !placed.iter().any(|(key, theirs)| clash(&unit.key, own, key, theirs))
@@ -200,6 +266,12 @@ pub fn picker(slot: Slot, group: Option<u32>, layout: &TemplateLayout, listed: &
         _ => {}
     }
     Picker { slot, current, entries }
+}
+
+fn only_group(listed: &[Listed], support: bool) -> Option<u32> {
+    let mut groups = listed.iter().filter(|unit| unit.support == support && unit.group != 0).map(|unit| unit.group);
+    let first = groups.next()?;
+    groups.all(|group| group == first).then_some(first)
 }
 
 #[cfg(test)]
@@ -329,13 +401,17 @@ mod tests {
         let below = picker((LINE, 0, 2), None, &filled, &listed, &rules, false, &know);
         assert_eq!(keys(&below, &listed), ["infantry", "artillery_brigade"], "a column takes its first battalion's group, without the army headquarters' battalions");
         assert_eq!(below.current, None);
+        let first = picker((LINE, 0, 0), None, &filled, &listed, &rules, false, &know);
+        assert_eq!(keys(&first, &listed), ["remove", "group infantry_group", "group mobile"], "a filled first battalion asks for a group again, as the game decides a first row's group from the country's list and not from the battalion there");
         let change = picker((LINE, 0, 1), None, &filled, &listed, &rules, false, &know);
         assert_eq!(keys(&change, &listed), ["remove", "infantry", "artillery_brigade"], "a filled slot can be emptied first");
         assert_eq!(change.current, Some((2, 1)));
         let support = picker((SUPPORT, 0, 0), None, &filled, &listed, &rules, false, &know);
         assert_eq!(keys(&support, &listed), ["remove", "recon", "mot_recon"], "a support slot lists the other support companies, never the one it holds or an army headquarters' own");
         let headquarters = picker((LINE, 0, 0), None, &empty, &listed, &rules, true, &know);
-        assert_eq!(keys(&headquarters, &listed), ["hq_infantry"], "an army headquarters takes only the battalions marked allow_in_army_hq");
+        assert_eq!(keys(&headquarters, &listed), ["group infantry_group"], "the first battalion asks for a group whenever the country's line sub-units span several, and an army headquarters is offered only the groups of battalions marked allow_in_army_hq");
+        let hq_battalions = picker((LINE, 0, 0), Some(20), &empty, &listed, &rules, true, &know);
+        assert_eq!(keys(&hq_battalions, &listed), ["hq_infantry"], "an army headquarters takes only the battalions marked allow_in_army_hq");
         let hq_support = picker((SUPPORT, 0, 1), None, &filled, &listed, &rules, true, &know);
         assert_eq!(keys(&hq_support, &listed), ["hq_signal"], "and only the support companies marked so");
         let rows = Rows { designs: &[], variants: &[], lanes: &[], upgrades: &[], modules: &[], rosters: &[], features: &[], lexical: &[], links: &[] };
@@ -374,5 +450,40 @@ mod tests {
         assert!(exclusive(&listed, &rules, at("engineer")).is_empty());
         assert!(clash("helicopter_brigade", &Rules { support_types: vec!["recon".to_owned()], ..Rules::default() }, "recon", &Rules::default()), "a company that names another excludes it");
         assert!(!fits_column(&rules[at("fire_support")], &grids, 2, &know), "an empty column holds no allowed battalion group");
+    }
+
+    fn logistics(country: u32, token: u32, available: Recorded<Option<i64>>) -> LogisticsEquipmentRow {
+        LogisticsEquipmentRow { country, archetype: 0, token, balance_raw: 0, stock_raw: 0, available_raw: available }
+    }
+
+    #[test]
+    fn a_sub_unit_is_listed_only_when_the_country_can_field_every_equipment_type_it_needs() {
+        use replay_data::rows::{AvailableEquipmentVariantRow, VariantDefinitionRow};
+        let variants = [VariantDefinitionRow { id: 70, archetype_token: 30, ..Default::default() }, VariantDefinitionRow { id: 71, archetype_token: 31, ..Default::default() }];
+        let rosters = [AvailableEquipmentVariantRow { country: OWN, roster_kind: 0, ordinal: 0, variant: 70 }, AvailableEquipmentVariantRow { country: OWN, roster_kind: 2, ordinal: 0, variant: 71 }];
+        let rows = Rows { designs: &[], variants: &variants, lanes: &[], upgrades: &[], modules: &[], rosters: &rosters, features: &[], lexical: &[], links: &[] };
+        let stock = [logistics(OWN, 32, Recorded::Value(Some(500_000))), logistics(OWN, 33, Recorded::Value(Some(0))), logistics(OWN, 34, Recorded::Value(None))];
+        let supply = Supply::of(&rows, OWN, Ok(&stock[..]), Ok(&[][..]));
+        assert_eq!(supply.fielding(&[30]), Fielding::Fielded, "a type the country has a researched design of is fielded");
+        assert_eq!(supply.fielding(&[31]), Fielding::Unknown(NO_STOCK.to_owned()), "only the country's own available designs count, not its best-variant candidates");
+        assert_eq!(supply.fielding(&[30, 32]), Fielding::Fielded, "a type held in the stockpile is fielded");
+        assert_eq!(supply.fielding(&[30, 33]), Fielding::Lacking, "a type with no design, no stock and no lend-lease leaves the sub-unit out");
+        assert_eq!(supply.fielding(&[34, 33]), Fielding::Lacking, "one type the country lacks is enough, whatever the others");
+        assert_eq!(supply.fielding(&[34]), Fielding::Unknown(NO_STOCK.to_owned()), "a stock the recording did not read is not guessed");
+        assert_eq!(supply.fielding(&[]), Fielding::Fielded, "a sub-unit that needs no equipment is always fielded");
+        let receiving = Supply { incoming: Ok(true), ..Supply::of(&rows, OWN, Ok(&stock[..]), Ok(&[][..])) };
+        assert_eq!(receiving.fielding(&[33]), Fielding::Unknown(INCOMING.to_owned()), "a country receiving lend-lease may be shipped the type, which is not recorded as the game tests it");
+        let mut listed = listed(true);
+        for unit in &mut listed {
+            unit.needs = if unit.key == "artillery_brigade" { vec![33] } else { vec![30] };
+        }
+        field(&mut listed, Some(&supply));
+        let know = Content { listed: listed.clone() };
+        let rules = rules_for(&listed, &know);
+        let below = picker((LINE, 0, 2), None, &layout(&[1, 1]), &listed, &rules, false, &know);
+        assert_eq!(keys(&below, &listed), ["infantry"], "a battalion whose equipment the country cannot field is left out of the list");
+        field(&mut listed, None);
+        let free = picker((LINE, 0, 2), None, &layout(&[1, 1]), &listed, &rules, false, &know);
+        assert_eq!(keys(&free, &listed), ["infantry", "artillery_brigade"], "with the designer limit off the equipment filter does not apply, like the other unlock limits");
     }
 }

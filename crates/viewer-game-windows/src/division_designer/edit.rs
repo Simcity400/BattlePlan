@@ -47,13 +47,44 @@ impl Edit {
     }
 
     pub fn layout(&self, recorded: &TemplateLayout) -> TemplateLayout {
+        self.layout_with(recorded, |_| {})
+    }
+
+    pub fn layout_with(&self, recorded: &TemplateLayout, picked_line: impl Fn(&mut TemplateGrid)) -> TemplateLayout {
         let mut layout = recorded.clone();
-        for &((grid, column, row), unit) in &self.changes {
-            let Some(grid) = grid_mut(&mut layout, grid) else { continue };
+        for &((kind, column, row), unit) in &self.changes {
+            let Some(grid) = grid_mut(&mut layout, kind) else { continue };
             change(grid, u32::from(column), u32::from(row), unit);
+            if kind == LINE && unit.is_some() {
+                picked_line(grid);
+            }
         }
         layout
     }
+}
+
+pub fn normalize(grid: &mut TemplateGrid, hq: bool, group: impl Fn(&TemplateCell) -> Option<u32>) {
+    for column in 0..grid.columns {
+        let Some(first) = cell(grid, column, 0).cloned() else { continue };
+        let kept = group(&first);
+        for row in (1..grid.rows).rev() {
+            let Some(other) = cell(grid, column, row).cloned() else { continue };
+            let regrouped = matches!((kept, group(&other)), (Some(kept), Some(theirs)) if kept != theirs);
+            let differs = hq && (other.token, other.local) != (first.token, first.local);
+            if regrouped || differs {
+                change(grid, column, row, Some((first.token, first.local)));
+            }
+        }
+    }
+}
+
+pub fn copy_source(layout: &TemplateLayout, (kind, column, row): Slot) -> Option<Unit> {
+    if kind != LINE {
+        return None;
+    }
+    let (column, row) = (u32::from(column), u32::from(row));
+    let source = if row > 0 { cell(&layout.regiments, column, row - 1) } else { column.checked_sub(1).and_then(|left| cell(&layout.regiments, left, 0)) };
+    source.map(|cell| (cell.token, cell.local))
 }
 
 fn grid_mut(layout: &mut TemplateLayout, grid: u8) -> Option<&mut TemplateGrid> {
@@ -106,12 +137,6 @@ pub enum State {
     Blocked,
     Empty,
     Unknown,
-}
-
-impl State {
-    pub fn opens(self) -> bool {
-        matches!(self, Self::Filled | Self::Addable)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -275,7 +300,6 @@ mod tests {
         assert_eq!(state(&headquarters, LINE, 0, 2, &hq), State::Addable, "an army headquarters takes battalions down its one column");
         assert_eq!(state(&headquarters, LINE, 0, 3, &hq), State::Locked);
         assert_eq!(state(&headquarters, SUPPORT, 0, 1, &hq), State::Addable, "and support companies below its first");
-        assert!(!State::Locked.opens() && State::Addable.opens() && State::Filled.opens());
     }
 
     #[test]
@@ -293,5 +317,35 @@ mod tests {
         let mut unknown = removed;
         settle(&mut unknown, None, |_, _, _| true);
         assert_eq!(cell(&unknown.regimental_support, 0, 0).map(|cell| cell.token), Some(50), "without the define nothing is truncated");
+    }
+
+    #[test]
+    fn a_new_first_battalion_turns_the_column_s_other_group_into_copies_of_it_as_the_game_normalises_a_pick() {
+        let group = |cell: &TemplateCell| Some(if cell.token == 20 { 2 } else { 1 });
+        let tokens = |layout: &TemplateLayout, column| (0..5).map(|row| cell(&layout.regiments, column, row).map_or(0, |cell| cell.token)).collect::<Vec<_>>();
+        let recorded = layout();
+        let regroup = |grid: &mut TemplateGrid| normalize(grid, false, group);
+        let changed = Edit::default().picked((LINE, 0, 0), Some((20, 0))).layout_with(&recorded, regroup);
+        assert_eq!(tokens(&changed, 0), [20, 20, 20, 0, 0], "battalions of the old group below a new first battalion become copies of it");
+        assert_eq!(tokens(&changed, 1), [9, 0, 0, 0, 0], "other columns are left alone");
+        assert_eq!(tokens(&Edit::default().picked((LINE, 0, 0), Some((20, 0))).layout(&recorded), 0), [20, 7, 8, 0, 0], "the plain layout is the edit without the game's rebuild");
+        let same = Edit::default().picked((LINE, 0, 0), Some((9, 0))).layout_with(&recorded, regroup);
+        assert_eq!(tokens(&same, 0), [9, 7, 8, 0, 0], "a first battalion of the same group keeps the column's other battalions");
+        let mut mixed = layout();
+        mixed.regiments = grid(5, 5, &[(0, 0, 7), (0, 1, 20), (0, 2, 8)]);
+        let removed = Edit::default().picked((LINE, 0, 2), None).layout_with(&mixed, regroup);
+        assert_eq!(tokens(&removed, 0), [7, 20, 0, 0, 0], "a removal is not normalised, as the game's removal does not rebuild the column");
+        let mut headquarters = recorded.regiments.clone();
+        normalize(&mut headquarters, true, group);
+        assert_eq!((0..5).map(|row| cell(&headquarters, 0, row).map_or(0, |cell| cell.token)).collect::<Vec<_>>(), [7, 7, 7, 0, 0], "an army headquarters' column holds copies of its first battalion");
+    }
+
+    #[test]
+    fn shift_click_on_an_empty_line_slot_copies_the_battalion_above_or_the_first_of_the_column_to_its_left() {
+        let recorded = layout();
+        assert_eq!(copy_source(&recorded, (LINE, 0, 3)), Some((8, 0)), "the slot below a column's last battalion copies it");
+        assert_eq!(copy_source(&recorded, (LINE, 2, 0)), Some((9, 0)), "a new column copies the first battalion of the column to its left");
+        assert_eq!(copy_source(&recorded, (LINE, 0, 0)), None, "the first column has no column to its left");
+        assert_eq!(copy_source(&recorded, (SUPPORT, 0, 1)), None, "support companies are never copied");
     }
 }
