@@ -319,6 +319,7 @@ pub struct Panel<F: Family> {
     grow: f32,
     grow_type: f32,
     base: Option<crate::natural::Natural>,
+    followed: Option<f32>,
     measured: Option<crate::natural::Natural>,
     regrown: bool,
     grow_held: Option<(Rect, f32)>,
@@ -400,6 +401,7 @@ impl<F: Family> Panel<F> {
             grow: 1.0,
             grow_type: 1.0,
             base: None,
+            followed: None,
             measured: None,
             regrown: false,
             grow_held: None,
@@ -673,8 +675,21 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn grown(&self) -> f32 {
+        self.grow
+    }
+
+    pub fn follow_grow(&mut self, grow: Option<f32>) {
+        if self.followed != grow {
+            self.followed = grow;
+            self.dirty = true;
+        }
+    }
+
     fn regrow(&mut self, content: Rect, cx: &Ctx<'_>) -> bool {
-        let grow = match self.natural.filter(|_| self.expanded()) {
+        let followed = self.followed.filter(|_| self.expanded());
+        let grow = match self.natural.filter(|_| self.expanded() && followed.is_none()) {
+            None if followed.is_some() => followed.unwrap_or(1.0),
             None if !self.expanded() => {
                 self.grow_held = None;
                 1.0
