@@ -75,6 +75,8 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::TechnologyDefinitions,
     TableId::CountryEquipmentModules,
     TableId::CountryUnitBonuses,
+    TableId::ModifierDefinitions,
+    TableId::DesignCountryModifiers,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -338,6 +340,7 @@ struct EquipmentDesignData {
     ship_scale: Option<Result<ShipScale, String>>,
     factory_speed: Result<i64, String>,
     subunit: Option<Result<SubunitPart, String>>,
+    restricted: Option<Result<ProductionCostCap, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -347,54 +350,155 @@ struct SubunitPart {
     support: bool,
     fuel_factor: i64,
     equipment: BTreeMap<usize, i64>,
-    bonuses: Result<Vec<(BonusName, BTreeMap<usize, i64>)>, String>,
+    limits: Result<designer_rules::Limits, String>,
+    bonuses: Result<Vec<SubunitBonus>, String>,
+    technologies: Result<Vec<Result<SubunitBonus, String>>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SubunitBonus {
+    name: BonusName,
+    scale: i64,
+    steps: Vec<BTreeMap<usize, i64>>,
 }
 
 impl SubunitPart {
-    fn stat(&self, index: usize, added: Option<&BTreeMap<usize, i64>>) -> Option<i64> {
-        let equipment = *self.equipment.get(&index)?;
+    fn stat(&self, index: usize, bonus: Option<&SubunitBonus>) -> Result<Option<i64>, String> {
+        let Some(&equipment) = self.equipment.get(&index) else { return Ok(None) };
+        let limits = if index == designer_rules::CASUALTY_TRICKLEBACK {
+            self.limits.clone()?
+        } else {
+            designer_rules::Limits { max_casualty_trickleback: i64::MAX }
+        };
         let mut stats = self.stats.clone();
-        for (&at, &value) in added.into_iter().flatten() {
-            if let Some(held) = stats.get_mut(at) {
-                *held = held.wrapping_add(value);
+        for bonus in bonus {
+            for step in &bonus.steps {
+                designer_rules::add_scaled(&mut stats, step, bonus.scale, limits);
             }
         }
-        Some(designer_rules::designer_stat(designer_rules::Subunit { stats: &stats, support: self.support, fuel_factor: self.fuel_factor }, index, equipment))
+        let shown = designer_rules::designer_stat(designer_rules::Subunit { stats: &stats, support: self.support, fuel_factor: self.fuel_factor }, index, equipment);
+        Ok(Some(designer_rules::limited_stat(index, shown, limits)))
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum BonusName {
     Key(String),
+    Country(String),
+    Doctrine(String),
     Empty,
     Unknown(String),
 }
 
-fn bonus_name(row: &replay_data::rows::CountryUnitBonusRow, lexical: &[LexicalTokenRow]) -> BonusName {
+fn bonus_name(row: &replay_data::rows::CountryUnitBonusRow, lexical: &[LexicalTokenRow], doctrines: &dyn Fn() -> Result<Arc<content_reader_military::doctrines::Database>, String>) -> BonusName {
     if !row.label.is_empty() {
         return BonusName::Key(String::from_utf8_lossy(c_string(&row.label)).into_owned());
     }
     if row.source_id == engine_executable::fixed_tokens::FixedToken::NullDefinition.id() {
         return BonusName::Empty;
     }
-    match row.source_kind {
-        1 => spell(lexical, row.source_id).map_or_else(|| BonusName::Unknown(format!("a sub-unit bonus named by token {}, which has no recorded spelling", row.source_id)), BonusName::Key),
-        3..=6 => BonusName::Unknown("a sub-unit bonus the game names by its doctrine, which this window does not look up".to_owned()),
-        _ => BonusName::Empty,
+    let (kind, registry) = match row.source_kind {
+        1 => return spell(lexical, row.source_id).map_or_else(|| BonusName::Unknown(format!("a sub-unit bonus named by token {}, which has no recorded spelling", row.source_id)), BonusName::Key),
+        3 | 6 => (0, "grand doctrine"),
+        4 | 5 => (1, "sub-doctrine"),
+        _ => return BonusName::Empty,
+    };
+    let Some(token) = spell(lexical, row.source_id) else {
+        return BonusName::Unknown(format!("a sub-unit bonus from the {registry} of token {}, which has no recorded spelling", row.source_id));
+    };
+    let database = match doctrines() {
+        Ok(database) => database,
+        Err(why) => return BonusName::Unknown(format!("a sub-unit bonus from the {registry} {token}, whose doctrines the mod stack does not give ({why})")),
+    };
+    match database.name(kind, token.as_bytes()) {
+        Ok(Some(name)) => BonusName::Doctrine(String::from_utf8_lossy(&name.value).into_owned()),
+        Ok(None) => BonusName::Empty,
+        Err(why) => BonusName::Unknown(format!("a sub-unit bonus from the {registry} {token}, whose name cannot be read ({why})")),
     }
 }
 
-fn unit_bonus_parts(row: &replay_data::rows::CountryUnitBonusRow, token: u32, categories: &[u32]) -> BTreeMap<usize, i64> {
-    let mut added = BTreeMap::new();
+fn unit_bonus_steps(row: &replay_data::rows::CountryUnitBonusRow, token: u32, categories: &[u32]) -> Vec<BTreeMap<usize, i64>> {
     let exact = row.targets.iter().find(|target| !target.category && target.token == token);
     let by_category = categories.iter().filter_map(|&category| row.targets.iter().find(|target| target.category && target.token == category));
-    for target in exact.into_iter().chain(by_category) {
-        for stat in &target.stats {
-            let held: &mut i64 = added.entry(stat.selector as usize).or_default();
-            *held = held.wrapping_add(stat.value_raw);
-        }
+    exact
+        .into_iter()
+        .chain(by_category)
+        .map(|target| {
+            let mut added = BTreeMap::new();
+            for stat in &target.stats {
+                let held: &mut i64 = added.entry(stat.selector as usize).or_default();
+                *held = held.wrapping_add(stat.value_raw);
+            }
+            added
+        })
+        .collect()
+}
+
+fn technology_bonus_stats(blocks: &[&content_reader_parser::parser::Item]) -> BTreeMap<usize, i64> {
+    use engine_executable::native_values::equipment_variant::{MAX_STAT_COUNT, MAX_STRENGTH_FACTOR_NATIVE, STAT_COUNT};
+    let rotated = stat_metadata().len() == MAX_STAT_COUNT;
+    let mut added = BTreeMap::new();
+    for item in blocks.iter().flat_map(|block| block.value.items().unwrap_or_default()) {
+        let Some(native) = item.keyword().and_then(|key| content_reader_script::equipment_stats::unit_bonus_stat_index(&key.folded())) else { continue };
+        let Some(value) = content_reader_script::modifiers::read_fixed5(item) else { continue };
+        let index = match native {
+            MAX_STRENGTH_FACTOR_NATIVE if rotated => STAT_COUNT,
+            native if rotated && native > MAX_STRENGTH_FACTOR_NATIVE => native - 1,
+            native => native,
+        };
+        added.insert(index, value);
     }
     added
+}
+
+fn technology_steps(definition: &content_reader_military::technology::Definition, subunit: &str, categories: &[String]) -> Vec<BTreeMap<usize, i64>> {
+    let blocks = |name: &str| -> Vec<&content_reader_parser::parser::Item> {
+        definition.unit_bonus.iter().filter(|block| block.keyword().is_some_and(|key| key.folded().eq_ignore_ascii_case(name.as_bytes()))).collect()
+    };
+    let exact = blocks(subunit);
+    let mut steps = Vec::new();
+    if !exact.is_empty() {
+        steps.push(technology_bonus_stats(&exact));
+    }
+    for category in categories {
+        let held = blocks(category);
+        if !held.is_empty() {
+            steps.push(technology_bonus_stats(&held));
+        }
+    }
+    steps
+}
+
+fn technology_name(definition: &content_reader_military::technology::Definition, catalog: &content_reader_military::technology::Catalog, dlc_mask: Option<u32>) -> BonusName {
+    let id = String::from_utf8_lossy(c_string(&definition.id)).into_owned();
+    let mut equipment = Vec::new();
+    if !definition.small_layout {
+        for entry in &definition.equipment {
+            if entry.keyword_is("limit") {
+                return BonusName::Unknown(format!("the technology {id}'s line, whose name a limit on the equipment it enables decides"));
+            }
+            let Some(name) = entry.value.scalar() else {
+                return BonusName::Unknown(format!("the technology {id}'s line, whose enabled equipment cannot be read"));
+            };
+            let Some(index) = catalog.equipment.get(name) else { continue };
+            if catalog.equipment.category(&catalog.equipment.equipment[index]) & 0x200 != 0 {
+                match dlc_mask {
+                    Some(mask) if mask & 0x80 == 0 => continue,
+                    Some(_) => {}
+                    None => return BonusName::Unknown(format!("the technology {id}'s line, whose name the active DLC decides and the recording does not give at this hour")),
+                }
+            }
+            if !equipment.contains(&index) {
+                equipment.push(index);
+            }
+        }
+    }
+    let key = match equipment.as_slice() {
+        [only] => String::from_utf8_lossy(c_string(&catalog.equipment.equipment[*only].name)).into_owned(),
+        _ if !definition.parent.is_empty() => String::from_utf8_lossy(c_string(&definition.parent)).into_owned(),
+        _ => id,
+    };
+    BonusName::Country(key)
 }
 
 fn named_categories(mask: u64) -> String {
@@ -1171,10 +1275,9 @@ fn made(
         (DesignerKind::Tank | DesignerKind::Plane, Ok(inputs)) => subunit_figures(kind, *inputs, layers),
         _ => None,
     };
-    let unit_bonuses = || frame.complete::<tables::CountryUnitBonuses>().map_err(|why| format!("the country's sub-unit bonuses, missing at this hour ({why})"));
     let subunit = match (kind, &subunit_inputs) {
         (DesignerKind::Upgrade(_), _) => None,
-        (_, Ok(inputs)) => subunit_part(inputs, unit_bonuses()),
+        (_, Ok(inputs)) => subunit_part(inputs, &SubunitSources { frame: &frame, layers, dlc_mask: dlc_mask.as_ref().ok().copied() }),
         (_, Err(why)) => Some(Err(why.clone())),
     };
     let upgrades_table = frame.complete::<tables::VariantUpgrades>();
@@ -1219,6 +1322,9 @@ fn made(
         mio_lookup,
     });
     data.subunit = subunit;
+    if !matches!(kind, DesignerKind::Upgrade(_)) {
+        data.restricted = production_cost_cap(&frame, lexical, definition);
+    }
     let (edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
     let researched = target.unlocked_only.then(|| researched_technologies(&frame, definition));
     let edited = |mut data: EquipmentDesignData, edit: edit::Edit| -> EquipmentDesignData {
@@ -1806,22 +1912,53 @@ fn equipment_values(state: Option<&VariantDesignState>, lanes: Option<[Option<i6
     values
 }
 
-fn subunit_part(inputs: &SubunitInputs<'_>, bonuses: Result<&[replay_data::rows::CountryUnitBonusRow], String>) -> Option<Result<SubunitPart, String>> {
+struct SubunitSources<'a> {
+    frame: &'a DecodedFrame,
+    layers: &'a ResolvedLayers,
+    dlc_mask: Option<u32>,
+}
+
+fn subunit_part(inputs: &SubunitInputs<'_>, sources: &SubunitSources<'_>) -> Option<Result<SubunitPart, String>> {
     let Some(chosen) = designer_subunit(inputs) else {
         return Some(Err("the sub-unit the design fits, which the recorded sub-units cannot decide at this hour".to_owned()));
     };
-    let row = chosen?;
+    let chosen = chosen?;
     let state = inputs.design_state.filter(|state| !state.stat_cache.is_empty());
-    let Some(key) = spell(inputs.lexical, row.token) else {
-        return Some(Err(format!("the sub-unit the design fits, whose token {} has no recorded spelling", row.token)));
+    let Some(key) = spell(inputs.lexical, chosen.token) else {
+        return Some(Err(format!("the sub-unit the design fits, whose token {} has no recorded spelling", chosen.token)));
+    };
+    let global = inputs.designs.partition_point(|row| (row.scope, row.token) < (SubunitDesignRow::GLOBAL, chosen.token));
+    let Some(row) = inputs.designs.get(global).filter(|row| row.scope == SubunitDesignRow::GLOBAL && row.token == chosen.token) else {
+        return Some(Err(format!("the sub-unit {key}'s own definition, missing at this hour")));
     };
     let creator = inputs.definition.creator_link;
-    let bonuses = bonuses.map(|rows| {
-        rows.iter()
-            .filter(|bonus| bonus.country == creator)
-            .map(|bonus| (bonus_name(bonus, inputs.lexical), unit_bonus_parts(bonus, row.token, &row.design.categories)))
-            .collect()
-    });
+    let doctrines = || cached_doctrines(sources.layers);
+    let bonuses = sources
+        .frame
+        .complete::<tables::CountryUnitBonuses>()
+        .map_err(|why| format!("the country's sub-unit bonuses, missing at this hour ({why})"))
+        .map(|rows| {
+            rows.iter()
+                .filter(|bonus| bonus.country == creator)
+                .map(|bonus| SubunitBonus {
+                    name: bonus_name(bonus, inputs.lexical, &doctrines),
+                    scale: designer_rules::SCALE,
+                    steps: unit_bonus_steps(bonus, row.token, &row.design.categories),
+                })
+                .collect()
+        });
+    let categories: Result<Vec<String>, String> = row
+        .design
+        .categories
+        .iter()
+        .map(|&token| spell(inputs.lexical, token).ok_or_else(|| format!("the sub-unit {key}'s category token {token}, which has no recorded spelling")))
+        .collect();
+    let technologies = categories.and_then(|categories| technology_bonuses(sources, inputs.definition, &key, &categories));
+    let limits = defines::for_layers(sources.layers)
+        .map_err(|error| error.to_string())
+        .and_then(|defines| defines.fixed5("NMilitary", "MAX_CASUALTY_TRICKLEBACK").map_err(|error| error.to_string()))
+        .map(|max_casualty_trickleback| designer_rules::Limits { max_casualty_trickleback })
+        .map_err(|why| format!("the sub-unit's casualty trickleback, held at NMilitary MAX_CASUALTY_TRICKLEBACK, which the mod stack does not give ({why})"));
     let support = category_mask("support").unwrap_or(0);
     Some(Ok(SubunitPart {
         key,
@@ -1829,8 +1966,58 @@ fn subunit_part(inputs: &SubunitInputs<'_>, bonuses: Result<&[replay_data::rows:
         support: row.design.types & support != 0,
         fuel_factor: row.design.fuel_factor,
         equipment: equipment_values(state, inputs.lanes),
+        limits,
         bonuses,
+        technologies,
     }))
+}
+
+fn technology_bonuses(sources: &SubunitSources<'_>, definition: &VariantDefinitionRow, subunit: &str, categories: &[String]) -> Result<Vec<Result<SubunitBonus, String>>, String> {
+    let links = country_links(sources.frame, definition.creator_link)?;
+    let research = sources.frame.complete::<tables::ResearchTechnologies>().map_err(|error| format!("the country's researched technologies, missing at this hour ({error})"))?;
+    let mut levels: HashMap<i32, i32> = HashMap::new();
+    for &link in links.iter().rev() {
+        let start = research.partition_point(|row| row.country < link);
+        let end = research.partition_point(|row| row.country <= link);
+        levels.extend(research[start..end].iter().map(|row| (row.database_index, row.level)));
+    }
+    let mut templates: Vec<&replay_data::rows::TechnologyDefinitionRow> = sources
+        .frame
+        .complete::<tables::TechnologyDefinitions>()
+        .map_err(|error| format!("the technologies, missing at this hour ({error})"))?
+        .iter()
+        .collect();
+    templates.sort_by_key(|row| row.database_index);
+    let catalog = cached_technologies(sources.layers).map_err(|why| format!("the technologies' sub-unit bonuses, which the mod stack does not give ({why})"))?;
+    let mut bonuses = Vec::new();
+    for template in templates {
+        let level = levels.get(&template.database_index).copied().unwrap_or(0);
+        if level <= 0 {
+            continue;
+        }
+        let id = String::from_utf8_lossy(c_string(&template.id)).into_owned();
+        match catalog.template(template.database_index, &template.id) {
+            Ok(Some(technology)) => {
+                let steps = technology_steps(technology, subunit, categories);
+                if !steps.is_empty() {
+                    bonuses.push(Ok(SubunitBonus { name: technology_name(technology, &catalog, sources.dlc_mask), scale: i64::from(level).wrapping_mul(designer_rules::SCALE), steps }));
+                }
+            }
+            Ok(None) => bonuses.push(Err(format!("the technology {id}, which the mod stack does not define"))),
+            Err(why) => bonuses.push(Err(format!("the technology {id}, whose sub-unit bonuses cannot be read ({why})"))),
+        }
+    }
+    Ok(bonuses)
+}
+
+fn cached_doctrines(layers: &ResolvedLayers) -> Result<Arc<content_reader_military::doctrines::Database>, String> {
+    #[derive(Default)]
+    struct Cached(content_reader_layers::content::diagnostics::Once<Result<Arc<content_reader_military::doctrines::Database>, String>>);
+    layers
+        .derived::<Cached>()
+        .0
+        .get_or_init(|| content_reader_military::doctrines::read(layers).map(Arc::new).map_err(|error| error.to_string()))
+        .clone()
 }
 
 fn designer_subunit<'a>(inputs: &SubunitInputs<'a>) -> Option<Option<&'a SubunitDesignRow>> {
@@ -2204,6 +2391,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         ship_scale: None,
         factory_speed: Err("The factory speed defines have not been read".to_owned()),
         subunit: None,
+        restricted: None,
     }
 }
 
@@ -3865,44 +4053,94 @@ fn warn_once(warnings: &mut Vec<String>, warning: String) {
 
 fn production_cost_tooltip(data: &EquipmentDesignData, localisation: &Localisation) -> GameWindowTooltip {
     let mut missing = Vec::new();
-    let breakdown = stat_breakdown(data, content_reader_script::equipment_stats::BUILD_COST_IC_STAT, false, localisation, &mut missing);
+    let title = loc_or(localisation, "EQUIPMENT_DESIGNER_PRODUCTION_COST_DESC");
+    let mut text = title.clone();
+    ensure_trailing_newlines(&mut text, 2);
+    text.push_str(&stat_breakdown(data, content_reader_script::equipment_stats::BUILD_COST_IC_STAT, false, localisation, &mut missing));
+    match &data.restricted {
+        None => {}
+        Some(Err(why)) => missing.push(format!("The production cost's hover leaves out the game's line for a design over its production cost cap: {why}")),
+        Some(Ok(cap)) => {
+            let max = designer_rules::rounded_whole(cap.value);
+            if max > 0 {
+                ensure_trailing_newlines(&mut text, 2);
+                text.push_str(&localisation.localise_with_fallbacks(b"COST_RESTRICTED_DESIGN", &[("MAX", Argument::Int32(max as i32))]).0.unwrap_or_else(|_| "COST_RESTRICTED_DESIGN".to_owned()));
+                ensure_trailing_newlines(&mut text, 2);
+                missing.push(format!("The production cost's hover leaves out the game's breakdown of {} by its sources: the recording holds the country's value but not its sources.", cap.modifier));
+            }
+        }
+    }
+    let body = text.get(title.len() + 1..).unwrap_or_default();
     GameWindowTooltip {
-        title: loc_or(localisation, "EQUIPMENT_DESIGNER_PRODUCTION_COST_DESC"),
-        body: (!breakdown.is_empty()).then(|| format!("\n{breakdown}")),
+        title,
+        body: (!body.trim_end_matches('\n').is_empty()).then(|| body.to_owned()),
         detail: None,
         missing,
     }
 }
 
-fn subunit_lines(data: &EquipmentDesignData, index: usize, parts: &[content_reader_key_names::equipment::StatContribution], localisation: &Localisation, warnings: &mut Vec<String>) -> Vec<Result<(String, i64), String>> {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ProductionCostCap {
+    modifier: String,
+    value: i64,
+}
+
+fn production_cost_cap(frame: &DecodedFrame, lexical: &[LexicalTokenRow], definition: &VariantDefinitionRow) -> Option<Result<ProductionCostCap, String>> {
+    let Some(archetype) = spell(lexical, definition.archetype_token) else {
+        return Some(Err(format!("the design's archetype token {}, which has no recorded spelling", definition.archetype_token)));
+    };
+    let modifier = format!("production_cost_max_{archetype}");
+    let definitions = match frame.complete::<tables::ModifierDefinitions>() {
+        Ok(rows) => rows,
+        Err(why) => return Some(Err(format!("the country modifier {modifier}, whose definition is missing at this hour ({why})"))),
+    };
+    let Some(index) = definitions.iter().find(|row| spell(lexical, row.token).is_some_and(|name| name.eq_ignore_ascii_case(&modifier))).map(|row| row.index) else {
+        let ship = definition.classifier_flags & engine_executable::native_values::equipment_type::SHIP_MASK != 0;
+        return ship.then(|| Err(format!("the country modifier {modifier}, which the recording's modifier definitions do not name")));
+    };
+    let rows = match frame.complete::<tables::DesignCountryModifiers>() {
+        Ok(rows) => rows,
+        Err(why) => return Some(Err(format!("the country's {modifier}, missing at this hour ({why})"))),
+    };
+    let value = match rows.binary_search_by_key(&(definition.creator_link, index), |row| (row.country, row.modifier)) {
+        Ok(at) => rows[at].value.ok_or_else(|| format!("the country's {modifier}, which was not readable at this hour")),
+        Err(_) => Err(format!("the country's {modifier}, which this recording does not hold")),
+    };
+    Some(value.map(|value| ProductionCostCap { modifier, value }))
+}
+
+fn subunit_lines(data: &EquipmentDesignData, index: usize, parts: &[content_reader_key_names::equipment::StatContribution], localisation: &Localisation) -> Vec<Result<(String, i64), String>> {
     let part = match &data.subunit {
         None => return Vec::new(),
         Some(Err(why)) => return vec![Err(why.clone())],
         Some(Ok(part)) => part,
     };
-    let Some(shown) = part.stat(index, None) else {
-        return vec![Err(format!("the sub-unit {}'s part, whose equipment value is missing at this hour", part.key))];
+    let shown = match part.stat(index, None) {
+        Ok(Some(shown)) => shown,
+        Ok(None) => return vec![Err(format!("the sub-unit {}'s part, whose equipment value is missing at this hour", part.key))],
+        Err(why) => return vec![Err(why)],
     };
     let own = content_reader_key_names::equipment::finished_stat(index, parts);
     let mut lines = vec![Ok((edit::full_name(localisation, &data.tag, &part.key), shown.wrapping_sub(own)))];
+    let line = |bonus: &SubunitBonus| -> Result<(String, i64), String> {
+        let value = part.stat(index, Some(bonus))?.unwrap_or(shown).wrapping_sub(shown);
+        match &bonus.name {
+            BonusName::Key(key) => Ok((game_text(localisation, key), value)),
+            BonusName::Country(key) => Ok((edit::full_name(localisation, &data.tag, key), value)),
+            BonusName::Doctrine(key) => Ok((format!("{}{}", game_text(localisation, "MODIFIER_DOCTRINE_PREFIX"), game_text(localisation, key)), value)),
+            BonusName::Empty => Ok((String::new(), value)),
+            BonusName::Unknown(why) if value != 0 => Err(why.clone()),
+            BonusName::Unknown(_) => Ok((String::new(), 0)),
+        }
+    };
     match &part.bonuses {
         Err(why) => lines.push(Err(why.clone())),
-        Ok(bonuses) => {
-            for (name, added) in bonuses {
-                let value = part.stat(index, Some(added)).unwrap_or(shown).wrapping_sub(shown);
-                lines.push(match name {
-                    BonusName::Key(key) => Ok((game_text(localisation, key), value)),
-                    BonusName::Empty => Ok((String::new(), value)),
-                    BonusName::Unknown(why) if value != 0 => Err(why.clone()),
-                    BonusName::Unknown(_) => Ok((String::new(), 0)),
-                });
-            }
-        }
+        Ok(bonuses) => lines.extend(bonuses.iter().map(line)),
     }
-    warn_once(
-        warnings,
-        "The stat hovers leave out each technology's sub-unit line: the window takes no technology's sub-unit bonus from the recorded mod stack.".to_owned(),
-    );
+    match &part.technologies {
+        Err(why) => lines.push(Err(why.clone())),
+        Ok(technologies) => lines.extend(technologies.iter().map(|technology| technology.as_ref().map_err(Clone::clone).and_then(line))),
+    }
     lines
 }
 
@@ -3942,7 +4180,7 @@ fn stat_breakdown(data: &EquipmentDesignData, index: usize, with_subunit: bool, 
     let parts: Vec<_> = sources.iter().map(|(_, part)| part.clone()).collect();
     let mut after = Vec::new();
     if with_subunit && !matches!(data.kind, DesignerKind::Upgrade(_)) {
-        for line in subunit_lines(data, index, &parts, localisation, warnings) {
+        for line in subunit_lines(data, index, &parts, localisation) {
             match line {
                 Ok(line) => after.push(line),
                 Err(why) => {
@@ -4548,7 +4786,7 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, design: &Design
                 if sub_unit {
                     data.figures = subunit_figures(data.kind, subunits, layers);
                 }
-                data.subunit = subunit_part(&subunits, frame.complete::<tables::CountryUnitBonuses>().map_err(|why| format!("the country's sub-unit bonuses, missing at this hour ({why})")));
+                data.subunit = subunit_part(&subunits, &SubunitSources { frame, layers, dlc_mask });
             }
             Err(why) => {
                 if sub_unit {
