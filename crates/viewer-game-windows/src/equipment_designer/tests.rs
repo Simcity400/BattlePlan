@@ -210,16 +210,55 @@ fn stat_columns_distinguish_recorded_values_from_not_recorded_rows() {
     assert_eq!([change_icon(true, 101), change_icon(true, -101), change_icon(false, -101), change_icon(false, 101)], [Some("increase_texticon"), Some("decrease_texticon"), Some("increase_reversed_texticon"), Some("decrease_reversed_texticon")], "the game's icons for a rise and a fall, reversed where less is better");
     assert_eq!([change_icon(true, 100), change_icon(false, -100)], [None, None]);
 
-    let classic_naval = build_stat_columns(
-        DesignerKind::Upgrade(UpgradeDomain::Naval),
-        &recorded,
-        None,
-        None,
-        None,
+    for domain in [UpgradeDomain::Land, UpgradeDomain::Air, UpgradeDomain::Naval] {
+        assert_eq!(build_stat_columns(DesignerKind::Upgrade(domain), &recorded, None, None, None), StatColumns::default(), "the classic upgrade designer has no fixed rows");
+    }
+    let soft = stat_index(b"soft_attack").unwrap();
+    let speed = stat_index(b"maximum_speed").unwrap();
+    let breakthrough = stat_index(b"breakthrough").unwrap();
+    let reliability = content_reader_script::equipment_stats::RELIABILITY_STAT;
+    let cost = content_reader_script::equipment_stats::BUILD_COST_IC_STAT;
+    let original: BTreeMap<usize, i64> = [(soft, 1_000_000), (speed, 400_000), (reliability, 80_000), (cost, 500_000)].into();
+    let edited: BTreeMap<usize, i64> = [(soft, 1_200_000), (speed, 400_000), (reliability, 80_050), (cost, 450_000), (breakthrough, 100_000)].into();
+    let loc = localisation(&[
+        ("DESIGNER_UNSAVED_CHANGES", "Unsaved changes: "),
+        ("STAT_SYNTHETIC_SOFT_ATTACK_VALUE", "$VALUE|1$"),
+        ("STAT_SYNTHETIC_SOFT_ATTACK_DIFF", " $VALUE|1$"),
+        ("STAT_SYNTHETIC_COST_VALUE", "$VALUE|2$"),
+        ("STAT_SYNTHETIC_COST_DIFF", " $VALUE|2$"),
+        ("STAT_SYNTHETIC_RELIABILITY_DIFF", " $VALUE|3$"),
+    ]);
+    let changed = changed_stat_lines(&original, &edited, &loc);
+    let rows: Vec<(&str, Option<&str>)> = changed.lines.iter().map(|line| (line.label_key, line.value.as_deref())).collect();
+    let soft_value = format!("12.0{ICON}increase_texticon ");
+    let cost_value = format!("4.50{ICON}increase_reversed_texticon ");
+    assert_eq!(
+        rows,
+        [("STAT_SYNTHETIC_SOFT_ATTACK", Some(soft_value.as_str())), ("STAT_SYNTHETIC_RELIABILITY", Some("0.80")), ("STAT_SYNTHETIC_COST", Some(cost_value.as_str()))],
+        "only the stats that differ from the design as recorded, in the game's stat order, each as its _VALUE with the change icon past a thousandth"
     );
-    assert_eq!(classic_naval.base[0].label_key, "STAT_NAVY_MAXIMUM_SPEED");
-    assert_eq!(classic_naval.base[0].value, None);
-    assert!(classic_naval.base[0].detail.is_none(), "a stat the recording lacks has no explanation");
+    assert_eq!(changed.lines[0].stat, Some(soft));
+    assert_eq!(changed.lines[0].change.as_deref(), Some("Unsaved changes:  2.0"), "the hover ends with the game's unsaved-change line and the stat's _DIFF");
+    assert!(changed.lines[1].change.as_deref().is_some_and(|change| change.starts_with("Unsaved changes:  0.00")), "any change at all lists the stat: {:?}", changed.lines[1].change);
+    assert_eq!(changed.undecided, ["breakthrough"], "a stat the recording holds no value of its own for is named, never guessed");
+    assert_eq!(changed.missing_keys, ["STAT_SYNTHETIC_RELIABILITY_VALUE"]);
+    assert!(changed_stat_lines(&original, &original, &loc).lines.is_empty(), "an unchanged design lists nothing");
+
+    let db = test_database();
+    let equipment = db.named("light_tank_chassis_1").unwrap();
+    let definition = VariantDefinitionRow::default();
+    let mut data = extract_design_data(inputs(DesignerKind::Upgrade(UpgradeDomain::Land), equipment, &db, &definition));
+    data.stats = RecordedStats::Available { values, residuals: edited.clone() };
+    data.editing.original = original.clone();
+    let mut warnings = Vec::new();
+    assert!(upgrade_stat_lines(&data, &loc, &mut warnings).is_empty() && warnings.is_empty(), "the game's working copy of an unedited design is the design itself, so its grid is empty");
+    data.editing.edit.levels.insert("synthetic_upgrade".to_owned(), 2);
+    assert_eq!(upgrade_stat_lines(&data, &loc, &mut warnings).len(), 3);
+    assert!(warnings.iter().any(|line| line.contains("breakthrough")), "{warnings:?}");
+    warnings.clear();
+    data.editing.refused = Some("The design's state is missing".to_owned());
+    assert!(upgrade_stat_lines(&data, &loc, &mut warnings).is_empty());
+    assert!(warnings.iter().any(|line| line.contains("The design's state is missing")), "{warnings:?}");
 
     let unavailable = RecordedStats::Unavailable {
         reason: "table truncated".to_owned(),
@@ -793,10 +832,8 @@ fn a_named_bonus_designs_recorded_residual_stats_are_shown() {
         build_stat_columns(kind, &stats, None, None, None)
     };
     let ship = columns(DesignerKind::Ship);
-    let classic = columns(DesignerKind::Upgrade(UpgradeDomain::Naval));
     assert_eq!(ship.combat[0].value.as_deref(), Some("28.5"));
     assert_eq!(ship.base[0].value.as_deref(), Some("32.5 kn"));
-    assert_eq!(classic.base[0].value.as_deref(), Some("32.5 kn"));
     use content_reader_script::test_game;
     test_game::with(test_game::with_strength_factor);
     state.stat_cache = vec![VariantStatEntry { index: 78, value: 12_345 }];
@@ -1262,14 +1299,16 @@ fn stat_rows_follow_the_declared_grid_show_a_missing_key_by_name_and_refuse_a_re
     let grid = find_direct(root, "stats_grid").unwrap();
     let resources = viewer_native_gui::test_support::gui::fixture();
     let layout = layout_window(root, &resources, [400, 300], |_| {}).unwrap();
-    let loc = localisation(&[("STAT_SYNTHETIC_A", "Alpha")]);
-    let lines = ["STAT_SYNTHETIC_A", "STAT_SYNTHETIC_B", "STAT_SYNTHETIC_C"].map(|key| StatLine {
+    let loc = localisation(&[("STAT_SYNTHETIC_A", "Alpha"), ("STAT_SYNTHETIC_A_DESC", "What alpha does")]);
+    let mut lines = ["STAT_SYNTHETIC_A", "STAT_SYNTHETIC_B", "STAT_SYNTHETIC_C"].map(|key| StatLine {
         label_key: key,
         stat: None,
         raw: Some(100_000),
         value: Some("1".to_owned()),
         detail: None,
+        change: None,
     });
+    lines[0].change = Some("Unsaved changes:  +1".to_owned());
     let mut plan = ComposedPlan::default();
     compose_stat_grid(
         &layout,
@@ -1305,6 +1344,9 @@ fn stat_rows_follow_the_declared_grid_show_a_missing_key_by_name_and_refuse_a_re
     };
     assert_eq!(missing_title(0).as_deref(), Some("Alpha"));
     assert_eq!(missing_title(1).as_deref(), Some("STAT_SYNTHETIC_B"));
+    let body = |index: usize| plan.sub_windows[index].tooltip_overrides.values().next().and_then(|tip| tip.body.clone());
+    assert_eq!(body(0).as_deref(), Some("What alpha does\n\nUnsaved changes:  +1"), "an edited stat's hover ends, after a blank line, with its unsaved change");
+    assert_eq!(body(1), None);
     assert!(plan.warnings.iter().any(|line| line.contains("STAT_SYNTHETIC_B")));
 
     let refused = compose_stat_grid(
