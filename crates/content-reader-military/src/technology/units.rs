@@ -217,6 +217,8 @@ impl Registry {
         hasher.update_fixed(&layers.recorded_cache_digest());
         let key = hasher.finish();
         layers.cached_bytes("military", "unit_registry_bin", 1, key, |layers| {
+            let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+            let t0 = prof.then(std::time::Instant::now);
             let (equipment, terrains) = std::thread::scope(|scope| {
                 let t_eq = content_reader_layers::parallel::spawn(scope, || {
                     content_reader_key_names::equipment::Database::shared_complete(layers)
@@ -224,6 +226,7 @@ impl Registry {
                 let t_tr = content_reader_key_names::terrain::read_definitions(layers);
                 (content_reader_layers::parallel::join(t_eq), t_tr)
             });
+            let t1 = prof.then(std::time::Instant::now);
             let equipment = equipment?;
             let mut registry = Self {
                 equipment: equipment_pool_roster(&equipment),
@@ -242,6 +245,7 @@ impl Registry {
             ] {
                 all_paths.extend(layers.directory_files(folder, ".txt")?);
             }
+            let t2 = prof.then(std::time::Instant::now);
             let raw_paths: Vec<&[u8]> = all_paths.iter().map(|path| path.as_bytes()).collect();
             let parsed: Vec<io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)>> =
                 layers.scan_paths(&raw_paths, |bytes| registry.parse_one(bytes))?;
@@ -249,6 +253,16 @@ impl Registry {
                 let (units, categories) = item.map_err(|e| invalid(format!("{path}: {e}")))?;
                 registry.units.extend(units);
                 registry.categories.extend(categories);
+            }
+            if let (Some(t0), Some(t1), Some(t2)) = (t0, t1, t2) {
+                eprintln!(
+                    "[PROF unit-reg] {:.1}ms (eq+tr={:.1} list={:.1} scan={:.1} n={})",
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                    all_paths.len(),
+                );
             }
             Ok(registry)
         }, Self::encode_bin, Self::decode_bin)

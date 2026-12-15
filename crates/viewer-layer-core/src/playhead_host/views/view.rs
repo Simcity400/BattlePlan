@@ -413,7 +413,37 @@ fn direct_fast_rows(
     order: &[(u128, u32)],
     made: &mut Made,
 ) -> Option<TableRows> {
-    use replay_data::rows::{LexicalTokenRow, ProjectRow, ResearchTechnologyRow};
+    use replay_data::rows::{
+        CharacterRoleTraitRow, CharacterRow, LexicalTokenRow, ProjectRow, Recorded,
+        ResearchTechnologyRow, VariantDefinitionRow,
+    };
+    let read_bytes = |col: Resolved<'_>, slot: u32, untold: &mut u64| -> Vec<u8> {
+        match col.bits(slot) {
+            Cell::Value(id) => match mirror.string(id as u32) {
+                Some(text) => text.to_vec(),
+                None => {
+                    *untold += 1;
+                    Vec::new()
+                }
+            },
+            _ => Vec::new(),
+        }
+    };
+    let read_u32_list = |col: Resolved<'_>, slot: u32| -> Option<Vec<u32>> {
+        match col.list(slot) {
+            Cell::Value(bytes) => {
+                if !bytes.len().is_multiple_of(4) {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(bytes.len() / 4);
+                for chunk in bytes.chunks_exact(4) {
+                    out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                }
+                Some(out)
+            }
+            Cell::Missing | Cell::Unrecorded => Some(Vec::new()),
+        }
+    };
     match table {
         TableId::ResearchTechnologies if declared == 1 => {
             let col0 = mirror.resolve(0);
@@ -434,16 +464,7 @@ fn direct_fast_rows(
             let mut untold = 0u64;
             for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
                 out.token = key as u32;
-                out.literal = match col0.bits(slot) {
-                    Cell::Value(id) => match mirror.string(id as u32) {
-                        Some(text) => text.to_vec(),
-                        None => {
-                            untold += 1;
-                            Vec::new()
-                        }
-                    },
-                    _ => Vec::new(),
-                };
+                out.literal = read_bytes(col0, slot, &mut untold);
             }
             made.untold += untold;
             Some(TableRows::LexicalTokens(rows))
@@ -465,6 +486,166 @@ fn direct_fast_rows(
                 };
             }
             Some(TableRows::Projects(rows))
+        }
+        TableId::CharacterRoleTraits => {
+            let need0 = declared & 1 != 0;
+            let need1 = declared & 2 != 0;
+            let decode_slice = |slice: &[(u128, u32)]| -> Option<Vec<CharacterRoleTraitRow>> {
+                let col0 = mirror.resolve(0);
+                let col1 = mirror.resolve(1);
+                let mut rows = Vec::with_capacity(slice.len());
+                for &(key, slot) in slice {
+                    let character = (key >> 40) as u32;
+                    let kind = (key >> 32) as u8;
+                    let role = key as u32;
+                    if kind > CharacterRoleTraitRow::SCIENTIST {
+                        return None;
+                    }
+                    if kind == CharacterRoleTraitRow::SCIENTIST && role != 0 {
+                        return None;
+                    }
+                    let tokens = if need0 { read_u32_list(col0, slot)? } else { Vec::new() };
+                    let definitions = if need1 { read_u32_list(col1, slot)? } else { Vec::new() };
+                    if tokens.is_empty() {
+                        return None;
+                    }
+                    let expect_defs = if kind == CharacterRoleTraitRow::SCIENTIST { 0 } else { tokens.len() };
+                    if definitions.len() != expect_defs {
+                        return None;
+                    }
+                    rows.push(CharacterRoleTraitRow { character, kind, role, tokens, definitions });
+                }
+                Some(rows)
+            };
+            if order.len() >= 2_048 && viewer_runtime::parallel::usable_processors() > 1 {
+                let workers = viewer_runtime::parallel::usable_processors().min(4);
+                let chunk_size = order.len().div_ceil(workers);
+                let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
+                let parts: Vec<Option<Vec<CharacterRoleTraitRow>>> =
+                    viewer_runtime::parallel::map(&chunks, |s| decode_slice(s));
+                let mut rows = Vec::with_capacity(order.len());
+                for part in parts {
+                    rows.extend(part?);
+                }
+                Some(TableRows::CharacterRoleTraits(rows))
+            } else {
+                Some(TableRows::CharacterRoleTraits(decode_slice(order)?))
+            }
+        }
+        TableId::Characters => {
+            let decode_slice = |slice: &[(u128, u32)]| -> (Vec<CharacterRow>, u64) {
+                let c0 = mirror.resolve(0);
+                let c1 = mirror.resolve(1);
+                let c2 = mirror.resolve(2);
+                let c3 = mirror.resolve(3);
+                let c4 = mirror.resolve(4);
+                let c5 = mirror.resolve(5);
+                let c6 = mirror.resolve(6);
+                let c7 = mirror.resolve(7);
+                let c8 = mirror.resolve(8);
+                let c9 = mirror.resolve(9);
+                let c10 = mirror.resolve(10);
+                let c11 = mirror.resolve(11);
+                let mut rows = Vec::with_capacity(slice.len());
+                let mut untold = 0u64;
+                for &(key, slot) in slice {
+                    let mut row = CharacterRow { id: key as u32, ..Default::default() };
+                    if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.country = b as u32; }
+                    if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.name_token_id = b as u32 as i32; }
+                    if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.roster = b as u8; }
+                    if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.ordinal = b as u32; }
+                    if declared & (1 << 4) != 0 { row.name = read_bytes(c4, slot, &mut untold); }
+                    if declared & (1 << 5) != 0 { row.token = read_bytes(c5, slot, &mut untold); }
+                    if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.template_present = b as u8; }
+                    if declared & (1 << 7) != 0 && let Cell::Value(b) = c7.bits(slot) { row.template_tag = b as u32; }
+                    if declared & (1 << 8) != 0 { row.template_file = read_bytes(c8, slot, &mut untold); }
+                    if declared & (1 << 9) != 0 && let Cell::Value(b) = c9.bits(slot) { row.template_line = b as u32 as i32; }
+                    if declared & (1 << 10) != 0 && let Cell::Value(b) = c10.bits(slot) { row.template_generated = b as u8; }
+                    if declared & (1 << 11) != 0 && let Cell::Value(b) = c11.bits(slot) { row.gender = b as u32; }
+                    rows.push(row);
+                }
+                (rows, untold)
+            };
+            if order.len() >= 2_048 && viewer_runtime::parallel::usable_processors() > 1 {
+                let workers = viewer_runtime::parallel::usable_processors().min(4);
+                let chunk_size = order.len().div_ceil(workers);
+                let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
+                let parts: Vec<(Vec<CharacterRow>, u64)> =
+                    viewer_runtime::parallel::map(&chunks, |s| decode_slice(s));
+                let mut rows = Vec::with_capacity(order.len());
+                for (part, u) in parts {
+                    made.untold += u;
+                    rows.extend(part);
+                }
+                Some(TableRows::Characters(rows))
+            } else {
+                let (rows, u) = decode_slice(order);
+                made.untold += u;
+                Some(TableRows::Characters(rows))
+            }
+        }
+        TableId::VariantDefinitions if declared & (1 << 15) == 0 => {
+            let decode_slice = |slice: &[(u128, u32)]| -> (Vec<VariantDefinitionRow>, u64) {
+                let c0 = mirror.resolve(0);
+                let c1 = mirror.resolve(1);
+                let c2 = mirror.resolve(2);
+                let c3 = mirror.resolve(3);
+                let c4 = mirror.resolve(4);
+                let c5 = mirror.resolve(5);
+                let c6 = mirror.resolve(6);
+                let c7 = mirror.resolve(7);
+                let c8 = mirror.resolve(8);
+                let c9 = mirror.resolve(9);
+                let c10 = mirror.resolve(10);
+                let c11 = mirror.resolve(11);
+                let c12 = mirror.resolve(12);
+                let c13 = mirror.resolve(13);
+                let c14 = mirror.resolve(14);
+                let mut rows = Vec::with_capacity(slice.len());
+                let mut untold = 0u64;
+                for &(key, slot) in slice {
+                    let mut row = VariantDefinitionRow { id: key as u64, ..Default::default() };
+                    if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.equipment_token = b as u32; }
+                    if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.creator_link = b as u32; }
+                    if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.origin_link = b as u32; }
+                    if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.append_variant_name = b as u8; }
+                    if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.obsolete = b as u8; }
+                    if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.classifier_flags = b; }
+                    if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.mission_mask = b as u32; }
+                    if declared & (1 << 7) != 0 { row.display_name = read_bytes(c7, slot, &mut untold); }
+                    if declared & (1 << 8) != 0 { row.variant_name = read_bytes(c8, slot, &mut untold); }
+                    if declared & (1 << 9) != 0 { row.explicit_entity = read_bytes(c9, slot, &mut untold); }
+                    if declared & (1 << 10) != 0 && let Cell::Value(b) = c10.bits(slot) { row.archetype_token = b as u32; }
+                    if declared & (1 << 11) != 0 && let Cell::Value(b) = c11.bits(slot) { row.icon_active = b as u8; }
+                    if declared & (1 << 12) != 0 && let Cell::Value(b) = c12.bits(slot) { row.icon_kind = b as u32; }
+                    if declared & (1 << 13) != 0 { row.icon = read_bytes(c13, slot, &mut untold); }
+                    if declared & (1 << 14) != 0 {
+                        row.version = match c14.bits(slot) {
+                            Cell::Value(b) => Recorded::Value(b as u8),
+                            _ => Recorded::NotRecorded,
+                        };
+                    }
+                    rows.push(row);
+                }
+                (rows, untold)
+            };
+            if order.len() >= 2_048 && viewer_runtime::parallel::usable_processors() > 1 {
+                let workers = viewer_runtime::parallel::usable_processors().min(4);
+                let chunk_size = order.len().div_ceil(workers);
+                let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
+                let parts: Vec<(Vec<VariantDefinitionRow>, u64)> =
+                    viewer_runtime::parallel::map(&chunks, |s| decode_slice(s));
+                let mut rows = Vec::with_capacity(order.len());
+                for (part, u) in parts {
+                    made.untold += u;
+                    rows.extend(part);
+                }
+                Some(TableRows::VariantDefinitions(rows))
+            } else {
+                let (rows, u) = decode_slice(order);
+                made.untold += u;
+                Some(TableRows::VariantDefinitions(rows))
+            }
         }
         _ => None,
     }
@@ -495,7 +676,12 @@ fn in_parallel_views() -> bool {
 fn allow_nested_parallel(table: TableId) -> bool {
     matches!(
         table,
-        TableId::VariantDefinitions | TableId::Characters | TableId::LexicalTokens
+        TableId::VariantDefinitions
+            | TableId::Characters
+            | TableId::CharacterRoleTraits
+            | TableId::Provinces
+            | TableId::WeatherProvinces
+            | TableId::LexicalTokens
     )
 }
 

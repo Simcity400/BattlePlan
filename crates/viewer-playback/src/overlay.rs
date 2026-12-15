@@ -338,6 +338,21 @@ fn overlay_need(table: TableId, weather_wide: bool, tooltips: bool, left_out: Ki
         )
     } else if table == TableId::LexicalTokens {
         RowNeed::columns(table, LEXICAL_TOKEN_LITERAL)
+    } else if table == TableId::VariantDefinitions {
+        const VARIANT_OVERLAY_COLS: u64 = replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&[
+            "equipment_token",
+            "creator_link",
+            "origin_link",
+            "append_variant_name",
+            "obsolete",
+            "classifier_flags",
+            "mission_mask",
+            "display_name",
+            "variant_name",
+            "explicit_entity",
+            "archetype_token",
+        ]);
+        RowNeed::columns(table, VARIANT_OVERLAY_COLS)
     } else if table == TableId::RailwayGunCounterInputs && left_out.has(Kinds::GUNS) {
         RowNeed::columns(table, RAILWAY_GUN_HOSTILITY)
     } else {
@@ -1408,7 +1423,10 @@ impl Maker {
             .filter(|&kind| self.left_out.has(kind) || (want.draws.has(kind) && published_kinds.has(kind)))
             .fold(Kinds::default(), Kinds::with);
         self.declare(need.shown, need.by_key, want.left.radar, want.ask.view.operatives, effective_left_out);
+        let prof_ov = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let t_ov0 = prof_ov.then(Instant::now);
         let (rows, stands, seek, waited_from) = self.rows_at(want, loading)?;
+        let t_ov1 = prof_ov.then(Instant::now);
         timeline::mark(self.marks, Mark::Rows);
         note_us("overlay.rows_us", waited_from);
         timeline::mark(self.marks, Mark::BuildBegan);
@@ -1442,13 +1460,39 @@ impl Maker {
                 return Err(Gave::Refused(format!("the overlay's tables at hour {} were not made", rows.hour)));
             }
         }
+        let t_ov2 = prof_ov.then(Instant::now);
         note_us("overlay.tables_us", built);
         self.publish_tables(want, stands);
         if !want.lay {
+            if let (Some(t0), Some(t1), Some(t2)) = (t_ov0, t_ov1, t_ov2) {
+                let tot = t0.elapsed().as_secs_f64() * 1000.0;
+                if tot >= 3.0 {
+                    eprintln!(
+                        "[PROF overlay-make] {:.1}ms (rows={:.1} tables={:.1} lay=0.0) lay=false h={}",
+                        tot,
+                        t1.duration_since(t0).as_secs_f64() * 1000.0,
+                        t2.duration_since(t1).as_secs_f64() * 1000.0,
+                        rows.hour,
+                    );
+                }
+            }
             timeline::mark(self.marks, Mark::BuildEnded);
             return Ok((stands, None));
         }
         let made = self.lay(want, &rows, stands, seek);
+        if let (Some(t0), Some(t1), Some(t2)) = (t_ov0, t_ov1, t_ov2) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 3.0 {
+                eprintln!(
+                    "[PROF overlay-make] {:.1}ms (rows={:.1} tables={:.1} lay={:.1}) lay=true h={}",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                    rows.hour,
+                );
+            }
+        }
         timeline::mark(self.marks, Mark::BuildEnded);
         Ok((stands, Some(made)))
     }

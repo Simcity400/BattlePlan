@@ -112,9 +112,37 @@ impl Asked {
             && self.refused.as_ref().is_none()
             && let Some(reader) = &self.views
         {
-            reader.declare_only(&self.tables);
+            reader.declare_only_needs(&roster_needs(&self.tables));
         }
     }
+}
+
+fn roster_needs(tables: &[TableId]) -> Vec<views::Need> {
+    const VARIANT_ROSTER_COLS: u64 = replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&[
+        "equipment_token",
+        "creator_link",
+        "origin_link",
+        "append_variant_name",
+        "obsolete",
+        "classifier_flags",
+        "mission_mask",
+        "display_name",
+        "variant_name",
+        "explicit_entity",
+        "archetype_token",
+    ]);
+    const CLOCK_ROSTER_COLS: u64 = replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed"]);
+    const LEXICAL_LITERAL: u64 = replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
+    tables
+        .iter()
+        .copied()
+        .map(|table| match table {
+            TableId::VariantDefinitions => views::Need::columns(table, VARIANT_ROSTER_COLS),
+            TableId::Clock => views::Need::columns(table, CLOCK_ROSTER_COLS),
+            TableId::LexicalTokens => views::Need::columns(table, LEXICAL_LITERAL),
+            _ => views::Need::every(table),
+        })
+        .collect()
 }
 
 struct Shared {
@@ -486,7 +514,7 @@ fn resolve(shared: &Shared, naval: &dyn Naval, maker: timeline::Maker) {
             asked.tables.sort_unstable_by_key(|table| table.index());
             asked.tables.dedup();
             if let Some(reader) = &reader {
-                reader.declare_only(&asked.tables);
+                reader.declare_only_needs(&roster_needs(&asked.tables));
                 asked.loading = true;
                 shared.answered.notify_all();
             }

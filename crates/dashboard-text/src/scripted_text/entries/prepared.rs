@@ -75,8 +75,9 @@ impl ScriptedContent {
             .prepared
             .states
             .get_or_init(|| {
+                let t = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
                 let content = self.cached_states().map_err(str::to_owned)?;
-                Ok(PreparedStates {
+                let out = Ok(PreparedStates {
                     provinces: content
                         .states
                         .definitions()
@@ -92,7 +93,14 @@ impl ScriptedContent {
                     warnings: live_state_warnings(&content.warnings)
                         .map(str::to_owned)
                         .collect(),
-                })
+                });
+                if let Some(t) = t {
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if ms >= 3.0 {
+                        eprintln!("[PROF prep-init] {:.1}ms kind=states", ms);
+                    }
+                }
+                out
             })
             .as_ref()
             .map_err(String::as_str)
@@ -279,6 +287,7 @@ impl PreparedContent for ScriptedContent {
         &self,
         text: &[u8],
     ) -> Result<Option<std::sync::Arc<content_reader_script::scripted_trigger_grammar::Template>>, String> {
+        let t = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let environment = self.prepared_environment().map_err(str::to_owned)?;
         let lazy = environment
             .prepared
@@ -291,8 +300,15 @@ impl PreparedContent for ScriptedContent {
             })
             .as_ref()
             .map_err(Clone::clone)?;
-        lazy.lookup(&self.layers.layers, text)
-            .map_err(|error| error.to_string())
+        let res = lazy.lookup(&self.layers.layers, text)
+            .map_err(|error| error.to_string());
+        if let Some(t) = t {
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if ms >= 3.0 {
+                eprintln!("[PROF prep-init] {:.1}ms kind=lookup_scripted_trigger key={}", ms, String::from_utf8_lossy(text));
+            }
+        }
+        res
     }
     fn check_triggers_available(&self) -> Result<(), &str> {
         let environment = self.prepared_environment()?;
