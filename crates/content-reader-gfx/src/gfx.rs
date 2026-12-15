@@ -1607,7 +1607,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 }
             }
         }
-        all.sort_unstable_by(|a, b| {
+        content_reader_layers::parallel::par_sort_unstable_by(&mut all, |a, b| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
                 .then_with(|| {

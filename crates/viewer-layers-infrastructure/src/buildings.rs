@@ -287,6 +287,34 @@ fn not_whole(mirror: Option<&Mirror>, table: TableId, hour: Option<i32>) -> Opti
     }
 }
 
+#[derive(Default)]
+struct FastHash(u64);
+
+impl std::hash::Hasher for FastHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+        self.0 = h;
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0 ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0 ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+    fn write_u128(&mut self, i: u128) {
+        self.write_u64(i as u64);
+        self.write_u64((i >> 64) as u64);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHash>>;
+
 pub struct Buildings {
     content: Arc<dyn Catalogue>,
     assets_seeded: bool,
@@ -316,7 +344,7 @@ pub struct Buildings {
     provinces_held: usize,
     province_state: Vec<u32>,
     state_provinces: BTreeSet<(u32, u32)>,
-    controller_of: [HashMap<u32, u32>; 2],
+    controller_of: [FastMap<u32, u32>; 2],
     by_controller: BTreeSet<(u32, u8, u32)>,
     targets: BTreeSet<(Scope, u32)>,
     target_scope: HashMap<u32, Scope>,
@@ -351,7 +379,7 @@ pub struct Buildings {
     drawn_by: Option<(i64, i64)>,
     supply_read: HashMap<u32, (Option<u16>, Option<u8>)>,
     deployment_of: HashMap<u128, (u32, i32, u32)>,
-    row_snapshots: [HashMap<u128, (Option<Read>, Option<i64>)>; 2],
+    row_snapshots: [FastMap<u128, (Option<Read>, Option<i64>)>; 2],
     links_seen: HashMap<u32, Option<u32>>,
     naval_bases_seen: HashSet<u32>,
     target_detected_seen: HashMap<u32, Option<Vec<u8>>>,
@@ -389,7 +417,7 @@ impl Buildings {
             provinces_held: 0,
             province_state: Vec::new(),
             state_provinces: BTreeSet::new(),
-            controller_of: [HashMap::new(), HashMap::new()],
+            controller_of: [FastMap::default(), FastMap::default()],
             by_controller: BTreeSet::new(),
             targets: BTreeSet::new(),
             target_scope: HashMap::new(),
@@ -430,7 +458,7 @@ impl Buildings {
             drawn_by: None,
             supply_read: HashMap::new(),
             deployment_of: HashMap::new(),
-            row_snapshots: [HashMap::new(), HashMap::new()],
+            row_snapshots: [FastMap::default(), FastMap::default()],
             links_seen: HashMap::new(),
             naval_bases_seen: HashSet::new(),
             target_detected_seen: HashMap::new(),
@@ -900,7 +928,7 @@ impl Buildings {
         let mut city_only_marks: Vec<(bool, u32, u32)> = Vec::new();
         for (at, table) in TABLES.into_iter().enumerate() {
             let mut old_snap = std::mem::take(&mut self.row_snapshots[at]);
-            let mut new_snap = HashMap::with_capacity(old_snap.len());
+            let mut new_snap = FastMap::with_capacity_and_hasher(old_snap.len(), Default::default());
             if let Some(mirror) = rows(mirrors.get(table)) {
                 let cap = mirror.slots();
                 self.reads[at].resize(cap, None);
@@ -946,7 +974,7 @@ impl Buildings {
         let mut state_changed_provinces: Vec<u32> = Vec::new();
         for (at, table) in [TableId::Provinces, TableId::States].into_iter().enumerate() {
             let mut old_ctrl = std::mem::take(&mut self.controller_of[at]);
-            let mut new_ctrl = HashMap::with_capacity(old_ctrl.len());
+            let mut new_ctrl = FastMap::with_capacity_and_hasher(old_ctrl.len(), Default::default());
             if let Some(mirror) = rows(mirrors.get(table)) {
                 for slot in mirror.rows() {
                     let Some(location) = mirror.key(slot).map(|key| key as u32) else { continue };
@@ -1568,61 +1596,34 @@ impl Buildings {
         let (slots, gate_reads, chunks, scoped) = (&mut self.slots, &mut self.gate_reads, &mut self.chunks_changed, &mut self.scoped);
         let bt2 = prof_b.then(Instant::now);
         let n_slots_dirty = self.slot_dirty.len();
-        if self.slot_dirty.len() >= 4096 {
+        if self.slot_dirty.len() >= 1024 {
             let mut dirty_ids: Vec<u32> = Vec::with_capacity(self.slot_dirty.len());
             self.slot_dirty.settle(|id| {
                 dirty_ids.push(id);
                 Ok(())
             })?;
-            let workers = std::thread::available_parallelism()
-                .map_or(1, |n| n.get())
-                .min(8)
-                .min(dirty_ids.len() / 256)
-                .max(1);
-            if workers > 1 {
-                let chunk_len = dirty_ids.len().div_ceil(workers);
-                let found_ref = &found;
-                let gates_ref = &gates;
-                let results: Vec<(Vec<(u32, PreparedSlot, u8)>, u64)> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = dirty_ids
-                        .chunks(chunk_len)
-                        .map(|slice| {
-                            scope.spawn(move || {
-                                let local_unreadable = std::cell::Cell::new(0u64);
-                                let mut out = Vec::with_capacity(slice.len());
-                                for &id in slice {
-                                    let (slot, reads) = assets.slot_value(id, |key| found_ref.row(key, &local_unreadable), gates_ref);
-                                    out.push((id, slot, reads));
-                                }
-                                (out, local_unreadable.get())
-                            })
-                        })
-                        .collect();
-                    handles.into_iter().map(|h| h.join().expect("buildings slot worker panicked")).collect()
-                });
-                let mut total_unreadable = unreadable.get();
-                for (part, part_unreadable) in results {
-                    total_unreadable += part_unreadable;
-                    for (id, slot, reads) in part {
-                        match assets.slot_province(id) {
-                            Some(province) => scoped.province(province),
-                            None => scoped.unplaced(),
-                        }
-                        if slots[id as usize] != slot {
-                            slots[id as usize] = slot;
-                            chunks.insert(id as usize / CHUNK);
-                        }
-                        gate_reads[id as usize] = reads;
+            let chunk_len = dirty_ids.len().div_ceil(12).max(256);
+            let chunks_in: Vec<&[u32]> = dirty_ids.chunks(chunk_len).collect();
+            let found_ref = &found;
+            let gates_ref = &gates;
+            let results: Vec<(Vec<(u32, PreparedSlot, u8)>, u64)> =
+                viewer_runtime::parallel::map(&chunks_in, |slice| {
+                    let local_unreadable = std::cell::Cell::new(0u64);
+                    let mut out = Vec::with_capacity(slice.len());
+                    for &id in *slice {
+                        let (slot, reads) = assets.slot_value(id, |key| found_ref.row(key, &local_unreadable), gates_ref);
+                        out.push((id, slot, reads));
                     }
-                }
-                unreadable.set(total_unreadable);
-            } else {
-                for id in dirty_ids {
+                    (out, local_unreadable.get())
+                });
+            let mut total_unreadable = unreadable.get();
+            for (part, part_unreadable) in results {
+                total_unreadable += part_unreadable;
+                for (id, slot, reads) in part {
                     match assets.slot_province(id) {
                         Some(province) => scoped.province(province),
                         None => scoped.unplaced(),
                     }
-                    let (slot, reads) = assets.slot_value(id, |key| found.row(key, &unreadable), &gates);
                     if slots[id as usize] != slot {
                         slots[id as usize] = slot;
                         chunks.insert(id as usize / CHUNK);
@@ -1630,6 +1631,7 @@ impl Buildings {
                     gate_reads[id as usize] = reads;
                 }
             }
+            unreadable.set(total_unreadable);
         } else {
             self.slot_dirty.settle(|id| {
                 match assets.slot_province(id) {

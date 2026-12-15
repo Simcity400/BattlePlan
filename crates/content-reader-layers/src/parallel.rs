@@ -26,6 +26,264 @@ pub fn map_entering<T: Sync, R: Send>(
     map_entering_with_limit(items, 12, enter, work)
 }
 
+struct HelperJob {
+    run: *const (dyn Fn() + Sync),
+    tickets: usize,
+}
+
+// SAFETY: `HelperJob::run` points to a stack-pinned closure on the caller's thread,
+// and the caller blocks in a Drop guard until every dispatched helper has finished
+// calling `run` and released the pointer.
+unsafe impl Send for HelperJob {}
+
+struct HelperQueue {
+    idle: usize,
+    jobs: std::collections::VecDeque<HelperJob>,
+}
+
+struct HelperPool {
+    mu: std::sync::Mutex<HelperQueue>,
+    cv: std::sync::Condvar,
+}
+
+impl HelperPool {
+    fn global() -> &'static Self {
+        static POOL: std::sync::OnceLock<&'static HelperPool> = std::sync::OnceLock::new();
+        *POOL.get_or_init(|| {
+            let pool: &'static HelperPool = Box::leak(Box::new(HelperPool {
+                mu: std::sync::Mutex::new(HelperQueue {
+                    idle: 0,
+                    jobs: std::collections::VecDeque::new(),
+                }),
+                cv: std::sync::Condvar::new(),
+            }));
+            let helpers = job_priority::usable_processors().clamp(2, 12) - 1;
+            for idx in 0..helpers {
+                let pool_ref = pool;
+                let _ = std::thread::Builder::new()
+                    .name(format!("content-helper-{idx}"))
+                    .spawn(move || {
+                        loop {
+                            let run_ptr = {
+                                let mut q = pool_ref.mu.lock().unwrap_or_else(|e| e.into_inner());
+                                q.idle += 1;
+                                loop {
+                                    if let Some(front) = q.jobs.front_mut() {
+                                        let ptr = front.run;
+                                        front.tickets -= 1;
+                                        if front.tickets == 0 {
+                                            q.jobs.pop_front();
+                                        }
+                                        break ptr;
+                                    }
+                                    q = pool_ref.cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                                }
+                            };
+                            // SAFETY: caller keeps `run_ptr` alive until this call completes
+                            // and signals the caller's completion condvar inside `run_ptr`.
+                            unsafe { (&*run_ptr)() };
+                        }
+                    });
+            }
+            // Brief yield so newly spawned helpers can register as idle on first call.
+            std::thread::yield_now();
+            pool
+        })
+    }
+
+    fn run_scoped(&self, max_helpers: usize, work: &(dyn Fn() + Sync)) {
+        if max_helpers == 0 {
+            work();
+            return;
+        }
+        let remaining = AtomicUsize::new(0);
+        let done_mu = std::sync::Mutex::new(());
+        let done_cv = std::sync::Condvar::new();
+        let helper_panic: std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>> =
+            std::sync::Mutex::new(None);
+
+        let helper_fn = || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+            if let Err(payload) = res {
+                let mut guard = helper_panic.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.is_none() {
+                    *guard = Some(payload);
+                }
+            }
+            if remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let _g = done_mu.lock().unwrap_or_else(|e| e.into_inner());
+                done_cv.notify_all();
+            }
+        };
+        let helper_dyn: &(dyn Fn() + Sync) = &helper_fn;
+        // Erase lifetime for transport to helper threads; Drop guard below guarantees
+        // all helpers finish before `helper_dyn` or `work` leave scope.
+        let run_ptr: *const (dyn Fn() + Sync + 'static) = unsafe {
+            std::mem::transmute::<*const (dyn Fn() + Sync + '_), *const (dyn Fn() + Sync + 'static)>(
+                helper_dyn,
+            )
+        };
+
+        let dispatched = {
+            let mut q = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+            let take = max_helpers.min(q.idle);
+            if take > 0 {
+                q.idle -= take;
+                remaining.store(take, Ordering::Release);
+                q.jobs.push_back(HelperJob {
+                    run: run_ptr,
+                    tickets: take,
+                });
+                self.cv.notify_all();
+            }
+            take
+        };
+
+        struct WaitGuard<'a> {
+            remaining: &'a AtomicUsize,
+            mu: &'a std::sync::Mutex<()>,
+            cv: &'a std::sync::Condvar,
+        }
+        impl Drop for WaitGuard<'_> {
+            fn drop(&mut self) {
+                if self.remaining.load(Ordering::Acquire) != 0 {
+                    let mut g = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+                    while self.remaining.load(Ordering::Acquire) != 0 {
+                        g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                    }
+                }
+            }
+        }
+
+        let _wait = if dispatched > 0 {
+            Some(WaitGuard {
+                remaining: &remaining,
+                mu: &done_mu,
+                cv: &done_cv,
+            })
+        } else {
+            None
+        };
+
+        let caller_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        drop(_wait);
+
+        if let Err(payload) = caller_res {
+            std::panic::resume_unwind(payload);
+        }
+        if let Some(payload) = helper_panic.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
+
+pub fn par_sort_unstable_by<T: Send + Sync + Copy>(
+    slice: &mut [T],
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering + Sync,
+) {
+    let n = slice.len();
+    let workers = job_priority::usable_processors().clamp(1, 12);
+    if n < 4096 || workers <= 1 {
+        slice.sort_unstable_by(compare);
+        return;
+    }
+    let chunks = workers.min(n / 1024).max(1);
+    if chunks <= 1 {
+        slice.sort_unstable_by(compare);
+        return;
+    }
+    let chunk_len = n.div_ceil(chunks);
+    let mut parts: Vec<Vec<T>> = slice.chunks(chunk_len).map(|c| c.to_vec()).collect();
+    let next = AtomicUsize::new(0);
+    let parts_cells: Vec<std::cell::UnsafeCell<Vec<T>>> =
+        parts.drain(..).map(std::cell::UnsafeCell::new).collect();
+    struct SyncCells<'a, T>(&'a [std::cell::UnsafeCell<Vec<T>>]);
+    // SAFETY: each chunk index is claimed at most once via `next.fetch_add(1)`.
+    unsafe impl<T: Send> Sync for SyncCells<'_, T> {}
+    impl<T> SyncCells<'_, T> {
+        #[allow(clippy::mut_from_ref)]
+        unsafe fn get_mut(&self, idx: usize) -> &mut Vec<T> {
+            unsafe { &mut *self.0[idx].get() }
+        }
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+    }
+    let sync_cells = SyncCells(&parts_cells);
+    HelperPool::global().run_scoped(chunks - 1, &|| {
+        let cells = &sync_cells;
+        loop {
+            let idx = next.fetch_add(1, Ordering::Relaxed);
+            if idx >= cells.len() {
+                return;
+            }
+            // SAFETY: unique index `idx` claimed via atomic fetch_add.
+            let vec = unsafe { cells.get_mut(idx) };
+            vec.sort_unstable_by(&compare);
+        }
+    });
+    let mut sorted_parts: Vec<Vec<T>> = parts_cells
+        .into_iter()
+        .map(std::cell::UnsafeCell::into_inner)
+        .collect();
+    // Pairwise bottom-up merge into `slice` using a scratch buffer.
+    while sorted_parts.len() > 2 {
+        let pairs = sorted_parts.len() / 2;
+        let mut next_level: Vec<Vec<T>> = Vec::with_capacity(pairs + (sorted_parts.len() & 1));
+        let mut iter = sorted_parts.into_iter();
+        let mut pair_inputs: Vec<(Vec<T>, Vec<T>)> = Vec::with_capacity(pairs);
+        for _ in 0..pairs {
+            let a = iter.next().expect("pair left");
+            let b = iter.next().expect("pair right");
+            pair_inputs.push((a, b));
+        }
+        let leftover = iter.next();
+        let merged = map(&pair_inputs, |(a, b)| {
+            let mut out = Vec::with_capacity(a.len() + b.len());
+            let (mut i, mut j) = (0, 0);
+            while i < a.len() && j < b.len() {
+                if compare(&a[i], &b[j]) != std::cmp::Ordering::Greater {
+                    out.push(a[i]);
+                    i += 1;
+                } else {
+                    out.push(b[j]);
+                    j += 1;
+                }
+            }
+            out.extend_from_slice(&a[i..]);
+            out.extend_from_slice(&b[j..]);
+            out
+        });
+        next_level.extend(merged);
+        if let Some(rem) = leftover {
+            next_level.push(rem);
+        }
+        sorted_parts = next_level;
+    }
+    if sorted_parts.len() == 2 {
+        let a = &sorted_parts[0];
+        let b = &sorted_parts[1];
+        let (mut i, mut j, mut k) = (0, 0, 0);
+        while i < a.len() && j < b.len() {
+            if compare(&a[i], &b[j]) != std::cmp::Ordering::Greater {
+                slice[k] = a[i];
+                i += 1;
+            } else {
+                slice[k] = b[j];
+                j += 1;
+            }
+            k += 1;
+        }
+        if i < a.len() {
+            slice[k..k + (a.len() - i)].copy_from_slice(&a[i..]);
+        } else if j < b.len() {
+            slice[k..k + (b.len() - j)].copy_from_slice(&b[j..]);
+        }
+    } else if let Some(only) = sorted_parts.into_iter().next() {
+        slice.copy_from_slice(&only);
+    }
+}
+
 fn map_entering_with_limit<T: Sync, R: Send>(
     items: &[T],
     max_workers: usize,
@@ -42,46 +300,78 @@ fn map_entering_with_limit<T: Sync, R: Send>(
     let diagnostics = crate::content::diagnostics::Context::capture();
     let memory = engine_allocation::labels::current();
     let strict = crate::content::is_strict();
-    let mut results: Vec<Option<R>> = Vec::new();
-    results.resize_with(items.len(), || None);
-    std::thread::scope(|scope| {
-        let (next, enter, work) = (&next, &enter, &work);
-        let tasks: Vec<_> = (0..workers)
-            .map(|_| {
-                let cpu = job_priority::accounting::Context::capture();
-                let diagnostics = &diagnostics;
-                job_priority::spawn_in(
-                    scope,
-                    crate::content::generation::carry(crate::stop::carry(cpu::carry(move || {
-                        let _memory = engine_allocation::labels::resume(memory);
-                        let _strict = crate::content::enter_strict(strict);
-                        diagnostics.enter(|| {
-                            let _cpu = cpu.enter("content parallel");
-                            enter();
-                            let mut done = Vec::new();
-                            loop {
-                                let index = next.fetch_add(1, Ordering::Relaxed);
-                                let Some(item) = items.get(index) else {
-                                    engine_allocation::collect();
-                                    return done;
-                                };
-                                done.push((index, work(item)));
-                            }
-                        })
-                    }))),
-                )
-            })
-            .collect();
-        for task in tasks {
-            let done = join(task);
-            for (index, result) in done {
-                results[index] = Some(result);
+    let cpu_contexts: std::sync::Mutex<Vec<job_priority::accounting::Context>> =
+        std::sync::Mutex::new(
+            (0..workers.saturating_sub(1))
+                .map(|_| job_priority::accounting::Context::capture())
+                .collect(),
+        );
+    let results: Vec<std::cell::UnsafeCell<Option<R>>> =
+        (0..items.len()).map(|_| std::cell::UnsafeCell::new(None)).collect();
+    struct SyncResults<'a, R>(&'a [std::cell::UnsafeCell<Option<R>>]);
+    // SAFETY: each slot `index` is written at most once via atomic `next.fetch_add(1)`.
+    unsafe impl<R: Send> Sync for SyncResults<'_, R> {}
+    impl<R> SyncResults<'_, R> {
+        unsafe fn put(&self, idx: usize, val: R) {
+            unsafe { *self.0[idx].get() = Some(val) };
+        }
+    }
+    let sync_results = SyncResults(&results);
+    let caller_id = std::thread::current().id();
+    let generation_state = crate::content::generation::capture_for_parallel();
+    let stop_state = crate::stop::capture_for_parallel();
+    let cpu_state = cpu::capture_for_parallel();
+    HelperPool::global().run_scoped(workers - 1, &|| {
+        let out = &sync_results;
+        let on_helper = std::thread::current().id() != caller_id;
+        if on_helper {
+            struct Restore(Option<job_priority::Caller>);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    if let Some(prev) = self.0.take() {
+                        prev.enter();
+                    }
+                }
+            }
+            let _restore = Restore(Some(job_priority::Caller::current()));
+            let _gen = generation_state.enter();
+            let _stop = stop_state.enter();
+            let _pcpu = cpu_state.enter();
+            let _memory = engine_allocation::labels::resume(memory);
+            let _strict = crate::content::enter_strict(strict);
+            let helper_cpu = cpu_contexts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop();
+            diagnostics.enter(|| {
+                let _cpu = helper_cpu.map(|c| c.enter("content parallel"));
+                enter();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        engine_allocation::collect();
+                        return;
+                    };
+                    let val = work(item);
+                    // SAFETY: unique `index` claimed by atomic `fetch_add`.
+                    unsafe { out.put(index, val) };
+                }
+            });
+        } else {
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(index) else {
+                    return;
+                };
+                let val = work(item);
+                // SAFETY: unique `index` claimed by atomic `fetch_add`.
+                unsafe { out.put(index, val) };
             }
         }
     });
     results
         .into_iter()
-        .map(|result| result.expect("every item is worked"))
+        .map(|cell| cell.into_inner().expect("every item is worked"))
         .collect()
 }
 

@@ -65,6 +65,7 @@ pub struct RaidAssets {
     glyph_keys: Mutex<GlyphKeys>,
     template_keys: OnceLock<TokenKeys>,
     pub(crate) country_only_show: OnceLock<Vec<bool>>,
+    state_centres: OnceLock<HashMap<u32, u32>>,
     pub(crate) source_distances: launch::SourceDistanceSets,
     pub regions: BTreeMap<u32, u32>,
     pub region_provinces: BTreeMap<u32, Vec<u32>>,
@@ -515,6 +516,7 @@ impl RaidAssets {
             glyph_keys,
             template_keys,
             country_only_show: OnceLock::new(),
+            state_centres: OnceLock::new(),
             source_distances,
             regions,
             region_provinces,
@@ -641,8 +643,16 @@ impl RaidAssets {
         } else {
             return None;
         };
-        self.geometry
-            .nearest_to_centre(self.trigger_content.state_provinces.get(&state)?)
+        let centres = self.state_centres.get_or_init(|| {
+            let mut map = HashMap::with_capacity(self.trigger_content.state_provinces.len());
+            for (&state_id, provinces) in &self.trigger_content.state_provinces {
+                if let Some(centre) = self.geometry.nearest_to_centre(provinces) {
+                    map.insert(state_id, centre);
+                }
+            }
+            map
+        });
+        centres.get(&state).copied()
     }
 
     pub fn anchor_province(

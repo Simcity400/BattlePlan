@@ -265,6 +265,18 @@ impl Drop for Generation {
     }
 }
 
+pub(crate) struct Captured(Option<Arc<super::graph::Graph>>);
+
+impl Captured {
+    pub(crate) fn enter(&self) -> Generation {
+        Generation::resume(self.0.clone())
+    }
+}
+
+pub(crate) fn capture_for_parallel() -> Captured {
+    Captured(current())
+}
+
 pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let generation = current();
     let pending = generation
