@@ -43,7 +43,7 @@ pub fn compare(frame: &DecodedFrame, save: &Save, countries: &CountryContext<'_>
                 continue;
             };
             let Recorded::Value(key) = row.cost_modifier else {
-                report.difference(format!("{label}.edit_cost_modifier"), "not recorded", "the sub-unit's edit cost key (+0x5f0)");
+                report.difference(format!("{label}.edit_cost_modifier"), "not recorded", "the sub-unit's edit cost key");
                 continue;
             };
             if let (Some(own), Some(global)) = (own, global)

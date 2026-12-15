@@ -161,7 +161,7 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
     assert_eq!(captured.requirements[clone.weights.start..clone.weights.start + clone.weights.len], [weight, weight], "each needed and essential archetype's fill weight, in order");
     assert_eq!((global.ordinal, global.unlocked, global.module_needs.len), (1, 0, 0), "a global definition is listed at its database index");
     assert_eq!((clone.ordinal, clone.unlocked), (0, 1), "a clone is listed at its place in the country's own list, with its unlocked byte");
-    assert_eq!((global.cost_modifier, clone.cost_modifier), (0x2a7, 0x2a7), "every definition names the country modifier that scales its designer edit cost (+0x5f0)");
+    assert_eq!((global.cost_modifier, clone.cost_modifier), (0x2a7, 0x2a7), "every definition names the country modifier that scales its designer edit cost");
     let needs = |captured: &Captured, row: Row| captured.module_needs[row.module_needs.start..row.module_needs.start + row.module_needs.len].to_vec();
     let expected = vec![
         ModuleNeed { group: 0, token: 0x400, amount: 1 },
