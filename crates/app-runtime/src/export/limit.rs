@@ -154,7 +154,13 @@ pub(super) fn planned(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Option<Rec
     }
     let need = need(run, watch)?;
     let summary = super::output_summary(&config, &plan(run.recipe, run.reader).map_err(Stopped::failed)?);
-    let estimate = export_plan::estimate(&config, summary.output_seconds, u32::try_from(summary.total_frames).unwrap_or(u32::MAX), &need).ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;
+    let frames = u32::try_from(summary.total_frames).unwrap_or(u32::MAX);
+    let mut estimate = export_plan::estimate(&config, summary.output_seconds, frames, &need).ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;
+    let fits = if config.auto_size { super::admission::fitting(&super::ask(run.recipe).at(estimate.size())) } else { estimate.size() };
+    if fits != estimate.size() {
+        let fixed = app_state::export::ExportConfig { auto_size: false, width: fits[0], height: fits[1], ..config };
+        estimate = export_plan::estimate(&fixed, summary.output_seconds, frames, &need).ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;
+    }
     if estimate.too_long() {
         return Err(run.control.stopped(estimate.too_long_reason()));
     }
