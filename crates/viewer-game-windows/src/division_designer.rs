@@ -102,7 +102,6 @@ const NOT_GROUPED: &str = "The template's recorded sub-units do not follow from 
 const EDIT_COST: &str = "The army experience an edit costs scales each sub-unit's change by the country's design cost modifier named by that sub-unit, which the recording does not hold for this country at this hour";
 const NO_COST_KEY: &str = "The army experience an edit costs scales each sub-unit's change by the country modifier the sub-unit names, and the recording predates that name";
 const NO_EXPERIENCE: &str = "Whether the country can afford a change is read against its army experience, which the recording does not hold for this country at this hour";
-const DAILY_EXPERIENCE: &str = "Whether the country can afford a change is read against its army experience, which the recording reads once a day and not at this hour";
 const NO_COST_DEFINES: &str = "The army experience an edit costs is set by NMilitary BASE_DIVISION_BRIGADE_CHANGE_COST, BASE_DIVISION_BRIGADE_GROUP_COST, BASE_DIVISION_SUPPORT_SLOT_COST and REGIMENTAL_SUPPORT_SLOT_COST_MULTIPLIER, which the recording's definitions do not give";
 const CONTENT_MANPOWER: &str = "The recorded mod stack's sub-units do not add up to this template's recorded manpower, so an edited template's manpower is left blank";
 const CONTENT_TRAINING: &str = "The recorded mod stack's sub-units do not give this template's recorded training time, so an edited template's training time is left blank";
@@ -453,9 +452,6 @@ fn brigade_limits(recorded: &TemplateLayout, least: Option<u32>, most: Option<u3
 
 fn army_experience(frame: &DecodedFrame, country: u32) -> Result<i64, String> {
     let rows = frame.complete::<tables::CountryExperience>().map_err(|why| format!("{NO_EXPERIENCE}: {why}"))?;
-    if frame.tables[TableId::CountryExperience.index()].sampled_at() != Some(frame.hour) {
-        return Err(DAILY_EXPERIENCE.to_owned());
-    }
     let row = rows.iter().find(|row| row.country == country).ok_or_else(|| NO_EXPERIENCE.to_owned())?;
     cost::points(row.army_raw).ok_or_else(|| NO_EXPERIENCE.to_owned())
 }
@@ -2009,8 +2005,8 @@ mod tests {
             "a pick the country's 4.8 army experience covers is green and one it does not is red"
         );
         assert_eq!(cost_text(&localisation, artillery, false, Some('R')), Some(format!("\u{a7}R{added}\u{a7}!")), "the cost is drawn in the game's colour");
-        let unknown = Opened { funds: Err(DAILY_EXPERIENCE.to_owned()), ..open.clone() };
-        assert_eq!(cost_colour(artillery, &unknown), Some(Err(DAILY_EXPERIENCE.to_owned())), "experience not read at this hour leaves the colour undecided, saying why");
+        let unknown = Opened { funds: Err(NO_EXPERIENCE.to_owned()), ..open.clone() };
+        assert_eq!(cost_colour(artillery, &unknown), Some(Err(NO_EXPERIENCE.to_owned())), "a country whose experience was never read leaves the colour undecided, saying why");
         let changed = artillery.after.as_ref().expect("the pick computes");
         let attack = changed.iter().find(|(key, _, _)| *key == "soft-attack").expect("the pick changes soft attack");
         let next = Edit::of(artillery.next.as_deref()).unwrap();
