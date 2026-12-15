@@ -1327,8 +1327,17 @@ impl<'w, 'a> Context<'w, 'a> {
     }
 
     fn wing(&self, id: u64) -> Result<Option<&'a AirWingRow>, String> {
+        const WING_FIELDS: u64 = replay_data::rows::mask::<AirWingRow>(&[
+            "owner",
+            "country_override",
+            "air_base",
+            "base_override",
+            "base_range_raw",
+            "ace",
+            "planes",
+        ]);
         Ok(lazy(&self.wings, || {
-            Ok(table::<tables::AirWings>(self.world)?
+            Ok(table_fields::<tables::AirWings>(self.world, WING_FIELDS)?
                 .iter()
                 .map(|row| (row.id, row))
                 .collect())
@@ -1349,8 +1358,12 @@ impl<'w, 'a> Context<'w, 'a> {
     }
 
     fn template(&self, id: u64) -> Result<Option<&'a DivisionTemplateIconRow>, String> {
+        const TEMPLATE_FIELDS: u64 = replay_data::rows::mask::<DivisionTemplateIconRow>(&[
+            "model_unreadable",
+            "subunits",
+        ]);
         Ok(lazy(&self.templates, || {
-            Ok(table::<tables::DivisionTemplateIcons>(self.world)?
+            Ok(table_fields::<tables::DivisionTemplateIcons>(self.world, TEMPLATE_FIELDS)?
                 .iter()
                 .map(|row| (row.template, row))
                 .collect())
@@ -1360,8 +1373,12 @@ impl<'w, 'a> Context<'w, 'a> {
     }
 
     fn definitions(&self) -> Result<&BTreeMap<u64, &'a VariantDefinitionRow>, String> {
+        const VARIANT_FIELDS: u64 = replay_data::rows::mask::<VariantDefinitionRow>(&[
+            "archetype_token",
+            "classifier_flags",
+        ]);
         lazy(&self.definitions, || {
-            Ok(table::<tables::VariantDefinitions>(self.world)?
+            Ok(table_fields::<tables::VariantDefinitions>(self.world, VARIANT_FIELDS)?
                 .iter()
                 .map(|row| (row.id, row))
                 .collect())
@@ -1369,10 +1386,17 @@ impl<'w, 'a> Context<'w, 'a> {
     }
 
     fn held(&self) -> Result<&(BTreeSet<u64>, BTreeSet<u64>), String> {
+        const RAID_FIELDS: u64 = replay_data::rows::mask::<replay_data::rows::RaidRow>(&[
+            "phase",
+            "unit",
+            "air_wing",
+            "source.ship_reference_id",
+            "source.ship_reference_type",
+        ]);
         lazy(&self.held, || {
             let mut assigned = BTreeSet::new();
             let mut busy_ships = BTreeSet::new();
-            for raid in table::<tables::Raids>(self.world)?
+            for raid in table_fields::<tables::Raids>(self.world, RAID_FIELDS)?
                 .iter()
                 .filter(|raid| raid.phase != 5)
             {
@@ -1393,7 +1417,9 @@ impl<'w, 'a> Context<'w, 'a> {
                 .iter()
                 .map(|row| (row.id, row))
                 .collect();
-            Ok(table::<tables::Ships>(self.world)?
+            const SHIP_FIELDS: u64 =
+                replay_data::rows::mask::<replay_data::rows::ShipRow>(&["task_force"]);
+            Ok(table_fields::<tables::Ships>(self.world, SHIP_FIELDS)?
                 .iter()
                 .filter_map(|ship| Some((ship.id, *forces.get(&ship.task_force)?)))
                 .collect())
@@ -1630,7 +1656,16 @@ impl<'w, 'a> Context<'w, 'a> {
                 .iter()
                 .filter(|row| self.ours(row.roster_owner))
                 .map(Unit::Division);
-            let wings = table::<tables::AirWings>(self.world)?
+            const WING_FIELDS: u64 = replay_data::rows::mask::<AirWingRow>(&[
+                "owner",
+                "country_override",
+                "air_base",
+                "base_override",
+                "base_range_raw",
+                "ace",
+                "planes",
+            ]);
+            let wings = table_fields::<tables::AirWings>(self.world, WING_FIELDS)?
                 .iter()
                 .filter(|row| self.ours(row.owner))
                 .map(Unit::Wing);
@@ -2001,7 +2036,11 @@ impl<'w, 'a> Context<'w, 'a> {
 
 
     fn reserved(&self) -> Result<&'a ReservedCountryNamingRow, String> {
-        let [row] = table::<tables::ReservedCountryNaming>(self.world)? else {
+        const RESERVED_FIELDS: u64 = replay_data::rows::mask::<ReservedCountryNamingRow>(&[
+            "launch_sources",
+            "owned_state_count",
+        ]);
+        let [row] = table_fields::<tables::ReservedCountryNaming>(self.world, RESERVED_FIELDS)? else {
             return Err("ReservedCountryNaming does not hold one reserved country".into());
         };
         Ok(row)
@@ -2056,7 +2095,7 @@ impl<'w, 'a> Context<'w, 'a> {
         if (stored as i32) <= 0 {
             return Ok(0);
         }
-        table::<tables::Provinces>(self.world)?;
+        table_fields::<tables::Provinces>(self.world, 0)?;
         Ok(if self.world.provinces().contains_key(&stored) {
             stored
         } else {
@@ -2362,7 +2401,7 @@ impl<'w, 'a> Context<'w, 'a> {
                 continue;
             }
             if matches!(country, Ok(LaunchCountry::Reserved))
-                && let Err(reason) = table::<tables::Provinces>(self.world)
+                && let Err(reason) = table_fields::<tables::Provinces>(self.world, 0)
             {
                 if !visit(Source::unknown(reason)) {
                     return Ok(false);
@@ -2408,7 +2447,7 @@ impl<'w, 'a> Context<'w, 'a> {
             }
             for &state in states {
                 if matches!(country, Ok(LaunchCountry::Reserved)) {
-                    if let Err(reason) = table::<tables::States>(self.world) {
+                    if let Err(reason) = table_fields::<tables::States>(self.world, 0) {
                         if !visit(Source::unknown(reason)) {
                             return Ok(false);
                         }

@@ -301,15 +301,7 @@ impl LazyGeography {
                     let key = hasher.finish();
                     layers
                         .cached_serde("equipment-graphics", "context", 1, key, |layers| {
-                            let (provinces, defines) = std::thread::scope(|inner| {
-                                use content_reader_layers::parallel::{join, spawn};
-                                let tp = spawn(inner, || content_reader_map::map::load_definitions(layers));
-                                let td = crate::catalogue::defines_for_layers(layers);
-                                (join(tp), td)
-                            });
-                            let provinces = provinces?;
-                            let defines = defines?;
-                            equipment_graphics::context::Content::load(layers, default_map, &provinces, &defines)
+                            equipment_graphics::context::Content::load_fast(layers, default_map)
                         })
                         .map_err(|e| e.to_string())
                 })

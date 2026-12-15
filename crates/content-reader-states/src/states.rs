@@ -607,6 +607,159 @@ impl States {
     }
 }
 
+fn fast_scan_state_names(bytes: &[u8]) -> Option<Vec<(u32, Result<String, String>)>> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut depth = 0u32;
+    let mut in_state = false;
+    let mut state_count = 0u32;
+    let mut id: Option<i64> = None;
+    let mut name: Option<String> = None;
+    let mut out = Vec::new();
+    while i < len {
+        let b = bytes[i];
+        if b == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'@' {
+            return None;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < len && bytes[i] != b'"' {
+                if bytes[i] == b'\\' {
+                    return None;
+                }
+                i += 1;
+            }
+            if i >= len {
+                return None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            if depth == 0 {
+                return None;
+            }
+            if depth == 1 && in_state {
+                if let Some(v) = id
+                    && v > 0
+                    && v <= i32::MAX as i64
+                {
+                    out.push((v as u32, Ok(name.take().unwrap_or_default())));
+                }
+                id = None;
+                name = None;
+                in_state = false;
+            }
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if depth <= 1 && (b.is_ascii_alphabetic() || b == b'_') {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &bytes[start..i];
+            if depth == 0 && ident.eq_ignore_ascii_case(b"state") {
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= len || bytes[j] != b'=' {
+                    return None;
+                }
+                j += 1;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= len || bytes[j] != b'{' {
+                    return None;
+                }
+                state_count += 1;
+                if state_count > 1 {
+                    return None;
+                }
+                in_state = true;
+                depth = 1;
+                i = j + 1;
+                continue;
+            }
+            if depth == 1 && in_state && (ident.eq_ignore_ascii_case(b"id") || ident.eq_ignore_ascii_case(b"name")) {
+                let is_id = ident.len() == 2;
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= len || bytes[j] != b'=' {
+                    return None;
+                }
+                j += 1;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= len {
+                    return None;
+                }
+                if is_id {
+                    let v_start = j;
+                    if bytes[j] == b'-' {
+                        j += 1;
+                    }
+                    let d_start = j;
+                    while j < len && bytes[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    if j == d_start || (j < len && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b'#' | b'}')) {
+                        return None;
+                    }
+                    let parsed = std::str::from_utf8(&bytes[v_start..j]).ok()?.parse::<i64>().ok()?;
+                    id = Some(parsed);
+                } else if bytes[j] == b'"' {
+                    let s_start = j + 1;
+                    j = s_start;
+                    while j < len && bytes[j] != b'"' {
+                        if bytes[j] == b'\\' {
+                            return None;
+                        }
+                        j += 1;
+                    }
+                    if j >= len {
+                        return None;
+                    }
+                    name = Some(std::str::from_utf8(&bytes[s_start..j]).ok()?.to_owned());
+                    j += 1;
+                } else {
+                    let s_start = j;
+                    while j < len && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b'#' | b'{' | b'}' | b'=') {
+                        j += 1;
+                    }
+                    if j == s_start {
+                        return None;
+                    }
+                    name = Some(std::str::from_utf8(&bytes[s_start..j]).ok()?.to_owned());
+                }
+                i = j;
+                continue;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    (depth == 0 && state_count <= 1).then_some(out)
+}
+
 pub fn read_names(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Result<String, String>>> {
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("state_names/v1");
@@ -622,6 +775,9 @@ pub fn read_names(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Result<St
         let raw_paths: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
         let parsed: Vec<io::Result<Vec<(u32, Result<String, String>)>>> =
             layers.scan_paths(&raw_paths, |bytes| {
+                if let Some(fast) = fast_scan_state_names(bytes) {
+                    return Ok(fast);
+                }
                 let read = native::read(
                     bytes,
                     native::Mode::KeepMark,
@@ -666,6 +822,67 @@ pub fn read_names(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Result<St
         }
         Ok(map)
     })
+}
+
+pub fn read_provinces(layers: &ResolvedLayers, province_count: u32) -> io::Result<BTreeMap<u32, Vec<u32>>> {
+    #[derive(Clone, Copy)]
+    enum ProvNode {
+        Top,
+        State,
+    }
+    let paths = script_files::paths(layers, DIRECTORY, Some(".txt"))?;
+    let raw_paths: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
+    let parsed: Vec<io::Result<Vec<(u32, Vec<u32>)>>> =
+        layers.scan_paths(&raw_paths, |bytes| {
+            let read = native::read(
+                bytes,
+                native::Mode::KeepMark,
+                native::Top::File(ProvNode::Top),
+                None,
+                &mut |node, field| match node {
+                    ProvNode::Top if field.keyword_is("state") => Shape::Object(ProvNode::State),
+                    ProvNode::Top => Shape::Skip,
+                    ProvNode::State if field.keyword_is("id") => Shape::One,
+                    ProvNode::State if field.keyword_is("provinces") => Shape::Tokens,
+                    ProvNode::State => Shape::Skip,
+                },
+            );
+            let mut out = Vec::new();
+            for item in read.items.iter().filter(|item| item.keyword_is("state")) {
+                let items = block(&item.value, "state")?;
+                let mut id = u32::MAX;
+                let mut provinces = Vec::new();
+                for field in items {
+                    if field.keyword_is("id") {
+                        id = scanned(&field.value).map_or(u32::MAX, |v| v as u32);
+                    } else if field.keyword_is("provinces") {
+                        for entry in field.value.items().unwrap_or_default() {
+                            if entry.number() {
+                                let province = decimal_i32(entry.value.scalar().unwrap_or_default());
+                                if let Ok(province) = u32::try_from(province)
+                                    && province >= 1
+                                    && province < province_count
+                                {
+                                    provinces.push(province);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (id as i32) > 0 {
+                    out.push((id, provinces));
+                }
+            }
+            Ok(out)
+        })?;
+    let mut map = BTreeMap::new();
+    for entries in parsed {
+        for (id, provinces) in entries? {
+            // Match `read_templates`: the game keeps the first positive definition of each state id.
+            map.entry(id).or_insert(provinces);
+        }
+    }
+    Ok(map)
 }
 
 pub fn read(

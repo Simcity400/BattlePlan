@@ -745,23 +745,23 @@ impl Database {
     fn load_with_names_opt(layers: &ResolvedLayers, names: Option<&KeyNames>) -> io::Result<Self> {
         let mut database = Self::default();
         let paths = files(layers)?;
-        let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes, native::Read, Reading)>> =
-            content_reader_layers::parallel::map(&paths, |path| {
-                let text = path.text().into_owned();
-                let bytes = path.read(layers)?;
+        let raw_paths: Vec<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
+        let loaded: Vec<(native::Read, Reading, Option<Vec<u8>>)> =
+            layers.scan_paths(&raw_paths, |bytes| {
                 let mut reading = Reading::default();
                 let read = native::read(
-                    &bytes,
+                    bytes,
                     native::Mode::KeepMark,
                     native::Top::File(Node::Top),
                     names,
                     &mut |node, field| shape(node, field, &mut reading),
                 );
-                Ok((text, bytes, read, reading))
-            });
-        for item in loaded {
-            let (text, bytes, read, reading) = item?;
-            database.read_file_with(&bytes, &text, names, read, reading);
+                let kept = (!reading.assumed.is_empty()).then(|| bytes.to_vec());
+                (read, reading, kept)
+            })?;
+        for (path, (read, reading, kept)) in paths.iter().zip(loaded) {
+            let text = path.text();
+            database.read_file_with(kept.as_deref().unwrap_or(&[]), &text, names, read, reading);
             if database.lost.is_some() {
                 return Ok(database);
             }

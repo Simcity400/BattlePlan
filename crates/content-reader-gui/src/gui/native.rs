@@ -1953,6 +1953,8 @@ fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWin
 }
 
 pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<Guis> {
+    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
+    let _loading = layers.loading();
     let mut context = Context::new();
     let mut files: Vec<(String, Gui)> = Vec::new();
     let needle = window.as_bytes();
@@ -1964,7 +1966,10 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
     }
     let lower = window.as_bytes().to_ascii_lowercase();
     let mut miss_texts: Option<Vec<content_reader_layers::content::Bytes>> = None;
+    let t_idx0 = prof_t0.map(|_| std::time::Instant::now());
     let index = gui_window_index(layers)?;
+    let idx_ms = t_idx0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+    let idx_hit = index.by_name.contains_key(&lower);
     let matched_paths: Vec<Vec<u8>> = if let Some(indices) = index.by_name.get(&lower) {
         indices
             .iter()
@@ -1978,27 +1983,22 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
         let key = hasher.finish();
         let cache_name = format!("win_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
         layers.cached_serde("gui", &cache_name, 1, key, |layers| {
-            let scanned: Vec<io::Result<Option<(Vec<u8>, content_reader_layers::content::Bytes)>>> =
-                content_reader_layers::parallel::map(&index.paths, |path| {
-                    let bytes = layers.read_path(path)?;
-                    if contains_ascii_icase(&bytes, needle) {
-                        Ok(Some((path.clone(), bytes)))
-                    } else {
-                        Ok(None)
-                    }
-                });
+            let scanned: Vec<Option<Vec<u8>>> = layers.scan_paths(&index.paths, |bytes| {
+                contains_ascii_icase(bytes, needle).then(|| bytes.to_vec())
+            })?;
             let mut out_paths = Vec::new();
             let mut out_texts = Vec::new();
-            for item in scanned {
-                if let Some((path, bytes)) = item? {
-                    out_paths.push(path);
-                    out_texts.push(bytes);
+            for (path, bytes_opt) in index.paths.iter().zip(scanned) {
+                if let Some(bytes) = bytes_opt {
+                    out_paths.push(path.clone());
+                    out_texts.push(content_reader_layers::content::Bytes::from(bytes));
                 }
             }
             miss_texts = Some(out_texts);
             Ok(out_paths)
         })?
     };
+    let t_read0 = prof_t0.map(|_| std::time::Instant::now());
     let matched_texts: Vec<content_reader_layers::content::Bytes> = match miss_texts {
         Some(texts) => texts,
         None if matched_paths.is_empty() => Vec::new(),
@@ -2007,6 +2007,8 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
             .into_iter()
             .collect::<io::Result<Vec<_>>>()?,
     };
+    let read_ms = t_read0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+    let t_parse0 = prof_t0.map(|_| std::time::Instant::now());
     if !matched_paths.is_empty() {
         for (path, gui) in matched_paths.iter().zip(context.read_all(&matched_texts)) {
             files.push((label(path), gui));
@@ -2026,6 +2028,16 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
     guis.needs_viewport = tested.needed;
     if !tested.needed {
         guis.viewport = Some(tested.comparisons);
+    }
+    if let Some(t0) = prof_t0 {
+        let tot = t0.elapsed().as_secs_f64() * 1000.0;
+        if tot >= 5.0 {
+            let parse_ms = t_parse0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+            eprintln!(
+                "[PROF gui-win] {:.1}ms (idx={:.1} hit={} read={:.1} parse={:.1} n={}) win={}",
+                tot, idx_ms, idx_hit, read_ms, parse_ms, matched_paths.len(), window
+            );
+        }
     }
     Ok(guis)
 }

@@ -1723,9 +1723,16 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
         }
         let total_wanted: u64 = chunks.iter().map(|(_, r, _)| r.end - r.start).sum();
         let wave_size = if ask.limit == u32::MAX { chunks.len().max(1) } else { WAVE_CHUNKS };
+        let mut prof_read_ms = 0.0f64;
+        let mut prof_dec_ms = 0.0f64;
         for wave in chunks.chunks(wave_size) {
             let pairs: Vec<(Stretch, Range<u64>)> = wave.iter().map(|(s, r, _)| (*s, r.clone())).collect();
+            let tr = prof.then(std::time::Instant::now);
             let read = read_log_wave(reader, line, generation, form, hour, &pairs)?;
+            if let Some(tr) = tr {
+                prof_read_ms += tr.elapsed().as_secs_f64() * 1000.0;
+            }
+            let td = prof.then(std::time::Instant::now);
             if total_wanted > 128 {
                 let wave_rows: usize = read.iter().map(|(_, h)| h.rows.len()).sum();
                 let slice_len = wave_rows.div_ceil(12).max(128);
@@ -1767,6 +1774,12 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
                     }
                 }
             }
+            if let Some(td) = td {
+                prof_dec_ms += td.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        if prof && (prof_read_ms + prof_dec_ms) >= 10.0 {
+            eprintln!("[PROF log-want] read={:.1}ms dec={:.1}ms form={} h={} rows={}", prof_read_ms, prof_dec_ms, form.name, hour, total_wanted);
         }
         if include_children {
             children(reader, line, generation, form, hour, &mut found)?;

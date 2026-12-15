@@ -193,15 +193,11 @@ impl Registry {
         ] {
             all_paths.extend(layers.directory_files(folder, ".txt")?);
         }
+        let raw_paths: Vec<&[u8]> = all_paths.iter().map(|path| path.as_bytes()).collect();
         let parsed: Vec<io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)>> =
-            content_reader_layers::parallel::map(&all_paths, |path| {
-                let bytes = path.read(layers)?;
-                registry
-                    .parse_one(&bytes)
-                    .map_err(|e| invalid(format!("{path}: {e}")))
-            });
-        for item in parsed {
-            let (units, categories) = item?;
+            layers.scan_paths(&raw_paths, |bytes| registry.parse_one(bytes))?;
+        for (path, item) in all_paths.iter().zip(parsed) {
+            let (units, categories) = item.map_err(|e| invalid(format!("{path}: {e}")))?;
             registry.units.extend(units);
             registry.categories.extend(categories);
         }

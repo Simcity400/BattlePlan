@@ -1293,14 +1293,16 @@ impl Designs {
             let owner_digests_ref = &owner_digests;
             type BatchItem = (u64, Option<DesignQuery>, Option<u128>, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>);
             type MissedItem = (u64, Option<u128>, DesignQuery, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>);
-            let fast_phase: Vec<(Vec<BatchItem>, Vec<(u64, Option<u32>, Option<u128>)>)> = missing_slots
-                .par_chunks(chunk)
-                .map(|slice| {
-                    let cache = this.definitions.design_cache();
-                    let mut out = Vec::with_capacity(slice.len());
-                    let mut slow_variants: Vec<(u64, Option<u32>, Option<u128>)> = Vec::new();
-                    let mut token_bytes_local: FastMap<u32, Option<&[u8]>> = HashMap::with_hasher(FastHash);
-                    if has_fast {
+            let mut resolved = Vec::with_capacity(missing_slots.len());
+            let mut all_slow: Vec<(u64, Option<u32>, Option<u128>)> = Vec::new();
+            if has_fast {
+                let fast_phase: Vec<(Vec<BatchItem>, Vec<(u64, Option<u32>, Option<u128>)>)> = missing_slots
+                    .par_chunks(chunk)
+                    .map(|slice| {
+                        let cache = this.definitions.design_cache();
+                        let mut out = Vec::with_capacity(slice.len());
+                        let mut slow_variants: Vec<(u64, Option<u32>, Option<u128>)> = Vec::new();
+                        let mut token_bytes_local: FastMap<u32, Option<&[u8]>> = HashMap::with_hasher(FastHash);
                         let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                         let fast_ok = guard.matches_names(&this.names) && !guard.fast_resolved.is_empty();
                         for &(variant, slot) in slice {
@@ -1314,23 +1316,15 @@ impl Designs {
                                 slow_variants.push((variant, slot, fp_info.map(|(fp, ..)| fp)));
                             }
                         }
-                    } else {
-                        slow_variants.reserve(slice.len());
-                        for &(variant, slot) in slice {
-                            let fp_opt = this
-                                .raw_fingerprint_fast(&defs, &lexical, holders, slot, links_map_ref, designer_digests_ref, owner_digests_ref, &mut token_bytes_local)
-                                .map(|(fp, ..)| fp);
-                            slow_variants.push((variant, slot, fp_opt));
-                        }
-                    }
-                    (out, slow_variants)
-                })
-                .collect();
-            let mut resolved = Vec::with_capacity(missing_slots.len());
-            let mut all_slow: Vec<(u64, Option<u32>, Option<u128>)> = Vec::new();
-            for (o, s) in fast_phase {
-                resolved.extend(o);
-                all_slow.extend(s);
+                        (out, slow_variants)
+                    })
+                    .collect();
+                for (o, s) in fast_phase {
+                    resolved.extend(o);
+                    all_slow.extend(s);
+                }
+            } else {
+                all_slow = missing_slots.into_iter().map(|(v, s)| (v, s, None)).collect();
             }
             let mut all_missed: Vec<MissedItem> = Vec::new();
             if !all_slow.is_empty() {
@@ -1358,11 +1352,18 @@ impl Designs {
                         let cache = this.definitions.design_cache();
                         let mut out = Vec::new();
                         let mut missed = Vec::new();
+                        let mut token_bytes_local: FastMap<u32, Option<&[u8]>> = HashMap::with_hasher(FastHash);
                         let mut token_local: FastMap<u32, Result<String, String>> = HashMap::with_hasher(FastHash);
                         let mut naming_tag_local: FastMap<(u32, u32), Result<Option<String>, String>> = HashMap::with_hasher(FastHash);
                         let queries: Vec<_> = slice
                             .iter()
-                            .map(|&(variant, slot, fp_opt)| {
+                            .map(|&(variant, slot, fp_in)| {
+                                let fp_opt = if has_fast {
+                                    fp_in
+                                } else {
+                                    this.raw_fingerprint_fast(&defs, &lexical, holders, slot, links_map_ref, designer_digests_ref, owner_digests_ref, &mut token_bytes_local)
+                                        .map(|(fp, ..)| fp)
+                                };
                                 let (query, token, slots, designer_id, owner_id) = this.query_fast(
                                     at,
                                     &defs,

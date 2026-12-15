@@ -217,10 +217,13 @@ impl<'a> Distances<'a> {
     }
 
     fn states(&self) -> Result<&StateMembers, String> {
+        const PROVINCE_STATE: u64 =
+            replay_data::rows::mask::<replay_data::rows::ProvinceRow>(&["state"]);
         self.states
             .get_or_init(|| {
                 self.frame
-                    .complete::<tables::Provinces>()
+                    .decoded_frame()
+                    .complete_fields::<tables::Provinces>(PROVINCE_STATE)
                     .map(|rows| {
                         let mut sizes = BTreeMap::new();
                         for row in rows {

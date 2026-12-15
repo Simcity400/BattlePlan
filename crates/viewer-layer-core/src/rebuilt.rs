@@ -198,6 +198,20 @@ pub struct Rebuilt<P> {
     timed: bool,
 }
 
+const REBUILT_LEXICAL_LITERAL: u64 =
+    replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
+
+fn rebuilt_needs(tables: &[TableId]) -> Vec<Need> {
+    tables
+        .iter()
+        .copied()
+        .map(|table| match table {
+            TableId::LexicalTokens => Need::columns(table, REBUILT_LEXICAL_LITERAL),
+            _ => Need::every(table),
+        })
+        .collect()
+}
+
 impl<P: Send + Sync + 'static> Rebuilt<P> {
     pub fn new<B: Build<Product = P>>(name: &'static str, build: Arc<B>, tables: &[TableId], timed: bool) -> io::Result<Self> {
         let lagging = build.lagging();
@@ -266,7 +280,7 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
 
     pub fn set_views(&self, store: &views::Store) {
         let mut state = self.shared.lock();
-        let needs: Vec<Need> = state.tables.iter().copied().map(Need::every).collect();
+        let needs = rebuilt_needs(&state.tables);
         if state.refused.is_none() {
             let reader = store.reader(self.name, &needs);
             if state.lagging {
@@ -332,7 +346,7 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
         state.tables.sort_unstable_by_key(|table| table.index());
         state.tables.dedup();
         if let Some(reader) = row_reader(&mut state, &self.shared.built) {
-            reader.declare_only(&state.tables);
+            reader.declare_only_needs(&rebuilt_needs(&state.tables));
         }
         self.shared.wake.notify_all();
     }
@@ -547,7 +561,7 @@ fn refuse<P>(shared: &Shared<P>, state: &mut State<P>, why: String) {
 fn row_reader<P>(state: &mut State<P>, built: &Condvar) -> Option<Arc<views::Reader>> {
     if state.reader.is_none() {
         let store = state.views.as_ref()?;
-        let needs: Vec<Need> = state.tables.iter().copied().map(Need::every).collect();
+        let needs = rebuilt_needs(&state.tables);
         let reader = store.reader(state.name, &needs);
         if state.lagging {
             reader.set_lagging(true);
@@ -656,7 +670,7 @@ fn work<B: Build>(shared: &Shared<B::Product>, build: &B, rules: &Rules) {
             state.awaiting = missed;
             state.builds.discovered += 1;
             state.generation += 1;
-            reader.declare_only(&state.tables);
+            reader.declare_only_needs(&rebuilt_needs(&state.tables));
             drop(state);
             shared.built.notify_all();
             continue;

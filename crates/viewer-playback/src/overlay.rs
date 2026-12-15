@@ -63,8 +63,6 @@ const AIR_LOOKUPS: &[TableId] = &[TableId::AirCountryRelations];
 
 const NAVAL_MISSIONS: &[TableId] = &[
     TableId::NavalMissionLedgers,
-    TableId::NavalMissionTaskForces,
-    TableId::NavalDominanceTaskForceRanges,
     TableId::SliceReads,
     TableId::WeatherProvinces,
 ];

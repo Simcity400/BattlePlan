@@ -120,14 +120,16 @@ impl MirrorTexts {
     }
 
     pub(crate) fn get(&self, id: u32) -> Option<&[u8]> {
-        if let Some(text) = self.extra.get(&id) {
+        if !self.extra.is_empty()
+            && let Some(text) = self.extra.get(&id)
+        {
             return Some(&text[..]);
         }
         self.page_get(id)
     }
 
     pub(crate) fn contains_key(&self, id: &u32) -> bool {
-        self.extra.contains_key(id) || self.page_get(*id).is_some()
+        (!self.extra.is_empty() && self.extra.contains_key(id)) || self.page_get(*id).is_some()
     }
 
     pub(crate) fn insert(&mut self, id: u32, text: &[u8]) {
@@ -869,13 +871,33 @@ impl Mirror {
                 bits.0.iter_mut().for_each(|word| *word = 0);
             }
             if text {
-                with_names(&mut |names| {
-                    let mut put = Put { column, text: true, names };
+                let mut needs_intern: Vec<u32> = Vec::new();
+                {
+                    let Column { cells, missing, unrecorded, .. } = &mut *column;
                     for slot in live.ones() {
-                        put.cell(slot as usize, &answer.values.at(slot));
+                        let at = slot as usize;
+                        match &answer.values.at(slot) {
+                            Read::Value(Scalar::Bytes(bytes)) => {
+                                let prev = cells.raw(at) as u32;
+                                if texts.get(prev) != Some(bytes.as_ref()) {
+                                    needs_intern.push(slot);
+                                }
+                            }
+                            Read::Value(scalar) => cells.put(at, bits(scalar)),
+                            Read::Missing(_) => mark(missing, at, true),
+                            Read::Unrecorded | Read::Absent => mark(unrecorded, at, true),
+                        }
                     }
-                    texts.sync_from(names.seal());
-                });
+                }
+                if !needs_intern.is_empty() {
+                    with_names(&mut |names| {
+                        let mut put = Put { column, text: true, names };
+                        for &slot in &needs_intern {
+                            put.cell(slot as usize, &answer.values.at(slot));
+                        }
+                        texts.sync_from(names.seal());
+                    });
+                }
             } else {
                 let Column { cells, missing, unrecorded, lists, .. } = column;
                 for slot in live.ones() {

@@ -1358,14 +1358,25 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 refused: Vec::new(),
             });
         }
-        let (scanned_res, witnesses) = layers.witnessed(|layers| {
-            layers.scan_paths(&order, scan_gfx_candidate_names_flat)
-        });
-        let per_file = scanned_res?;
+        let cache_path = layers.cache_entry_path("gfx", "lazy_sprites");
+        let (per_file, witnesses) = if cache_path.is_some() {
+            let (scanned_res, witnesses) = layers.witnessed(|layers| {
+                layers.scan_paths(&order, scan_gfx_candidate_names_flat)
+            });
+            (scanned_res?, Some(witnesses))
+        } else {
+            (layers.scan_paths(&order, scan_gfx_candidate_names_flat)?, None)
+        };
         let total_slab: usize = per_file.iter().map(|(s, _)| s.len()).sum();
         let total_spans: usize = per_file.iter().map(|(_, sp)| sp.len()).sum();
         let mut raw_text = Vec::with_capacity(total_slab);
-        let mut all: Vec<(u32, u32, u16)> = Vec::with_capacity(total_spans);
+        let mut all: Vec<(u64, u64, u32, u32, u16)> = Vec::with_capacity(total_spans);
+        let pack_u64 = |bytes: &[u8]| -> u64 {
+            let mut buf = [0u8; 8];
+            let n = bytes.len().min(8);
+            buf[..n].copy_from_slice(&bytes[..n]);
+            u64::from_be_bytes(buf)
+        };
         for (file_idx, (slab, spans)) in per_file.into_iter().enumerate() {
             let f = file_idx as u16;
             let base = raw_text.len();
@@ -1373,25 +1384,36 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             raw_text.extend_from_slice(&slab);
             for (off, nlen) in spans {
                 if let Some(abs) = base32.checked_add(off) {
-                    all.push((abs, nlen, f));
+                    let s = &raw_text[abs as usize..(abs + nlen) as usize];
+                    let p0 = pack_u64(s);
+                    let p1 = if s.len() > 8 { pack_u64(&s[8..]) } else { 0 };
+                    all.push((p0, p1, abs, nlen, f));
                 }
             }
         }
         all.sort_unstable_by(|a, b| {
-            let sa = &raw_text[a.0 as usize..(a.0 + a.1) as usize];
-            let sb = &raw_text[b.0 as usize..(b.0 + b.1) as usize];
-            sa.cmp(sb).then(a.2.cmp(&b.2))
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| {
+                    let sa = &raw_text[a.2 as usize..(a.2 + a.3) as usize];
+                    let sb = &raw_text[b.2 as usize..(b.2 + b.3) as usize];
+                    sa.cmp(sb)
+                })
+                .then(a.4.cmp(&b.4))
         });
         let mut text = Vec::with_capacity(total_slab);
         let mut entries = Vec::with_capacity(all.len());
         let mut file_indices = Vec::with_capacity(all.len());
         let mut i = 0usize;
         while i < all.len() {
-            let (off, nlen, first_f) = all[i];
+            let (p0, p1, off, nlen, first_f) = all[i];
             let name = &raw_text[off as usize..(off + nlen) as usize];
             let mut end = i + 1;
             while end < all.len() {
-                let (e_off, e_len, _) = all[end];
+                let (e_p0, e_p1, e_off, e_len, _) = all[end];
+                if e_p0 != p0 || e_p1 != p1 || e_len != nlen {
+                    break;
+                }
                 if &raw_text[e_off as usize..(e_off + e_len) as usize] != name {
                     break;
                 }
@@ -1403,7 +1425,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             text.extend_from_slice(name);
             file_indices.push(first_f);
             for item in &all[i + 1..i + files_len as usize] {
-                file_indices.push(item.2);
+                file_indices.push(item.4);
             }
             entries.push(LazyEntry { name_off, name_len: nlen, files_off, files_len });
             i = end;
@@ -1422,7 +1444,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             parsed,
             decoded,
         });
-        if let Some(cache_path) = layers.cache_entry_path("gfx", "lazy_sprites")
+        if let (Some(cache_path), Some(witnesses)) = (cache_path, witnesses)
             && let Some(payload) = encode_lazy_index(&inner)
         {
             content_reader_layers::disk_cache::write_witnessed(cache_path, 1, key, &witnesses, &payload);

@@ -53,16 +53,17 @@ impl ResolvedLayers {
         encode: impl FnOnce(&T) -> Option<Vec<u8>>,
         decode: impl FnOnce(&[u8]) -> Option<T>,
     ) -> io::Result<T> {
+        let Some(path) = self.cache_entry_path(namespace, name) else {
+            return build(self);
+        };
         if let Some(value) =
-            self.cached_entry(namespace, name, version, key, |bytes, at| decode(&bytes[at..]))
+            self.cached_entry_at(&path, version, key, |bytes, at| decode(&bytes[at..]))
         {
             return Ok(value);
         }
         let (value, witnesses) = self.witnessed(build);
         let value = value?;
-        if let Some(path) = self.cache_entry_path(namespace, name)
-            && let Some(payload) = encode(&value)
-        {
+        if let Some(payload) = encode(&value) {
             disk_cache::write_witnessed(path, version, key, &witnesses, &payload);
         }
         Ok(value)
