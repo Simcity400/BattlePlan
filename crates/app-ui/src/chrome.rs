@@ -1248,7 +1248,7 @@ pub fn country_chip(header: &HeaderShown, open: bool) -> crate::frame::CountryCh
 }
 
 pub const SETTINGS: &str = "Settings";
-pub const OPEN_RECORDER: &str = "Open Recorder";
+pub const OPEN_RECORDER: &str = "Open BattlePlan Recorder";
 pub const CAMPAIGN_MAP: &str = "Campaign Map";
 pub const ANALYTICS: &str = "Analytics";
 pub const COUNTRIES: &str = "Countries";
@@ -2224,8 +2224,8 @@ pub fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<W
 
 pub const GAME: &str = "Game";
 pub const FORMAT: &str = "Format";
-pub const RECORDER: &str = "Recorder";
-pub const RECORDER_HOVER: &str = "The recorder build that wrote this recording";
+pub const RECORDER: &str = "BattlePlan Recorder";
+pub const RECORDER_HOVER: &str = "The BattlePlan Recorder build that wrote this recording";
 pub const DLC: &str = "DLC";
 pub const HISTORIES: &str = "Histories";
 
@@ -2507,7 +2507,8 @@ fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, win
 
 fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, acts: &mut Vec<Act>) {
     let state = kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: EMPTY_PAGE, action: Some((Some(crate::icons::Icon::Plus), crate::arrange::ADD_WIDGET)) };
-    if kit_ui::bare_empty_state(ui, kit, egui::Id::new("empty analytics page"), &state, None) == Some(kit_ui::EmptyPress::Primary) {
+    let centre_y = ui.max_rect().center().y;
+    if kit_ui::bare_empty_state(ui, kit, egui::Id::new("empty analytics page"), centre_y, &state, None) == Some(kit_ui::EmptyPress::Primary) {
         acts.push(Act::app(AppEvent::Pages(PagesEvent::Picker)));
     }
 }
@@ -2520,7 +2521,8 @@ fn no_campaign(ui: &mut egui::Ui, kit: &Kit, salt: &str, acts: &mut Vec<Act>) {
     #[cfg(not(windows))]
     let (primary, secondary) = (open, None);
     let state = kit_ui::EmptyState { icon: Icon::File, title: NO_CAMPAIGN, action: Some(primary) };
-    match kit_ui::bare_empty_state(ui, kit, egui::Id::new(("empty no campaign", salt)), &state, secondary) {
+    let centre_y = ui.ctx().content_rect().center().y;
+    match kit_ui::bare_empty_state(ui, kit, egui::Id::new(("empty no campaign", salt)), centre_y, &state, secondary) {
         #[cfg(windows)]
         Some(kit_ui::EmptyPress::Primary) => acts.push(Act::OpenRecorder),
         Some(_) => acts.push(Act::PickRecording { replace_failed: None }),

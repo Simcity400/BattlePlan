@@ -111,7 +111,7 @@ pub fn menu(tray: &Tray) -> [Entry; 6] {
 
 fn label(item: Item) -> &'static str {
     match item {
-        Item::Show => "Show Recorder",
+        Item::Show => "Show BattlePlan Recorder",
         Item::OpenBattlePlan => "Open BattlePlan",
         Item::Start => "Start Recording",
         Item::Save => "Save",
@@ -610,7 +610,7 @@ mod tests {
         assert_eq!(menu(&recording)[3], Entry::Stop, "Stop Recording opens Save and Discard");
         let saving = Tray { saving: true, ..Tray::default() };
         assert_eq!(menu(&saving)[3], Entry::Saving, "Saving\u{2026} stands greyed while saving");
-        assert_eq!(label(Item::Show), "Show Recorder");
+        assert_eq!(label(Item::Show), "Show BattlePlan Recorder");
         assert_eq!(label(Item::Discard), "Discard\u{2026}", "Discard opens the question in the card");
         for item in Item::ALL {
             assert_eq!(Item::from_id(item.id()), Some(item), "every chosen command maps back to its item");

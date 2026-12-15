@@ -348,7 +348,7 @@ fn now_ms() -> u64 {
 
 pub fn shelves() -> Shelves {
     let settings = RecorderSettings::load().unwrap_or_else(|error| {
-        eprintln!("Recorder settings could not be read: {error}");
+        eprintln!("BattlePlan Recorder settings could not be read: {error}");
         RecorderSettings::default()
     });
     let (folders, default, unread) = shared_folders();
@@ -1303,7 +1303,7 @@ impl Recorder {
             }
             Err(error) => {
                 eprintln!(
-                    "Recorder settings could not be read; Auto save stays as it was: {error}"
+                    "BattlePlan Recorder settings could not be read. Auto save stays as it was: {error}"
                 );
                 last_auto_save.get()
             }

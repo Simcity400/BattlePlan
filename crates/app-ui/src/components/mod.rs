@@ -1105,7 +1105,7 @@ pub enum EmptyPress {
     Secondary,
 }
 
-pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: &EmptyState<'_>, secondary: Option<(Option<Icon>, &str)>) -> Option<EmptyPress> {
+pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, centre_y: f32, state: &EmptyState<'_>, secondary: Option<(Option<Icon>, &str)>) -> Option<EmptyPress> {
     let c = &kit.c;
     let ctx = ui.ctx().clone();
     let now = ctx.input(|input| input.time);
@@ -1126,67 +1126,70 @@ pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: &EmptyState
         (eased, c.empty_rise_offset * (1.0 - eased))
     };
     let area = ui.max_rect();
-    let height_key = id.with("empty height");
-    let held = ctx.data(|data| data.get_temp::<f32>(height_key)).unwrap_or(0.0);
-    let top = f32::midpoint((area.height() - held).max(0.0), 0.0);
     let mut pressed = None;
-    let mut used = 0.0;
     ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt(id), |ui| {
         ui.multiply_opacity(opacity);
-        ui.add_space(top + offset_y);
-        let inner = ui.vertical_centered(|ui| {
+        ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            let title = egui::WidgetText::from(kit.text(state.title, c.empty_title_font, c.overlay_ink))
+                .into_galley(ui, Some(egui::TextWrapMode::Wrap), area.width(), egui::TextStyle::Body);
+            let control = kit.button(Size::Regular);
+            let width = |(icon, label): (Option<Icon>, &str)| {
+                let glyph = icon.map_or(0.0, |_| kit.icon_button().glyph + c.edit_button_gap);
+                let text = egui::WidgetText::from(kit.weighted(label, c.button_font, Color32::PLACEHOLDER))
+                    .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+                (control.pad_x + glyph + text.size().x + control.pad_x).max(control.height)
+            };
+            let row = state.action.zip(secondary)
+                .map(|(primary, other)| width(primary) + c.popover_gap + width(other))
+                .filter(|width| *width <= area.width());
+            let mut height = c.empty_icon_tile_size + c.settings_row_pad_y + title.size().y;
+            if state.action.is_some() {
+                height += c.settings_row_pad_x + control.height;
+            }
+            if secondary.is_some() && row.is_none() {
+                height += c.popover_gap + control.height;
+            }
+            let room = (area.height() - height).max(0.0);
+            let margin = c.empty_page_pad_y.min(f32::midpoint(room, 0.0));
+            let top = (centre_y - area.top() - f32::midpoint(height, 0.0)).clamp(margin, room - margin);
+            ui.add_space(top + offset_y);
             let (disc, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
             ui.painter().circle_filled(disc.center(), f32::midpoint(disc.width(), 0.0), kit.ink(c.button_hover_band));
             icons::paint(ui.painter(), egui::Rect::from_center_size(disc.center(), Vec2::splat(c.empty_icon_size)), state.icon, kit.ink(c.quiet_ink));
             ui.add_space(c.settings_row_pad_y);
-            ui.add(egui::Label::new(kit.text(state.title, c.empty_title_font, c.overlay_ink)).wrap());
+            ui.add(egui::Label::new(title));
             let button = |ui: &mut Ui, kind: Kind, (icon, label): (Option<Icon>, &str)| match icon {
                 Some(icon) => button_with_icon(ui, kit, kind, Size::Regular, icon, label),
                 None => button(ui, kit, kind, Size::Regular, label),
             };
-            let mut side_by_side = false;
-            if let (Some(primary), Some(other)) = (state.action, secondary) {
-                let control = kit.button(Size::Regular);
-                let width = |(icon, label): (Option<Icon>, &str)| {
-                    let glyph = icon.map_or(0.0, |_| kit.icon_button().glyph + c.edit_button_gap);
-                    let text = ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), kit.font(c.button_font), Color32::PLACEHOLDER));
-                    (control.pad_x + glyph + text.size().x + control.pad_x).max(control.height)
-                };
-                let row = width(primary) + c.popover_gap + width(other);
-                if row <= ui.available_width() {
-                    ui.add_space(c.settings_row_pad_x);
-                    ui.allocate_ui_with_layout(Vec2::new(row, control.height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = c.popover_gap;
-                        if button(ui, Kind::Primary, primary).clicked() {
-                            pressed = Some(EmptyPress::Primary);
-                        }
-                        if button(ui, Kind::Secondary, other).clicked() {
-                            pressed = Some(EmptyPress::Secondary);
-                        }
-                    });
-                    side_by_side = true;
-                }
-            }
-            if !side_by_side && let Some(action) = state.action {
+            if let (Some(row), Some(primary), Some(other)) = (row, state.action, secondary) {
                 ui.add_space(c.settings_row_pad_x);
-                if button(ui, Kind::Primary, action).clicked() {
-                    pressed = Some(EmptyPress::Primary);
+                ui.allocate_ui_with_layout(Vec2::new(row, control.height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = c.popover_gap;
+                    if button(ui, Kind::Primary, primary).clicked() {
+                        pressed = Some(EmptyPress::Primary);
+                    }
+                    if button(ui, Kind::Secondary, other).clicked() {
+                        pressed = Some(EmptyPress::Secondary);
+                    }
+                });
+            } else {
+                if let Some(action) = state.action {
+                    ui.add_space(c.settings_row_pad_x);
+                    if button(ui, Kind::Primary, action).clicked() {
+                        pressed = Some(EmptyPress::Primary);
+                    }
                 }
-            }
-            if !side_by_side && let Some(action) = secondary {
-                ui.add_space(c.popover_gap);
-                if button(ui, Kind::Secondary, action).clicked() {
-                    pressed = Some(EmptyPress::Secondary);
+                if let Some(action) = secondary {
+                    ui.add_space(c.popover_gap);
+                    if button(ui, Kind::Secondary, action).clicked() {
+                        pressed = Some(EmptyPress::Secondary);
+                    }
                 }
             }
         });
-        used = inner.response.rect.height();
     });
-    if (held - used).abs() > 1.0 && used > 0.0 {
-        ctx.data_mut(|data| data.insert_temp(height_key, used));
-        ctx.request_repaint();
-    }
     pressed
 }
 
