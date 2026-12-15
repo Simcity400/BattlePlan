@@ -412,9 +412,13 @@ class ReleasePackWindowsTests(unittest.TestCase):
             stage_only=True,
             allow_unpinned_fixtures=True,
         )
-        self.assertEqual([e["id"] for e in manifest["entries"]], [f"W{n}" for n in range(1, 12)])
+        self.assertEqual([e["id"] for e in manifest["entries"]], [f"W{n}" for n in range(1, 14)])
         self.assertEqual(manifest["entries"][8]["path"], "BattlePlan (Nightly).lnk")
         self.assertEqual(manifest["entries"][9]["path"], "BattlePlan Recorder (Nightly).lnk")
+        self.assertEqual([(e["location"], e["target"]) for e in manifest["entries"] if e["type"] == "shortcut"],
+                         [(where, exe) for where in ("start_menu_programs", "desktop") for exe in ("battleplan.exe", "battleplan-recorder.exe")])
+        legacy = {**manifest, "schema_version": 1, "entries": manifest["entries"][:-2]}
+        self.assertEqual(rsw.validate_manifest_against_spec(legacy, rpw.load_shipped_spec()), [])
         staged_files = sorted(p.name for p in (out_dir / "stage").iterdir())
         self.assertEqual(
             staged_files,
@@ -649,7 +653,130 @@ class ReleasePackWindowsTests(unittest.TestCase):
             self.assertIn(r'"$INSTDIR\battleplan-recorder.exe" --startup', line)
 
         if os.name == "nt":
+            self.check_uninstall_data()
+            self.check_shortcuts(makensis, expanded, install, uninstall)
             self.check_locked_rollback(makensis, expanded, install, rollback)
+
+    def check_uninstall_data(self):
+        local, roaming = (self.root / name / "BattlePlan" for name in ("local data", "roaming"))
+        webview = local.parent / "local.battleplan.replay/EBWebView/Default"
+        settings = [
+            *(roaming / name for name in ("settings.json", "pages.json", "campaign-notes.json", "content.json", "export.json", "video.json")),
+            *(local / name for name in ("recorder/settings.json", "folders.json", "updates.json", "map-settings.json", "recorder.json")),
+            webview / "Local Storage/leveldb/000003.ldb",
+            webview / "IndexedDB/http_tauri.localhost_0.indexeddb.leveldb/MANIFEST-000001",
+            webview / "IndexedDB/http_tauri.localhost_0.indexeddb.blob/1/00/2",
+        ]
+        caches = [
+            roaming / "settings.lock", roaming / "pages.json.71.0.tmp", local / "recorder/settings.json.lock",
+            roaming / "export-stages/job-4-2.stage", local / "captures/recording-names.lock",
+            local / "instance.lock", local / "library-index.json", local / "gpu-startup.json", local / "scene-pipeline-cache.bin",
+            local / "update-stage/stage.lock", local / "update-stage/run-17-0/battleplan-0.1.0-setup.exe",
+            local / "artwork" / ("ab" * 16 + ".png"), local / "shader-cache/v2" / ("ab" * 32 + ".bin"),
+            local / "recorder/session-facts-0123456789abcdef.bin", local / "recorder/fact-chunks" / ("ab" * 32),
+            local / "viewer/content-hashes-v2.bin", local / "viewer/map-cache/gui/spriteset.bin",
+            local / "agent/cache/library-index.json",
+        ]
+        kept = [
+            local / "captures/campaign.battleplan", local / "captures/sessions/1/bin/recorder.json",
+            local / "captures/sessions/1/journal", local / "agent/sessions/run/out/results.json",
+            local / "artwork/banner.png", local / "recorder/saved.battleplan", local / "viewer/map-cache/gui/own.bin",
+            local / "update-stage/run-17-0/hidden.battleplan", roaming / "settings.json.bak", roaming / "local.battleplan",
+            webview / "Local Storage/leveldb/keep.battleplan", webview / "IndexedDB/other/000003.ldb",
+        ]
+        for path in settings + caches + kept:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"BPCACHE\x02data" if path.name == "spriteset.bin" else b"original")
+
+        def clean(remove):
+            script = ROOT / "packaging" / "windows" / "uninstall-data.ps1"
+            subprocess.run([
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                "-Local", str(local.parent), "-Roaming", str(roaming.parent), "-RemoveSettings", str(int(remove)),
+            ], check=True, timeout=30)
+
+        for remove in (False, True):
+            clean(remove)
+            for path in caches + [local / "shader-cache", local / "agent/cache", local / "recorder/fact-chunks"]:
+                self.assertFalse(path.exists(), path)
+            for path in settings:
+                self.assertEqual(path.exists(), not remove, path)
+            for path in kept:
+                self.assertEqual(path.read_bytes(), b"original", path)
+
+        local, roaming = (self.root / name / "BattlePlan" for name in ("clean-local", "clean-roaming"))
+        (local / "recorder").mkdir(parents=True)
+        (local / "recorder/settings.json").touch()
+        roaming.mkdir(parents=True)
+        (roaming / "settings.json").touch()
+        clean(True)
+        self.assertFalse(local.exists())
+        self.assertFalse(roaming.exists())
+        clean(True)
+
+    def check_shortcuts(self, makensis, expanded, install, uninstall):
+        """Run setup's shortcut handling with both shell folders redirected into the fixture."""
+        variables = "\n".join(line for line in expanded.splitlines() if line.startswith("Var Bp"))
+        functions = "\n".join("Function " + chunk.split("FunctionEnd", 1)[0] + "FunctionEnd"
+                              for chunk in expanded.split("\nFunction ")[1:]
+                              if chunk.startswith(("BpReadShortcutTarget", "BpIsOwnedAppTarget", "BpIsOwnedRecorderTarget", "BpReadShortcuts")))
+        links = install.split("StrCpy $BpInstalled 1", 1)[1].split("Call BpMigrateOwnedProgIds", 1)[0]
+        removal = uninstall.split(r'DeleteRegValue HKCU "Software\RegisteredApplications" "BattlePlan"', 1)[1]
+        removal = removal.split("ReadRegStr $BpUnMigratedProgId", 1)[0].replace("Call un.Bp", "Call Bp")
+        probe = self.root / "links.nsi"
+        script = rf'''
+Unicode true
+RequestExecutionLevel user
+SilentInstall silent
+OutFile "links.exe"
+{variables}
+{functions}
+Section
+  StrCpy $INSTDIR "$EXEDIR\apps"
+  Call BpReadShortcuts
+  ReadEnvStr $0 "BP_TEST_LINKS"
+  StrCmp $0 "uninstall" 0 install
+  {removal}
+  Goto done
+  install:
+  StrCmp $0 "" preserve
+  StrCpy $BpMenuApp $0 1 0
+  StrCpy $BpMenuRecorder $0 1 1
+  StrCpy $BpDesktopApp $0 1 2
+  StrCpy $BpDesktopRecorder $0 1 3
+  preserve:
+  {links}
+  done:
+SectionEnd
+'''
+        self.assertNotIn("HKCU", script)
+        probe.write_text(script.replace("$SMPROGRAMS", r"$EXEDIR\menu").replace("$DESKTOP", r"$EXEDIR\desktop"), encoding="utf-8")
+        subprocess.run([str(makensis), "/V1", str(probe)], check=True, timeout=30)
+        menu, desktop, apps = (self.root / name for name in ("menu", "desktop", "apps"))
+        for folder in (menu, desktop, apps):
+            folder.mkdir()
+        for exe in ("battleplan.exe", "battleplan-recorder.exe"):
+            (apps / exe).touch()
+
+        def apply(choices=""):
+            subprocess.run([str(self.root / "links.exe"), "/S"], check=True, timeout=30, env={**os.environ, "BP_TEST_LINKS": choices})
+            return {*menu.iterdir(), *desktop.iterdir()}
+
+        app, recorder = "BattlePlan (Nightly).lnk", "BattlePlan Recorder (Nightly).lnk"
+        self.assertEqual(apply(), set(), "a fresh install needs explicit shortcut choices")
+        self.assertEqual(apply("1001"), {menu / app, desktop / recorder})
+        (menu / app).rename(menu / "BattlePlan (Alpha).lnk")
+        self.assertEqual(apply(), {menu / app, desktop / recorder}, "passive upgrades follow existing shortcuts across channels")
+        self.assertEqual(apply("0110"), {menu / recorder, desktop / app})
+        (menu / app).write_bytes(b"unrelated link")
+        self.assertEqual(apply("1111"), {menu / app, menu / recorder, desktop / app, desktop / recorder})
+        self.assertEqual(apply("0000"), {menu / app})
+        apply("0111")
+        (menu / recorder).rename(menu / "Battle Plan Recorder.lnk")
+        (desktop / recorder).rename(desktop / "the game Recorder.lnk")
+        (desktop / app).rename(menu / "BattlePlan.lnk")
+        self.assertEqual(apply("uninstall"), {menu / app})
+        self.assertEqual((menu / app).read_bytes(), b"unrelated link")
 
     def check_locked_rollback(self, makensis, expanded, install, rollback):
         """Lock a file after backup, then run the real extraction and failure hook in isolation."""

@@ -11,7 +11,7 @@ use dataset::Instance;
 
 use crate::pool::off_frame;
 
-pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
+pub use app_base::chrome_host::WRONG_FILE_TYPE as NOT_A_RECORDING;
 pub const GONE: &str = "isn’t there any more";
 
 fn campaign_start(live: &Live) -> Option<i32> {

@@ -107,7 +107,7 @@ pub enum Enter {
     Setup,
     EditsRetry,
     EditsDismiss,
-    Campaign(Role, app_state::session::CampaignEvent),
+    Recover(Role, crate::library_controls::Failure),
     Detail(Box<crate::chrome::FailureDetail>),
 }
 
@@ -127,8 +127,13 @@ pub struct Row {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LibLine {
     Row(Box<Row>),
+    Upgrade { name: String, progress: Option<f32> },
     Note(String, Option<String>),
     Action(String, Enter),
+}
+
+fn percentage(progress: f32) -> String {
+    widget_core::format::format_whole_percent(f64::from(progress))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,7 +161,6 @@ pub struct Side {
     pub shown: f32,
     pub float: Float,
     pub campaign: Option<CampaignChip>,
-    pub nav: bool,
     pub tint_at: Option<f32>,
     pub map_current: bool,
     pub analytics_open: bool,
@@ -200,7 +204,6 @@ impl Side {
             && self.shown == other.shown
             && self.float == other.float
             && self.campaign == other.campaign
-            && self.nav == other.nav
             && self.tint_at.is_some() == other.tint_at.is_some()
             && self.map_current == other.map_current
             && self.analytics_open == other.analytics_open
@@ -234,7 +237,7 @@ pub struct Transport {
     pub steps: Steps,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Steps {
     pub level: Option<u8>,
     pub filled: f32,
@@ -401,6 +404,17 @@ pub struct Model {
 }
 
 impl Model {
+    pub fn enabled(&self, ctl: Ctl) -> bool {
+        let transport = self.bar.transport.as_ref();
+        match ctl {
+            Ctl::Campaign | Ctl::Map | Ctl::Analytics | Ctl::AddPage | Ctl::Page(_) | Ctl::Country | Ctl::History => self.timeline.is_some(),
+            Ctl::Play => transport.is_some_and(|t| t.can_play),
+            Ctl::Speed | Ctl::Steps => transport.is_some_and(|t| t.open),
+            Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline | Ctl::Date => self.timeline.as_ref().is_some_and(|t| t.enabled),
+            _ => true,
+        }
+    }
+
     pub fn same_layout(&self, other: &Self) -> bool {
         let same_side = match (&self.side, &other.side) {
             (Some(a), Some(b)) => a.same_layout(b),
@@ -529,7 +543,6 @@ mod tests {
             shown: 1.0,
             float: Float::Docked,
             campaign: None,
-            nav: true,
             tint_at,
             map_current: false,
             analytics_open: true,

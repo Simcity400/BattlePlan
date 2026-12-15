@@ -236,8 +236,8 @@ Steps (crates/app-runtime/src/script.rs holds them all):
   {"scheme": "Light"}                      the colour scheme (Light, Dark or System), as Settings > Appearance sets it
 
 The app opens --recording (a name from `dev.py recordings`) at its start, or at -- --hour H --branch N --camera X,Z,H.
-A fresh settings folder names no game folders, so it opens on Settings > Folders and draws the map, flags and portraits
-as placeholders: go to a page in the script, and pass -- --game DIR --user DIR (only read) when the art matters.
+A fresh settings folder opens the empty workspace, or Analytics when a recording is supplied without game folders.
+Pass -- --game DIR --user DIR (only read) for the map, flags and portraits.
 --data uses a settings and pages folder inside scratch instead of a fresh one; a run holds it, so give concurrent runs
 their own. --theme shows a theme file as the chosen theme. Design files are read live (--dev-styles design), so a token
 edit shows without a rebuild. A run is stopped after 10 min.

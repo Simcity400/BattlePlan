@@ -860,23 +860,36 @@ def nightly_going(repo):
     return min(others, default=None)
 
 
-def partial_nightly(repo, feed):
-    """The release whose Windows feed moved before a later feed upload failed. An older
-    Windows-only release has no Linux packages to offer."""
+def published_name(name):
+    """GitHub converts the Debian prerelease separator to a dot during upload."""
+    return name.replace("~", ".")
+
+
+def partial_nightly(repo, feed, selected):
+    """Resume the newest published build if a feed is missing or behind, even if neither
+    upload succeeded. A newer eligible commit takes precedence over repairing an old release."""
+    version = newest_release(repo, "nightly")
+    if not version or (feed and precedence(version) < precedence(feed["version"])):
+        return None
     index = pr.load_index()
-    version = feed["version"]
-    for name in feed_names(index):
-        if name == WINDOWS_FEED:
-            continue
-        other = read_feed(repo, "nightly", name)
-        if other and (other["commit"], other["version"]) == (feed["commit"], version):
-            continue
-        published = release_by_tag(repo, f"v{version}")
-        if not published or newest_release(repo, "nightly") != version:
+    tag = f"v{version}"
+    if feed and feed["version"] == version:
+        commit = feed["commit"]
+        if selected and selected != commit:
             return None
-        assets = {asset["name"] for asset in published["assets"]}
-        if all(pr.asset_name(index, platform, version) in assets for platform in index["channels"]["nightly"]):
-            return published
+        others = (read_feed(repo, "nightly", name) for name in feed_names(index) if name != WINDOWS_FEED)
+        if all(other and (other["version"], other["commit"]) == (version, commit) for other in others):
+            return None
+    else:
+        commit = tag_commit(repo, tag)
+        if not commit or (selected and selected != commit):
+            return None
+    published = release_by_tag(repo, tag)
+    if not published:
+        return None
+    assets = {asset["name"] for asset in published["assets"]}
+    if all(published_name(pr.asset_name(index, platform, version)) in assets for platform in index["channels"]["nightly"]):
+        return commit, published
     return None
 
 
@@ -912,11 +925,11 @@ def resolve(args):
         green = None if requested or today else newest_green(repo, since)
         bump = args.scheduled and since and green and only_bumps(since, green)
         selected = requested or (None if bump else green)
-        partial = partial_nightly(repo, feed) if since and selected in (None, since) else None
+        partial = None if args.draft else partial_nightly(repo, feed, selected)
         if today and not partial:
             return not_yet(f"today's nightly, {feed['version']}, is out; the next is due tomorrow (UTC)")
         if requested or partial:
-            commit = requested or on_main(since, "nightly")
+            commit = requested or on_main(partial[0], "nightly")
             if since and not partial and run(["git", "merge-base", "--is-ancestor", commit, since], check=False).returncode == 0:
                 say(f"{commit[:12]} is already in the nightly of {since[:12]}.")
                 return outputs(found, args.github_output) or 0
@@ -931,11 +944,12 @@ def resolve(args):
                 return not_yet(f"from the nightly of {since[:12]} to {commit[:12]}, main's newest green commit, "
                                "only a stable release's version bump landed")
         name = artifact_name("nightly", commit)
-        built, why = find_candidate(repo, name, partial)
+        published = partial[1] if partial else None
+        built, why = find_candidate(repo, name, published)
         if partial:
+            found["version"] = published["tag_name"].removeprefix("v")
             if not built:
-                raise Refused(f"The feeds for {feed['version']} are incomplete and its original candidate is unavailable: {why}.")
-            found["version"] = feed["version"]
+                raise Refused(f"The feeds for {found['version']} are incomplete and its original candidate is unavailable: {why}.")
         found.update(due="true", commit=commit, artifact=name, candidate_run=str(built or ""),
                      build="false" if built else "true", publish="true")
     elif args.channel == "stable":
@@ -1047,11 +1061,11 @@ def sums_text(paths):
     return "".join(f"{sha256(path)}  {Path(path).name}\n" for path in sorted(paths, key=lambda path: Path(path).name))
 
 
-def taken_up(repo, tag, existing, chosen, packages, authenticode, dist, public_key):
+def taken_up(repo, tag, existing, chosen, packages, authenticode, dist):
     """The packages and signatures of a release published earlier from this candidate, each checked
     again: the Windows setup is the signed one its release text records, each Linux package is the
-    candidate's own bytes, every signature verifies, SHA256SUMS lists them all and, with
-    Authenticode set up, the setup carries a valid Authenticode signature. The signatures, by platform."""
+    candidate's own bytes and SHA256SUMS lists them all. The caller verifies the downloaded
+    signatures just as it verifies fresh ones."""
     recorded = SIGNED.search(existing.get("body") or "")
     if not recorded:
         raise Refused(f"{tag} records no signed installer, so it is not taken up; publish its feeds by hand or not at all.")
@@ -1062,8 +1076,12 @@ def taken_up(repo, tag, existing, chosen, packages, authenticode, dist, public_k
         if sha256(shipped) != want:
             raise Refused(f"{tag}'s {path.name} is not the one its release records.")
         signatures[platform] = download(repo, tag, f"{path.name}.sig", dist)
-        verify_signature(shipped, signatures[platform], chosen["version"], public_key)
     sums = download(repo, tag, "SHA256SUMS", dist).read_text(encoding="utf-8")
+    # Early releases listed the Debian package by its pre-upload name.
+    for platform, path in packages.items():
+        original = chosen["packages"][platform]["asset"]["name"]
+        if original != path.name:
+            sums = sums.replace(f"  {original}\n", f"  {path.name}\n")
     if sums != sums_text(packages.values()):
         raise Refused(f"{tag}'s SHA256SUMS does not match its packages.")
     if authenticode and not authenticode_valid(packages[WINDOWS]):
@@ -1078,6 +1096,21 @@ def taken_notes(repo, tag, existing, dist):
     return download(repo, tag, "notes.json", dist)
 
 
+def downloads(channel, commit, urls):
+    """Use the build identified by the candidate's commit, even on a later promotion."""
+    source = git("show", f"{commit}:crates/engine-executable/src/build.rs")
+    current = re.search(r"pub const CURRENT_BUILD: Build = (\w+);", source)
+    version = current and re.search(rf'pub const {current[1]}: Build = Build \{{\s*version: "([\d.]+)"', source)
+    title = f"**{channel.capitalize()}**"
+    if version:
+        title += f" · HOI4 {version[1]}"
+    labels = {WINDOWS: "Windows x64 · App and Recorder",
+              "linux-appimage-x86_64": "Linux AppImage · Replay only",
+              "linux-deb-amd64": "Linux Debian · Replay only"}
+    links = [f"- [{label}]({urls[platform]})" for platform, label in labels.items() if platform in urls]
+    return "\n".join([title, "", *links, "", ""])
+
+
 def verification_text(version, public_key, packages):
     """How to check a Linux package before installing or running it, on the release page."""
     named = {platform: Path(path).name for platform, path in packages.items()}
@@ -1086,7 +1119,7 @@ def verification_text(version, public_key, packages):
         return ""
     example = image or deb
     lines = [
-        "", "### Check a Linux download", "",
+        "", "<details><summary>Verify a Linux download</summary>", "",
         f"Each package has a `.sig` beside it: a base64-wrapped minisign signature by BattlePlan's update key {key_id(public_key)}, "
         "the key in `crates/app-update/updater.pub` of the project's source. Take that key from the source, not from this page, then:", "",
         "```sh",
@@ -1100,7 +1133,7 @@ def verification_text(version, public_key, packages):
         lines += ["", f"For the Debian package, check {deb} the same way, then `dpkg-deb -f {deb} Version Architecture` "
                   f"must print `{pr.rl.debian_version(version)}` and `amd64`. Installing with apt does not check the signature, "
                   "so check it first."]
-    lines += ["", "SHA256SUMS shows whether a download arrived whole; the signature is what shows it is this release."]
+    lines += ["", "Use `SHA256SUMS` to check the downloaded files for corruption.", "", "</details>"]
     return "\n".join(lines) + "\n"
 
 
@@ -1147,7 +1180,7 @@ def publish(args):
             raise Refused("The candidate does not hold together:\n" + "\n".join(f"- {problem}" for problem in problems))
         packages = {}
         for platform, record in chosen["packages"].items():
-            packages[platform] = dist / record["asset"]["name"]
+            packages[platform] = dist / published_name(record["asset"]["name"])
             shutil.copy2(folder / record["asset"]["name"], packages[platform])
             if record["asset"]["size"] >= ASSET_LIMIT:
                 raise Refused(f"{record['asset']['name']} is {record['asset']['size'] / GB:.1f} GB; GitHub takes release assets under 2 GB.")
@@ -1157,14 +1190,9 @@ def publish(args):
     names = feed_names(index)
     with clock.step("Release order"):
         feeds, existing, offered = release_order(repo, channel, version, commit, tag, draft, names)
-    if all(offered.values()):
-        with clock.step("Feed check"):
-            feed_check(repo, channel, version, names)
-        say(f"The {channel} feeds already offer {version}, published from {commit[:12]}.")
-        return 0
     if existing:
         with clock.step("Published packages"):
-            signatures = taken_up(repo, tag, existing, chosen, packages, authenticode, dist, public_key)
+            signatures = taken_up(repo, tag, existing, chosen, packages, authenticode, dist)
     else:
         if authenticode:
             with clock.step("Authenticode"):
@@ -1183,6 +1211,7 @@ def publish(args):
         (dist / "SHA256SUMS").write_text(sums_text(packages.values()), encoding="utf-8", newline="\n")
     date = datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     with clock.step("Notes and feeds"):
+        urls = {platform: f"https://github.com/{repo}/releases/download/{tag}/{path.name}" for platform, path in packages.items()}
         if existing:
             notes = json.loads(taken_notes(repo, tag, existing, dist).read_text(encoding="utf-8"))
         else:
@@ -1193,13 +1222,17 @@ def publish(args):
             (dist / "notes.json").write_text(json.dumps(notes, indent=2) + "\n", encoding="utf-8", newline="\n")
             source = f" Candidate run {chosen['run']}." if chosen.get("run") else ""
             (work / "body.md").write_text(
-                render_notes(notes) + verification_text(version, public_key, packages)
+                downloads(channel, commit, urls) + render_notes(notes) + verification_text(version, public_key, packages)
                 + f"\nBuilt from commit {commit}. Signed installer SHA-256: {sha256(packages[WINDOWS])}.{source}\n",
                 encoding="utf-8", newline="\n")
         history = {name: feed_history(notes, feeds.get(name) or feeds.get(WINDOWS_FEED)) for name in names}
-        urls = {platform: f"https://github.com/{repo}/releases/download/{tag}/{path.name}" for platform, path in packages.items()}
         written = write_feeds(index, version, {platform: (path, signatures[platform], urls[platform]) for platform, path in packages.items()},
                               history, commit, date, work)
+        if all(offered.values()):
+            feed_check(repo, channel, version, written)
+            say(f"The {channel} feeds already offer {version}, published from {commit[:12]}.")
+            shutil.rmtree(work, ignore_errors=True)
+            return 0
         say(leak_gate([*written, "dist/notes.json", *([] if existing else ["body.md"]), "dist/SHA256SUMS",
                        *(f"dist/{signature.name}" for signature in signatures.values())], work))
     if not existing:
@@ -1232,7 +1265,7 @@ def publish(args):
                 page = verify_published(repo, feed_release, args.draft, [written[feed_name]])
         if not args.draft:
             with clock.step("Feed check"):
-                feed_check(repo, channel, version, names)
+                feed_check(repo, channel, version, written)
             if output_path := os.environ.get("GITHUB_OUTPUT"):
                 with open(output_path, "a", encoding="utf-8") as output:
                     output.write(f"discord_release_tag={tag}\n")
@@ -1246,13 +1279,18 @@ def publish(args):
     return 0
 
 
-def feed_check(repo, channel, version, names=(WINDOWS_FEED,)):
+def feed_check(repo, channel, version, written):
+    """An already offered feed keeps its original date and history, but must still point
+    to exactly the packages and signatures verified for this build."""
     newest = newest_release(repo, channel)
-    for name in names:
+    for name, path in written.items():
         offered = read_feed(repo, channel, name)
         if not offered or offered["version"] != version or newest != version:
             raise Refused(f"The {channel} feed's {name} offers {offered and offered['version']}, and its newest release is "
                           f"{newest}, not both {version}.")
+        expected = json.loads(path.read_text(encoding="utf-8"))
+        if offered.get("commit") != expected["commit"] or offered.get("platforms") != expected["platforms"]:
+            raise Refused(f"The {channel} feed's {name} does not match the signed packages for {version}.")
 
 
 

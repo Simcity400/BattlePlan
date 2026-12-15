@@ -1145,13 +1145,36 @@ pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: &EmptyState
                 Some(icon) => button_with_icon(ui, kit, kind, Size::Regular, icon, label),
                 None => button(ui, kit, kind, Size::Regular, label),
             };
-            if let Some(action) = state.action {
+            let mut side_by_side = false;
+            if let (Some(primary), Some(other)) = (state.action, secondary) {
+                let control = kit.button(Size::Regular);
+                let width = |(icon, label): (Option<Icon>, &str)| {
+                    let glyph = icon.map_or(0.0, |_| kit.icon_button().glyph + c.edit_button_gap);
+                    let text = ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), kit.font(c.button_font), Color32::PLACEHOLDER));
+                    (control.pad_x + glyph + text.size().x + control.pad_x).max(control.height)
+                };
+                let row = width(primary) + c.popover_gap + width(other);
+                if row <= ui.available_width() {
+                    ui.add_space(c.settings_row_pad_x);
+                    ui.allocate_ui_with_layout(Vec2::new(row, control.height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = c.popover_gap;
+                        if button(ui, Kind::Primary, primary).clicked() {
+                            pressed = Some(EmptyPress::Primary);
+                        }
+                        if button(ui, Kind::Secondary, other).clicked() {
+                            pressed = Some(EmptyPress::Secondary);
+                        }
+                    });
+                    side_by_side = true;
+                }
+            }
+            if !side_by_side && let Some(action) = state.action {
                 ui.add_space(c.settings_row_pad_x);
                 if button(ui, Kind::Primary, action).clicked() {
                     pressed = Some(EmptyPress::Primary);
                 }
             }
-            if let Some(action) = secondary {
+            if !side_by_side && let Some(action) = secondary {
                 ui.add_space(c.popover_gap);
                 if button(ui, Kind::Secondary, action).clicked() {
                     pressed = Some(EmptyPress::Secondary);

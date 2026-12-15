@@ -498,6 +498,7 @@ impl UpdateBackend for ServiceBackend {
         }
         let state = self.running()?.check()?;
         match state.status {
+            app_update::Status::NoStableRelease => Ok(Found::NoStableRelease),
             app_update::Status::Disabled => Ok(Found::Disabled {
                 why: state.message.unwrap_or_else(|| "Updates are disabled in this build.".to_owned()),
             }),
@@ -538,6 +539,41 @@ pub fn initial_disabled() -> Option<String> {
     app_update::disabled()
 }
 
+const REOPEN: &str = "reopen-after-update.json";
+
+fn remember_replay(coordinator: &CloseCoordinator, dir: &Path, version: &str, path: &Path) -> io::Result<()> {
+    let absolute = std::path::absolute(path)?;
+    let bytes = serde_json::to_vec(&(version, absolute))?;
+    if let Some(warning) = coordinator.write_preference(&dir.join(REOPEN), &bytes)? {
+        eprintln!("Reopen after update: {warning}");
+    }
+    Ok(())
+}
+
+pub(crate) fn take_replay(dir: &Path, version: &str) -> Option<PathBuf> {
+    let marker = dir.join(REOPEN);
+    let bytes = std::fs::read(&marker).ok()?;
+    std::fs::remove_file(marker).ok()?;
+    let (target, recording): (String, PathBuf) = serde_json::from_slice(&bytes).ok()?;
+    (target == version && recording.is_absolute()).then_some(recording)
+}
+
+#[cfg(test)]
+#[test]
+fn reopen_only_once_on_the_requested_update() {
+    let dir = std::env::temp_dir().join(format!("battleplan-reopen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("campaign.battleplan");
+    let coordinator = CloseCoordinator::headless();
+    remember_replay(&coordinator, &dir, "2.0.0", &path).unwrap();
+    assert_eq!(take_replay(&dir, "1.0.0"), None);
+    assert_eq!(take_replay(&dir, "2.0.0"), None);
+    remember_replay(&coordinator, &dir, "2.0.0", &path).unwrap();
+    assert_eq!(take_replay(&dir, "2.0.0"), Some(path));
+    assert_eq!(take_replay(&dir, "2.0.0"), None);
+    std::fs::remove_dir(dir).unwrap();
+}
+
 pub fn initial_channel(data_dir: &Path, build: app_update::Build) -> SettingsChannel {
     let saved = app_update::load_in(data_dir).unwrap_or_else(|why| {
         eprintln!("{why}");
@@ -553,6 +589,7 @@ pub struct UpdateHost {
     backend: Arc<dyn UpdateBackend>,
     events: Arc<Mutex<VecDeque<UpdateEvent>>>,
     deferred_check: Option<app_state::Token>,
+    pub(crate) reopen: Option<(String, PathBuf)>,
 }
 
 impl UpdateHost {
@@ -569,7 +606,7 @@ impl UpdateHost {
         backend: Arc<dyn UpdateBackend>,
     ) -> Self {
         coordinator.set_wake(Arc::clone(&wake));
-        Self { data_dir, wake, coordinator, backend, events: Arc::new(Mutex::new(VecDeque::new())), deferred_check: None }
+        Self { data_dir, wake, coordinator, backend, events: Arc::new(Mutex::new(VecDeque::new())), deferred_check: None, reopen: None }
     }
 
     pub fn bind_interactive(&mut self, coordinator: Arc<CloseCoordinator>) {
@@ -629,6 +666,11 @@ impl UpdateHost {
             push_events.lock().unwrap_or_else(PoisonError::into_inner).push_back(event);
             push_wake();
         };
+        let reopen = if matches!(effect, UpdateEffect::Install { .. }) {
+            self.reopen.take().map(|request| (self.data_dir.clone(), Arc::clone(&self.coordinator), request))
+        } else {
+            None
+        };
         let spawned = std::thread::Builder::new().name("update worker".into()).spawn(move || match effect {
             UpdateEffect::Check { token } => {
                 let reply = match backend.check() {
@@ -651,7 +693,16 @@ impl UpdateHost {
                 push(reply);
             }
             UpdateEffect::Install { token } => {
+                if let Some((dir, coordinator, (version, path))) = &reopen
+                    && let Err(error) = remember_replay(coordinator, dir, version, path)
+                {
+                    push(UpdateEvent::NotInstalled { token, why: format!("Couldn’t save the replay path for restart. {error}") });
+                    return;
+                }
                 if let Err(why) = backend.install() {
+                    if let Some((dir, _, _)) = reopen {
+                        let _ = std::fs::remove_file(dir.join(REOPEN));
+                    }
                     push(UpdateEvent::NotInstalled { token, why });
                 }
             }

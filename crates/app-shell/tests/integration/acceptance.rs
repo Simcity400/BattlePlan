@@ -531,7 +531,7 @@ fn a_map_refused_for_its_game_folder_is_a_named_failure_that_offers_the_folder_s
     app_shell::install();
     let run = Run::new("map");
     let recording = run.recording("campaign");
-    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), json!({ "until": { "label": app_shell::chrome::OPEN_FOLDER_SETTINGS, "frames": 6000 } }), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::OPEN_FOLDER_SETTINGS }), frames(3), json!({ "snapshot": run.path("pressed.json") })], opened(&recording)]);
+    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), json!({ "until": { "label": app_shell::chrome::SET_UP_MAP, "frames": 6000 } }), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::SET_UP_MAP }), frames(3), json!({ "snapshot": run.path("pressed.json") })], opened(&recording)]);
     let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     let map = run.snapshot("map.json");
     assert_eq!(map["app"]["map"]["state"], "failed", "{:#}", map["app"]["map"]);
@@ -646,7 +646,7 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
     synthetic(&folder.join("first.battleplan"));
     let typed = folder.to_string_lossy().into_owned();
     let steps = script([
-        vec![frames(1), json!({ "snapshot": run.path("first.json") }), json!({ "press": app_shell::settings_page::CLOSE_SETTINGS }), frames(2), json!({ "snapshot": run.path("closed.json") })],
+        vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": app_shell::settings_page::CLOSE_SETTINGS }), frames(2), json!({ "snapshot": run.path("closed.json") })],
         vec![json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("folders.json") })],
         vec![json!({ "key": { "name": "Slash" } }), json!({ "text": "/" }), frames(2), json!({ "snapshot": run.path("slash.json") })],
         type_folder("Recordings Folder", &typed),
@@ -654,8 +654,7 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
         vec![json!({ "press": "Appearance" }), frames(2), json!({ "press": LIGHT }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
-    assert_eq!(run.snapshot("first.json")["app"]["location"], json!({ "Settings": "Folders" }), "a first run opens on the folders");
-    assert_eq!(run.snapshot("closed.json")["app"]["location"], "Map", "Close Settings leaves the first run");
+    assert_eq!(run.snapshot("closed.json")["app"]["location"], "Map", "Close Settings returns to the empty workspace");
     let folders = run.snapshot("folders.json");
     assert_eq!(folders["app"]["location"], json!({ "Settings": "Folders" }), "the sidebar's Settings opens Settings again");
     let slash = run.snapshot("slash.json");
@@ -3090,7 +3089,7 @@ fn driver_failure_preserves_the_latest_edit_in_both_modes() {
 fn an_unconfirmed_document_save_is_reported() {
     app_shell::install();
     let run = Run::new("unconfirmed-save");
-    let steps = script([vec![frames(1), json!({ "press": "Appearance" }), frames(2), json!({ "unconfirm-writes": 1 }), json!({ "press": LIGHT }), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })]]);
+    let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "unconfirm-writes": 1 }), json!({ "press": LIGHT }), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })]]);
     let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
     let notices = notices(&run.snapshot("saved.json"));
     assert!(notices.iter().any(|text| text.contains(app_shell::shell::UNCONFIRMED) && text.contains("settings") && text.contains(app_shell::shell::UNCONFIRMED_BY_SCRIPT)), "the app says the save was made but not confirmed: {notices:?}");
@@ -4408,12 +4407,16 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let rows = app_shell::chrome::history_labels(&listed);
     let left_row = rows[&left_id].clone();
     let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
-    let choose = vec![json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2)];
+    let choose = vec![
+        json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2),
+        json!({ "press": title }), frames(2), json!({ "press": "Jump to divergence" }), frames(2), json!({ "snapshot": run.path("fork.json") }),
+    ];
     let bakes = vec![json!("settle"), frames(2), json!("settle"), frames(2)];
     let steps = script([opened(&recording), hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("main.json") })], choose, hour_30, bakes.clone(), vec![json!({ "snapshot": run.path("chosen.json") }), app(json!({ "Go": "Map" })), frames(2), json!({ "snapshot": run.path("chosen-map.json") }), app(json!({ "Go": "Analytics" })), frames(2), app(json!({ "Leave": "Close" })), frames(2), json!("settle"), frames(2)]]);
     let extra: Vec<&str> = Vec::new();
     run.play(steps, &extra);
     let chosen = run.snapshot("chosen.json");
+    assert_eq!(run.snapshot("fork.json")["app"]["playback"]["hour"], fork);
     assert_eq!(shown_branch(&chosen), Some(left_id), "the history chosen in the transport is shown: {:#}", chosen["app"]["shown"]);
     assert_eq!(chosen["app"]["playback"]["branch"].as_u64(), Some(left_id), "the one clock plays it");
     assert_eq!(chosen["map"]["opened"], run.snapshot("main.json")["map"]["opened"], "no map is made while none is on screen: {:#}", chosen["map"]);
@@ -4490,7 +4493,7 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
 
     let empty = run.dir.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
-    let rescan = vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), json!({ "until": { "label": app_shell::chrome::EMPTY_FOLDER, "frames": 6000 } }), json!({ "snapshot": run.path("blank.json") }), json!("hold-pool"), app(json!({ "Library": "Refresh" })), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(1)];
+    let rescan = vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), json!({ "press": app_shell::chrome::LIBRARY }), json!({ "until": { "label": app_shell::chrome::EMPTY_FOLDER, "frames": 6000 } }), json!({ "snapshot": run.path("blank.json") }), json!("hold-pool"), app(json!({ "Library": "Refresh" })), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(1)];
     run.play(script([rescan]), &["--library", &empty.to_string_lossy()]);
     let blank = run.snapshot("blank.json");
     assert!(find(&blank, app_shell::chrome::EMPTY_FOLDER).is_some(), "an empty folder says so: {:?}", labels(&blank));
@@ -4803,21 +4806,32 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
 }
 
 #[test]
-fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice() {
+fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_folders() {
     app_shell::install();
     use app_shell::chrome::{GAME_FOLDER_UNSET, NOTICES, OPEN_FOLDER_SETTINGS};
     use app_shell::settings_page::DETECT_FOLDERS;
     let run = Run::new("first-run-folders");
     let recording = run.recording("campaign");
+    let first = app_state::document::Stored(app_state::settings::Settings { review_folders: true, ..Default::default() });
+    std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&first).unwrap()).unwrap();
     let steps = script([
-        vec![frames(2), json!({ "snapshot": run.path("start.json") })],
-        opened(&recording),
+        vec![frames(3), json!({ "snapshot": run.path("setup.json") }), json!({ "press": "Continue" }), json!("settle"), frames(3), json!({ "snapshot": run.path("start.json") })],
+        vec![app(json!({ "Open": recording })), json!("settle"), frames(2)],
         vec![json!({ "snapshot": run.path("dashboard.json") }), json!({ "press": NOTICES }), frames(3), json!({ "snapshot": run.path("notices.json") }), json!({ "press": OPEN_FOLDER_SETTINGS }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
+    let setup = run.snapshot("setup.json");
     let start = run.snapshot("start.json");
-    assert_eq!(start["app"]["location"], json!({ "Settings": "Folders" }), "unset game folders open Settings > Folders on first run");
-    assert!(find(&start, DETECT_FOLDERS).is_some(), "auto-detect button is offered");
+    for action in ["Find game…", "Browse…", "Change…", "Continue"] {
+        assert!(find(&setup, action).is_some(), "missing {action}");
+        assert!(find(&start, action).is_none(), "folder setup stayed open after Continue");
+    }
+    assert_eq!(start["app"]["location"], "Map");
+    assert!(find(&start, app_shell::chrome::OPEN_REPLAY).is_some());
+    #[cfg(windows)]
+    assert!(find(&start, app_shell::chrome::RECORD_CAMPAIGN).is_some());
+    assert!(find(&start, DETECT_FOLDERS).is_none());
+    assert!(find(&end, DETECT_FOLDERS).is_some(), "folder detection is available on request");
 
     let dashboard = run.snapshot("dashboard.json");
     assert_eq!(dashboard["app"]["location"], json!("Analytics"));
@@ -4833,6 +4847,7 @@ fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice(
     std::fs::create_dir_all(&ready_user).unwrap();
     let ready = run.play(script([vec![frames(2)]]), &["--game", &ready_game.to_string_lossy(), "--user", &ready_user.to_string_lossy()]);
     assert_eq!(ready["app"]["location"], json!("Map"), "when game and user folders are set, startup lands on the map");
+    assert!(find(&ready, "Change…").is_none() && find(&ready, "Continue").is_none(), "the folder dialog stays dismissed after relaunch");
 }
 
 #[test]
@@ -4867,7 +4882,7 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
     use app_shell::settings_page::{SECTIONS, SEARCH_SETTINGS};
     let run = Run::new("settings-nav-search");
     let steps = script([
-        vec![frames(2), json!({ "snapshot": run.path("nav.json") })],
+        vec![frames(2), json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("nav.json") })],
         vec![json!({ "press": "About & Data" }), frames(2), json!({ "snapshot": run.path("updates.json") })],
         vec![
             json!({ "press": app_shell::settings_page::SEARCH_SETTINGS_LABEL }),

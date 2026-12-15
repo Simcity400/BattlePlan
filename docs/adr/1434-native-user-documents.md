@@ -23,7 +23,7 @@ The released dashboard was a WebView page. Its pages, saved layouts, appearance,
 - Their recordings were made by development builds, and released builds refuse them by name (ADR 1418), so their pages would point at recordings that no longer open.
 - Reading a browser profile's LevelDB and IndexedDB stores would bring back the WebView machinery the native app replaced.
 
-The installer leaves the profile folder on disk untouched, as it does all user data, and nothing in BattlePlan reads or deletes it. Its saved time windows (offsets relative to a recording or track) therefore have no importer, and an export range is only ever a source or axis window.
+On Windows, **Remove user settings** during uninstall also clears the old dashboard’s localStorage and IndexedDB stores and its export and video preferences (ADR 0006). Its saved time windows (offsets relative to a recording or track) have no importer, and an export range is only ever a source or axis window.
 
 The first production release notes say: *Pages, layouts and appearance from the November nightlies aren't carried over; set them up again in the new app.*
 

@@ -16,7 +16,8 @@ use widget_data::{ArtAtlas, ArtLook};
 
 pub const UNLOADED_ONE: &str = "A picture could not be loaded from the game installation; the facts beside it are still shown";
 pub const UNLOADED_MANY: &str = "pictures could not be loaded from the game installation; the facts beside them are still shown";
-pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
+pub const NO_GAME_FOLDER: &str = "Game folder not found.";
+pub const NO_USER_FOLDER: &str = "Paradox user folder not found.";
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
 pub const STORED_PREFIX: &str = "stored-image/1/";
 
@@ -555,8 +556,9 @@ impl Art {
             self.retire_blank(id);
         }
         self.reading = set.as_ref().is_some_and(|set| set.game.is_some() && set.user.is_some());
-        if self.without_folders() {
-            self.refuse(NO_GAME_FOLDER.to_owned());
+        if let Some(folders) = &set && !self.reading {
+            let missing = if folders.game.is_none() { NO_GAME_FOLDER } else { NO_USER_FOLDER };
+            self.refuse(missing.to_owned());
         }
         set.filter(|_| self.reading)
     }
@@ -1058,6 +1060,8 @@ mod tests {
         assert_eq!(art.sprite(&dataset::art::sprite("GFX_zz_medal", "medal").handle, [60, 44]), Some(shown), "every kind of picture, at every size");
         assert!(art.wanted(vec![(Arc::clone(&flag), SIZE)]).is_empty());
 
+        assert_eq!(art.show(Some(Set { recording: recording.clone(), game: Some(PathBuf::from("game")), user: None })), None);
+        assert_eq!(art.trouble().as_deref(), Some("Paradox user folder not found."));
         let folders = Set { recording, game: Some(PathBuf::from("game")), user: Some(PathBuf::from("user")) };
         assert!(art.show(Some(folders)).is_some());
         assert_eq!(art.sprite(&flag, SIZE), None, "while the installation is read a picture is loading, not missing");

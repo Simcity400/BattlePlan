@@ -544,6 +544,8 @@ pub struct Settings {
     pub backdrops: Vec<StoredImage>,
     pub sidebar: Sidebar,
     pub folders: Folders,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_folders: bool,
     pub map: MapSettings,
     pub channel: Channel,
     pub export_backend: ExportBackend,
@@ -642,6 +644,7 @@ impl Default for Settings {
             backdrops: Vec::new(),
             sidebar: Sidebar { shown: true, width: 232, library_open: true },
             folders: Folders::default(),
+            review_folders: false,
             map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: map_muted(), choices: crate::map_settings::MapChoices::default(), overlay: None },
             channel: Channel::Stable,
             export_backend: ExportBackend::Auto,

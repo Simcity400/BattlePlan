@@ -2,7 +2,7 @@ use crate::{
     flags::{BackgroundPriority, FlagContent, FlagImage},
     host::{AppEvent, Host},
     panel,
-    fault::Notice,
+    fault::{Fix, Notice},
     recordings::Shelves,
     snapshot::{self, OmissionReason, OmittedLoads, Phase, Snapshot},
     words,
@@ -379,6 +379,28 @@ fn keep_session_root(root: &Path) {
     }
 }
 
+enum BlockedFolder {
+    User(Option<PathBuf>),
+    Recordings(PathBuf),
+}
+
+impl BlockedFolder {
+    fn of(fix: Option<Fix>, shelves: &Shelves) -> Option<Self> {
+        match fix {
+            Some(Fix::BrowseUser) => Some(Self::User(shelves.folders.user.clone())),
+            Some(Fix::ChooseFolder) => Some(Self::Recordings(shelves.root())),
+            _ => None,
+        }
+    }
+
+    fn replaced(&self, shelves: &Shelves) -> bool {
+        shelves.unread.is_none() && match self {
+            Self::User(path) => *path != shelves.folders.user,
+            Self::Recordings(path) => *path != shelves.root(),
+        }
+    }
+}
+
 fn save_root(shelves: &Shelves) -> Result<PathBuf, String> {
     let root = shelves.root();
     fs::create_dir_all(&root)
@@ -481,6 +503,12 @@ struct Ended {
     last_load: Option<(String, i64)>,
     rerouted: bool,
     handover: Option<String>,
+}
+
+fn show_saved_on_exit(outcome: &CaptureOutcome, stopped: bool) -> bool {
+    outcome.process_exited && !stopped && !outcome.discarded && !outcome.replays.is_empty()
+        && outcome.failure_report.is_none() && outcome.undiscarded.is_none()
+        && outcome.unrenamed.is_empty() && outcome.omitted.is_empty()
 }
 
 fn continuation(outcome: &CaptureOutcome, stopped: bool) -> Ended {
@@ -896,6 +924,7 @@ impl Recorder {
 
     fn run(&self, app: &Host) {
         let mut held: Option<Held> = None;
+        let mut blocked: Option<BlockedFolder> = None;
         let mut game: Option<GameProbe> = None;
         let mut rerouted = false;
         let mut handover: Option<(u64, String)> = None;
@@ -918,6 +947,10 @@ impl Recorder {
                 return;
             }
             let shelves = shelves();
+            if blocked.take_if(|folder| folder.replaced(&shelves)).is_some() {
+                self.lock().sticky = None;
+                held = None;
+            }
             let settings = &shelves.settings;
             if self.lock().snapshot.folders_unread != shelves.unread {
                 self.update(app, |inner| inner.snapshot.folders_unread.clone_from(&shelves.unread));
@@ -1022,6 +1055,8 @@ impl Recorder {
                         });
                         rerouted = ended.rerouted;
                         handover = ended.handover.map(|campaign| (start, campaign));
+                        let fix = self.lock().sticky.as_ref().and_then(|notice| notice.fix);
+                        blocked = BlockedFolder::of(fix, &shelves);
                         continue;
                     }
                     self.idle(app, &shelves, true, loaded.as_ref(), None);
@@ -1031,26 +1066,54 @@ impl Recorder {
         }
     }
 
-    fn abandoned_pass(&self, pass: impl FnOnce() -> bool) -> Option<bool> {
+    fn abandoned_pass<T>(&self, pass: impl FnOnce() -> T) -> Option<T> {
         let receipt = self.admit(What::Recovery).ok()?;
         Some(receipt.carry(pass))
     }
 
-    fn end_abandoned(&self, app: &Host, shelves: &Shelves) -> Option<bool> {
-        let retry = self.abandoned_pass(|| {
+    fn recover_sessions(&self, app: &Host, shelves: &Shelves) -> Option<(bool, Vec<String>)> {
+        let result = self.abandoned_pass(|| {
             let mut retry = false;
+            let mut errors = Vec::new();
             for root in shelves.folders.session_roots(&shelves.default) {
                 let root = root.canonicalize().unwrap_or(root);
                 let pass = controller::end_abandoned_sessions(&root);
-                for error in pass.errors {
-                    eprintln!("An earlier session could not be ended: {error}");
-                }
+                errors.extend(pass.errors);
                 retry |= pass.retry;
             }
-            retry
+            (retry, errors)
         })?;
         recordings_changed(app);
+        Some(result)
+    }
+
+    fn end_abandoned(&self, app: &Host, shelves: &Shelves) -> Option<bool> {
+        let (retry, errors) = self.recover_sessions(app, shelves)?;
+        for error in errors {
+            eprintln!("An earlier session could not be ended: {error}");
+        }
         Some(retry)
+    }
+
+    pub fn recover(&self, app: &Host) -> Result<(), String> {
+        let shelves = shelves();
+        if let Some(error) = shelves.unread {
+            return Err(error);
+        }
+        let (busy, errors) = self.recover_sessions(app, &shelves).ok_or_else(|| QUITTING.to_owned())?;
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        if busy {
+            return Err("The session is still in use.".into());
+        }
+        self.update(app, |inner| {
+            if inner.sticky.as_ref().and_then(|notice| notice.fix) == Some(Fix::Recover) {
+                inner.sticky = None;
+                inner.snapshot.problem = None;
+            }
+        });
+        Ok(())
     }
 
     fn idle(
@@ -1481,6 +1544,7 @@ impl Recorder {
         match saved {
             Some(path) => {
                 let span = app.open_recorded(&path).ok().and_then(|recorded| recorded.hour_span());
+                let reveal = show_saved_on_exit(outcome, self.control.stopping()) && span.is_some();
                 let bytes = fs::metadata(&path).ok().map(|metadata| metadata.len());
                 let named = campaign_of(&path);
                 self.update(app, |inner| {
@@ -1502,6 +1566,16 @@ impl Recorder {
                     snapshot.stopping = false;
                     snapshot.problem = kept.or(unrenamed);
                 });
+                if reveal && !self.lock().exiting() {
+                    match RecorderSettings::hold_at(&RecorderSettings::path(), |held| held.show_saved()) {
+                        Ok(true) => {
+                            settings_used(app);
+                            app.send(AppEvent::ShowSaved(path.display().to_string()));
+                        }
+                        Ok(false) => {}
+                        Err(error) => eprintln!("Show after save: {error}"),
+                    }
+                }
             }
             None => self.update(app, |inner| {
                 inner.capturing = false;
@@ -1725,6 +1799,12 @@ mod tests {
 
     #[test]
     fn a_stopped_load_stays_held_while_its_game_freezes_and_resumes() {
+        let mut folders = Shelves::default();
+        let old = folders.clone();
+        folders.folders.user = Some("moved".into());
+        assert!(BlockedFolder::of(Some(Fix::BrowseUser), &old).unwrap().replaced(&folders));
+        assert!(!BlockedFolder::of(Some(Fix::ChooseFolder), &old).unwrap().replaced(&folders));
+        assert!(BlockedFolder::of(None, &old).is_none());
         use controller::ProcessState::{Frozen, Running};
         let on = RecorderSettings {
             record_every_campaign: true,
@@ -2546,6 +2626,7 @@ mod tests {
             ..CaptureOutcome::default()
         };
         let ended = continuation(&rerouting, false);
+        assert!(!show_saved_on_exit(&rerouting, false));
         assert!(ended.hold.is_none() && ended.rerouted);
         let ended = continuation(&rerouting, true);
         assert!(ended.hold == Some(Hold::Load) && !ended.rerouted);
@@ -2554,6 +2635,11 @@ mod tests {
             ..rerouting
         };
         assert!(continuation(&exited, true).hold.is_none());
+        let mut saved = CaptureOutcome { process_exited: true, replays: vec!["saved.battleplan".into()], ..CaptureOutcome::default() };
+        assert!(show_saved_on_exit(&saved, false));
+        assert!(!show_saved_on_exit(&saved, true));
+        saved.discarded = true;
+        assert!(!show_saved_on_exit(&saved, false));
         assert_eq!(Ended::held().hold, Some(Hold::Game));
     }
 
