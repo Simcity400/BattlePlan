@@ -214,9 +214,9 @@ fn the_scale_grows_and_shrinks_the_figure_its_pace_and_its_view() {
     let ground = |_: f32, _: f32| 20.0;
     let world = world(&ground);
     let mut walker = Walker::standing([10.0, 10.0], 0.0, 1.0, &world);
-    run(&mut walker, &frame(&[egui::Key::Plus]), 1.0, &world);
+    run(&mut walker, &frame(&[egui::Key::Q]), 1.0, &world);
     assert!(close(walker.scale, 2.0, 1e-3), "{}", walker.scale);
-    run(&mut walker, &frame(&[egui::Key::Equals]), 1.0, &world);
+    run(&mut walker, &frame(&[egui::Key::Q]), 1.0, &world);
     assert!(close(walker.scale, 4.0, 2e-3), "{}", walker.scale);
     walker.update(
         &Frame {
@@ -228,8 +228,8 @@ fn the_scale_grows_and_shrinks_the_figure_its_pace_and_its_view() {
         &world,
     );
     assert_eq!(walker.scale, 1.0);
-    run(&mut walker, &frame(&[egui::Key::Plus]), 2.0, &world);
-    run(&mut walker, &frame(&[egui::Key::Minus]), 2.0, &world);
+    run(&mut walker, &frame(&[egui::Key::Q]), 2.0, &world);
+    run(&mut walker, &frame(&[egui::Key::E]), 2.0, &world);
     assert!(close(walker.scale, 1.0, 1e-3), "{}", walker.scale);
     let walk = |scale: f32| {
         let mut walker = Walker::standing([100.0, 100.0], 0.0, scale, &world);
@@ -266,9 +266,9 @@ fn the_scale_grows_and_shrinks_the_figure_its_pace_and_its_view() {
         MapDefines::test().heights[1] - 20.0,
         1e-2
     ));
-    run(&mut walker, &frame(&[egui::Key::Minus]), 10.0, &world);
+    run(&mut walker, &frame(&[egui::Key::E]), 10.0, &world);
     assert_eq!(walker.scale, smallest);
-    run(&mut walker, &frame(&[egui::Key::Plus]), 20.0, &world);
+    run(&mut walker, &frame(&[egui::Key::Q]), 20.0, &world);
     assert_eq!(walker.scale, largest);
     assert_eq!(walker.instance(FIGURE).scale, largest);
     assert!(walker.feet[1] + walker.scale * FIGURE <= MapDefines::test().heights[1] + 1e-3);

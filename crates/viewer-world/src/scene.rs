@@ -212,6 +212,7 @@ impl<'a> ShaderFrame<'a> {
 
 impl Drop for ShaderFrame<'_> {
     fn drop(&mut self) {
+        let _span = viewer_runtime::profiling::thread_span("scene_shader_frame_drop");
         let mut state = self.0.borrow_mut();
         state.stream.cache.release_bind_groups();
         state.begin_frame();
@@ -3138,6 +3139,20 @@ impl Scene {
         }
     }
 
+    pub fn defer_free_sprite_art(
+        &self,
+        sprites: &mut Batch,
+        looks: &mut viewer_native_gui::free_icons::Looks,
+    ) -> Option<(std::sync::Weak<IconTextures>, Vec<usize>)> {
+        let requested = viewer_native_gui::free_icons::defer_cold_art(sprites, looks, |index| {
+            self.icon_textures.has_pending_page(index)
+        });
+        (!requested.is_empty()).then(|| (
+            Arc::downgrade(&self.icon_textures),
+            self.icon_textures.cold_page_representatives(&requested),
+        ))
+    }
+
     pub fn warm_gui(
         &mut self,
         device: &wgpu::Device,
@@ -3247,13 +3262,16 @@ impl Scene {
         queue: &wgpu::Queue,
         request: Request<'_>,
     ) -> io::Result<()> {
+        let submit_pending = viewer_runtime::profiling::thread_span("scene_flush_prior_submit");
         self.flush_pending_submit();
+        submit_pending.finish();
         let _cost = replay_frame::cpu::scope("viewer", Some("render-submit"));
         shader_pipeline::gpu::stats::mark_window_thread();
         let mut timer = self.pass_timer.take();
         if timer.is_none() && viewer_gpu::gpu_passes::recorded() {
             PassTimer::unavailable();
         }
+        let render_all = viewer_runtime::profiling::thread_span("scene_render_and_join");
         let rendered = viewer_scene_base::lane::Frame::new(self, Self::join_lanes).render_frame(
             device,
             queue,
@@ -3273,12 +3291,15 @@ impl Scene {
             }
             self.shadow.abandon();
         }
+        render_all.finish();
         self.pass_timer = timer;
+        let _restore = viewer_runtime::profiling::thread_span("scene_restore_provinces");
         self.restore_province_frame();
         rendered
     }
 
     fn join_lanes(&mut self) {
+        let _span = viewer_runtime::profiling::thread_span("scene_join_lanes");
         drop(self.encode_lane.take());
         drop(self.models_lane.take());
         if let Some(beside) = self.beside_lane.take() {
@@ -3342,6 +3363,8 @@ impl Scene {
         request: Request<'_>,
         timer: &mut Option<PassTimer>,
     ) -> io::Result<()> {
+        let drop_tail;
+        let setup = viewer_runtime::profiling::thread_span("scene_setup_before_clock");
         #[cfg(any(test, feature = "test-support"))]
         let faults = &self.test_faults;
         #[cfg(any(test, feature = "test-support"))]
@@ -3369,11 +3392,12 @@ impl Scene {
         let no_trees = no_trees || !self.graphics.trees;
         let no_shadows = no_shadows || !self.graphics.shadows;
         camera.validate()?;
+        let snow = viewer_runtime::profiling::thread_span("scene_snow_advance");
         let weather_delta = self.snow_render_delta.advance(transition_clock);
-        if self
-            .snow_presentation
-            .advance(transition_clock, weather_delta)?
-        {
+        let changed = self.snow_presentation.advance(transition_clock, weather_delta)?;
+        snow.finish();
+        if changed {
+            let _snow_upload = viewer_runtime::profiling::thread_span("scene_snow_upload");
             Self::upload_snow(
                 device,
                 queue,
@@ -3381,20 +3405,27 @@ impl Scene {
                 &mut self.snow_presentation,
             )?;
         }
+        let hatch = viewer_runtime::profiling::thread_span("scene_snow_hatch");
         Self::update_hatch(device, queue, &mut self.snow_unknown, &mut self.snow_presentation)?;
+        hatch.finish();
         let snow_mud_fade = self.snow_presentation.fade();
         for model in model_passes!(self).into_iter().flatten() {
             model.settle_builds(self.settled_builds);
         }
+        let terrain = viewer_runtime::profiling::thread_span("scene_terrain_warm");
         self.compiled_terrain.warm(
             device,
             &viewer_terrain::terrain_shader::terrain_readers(self.graphics.high_gfx_shaders),
         );
+        terrain.finish();
         let [shadow_casters, shadow_receivers] = viewer_scene_base::shadow::stages(&camera, !no_shadows);
         let shadow_screen = self.shadow_screen_wanted(device);
         let mut passes = passes::Frame::new(&mut self.pass_diagnostics);
+        let reset = viewer_runtime::profiling::thread_span("scene_arena_reset");
         self.arena.reset();
+        reset.finish();
         let arena = &self.arena;
+        setup.finish();
         let clock = profiling().then(Instant::now);
         self.detail_laps.start(clock);
         self.detail_laps.record_walls();
@@ -3626,29 +3657,39 @@ impl Scene {
         let jobs = &mut self.pose_jobs;
         let pose_offsets = viewer_scene_base::line_lod::wrap_offsets(seen_ground, camera.map.x());
         let posed_layers = [
-            (self.unit_models.as_mut(), self.graphics.unit_figures(), seen_ground),
-            (self.map_buildings.as_mut(), self.graphics.buildings, seen_ground),
+            ("poses_units", self.unit_models.as_mut(), self.graphics.unit_figures(), seen_ground),
+            ("poses_buildings", self.map_buildings.as_mut(), self.graphics.buildings, seen_ground),
             (
+                "poses_cities",
                 self.sprawl.as_mut(),
                 self.graphics.city_sprawl && draws_city_sprawl(&camera),
                 seen_ground,
             ),
-            (self.bridges.as_mut(), bridges_visible, seen_ground),
-            (self.native_map_frame.as_mut(), true, None),
+            ("poses_bridges", self.bridges.as_mut(), bridges_visible, seen_ground),
+            ("poses_map_frame", self.native_map_frame.as_mut(), true, None),
             (
+                "poses_aircraft",
                 self.aircraft.as_mut().map(|aircraft| &mut aircraft.0),
                 self.graphics.aircraft() && viewer_aircraft::aircraft::draws(&camera),
                 seen_ground,
             ),
-            (self.trains.as_mut().map(|trains| &mut trains.0), trains_visible, seen_ground),
-            (self.player.as_mut().map(|player| &mut player.pass), true, None),
+            ("poses_trains", self.trains.as_mut().map(|trains| &mut trains.0), trains_visible, seen_ground),
+            ("poses_player", self.player.as_mut().map(|player| &mut player.pass), true, None),
         ];
-        for (pass, drawn, rectangle) in posed_layers {
+        for (residency_lap, pass, drawn, rectangle) in posed_layers {
             let Some(pass) = pass else {
                 continue;
             };
             if drawn {
-                pass.make_field_resident(device, queue)?;
+                self.detail_laps.lap("poses_before_residency");
+                if camera.free().is_some() && !self.settled_builds
+                    && matches!(residency_lap, "poses_buildings" | "poses_cities" | "poses_bridges" | "poses_units")
+                {
+                    pass.make_live_field_resident(device, queue)?;
+                } else {
+                    pass.make_field_resident(device, queue)?;
+                }
+                self.detail_laps.lap(residency_lap);
             }
             pass.pose_on_the_frame(stopped);
             if let Some(made) = &made {
@@ -5306,6 +5347,8 @@ impl Scene {
                 ms(clock.elapsed() - encoded),
             ];
         }
+        drop_tail = viewer_runtime::profiling::thread_span("scene_drop_frame_tail");
+        let _ = &drop_tail;
         Ok(())
     }
 
@@ -5400,6 +5443,7 @@ impl Scene {
             rivers.warm(device, high);
         }
         if let Some(railways) = self.railways.as_ref().filter(|_| self.graphics.rails()) {
+            let _warm = viewer_runtime::profiling::thread_span("scene_rail_pipeline");
             railways.warm(device);
         }
         if let Some(trees) = self.trees.as_ref().filter(|_| self.graphics.trees) {

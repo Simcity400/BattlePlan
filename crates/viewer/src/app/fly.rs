@@ -51,6 +51,27 @@ pub(super) fn default_free_speed(height: f32, ground: f32, ceiling: f32) -> f32 
     (above * 0.25 / FLY_PACE).clamp(smallest, largest)
 }
 
+pub(super) fn flight_from_selection(
+    map: &Camera,
+    start: Option<[f32; 2]>,
+    floor: impl Fn(f32, f32) -> f32,
+    airframe: &Airframe,
+) -> Flight {
+    let Some([x, z]) = start else {
+        return Flight::from_map(map, &floor, airframe.size);
+    };
+    let ground = floor(x, z).max(WATER_HEIGHT);
+    let [east, _, north] = map.look_direction();
+    let above_ground = (airframe.size * 12.0).clamp(36.0, 96.0);
+    Flight::handover(
+        [x, ground + above_ground, z],
+        east.atan2(north),
+        map,
+        &floor,
+        airframe,
+    )
+}
+
 fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
     let Ok(assets) = document.aircraft.try_load() else {
         return Airframe::NONE;
@@ -79,7 +100,7 @@ fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
 
 impl Viewer {
     pub(crate) fn fly_aircraft(&self, document: &Document) -> Option<&PlayerAircraft> {
-        let assets = document.aircraft.try_load().ok()?;
+        let assets = document.aircraft.try_get()?.as_ref().ok()?;
         self.fly_aircraft.ready(assets)
     }
 
@@ -100,7 +121,7 @@ impl Viewer {
             );
         }
         if self.camera_mode == super::CameraMode::Fly || document.aircraft.is_ready() {
-            if let Ok(assets) = document.aircraft.try_load()
+            if let Some(Ok(assets)) = document.aircraft.try_get()
                 && let Err(reason) = assets.ground_contact()
             {
                 refusals.push(format!(
@@ -162,11 +183,7 @@ impl Viewer {
                     let speed = self.free_cam_speed.unwrap_or(base);
                     Walker::free_camera(eye, yaw, pitch, base, speed, &world)
                 } else {
-                    let start_flight = Flight::from_map(
-                        &start.map_or(map, |center| Camera { center, ..map }),
-                        &floor,
-                        Airframe::NONE.size,
-                    );
+                    let start_flight = flight_from_selection(&map, start, &floor, &Airframe::NONE);
                     let g = floor(start_flight.position[0], start_flight.position[2])
                         .max(WATER_HEIGHT);
                     let base = default_free_speed(start_flight.position[1], g, world.ceiling);
@@ -195,11 +212,7 @@ impl Viewer {
                 } else if let Some((eye, yaw, _)) = self.mode_handover.take() {
                     Flight::handover(eye, yaw, &map, &floor, &airframe)
                 } else {
-                    Flight::from_map(
-                        &start.map_or(map, |center| Camera { center, ..map }),
-                        &floor,
-                        airframe.size,
-                    )
+                    flight_from_selection(&map, start, &floor, &airframe)
                 };
                 flight.view = preferred_view;
                 flight

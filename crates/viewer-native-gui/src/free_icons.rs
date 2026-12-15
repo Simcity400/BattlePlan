@@ -1,5 +1,5 @@
 use viewer_gpu::icon_tracks::{Head, IconAnchor, IconFamily};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use viewer_gpu::{camera::Camera, province_map::HeightField, terrain_sight::TerrainSight};
 use super::sprites::{Batch, CHILD_SLOTS, Quad};
@@ -108,6 +108,14 @@ pub fn present(
     let eye = camera.eye();
     let range = camera.object_range();
     let extent = super::gui_resources::viewport(viewport, ui_scale);
+    let projection = camera.view_projection(viewport);
+    let mut terrain_alpha = HashMap::new();
+    let mut visibility = |world: [f32; 3], distance| {
+        ground.map_or(1.0, |ground| {
+            *terrain_alpha.entry(world.map(f32::to_bits))
+                .or_insert_with(|| sight_alpha(ground, eye, world, distance))
+        })
+    };
     let mut seen: HashMap<[u32; 6], Option<(Present, f32)>> = HashMap::new();
     let mut shown: Vec<[u32; 6]> = Vec::new();
     for quad in &batch.quads {
@@ -118,7 +126,8 @@ pub fn present(
         if seen.contains_key(&key) {
             continue;
         }
-        let look = look(camera, viewport, extent, ground, eye, range, anchor, anchor.at(batch.track_of(anchor), at));
+        let world = anchor.at(batch.track_of(anchor), at);
+        let look = look(camera, &projection, extent, range, anchor, world, &mut visibility);
         if look.is_some() {
             shown.push(key);
         }
@@ -153,26 +162,56 @@ pub fn present(
     looks
 }
 
-#[expect(clippy::too_many_arguments, reason = "the camera, the view, the ground and where the icon stands")]
+pub fn defer_cold_art(batch: &mut Batch, looks: &mut Looks, mut pending: impl FnMut(usize) -> bool) -> Vec<usize> {
+    let mut pages = Vec::new();
+    let mut icons = HashSet::new();
+    let mut screen = HashSet::new();
+    for (index, quad) in batch.quads.iter().enumerate() {
+        let before = pages.len();
+        quad.visit_static_textures(|id| {
+            if pending(id) {
+                pages.push(id);
+            }
+        });
+        if pages.len() != before {
+            if let Some(present) = quad.present {
+                icons.insert(present.rank);
+            } else {
+                screen.insert(index);
+            }
+        }
+    }
+    if !pages.is_empty() {
+        looks.by_icon.clear();
+        let mut index = 0;
+        batch.quads.retain(|quad| {
+            let keep = quad.present.map_or_else(|| !screen.contains(&index), |present| !icons.contains(&present.rank));
+            index += 1;
+            if keep && let (Some(anchor), Some(present)) = (&quad.anchor, quad.present) {
+                looks.show(anchor.family, quad.layer, present);
+            }
+            keep
+        });
+    }
+    pages
+}
+
 fn look(
     camera: &Camera,
-    viewport: [u32; 2],
+    projection: &[[f32; 4]; 4],
     extent: [i32; 2],
-    ground: Option<&Ground<'_>>,
-    eye: [f32; 3],
     range: f32,
     anchor: &IconAnchor,
     world: [f32; 3],
+    visibility: &mut impl FnMut([f32; 3], f32) -> f32,
 ) -> Option<(Present, f32)> {
     let distance = camera.icon_distance(world);
     if distance.is_nan() || distance >= anchor.cutoff.min(range) {
         return None;
     }
-    let pivot = camera.project_map_icon(world, viewport, extent)?.position;
-    let (scale, mut alpha) = distance_look(distance, anchor.cutoff, range);
-    if let Some(ground) = ground {
-        alpha *= sight_alpha(ground, eye, world, distance);
-    }
+    let pivot = camera.project_map_icon_with(projection, world, extent)?.position;
+    let (scale, alpha) = distance_look(distance, anchor.cutoff, range);
+    let alpha = alpha * visibility(world, distance);
     (alpha >= DRAWN_ALPHA).then_some((
         Present {
             pivot,

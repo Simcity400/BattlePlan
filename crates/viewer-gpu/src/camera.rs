@@ -473,6 +473,15 @@ impl Camera {
         viewport: [u32; 2],
         extent: [i32; 2],
     ) -> Option<MapIconProjection> {
+        self.project_map_icon_with(&self.view_projection(viewport), world, extent)
+    }
+
+    pub fn project_map_icon_with(
+        &self,
+        matrix: &[[f32; 4]; 4],
+        world: [f32; 3],
+        extent: [i32; 2],
+    ) -> Option<MapIconProjection> {
         let width = self.map.x() as i32;
         let (step, half) = (width as f32, (width / 2) as f32);
         let mut x = world[0];
@@ -483,7 +492,6 @@ impl Camera {
                 step
             };
         }
-        let matrix = self.view_projection(viewport);
         let world = [x, world[1], world[2]];
         let w = world[0] * matrix[0][3]
             + world[1] * matrix[1][3]
@@ -492,7 +500,7 @@ impl Camera {
         if w.is_nan() || w <= self.lens().near * 0.5 {
             return None;
         }
-        Some(Self::project_map_icon_matrix(&matrix, world, extent))
+        Some(Self::project_map_icon_matrix(matrix, world, extent))
     }
 
     pub fn project_map_icon_matrix(

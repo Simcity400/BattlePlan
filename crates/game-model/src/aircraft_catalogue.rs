@@ -22,7 +22,9 @@ impl ArtSource {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OriginFilter {
     Game,
+    Modded,
     Mod(String),
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -43,6 +45,7 @@ impl Origin {
     pub fn matches(&self, filter: &OriginFilter) -> bool {
         match (self, filter) {
             (Self::Game { .. }, OriginFilter::Game) => true,
+            (Self::Mod { .. }, OriginFilter::Modded) => true,
             (Self::Mod { id, .. }, OriginFilter::Mod(wanted)) => id == wanted,
             _ => false,
         }
@@ -118,6 +121,7 @@ pub enum RefusalKind {
     Unregistered,
     Declaration,
     NoGeometry,
+    OutsideReplay,
 }
 
 impl RefusalKind {
@@ -126,6 +130,7 @@ impl RefusalKind {
             Self::Unregistered => "not registered by any descriptor",
             Self::Declaration => "a declaration it uses cannot be played",
             Self::NoGeometry => "no geometry to draw",
+            Self::OutsideReplay => "installed mod, not in this replay",
         }
     }
 
@@ -133,6 +138,7 @@ impl RefusalKind {
         match self {
             Self::Declaration => "Can’t be flown: BattlePlan can’t read this model.",
             Self::Unregistered | Self::NoGeometry => "Can’t be flown: its 3D model is missing.",
+            Self::OutsideReplay => "Not in this replay’s mod stack",
         }
     }
 
@@ -210,9 +216,11 @@ impl AircraftEntry {
     }
 
     pub fn matches_origin(&self, filter: &OriginFilter) -> bool {
-        self.origin
-            .as_ref()
-            .is_some_and(|known| known.matches(filter))
+        match (&self.origin, filter) {
+            (None, OriginFilter::Unknown) => true,
+            (Some(known), filter) => known.matches(filter),
+            _ => false,
+        }
     }
 
     pub fn also_titles(&self) -> &[String] {
@@ -758,6 +766,14 @@ mod tests {
                 OriginCount { origin: mod_a.clone(), count: 2 },
             ]
         );
+
+        let sources = |source| {
+            index.page(&CatalogueQuery { query: String::new(), first: 0, count: 10, origin: Some(source) }).unwrap()
+                .entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(sources(OriginFilter::Game), ["zz_alpha_entity", "zz_zebra_entity"]);
+        assert_eq!(sources(OriginFilter::Modded), ["zz_cloud_entity", "zz_ghost_entity"]);
+        assert_eq!(sources(OriginFilter::Unknown), ["zz_missing_entity"]);
 
         let alpha_mod = index
             .page(&CatalogueQuery {

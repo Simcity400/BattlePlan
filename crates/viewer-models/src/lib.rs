@@ -282,7 +282,6 @@ impl ModelTexture {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn decode(&self, decode: Decode) -> io::Result<dds::Texture> {
         match self.0.as_ref() {
             TextureSource::Held(texture) => Ok(texture.clone()),
@@ -303,12 +302,15 @@ impl ModelTexture {
         match self.0.as_ref() {
             TextureSource::Held(texture) => upload(device, queue, label, texture, space),
             TextureSource::Deferred { path, layers, .. } => {
+                let decode_stage = viewer_runtime::profiling::thread_span("model_art_read_decode");
                 let texture = load_file(path, &|path| layers.read_uncovered_path(path), decode)
                     .map_err(|error| {
                         invalid(format!(
                             "{path} could not be loaded for this map: {error}"
                         ))
                     })?;
+                decode_stage.finish();
+                let _upload = viewer_runtime::profiling::thread_span("model_art_upload");
                 upload(device, queue, label, &texture, space)
             }
         }
@@ -371,6 +373,31 @@ impl Uploads {
 }
 
 impl DeviceTextures {
+    fn get(&self, slot: usize) -> Option<Arc<Bound>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner()).get(slot)?.clone()
+    }
+
+    fn upload_decoded(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        slot: usize,
+        image: &dds::Texture,
+        space: ColorSpace,
+    ) -> io::Result<Arc<Bound>> {
+        let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(Some(bound)) = slots.get(slot) {
+            return Ok(Arc::clone(bound));
+        }
+        let bound = Arc::new(upload(device, queue, label, image, space)?);
+        if slots.len() <= slot {
+            slots.resize(slot + 1, None);
+        }
+        slots[slot] = Some(Arc::clone(&bound));
+        Ok(bound)
+    }
+
     fn texture(
         &self,
         source: (&ModelTexture, ColorSpace, Decode),
@@ -379,7 +406,9 @@ impl DeviceTextures {
         label: &str,
         slot: usize,
     ) -> io::Result<Arc<Bound>> {
+        let wait = viewer_runtime::profiling::thread_span("model_art_cache_lock");
         let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        wait.finish();
         if let Some(Some(bound)) = slots.get(slot) {
             return Ok(Arc::clone(bound));
         }
@@ -2913,6 +2942,14 @@ impl ModelPass {
     }
 
     pub fn make_field_resident(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<()> {
+        self.make_field_resident_with(device, queue, false)
+    }
+
+    pub fn make_live_field_resident(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<()> {
+        self.make_field_resident_with(device, queue, true)
+    }
+
+    fn make_field_resident_with(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, decode_together: bool) -> io::Result<()> {
         if self.field_resident {
             return Ok(());
         }
@@ -2925,11 +2962,77 @@ impl ModelPass {
                 })
         };
         let meshes: BTreeSet<usize> = self.field.groups.iter().filter(shown).map(|group| group.mesh).collect();
+        if decode_together {
+            self.load_field_art(device, queue, &meshes);
+        }
         for mesh in meshes {
             self.make_resident(device, queue, mesh)?;
         }
         self.field_resident = true;
         Ok(())
+    }
+
+    fn load_field_art(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, meshes: &BTreeSet<usize>) {
+        let mut inputs = Vec::new();
+        let mut needed = BTreeSet::new();
+        for &mesh in meshes {
+            let mut next = Some(mesh);
+            while let Some(mesh) = next {
+                if self.resident.get(mesh).copied().unwrap_or(false) || !needed.insert(mesh) {
+                    break;
+                }
+                next = self.alternatives.get(&mesh).copied();
+                for part in self.meshes[mesh].native.iter().flat_map(|d| d.lods.iter().flatten()) {
+                    let index = part.material_index;
+                    if self.ready[index] || self.material_refusals.contains_key(&index) {
+                        continue;
+                    }
+                    let material = &self.materials[index];
+                    inputs.extend(
+                        [material.diffuse, material.specular, material.normal]
+                            .into_iter()
+                            .filter(|&slot| self.textures[slot].is_none() && self.sources[slot].0.path().is_some()),
+                    );
+                }
+            }
+        }
+        inputs.sort_unstable();
+        inputs.dedup();
+        if inputs.len() < 2 {
+            return;
+        }
+        let shared = Arc::clone(self.shared_textures.get_or_insert_with(|| self.uploads.on(device)));
+        inputs.retain(|&slot| match shared.get(slot) {
+            Some(bound) => {
+                self.textures[slot] = Some(bound);
+                false
+            }
+            None => true,
+        });
+        let decode = self.decode;
+        let sources = &self.sources;
+        for batch in inputs.chunks(6) {
+            if batch.len() == 1 {
+                break;
+            }
+            let span = viewer_runtime::profiling::thread_span("model_art_decode_batch");
+            let images = content_reader_layers::parallel::map(batch, |&slot| sources[slot].0.decode(decode));
+            span.finish();
+            for (&slot, image) in batch.iter().zip(images) {
+                if let Ok(image) = image
+                    && let Ok(bound) = shared.upload_decoded(
+                        device,
+                        queue,
+                        &format!("{} texture {slot}", self.label),
+                        slot,
+                        &image,
+                        sources[slot].1,
+                    )
+                {
+                    self.textures[slot] = Some(bound);
+                }
+            }
+        }
     }
 
     pub fn make_all_resident(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<()> {

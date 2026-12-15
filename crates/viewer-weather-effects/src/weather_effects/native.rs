@@ -1041,7 +1041,10 @@ impl Renderer {
                 None
             };
             drawn += 1;
-            let cached = self.techniques.get(&self.effect, &packet.descriptor)?;
+            let cached = {
+                let _profile = viewer_runtime::profiling::thread_span("weather_technique");
+                self.techniques.get(&self.effect, &packet.descriptor)?
+            };
             let named = &mut self.techniques.programs[cached];
             let (name, program, native_cache) = (
                 named.name.as_str(),
@@ -1159,6 +1162,7 @@ impl Renderer {
                 })
                 .map(|last| &last.pass);
             let template = if trail.is_some() { &strip } else { &list };
+            let profile = viewer_runtime::profiling::thread_span("weather_native_draw_setup");
             let submission = self.retained.prepare_with_cache(
                 arena,
                 format_args!("particle {name}"),
@@ -1174,6 +1178,7 @@ impl Renderer {
                 preceding,
                 native_cache,
             )?;
+            drop(profile);
             #[cfg(test)]
             if let Some(trace) = &mut self.trace {
                 let (layouts, bytes) = if let Some(upload) = &upload {

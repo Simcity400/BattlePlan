@@ -206,6 +206,40 @@ impl Zoom {
 }
 
 impl Quad {
+    pub(crate) fn visit_static_textures(&self, mut visit: impl FnMut(usize)) {
+        let quad = self;
+        let mut push_static = |id| {
+            if id < DYNAMIC_BASE {
+                visit(id);
+            }
+        };
+        push_static(quad.texture);
+        if let Some(exact) = quad.exact.as_ref() {
+            if let Some(id) = exact.second {
+                push_static(id);
+            }
+            if let Some(id) = exact.masking {
+                push_static(id);
+            }
+            if let Some(draw) = exact.native.as_ref() {
+                for &(_, id) in &draw.textures {
+                    if let Some(id) = id {
+                        push_static(id);
+                    }
+                }
+                if let Some(bake) = draw.bake.as_ref() {
+                    for sub in &bake.draws {
+                        for &(_, id) in &sub.textures {
+                            if let Some(id) = id {
+                                push_static(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn screen_bounds(&self) -> [f32; 4] {
         let bounds = self.unzoomed_bounds();
         self.zoom.map_or(bounds, |zoom| zoom.rect(bounds))
@@ -418,6 +452,14 @@ impl Batch {
 
     pub fn is_empty(&self) -> bool {
         self.quads.is_empty()
+    }
+
+    pub fn static_texture_indices(&self) -> Vec<usize> {
+        let mut static_textures = Vec::new();
+        for quad in &self.quads {
+            quad.visit_static_textures(|id| static_textures.push(id));
+        }
+        static_textures
     }
 
     pub fn painting(&self) -> u64 {
@@ -741,6 +783,14 @@ impl IconTextures {
 
     pub fn view(&self, index: usize) -> Option<shader_pipeline::gpu::TextureBinding> {
         self.texture(index).map(GuiTexture::binding)
+    }
+
+    pub fn has_pending_page(&self, index: usize) -> bool {
+        self.deferred.as_ref().is_some_and(|pages| pages.has_pending_page(index))
+    }
+
+    pub fn cold_page_representatives(&self, indices: &[usize]) -> Vec<usize> {
+        self.deferred.as_ref().map_or_else(Vec::new, |pages| pages.cold_page_representatives(indices))
     }
 
     pub fn warm_pages(&self, indices: &[usize]) {
@@ -1751,40 +1801,8 @@ impl SpritePass {
         }
         let emit = viewer_runtime::profiling::span("sprite_emit");
         {
-            let mut static_textures = Vec::new();
-            let mut push_static = |id: usize| {
-                if id < DYNAMIC_BASE {
-                    static_textures.push(id);
-                }
-            };
-            for quad in &batch.quads {
-                push_static(quad.texture);
-                if let Some(exact) = quad.exact.as_ref() {
-                    if let Some(id) = exact.second {
-                        push_static(id);
-                    }
-                    if let Some(id) = exact.masking {
-                        push_static(id);
-                    }
-                    if let Some(draw) = exact.native.as_ref() {
-                        for &(_, id) in &draw.textures {
-                            if let Some(id) = id {
-                                push_static(id);
-                            }
-                        }
-                        if let Some(bake) = draw.bake.as_ref() {
-                            for sub in &bake.draws {
-                                for &(_, id) in &sub.textures {
-                                    if let Some(id) = id {
-                                        push_static(id);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            self.textures.warm_pages(&static_textures);
+            let _warm = viewer_runtime::profiling::thread_span("sprite_warm_static");
+            self.textures.warm_pages(&batch.static_texture_indices());
         }
         let owners = self
             .recording
@@ -1846,6 +1864,7 @@ impl SpritePass {
             });
         }
         let screen = at;
+        let fade_pages = viewer_runtime::profiling::thread_span("sprite_fade_pages");
         let largest = icons
             .iter()
             .filter_map(|icon| icon.fading)
@@ -1860,6 +1879,8 @@ impl SpritePass {
         }
         self.fade.fit(device, &shelves.extents);
         self.fade_pages = shelves.pages;
+        fade_pages.finish();
+        let world_icons = viewer_runtime::profiling::thread_span("sprite_emit_world");
         for icon in &icons {
             let (placement, target) = match icon.fading {
                 Some(([x, y, width, height], alpha)) => {
@@ -1910,6 +1931,8 @@ impl SpritePass {
                 );
             }
         }
+        world_icons.finish();
+        let screen_icons = viewer_runtime::profiling::thread_span("sprite_emit_screen");
         for &index in &order[screen..] {
             self.window = owners.get(index).copied().flatten();
             let placement = batch.quads[index].zoom.map_or_else(
@@ -1934,6 +1957,7 @@ impl SpritePass {
         }
         self.window = None;
 
+        screen_icons.finish();
         drop(emit);
         {
             use viewer_runtime::redraws::note;

@@ -70,6 +70,22 @@ impl<C, S> Drop for PendingScene<C, S> {
 
 pub(super) type SceneBuild = PendingScene<crate::document::Content, Scene>;
 
+#[derive(Default)]
+pub(super) enum TreesWork {
+    #[default]
+    Idle,
+    Building(super::content_load::Load<viewer_world::scene::parts::Prepared>),
+    Finished,
+}
+
+impl TreesWork {
+    pub(super) fn shutdown(self) {
+        if let Self::Building(load) = self {
+            load.shutdown();
+        }
+    }
+}
+
 pub(super) struct LateParts {
     parts: mpsc::Receiver<ShownPart>,
     stop: content_reader_layers::stop::Stop,
@@ -242,6 +258,56 @@ fn reconcile<C, S>(
 }
 
 impl Viewer {
+    pub(super) fn prepare_live_trees(
+        &mut self,
+        ctx: &egui::Context,
+        content: &Arc<crate::document::Content>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        wanted: bool,
+    ) {
+        let Some(scene) = &mut self.scene else { return };
+        if scene.has_trees() || scene.awaits(super::Part::Trees) {
+            return;
+        }
+        let resolved = match &self.trees_work {
+            TreesWork::Finished => return,
+            TreesWork::Building(load) => match load.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => Err("Tree preparation ended without a result".into()),
+            },
+            TreesWork::Idle if !wanted => return,
+            TreesWork::Idle => {
+                let content = Arc::clone(content);
+                let (device, queue) = (device.clone(), queue.clone());
+                let maker = scene.maker();
+                let wake = ctx.clone();
+                match super::content_load::start(&super::content_load::LANE, move || wake.request_repaint(), move || {
+                    viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Worker);
+                    super::late_input(&content, super::Part::Trees)
+                        .and_then(|late| maker.prepare(&device, &queue, late))
+                        .map_err(|error| error.to_string())
+                }) {
+                    Ok(load) => {
+                        self.trees_work = TreesWork::Building(load);
+                        return;
+                    }
+                    Err(error) => Err(error.to_string()),
+                }
+            }
+        };
+        self.trees_work = TreesWork::Finished;
+        match resolved {
+            Ok(prepared) => {
+                scene.install(prepared);
+                self.full_rendered = None;
+                crate::perf_log::mark("scene_part", serde_json::json!({ "part": "trees" }));
+            }
+            Err(error) => self.scene_part_refusals.push(format!("Map trees not drawn: {error}")),
+        }
+    }
+
     pub(super) fn shown_maps(&self) -> Shown {
         Shown { campaign: true, widgets: false, exporting: false }
     }
@@ -299,6 +365,7 @@ impl Viewer {
             }
             Action::Install(scene) => {
                 self.scene = Some(scene);
+                self.trees_work = TreesWork::Idle;
                 self.scene_error = None;
                 self.rendered = None;
                 self.uploaded = Uploaded::default();
@@ -354,6 +421,7 @@ impl Viewer {
         }
         crate::perf_log::gpu_times(scene.retire_gpu_frame_times());
         self.scene_parts = None;
+        self.trees_work = TreesWork::Idle;
         self.scene_part_refusals.clear();
         self.close_playhead();
         self.forget_overlay_builds();

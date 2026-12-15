@@ -619,7 +619,7 @@ impl Map {
         self.frame_at(view, time)
     }
 
-    fn frame_at(&mut self, view: View, time: f64) -> Output {
+    pub fn frame_at(&mut self, view: View, time: f64) -> Output {
         let held = self.held();
         held.request_picture();
         let rect = view.area.points(view.pixels_per_point);

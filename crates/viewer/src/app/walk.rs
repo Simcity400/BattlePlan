@@ -1,10 +1,11 @@
 
 use crate::controls::Frame;
-use crate::controls::walker::{FALLBACK_FIGURE, Start, View, Walker, World};
+use crate::controls::walker::{FALLBACK_FIGURE, Start, VIEW_PITCH_START, View, Walker, World};
 use viewer_gpu::camera::{Camera, Placement};
 use viewer_foundation::perspective::Choice;
 use viewer_models::ModelLibrary;
 use viewer_world::scene::PlayerModel;
+use viewer_runtime::reads::Reads;
 use viewer_unit_models::unit_models::Figure;
 
 pub(super) type FigureKey = (replay_data::BranchId, i32, Choice);
@@ -16,6 +17,8 @@ pub(super) struct Walk {
     scale: f32,
     view: View,
     figure: Option<(FigureKey, Result<Figure, String>)>,
+    asked: Option<FigureKey>,
+    figures: Reads<FigureKey, Result<Figure, String>>,
     start: Option<Start>,
     clock: Option<f32>,
     eye: Option<Placement>,
@@ -28,6 +31,8 @@ impl Walk {
             scale: start.as_ref().map_or(1.0, |start| start.scale),
             view: start.as_ref().map_or(View::First, |start| start.view),
             figure: None,
+            asked: None,
+            figures: Reads::new("walk figure artwork"),
             start,
             clock: None,
             eye: None,
@@ -81,13 +86,34 @@ impl Walk {
 
     pub(super) fn reset(&mut self) {
         self.walker = None;
-        self.figure = None;
+        self.forget_figure();
         self.clock = None;
         self.eye = None;
     }
 
     pub(super) fn forget_figure(&mut self) {
         self.figure = None;
+        self.asked = None;
+        self.figures = Reads::new("walk figure artwork");
+    }
+
+    pub(super) fn sample_figure(
+        &mut self,
+        key: FigureKey,
+        prepare: impl FnOnce() -> Option<Box<dyn FnOnce() -> Result<Figure, String> + Send>>,
+        wake: impl Fn() + Send + 'static,
+    ) {
+        if !self.stale(&key) {
+            return;
+        }
+        if let Some((key, made)) = self.figures.latest(|finished| *finished == key) {
+            self.set_figure(key, made.into_inner());
+        } else if self.asked.as_ref() != Some(&key)
+            && let Some(job) = prepare()
+        {
+            self.asked = Some(key.clone());
+            self.figures.ask(key, job, wake);
+        }
     }
 
     pub(super) fn stale(&self, key: &FigureKey) -> bool {
@@ -129,6 +155,9 @@ impl Walk {
                 let mut walker =
                     Walker::standing(look_at, forward[0].atan2(forward[2]), self.scale, world);
                 walker.set_view(view);
+                if view == View::First {
+                    walker.view_pitch = VIEW_PITCH_START;
+                }
                 walker
             }
         });

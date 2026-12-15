@@ -405,8 +405,16 @@ impl MapView {
     }
 
     pub fn frame(&mut self, view: embed::View) -> Frame {
+        self.frame_with(view, |map| map.frame(view))
+    }
+
+    pub fn frame_at(&mut self, view: embed::View, time: f64) -> Frame {
+        self.frame_with(view, |map| map.frame_at(view, time))
+    }
+
+    fn frame_with(&mut self, view: embed::View, draw: impl FnOnce(&mut embed::Map) -> embed::Output) -> Frame {
         let Some(held) = self.held.as_mut() else { return Frame::default() };
-        let mut output = held.map.frame(view);
+        let mut output = draw(&mut held.map);
         held.followed |= view.sample.is_some();
         if output.shown.is_some() {
             held.shown = output.shown;
