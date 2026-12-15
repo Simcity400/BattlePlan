@@ -48,7 +48,7 @@ pub const NO_EVENT: &str = "That row names no event the feed recorded.";
 pub const NO_TEMPLATE: &str = "That row names no division template.";
 
 pub const KINDS: &[Kind] = &[
-    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
+    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: designer_of_row, window: &games::equipment_designer::DESIGNER },
     Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
     Kind { spec: spec_of(EVENT, (620.0, 660.0)), title: "Event", read: event_of_row, window: &games::event_window::EVENT },
     Kind { spec: spec_of(DIVISION, (1000.0, 640.0)), title: "Division Designer", read: template_of_row, window: &games::division_designer::DESIGNER },
@@ -76,6 +76,12 @@ fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, Ga
         seen: row.seen,
     };
     Ok(Facts::new(reading.asked.clone(), None, shown, Vec::new()))
+}
+
+fn designer_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
+    let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
+    let read = games::facts::Defined { frames: games::facts::Reads(Arc::clone(frames)), definitions: games::division_designer::Defs(reading.definitions.cloned()) };
+    Ok(Facts::new(reading.asked.clone(), None, read, Vec::new()))
 }
 
 fn through_reader(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {

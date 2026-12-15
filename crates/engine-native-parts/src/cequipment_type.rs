@@ -32,14 +32,13 @@ pub const CONVERT_FROM_COUNT: usize = 0x4fc;
 pub const SECONDARY_CATEGORY_FLAGS: usize = 0x5a8;
 pub const MAX_MIL_FACTORIES: usize = 0x600;
 pub const MAX_NAV_FACTORIES: usize = 0x608;
-pub use engine_executable::native_values::equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK};
+pub use engine_executable::native_values::equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK, TRAIN_MASK};
 pub const NORMALIZE_FIRST_SELECTOR: u64 = 0x40;
 pub const NORMALIZE_FIRST_CLEAR: u64 = 0x181;
 pub const NORMALIZE_SECOND_SELECTOR: u64 = 0x80;
 pub const NORMALIZE_SECOND_CLEAR: u64 = 0x101;
 pub const NORMALIZE_THIRD_SELECTOR: u64 = 0x100;
 pub const SPECIAL_POOL_MASK: u64 = 1;
-pub const TRAIN_MASK: u64 = 1 << 31;
 
 mod category_cache;
 pub use category_cache::CategoryCache;

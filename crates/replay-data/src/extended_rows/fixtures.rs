@@ -7272,12 +7272,10 @@ impl Fixture for VariantBonusSnapshotRow {
     fn fixture(key: u128, tick: usize) -> Self {
         let source = VariantBonusSource {
             terrain_attrition: vec![tick as i64],
+            trait_name: tick.is_multiple_of(2).then(|| format!("trait {tick}").into_bytes()),
             ..Default::default()
         };
-        Self {
-            id: key as u64,
-            source,
-        }
+        Self::new(key as u64, source)
     }
 }
 

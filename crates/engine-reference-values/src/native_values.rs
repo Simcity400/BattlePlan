@@ -14,6 +14,7 @@ pub mod equipment_type {
     pub const PLANE_MASK: u64 = 0x0000_001f_0037_fc00;
     pub const TANK_MASK: u64 = 0x0000_0040_8000_003c;
     pub const SHIP_MASK: u64 = 0x0000_0080_0040_03c1;
+    pub const TRAIN_MASK: u64 = 0x0000_0000_8000_0000;
 }
 
 pub mod dlc_feature {

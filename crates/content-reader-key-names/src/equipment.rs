@@ -11,7 +11,7 @@ mod groups;
 pub use design::{
     Amount, ComposedStats, DesignParts, MissionGroup, MissionTerm, ModularPlane, ModuleConversion, ModuleDesign,
     ModuleXpRules, ResourcePool, StatComponents, StatContribution, StatGroup, StatSource, StatValue, UpgradeCurrency,
-    UpgradeDesign, UpgradeXpRules, module_save_xp, ranked_sources,
+    UpgradeDesign, UpgradeXpRules, finished_stat, module_save_xp, ranked_lines, ranked_sources,
 };
 
 pub use groups::{GROUPS_DIRECTORY, Group, Groups};

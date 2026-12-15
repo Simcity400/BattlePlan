@@ -14622,6 +14622,11 @@
           "kind": "Opaque",
           "name": "source",
           "stored": "bytes"
+        },
+        {
+          "kind": "Opaque",
+          "name": "trait_name",
+          "stored": "bytes"
         }
       ],
       "id": 345,

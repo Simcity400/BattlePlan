@@ -74,6 +74,7 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::ResearchTechnologies,
     TableId::TechnologyDefinitions,
     TableId::CountryEquipmentModules,
+    TableId::CountryUnitBonuses,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -335,6 +336,67 @@ struct EquipmentDesignData {
     compared: Option<Compared>,
     sources: Result<StatSources, String>,
     ship_scale: Option<Result<ShipScale, String>>,
+    factory_speed: Result<i64, String>,
+    subunit: Option<Result<SubunitPart, String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SubunitPart {
+    key: String,
+    stats: Vec<i64>,
+    support: bool,
+    fuel_factor: i64,
+    equipment: BTreeMap<usize, i64>,
+    bonuses: Result<Vec<(BonusName, BTreeMap<usize, i64>)>, String>,
+}
+
+impl SubunitPart {
+    fn stat(&self, index: usize, added: Option<&BTreeMap<usize, i64>>) -> Option<i64> {
+        let equipment = *self.equipment.get(&index)?;
+        let mut stats = self.stats.clone();
+        for (&at, &value) in added.into_iter().flatten() {
+            if let Some(held) = stats.get_mut(at) {
+                *held = held.wrapping_add(value);
+            }
+        }
+        Some(designer_rules::designer_stat(designer_rules::Subunit { stats: &stats, support: self.support, fuel_factor: self.fuel_factor }, index, equipment))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum BonusName {
+    Key(String),
+    Empty,
+    Unknown(String),
+}
+
+const NAMELESS_UNIT_BONUS_SOURCE: u32 = 0x165;
+
+fn bonus_name(row: &replay_data::rows::CountryUnitBonusRow, lexical: &[LexicalTokenRow]) -> BonusName {
+    if !row.label.is_empty() {
+        return BonusName::Key(String::from_utf8_lossy(c_string(&row.label)).into_owned());
+    }
+    if row.source_id == NAMELESS_UNIT_BONUS_SOURCE {
+        return BonusName::Empty;
+    }
+    match row.source_kind {
+        1 => spell(lexical, row.source_id).map_or_else(|| BonusName::Unknown(format!("a sub-unit bonus named by token {}, which has no recorded spelling", row.source_id)), BonusName::Key),
+        3..=6 => BonusName::Unknown("a sub-unit bonus the game names by its doctrine, which this window does not look up".to_owned()),
+        _ => BonusName::Empty,
+    }
+}
+
+fn unit_bonus_parts(row: &replay_data::rows::CountryUnitBonusRow, token: u32, categories: &[u32]) -> BTreeMap<usize, i64> {
+    let mut added = BTreeMap::new();
+    let exact = row.targets.iter().find(|target| !target.category && target.token == token);
+    let by_category = categories.iter().filter_map(|&category| row.targets.iter().find(|target| target.category && target.token == category));
+    for target in exact.into_iter().chain(by_category) {
+        for stat in &target.stats {
+            let held: &mut i64 = added.entry(stat.selector as usize).or_default();
+            *held = held.wrapping_add(stat.value_raw);
+        }
+    }
+    added
 }
 
 fn named_categories(mask: u64) -> String {
@@ -708,6 +770,7 @@ fn upgrade_stat_lines(data: &EquipmentDesignData, localisation: &Localisation, w
 
 pub struct RenderContext<'a> {
     pub frames: &'a viewer_playback_support::reader_frames::Frames,
+    pub definitions: Option<&'a dataset::definitions::Definitions>,
     pub content: &'a Arc<ResolvedContent>,
     pub layers: &'a ResolvedLayers,
     pub resolve: &'a ResolveOptions,
@@ -989,6 +1052,7 @@ fn made(
 ) -> Result<Made, GameWindowError> {
     let RenderContext {
         frames,
+        definitions,
         content,
         layers,
         resolve,
@@ -1092,21 +1156,28 @@ fn made(
         Ok(rows) => Ok(slice_by_variant(rows, variant_id, |row| row.variant)),
         Err(error) => Err(error.to_string()),
     };
-    let figures = match (kind, &module_rows, frame.complete::<tables::SubunitDesigns>()) {
-        (DesignerKind::Tank | DesignerKind::Plane, Ok(modules), Ok(designs)) => subunit_figures(
-            kind,
-            SubunitInputs {
-                definition,
-                design_state,
-                designs,
-                modules,
-                lexical,
-                equipment_db: &equipment_db,
-                lanes: stats_row.map(|row| row.values),
-            },
-            layers,
-        ),
+    let subunit_inputs = match (&module_rows, frame.complete::<tables::SubunitDesigns>()) {
+        (Ok(modules), Ok(designs)) => Ok(SubunitInputs {
+            definition,
+            design_state,
+            designs,
+            modules,
+            lexical,
+            equipment_db: &equipment_db,
+            lanes: stats_row.map(|row| row.values),
+        }),
+        (Err(why), _) => Err(format!("the sub-unit the design fits, whose modules are missing at this hour ({why})")),
+        (_, Err(why)) => Err(format!("the sub-unit the design fits, from sub-units missing at this hour ({why})")),
+    };
+    let figures = match (kind, &subunit_inputs) {
+        (DesignerKind::Tank | DesignerKind::Plane, Ok(inputs)) => subunit_figures(kind, *inputs, layers),
         _ => None,
+    };
+    let unit_bonuses = || frame.complete::<tables::CountryUnitBonuses>().map_err(|why| format!("the country's sub-unit bonuses, missing at this hour ({why})"));
+    let subunit = match (kind, &subunit_inputs) {
+        (DesignerKind::Upgrade(_), _) => None,
+        (_, Ok(inputs)) => subunit_part(inputs, unit_bonuses()),
+        (_, Err(why)) => Some(Err(why.clone())),
     };
     let upgrades_table = frame.complete::<tables::VariantUpgrades>();
     let upgrade_rows = match &upgrades_table {
@@ -1131,7 +1202,7 @@ fn made(
     } else {
         BTreeMap::new()
     };
-    let data = extract_design_data(ExtractInputs {
+    let mut data = extract_design_data(ExtractInputs {
         kind,
         tag: &tag,
         equipment_key: &equipment_key,
@@ -1149,6 +1220,7 @@ fn made(
         lexical,
         mio_lookup,
     });
+    data.subunit = subunit;
     let (edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
     let researched = target.unlocked_only.then(|| researched_technologies(&frame, definition));
     let edited = |mut data: EquipmentDesignData, edit: edit::Edit| -> EquipmentDesignData {
@@ -1197,6 +1269,7 @@ fn made(
         };
         let inputs = EditInputs {
             frame: &frame,
+            definitions,
             definition: &role_definition,
             design_state,
             lexical,
@@ -1285,6 +1358,7 @@ fn made(
     if data.category_mask & engine_executable::native_values::equipment_type::SHIP_MASK != 0 {
         data.ship_scale = Some(ShipScale::read(layers));
     }
+    data.factory_speed = factory_speed(layers, data.category_mask);
     if let Some(group_key) = data.naming_group.as_deref() {
         let groups = cached_ship_naming_groups(layers);
         if let Some(loc_key) = groups.get(&group_key.to_ascii_lowercase()) {
@@ -1665,6 +1739,7 @@ fn made(
     )
 }
 
+#[derive(Clone, Copy)]
 struct SubunitInputs<'a> {
     definition: &'a VariantDefinitionRow,
     design_state: Option<&'a VariantDesignState>,
@@ -1685,23 +1760,7 @@ fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &Resol
         fuel_factor: row.design.fuel_factor,
     });
     let state = design_state.filter(|state| !state.stat_cache.is_empty());
-    let equipment = |state: &VariantDesignState, index: usize| {
-        state
-            .mission_stats
-            .iter()
-            .find(|mission| mission.mask == 0)
-            .and_then(|mission| mission.stats.iter().find(|entry| entry.index as usize == index))
-            .or_else(|| state.stat_cache.iter().find(|entry| entry.index as usize == index))
-            .map_or(0, |entry| entry.value)
-    };
-    let mut composed: BTreeMap<usize, i64> = state.map_or_else(BTreeMap::new, |state| (0..stat_metadata().len()).map(|index| (index, designer_rules::designer_stat(subunit, index, equipment(state, index)))).collect());
-    for (lane, &index) in VariantStatsRow::LANE_STATS.iter().enumerate() {
-        let overridden = state.and_then(|state| state.mission_stats.iter().find(|mission| mission.mask == 0)).and_then(|mission| mission.stats.iter().find(|entry| entry.index == index)).map(|entry| entry.value);
-        match lanes.and_then(|lanes| lanes[lane]).map(|value| overridden.unwrap_or(value)) {
-            Some(value) => composed.insert(index as usize, designer_rules::designer_stat(subunit, index as usize, value)),
-            None => composed.remove(&(index as usize)),
-        };
-    }
+    let composed: BTreeMap<usize, i64> = equipment_values(state, lanes).into_iter().map(|(index, value)| (index, designer_rules::designer_stat(subunit, index, value))).collect();
     if kind == DesignerKind::Plane {
         let supply = || {
             let need_factor = defines::for_layers(layers).ok()?.fixed5("NAir", "SUPPLY_NEED_FACTOR").ok()?;
@@ -1725,6 +1784,55 @@ fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &Resol
         supply_consumption: Some(designer_rules::designer_stat(subunit, designer_rules::SUPPLY_CONSUMPTION, equipment(state, designer_rules::SUPPLY_CONSUMPTION))),
         composed,
     })
+}
+
+fn equipment_of(state: &VariantDesignState, index: usize) -> i64 {
+    state
+        .mission_stats
+        .iter()
+        .find(|mission| mission.mask == 0)
+        .and_then(|mission| mission.stats.iter().find(|entry| entry.index as usize == index))
+        .or_else(|| state.stat_cache.iter().find(|entry| entry.index as usize == index))
+        .map_or(0, |entry| entry.value)
+}
+
+fn equipment_values(state: Option<&VariantDesignState>, lanes: Option<[Option<i64>; 10]>) -> BTreeMap<usize, i64> {
+    let mut values: BTreeMap<usize, i64> = state.map_or_else(BTreeMap::new, |state| (0..stat_metadata().len()).map(|index| (index, equipment_of(state, index))).collect());
+    for (lane, &index) in VariantStatsRow::LANE_STATS.iter().enumerate() {
+        let overridden = state.and_then(|state| state.mission_stats.iter().find(|mission| mission.mask == 0)).and_then(|mission| mission.stats.iter().find(|entry| entry.index == index)).map(|entry| entry.value);
+        match lanes.and_then(|lanes| lanes[lane]).map(|value| overridden.unwrap_or(value)) {
+            Some(value) => values.insert(index as usize, value),
+            None => values.remove(&(index as usize)),
+        };
+    }
+    values
+}
+
+fn subunit_part(inputs: &SubunitInputs<'_>, bonuses: Result<&[replay_data::rows::CountryUnitBonusRow], String>) -> Option<Result<SubunitPart, String>> {
+    let Some(chosen) = designer_subunit(inputs) else {
+        return Some(Err("the sub-unit the design fits, which the recorded sub-units cannot decide at this hour".to_owned()));
+    };
+    let row = chosen?;
+    let state = inputs.design_state.filter(|state| !state.stat_cache.is_empty());
+    let Some(key) = spell(inputs.lexical, row.token) else {
+        return Some(Err(format!("the sub-unit the design fits, whose token {} has no recorded spelling", row.token)));
+    };
+    let creator = inputs.definition.creator_link;
+    let bonuses = bonuses.map(|rows| {
+        rows.iter()
+            .filter(|bonus| bonus.country == creator)
+            .map(|bonus| (bonus_name(bonus, inputs.lexical), unit_bonus_parts(bonus, row.token, &row.design.categories)))
+            .collect()
+    });
+    let support = category_mask("support").unwrap_or(0);
+    Some(Ok(SubunitPart {
+        key,
+        stats: row.design.stats.clone(),
+        support: row.design.types & support != 0,
+        fuel_factor: row.design.fuel_factor,
+        equipment: equipment_values(state, inputs.lanes),
+        bonuses,
+    }))
 }
 
 fn designer_subunit<'a>(inputs: &SubunitInputs<'a>) -> Option<Option<&'a SubunitDesignRow>> {
@@ -2096,6 +2204,8 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         compared: None,
         sources: Err("The design's stat sources have not been worked out".to_owned()),
         ship_scale: None,
+        factory_speed: Err("The factory speed defines have not been read".to_owned()),
+        subunit: None,
     }
 }
 
@@ -2563,16 +2673,16 @@ fn configure_main_window(
             "production_value",
             format_production_cost(data.kind, data.build_cost, localisation),
         );
-        if data.build_cost.is_none()
-            && let Some(cost_el) = find_direct(root, "production_value")
-        {
-            tooltips.insert(
-                cost_el.path.clone(),
+        if let Some(cost_el) = find_direct(root, "production_value") {
+            let tooltip = if data.build_cost.is_none() {
                 GameWindowTooltip { title: loc_or(localisation, "STAT_COMMON_BUILD_COST_IC")
                         .trim_end_matches(':')
                         .trim()
-                        .to_owned(), body: None, detail: None, missing: vec![data.stats.missing_reason()] },
-            );
+                        .to_owned(), body: None, detail: None, missing: vec![data.stats.missing_reason()] }
+            } else {
+                production_cost_tooltip(data, localisation)
+            };
+            tooltips.insert(cost_el.path.clone(), tooltip);
         }
 
         set_text_by_name(instance, root, "equipments/name", display_name);
@@ -3725,6 +3835,17 @@ fn source_name(name: &SourceName, data: &EquipmentDesignData, localisation: &Loc
             let prefix = if c_string(prefix).is_empty() { String::new() } else { text(prefix) };
             Ok(format!("{prefix}{}", text(name)))
         }
+        SourceName::Idea(Ok(IdeaText::Key(key))) => {
+            let text = game_text(localisation, key);
+            if text.contains('[') {
+                Err(format!("the idea {key}, whose name the game writes through scripted text"))
+            } else {
+                Ok(text)
+            }
+        }
+        SourceName::Idea(Ok(IdeaText::Generated(name))) => Ok(name.clone()),
+        SourceName::Idea(Err(why)) => Err(why.clone()),
+        SourceName::Trait(name) => Ok(String::from_utf8_lossy(c_string(name)).into_owned()),
         SourceName::Team => match &data.mio {
             RecordedMio::Resolved(mio) => Ok(loc_or(localisation, &mio.name)),
             RecordedMio::None => Ok(game_text(localisation, "INDUSTRIAL_ORG_DESIGN_TEAM")),
@@ -3744,7 +3865,50 @@ fn warn_once(warnings: &mut Vec<String>, warning: String) {
     }
 }
 
-fn stat_breakdown(data: &EquipmentDesignData, index: usize, localisation: &Localisation, warnings: &mut Vec<String>) -> String {
+fn production_cost_tooltip(data: &EquipmentDesignData, localisation: &Localisation) -> GameWindowTooltip {
+    let mut missing = Vec::new();
+    let breakdown = stat_breakdown(data, content_reader_script::equipment_stats::BUILD_COST_IC_STAT, false, localisation, &mut missing);
+    GameWindowTooltip {
+        title: loc_or(localisation, "EQUIPMENT_DESIGNER_PRODUCTION_COST_DESC"),
+        body: (!breakdown.is_empty()).then(|| format!("\n{breakdown}")),
+        detail: None,
+        missing,
+    }
+}
+
+fn subunit_lines(data: &EquipmentDesignData, index: usize, parts: &[content_reader_key_names::equipment::StatContribution], localisation: &Localisation, warnings: &mut Vec<String>) -> Vec<Result<(String, i64), String>> {
+    let part = match &data.subunit {
+        None => return Vec::new(),
+        Some(Err(why)) => return vec![Err(why.clone())],
+        Some(Ok(part)) => part,
+    };
+    let Some(shown) = part.stat(index, None) else {
+        return vec![Err(format!("the sub-unit {}'s part, whose equipment value is missing at this hour", part.key))];
+    };
+    let own = content_reader_key_names::equipment::finished_stat(index, parts);
+    let mut lines = vec![Ok((edit::full_name(localisation, &data.tag, &part.key), shown.wrapping_sub(own)))];
+    match &part.bonuses {
+        Err(why) => lines.push(Err(why.clone())),
+        Ok(bonuses) => {
+            for (name, added) in bonuses {
+                let value = part.stat(index, Some(added)).unwrap_or(shown).wrapping_sub(shown);
+                lines.push(match name {
+                    BonusName::Key(key) => Ok((game_text(localisation, key), value)),
+                    BonusName::Empty => Ok((String::new(), value)),
+                    BonusName::Unknown(why) if value != 0 => Err(why.clone()),
+                    BonusName::Unknown(_) => Ok((String::new(), 0)),
+                });
+            }
+        }
+    }
+    warn_once(
+        warnings,
+        "The stat hovers leave out each technology's sub-unit line: the window takes no technology's sub-unit bonus from the recorded mod stack.".to_owned(),
+    );
+    lines
+}
+
+fn stat_breakdown(data: &EquipmentDesignData, index: usize, with_subunit: bool, localisation: &Localisation, warnings: &mut Vec<String>) -> String {
     let sources = match &data.sources {
         Ok(sources) => sources,
         Err(why) => {
@@ -3753,12 +3917,6 @@ fn stat_breakdown(data: &EquipmentDesignData, index: usize, localisation: &Local
         }
     };
     let (Some(sources), Some(&(_, label, positive))) = (sources.get(index), stat_metadata().get(index)) else { return String::new() };
-    if !matches!(data.kind, DesignerKind::Upgrade(_)) {
-        warn_once(
-            warnings,
-            "The stat hovers leave out the game's lines for the sub-unit the design fits, the country's sub-unit bonuses and each technology's sub-unit bonus, which the window does not work out.".to_owned(),
-        );
-    }
     let scale = match &data.ship_scale {
         None => None,
         Some(Ok(scale)) => Some(*scale),
@@ -3783,8 +3941,22 @@ fn stat_breakdown(data: &EquipmentDesignData, index: usize, localisation: &Local
             (name, part.clone())
         })
         .collect();
+    let parts: Vec<_> = sources.iter().map(|(_, part)| part.clone()).collect();
+    let mut after = Vec::new();
+    if with_subunit && !matches!(data.kind, DesignerKind::Upgrade(_)) {
+        for line in subunit_lines(data, index, &parts, localisation, warnings) {
+            match line {
+                Ok(line) => after.push(line),
+                Err(why) => {
+                    let held = format!("\u{0}{}", unnamed.len() + sources.len());
+                    unnamed.insert(held.clone(), why);
+                    after.push((held, 1));
+                }
+            }
+        }
+    }
     let mut text = String::new();
-    for (name, value) in content_reader_key_names::equipment::ranked_sources(index, positive, named) {
+    for (name, value) in content_reader_key_names::equipment::ranked_lines(index, positive, named, after) {
         if let Some(why) = unnamed.get(&name) {
             warn_once(warnings, format!("The hover of {label} leaves out a line of the game's breakdown: {why}"));
             continue;
@@ -3798,6 +3970,35 @@ fn stat_breakdown(data: &EquipmentDesignData, index: usize, localisation: &Local
         text.push_str(&format!("{name}: {diff}\n"));
     }
     text
+}
+
+fn factory_speed(layers: &ResolvedLayers, categories: u64) -> Result<i64, String> {
+    let name = if categories & engine_executable::native_values::equipment_type::SHIP_MASK != 0 { "BASE_FACTORY_SPEED_NAV" } else { "BASE_FACTORY_SPEED_MIL" };
+    defines::for_layers(layers)
+        .map_err(|error| error.to_string())
+        .and_then(|defines| defines.fixed5("NProduction", name).map_err(|error| error.to_string()))
+        .map_err(|why| format!("NProduction {name}: {why}"))
+}
+
+fn stat_header(data: &EquipmentDesignData, stat: Option<usize>, label_key: &str, full_label: &str, localisation: &Localisation, warnings: &mut Vec<String>) -> (String, String, bool) {
+    use engine_executable::native_values::equipment_type::{PLANE_MASK, TRAIN_MASK};
+    let only = |key: String| (loc_opt(localisation, &key).unwrap_or_default(), String::new(), true);
+    if stat.is_some() && stat == stat_index(b"maximum_speed") && data.category_mask & PLANE_MASK != 0 {
+        return only(format!("{label_key}_AIR_DESC"));
+    }
+    if stat.is_some() && stat == stat_index(b"armor_value") && data.category_mask & TRAIN_MASK != 0 {
+        return only(format!("{label_key}_TRAIN_DESC"));
+    }
+    if stat == Some(content_reader_script::equipment_stats::BUILD_COST_IC_STAT) {
+        let key = format!("{label_key}_DESC");
+        let speed = data.factory_speed.clone().unwrap_or_else(|why| {
+            warn_once(warnings, format!("The production cost's description shows its factory speed as zero: {why}"));
+            0
+        });
+        let text = localisation.localise_with_fallbacks(key.as_bytes(), &[("SPEED", Argument::Fixed5(speed))]).0.unwrap_or_default();
+        return (text, String::new(), true);
+    }
+    (format!("{COLOR}Y{}{COLOR}!", full_label.replacen(':', "", 1)), loc_opt(localisation, &format!("{label_key}_DESC")).unwrap_or_default(), false)
 }
 
 fn compose_stat_grid(
@@ -3889,19 +4090,14 @@ fn compose_stat_grid(
             set_text_by_name(instance, stat_root, value_child, shown_value);
         })?;
         let mut overrides = BTreeMap::new();
-        let mut breakdown = line.stat.map(|index| stat_breakdown(data, index, localisation, &mut plan.warnings)).unwrap_or_default();
+        let mut breakdown = line.stat.map(|index| stat_breakdown(data, index, true, localisation, &mut plan.warnings)).unwrap_or_default();
         if let Some(change) = &line.change {
             ensure_trailing_newlines(&mut breakdown, 2);
             breakdown.push_str(change);
         }
-        let plane_speed = data.kind == DesignerKind::Plane && line.stat.is_some() && line.stat == stat_index(b"maximum_speed");
-        let (title, mut body) = if plane_speed {
-            (loc_opt(localisation, "STAT_COMMON_MAXIMUM_SPEED_AIR_DESC").unwrap_or_default(), String::new())
-        } else {
-            (format!("{COLOR}Y{}{COLOR}!", full_label.replacen(':', "", 1)), loc_opt(localisation, &format!("{}_DESC", line.label_key)).unwrap_or_default())
-        };
+        let (title, mut body, only) = stat_header(data, line.stat, line.label_key, &full_label, localisation, &mut plan.warnings);
         if !breakdown.is_empty() {
-            body.push_str(if plane_speed { "\n" } else { "\n\n" });
+            body.push_str(if only { "\n" } else { "\n\n" });
             body.push_str(&breakdown);
         }
         let tooltip = GameWindowTooltip {
@@ -3984,6 +4180,7 @@ fn recorded_fit(modules: &RecordedModules) -> BTreeMap<String, String> {
 
 struct EditInputs<'a> {
     frame: &'a DecodedFrame,
+    definitions: Option<&'a dataset::definitions::Definitions>,
     definition: &'a VariantDefinitionRow,
     design_state: Option<&'a VariantDesignState>,
     lexical: &'a [LexicalTokenRow],
@@ -4076,9 +4273,17 @@ fn unlocked_modules(inputs: &EditInputs<'_>) -> Result<Vec<String>, String> {
 enum SourceName {
     Content(String),
     Named { name: Vec<u8>, prefix: Vec<u8> },
+    Idea(Result<IdeaText, String>),
+    Trait(Vec<u8>),
     Team,
     Reliability,
     Unnamed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum IdeaText {
+    Key(String),
+    Generated(String),
 }
 
 #[derive(Clone, Debug)]
@@ -4155,15 +4360,15 @@ fn design_inputs(data: &EquipmentDesignData, editing: &Editing, inputs: &EditInp
     if !state.bonus_sources.is_empty() || !state.named_sources.is_empty() {
         let snapshots = frame.complete::<tables::VariantBonusSnapshots>().map_err(|error| format!("The design's bonuses are missing at this hour: {error}"))?;
         for id in state.bonus_sources.iter().chain(&state.named_sources) {
-            let source = &snapshots.iter().find(|row| row.id == *id).ok_or_else(|| format!("The design's bonus {id} is missing"))?.source;
+            let row = snapshots.iter().find(|row| row.id == *id).ok_or_else(|| format!("The design's bonus {id} is missing"))?;
+            let source = &row.source;
             bonuses.push(source.stats.iter().map(|entry| (entry.index as usize, entry.value)).collect());
-            names.push(match (&source.named, &source.idea) {
-                (Some(named), _) => SourceName::Named { name: named.name.clone(), prefix: named.description.clone() },
-                (None, Some(idea)) => SourceName::Unnamed(format!(
-                    "the idea {}, whose shown name the game takes from the idea's own name or the country's name and ideology",
-                    String::from_utf8_lossy(c_string(idea))
-                )),
-                (None, None) => SourceName::Unnamed("a trait's equipment bonus, whose name the recording does not hold".to_owned()),
+            names.push(match (&source.named, &source.idea, &row.trait_name) {
+                (Some(named), _, _) => SourceName::Named { name: named.name.clone(), prefix: named.description.clone() },
+                (None, Some(idea), _) => SourceName::Idea(idea_name(&String::from_utf8_lossy(c_string(idea)), inputs)),
+                (None, None, Recorded::Value(Some(name))) => SourceName::Trait(name.clone()),
+                (None, None, Recorded::Value(None)) => SourceName::Unnamed("an equipment bonus with neither an idea nor a trait's name".to_owned()),
+                (None, None, Recorded::NotRecorded) => SourceName::Unnamed("a trait's equipment bonus, whose name the recording does not hold".to_owned()),
             });
         }
     }
@@ -4178,6 +4383,36 @@ fn design_inputs(data: &EquipmentDesignData, editing: &Editing, inputs: &EditInp
     assigned.sort_by_key(|(slot, _)| token(slot).unwrap_or(u32::MAX));
     let modules: Vec<String> = assigned.iter().map(|(_, module)| module.clone()).collect();
     Ok(DesignInputs { bonuses, names, organisation, upgrades, slots, modules })
+}
+
+fn idea_name(token: &str, inputs: &EditInputs<'_>) -> Result<IdeaText, String> {
+    use dataset::definitions::{IdeaName, IdeaNameQuery};
+    let definitions = inputs.definitions.ok_or_else(|| format!("the idea {token}, whose name the game takes from the recorded ideas, which this window has not opened"))?;
+    let frame = inputs.frame;
+    let links = frame.complete::<tables::CountryLinks>().map_err(|why| format!("the idea {token}, named for the design's country, whose links are missing at this hour ({why})"))?;
+    let slot = link_slot(links, inputs.definition.creator_link).ok_or_else(|| format!("the idea {token}, named for the design's country, which no country link holds"))?;
+    let countries = frame.complete::<tables::Countries>().map_err(|why| format!("the idea {token}, named for the design's country, which is missing at this hour ({why})"))?;
+    let country = countries.iter().find(|row| row.canonical_slot == slot).ok_or_else(|| format!("the idea {token}, named for the design's country, which is missing at this hour"))?;
+    let tag = std::str::from_utf8(c_string(&country.tag)).map_err(|_| format!("the idea {token}, named for a country whose tag is not text"))?;
+    let appearance = frame.complete::<tables::CountryAppearance>().ok().and_then(|rows| rows.iter().find(|row| row.country == country.id));
+    let naming = dashboard_text::identity::NamingCountry::read_with_appearance(frame, country, appearance);
+    let look = naming.look.as_ref().ok_or_else(|| format!("the idea {token}, named for {tag}, whose name and cosmetic tags are missing at this hour"))?;
+    let original = look.original_or_own_tag.as_deref().map_err(|why| format!("the idea {token}, named for {tag}, whose original tag is unknown ({why})"))?;
+    let query = IdeaNameQuery {
+        token,
+        tag,
+        slot,
+        cosmetic_tag: &look.cosmetic_tag,
+        name_tag: &look.name_tag,
+        original_or_own_tag: original,
+        civil_war: look.civil_war.as_ref().ok().copied(),
+    };
+    match definitions.idea_name(query) {
+        Ok(Some(IdeaName::Key(key))) => Ok(IdeaText::Key(key)),
+        Ok(Some(IdeaName::Generated(name))) => Ok(IdeaText::Generated(name)),
+        Ok(None) => Ok(IdeaText::Key(token.to_owned())),
+        Err(why) => Err(format!("the idea {token}: {why}")),
+    }
 }
 
 fn stat_sources(design: &DesignInputs, inputs: &EditInputs<'_>) -> Result<StatSources, String> {
@@ -4223,7 +4458,7 @@ fn stat_sources(design: &DesignInputs, inputs: &EditInputs<'_>) -> Result<StatSo
 }
 
 fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, design: &DesignInputs, inputs: &EditInputs<'_>) -> Result<(), String> {
-    let EditInputs { frame, definition, design_state, lexical, equipment, equipment_db, layers, dlc_mask } = *inputs;
+    let EditInputs { frame, definition, design_state, lexical, equipment, equipment_db, layers, dlc_mask, .. } = *inputs;
     let state = design_state.ok_or("The design's state is missing, so a changed design cannot be worked out")?;
     let DesignInputs { bonuses, organisation, upgrades, slots: modules, modules: names, .. } = design;
     let plane_mask = engine_executable::native_values::equipment_type::PLANE_MASK;
@@ -4287,7 +4522,7 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, design: &Design
             }
         }
     }
-    if matches!(data.kind, DesignerKind::Tank | DesignerKind::Plane) {
+    if data.kind.is_modular() {
         let definition = &VariantDefinitionRow { classifier_flags: data.category_mask, ..definition.clone() };
         let mut edited = state.clone();
         edited.stat_cache = stats.iter().enumerate().map(|(index, &value)| game_base::equipment::VariantStatEntry { index: index as u32, value }).collect();
@@ -4309,14 +4544,21 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, design: &Design
             .enumerate()
             .map(|(at, (slot, module))| VariantModuleRow { variant: definition.id, source_ordinal: at as u32, slot: token(slot).unwrap_or(0), definition_token: token(module).unwrap_or(0), definition_active: 1 })
             .collect();
-        data.figures = match frame.complete::<tables::SubunitDesigns>() {
-            Ok(designs) => subunit_figures(
-                data.kind,
-                SubunitInputs { definition, design_state: Some(&edited), designs, modules: &rows, lexical, equipment_db, lanes: Some(VariantStatsRow::LANE_STATS.map(|index| Some(stats[index as usize]))) },
-                layers,
-            ),
-            Err(_) => None,
-        };
+        match frame.complete::<tables::SubunitDesigns>() {
+            Ok(designs) => {
+                let subunits = SubunitInputs { definition, design_state: Some(&edited), designs, modules: &rows, lexical, equipment_db, lanes: Some(VariantStatsRow::LANE_STATS.map(|index| Some(stats[index as usize]))) };
+                if sub_unit {
+                    data.figures = subunit_figures(data.kind, subunits, layers);
+                }
+                data.subunit = subunit_part(&subunits, frame.complete::<tables::CountryUnitBonuses>().map_err(|why| format!("the country's sub-unit bonuses, missing at this hour ({why})")));
+            }
+            Err(why) => {
+                if sub_unit {
+                    data.figures = None;
+                }
+                data.subunit = Some(Err(format!("the sub-unit the design fits, from sub-units missing at this hour ({why})")));
+            }
+        }
     }
     Ok(())
 }
