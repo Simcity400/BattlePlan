@@ -634,23 +634,66 @@ impl Kept {
         let mut held = lock(&set.made);
         let view = match &held.built {
             Some((stamp, view)) if *stamp == held.stamp => view.clone(),
-            _ => match catch_unwind(AssertUnwindSafe(|| {
-                let from = (mirror, self.kinds.as_slice(), self.gap || mirror.in_gap());
-                if let (Some(source), Some(hour), false) = (&self.exact, mirror.head(), from.2) {
-                    held.make_from(table, set.columns, from, order, made, |held, previous, since, order| {
-                        held.spares.clear();
-                        let why = since.err().unwrap_or(if previous.is_some() { Whole::Cost } else { Whole::First });
-                        drop(previous);
-                        let (view, built) = source.decoded(hour, set.columns, None, order);
-                        (view, built, Make::Whole(why))
-                    })
-                } else {
-                    held.make(table, set.columns, from, order, made)
+            _ => {
+                let mut reused: Option<(SharedView, usize, bool)> = None;
+                if self.exact.is_none()
+                    && !held.told
+                    && !self.gap
+                    && !mirror.in_gap()
+                    && (held.built.is_none() || matches!(held.touched, Err(Whole::First | Whole::Reset)))
+                {
+                    let want_bits = set.columns.count_ones();
+                    for (idx, other) in self.views.iter().enumerate() {
+                        if idx == at
+                            || other.columns.count_ones() <= want_bits
+                            || (other.columns & set.columns) != set.columns
+                        {
+                            continue;
+                        }
+                        if let Ok(other_held) = other.made.try_lock()
+                            && other_held.built_failure.is_none()
+                            && let Some((other_stamp, other_view)) = &other_held.built
+                            && *other_stamp == other_held.stamp
+                            && holds_rows(other_view)
+                        {
+                            reused = Some((
+                                held_fields(other_view.clone(), set.columns, self.kinds.len()),
+                                other_held.rows,
+                                other_held.untold,
+                            ));
+                            break;
+                        }
+                    }
                 }
-            })) {
-                Ok(view) => view,
-                Err(payload) => held.failed_make(table, &*payload),
-            },
+                if let Some((projected, rows_count, untold)) = reused {
+                    held.spares.clear();
+                    held.touched = Ok(Touched::default());
+                    held.rows = rows_count;
+                    held.bound = if held.whole_read { held.costs.bound(rows_count) } else { usize::MAX };
+                    held.untold = untold;
+                    held.built_failure = None;
+                    held.built = Some((held.stamp, projected.clone()));
+                    projected
+                } else {
+                    match catch_unwind(AssertUnwindSafe(|| {
+                        let from = (mirror, self.kinds.as_slice(), self.gap || mirror.in_gap());
+                        if let (Some(source), Some(hour), false) = (&self.exact, mirror.head(), from.2) {
+                            held.make_from(table, set.columns, from, order, made, |held, previous, since, order| {
+                                held.spares.clear();
+                                let why = since.err().unwrap_or(if previous.is_some() { Whole::Cost } else { Whole::First });
+                                drop(previous);
+                                let (view, built) = source.decoded(hour, set.columns, None, order);
+                                (view, built, Make::Whole(why))
+                            })
+                        } else {
+                            held.make(table, set.columns, from, order, made)
+                        }
+                    })) {
+                        Ok(view) => view,
+                        Err(payload) => held.failed_make(table, &*payload),
+                    }
+                }
+            }
         };
         let failure = held.built_failure.clone();
         let sampled = if matches!(view.held(), TableView::Complete(_)) && !self.gap && !mirror.in_gap() { mirror.sampled() } else { None };
@@ -1260,7 +1303,7 @@ impl Store {
                 }
             }
         }
-        wanted.sort_by_key(|&(order, _, _, cost)| (std::cmp::Reverse(cost), order));
+        wanted.sort_by_key(|&(order, _, columns, cost)| (std::cmp::Reverse(cost), std::cmp::Reverse(columns.count_ones()), order));
         let (mut queue, mut waiting, mut left) = (Vec::with_capacity(wanted.len()), Vec::new(), vec![0_usize; readers.len()]);
         for (_, table, columns, _) in wanted {
             let from = waiting.len();

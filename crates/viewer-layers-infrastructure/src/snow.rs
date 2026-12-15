@@ -616,7 +616,9 @@ impl Layer for Snow {
         if let Some(jobs) = &self.jobs {
             let _ = jobs.send(Job::Reset { epoch: self.epoch, table, columns, stamp: None });
         }
-        (self.shown, self.reset, self.owed, self.parting) = (None, true, Changed::Unknown, None);
+        if self.shown.is_none() {
+            (self.reset, self.owed, self.parting) = (true, Changed::Unknown, None);
+        }
         self.exchange(true);
         Ok(())
     }

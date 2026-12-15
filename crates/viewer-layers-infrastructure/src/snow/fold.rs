@@ -123,14 +123,14 @@ impl Fold {
             && self.built.as_ref().is_some_and(|built| built.unknown.len() == self.unknown.len() && built.province_snow.len() == self.provinces.len() && built.post_factors.as_ref().is_some_and(|factors| factors.len() == self.factors.len()));
         let (texels, unknown, province_snow, post_factors) = match &self.built {
             Some(built) if edited => (
-                built.texels.try_edited(self.changed_cells.iter().flat_map(|&cell| (0..4).map(move |channel| (cell as usize * 4 + channel, cells[cell as usize][channel]))))?,
-                built.unknown.try_edited(self.changed_cells.iter().map(|&cell| (cell as usize, self.unknown[cell as usize])))?,
+                built.texels.try_edited_quads(&self.changed_cells, cells)?,
+                built.unknown.try_edited_cells_from_slice(&self.changed_cells, &self.unknown)?,
                 built.province_snow.try_edited(self.changed_provinces.iter().map(|&id| (id as usize, self.snow(id))))?,
                 built.post_factors.as_ref().map(|factors| factors.try_edited(self.changed_volumes.iter().map(|&volume| Ok((volume as usize, self.factors[volume as usize]))))).transpose()?,
             ),
             _ => (
-                map_display_data::Paged::try_from_vec(self.texels.iter().flatten().copied().collect())?,
-                map_display_data::Paged::try_from_vec(self.unknown.clone())?,
+                map_display_data::Paged::try_from_slice(bytemuck::cast_slice::<[u8; 4], u8>(&self.texels))?,
+                map_display_data::Paged::try_from_slice(&self.unknown)?,
                 map_display_data::Paged::try_from_vec(self.provinces.iter().map(|province| province.and_then(|province| province.snow)).collect())?,
                 Some(map_snow::winter::SnowFactors::try_from_iter(self.factors.len(), self.factors.iter().copied())?),
             ),
@@ -469,7 +469,7 @@ impl Fold {
                 cells.push(cell);
                 Ok(())
             });
-            let workers = std::thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(2).clamp(2, 4);
+            let workers = std::thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(2).clamp(2, 8);
             let chunk = cells.len().div_ceil(workers);
             let content = &*self.content;
             let provinces = &self.provinces;

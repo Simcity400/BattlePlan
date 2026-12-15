@@ -141,6 +141,10 @@ impl Build for Flights {
         &[TableId::VariantDefinitions]
     }
 
+    fn lagging(&self) -> bool {
+        true
+    }
+
     fn hourly(&self) -> bool {
         true
     }

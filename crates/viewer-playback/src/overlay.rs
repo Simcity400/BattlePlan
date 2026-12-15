@@ -232,6 +232,7 @@ const NAVAL_DEFERRED_BY_KEY: &[TableId] = &[
     TableId::NavalBases,
     TableId::NavalRepairBases,
     TableId::NavalRepairQueue,
+    TableId::NavalCombats,
     TableId::NavalCombatDetails,
     TableId::NavalCombatShips,
     TableId::NavalCombatTransfers,
@@ -1057,14 +1058,19 @@ impl Overlay {
         store.use_columns(TableId::VariantDefinitions);
         let initial_learned = overlay_learned();
         let initial_wide = false;
-        let mut initial_declared = declared_for(Shown::EVERY, false, false, false, Kinds::default());
+        let (initial_shown, initial_by_key) = self.ask.as_ref().map_or((Shown::EVERY, false), |ask| {
+            let need = ask.need(&self.content.counters.defines);
+            (need.shown, need.by_key)
+        });
+        let initial_tooltips = initial_shown.units || initial_shown.bases;
+        let mut initial_declared = declared_for(initial_shown, initial_by_key, false, false, Kinds::default());
         initial_declared.extend(initial_learned.iter().copied());
         initial_declared.sort_unstable_by_key(|table| table.index());
         initial_declared.dedup();
         let initial_needs: Vec<RowNeed> = initial_declared
             .iter()
             .copied()
-            .map(|table| overlay_need(table, initial_wide, true))
+            .map(|table| overlay_need(table, initial_wide, initial_tooltips))
             .collect();
         let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
         rows.set_lagging(true);
@@ -1075,9 +1081,9 @@ impl Overlay {
             declared: initial_declared,
             learned: initial_learned,
             weather_wide: initial_wide,
-            weather_tooltips: true,
-            shown: Shown::EVERY,
-            by_key: false,
+            weather_tooltips: initial_tooltips,
+            shown: initial_shown,
+            by_key: initial_by_key,
             left_radar: false,
             operatives: false,
             declared_left_out: Kinds::default(),

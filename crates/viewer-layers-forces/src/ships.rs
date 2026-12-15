@@ -729,6 +729,7 @@ impl Ships {
     pub fn set_views(&self, store: &views::Store) {
         store.use_columns(TableId::VariantDefinitions);
         let reader = store.reader("ship_rosters", &[]);
+        reader.set_lagging(true);
         let mut asked = self.rosters.shared.lock();
         asked.views = Some(Arc::new(reader));
         asked.declare();

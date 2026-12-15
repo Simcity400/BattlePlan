@@ -4900,6 +4900,8 @@ impl Viewer {
                     && !withdrawn
                     && self.rendered.is_none()
                     && !self.playing
+                    && !self.scrubbing
+                    && !matches!(at, crate::playhead_host::Head::Sample(_, true))
                     && (self.overlay_frame.is_none()
                         || (side.has_campaign_scripts()
                             && !side.scripts_overlay_matches(self.overlay_tables.as_deref())))

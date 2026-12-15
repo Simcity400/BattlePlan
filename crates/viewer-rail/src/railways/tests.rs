@@ -38,7 +38,7 @@ fn geography() -> RailGeometry {
         ports: BTreeMap::new(),
         river_points: BTreeMap::new(),
         last: Mutex::new(None),
-        crossings_cache: RwLock::new(HashMap::new()),
+        crossings_cache: new_crossings_cache(),
         boundaries: BTreeMap::from([
             (
                 (1, 2),
@@ -385,7 +385,7 @@ fn wide() -> RailGeometry {
             ((2, 6), boundary([16, 14], BridgeKind::None)),
         ]),
         last: Mutex::new(None),
-        crossings_cache: RwLock::new(HashMap::new()),
+        crossings_cache: new_crossings_cache(),
     }
 }
 

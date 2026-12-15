@@ -33,6 +33,7 @@ pub type Seen = (Choice, Option<Arc<Vision>>);
 pub trait Build: Send + Sync + 'static {
     type Product: Send + Sync + 'static;
     fn exact_columns(&self) -> &[TableId] { &[] }
+    fn lagging(&self) -> bool { false }
     fn row_tables(&self, _view: &crate::layers::View) -> Vec<TableId> { Vec::new() }
     fn hold_picture(&self) -> bool { false }
     fn tables(&self) -> Option<Tables>;
@@ -144,6 +145,7 @@ fn add(sums: &mut Vec<(&'static str, u64)>, name: &'static str, value: u64) {
 
 struct State<P> {
     name: &'static str,
+    lagging: bool,
     source: Option<(RowsFrom, Recording)>,
     seen: Option<Seen>,
     generation: u64,
@@ -198,9 +200,11 @@ pub struct Rebuilt<P> {
 
 impl<P: Send + Sync + 'static> Rebuilt<P> {
     pub fn new<B: Build<Product = P>>(name: &'static str, build: Arc<B>, tables: &[TableId], timed: bool) -> io::Result<Self> {
+        let lagging = build.lagging();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 name,
+                lagging,
                 source: None,
                 seen: None,
                 generation: 0,
@@ -264,7 +268,11 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
         let mut state = self.shared.lock();
         let needs: Vec<Need> = state.tables.iter().copied().map(Need::every).collect();
         if state.refused.is_none() {
-            state.reader = Some(Arc::new(store.reader(self.name, &needs)));
+            let reader = store.reader(self.name, &needs);
+            if state.lagging {
+                reader.set_lagging(true);
+            }
+            state.reader = Some(Arc::new(reader));
             state.awaiting = state.tables.clone();
         }
         state.views = Some(store.handle());
@@ -540,7 +548,11 @@ fn row_reader<P>(state: &mut State<P>, built: &Condvar) -> Option<Arc<views::Rea
     if state.reader.is_none() {
         let store = state.views.as_ref()?;
         let needs: Vec<Need> = state.tables.iter().copied().map(Need::every).collect();
-        state.reader = Some(Arc::new(store.reader(state.name, &needs)));
+        let reader = store.reader(state.name, &needs);
+        if state.lagging {
+            reader.set_lagging(true);
+        }
+        state.reader = Some(Arc::new(reader));
         state.awaiting = state.tables.clone();
         built.notify_all();
     }
