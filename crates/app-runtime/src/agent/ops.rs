@@ -794,9 +794,8 @@ impl Operator<'_> {
 
     fn tooltip(&self) -> Value {
         let shell = self.frames.view();
-        let tips = shell.dashboard.tooltips();
-        let Some((_, tip)) = tips.first() else { return Value::Null };
-        let rows: Vec<Value> = tip.lines().into_iter().map(|row| json!({ "label": row.label, "value": row.value.printed().0 })).collect();
+        let Some((tip, lines)) = shell.hover_lines() else { return Value::Null };
+        let rows: Vec<Value> = lines.into_iter().map(|row| json!({ "label": row.label, "value": row.value.printed().0 })).collect();
         json!({ "title": tip.title, "at": tip.hour.map(data::time), "rows": rows })
     }
 

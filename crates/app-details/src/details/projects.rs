@@ -111,7 +111,7 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
 }
 
 fn dash(reason: &str) -> TipValue {
-    crate::missing::met("Special Project", reason, None);
+    widget_data::missing::met(reason, None, None);
     TipValue::NotRecorded
 }
 

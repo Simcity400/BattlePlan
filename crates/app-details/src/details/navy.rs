@@ -75,15 +75,23 @@ pub fn switch(value: &Value) -> TipValue {
         Value::Zero => TipValue::Text(OFF.to_owned()),
         Value::Known(known) if known.get().is_zero() => TipValue::Text(OFF.to_owned()),
         Value::Known(_) => TipValue::Text(ON.to_owned()),
-        _ => TipValue::NotRecorded,
+        other => unread(other.reason()),
     }
 }
 
 pub fn text(value: Option<&TextValue>) -> TipValue {
     match value {
         Some(TextValue::Known(text) | TextValue::Partial { text, .. }) => TipValue::Text(text.as_str().to_owned()),
-        _ => TipValue::NotRecorded,
+        Some(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why)) => unread(Some(why)),
+        None => TipValue::NotRecorded,
     }
+}
+
+fn unread(why: Option<&widget_data::Reason>) -> TipValue {
+    if let Some(why) = why {
+        widget_data::missing::met_reason(why, None);
+    }
+    TipValue::NotRecorded
 }
 
 fn written(value: Option<&TextValue>) -> bool {
@@ -105,7 +113,10 @@ fn hull(table: &Table, row: usize) -> TipValue {
 fn collection(table: &Table, country: usize, key: &str, label: &str, rows: &mut Vec<TipRow>) -> bool {
     match value_at(table, country, key) {
         Value::Known(_) | Value::Zero => true,
-        _ => {
+        other => {
+            if let Some(why) = other.reason() {
+                crate::missing::met(label, why.as_str(), None);
+            }
             rows.push(TipRow::new(label, TipValue::NotRecorded));
             false
         }

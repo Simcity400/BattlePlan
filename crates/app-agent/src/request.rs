@@ -446,7 +446,7 @@ pub fn help(command: &Command) -> String {
 
 pub fn overview() -> String {
     let mut out = String::from(
-        "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":1,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":1,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n",
+        "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":2,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":2,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n",
     );
     for group in Group::SHOWN {
         out.push_str(&format!("{}:\n", group.title()));

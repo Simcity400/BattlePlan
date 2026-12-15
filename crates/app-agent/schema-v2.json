@@ -4467,7 +4467,9 @@
                         "label": {
                           "type": "string"
                         },
-                        "value": {}
+                        "value": {
+                          "type": "string"
+                        }
                       },
                       "required": [
                         "label",

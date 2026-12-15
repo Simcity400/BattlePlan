@@ -4082,6 +4082,14 @@ impl Shell {
         egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
     }
 
+    pub(crate) fn hover_lines(&self) -> Option<(widget_core::Tooltip, Vec<widget_core::TipRow>)> {
+        let (tip, ..) = self.tooltips().into_iter().next()?;
+        let c = &self.styles.chrome;
+        let mut lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
+        lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
+        Some((tip, lines))
+    }
+
     fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)> {
         self.dashboard
             .tooltips()
