@@ -1054,6 +1054,14 @@ impl ComposedPlan {
         }
     }
 
+    pub fn cover(&mut self, layout: &Layout, path: &str) {
+        let inside = |part: &str| part == path || part.strip_prefix(path).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('.'));
+        let rect = layout.regions.iter().find(|region| region.path == path).map(|region| region.rect);
+        if let (Some(rect), Some(above)) = (rect, layout.parts.iter().position(|part| inside(&part.path))) {
+            self.covers.push((above, rect));
+        }
+    }
+
     pub fn scroll_position(&self, list: &str) -> f32 {
         self.scroll.get(list).copied().filter(|position| position.is_finite()).unwrap_or(0.0)
     }

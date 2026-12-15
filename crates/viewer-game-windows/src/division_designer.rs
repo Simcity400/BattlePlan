@@ -911,6 +911,9 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
         return Ok(());
     }
     plan.text(PICKER, "Army experience", Err(EDIT_COST.to_owned()));
+    if let Some(picker) = find_direct(root, PICKER) {
+        plan.cover(layout, &picker.path);
+    }
     let grid = find_direct(root, PICKER_GRID).ok_or_else(|| GameWindowError::refused(format!("Window '{WINDOW}' has no '{PICKER_GRID}'.")))?;
     let Some(holder) = layout.holders.iter().find(|holder| holder.path == grid.path) else {
         plan.warnings.push(format!("{}: the sub-units are not laid out by the installed interface.", grid.path));

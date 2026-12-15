@@ -162,11 +162,8 @@ impl Picking<'_> {
             plan.view_links.insert(back.path.clone(), back_to.view());
         }
         let selector = main_layout.regions.iter().find(|region| region.path.ends_with(SELECTOR) && !region.path.contains("/gb_")).map(|region| region.rect);
-        if let (Some(rect), Some(window)) = (selector, find_direct(root, SELECTOR)) {
-            let above = main_layout.parts.iter().position(|part| part.path == window.path || part.path.starts_with(&format!("{}/", window.path)) || part.path.starts_with(&format!("{}.", window.path)));
-            if let Some(above) = above {
-                plan.covers.push((above, rect));
-            }
+        if let Some(window) = find_direct(root, SELECTOR) {
+            plan.cover(main_layout, &window.path);
         }
         let (slot, listing) = match (&editing.unlocked, self.listing()) {
             (Some(Err(why)), _) => {

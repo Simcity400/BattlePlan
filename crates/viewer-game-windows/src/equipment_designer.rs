@@ -1244,12 +1244,18 @@ fn made(
         if let Some(role) = data.editing.edit.role.filter(|_| kind == DesignerKind::Tank && !data.licensed) {
             data.category_mask = role;
         }
+        let archetype = equipment.archetype.and_then(|at| equipment_db.equipment.get(at));
+        let override_slot = [Some(equipment), archetype].into_iter().flatten().map(|equipment| equipment.type_override.as_slice()).find(|slot| !slot.is_empty());
         if kind == DesignerKind::Plane
-            && let Some(slot) = std::str::from_utf8(&equipment.type_override).ok().filter(|slot| !slot.is_empty())
-            && let Some(Some(module)) = data.editing.edit.fit.get(slot)
+            && let Some(slot) = override_slot.and_then(|slot| std::str::from_utf8(slot).ok())
+            && let Some(module) = data.editing.edit.fit.get(slot)
         {
-            let added = |name: Option<&String>| name.and_then(|name| equipment_db.module_category(name)).unwrap_or(0);
-            data.category_mask = data.category_mask & !added(data.editing.recorded.get(slot)) | added(Some(module));
+            let allowed = archetype.map_or(0, |archetype| archetype.allowed_types);
+            let added = |name: Option<&String>| {
+                let mask = name.and_then(|name| equipment_db.module_category(name)).unwrap_or(0);
+                if allowed == 0 { mask } else { mask & allowed }
+            };
+            data.category_mask = data.category_mask & !added(data.editing.recorded.get(slot)) | added(module.as_ref());
         }
         let inputs = EditInputs {
             frame: &frame,

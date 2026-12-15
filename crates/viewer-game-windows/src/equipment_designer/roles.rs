@@ -31,10 +31,10 @@ pub fn roles(flags: u64, archetype: &str, equipment: &Equipment, database: &Data
     let base = flags & !special;
     let assignments: Vec<Assignment<'_>> = modules.iter().map(|(slot, module)| Assignment { slot: slot.as_bytes(), module: module.as_bytes(), active: true }).collect();
     let permitted = |role: u64| database.role_permitted(equipment, &assignments, role).unwrap_or(false);
-    let mut out = vec![Role { key: format!("tank_designer_{archetype}"), mask: base, allowed: permitted(0) }];
+    let mut out = vec![Role { key: format!("tank_designer_{archetype}"), mask: base, allowed: permitted(database.primary_category(equipment)) }];
     for name in SPECIAL {
         let Some(mask) = category_mask(name) else { continue };
-        if name == "amphibious" && !database.modules_add(mask) {
+        if name == "amphibious" && !database.modules_add(mask) && !database.all_module_designs().any(|(_, design, _)| design.allow_types & mask != 0) {
             continue;
         }
         out.push(Role { key: format!("tank_designer_{name}"), mask: base | mask, allowed: permitted(mask) });
@@ -81,7 +81,14 @@ impl Dropdown<'_> {
             return Ok(());
         }
         let (Some(dropdown), Some(expanded)) = (find_direct(root, DROPDOWN), root.path_named(EXPANDED)) else { return Ok(()) };
-        let Some(head) = crate::container_holder(main_layout, &dropdown.path) else { return Ok(()) };
+        let inner = match &dropdown.fields {
+            Fields::DropDown(drop) => Some(drop.inner.path.as_str()),
+            _ => None,
+        };
+        let Some(head) = crate::container_holder(main_layout, &dropdown.path).or_else(|| inner.and_then(|inner| crate::container_holder(main_layout, inner))) else {
+            plan.warnings.push(format!("{}: the role list has no laid-out header to open from.", dropdown.path));
+            return Ok(());
+        };
         let container = expanded.container().ok_or_else(|| GameWindowError::refused(format!("'{EXPANDED}' is not a window.")))?;
         let show = [container.show_position.x.value, container.show_position.y.value];
         let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);

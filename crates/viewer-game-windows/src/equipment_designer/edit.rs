@@ -479,4 +479,3 @@ mod tests {
         assert_eq!(capped.stats[index], 15 * 100_000, "a module's stats add to the hull's");
     }
 }
-
