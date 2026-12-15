@@ -1,6 +1,7 @@
-use content_reader_key_names::equipment::{Database, DesignParts, Equipment, MissionGroup, MissionTerm, ModularPlane, ModuleSlot, ModuleXpRules, ResourcePool, StatComponents, StatGroup};
+use content_reader_key_names::equipment::{CountKey, Database, DesignParts, Equipment, MissionGroup, MissionTerm, ModularPlane, ModuleDesign, ModuleProblem, ModuleSlot, ModuleXpRules, ResourcePool, StatComponents, StatGroup};
 use content_reader_localisation::localisation::{Argument, Localisation};
-use content_reader_script::equipment_stats::{STAT_COUNT, stat_metadata};
+use content_reader_parser::parser::{Item, Operator};
+use content_reader_script::equipment_stats::{STAT_COUNT, category_mask, category_names, stat_metadata};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -228,6 +229,10 @@ pub struct Fitting<'a> {
 
 impl Fitting<'_> {
     fn valid(&self, change: Option<(&str, Option<&str>)>) -> Option<bool> {
+        self.problems(change).map(|problems| problems.is_empty())
+    }
+
+    pub fn problems(&self, change: Option<(&str, Option<&str>)>) -> Option<Vec<ModuleProblem>> {
         let defaults = self.database.default_modules(self.equipment).ok()?;
         let assignments: Vec<content_reader_key_names::equipment::Assignment<'_>> = self
             .slots
@@ -243,7 +248,7 @@ impl Fitting<'_> {
                 }
             })
             .collect();
-        self.database.validate_modules(self.equipment, &assignments).ok().map(|validity| validity.failures.is_empty())
+        self.database.validate_modules(self.equipment, &assignments).ok().map(|validity| validity.problems)
     }
 
     pub fn validity(&self, slot: &str, module: Option<&str>) -> Option<Validity> {
@@ -261,7 +266,7 @@ impl Fitting<'_> {
 
 pub struct RoleIcons {
     pub weapons: u64,
-    pub base: Option<&'static str>,
+    pub base: Option<String>,
     pub show_base_forbids: bool,
     pub show_specialised_forbids: bool,
 }
@@ -272,7 +277,7 @@ impl RoleIcons {
             let names = content_reader_script::equipment_stats::category_names(mask).ok()?;
             names.iter().copied().find(|name| content_reader_script::equipment_stats::category_mask(name) == Some(mask)).or_else(|| names.first().copied())?
         } else {
-            self.base?
+            self.base.as_deref()?
         };
         Some(format!("{}{name}_texticon ", viewer_native_gui::native_text::ICON))
     }
@@ -297,6 +302,10 @@ impl RoleIcons {
         }
         text
     }
+}
+
+pub fn family_archetype<'a>(database: &'a Database, equipment: &Equipment) -> Option<&'a str> {
+    database.equipment.get(equipment.family).and_then(|family| family.archetype).and_then(|at| database.equipment.get(at)).and_then(|archetype| archetype.name_str().ok())
 }
 
 pub fn role_equipment<'a>(database: &'a Database, equipment: &'a Equipment, mask: u64, added: u64) -> Option<&'a Equipment> {
@@ -488,15 +497,259 @@ pub struct Tip {
     pub body: Vec<String>,
 }
 
-pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, module: &str, experience: Option<i64>, resources: &[(String, String)]) -> Tip {
+pub struct TipContext<'a> {
+    pub fitting: &'a Fitting<'a>,
+    pub slot: &'a str,
+    pub category: u64,
+    pub archetype: &'a str,
+    pub weapons: u64,
+    pub ship: bool,
+    pub blocked: Option<String>,
+}
+
+fn said(localisation: &Localisation, key: &str, args: &[(&str, Argument<'_>)]) -> String {
+    text(localisation, key, args).unwrap_or_else(|| key.to_owned())
+}
+
+fn ensure_newlines(out: &mut String, count: usize) {
+    if out.is_empty() {
+        return;
+    }
+    let held = out.chars().rev().take_while(|character| *character == '\n').count();
+    out.extend(std::iter::repeat_n('\n', count.saturating_sub(held)));
+}
+
+fn bits(mask: u64) -> impl Iterator<Item = u64> {
+    (0..u64::BITS).map(|bit| 1u64 << bit).filter(move |bit| mask & bit != 0)
+}
+
+pub fn role_key(category: u64, archetype: &str, defined: impl Fn(&str) -> bool) -> String {
+    let names = category_names(category).unwrap_or_default();
+    let ships = ["convoy", "capital_ship", "submarine", "screen_ship", "carrier", "support_ship"];
+    let mut ship: Vec<&str> = names.iter().copied().filter(|name| ships.contains(name)).collect();
+    ship.sort_unstable();
+    let family = match ship.as_slice() {
+        ["capital_ship"] => Some("ship_designer_capital_ship"),
+        ["submarine"] => Some("ship_designer_submarine"),
+        ["screen_ship"] => Some("ship_designer_screen"),
+        ["carrier"] | ["capital_ship", "carrier"] => Some("ship_designer_carrier"),
+        _ => None,
+    };
+    if let Some(family) = family {
+        let specific = format!("{family}_{archetype}");
+        return if defined(&specific) { specific } else { family.to_owned() };
+    }
+    let planes = ["fighter", "interceptor", "tactical_bomber", "strategic_bomber", "cas", "naval_bomber", "suicide", "scout_plane", "maritime_patrol_plane", "heavy_fighter"];
+    let tank_roles = ["flame", "amphibious", "anti_air", "artillery", "anti_tank", "rocket"];
+    match names.as_slice() {
+        ["armor"] => format!("tank_designer_{archetype}"),
+        [one] if planes.contains(one) => format!("plane_designer_{one}"),
+        [first, second] if (*first == "armor" && tank_roles.contains(second)) || (*second == "armor" && tank_roles.contains(first)) => {
+            format!("tank_designer_{}", if *first == "armor" { second } else { first })
+        }
+        _ => "unknown".to_owned(),
+    }
+}
+
+pub fn role_name(localisation: &Localisation, category: u64, archetype: &str) -> String {
+    let key = role_key(category, archetype, |key| localisation.get(key).is_some());
+    said(localisation, &key, &[])
+}
+
+fn mission_name(localisation: &Localisation, mission: &[u8]) -> String {
+    let name = String::from_utf8_lossy(mission);
+    text(localisation, &format!("AIRWING_MISSION_TYPE_{}", name.to_ascii_uppercase()), &[]).unwrap_or_else(|| name.into_owned())
+}
+
+fn push_line(out: &mut String, localisation: &Localisation, key: &str, args: &[(&str, Argument<'_>)]) {
+    out.push('\n');
+    out.push_str(&said(localisation, key, args));
+}
+
+fn role_lines(out: &mut String, localisation: &Localisation, database: &Database, tag: &str, design: &ModuleDesign, context: &TipContext<'_>) {
+    let base = context.category & !context.weapons;
+    let fitted: Vec<(&str, &ModuleDesign)> = context.fitting.slots.iter().filter_map(|&(_, held)| held.and_then(|name| database.module_design(name).map(|found| (name, found)))).collect();
+    let role = |mask: u64| role_name(localisation, mask, context.archetype);
+    if category_mask("armor").is_some_and(|armor| context.category & armor != 0) {
+        for bit in bits(design.allow_types) {
+            let name = role(bit | base);
+            match fitted.iter().find(|(_, held)| held.forbid_types & bit != 0) {
+                None => push_line(out, localisation, "MODULE_ALLOW_ROLE", &[("ROLE", Argument::Text(&name))]),
+                Some((forbidding, _)) => {
+                    let by = full_name(localisation, tag, forbidding);
+                    push_line(out, localisation, "MODULE_ALLOW_ROLE_BUT_OTHER_FORBID", &[("ROLE", Argument::Text(&name)), ("FORBIDDING_MODULE", Argument::Text(&by))]);
+                }
+            }
+        }
+    }
+    let for_category = fitted.iter().map(|(_, held)| held.forbid_exact_for_category.iter().find(|(category, _)| category.eq_ignore_ascii_case(&design.category)).map_or(0, |(_, mask)| *mask));
+    for mask in std::iter::once(design.forbid_exact_types).chain(for_category).filter(|mask| *mask != 0) {
+        push_line(out, localisation, "MODULE_FORBID_ROLE", &[("ROLE", Argument::Text(&role(mask)))]);
+    }
+    for bit in bits(design.forbid_types) {
+        push_line(out, localisation, "MODULE_FORBID_ROLE", &[("ROLE", Argument::Text(&role(bit | base)))]);
+    }
+    let mut missions: Vec<(u32, &[u8])> = design.allow_missions.iter().filter_map(|mission| content_reader_key_names::equipment::mission_mask(mission).ok().map(|mask| (mask, mission.as_slice()))).collect();
+    missions.sort_unstable();
+    missions.dedup_by_key(|(mask, _)| *mask);
+    for (_, mission) in missions {
+        push_line(out, localisation, "MODULE_ALLOW_MISSION", &[("MISSION", Argument::Text(&mission_name(localisation, mission)))]);
+    }
+}
+
+fn names(localisation: &Localisation, tag: &str, slot: &[u8], module: &[u8]) -> (String, String) {
+    (slot_name(localisation, &String::from_utf8_lossy(slot)), short_name(localisation, tag, &String::from_utf8_lossy(module)))
+}
+
+fn forbidden_text(localisation: &Localisation, tag: &str, module: &[u8], category: &[u8]) -> String {
+    let module = short_name(localisation, tag, &String::from_utf8_lossy(module));
+    let category = category_name(localisation, &String::from_utf8_lossy(category));
+    said(localisation, "EQUIPMENT_MODULE_CATEGORY_NOT_ALLOWED_BY_MODULE", &[("MODULE", Argument::Text(&module)), ("CATEGORY", Argument::Text(&category))])
+}
+
+fn slot_problem(out: &mut String, localisation: &Localisation, tag: &str, problem: &ModuleProblem) {
+    match problem {
+        ModuleProblem::ForbiddenBy { category, module, .. } => out.push_str(&forbidden_text(localisation, tag, module, category)),
+        ModuleProblem::NotAllowedInSlot { slot, category } => {
+            ensure_newlines(out, 2);
+            let category = category_name(localisation, &String::from_utf8_lossy(category));
+            let slot = slot_name(localisation, &String::from_utf8_lossy(slot));
+            out.push_str(&said(localisation, "EQUIPMENT_MODULE_CATEGORY_NOT_ALLOWED", &[("CATEGORY", Argument::Text(&category)), ("SLOT", Argument::Text(&slot))]));
+        }
+        ModuleProblem::MissingDependency { category, providers, .. } => {
+            ensure_newlines(out, 2);
+            *out = if providers.is_empty() {
+                said(localisation, "EQUIPMENT_MODULE_MISSING_INDIRECT_REQUIREMENT", &[])
+            } else {
+                let category = category_name(localisation, &String::from_utf8_lossy(category));
+                let mut replaced = said(localisation, "EQUIPMENT_MODULE_MISSING_DIRECT_REQUIREMENT_HEADER", &[("CATEGORY", Argument::Text(&category))]);
+                for (slot, module) in providers {
+                    let (slot, module) = names(localisation, tag, slot, module);
+                    replaced.push('\n');
+                    replaced.push_str(&said(localisation, "EQUIPMENT_MODULE_MISSING_DIRECT_REQUIREMENT_ENTRY", &[("MODULE", Argument::Text(&module)), ("SLOT", Argument::Text(&slot))]));
+                }
+                replaced
+            };
+        }
+        ModuleProblem::RequiredEmpty { .. } | ModuleProblem::Count { .. } => {}
+    }
+}
+
+fn count_text(localisation: &Localisation, tag: &str, limit: &content_reader_key_names::equipment::ModuleCountLimit) -> String {
+    let title = match &limit.key {
+        CountKey::Category(name) if name == b"any" => said(localisation, "EQUIPMENT_MODULE_LIMIT_TITLE_ANY", &[]),
+        CountKey::Category(name) if name == b"empty" => said(localisation, "EQUIPMENT_MODULE_LIMIT_TITLE_EMPTY", &[]),
+        CountKey::Category(name) => said(localisation, "EQUIPMENT_MODULE_LIMIT_TITLE_NAME", &[("NAME", Argument::Text(&category_name(localisation, &String::from_utf8_lossy(name))))]),
+        CountKey::Module(name) => said(localisation, "EQUIPMENT_MODULE_LIMIT_TITLE_NAME", &[("NAME", Argument::Text(&short_name(localisation, tag, &String::from_utf8_lossy(name))))]),
+    };
+    let (key, count) = match limit.operator {
+        Operator::Equals => ("EQUIPMENT_MODULE_LIMIT_NOT_EQUAL", "REQ_COUNT"),
+        Operator::Less => ("EQUIPMENT_MODULE_LIMIT_MAX_EXCEEDED", "MAX"),
+        Operator::Greater => ("EQUIPMENT_MODULE_LIMIT_MIN_EXCEEDED", "MIN"),
+    };
+    said(localisation, key, &[(count, Argument::Int32(limit.count)), ("TITLE", Argument::Text(&title))])
+}
+
+pub fn problems_text(out: &mut String, localisation: &Localisation, tag: &str, problems: &[ModuleProblem]) {
+    let mut empty = Vec::new();
+    for problem in problems {
+        match problem {
+            ModuleProblem::RequiredEmpty { slot } => empty.push(slot),
+            ModuleProblem::Count { .. } => {}
+            _ => slot_problem(out, localisation, tag, problem),
+        }
+    }
+    if !empty.is_empty() {
+        ensure_newlines(out, 2);
+        out.push_str(&said(localisation, "REQUIRED_MODULE_EMPTY", &[]));
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        for slot in empty {
+            out.push_str("   ");
+            out.push_str(&slot_name(localisation, &String::from_utf8_lossy(slot)));
+            out.push('\n');
+        }
+    }
+    if let Some(limit) = problems.iter().find_map(|problem| match problem {
+        ModuleProblem::Count { limit, .. } => Some(limit),
+        _ => None,
+    }) {
+        ensure_newlines(out, 2);
+        *out = count_text(localisation, tag, limit);
+    }
+}
+
+fn validation_lines(out: &mut String, localisation: &Localisation, database: &Database, tag: &str, module: &str, design: &ModuleDesign, context: &TipContext<'_>) {
+    let fitting = context.fitting;
+    let forbidding = fitting.slots.iter().filter_map(|&(_, held)| held).find(|held| database.module_design(held).is_some_and(|found| found.forbidden_categories.iter().any(|category| category.eq_ignore_ascii_case(&design.category))));
+    let placement = match forbidding {
+        Some(by) => forbidden_text(localisation, tag, by.as_bytes(), &design.category),
+        None => {
+            let mut placed = String::new();
+            let fitted = fitting.problems(Some((context.slot, Some(module)))).unwrap_or_default();
+            for problem in fitted.iter().filter(|problem| match problem {
+                ModuleProblem::NotAllowedInSlot { slot, .. } | ModuleProblem::MissingDependency { slot, .. } => slot.eq_ignore_ascii_case(context.slot.as_bytes()),
+                _ => false,
+            }) {
+                slot_problem(&mut placed, localisation, tag, problem);
+            }
+            placed
+        }
+    };
+    if !placement.is_empty() {
+        out.push_str(&placement);
+    } else if fitting.problems(None).is_some_and(|problems| problems.is_empty())
+        && let Some(problems) = fitting.problems(Some((context.slot, Some(module))))
+    {
+        problems_text(out, localisation, tag, &problems);
+    }
+}
+
+pub fn description(localisation: &Localisation, tag: &str, module: &str) -> Option<String> {
+    [format!("{}_{module}_desc", tag.to_ascii_uppercase()), format!("{module}_desc")].iter().find_map(|key| text(localisation, key, &[]))
+}
+
+pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, module: &str, experience: Option<i64>, resources: &[(String, String)], context: Option<&TipContext<'_>>) -> Tip {
+    let mut game = full_name(localisation, tag, module);
+    let design = database.module_design(module);
+    match (context, design) {
+        (Some(context), Some(design)) => {
+            role_lines(&mut game, localisation, database, tag, design, context);
+            ensure_newlines(&mut game, 2);
+            validation_lines(&mut game, localisation, database, tag, module, design, context);
+            ensure_newlines(&mut game, 2);
+        }
+        _ => game.push('\n'),
+    }
+    if let Some(description) = description(localisation, tag, module) {
+        game.push_str(&description);
+    }
+    if let Some(context) = context {
+        let capital = category_mask("capital_ship").unwrap_or(0);
+        if context.ship && context.category & capital == 0 && database.module_category(module).is_some_and(|added| added & capital != 0) {
+            ensure_newlines(&mut game, 2);
+            game.push_str(&said(localisation, "EQUIPMENT_MODULE_ADD_CAPITAL_SHIP_CATEGORY", &[]));
+        }
+        if let Some(blocked) = &context.blocked {
+            ensure_newlines(&mut game, 2);
+            game.push_str(&said(localisation, "TRIGGER_AND_STARTS", &[]));
+            game.push_str(":\n");
+            game.push_str(blocked);
+        }
+    }
+    let (title, opening) = match game.split_once('\n') {
+        Some((title, rest)) => (title.to_owned(), rest.trim_end_matches('\n').to_owned()),
+        None => (game, String::new()),
+    };
     let mut body = Vec::new();
-    if let Some(description) = text(localisation, &format!("{module}_desc"), &[]) {
-        body.push(description);
+    if !opening.is_empty() {
+        body.push(opening);
     }
     if let Some(group) = database.module_stats(module) {
         body.extend(stat_lines(localisation, group));
     }
-    if let Some(design) = database.module_design(module) {
+    if let Some(design) = design {
         for (missions, group) in &design.mission_terms {
             let names: Vec<String> = missions.iter().map(|mission| text(localisation, &String::from_utf8_lossy(mission), &[]).unwrap_or_else(|| String::from_utf8_lossy(mission).into_owned())).collect();
             if let Some(header) = text(localisation, "MODULE_MISSION_RESTRICTED_STATS_HEADER", &[("MISSIONS", Argument::Text(&names.join(", ")))]) {
@@ -519,7 +772,19 @@ pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, m
     {
         body.push(line);
     }
-    Tip { title: full_name(localisation, tag, module), body }
+    Tip { title, body }
+}
+
+pub fn design_rule(items: &[Item]) -> bool {
+    items.iter().all(|item| {
+        if item.keyword_is("has_dlc") || item.keyword_is("always") {
+            true
+        } else if item.keyword_is("and") || item.keyword_is("or") || item.keyword_is("not") {
+            item.value.items().is_some_and(design_rule)
+        } else {
+            false
+        }
+    })
 }
 
 pub fn cost_text(localisation: &Localisation, removing: bool, experience: i64) -> Option<String> {
@@ -661,22 +926,129 @@ mod tests {
 
     #[test]
     fn a_module_shows_the_roles_it_allows_and_forbids_with_the_games_text_icons() {
-        let (database, _) = content_reader_key_names::equipment::fixture::load(&[(
-            "common/units/equipment/modules/m.txt",
-            "equipment_modules = {
-                cannon = { category = tank_small_main_armament allow_equipment_type = { anti_tank } forbid_equipment_type = { artillery } }
-                flame = { category = tank_flamethrower forbid_equipment_type_exact_match = { armor } }
-                radio = { category = tank_special forbid_equipment_type_exact_match_for_category = { tank_small_main_armament = { anti_tank } } }
-            }",
-        )]);
+        let (database, _) = content_reader_key_names::equipment::fixture::load(&[
+            (
+                "common/units/equipment/modules/m.txt",
+                "equipment_modules = {
+                    cannon = { category = tank_small_main_armament allow_equipment_type = { anti_tank } forbid_equipment_type = { artillery } }
+                    flame = { category = tank_flamethrower forbid_equipment_type_exact_match = { armor } }
+                    radio = { category = tank_special forbid_equipment_type_exact_match_for_category = { tank_small_main_armament = { anti_tank } } }
+                }",
+            ),
+            ("common/units/equipment/t.txt", "equipments = {
+                light_tank_chassis = { is_archetype = yes type = armor }
+                light_tank_chassis_1 = { archetype = light_tank_chassis }
+            }"),
+            ("common/units/equipment/d.txt", "duplicate_archetypes = { light_tank_destroyer_chassis = { archetype = light_tank_chassis type = { armor anti_tank } } }"),
+        ]);
         let module = |name: &str| database.module_design(name).unwrap();
-        let icons = RoleIcons { weapons: crate::equipment_designer::roles::special_mask(), base: Some("armor"), show_base_forbids: true, show_specialised_forbids: true };
+        let chassis = database.named("light_tank_chassis_1").unwrap();
+        let destroyer = database.named("light_tank_destroyer_chassis").unwrap();
+        assert_eq!(family_archetype(&database, chassis), Some("light_tank_chassis"), "the game's role context is the archetype of the design's family");
+        assert_eq!(family_archetype(&database, destroyer), Some("light_tank_chassis"), "and a role copy shares its family's, never its own");
+        let icons = RoleIcons { weapons: crate::equipment_designer::roles::special_mask(), base: family_archetype(&database, chassis).map(str::to_owned), show_base_forbids: true, show_specialised_forbids: true };
         let icon = |name: &str| format!("{}{name}_texticon ", viewer_native_gui::native_text::ICON);
         assert_eq!(icons.allowed(module("cannon")), icon("anti_tank"));
         assert_eq!(icons.forbidden(module("cannon"), [module("radio")].into_iter()), format!("{}{}", icon("anti_tank"), icon("artillery")), "a fitted module's exact forbid for the category, then the module's own forbids");
-        assert_eq!(icons.forbidden(module("flame"), std::iter::empty()), icon("armor"), "an exact forbid of the base role shows the base role's icon");
+        assert_eq!(icons.forbidden(module("flame"), std::iter::empty()), icon("light_tank_chassis"), "an exact forbid of the base role shows the family archetype's icon (GFX_light_tank_chassis_texticon), not the category's");
         let quiet = RoleIcons { show_base_forbids: false, show_specialised_forbids: false, ..icons };
         assert_eq!(quiet.forbidden(module("cannon"), [module("radio")].into_iter()), "", "the interface defines switch the forbid icons off");
+    }
+
+    #[test]
+    fn a_role_is_named_by_the_games_role_key_for_its_categories() {
+        content_reader_script::test_game::enter();
+        let mask = |names: &[&str]| names.iter().map(|name| category_mask(name).unwrap()).fold(0, |all, bit| all | bit);
+        let none = |_: &str| false;
+        assert_eq!(role_key(mask(&["armor"]), "light_tank_chassis", none), "tank_designer_light_tank_chassis", "the plain tank role is its chassis");
+        assert_eq!(role_key(mask(&["armor", "anti_tank"]), "light_tank_chassis", none), "tank_designer_anti_tank");
+        assert_eq!(role_key(mask(&["cas"]), "small_plane_airframe", none), "plane_designer_cas");
+        assert_eq!(role_key(mask(&["capital_ship"]), "ship_hull_heavy", none), "ship_designer_capital_ship");
+        assert_eq!(role_key(mask(&["capital_ship"]), "ship_hull_heavy", |key| key == "ship_designer_capital_ship_ship_hull_heavy"), "ship_designer_capital_ship_ship_hull_heavy", "a ship family takes its hull's own key where the stack names one");
+        assert_eq!(role_key(mask(&["carrier", "capital_ship"]), "ship_hull_carrier", none), "ship_designer_carrier");
+        assert_eq!(role_key(mask(&["infantry"]), "x", none), "unknown", "the game names a category it has no role for 'unknown'");
+    }
+
+    fn tip_database() -> Database {
+        content_reader_key_names::equipment::fixture::load(&[
+            ("common/units/equipment/modules/m.txt", "equipment_modules = {
+                cannon = { category = tank_small_main_armament allow_equipment_type = { anti_tank } }
+                flame = { category = tank_flamethrower forbid_equipment_type = { anti_tank } }
+                radio = { category = tank_special forbid_module_categories = { tank_flamethrower } }
+            }"),
+            ("common/units/equipment/t.txt", "equipments = {
+                light_tank_chassis = { is_archetype = yes type = armor module_slots = {
+                    main_armament_slot = { required = yes allowed_module_categories = { tank_small_main_armament } }
+                    special_type_slot_1 = { required = no allowed_module_categories = { tank_flamethrower tank_special } }
+                    special_type_slot_2 = { required = no allowed_module_categories = { tank_flamethrower tank_special } }
+                } }
+                light_tank_chassis_1 = { archetype = light_tank_chassis module_slots = inherit }
+            }"),
+        ])
+        .0
+    }
+
+    fn tip_localisation() -> Localisation {
+        [
+            ("cannon", "Cannon"),
+            ("flame", "Flamethrower"),
+            ("radio", "Radio"),
+            ("tank_designer_anti_tank", "Tank Destroyer"),
+            ("MODULE_ALLOW_ROLE", "Allows the $ROLE$ role"),
+            ("MODULE_ALLOW_ROLE_BUT_OTHER_FORBID", "Allows the $ROLE$ role, but $FORBIDDING_MODULE$ forbids it"),
+            ("MODULE_FORBID_ROLE", "Forbids the $ROLE$ role"),
+            ("EQUIPMENT_MODULE_CATEGORY_NOT_ALLOWED_BY_MODULE", "$MODULE$ disallow modules of category $CATEGORY$"),
+            ("EQ_MOD_CAT_tank_flamethrower_TITLE", "Flamethrowers"),
+            ("EQ_MOD_SLOT_main_armament_slot_TITLE", "Main Armament"),
+            ("REQUIRED_MODULE_EMPTY", "Design lacks one or more required modules:"),
+            ("EQUIPMENT_MODULE_LIMIT_MAX_EXCEEDED", "No more than $MAX$ $TITLE$"),
+            ("EQUIPMENT_MODULE_LIMIT_TITLE_ANY", "modules"),
+            ("radio_desc", "Talks."),
+        ]
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+    }
+
+    #[test]
+    fn a_module_hover_lists_its_roles_and_the_errors_fitting_it_would_cause_as_the_game_writes_them() {
+        content_reader_script::test_game::enter();
+        let database = tip_database();
+        let localisation = tip_localisation();
+        let equipment = database.named("light_tank_chassis_1").unwrap();
+        let fitting = Fitting { database: &database, equipment, slots: vec![("main_armament_slot", Some("cannon")), ("special_type_slot_1", Some("flame")), ("special_type_slot_2", None)] };
+        let context = |slot: &'static str| TipContext { fitting: &fitting, slot, category: category_mask("armor").unwrap(), archetype: "light_tank_chassis", weapons: crate::equipment_designer::roles::special_mask(), ship: false, blocked: None };
+        let cannon = module_tip(&localisation, &database, "AAA", "cannon", None, &[], Some(&context("main_armament_slot")));
+        assert_eq!(cannon.title, "Cannon");
+        assert_eq!(cannon.body.first().map(String::as_str), Some("Allows the Tank Destroyer role, but Flamethrower forbids it"), "a fitted module that forbids the role the module allows is named");
+        let flame = module_tip(&localisation, &database, "AAA", "flame", None, &[], Some(&context("special_type_slot_1")));
+        assert_eq!(flame.body.first().map(String::as_str), Some("Forbids the Tank Destroyer role"), "a forbidden weapon role is named with the design's own role bits");
+        let radio = module_tip(&localisation, &database, "AAA", "radio", None, &[], Some(&context("special_type_slot_2")));
+        assert_eq!(radio.title, "Radio");
+        assert_eq!(radio.body.first().map(String::as_str), Some("\nRadio disallow modules of category Flamethrowers\n\nTalks."), "the error fitting it would cause sits between the name and the description, a blank line apart, as the game writes it");
+        let plain = module_tip(&localisation, &database, "AAA", "radio", None, &[], None);
+        assert_eq!(plain.body.first().map(String::as_str), Some("Talks."), "a slot's hover of its fitted module has no role or error lines");
+    }
+
+    #[test]
+    fn required_slots_are_listed_after_the_slot_errors_and_a_count_limit_replaces_the_text_as_the_game_does() {
+        content_reader_script::test_game::enter();
+        let localisation = tip_localisation();
+        let mut out = "Radio".to_owned();
+        problems_text(&mut out, &localisation, "AAA", &[ModuleProblem::RequiredEmpty { slot: b"main_armament_slot".to_vec() }]);
+        assert_eq!(out, "Radio\n\nDesign lacks one or more required modules:\n   Main Armament\n");
+        let limit = content_reader_key_names::equipment::ModuleCountLimit { key: CountKey::Category(b"any".to_vec()), operator: Operator::Less, count: 2 };
+        problems_text(&mut out, &localisation, "AAA", &[ModuleProblem::Count { limit, actual: 3 }]);
+        assert_eq!(out, "No more than 2 modules", "the game moves the count message over everything written before it");
+    }
+
+    #[test]
+    fn a_module_limit_on_content_alone_is_a_design_rule_and_anything_about_the_country_is_an_unlock() {
+        let items = |text: &str| content_reader_parser::parser::parse(text.as_bytes()).unwrap().items;
+        assert!(design_rule(&items("has_dlc = \"By Blood Alone\"")), "a DLC the recording was made with limits every design");
+        assert!(design_rule(&items("OR = { has_dlc = \"By Blood Alone\" always = no }")));
+        assert!(!design_rule(&items("has_tech = jet_engines")), "a technology is the country's unlock");
+        assert!(!design_rule(&items("NOT = { has_dlc = \"No Step Back\" has_country_flag = x }")));
     }
 
     #[test]
