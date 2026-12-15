@@ -194,7 +194,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     }
     let removed = removed(beside, tag, hour);
     match &removed {
-        Ok((listed, None)) if listed.is_empty() => {}
+        Ok((listed, _)) if listed.is_empty() => {}
         Ok((listed, None)) => {
             builder.section(REMOVED_SECTION, known("Removed")).tally(known(&listed.len().to_string()));
         }
@@ -211,7 +211,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         let item = decorate(builder.item(key, name), [&cells[REMOVED_TARGET], &cells[REMOVED_TARGET_ART], &cells[REMOVED_PLACE]]);
         item.figure("Removed", known(&format_day(*at))).state(StateMark::Ended, known("Removed"));
     }
-    if rows.is_empty() && removed.as_ref().is_ok_and(|(listed, dark)| listed.is_empty() && dark.is_none()) {
+    if rows.is_empty() && removed.as_ref().is_ok_and(|(listed, _)| listed.is_empty()) {
         builder.empty(NONE);
     }
     builder.build().map_err(views::not_built)
@@ -363,6 +363,8 @@ mod tests {
         assert_eq!(words(&owner, REMOVED_SECTION, col::COUNT).as_deref(), Some("1"));
         let other = card_at("KQB", 2, &mut log);
         assert!(other.rows.position(&RowKey::from(REMOVED_SECTION)).is_none(), "another country's removed goals are not its own");
+        let quiet = card_at("KQB", 5, &mut log);
+        assert!(quiet.rows.position(&RowKey::from(REMOVED_SECTION)).is_none(), "a country with no removed goals has no Removed section, even after an unread hour");
         let later = card_at("KQA", 5, &mut log);
         assert!(matches!(at(&later, REMOVED_SECTION, col::COUNT), Cell::Text(TextValue::Partial { bound: Bound::AtLeast, reason, .. }) if reason.as_str().starts_with(REMOVED_UNSEEN)), "after an hour war goals were not read, the count is a lower bound and says why: {:?}", at(&later, REMOVED_SECTION, col::COUNT));
         assert!(later.rows.position(&RowKey::from("removed:2-0")).is_some(), "an earlier removal stays listed");
