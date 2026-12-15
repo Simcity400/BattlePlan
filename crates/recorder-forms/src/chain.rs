@@ -181,6 +181,36 @@ pub(crate) fn pack_row_with(out: &mut Vec<u8>, key: &str, name_key_bytes: Option
     *out = w.bytes;
 }
 
+pub(crate) enum RawNameKey {
+    Inline { buf: [u8; 32], len: u8 },
+    Heap(Box<[u8]>),
+}
+
+impl RawNameKey {
+    #[inline]
+    pub(crate) fn from_slice(bytes: &[u8]) -> Self {
+        if bytes.len() <= 32 {
+            let mut buf = [0u8; 32];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline { buf, len: bytes.len() as u8 }
+        } else {
+            Self::Heap(bytes.into())
+        }
+    }
+}
+
+impl std::ops::Deref for RawNameKey {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Inline { buf, len } => &buf[..usize::from(*len)],
+            Self::Heap(boxed) => boxed,
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn unpack_row(bytes: &[u8], kept_columns: &[usize], width: usize) -> Result<(RowKey, Vec<Cell>, Option<NameKey>), widget_data::model::CodecError> {
     let (key, cells, raw) = unpack_row_raw(bytes, kept_columns, width)?;
@@ -188,13 +218,13 @@ pub(crate) fn unpack_row(bytes: &[u8], kept_columns: &[usize], width: usize) -> 
     Ok((key, cells, name_key))
 }
 
-pub(crate) fn unpack_row_raw(bytes: &[u8], kept_columns: &[usize], width: usize) -> Result<(RowKey, Vec<Cell>, Option<Vec<u8>>), widget_data::model::CodecError> {
+pub(crate) fn unpack_row_raw(bytes: &[u8], kept_columns: &[usize], width: usize) -> Result<(RowKey, Vec<Cell>, Option<RawNameKey>), widget_data::model::CodecError> {
     use widget_data::Codec as _;
     let mut r = widget_data::model::Reader::new(bytes);
     let key = RowKey::from(&*r.str()?);
     let name_key = r.opt(|r| {
         let len = r.usize()?;
-        Ok(r.raw(len)?.to_vec())
+        Ok(RawNameKey::from_slice(r.raw(len)?))
     })?;
     let mut cells = vec![Cell::Empty; width];
     for &col in kept_columns {

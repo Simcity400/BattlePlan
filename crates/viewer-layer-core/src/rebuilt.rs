@@ -216,6 +216,20 @@ const REBUILT_VARIANT_COLS: u64 = replay_data::rows::mask::<replay_data::rows::V
 ]);
 const REBUILT_CLOCK_COLS: u64 =
     replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed", "seed"]);
+const REBUILT_NAVAL_COMBAT_SHIP_COLS: u64 =
+    replay_data::rows::mask::<replay_data::rows::NavalCombatShipRow>(&[
+        "ship",
+        "state",
+        "member_source",
+        "group_index",
+        "member_index",
+        "live_ship",
+        "live_convoy",
+        "strength",
+        "maximum_hit_points",
+        "formation_flags",
+        "detection_state",
+    ]);
 
 fn rebuilt_needs(tables: &[TableId], widened: &[TableId]) -> Vec<Need> {
     tables
@@ -229,6 +243,7 @@ fn rebuilt_needs(tables: &[TableId], widened: &[TableId]) -> Vec<Need> {
                 TableId::LexicalTokens => Need::columns(table, REBUILT_LEXICAL_LITERAL),
                 TableId::VariantDefinitions => Need::columns(table, REBUILT_VARIANT_COLS),
                 TableId::Clock => Need::columns(table, REBUILT_CLOCK_COLS),
+                TableId::NavalCombatShips => Need::columns(table, REBUILT_NAVAL_COMBAT_SHIP_COLS),
                 _ => Need::every(table),
             }
         })

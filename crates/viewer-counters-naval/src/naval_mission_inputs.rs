@@ -116,7 +116,7 @@ pub struct Hour<'a> {
     fleets: Fact<HashMap<u64, &'a FleetRow>>,
     flags: OnceLock<Fact<HashMap<u64, u64>>>,
     own_distances: Mutex<Option<content_reader_naval_path::naval_path::Distances>>,
-    definitions: Fact<HashMap<u32, &'a ModifierDefinitionRow>>,
+    definitions: OnceLock<Fact<HashMap<u32, &'a ModifierDefinitionRow>>>,
     names: Fact<TokenNames<'a>>,
     features: Option<u32>,
     combined: HashMap<(u64, u32), Fact<i64>>,
@@ -175,8 +175,7 @@ impl<'a> Hour<'a> {
                 .map(|rows| rows.iter().map(|row| (row.id, row)).collect()),
             flags: OnceLock::new(),
             own_distances: Mutex::new(None),
-            definitions: data::<tables::ModifierDefinitions>(frame)
-                .map(|rows| rows.iter().map(|row| (row.index, row)).collect()),
+            definitions: OnceLock::new(),
             names: TokenNames::new(frame).map_err(|error| error.to_string()),
             features: data::<tables::SimulationFeatures>(frame)
                 .ok()
@@ -233,14 +232,33 @@ impl<'a> Hour<'a> {
             .copied()
             .ok_or_else(|| format!("country {id} has no NavalMissionCountries row"))
     }
+    pub(crate) fn definitions(&self) -> Fact<&HashMap<u32, &'a ModifierDefinitionRow>> {
+        const COLS: u64 = replay_data::rows::mask::<ModifierDefinitionRow>(&[
+            "token",
+            "postfix_key",
+            "flags",
+            "category_mask",
+            "feature_selector",
+            "precision",
+            "eligibility",
+        ]);
+        self.definitions
+            .get_or_init(|| {
+                self.frame
+                    .complete_fields::<tables::ModifierDefinitions>(COLS)
+                    .map(|rows| rows.iter().map(|row| (row.index, row)).collect())
+                    .map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     fn effective(&self, key: u32, raw: Option<i64>) -> Fact<i64> {
         if raw.is_none() {
             return Ok(0);
         }
         let definition = self
-            .definitions
-            .as_ref()
-            .map_err(Clone::clone)?
+            .definitions()?
             .get(&key)
             .ok_or_else(|| format!("naval mission modifier {key:#x} has no recorded definition"))?;
         derive::effective(definition, self.features, raw).map_err(str::to_owned)
@@ -310,9 +328,7 @@ impl<'a> Hour<'a> {
             .content
             .terrain(self.anchors.region_of.get(&force.province).copied())?;
         let definition = self
-            .definitions
-            .as_ref()
-            .map_err(Clone::clone)?
+            .definitions()?
             .get(&key)
             .ok_or_else(|| format!("naval terrain modifier {key:#x} has no recorded definition"))?;
         let names = self.names.as_ref().map_err(Clone::clone)?;

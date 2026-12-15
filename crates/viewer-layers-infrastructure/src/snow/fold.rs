@@ -22,6 +22,67 @@ fn held(table: Option<&Table>) -> Option<&Table> {
     table.filter(|table| matches!(table.status(), Some(Status::Complete | Status::Truncated { .. })))
 }
 
+#[derive(Default)]
+struct DirtyCells {
+    bits: Vec<u64>,
+    list: Vec<u32>,
+}
+
+impl DirtyCells {
+    fn resize(&mut self, len: usize) {
+        let words = len.div_ceil(64);
+        if self.bits.len() < words {
+            self.bits.resize(words, 0);
+        }
+    }
+
+    #[inline]
+    fn mark(&mut self, cell: u32) -> bool {
+        let word = (cell as usize) >> 6;
+        if word >= self.bits.len() {
+            self.bits.resize(word + 1, 0);
+        }
+        let bit = 1u64 << (cell & 63);
+        if self.bits[word] & bit != 0 {
+            return false;
+        }
+        self.bits[word] |= bit;
+        self.list.push(cell);
+        true
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    fn clear(&mut self) {
+        if self.list.len() >= self.bits.len().saturating_mul(4) {
+            self.bits.fill(0);
+        } else {
+            for &cell in &self.list {
+                self.bits[(cell as usize) >> 6] &= !(1u64 << (cell & 63));
+            }
+        }
+        self.list.clear();
+    }
+
+    fn take_list(&mut self) -> Vec<u32> {
+        if self.list.len() >= self.bits.len().saturating_mul(4) {
+            self.bits.fill(0);
+        } else {
+            for &cell in &self.list {
+                self.bits[(cell as usize) >> 6] &= !(1u64 << (cell & 63));
+            }
+        }
+        std::mem::take(&mut self.list)
+    }
+
+    fn bytes(&self) -> usize {
+        self.bits.capacity() * 8 + self.list.capacity() * 4
+    }
+}
+
 pub(super) struct Fold {
     content: Arc<Content>,
     columns: Columns,
@@ -37,7 +98,7 @@ pub(super) struct Fold {
     display: Option<(Refresh, Vec<u8>)>,
     boundary_error: bool,
     province_dirty: Dirty,
-    cell_dirty: Dirty,
+    cell_dirty: DirtyCells,
     all_cells_dirty: bool,
     volume_dirty: Dirty,
     edges_dirty: bool,
@@ -67,7 +128,7 @@ impl Fold {
             display: None,
             boundary_error: false,
             province_dirty: Dirty::default(),
-            cell_dirty: Dirty::default(),
+            cell_dirty: DirtyCells::default(),
             all_cells_dirty: false,
             volume_dirty: Dirty::default(),
             edges_dirty: false,
@@ -180,7 +241,7 @@ impl Fold {
             return;
         }
         for &cell in self.content.cells.province_cells(id) {
-            if !self.content.on_boundary[cell as usize] && self.cell_dirty.mark(cell, self.frame) {
+            if !self.content.on_boundary[cell as usize] && self.cell_dirty.mark(cell) {
                 self.marked[1] += 1;
             }
         }
@@ -203,9 +264,10 @@ impl Fold {
             self.texels = vec![[0; 4]; cells];
             self.unknown = vec![1; cells];
             self.factors = vec![None; volumes];
+            self.cell_dirty.resize(cells);
             for cell in 0..cells as u32 {
                 if !self.content.on_boundary[cell as usize] {
-                    self.cell_dirty.mark(cell, self.frame);
+                    self.cell_dirty.mark(cell);
                 }
             }
             for volume in 0..volumes as u32 {
@@ -379,7 +441,7 @@ impl Fold {
             if flipped {
                 for cell in 0..self.content.cells.cells() as u32 {
                     if !self.content.on_boundary[cell as usize] {
-                        self.cell_dirty.mark(cell, self.frame);
+                        self.cell_dirty.mark(cell);
                     }
                 }
             }
@@ -465,7 +527,7 @@ impl Fold {
             if flipped {
                 for cell in 0..self.content.cells.cells() as u32 {
                     if !self.content.on_boundary[cell as usize] {
-                        self.cell_dirty.mark(cell, self.frame);
+                        self.cell_dirty.mark(cell);
                     }
                 }
             }
@@ -537,11 +599,7 @@ impl Fold {
                     changed_cells.extend(part);
                 }
             } else if dirty.len() >= 4096 {
-                let mut dirty_cells: Vec<u32> = Vec::with_capacity(dirty.len());
-                let _ = dirty.settle(|cell| {
-                    dirty_cells.push(cell);
-                    Ok(())
-                });
+                let dirty_cells = dirty.take_list();
                 let chunk_len = dirty_cells.len().div_ceil(12).max(1024);
                 let chunks: Vec<&[u32]> = dirty_cells.chunks(chunk_len).collect();
                 let texels_ro: &[[u8; 4]] = texels;
@@ -576,7 +634,8 @@ impl Fold {
                     }
                 }
             } else {
-                let _ = dirty.settle(|cell| {
+                let dirty_cells = dirty.take_list();
+                for cell in dirty_cells {
                     let idx = cell as usize;
                     let [snow, mud] = content
                         .cells
@@ -594,14 +653,13 @@ impl Fold {
                         unknown_buf[idx] = unknown;
                         changed_cells.push(cell);
                     }
-                    Ok(())
-                });
+                }
             }
         } else {
-            let _ = dirty.settle(|cell| {
+            let dirty_cells = dirty.take_list();
+            for cell in dirty_cells {
                 self.settle_cell(cell as usize);
-                Ok(())
-            });
+            }
         }
         self.cell_dirty = dirty;
         let t_sn_vols = prof_sn.then(std::time::Instant::now);

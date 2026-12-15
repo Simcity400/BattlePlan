@@ -122,14 +122,83 @@ impl ParsedGfxFile {
     }
 }
 
+enum LazyData {
+    Owned {
+        text: Box<[u8]>,
+        entries: Box<[LazyEntry]>,
+        file_indices: Box<[u16]>,
+    },
+    Mapped {
+        bytes: Arc<Vec<u8>>,
+        text_start: usize,
+        text_len: usize,
+        entries_start: usize,
+        entry_count: usize,
+        fi_start: usize,
+        fi_count: usize,
+    },
+}
+
+impl LazyData {
+    #[inline]
+    fn text(&self) -> &[u8] {
+        match self {
+            Self::Owned { text, .. } => text,
+            Self::Mapped { bytes, text_start, text_len, .. } => &bytes[*text_start..*text_start + *text_len],
+        }
+    }
+
+    #[inline]
+    fn entry_count(&self) -> usize {
+        match self {
+            Self::Owned { entries, .. } => entries.len(),
+            Self::Mapped { entry_count, .. } => *entry_count,
+        }
+    }
+
+    #[inline]
+    fn entry(&self, index: usize) -> LazyEntry {
+        match self {
+            Self::Owned { entries, .. } => entries[index],
+            Self::Mapped { bytes, entries_start, .. } => {
+                let off = *entries_start + index * 14;
+                let chunk = &bytes[off..off + 14];
+                LazyEntry {
+                    name_off: u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                    name_len: u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+                    files_off: u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]),
+                    files_len: u16::from_le_bytes([chunk[12], chunk[13]]),
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn file_index(&self, at: usize) -> u16 {
+        match self {
+            Self::Owned { file_indices, .. } => file_indices[at],
+            Self::Mapped { bytes, fi_start, .. } => {
+                let off = *fi_start + at * 2;
+                u16::from_le_bytes([bytes[off], bytes[off + 1]])
+            }
+        }
+    }
+
+    #[inline]
+    fn fi_count(&self) -> usize {
+        match self {
+            Self::Owned { file_indices, .. } => file_indices.len(),
+            Self::Mapped { fi_count, .. } => *fi_count,
+        }
+    }
+}
+
 struct LazyInner {
     layers: ResolvedLayers,
     tables: Option<content_reader_script::ExecutableTables>,
     order: Box<[Vec<u8>]>,
     clean_files: Box<[bool]>,
-    text: Box<[u8]>,
-    entries: Box<[LazyEntry]>,
-    file_indices: Box<[u16]>,
+    data: LazyData,
     dynamic: OnceLock<Result<crate::gui::native::keywords::DynamicTokens, String>>,
     parsed: Box<[OnceLock<Result<Arc<ParsedGfxFile>, String>>]>,
     decoded: Box<[OnceLock<Box<[OnceLock<Option<Result<Box<SpriteType>, String>>>]>>]>,
@@ -492,21 +561,29 @@ fn decode_parsed_gfx_file(bytes: &[u8]) -> Option<Arc<ParsedGfxFile>> {
 
 impl LazyInner {
     fn entry_name(&self, index: usize) -> &str {
-        let e = self.entries[index];
+        let e = self.data.entry(index);
         let start = e.name_off as usize;
         let end = start + e.name_len as usize;
-        std::str::from_utf8(&self.text[start..end]).unwrap_or_default()
+        std::str::from_utf8(&self.data.text()[start..end]).unwrap_or_default()
     }
 
     fn find(&self, name: &str) -> Option<usize> {
         let target = name.as_bytes();
-        self.entries
-            .binary_search_by(|e| {
-                let start = e.name_off as usize;
-                let end = start + e.name_len as usize;
-                self.text[start..end].cmp(target)
-            })
-            .ok()
+        let text = self.data.text();
+        let mut lo = 0usize;
+        let mut hi = self.data.entry_count();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let e = self.data.entry(mid);
+            let start = e.name_off as usize;
+            let end = start + e.name_len as usize;
+            match text[start..end].cmp(target) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
     }
 
     fn parse_file(&self, file_idx: usize) -> Result<Arc<ParsedGfxFile>, String> {
@@ -628,16 +705,16 @@ impl LazyInner {
         let offset = index % DECODE_CHUNK;
         let chunk = self.decoded[chunk_idx].get_or_init(|| {
             let chunk_start = chunk_idx * DECODE_CHUNK;
-            let len = (self.entries.len() - chunk_start).min(DECODE_CHUNK);
+            let len = (self.data.entry_count() - chunk_start).min(DECODE_CHUNK);
             (0..len).map(|_| OnceLock::new()).collect()
         });
         chunk[offset].get_or_init(|| {
-            let e = self.entries[index];
+            let e = self.data.entry(index);
             let name = self.entry_name(index);
             let f_start = e.files_off as usize;
             let f_end = f_start + e.files_len as usize;
-            let files = &self.file_indices[f_start..f_end];
-            for &file_u16 in files.iter().rev() {
+            for fi in (f_start..f_end).rev() {
+                let file_u16 = self.data.file_index(fi);
                 let parsed = match self.parse_file(file_u16 as usize) {
                     Ok(p) => p,
                     Err(why) => return Some(Err(why)),
@@ -674,11 +751,11 @@ impl LazyInner {
         let Some(index) = self.find(name) else {
             return Ok(false);
         };
-        let e = self.entries[index];
+        let e = self.data.entry(index);
         let f_start = e.files_off as usize;
         let f_end = f_start + e.files_len as usize;
-        let files = &self.file_indices[f_start..f_end];
-        for &file_u16 in files.iter().rev() {
+        for fi in (f_start..f_end).rev() {
+            let file_u16 = self.data.file_index(fi);
             if self.clean_files.get(file_u16 as usize).copied().unwrap_or(false) {
                 return Ok(true);
             }
@@ -696,8 +773,11 @@ impl LazyInner {
 
 fn encode_lazy_index(inner: &LazyInner) -> Option<Vec<u8>> {
     let order_bytes: usize = inner.order.iter().map(|p| 4 + p.len()).sum();
+    let text = inner.data.text();
+    let entry_count = inner.data.entry_count();
+    let fi_count = inner.data.fi_count();
     let mut out = Vec::with_capacity(
-        order_bytes + inner.text.len() + inner.entries.len() * 14 + inner.file_indices.len() * 2 + inner.clean_files.len() + 40,
+        order_bytes + text.len() + entry_count * 14 + fi_count * 2 + inner.clean_files.len() + 40,
     );
     out.extend((inner.order.len() as u64).to_le_bytes());
     for path in &inner.order {
@@ -707,25 +787,26 @@ fn encode_lazy_index(inner: &LazyInner) -> Option<Vec<u8>> {
     for &clean in &inner.clean_files {
         out.push(u8::from(clean));
     }
-    out.extend((inner.text.len() as u64).to_le_bytes());
-    out.extend_from_slice(&inner.text);
-    out.extend((inner.entries.len() as u64).to_le_bytes());
-    for e in &inner.entries {
+    out.extend((text.len() as u64).to_le_bytes());
+    out.extend_from_slice(text);
+    out.extend((entry_count as u64).to_le_bytes());
+    for idx in 0..entry_count {
+        let e = inner.data.entry(idx);
         out.extend(e.name_off.to_le_bytes());
         out.extend(e.name_len.to_le_bytes());
         out.extend(e.files_off.to_le_bytes());
         out.extend(e.files_len.to_le_bytes());
     }
-    out.extend((inner.file_indices.len() as u64).to_le_bytes());
-    for &f in &inner.file_indices {
-        out.extend(f.to_le_bytes());
+    out.extend((fi_count as u64).to_le_bytes());
+    for idx in 0..fi_count {
+        out.extend(inner.data.file_index(idx).to_le_bytes());
     }
     Some(out)
 }
 
-#[expect(clippy::type_complexity, reason = "flat decoded lazy sprite index fields")]
-fn decode_lazy_index(bytes: &[u8]) -> Option<(Box<[Vec<u8>]>, Box<[bool]>, Box<[u8]>, Box<[LazyEntry]>, Box<[u16]>)> {
-    let mut input = Input::new(bytes, 0);
+fn decode_lazy_index(bytes: &Arc<Vec<u8>>, at: usize) -> Option<(Box<[Vec<u8>]>, Box<[bool]>, LazyData)> {
+    let slice = bytes.get(at..)?;
+    let mut input = Input::new(slice, 0);
     let order_len = usize::try_from(input.u64().ok()?).ok()?;
     let mut order = Vec::with_capacity(order_len);
     for _ in 0..order_len {
@@ -735,27 +816,30 @@ fn decode_lazy_index(bytes: &[u8]) -> Option<(Box<[Vec<u8>]>, Box<[bool]>, Box<[
     let clean_raw = input.take(order_len).ok()?;
     let clean_files: Box<[bool]> = clean_raw.iter().map(|&b| b != 0).collect();
     let text_len = usize::try_from(input.u64().ok()?).ok()?;
-    let text = input.take(text_len).ok()?.to_vec().into_boxed_slice();
+    let text_start = at.checked_add(input.at())?;
+    let _ = input.take(text_len).ok()?;
     let entry_count = usize::try_from(input.u64().ok()?).ok()?;
-    let raw_entries = input.take(entry_count.checked_mul(14)?).ok()?;
-    let mut entries = Vec::with_capacity(entry_count);
-    for chunk in raw_entries.chunks_exact(14) {
-        let name_off = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        let name_len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-        let files_off = u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
-        let files_len = u16::from_le_bytes([chunk[12], chunk[13]]);
-        entries.push(LazyEntry { name_off, name_len, files_off, files_len });
-    }
+    let entries_start = at.checked_add(input.at())?;
+    let _ = input.take(entry_count.checked_mul(14)?).ok()?;
     let fi_count = usize::try_from(input.u64().ok()?).ok()?;
-    let raw_fi = input.take(fi_count.checked_mul(2)?).ok()?;
-    let mut file_indices = Vec::with_capacity(fi_count);
-    for chunk in raw_fi.chunks_exact(2) {
-        file_indices.push(u16::from_le_bytes([chunk[0], chunk[1]]));
-    }
-    if input.at() != bytes.len() {
+    let fi_start = at.checked_add(input.at())?;
+    let _ = input.take(fi_count.checked_mul(2)?).ok()?;
+    if input.at() != slice.len() {
         return None;
     }
-    Some((order.into_boxed_slice(), clean_files, text, entries.into_boxed_slice(), file_indices.into_boxed_slice()))
+    Some((
+        order.into_boxed_slice(),
+        clean_files,
+        LazyData::Mapped {
+            bytes: Arc::clone(bytes),
+            text_start,
+            text_len,
+            entries_start,
+            entry_count,
+            fi_start,
+            fi_count,
+        },
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1172,7 +1256,7 @@ impl Declared {
             Self::Read(sprites) => sprites.len(),
             Self::Compact(compact) => compact.0.entries.len(),
             Self::Kept(kept) => kept.table.len(),
-            Self::Lazy(lazy) => lazy.0.entries.len(),
+            Self::Lazy(lazy) => lazy.0.data.entry_count(),
         }
     }
 
@@ -1209,7 +1293,7 @@ impl Declared {
                     .map(|sprite| (&sprite.name, sprite)),
             ),
             Self::Lazy(lazy) => Box::new(
-                (0..lazy.0.entries.len())
+                (0..lazy.0.data.entry_count())
                     .filter_map(move |index| match lazy.0.resolve_index(index) {
                         Some(Ok(sprite)) => Some((&sprite.name, sprite.as_ref())),
                         _ => None,
@@ -1531,18 +1615,19 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
         let key = hasher.finish();
         let cache_path = layers.cache_entry_path_for("gfx", "lazy_sprites", key);
         if let Some(ref path) = cache_path
-            && let Some((order, clean_files, text, entries, file_indices)) =
+            && let Some((order, clean_files, data)) =
                 layers.cached_entry_at(path, 3, key, |bytes, at| {
-                    decode_lazy_index(&bytes[at..])
+                    decode_lazy_index(bytes, at)
                 })
         {
+            let entry_count = data.entry_count();
             if let Some(t0) = sl_t0 {
                 let tot = t0.elapsed().as_secs_f64() * 1000.0;
                 if tot >= 3.0 {
-                    eprintln!("[PROF sprite-lazy] hit {:.1}ms n={}", tot, entries.len());
+                    eprintln!("[PROF sprite-lazy] hit {:.1}ms n={}", tot, entry_count);
                 }
             }
-            let chunks = entries.len().div_ceil(DECODE_CHUNK);
+            let chunks = entry_count.div_ceil(DECODE_CHUNK);
             let decoded = (0..chunks).map(|_| OnceLock::new()).collect();
             let parsed = (0..order.len()).map(|_| OnceLock::new()).collect();
             let inner = Arc::new(LazyInner {
@@ -1550,9 +1635,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 tables: content_reader_script::current_tables(),
                 order,
                 clean_files,
-                text,
-                entries,
-                file_indices,
+                data,
                 dynamic: OnceLock::new(),
                 parsed,
                 decoded,
@@ -1661,9 +1744,11 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             tables: content_reader_script::current_tables(),
             order: order.into_boxed_slice(),
             clean_files: clean_files.into_boxed_slice(),
-            text: text.into_boxed_slice(),
-            entries: entries.into_boxed_slice(),
-            file_indices: file_indices.into_boxed_slice(),
+            data: LazyData::Owned {
+                text: text.into_boxed_slice(),
+                entries: entries.into_boxed_slice(),
+                file_indices: file_indices.into_boxed_slice(),
+            },
             dynamic: OnceLock::new(),
             parsed,
             decoded,
@@ -1690,7 +1775,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                     t5.duration_since(t4).as_secs_f64() * 1000.0,
                     t5.elapsed().as_secs_f64() * 1000.0,
                     inner.order.len(),
-                    inner.entries.len(),
+                    inner.data.entry_count(),
                 );
             }
         }

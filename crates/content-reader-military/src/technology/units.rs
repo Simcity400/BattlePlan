@@ -219,12 +219,27 @@ impl Registry {
         layers.cached_bytes("military", "unit_registry_bin", 1, key, |layers| {
             let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
             let t0 = prof.then(std::time::Instant::now);
-            let (equipment, terrains) = std::thread::scope(|scope| {
+            let (equipment, terrains, listed) = std::thread::scope(|scope| {
                 let t_eq = content_reader_layers::parallel::spawn(scope, || {
                     content_reader_key_names::equipment::Database::shared_complete(layers)
                 });
+                let t_list = content_reader_layers::parallel::spawn(scope, || -> io::Result<Vec<_>> {
+                    let mut paths = Vec::new();
+                    for folder in [
+                        "common/unit_tags",
+                        "common/units/critical_parts",
+                        "common/units",
+                    ] {
+                        paths.extend(layers.directory_files(folder, ".txt")?);
+                    }
+                    Ok(paths)
+                });
                 let t_tr = content_reader_key_names::terrain::read_definitions(layers);
-                (content_reader_layers::parallel::join(t_eq), t_tr)
+                (
+                    content_reader_layers::parallel::join(t_eq),
+                    t_tr,
+                    content_reader_layers::parallel::join(t_list),
+                )
             });
             let t1 = prof.then(std::time::Instant::now);
             let equipment = equipment?;
@@ -237,14 +252,7 @@ impl Registry {
                     .collect(),
                 ..Self::default()
             };
-            let mut all_paths = Vec::new();
-            for folder in [
-                "common/unit_tags",
-                "common/units/critical_parts",
-                "common/units",
-            ] {
-                all_paths.extend(layers.directory_files(folder, ".txt")?);
-            }
+            let all_paths = listed?;
             let t2 = prof.then(std::time::Instant::now);
             let raw_paths: Vec<&[u8]> = all_paths.iter().map(|path| path.as_bytes()).collect();
             let parsed: Vec<io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)>> =

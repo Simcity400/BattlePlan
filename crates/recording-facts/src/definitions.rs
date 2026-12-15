@@ -325,6 +325,7 @@ pub struct Decoded {
     power_balances: Loaded<PowerBalances>,
     air_orders: Loaded<BTreeMap<String, u32>>,
     guis: RwLock<HashMap<String, Result<Arc<Guis>, String>>>,
+    gui_icon_sprites: RwLock<HashMap<(String, String), Result<Option<String>, String>>>,
     medals: Loaded<Medals>,
     ace_events: Loaded<AceEvents>,
     war_names: Loaded<WarNames>,
@@ -1525,6 +1526,12 @@ impl Decoded {
     }
 
     pub fn gui_icon_sprite(&self, from: &dyn Holder, window: &str, icon: &str) -> Result<Option<String>, String> {
+        {
+            let guard = self.gui_icon_sprites.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(found) = guard.get(&(window.to_owned(), icon.to_owned())) {
+                return found.clone();
+            }
+        }
         let mut cache_hit: Option<Result<Option<String>, String>> = None;
         if let Ok(layers) = from.layers() {
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
@@ -1545,12 +1552,16 @@ impl Decoded {
                 cache_hit = Some(res);
             }
         }
-        if let Some(res) = cache_hit {
-            return res;
-        }
-        let mut warnings = Vec::new();
-        let guis = self.gui_window(from, window)?;
-        content_reader_gui::gui::native::window_icon_sprite(&guis, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string())
+        let out = match cache_hit {
+            Some(res) => res,
+            None => {
+                let mut warnings = Vec::new();
+                let guis = self.gui_window(from, window)?;
+                content_reader_gui::gui::native::window_icon_sprite(&guis, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string())
+            }
+        };
+        let mut guard = self.gui_icon_sprites.write().unwrap_or_else(PoisonError::into_inner);
+        guard.entry((window.to_owned(), icon.to_owned())).or_insert(out).clone()
     }
 
     pub fn decision_name_key(&self, from: &dyn Holder, token: &str, tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {

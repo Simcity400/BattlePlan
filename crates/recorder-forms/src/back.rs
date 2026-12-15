@@ -1608,7 +1608,7 @@ fn damaged(name: &str, what: impl std::fmt::Display) -> Refusal {
 
 #[cfg(test)]
 pub(crate) type FormRow = (u64, Option<RowKey>, Vec<Shown>, Option<NameKey>);
-type FormRowRaw = (u64, Option<RowKey>, Vec<Shown>, Option<Vec<u8>>);
+type FormRowRaw = (u64, Option<RowKey>, Vec<Shown>, Option<crate::chain::RawNameKey>);
 
 type RowVisit<'v> = &'v mut dyn FnMut(Key, &[Cell<'_>]) -> Result<(), Refusal>;
 
@@ -1679,7 +1679,7 @@ impl FormCache {
     }
 }
 
-type FormKeyRowRaw = (Key, u64, Option<RowKey>, Vec<Shown>, Option<Vec<u8>>);
+type FormKeyRowRaw = (Key, u64, Option<RowKey>, Vec<Shown>, Option<crate::chain::RawNameKey>);
 
 #[expect(clippy::too_many_arguments, reason = "the form's name, declaration, registration and naming, whether it holds totals, its width and its rows are one form read")]
 fn form_rows_keyed(
@@ -1716,7 +1716,7 @@ fn form_rows_keyed(
         let column = column_of(key);
         if Some(column) == name_key {
             let bytes = held.get(usize::from(total_status(0))).and_then(bytes_of).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
-            row.3 = Some(bytes.to_vec());
+            row.3 = Some(crate::chain::RawNameKey::from_slice(bytes));
             return Ok(());
         }
         if column == ROW {
@@ -1930,14 +1930,54 @@ impl FormedRead {
             if let Some(shard) = &raw_shard
                 && ctx.cache_mode != RawCacheMode::None
             {
-                let mut seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
-                    std::collections::HashSet::with_hasher(crate::chain::FastHash);
-                let mut sample_indices: Vec<usize> = Vec::new();
-                {
+                let is_lc = ctx.cache_mode == RawCacheMode::LeaderCareer;
+                let sample_indices: Vec<usize> = if ordered.len() >= 4_096 {
+                    let ordered_ref = &ordered;
+                    let scan_chunk = ordered.len().div_ceil(12).max(512);
+                    let ranges: Vec<(usize, usize)> = (0..ordered.len())
+                        .step_by(scan_chunk)
+                        .map(|s| (s, (s + scan_chunk).min(ordered.len())))
+                        .collect();
+                    let per_chunk = reader.spread(ranges, |(start, end)| {
+                        let guard = shard.read();
+                        let mut local_seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
+                            std::collections::HashSet::with_hasher(crate::chain::FastHash);
+                        let mut out: Vec<usize> = Vec::new();
+                        for idx in start..end {
+                            if let Some(raw) = ordered_ref[idx].4.as_deref()
+                                && !(is_lc
+                                    && raw.len() >= 4
+                                    && raw[0] == 5
+                                    && raw[1] < 128
+                                    && raw[2] == 0
+                                    && raw[3] == 0)
+                                && local_seen.insert(raw)
+                                && guard.get(raw).is_none()
+                            {
+                                out.push(idx);
+                            }
+                        }
+                        out
+                    });
+                    let mut seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
+                        std::collections::HashSet::with_hasher(crate::chain::FastHash);
+                    let mut merged: Vec<usize> = Vec::new();
+                    for chunk in per_chunk {
+                        for idx in chunk {
+                            if let Some(raw) = ordered[idx].4.as_deref() && seen.insert(raw) {
+                                merged.push(idx);
+                            }
+                        }
+                    }
+                    merged
+                } else {
+                    let mut seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
+                        std::collections::HashSet::with_hasher(crate::chain::FastHash);
+                    let mut sample_indices: Vec<usize> = Vec::new();
                     let guard = shard.read();
                     for (idx, (_, _, _, _, raw_name_key)) in ordered.iter().enumerate() {
                         if let Some(raw) = raw_name_key.as_deref()
-                            && !(ctx.cache_mode == RawCacheMode::LeaderCareer
+                            && !(is_lc
                                 && raw.len() >= 4
                                 && raw[0] == 5
                                 && raw[1] < 128
@@ -1949,7 +1989,8 @@ impl FormedRead {
                             sample_indices.push(idx);
                         }
                     }
-                }
+                    sample_indices
+                };
                 if !sample_indices.is_empty() && matches!(name, "production.lines" | "production.produced-models" | "economy.licence-totals") {
                     let mut design_keys: Vec<NameKey> = Vec::with_capacity(sample_indices.len());
                     let mut mio_keys: Vec<NameKey> = Vec::new();
@@ -2281,10 +2322,10 @@ impl FormedRead {
         if !self.totals {
             let descriptor = self.registration.descriptor();
             let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec))).map(|(at, _)| at).collect();
-            let mut unpacked_rows: Vec<(Key, Option<(u64, RowKey, Vec<Shown>, Option<Vec<u8>>)>)> = Vec::with_capacity(dirty.len());
+            let mut unpacked_rows: Vec<(Key, Option<(u64, RowKey, Vec<Shown>, Option<crate::chain::RawNameKey>)>)> = Vec::with_capacity(dirty.len());
             for form_key in dirty {
                 rows_resolved += 1;
-                let mut unpacked: Option<(u64, RowKey, Vec<Shown>, Option<Vec<u8>>)> = None;
+                let mut unpacked: Option<(u64, RowKey, Vec<Shown>, Option<crate::chain::RawNameKey>)> = None;
                 self.cells.visit_row(form_key, |held| -> Result<(), Refusal> {
                     let rank = held.get(usize::from(PACKED_RANK)).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
                     let bytes = held.get(usize::from(PACKED_ROW)).and_then(bytes_of).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;

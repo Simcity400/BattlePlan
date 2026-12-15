@@ -1184,9 +1184,13 @@ impl Layer for Vision {
         {
             self.applied_reads = 0;
         }
+        let prof_v = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let tv0 = prof_v.then(std::time::Instant::now);
         self.fold.reset(mirrors, &columns, &self.choice);
         self.statuses.extend(mirrors.iter().map(|mirror| (mirror.table().index(), kind(mirror.status()))));
+        let tv1 = prof_v.then(std::time::Instant::now);
         self.settle_dirty(mirrors);
+        let tv2 = prof_v.then(std::time::Instant::now);
         if let Some(rows) = mirrors.get(TableId::UnitIntel) {
             let read_levels = self.global.failed.is_none() && held(mirrors, TableId::UnitIntel).is_some();
             let ours = self.global.ours;
@@ -1218,6 +1222,18 @@ impl Layer for Vision {
             }
             if read_levels {
                 self.levels = best.into_iter().filter_map(|(unit, (_, _, level))| Some((unit, level?))).collect();
+            }
+        }
+        if let (Some(t0), Some(t1), Some(t2)) = (tv0, tv1, tv2) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 5.0 {
+                eprintln!(
+                    "[PROF vision-comp] {:.1}ms (reset={:.1} settle={:.1} unit_intel={:.1})",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                );
             }
         }
         Ok(())

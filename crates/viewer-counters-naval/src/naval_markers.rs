@@ -20,7 +20,18 @@ use viewer_counter_kit::flotilla::Flotilla;
 use viewer_foundation::allegiance;
 use viewer_foundation::allegiance::Allegiance;
 use viewer_foundation::perspective::{Sight, Vision};
-use viewer_foundation::tables::{Available, rows};
+const NAVAL_COMBAT_SHIP_MARKER_FIELDS: u64 =
+    replay_data::rows::mask::<replay_data::rows::NavalCombatShipRow>(&[
+        "ship",
+        "member_source",
+        "group_index",
+        "member_index",
+        "live_ship",
+        "live_convoy",
+        "formation_flags",
+    ]);
+
+use viewer_foundation::tables::{Available, rows, rows_fields};
 use viewer_foundation::unit_rules::{SHIP_IN_PORT, STANDSTILL};
 #[cfg(test)]
 use viewer_counter_kit::UiColors;
@@ -432,7 +443,7 @@ impl NavalMarkerTables {
             .collect();
         let empty_census = combats.is_complete() && combats.rows().is_empty();
         let locations = if empty_census { None } else { unit_locations(frame, &unit_refs)? };
-        let members = rows::<tables::NavalCombatShips>(frame)?;
+        let members = rows_fields::<tables::NavalCombatShips>(frame, NAVAL_COMBAT_SHIP_MARKER_FIELDS)?;
         let census: Vec<CensusMember> = members.rows().iter().map(CensusMember::of).collect();
         let ships = rows::<tables::Ships>(frame)?;
         let forces = rows::<tables::TaskForces>(frame)?;
@@ -1100,7 +1111,7 @@ fn combat_icons(
                     },
                 };
                 if grid_index.is_none() {
-                    let members = rows::<tables::NavalCombatShips>(frame)?;
+                    let members = rows_fields::<tables::NavalCombatShips>(frame, NAVAL_COMBAT_SHIP_MARKER_FIELDS)?;
                     let ships = rows::<tables::Ships>(frame)?;
                     let forces = rows::<tables::TaskForces>(frame)?;
                     let inputs_rows = rows::<tables::TaskForceCounterInputs>(frame)?;

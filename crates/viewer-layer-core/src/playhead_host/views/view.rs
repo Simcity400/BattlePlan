@@ -207,6 +207,8 @@ fn can_merge_parallel(table: TableId) -> bool {
             | TableId::States
             | TableId::Countries
             | TableId::Projects
+            | TableId::ModifierDefinitions
+            | TableId::ScriptVariables
     )
 }
 
@@ -249,6 +251,8 @@ fn merge_table_chunks(chunks: Vec<TableRows>, total: usize) -> Option<TableRows>
     merge_variant!(States);
     merge_variant!(Countries);
     merge_variant!(Projects);
+    merge_variant!(ModifierDefinitions);
+    merge_variant!(ScriptVariables);
     None
 }
 
@@ -708,6 +712,10 @@ fn allow_nested_parallel(table: TableId) -> bool {
             | TableId::Provinces
             | TableId::WeatherProvinces
             | TableId::LexicalTokens
+            | TableId::ModifierDefinitions
+            | TableId::StateBuildings
+            | TableId::ProvinceBuildings
+            | TableId::ScriptVariables
     )
 }
 

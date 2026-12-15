@@ -754,7 +754,14 @@ impl OnReader {
                         });
                         let t3 = has_leaders.then(|| {
                             s.spawn(|| {
-                                let _ = defs.gui_icon_sprite("armyleaderentry", "leader_stat_attack_bg");
+                                for icon in [
+                                    "leader_stat_attack_bg",
+                                    "leader_stat_defense_bg",
+                                    "leader_stat_planning_bg",
+                                    "leader_stat_logistics_bg",
+                                ] {
+                                    let _ = defs.gui_icon_sprite("armyleaderentry", icon);
+                                }
                             })
                         });
                         let _ = defs.sub_unit("");

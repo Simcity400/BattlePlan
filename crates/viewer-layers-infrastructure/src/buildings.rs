@@ -344,7 +344,7 @@ pub struct Buildings {
     provinces_held: usize,
     province_state: Vec<u32>,
     state_provinces: BTreeSet<(u32, u32)>,
-    controller_of: [FastMap<u32, u32>; 2],
+    controller_of: [Vec<Option<u32>>; 2],
     by_controller: BTreeSet<(u32, u8, u32)>,
     targets: BTreeSet<(Scope, u32)>,
     target_scope: HashMap<u32, Scope>,
@@ -417,7 +417,7 @@ impl Buildings {
             provinces_held: 0,
             province_state: Vec::new(),
             state_provinces: BTreeSet::new(),
-            controller_of: [FastMap::default(), FastMap::default()],
+            controller_of: [Vec::new(), Vec::new()],
             by_controller: BTreeSet::new(),
             targets: BTreeSet::new(),
             target_scope: HashMap::new(),
@@ -812,7 +812,7 @@ impl Buildings {
         self.tokens_of.iter_mut().for_each(Vec::clear);
         self.province_state.clear();
         self.state_provinces.clear();
-        self.controller_of.iter_mut().for_each(HashMap::clear);
+        self.controller_of.iter_mut().for_each(Vec::clear);
         self.by_controller.clear();
         self.targets.clear();
         self.target_scope.clear();
@@ -856,7 +856,11 @@ impl Buildings {
             for slot in mirror.rows() {
                 let Some(location) = mirror.key(slot).map(|key| key as u32) else { continue };
                 if let Some(raw) = mirror.number(columns.controller[at], slot).value() {
-                    self.controller_of[at].insert(location, raw);
+                    let idx = location as usize;
+                    if idx >= self.controller_of[at].len() {
+                        self.controller_of[at].resize(idx + 1, None);
+                    }
+                    self.controller_of[at][idx] = Some(raw);
                     by_controller_vec.push((raw, at as u8, location));
                 }
                 if at == 0 {
@@ -974,15 +978,19 @@ impl Buildings {
         let mut state_changed_provinces: Vec<u32> = Vec::new();
         for (at, table) in [TableId::Provinces, TableId::States].into_iter().enumerate() {
             let mut old_ctrl = std::mem::take(&mut self.controller_of[at]);
-            let mut new_ctrl = FastMap::with_capacity_and_hasher(old_ctrl.len(), Default::default());
+            let mut new_ctrl = vec![None; old_ctrl.len()];
             if let Some(mirror) = rows(mirrors.get(table)) {
                 for slot in mirror.rows() {
                     let Some(location) = mirror.key(slot).map(|key| key as u32) else { continue };
                     let raw = mirror.number(columns.controller[at], slot).value();
+                    let idx = location as usize;
                     if let Some(raw_val) = raw {
-                        new_ctrl.insert(location, raw_val);
+                        if idx >= new_ctrl.len() {
+                            new_ctrl.resize(idx + 1, None);
+                        }
+                        new_ctrl[idx] = Some(raw_val);
                     }
-                    let prev_raw = old_ctrl.remove(&location);
+                    let prev_raw = old_ctrl.get_mut(idx).and_then(Option::take);
                     if prev_raw != raw {
                         if let Some(prev) = prev_raw {
                             self.by_controller.remove(&(prev, at as u8, location));
@@ -996,7 +1004,6 @@ impl Buildings {
                         let state = mirror.number(columns.province_state, slot).value();
                         self.unreadable += u64::from(state.is_none());
                         let state_val = state.unwrap_or(NO_ROW);
-                        let idx = location as usize;
                         if idx >= self.province_state.len() {
                             self.province_state.resize(idx + 1, NO_ROW);
                         }
@@ -1014,9 +1021,12 @@ impl Buildings {
                     }
                 }
             }
-            for (gone_loc, prev) in old_ctrl {
-                self.by_controller.remove(&(prev, at as u8, gone_loc));
-                self.mark_location(gone_loc);
+            for (idx, prev) in old_ctrl.into_iter().enumerate() {
+                if let Some(prev) = prev {
+                    let gone_loc = idx as u32;
+                    self.by_controller.remove(&(prev, at as u8, gone_loc));
+                    self.mark_location(gone_loc);
+                }
             }
             self.controller_of[at] = new_ctrl;
         }
@@ -1454,9 +1464,16 @@ impl Buildings {
             let mirror = rows(mirrors.get(table));
             let slot = mirror.and_then(|mirror| mirror.slot(u128::from(location)).map(|slot| (mirror, slot)));
             let raw = slot.and_then(|(mirror, slot)| mirror.number(columns.controller[at as usize], slot).value());
+            let idx = location as usize;
+            let ctrl = &mut self.controller_of[at as usize];
             let old = match raw {
-                Some(raw) => self.controller_of[at as usize].insert(location, raw),
-                None => self.controller_of[at as usize].remove(&location),
+                Some(raw) => {
+                    if idx >= ctrl.len() {
+                        ctrl.resize(idx + 1, None);
+                    }
+                    ctrl[idx].replace(raw)
+                }
+                None => ctrl.get_mut(idx).and_then(Option::take),
             };
             if old != raw {
                 if let Some(old) = old {
@@ -2139,7 +2156,7 @@ impl Layer for Buildings {
             + self.city.iter().map(|city| city.capacity() * 16).sum::<usize>()
             + self.province_state.capacity() * 4
             + self.state_provinces.len() * 16
-            + self.controller_of.iter().map(|held| held.capacity() * 12).sum::<usize>()
+            + self.controller_of.iter().map(|held| held.capacity() * size_of::<Option<u32>>()).sum::<usize>()
             + self.by_controller.len() * 16
             + self.targets.len() * 24
             + self.target_scope.capacity() * 24

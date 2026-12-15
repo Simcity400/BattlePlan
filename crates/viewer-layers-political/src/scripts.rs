@@ -672,7 +672,7 @@ impl Scripts {
 
     pub fn with(content: Held, mut needs: Vec<Need>) -> Self {
         joined(&mut needs, CORE.iter().map(|&table| (table, 0)));
-        joined(&mut needs, [(TableId::Clock, u64::MAX)]);
+        joined(&mut needs, [(TableId::Clock, replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed", "seed"]))]);
         Self {
             content,
             views: None,

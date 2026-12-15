@@ -133,6 +133,20 @@ fn roster_needs(tables: &[TableId]) -> Vec<views::Need> {
     ]);
     const CLOCK_ROSTER_COLS: u64 = replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed"]);
     const LEXICAL_LITERAL: u64 = replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
+    const NAVAL_COMBAT_SHIP_ROSTER_COLS: u64 =
+        replay_data::rows::mask::<replay_data::rows::NavalCombatShipRow>(&[
+            "ship",
+            "state",
+            "member_source",
+            "group_index",
+            "member_index",
+            "live_ship",
+            "live_convoy",
+            "strength",
+            "maximum_hit_points",
+            "formation_flags",
+            "detection_state",
+        ]);
     tables
         .iter()
         .copied()
@@ -140,6 +154,7 @@ fn roster_needs(tables: &[TableId]) -> Vec<views::Need> {
             TableId::VariantDefinitions => views::Need::columns(table, VARIANT_ROSTER_COLS),
             TableId::Clock => views::Need::columns(table, CLOCK_ROSTER_COLS),
             TableId::LexicalTokens => views::Need::columns(table, LEXICAL_LITERAL),
+            TableId::NavalCombatShips => views::Need::columns(table, NAVAL_COMBAT_SHIP_ROSTER_COLS),
             _ => views::Need::every(table),
         })
         .collect()

@@ -439,9 +439,7 @@ impl<'a> Prepared<'a> {
                     }
                     let key = [0x6f, 0x70][index];
                     let definition = hour
-                        .definitions
-                        .as_ref()
-                        .map_err(Clone::clone)?
+                        .definitions()?
                         .get(&key)
                         .ok_or("Air patrol night modifier definition is absent")?;
                     if definition.category_mask == 0 {
