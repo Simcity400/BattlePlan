@@ -16,6 +16,7 @@ pub mod test_support {
         replay_frame::frame::TableView::Complete(replay_data::rows::TableRows::Campaign(vec![
             replay_data::rows::CampaignRow {
                 id: b"synthetic".to_vec(),
+                start: Default::default(),
             },
         ]))
         .into()

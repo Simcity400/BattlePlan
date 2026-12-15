@@ -52,6 +52,7 @@ countries={GER={politics={political_power=10.00001} command_power=2 stability=0.
                 }])),
                 TableView::Complete(TableRows::Campaign(vec![CampaignRow {
                     id: b"campaign".to_vec(),
+                    start: Default::default(),
                 }])),
                 TableView::Complete(TableRows::Countries(vec![CountryRow {
                     border_land_doctrine_level: replay_data::rows::Recorded::Value(None),

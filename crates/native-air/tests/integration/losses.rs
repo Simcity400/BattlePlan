@@ -73,6 +73,9 @@ fn synthetic_losses_campaign() -> Campaign {
             if hour == 2 || hour == 4 {
                 rows.push(loss_row(1, MNN_ID, 10, 9, 0, 0, 150_000, 0));
             }
+            if hour == 2 {
+                rows.push(loss_row(AirLossTotalRow::NONE, MNN_ID, 10, 2, 0, 0, 30_000, 0));
+            }
             if hour == 3 {
                 rows.push(loss_row(AirLossTotalRow::NONE, AirLossTotalRow::NONE, 10, 1, 0, 0, 50_000, 0));
             }
@@ -128,7 +131,9 @@ fn losses_dataset_aggregates_totals_causes_unattributed_overflow_refusals_rekey_
 
     let h2 = &by_hour[&2];
     assert_eq!(cell(h2, "MNN#1", "cause:9"), &Cell::Value(Value::known(Fixed::new(150_000, 5).unwrap())));
-    assert_eq!(cell(h2, "MNN#1", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())));
+    assert_eq!(cell(h2, "MNN#1", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(280_000, 5).unwrap())), "a loss the recorder could not place when it was read names its country, which counts it where it is held now");
+    assert_eq!(cell(h2, "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())), "and leaves every other country's total exact");
+    assert_eq!(h2.population.refused, None);
 
     let h3 = &by_hour[&3];
     assert!(matches!(
@@ -602,7 +607,7 @@ fn air_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what_was_d
 }
 
 #[test]
-fn air_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_may_miss_only_the_pause() {
+fn air_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_miss_nothing() {
     let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |synthetic, run, ordinal| {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
@@ -634,6 +639,5 @@ fn air_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_may_miss_
         next.take(&mut Vec::new());
         if let Some(series) = next.series() { series.take(&mut Vec::new()); }
     }
-    let paused = format!("Anything done while the game was paused at the load on {} was not recorded", format_day(4));
-    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)), "handed the parent's reading of the hour of the load, the run counts what the parent counted there, as an unbroken run would, and the bound names only the pause at the load");
+    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())), "handed the parent's reading of the hour of the load, the run counts what the parent counted there, as an unbroken run would; the game runs no hour while paused at the load, so nothing is missed there");
 }

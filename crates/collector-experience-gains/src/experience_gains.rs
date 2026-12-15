@@ -740,6 +740,7 @@ mod tests {
             campaign_id: Default::default(),
             speed: 0,
             tick_busy: 0,
+            start: None,
         }
     }
 
@@ -1291,6 +1292,7 @@ mod tests {
             campaign_id: Default::default(),
             speed: 0,
             tick_busy: 0,
+            start: None,
         };
         let memory = SliceMemory {
             base: 0,

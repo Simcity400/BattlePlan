@@ -1098,7 +1098,7 @@ fn fixture_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std
             let mut put = |table: TableId, rows: TableRows| {
                 frame.tables[table.index()] = TableView::Complete(rows).into();
             };
-            put(TableId::Campaign, TableRows::Campaign(vec![CampaignRow { id: campaign.to_vec() }]));
+            put(TableId::Campaign, TableRows::Campaign(vec![CampaignRow { id: campaign.to_vec(), start: Default::default() }]));
             put(
                 TableId::CountryFactories,
                 TableRows::CountryFactories(vec![

@@ -176,6 +176,7 @@ pub unsafe fn capture(
                         campaign_id: ID,
                         speed: 5,
                         tick_busy: 0,
+                        start: None,
                     }),
                     entry_ticks: 0,
                     dispatched: qpc(),

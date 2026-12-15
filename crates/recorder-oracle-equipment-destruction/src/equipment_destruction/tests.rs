@@ -893,6 +893,7 @@ fn history_replay(branches: Vec<Vec<(DecodedFrame, bool)>>) -> Recording {
             *frame.tables[TableId::Campaign.index()] =
                 TableView::Complete(TableRows::Campaign(vec![replay_data::rows::CampaignRow {
                     id: b"synthetic-history".to_vec(),
+                    start: Default::default(),
                 }]));
             records.push(Record::Frame(encoder.encode(frame, keyframe).unwrap()));
         }

@@ -1850,7 +1850,7 @@ fn equipment_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what
 }
 
 #[test]
-fn equipment_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_may_miss_only_the_pause() {
+fn equipment_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_miss_nothing_there() {
     let campaign = loaded_losses_from(false, 4);
     let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
     let reg = &losses::DATASET;
@@ -1870,11 +1870,10 @@ fn equipment_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_may
         next.hour(&cursor.at(hour, hour == 4));
         next.take(&mut Vec::new());
     }
-    let paused = format!("Anything done while the game was paused at the load on {} was not recorded", widget_data::date::format_day(4));
     let state = next.shown();
     let whole = state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
-    let both = format!("{paused}. An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(0));
-    assert!(matches!(&whole, Value::Partial { reason, .. } if reason.as_str() == both), "the drain the collector could not count at the load and at the attach before it are both named, though each run's coverage starts again: {whole:?}");
+    let attach = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(0));
+    assert!(matches!(&whole, Value::Partial { reason, .. } if reason.as_str() == attach), "the drain the collector could not count at the attach is named, and the one at the load, where the game ran no hour while paused, loses nothing: {whole:?}");
 }
 
 #[test]

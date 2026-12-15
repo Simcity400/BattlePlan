@@ -135,6 +135,7 @@ fn frame(branch: BranchId, hour: Hour, load: i64) -> Frame {
                 }]),
                 TableId::Campaign => TableRows::Campaign(vec![CampaignRow {
                     id: CAMPAIGN.to_vec(),
+                    start: Default::default(),
                 }]),
                 table => TableRows::empty(table),
             };
@@ -1308,7 +1309,7 @@ fn an_hour_naming_another_campaign_is_refused_as_it_is_written() {
     let mut records = vec![session(), branch(1, 100)];
     records.extend(hours(1, 100..=103, 19));
     let mut other = frame(1, 104, 19);
-    other.tables[TableId::Campaign.index()] = TableUpdate::Snapshot(TableRows::Campaign(vec![CampaignRow { id: b"another campaign".to_vec() }]));
+    other.tables[TableId::Campaign.index()] = TableUpdate::Snapshot(TableRows::Campaign(vec![CampaignRow { id: b"another campaign".to_vec(), start: Default::default() }]));
     records.push(Spooled::Frame(other));
     records.push(detach(104));
     fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();

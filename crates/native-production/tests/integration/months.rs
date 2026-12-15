@@ -9,7 +9,7 @@ use native_production::month_totals::{self, MONTH_TOTALS};
 use native_production::months::{self, CONVERTED, DATASET, MONTHS, NEW, REFIT, REPAIR, UNRECORDED};
 use native_production::months_view::{DOCKYARD_MONTHS, FACTORY_MONTHS};
 use replay_data::rows::{
-    CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow, ProductionTotalRow, Recorded, TableId, TagNameRow,
+    CampaignRow, CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow, ProductionTotalRow, Recorded, TableId, TagNameRow,
     VariantDefinitionRow,
 };
 use timeline::Span;
@@ -253,8 +253,15 @@ fn totals_campaign() -> Campaign {
 }
 
 fn totals_campaign_counting_from(since: i32) -> Campaign {
+    totals_campaign_started(since, None)
+}
+
+fn totals_campaign_started(since: i32, start: Option<i32>) -> Campaign {
     let recording = recording(4, |s, ordinal| {
         let h = ordinal as i32;
+        if start.is_some() {
+            snapshot(s, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]);
+        }
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
@@ -341,6 +348,17 @@ fn spending_month_totals_keep_each_closed_month_at_its_last_hour_and_name_a_mont
         assert_eq!(ic(first, &format!("s1/m{jan}/")), Some(0), "a country that spent nothing in it spent nothing");
         assert!(unknown(&states[&2175], &format!("s0/m{apr}/")).is_some_and(|why| why.contains("after the month began")), "a stretch after a gap still cannot vouch for its month");
     }
+
+    for define in [None, Some(0)] {
+        let facts = Facts { definitions: Arc::new(define.map_or_else(dataset::definitions::Definitions::default, started_at)), ..Facts::default() };
+        let campaign = Campaign { facts, ..totals_campaign_started(735, Some(735)) };
+        let states = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
+        assert_eq!(ic(&states[&1420], &format!("s0/m{jan}/")), Some(0), "define {define:?}: a recording that began at the campaign's own start date, a bookmark after NGame.START_DATE, missed no hour of its first month: {:?}", amount(&states[&1420], &format!("s0/m{jan}/")));
+    }
+    let facts = Facts { definitions: Arc::new(started_at(735)), ..Facts::default() };
+    let campaign = Campaign { facts, ..totals_campaign_started(735, Some(0)) };
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
+    assert!(partial(amount(&states[&1420], &format!("s0/m{jan}/"))).is_some(), "a campaign the game says began before the recording leaves the first month counted from the recording's first hour, whatever the define says");
 
     assert_eq!(ic(closed, &format!("s0/m{mar}/new")), Some(5_000), "the month in progress holds its running value");
     assert_eq!(ic(closed, &format!("s0/m{mar}/repair")), Some(50_000));
