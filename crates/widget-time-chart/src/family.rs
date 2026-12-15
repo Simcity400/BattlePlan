@@ -755,7 +755,10 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let at = read.unwrap_or(h);
     let tip = Tooltip::new(model.spec().measure.to_string(), Some(at), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
     let _ = ranged;
-    let labelled = l.labels.iter().filter(|_| h == model.hour()).filter(|e| !e.value.truncated).fold(widget_core::tooltip::Seen::new(), |seen, e| seen.with(series_fact(&e.key), e.drawn.clone()));
+    let mut labelled = widget_core::tooltip::Seen::new();
+    for e in l.labels.iter().filter(|_| h == model.hour()).filter(|e| !e.value.truncated) {
+        figure_seen(e, &mut labelled);
+    }
     Some(Tooltip { title_seen: true, ..tip }.beyond(&labelled))
 }
 
@@ -770,13 +773,19 @@ fn series_fact(key: &RowKey) -> widget_core::tooltip::Of {
     widget_core::tooltip::Of::field(FACT_SERIES).part(key.as_str())
 }
 
+fn figure_seen(e: &crate::layout::EndLabel, seen: &mut widget_core::tooltip::Seen) {
+    for key in std::iter::once(&e.key).chain(&e.with) {
+        seen.shows(series_fact(key), e.drawn.clone());
+    }
+}
+
 fn label_seen(e: &crate::layout::EndLabel) -> widget_core::tooltip::Seen {
     let mut seen = widget_core::tooltip::Seen::new();
     if e.name.as_ref().is_some_and(|name| !name.truncated && !name.glyphs.is_empty()) {
         seen.shows(widget_core::tooltip::Of::name(), e.full_name.clone());
     }
     if !e.value.truncated {
-        seen.shows(series_fact(&e.key), e.drawn.clone());
+        figure_seen(e, &mut seen);
     }
     seen
 }

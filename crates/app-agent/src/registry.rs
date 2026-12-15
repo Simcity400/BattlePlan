@@ -389,6 +389,7 @@ pub fn defs() -> Value {
             { "type": "array", "items": { "anyOf": [
                 { "type": "string" },
                 obj(&[("partial", s()), ("reason", int())]),
+                obj(&[("atLeast", s()), ("reason", int())]),
                 obj(&[("notRecorded", int())]),
                 obj(&[("notApplicable", int())]),
                 obj(&[("pending", int())]),

@@ -101,6 +101,21 @@
               },
               {
                 "properties": {
+                  "atLeast": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "atLeast",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
                   "notRecorded": {
                     "type": "integer"
                   }
