@@ -369,7 +369,7 @@ fn lifecycle(o: &dataset::log::Occurrence, hour: i32) -> String {
     let failed = o.children.iter().find(|child| word_of(&child.cells[decision::STATUS]) == Some(feed_logs::FAILED_WORD));
     let end_word = end.and_then(|end| word_of(&end.cells[decision::NAME]));
     match &o.cells[decision::STATUS] {
-        Cell::Text(TextValue::NotRecorded(_)) => format!("{} \u{b7} status not recorded", started.as_deref().unwrap_or("Running")),
+        Cell::Text(TextValue::NotRecorded(_)) => started.clone().unwrap_or_else(|| widget_data::missing::BLANK_VALUE.to_owned()),
         status => match word_of(status).unwrap_or_default() {
             feed_logs::ACTIVE => match (&o.cells[decision::TIMER], days_left(&o.cells, hour).measured()) {
                 (Cell::Value(timer), left) if timer.exact().is_some() => {
@@ -472,8 +472,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     t.counted(page.total, "Decision", "Decisions");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has taken no decision"), "No decision has been taken");
-        t.empty(NO_DECISIONS, why.as_deref());
+        t.empty(NO_DECISIONS);
     }
     t.build().map_err(views::not_built)
 }
@@ -580,8 +579,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     t.counted(page.total, "Event", "Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No event has fired for {name}"), "No event has fired");
-        t.empty(NO_CHOICES, why.as_deref());
+        t.empty(NO_CHOICES);
     }
     t.build().map_err(views::not_built)
 }

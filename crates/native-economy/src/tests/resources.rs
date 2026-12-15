@@ -191,7 +191,7 @@ fn resource_balance_bars_view_shows_the_whole_net_in_out_of_the_named_figures_so
     assert_eq!(model.spec.0.form, Form::Net);
     assert_eq!((model.spec.0.caption.as_ref(), model.spec.0.balance), (None, true), "the country is named by its chip; surplus and shortage take their own colours");
     assert_eq!((model.spec.0.name_header.as_deref(), model.spec.0.unit.as_deref()), (Some("Resource"), Some("Units Per Day")));
-    assert_eq!(widget_data::frame::said(&model.spec.0.foot), "2 Short \u{b7} 1 Not Recorded");
+    assert_eq!(widget_data::frame::said(&model.spec.0.foot), "2 Short", "the foot counts shortages and never what is missing");
     let withheld = h0.population.refused.as_ref().expect("the undefined resource row is withheld");
     assert_eq!(&*model.spec.0.warnings, [Arc::<str>::from(withheld.as_str())], "the bars say what the dataset withholds");
 
@@ -219,7 +219,7 @@ fn resource_balance_bars_view_shows_the_whole_net_in_out_of_the_named_figures_so
     let sides15 = [Side::Read(Arc::new(at(&countries, HANDOVER).clone()))];
     let beside15 = Beside::new(BARS_VIEW.beside(), &sides15);
     let handed = program(&qrr, h15, &h15.population, &beside15, i32::try_from(HANDOVER).unwrap()).unwrap();
-    assert!(handed.spec.0.foot.last().is_some_and(|f| f.words().ends_with("Not Recorded")), "{:?}", handed.spec.0.foot);
+    assert!(handed.spec.0.foot.is_empty(), "with a missing net and no known shortage the foot claims nothing, and never counts what is missing: {:?}", handed.spec.0.foot);
     let handed_warnings: Vec<&str> = handed.spec.0.warnings.iter().map(|w| &**w).collect();
     assert_eq!(handed_warnings, h15.population.refused.iter().map(|w| w.as_str()).collect::<Vec<_>>());
 

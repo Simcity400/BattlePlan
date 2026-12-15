@@ -269,7 +269,7 @@ impl DateFact<'_> {
         match self {
             DateFact::Hour(h) => {
                 let day = format_day(*h);
-                Formatted { look: Look::Figure, drawn: day.clone(), unabbreviated: day.clone(), exact: day.clone(), spoken: day, reason: None, at_least: false }
+                Formatted { look: Look::Figure, drawn: day.clone(), unabbreviated: day.clone(), exact: day.clone(), spoken: day, reason: None }
             }
             DateFact::Missing(t) => text_of(t, "Date"),
         }

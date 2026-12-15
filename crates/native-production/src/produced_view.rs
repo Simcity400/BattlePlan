@@ -495,7 +495,7 @@ fn with_hover_facts(table: Table, r: &Read2<'_>, w: &Widget) -> Table {
 const ABOVE_TYPE: &[Col] = &[Col::Figure("value"), Col::Family("part:")];
 const AT_TYPE: &[Col] = &[Col::Figure("value"), Col::Figure("other"), Col::Figure("per-unit"), Col::Figure("new"), Col::Figure("conversions"), Col::Text("main")];
 const AT_DESIGNS: &[Col] = &[Col::Figure("value"), Col::Text("main")];
-const LOOK_ABOVE: TableLook = TableLook { who: "Country", countries: true, shown: ABOVE_TYPE, sort: Some(("value", Direction::Descending)), ranked: true, absent: ABSENT, missing: "Produced models were not read", empty: "No Production", hints: &[], noun: None, words: &[], why: None };
+const LOOK_ABOVE: TableLook = TableLook { who: "Country", countries: true, shown: ABOVE_TYPE, sort: Some(("value", Direction::Descending)), ranked: true, absent: ABSENT, missing: "Produced models were not read", empty: "No Production", noun: None, words: &[] };
 const LOOK_TYPE: TableLook = TableLook { shown: AT_TYPE, ..LOOK_ABOVE  };
 const LOOK_DESIGNS: TableLook = TableLook { shown: AT_DESIGNS, ..LOOK_ABOVE  };
 const LOOK_PERIOD: TableLook = TableLook { shown: &[Col::Figure("value")], ..LOOK_ABOVE  };
@@ -599,10 +599,8 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines,
     let units = options.choice("count") == UNITS;
     let counted = |label: &str, why: Option<&str>| {
         let ask = Ask::titled(label).offering(Action::Pick(Pick::new(w.count.name, IC, COUNT_IC)));
-        Err(Blocked::Choose(match why {
-            Some(why) => ask.because(why),
-            None => ask,
-        }))
+        let _ = why;
+        Err(Blocked::Choose(ask))
     };
     let path = options.drill().map(|d| d.path.as_slice()).unwrap_or_default();
     let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());

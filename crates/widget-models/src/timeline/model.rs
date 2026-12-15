@@ -26,7 +26,6 @@ pub mod col {
     pub const DETAIL: &str = "detail";
     pub const SUBJECT: &str = "subject";
     pub const SUB_ICON: &str = "sub.icon";
-    pub const NOTE: &str = "note";
 
     pub const LANE: &str = "lane";
     pub const START: &str = "start";
@@ -48,7 +47,7 @@ pub mod col {
     }
 }
 
-pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT, col::SUB_ICON, col::NOTE];
+pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT, col::SUB_ICON];
 pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL, col::ICON, col::TONE];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,7 +67,6 @@ pub enum L {
     Detail,
     Subject,
     SubIcon,
-    Note,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -184,8 +182,7 @@ pub struct TimelineSpec {
     pub height: Height,
     pub gaps: Vec<Gap>,
     pub legend: Vec<Entry>,
-    pub empty: Text,
-    pub why: Option<Arc<str>>,
+    pub empty: Option<Text>,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
     pub plated: bool,
@@ -605,7 +602,7 @@ fn gap_step(gaps: &[Gap], step: &GapStep, hour: i32) -> Result<(), BuildError> {
 }
 
 fn gaps_stepped(old: &TimelineSpec, next: &TimelineSpec, hour: i32) -> Option<Result<(), BuildError>> {
-    if next.first != old.first || next.scope != old.scope || next.height != old.height || next.legend != old.legend || next.empty != old.empty || next.why != old.why || next.placed != old.placed || next.hidden != old.hidden {
+    if next.first != old.first || next.scope != old.scope || next.height != old.height || next.legend != old.legend || next.empty != old.empty || next.placed != old.placed || next.hidden != old.hidden {
         return None;
     }
     let keep = old.gaps.len() - usize::from(old.gaps.last().is_some_and(|g| g.last.is_none()));
@@ -813,10 +810,6 @@ impl LaneMut<'_> {
         self.set(L::Blank, Cell::Text(text))
     }
 
-    pub fn note(self, text: TextValue) -> Self {
-        self.set(L::Note, Cell::Text(text))
-    }
-
     pub fn within(self, parent: &str) -> Self {
         self.set(L::Parent, Cell::Key(RowKey::from(parent)))
     }
@@ -876,7 +869,7 @@ pub const NOTHING_YET: &str = "Nothing Yet";
 
 impl TimelineBuilder {
     pub fn new(hour: i32, first: i32) -> Self {
-        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).expect("a fixed sentence"), why: None, placed: widget_data::legend_at::LegendAt::Top, hidden: Vec::new(), plated: false };
+        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).ok(), placed: widget_data::legend_at::LegendAt::Top, hidden: Vec::new(), plated: false };
         Self { hour, spec, lanes: Vec::new(), runs: Vec::new() }
     }
 
@@ -896,13 +889,13 @@ impl TimelineBuilder {
     }
 
     pub fn empty(&mut self, sentence: Text) -> &mut Self {
-        self.spec.empty = sentence;
+        self.spec.empty = Some(sentence);
         self
     }
 
-    pub fn empty_because(&mut self, label: Text, why: &str) -> &mut Self {
-        self.spec.why = Some(Arc::from(why));
-        self.empty(label)
+    pub fn blank_when_empty(&mut self) -> &mut Self {
+        self.spec.empty = None;
+        self
     }
 
     pub fn gap(&mut self, first: i32, last: Option<i32>, kind: Darkness, reason: Reason) -> &mut Self {
@@ -1055,8 +1048,7 @@ impl Codec for TimelineSpec {
         w.u8(tag8(HEIGHTS, &self.height));
         w.list(&self.gaps, |w, g| g.encode(w));
         w.list(&self.legend, |w, e| e.encode(w));
-        w.str(self.empty.as_str());
-        w.opt(&self.why, |w, y| w.str(y));
+        w.str(self.empty.as_ref().map_or("", Text::as_str));
         self.placed.encode(w);
         w.list(&self.hidden, |w, id| w.str(id));
         w.bool(self.plated);
@@ -1068,12 +1060,11 @@ impl Codec for TimelineSpec {
         let height = pick8(HEIGHTS, r)?;
         let gaps = r.list(Gap::decode)?;
         let legend = r.list(Entry::decode)?;
-        let empty = Text::new(r.str()?).map_err(|_| CodecError::BadText)?;
-        let why = r.opt(Reader::str)?;
+        let empty = Text::new(r.str()?).ok();
         let placed = widget_data::legend_at::LegendAt::decode(r)?;
         let hidden = r.list(Reader::str)?;
         let plated = r.bool()?;
-        Ok(TimelineSpec { first, scope, height, gaps, legend, empty, why, placed, hidden, plated })
+        Ok(TimelineSpec { first, scope, height, gaps, legend, empty, placed, hidden, plated })
     }
 }
 

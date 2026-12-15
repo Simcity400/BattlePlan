@@ -176,11 +176,6 @@ fn lay(tip: &Tooltip, band: Rect, cx: &Ctx<'_>) -> Laid {
         at += 1;
     }
     let (x0, x1) = span(used);
-    if rows.is_empty()
-        && let Some(note) = tip.shown_note()
-    {
-        y = column(&mut laid, note.lines().flat_map(|said| lines(said, d.sub_font, x1 - x0, d.note_lines_count as usize, cx)).collect(), |_| x0, y, d.sub_font, cx.ink(d.sub_ink), cx);
-    }
     if let Some(click) = tip.click {
         laid.marks.push(Mark::Rule(y + d.rule_gap, Some((x0, x1))));
         y += d.rule_gap + d.rule_gap;
@@ -194,7 +189,7 @@ fn lay(tip: &Tooltip, band: Rect, cx: &Ctx<'_>) -> Laid {
 }
 
 pub fn docks(tip: &Tooltip, least: usize) -> bool {
-    tip.lines().len() + tip.shown_note().map_or(0, |note| note.lines().count()) >= least
+    tip.lines().len() >= least
 }
 
 pub fn selected<T: Hash + Clone>(anchor: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
@@ -250,8 +245,6 @@ mod tests {
         assert!(docks(&Tooltip::new("German Reich", None, rows(least), at), least));
         let seen = Tooltip::new("German Reich", None, rows(least), at).beyond(&crate::tooltip::Seen::of(["0", "1"]));
         assert!(!docks(&seen, least), "a line the row already shows in full does not count toward it");
-        let noted = Tooltip::new("German Reich", None, rows(least - 1), at).note(Some("Joined the Axis".to_owned()));
-        assert!(docks(&noted, least), "a note the card would say counts as its lines");
     }
 
     #[test]

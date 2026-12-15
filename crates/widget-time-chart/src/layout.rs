@@ -258,7 +258,6 @@ pub struct Stamps {
     pub legend: Stamp,
     pub hover: Stamp,
     pub unread: Stamp,
-    pub note: Stamp,
     pub playhead: Stamp,
 }
 
@@ -359,7 +358,6 @@ pub struct ChartLayout {
     pub label_lane: (f32, f32),
     pub gaps: Vec<GapPlace>,
     pub unread: Option<ShapedText>,
-    pub log_refused: Option<ShapedText>,
     pub markers: Vec<MarkerPlace>,
     pub marker_gaps: Vec<GapPlace>,
     pub marker_lane: Rect,
@@ -408,7 +406,7 @@ pub(crate) fn merge_tolerance(domain: &Domain, plot: Rect, width: f32) -> f32 {
 }
 
 fn value_texts(form: Form, format: &widget_core::Format, (lo, hi): (f64, f64)) -> Vec<String> {
-    let mut texts = vec![widget_core::missing::DASH.to_owned(), widget_core::format::NOT_APPLICABLE_LABEL.to_owned()];
+    let mut texts = vec![widget_core::missing::BLANK_VALUE.to_owned()];
     if form == Form::Share {
         texts.extend(widget_core::format::share_samples());
     } else {
@@ -648,11 +646,11 @@ fn readout_of(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> Option<Readou
     let spec = model.spec();
     let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map_or(f32::NEG_INFINITY, |(_, v)| v.abs());
     let key = spec.followed.as_ref().filter(|f| model.has_line(f)).or_else(|| model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part)).max_by(|a, b| size(a).total_cmp(&size(b))))?;
-    let printed = said_last(model, key).map_or_else(|| widget_core::missing::NOT_RECORDED.to_owned(), |s| s.node().0);
+    let (printed, heard) = said_last(model, key).map_or_else(|| (widget_core::missing::BLANK_VALUE.to_owned(), widget_core::missing::BLANK_VALUE.to_owned()), |s| s.node());
     let words = format!("{} \u{b7} {}", name_of(model.name(key)).drawn, spec.measure);
     let figure = cx.shape(&printed, st.readout_figure_font, None);
     let said = cx.fit_label(&words, st.readout_name_font, (body.width() - figure.width - st.end_label_offset).max(0.0));
-    let spoken = format!("{words}, {printed}");
+    let spoken = format!("{words}, {heard}");
     Some(Readout { rect: body, figure, said, spoken, stamp: Stamp::fresh() })
 }
 
@@ -671,7 +669,7 @@ fn set_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_cor
         return;
     }
     let forms = widget_core::format::set_forms(&values, format);
-    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).and_then(|v| widget_core::format::format_shared(v, format, form).ok())).collect() };
+    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).filter(|_| !at_least(l.reading.as_ref())).and_then(|v| widget_core::format::format_shared(v, format, form).ok())).collect() };
     let shaped: std::cell::RefCell<Vec<(String, TypeRole, ShapedText)>> = std::cell::RefCell::new(Vec::new());
     let shape = |l: &EndLabel, text: &str| -> ShapedText {
         if let Some(b) = before.iter().find(|b| b.key == l.key && b.drawn == text && b.strong == l.strong) {
@@ -697,6 +695,10 @@ fn set_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_cor
         l.value = value;
         l.drawn = text;
     }
+}
+
+fn at_least(reading: Option<&Answer>) -> bool {
+    matches!(reading, Some(Answer::At { value: widget_core::Value::Partial { bound: widget_core::Bound::AtLeast, .. }, .. }))
 }
 
 fn figure_of(reading: Option<&Answer>) -> Option<widget_core::Fixed> {
@@ -827,12 +829,11 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
             let spoken = said.span.map_or_else(|| spoken.clone(), |(a, z)| format!("{spoken}, {}", widget_core::date::format_date_range(a, z)));
             Spoken { name, printed, spoken, hour: Some(said.at), shown: Some(said.shown()) }
         }
-        None => Spoken { name, printed: String::new(), spoken: widget_core::missing::NOT_RECORDED.into(), hour: None, shown: None },
+        None => Spoken { name, printed: String::new(), spoken: widget_core::missing::BLANK_VALUE.into(), hour: None, shown: None },
     }
 }
 
 pub const SINCE: &str = "Since";
-pub const LOG_REFUSED: &str = "Log scale needs a value above zero, and no value shown is, so the value axis is linear.";
 pub const LOG_SCALE: &str = "Log Scale";
 fn log_shown(model: &TimeChartModel, zoom: Option<Zoom>) -> bool {
     let spec = model.spec();
@@ -842,19 +843,6 @@ fn log_shown(model: &TimeChartModel, zoom: Option<Zoom>) -> bool {
     let window = window_of(model, zoom);
     let shift = shift_for(window.1 - window.0).max(model.floor());
     crate::facts::positive_extent(model, window, shift).is_some()
-}
-
-pub fn part_not_recorded(model: &TimeChartModel) -> Option<Arc<str>> {
-    if model.spec().months.is_some() {
-        return None;
-    }
-    let hour = model.hour();
-    let at = model.keys().filter(|key| !model.hidden(key)).filter_map(|key| match model.answer(key, hour)? {
-        Answer::At { value, .. } | Answer::Listed { value, .. } => Some(value),
-        Answer::Absent { .. } | Answer::Dark { .. } | Answer::Held { .. } => None,
-    });
-    let at: Vec<widget_core::Value> = at.collect();
-    widget_core::frame::part_not_recorded(&at)
 }
 
 pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::Foot {
@@ -1107,7 +1095,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             months::Columns::Months | months::Columns::Year(_) => (monthly, None),
         }
     });
-    let unread_key = month_cols.as_ref().is_some_and(|(cols, _)| cols.iter().any(months::MonthCol::hatched));
+    let unread_key = false;
     let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
     let side_w = cx.styles.legend.side_width.min(body.width());
     let side_gap = cx.styles.legend.entry_gap;
@@ -1526,9 +1514,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let unread = none_read.then(|| {
         widget_core::missing::met(crate::facts::UNREAD, None, Some(model.hour()));
-        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::body::STATE_NOT_RECORDED, TypeRole::Micro, None))
+        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::BLANK_VALUE, TypeRole::Micro, None))
     });
-    let log_refused = (log_asked && scale == Scale::Linear && data.is_some() && unread.is_none()).then(|| prior.as_ref().and_then(|p| p.layout.log_refused.clone()).unwrap_or_else(|| cx.shape(LOG_REFUSED, TypeRole::Micro, None)));
 
     let marker_lane = Rect::new(plot.x0, plot.y1, plot.x1, plot.y1 + lane_h);
     let marker_gaps: Vec<GapPlace> = marker_gap_spans
@@ -1692,7 +1679,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let visible = (first_bucket / chunk, last_bucket / chunk);
     let step = spec.interpolation == Interpolation::Step;
     let fresh = Stamp::fresh;
-    let mut stamps = Stamps { chunks: Vec::new(), overlays: fresh(), head: fresh(), dots: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh(), unread: fresh(), note: fresh(), playhead: fresh() };
+    let mut stamps = Stamps { chunks: Vec::new(), overlays: fresh(), head: fresh(), dots: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh(), unread: fresh(), playhead: fresh() };
     let playback = playback_in(model, state, window);
     let mark_ring = cx.ink(st.mark_ring);
     if let Some(p) = &prior {
@@ -1765,9 +1752,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if b.unread == unread && b.plot == plot {
             stamps.unread = b.stamps.unread;
         }
-        if b.log_refused == log_refused && b.plot == plot {
-            stamps.note = b.stamps.note;
-        }
     } else {
         for c in visible.0..=visible.1 {
             stamps.chunks.push((c, ((c + 1) * chunk) << shift < model.covered(), fresh(), 0));
@@ -1821,7 +1805,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         bands,
         thresholds,
         unread,
-        log_refused,
         hover: None,
         pointer: state.pointer_x.filter(|_| state.hover.is_some()),
         months,

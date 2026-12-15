@@ -68,7 +68,7 @@ fn tag_of(t: &Table, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-pub fn aces_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killed, killer] = [
@@ -155,12 +155,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
             r.country(owner);
         }
     }
-    let why = match chosen {
-        [] => Some(EVERY_COUNTRY.to_owned()),
-        tags => views::series::Labels::of(beside).names_of(tags),
-    }
-    .filter(|_| withheld(population).is_none());
-    b.empty("No Air Aces", why.as_deref());
+    b.empty("No Air Aces");
     b.build().map_err(views::not_built)
 }
 

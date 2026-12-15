@@ -33,7 +33,7 @@ fn unseen(parts: &breakdown::Parts) -> bool {
     parts.parts.is_empty() && parts.empty.is_none() && matches!(parts.whole, Value::Partial { .. }) && parts.whole.measured().is_some_and(Fixed::is_zero)
 }
 
-pub fn bombing(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
+pub fn bombing(form: Form, options: &Options, state: &State, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let dealt = options.choice(DIRECTION.name) == "dealt";
     let look = if dealt { &INFLICTED } else { &SUFFERED };
     let mut parts = breakdown::read(look, options, state)?;
@@ -41,7 +41,6 @@ pub fn bombing(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     if unseen(&parts) {
         parts.empty = Some((if dealt { NOTHING_SEEN_INFLICTED } else { NOTHING_SEEN_SUFFERED }).to_owned());
     }
-    parts.why = options.country(COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
     let basis = format!("{}:{}", options.country(COUNTRY.name).unwrap_or(""), options.choice(DIRECTION.name));
     breakdown::build(look, &Setup { form, basis: &basis, hierarchy: "building" }, options, parts, hour)
 }

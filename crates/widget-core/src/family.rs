@@ -126,16 +126,6 @@ pub trait Family {
         crate::frame::Foot::default()
     }
 
-    fn part_not_recorded(model: &Self::Model) -> Option<std::sync::Arc<str>> {
-        let _ = model;
-        None
-    }
-
-    fn not_recorded(model: &Self::Model) -> Option<std::sync::Arc<str>> {
-        let _ = model;
-        None
-    }
-
     fn in_view(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<crate::frame::Foot> {
         let _ = (model, state, layout);
         None

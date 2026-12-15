@@ -74,7 +74,8 @@ pub fn power_spending(reply: &PowerSpendingReply, form: Form) -> Result<Valid<Br
         (Some(t), n) => Value::partial(Fixed::integer(i128::from(t)), reason(&format!("Spending was not recorded for {n} hours.")), Bound::Partial),
         (None, _) => Value::NotRecorded(reason("Spending was not recorded.")),
     };
-    b.title("Political Power Spending").whole(whole).unit("PP").since(&reply.from, "Power spending is counted from the last load.");
+    b.title("Political Power Spending").whole(whole).unit("PP");
+    let _ = &reply.from;
     let _ = reply.gained;
     for it in &reply.items {
         let value = it.amount.map_or_else(|| Value::NotRecorded(reason(&format!("{} was not recorded.", it.name))), known);
@@ -213,7 +214,6 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
-        expand_note: None,
         short: None,
         counted: None,
         campaign: None,

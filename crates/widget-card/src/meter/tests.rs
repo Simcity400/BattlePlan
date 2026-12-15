@@ -203,21 +203,21 @@ fn every_rule_refuses_its_bytes_and_its_delta_by_name_and_leaves_the_model_uncha
 }
 
 #[test]
-fn a_lower_bound_fills_its_recorded_part_and_draws_a_plain_figure() {
+fn a_lower_bound_fills_its_recorded_part_and_draws_its_figure_and_a_plus() {
     let m = one(at_least(30), known(100));
     let t = &m.rows;
     let f = compose(t, &Cols::of(t), &m.spec.0, 0);
     assert!(matches!(f.fill, Value::Partial { bound: Bound::AtLeast, .. }), "{:?}", f.fill);
-    assert_eq!(f.printed().drawn, "30");
+    assert_eq!(f.printed().drawn, "30+");
     let kit = Kit::new();
     let d = draw(&kit, &m, 480.0, 120.0);
     assert_eq!(shown_as(&m, &d.layout, "r", "fill"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "r", "value"), Some(Shown::Exact));
     let r = &placed(&d.layout, "r").row.spoken;
-    assert_eq!(r.printed, "30", "the node prints what the shared fact prints");
-    assert!(!r.spoken.contains("at least") && !r.spoken.contains("3 days unread"), "and speaks a plain figure: {}", r.spoken);
+    assert_eq!(r.printed, "30+", "the node prints what the shared fact prints");
+    assert!(!r.spoken.contains("3 days unread"), "and never speaks the reason: {}", r.spoken);
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
-    assert!(tip.rows.iter().any(|row| matches!(&row.value, TipValue::Partial { figure, .. } if figure == "At least 30")), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|row| row.value == TipValue::Figure("30+".into())), "{:?}", tip.rows);
 }
 
 #[test]
@@ -229,7 +229,7 @@ fn a_missing_reading_lays_its_track_on_the_missing_ground_and_prints_a_dash() {
     assert_eq!(shown_as(&m, &d.layout, "r", "fill"), Some(Shown::Missing));
     let p = placed(&d.layout, "r");
     assert!(!p.row.spoken.printed.chars().any(|c| c.is_ascii_digit()), "{}", p.row.spoken.printed);
-    assert!(p.row.spoken.printed.contains('\u{2014}') && p.row.spoken.spoken.contains("Not recorded") && !p.row.spoken.spoken.contains("Autonomy is not recorded"), "{}", p.row.spoken.spoken);
+    assert!(!p.row.spoken.printed.contains('\u{2014}') && !p.row.spoken.spoken.contains('\u{2014}') && !p.row.spoken.spoken.to_lowercase().contains("not recorded"), "{}", p.row.spoken.spoken);
     let cx = kit.cx();
     assert!(p.row.marks.iter().any(|mk| matches!(mk, crate::meter::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.missing.hatch_ground))), "a missing value's track lies on the neutral missing ground, never an empty track that reads as zero");
     assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::meter::row::Mark::Fill { .. })), "and draws no fill");
@@ -312,7 +312,7 @@ fn a_figure_of_its_maximum_names_both_and_marks_an_unknown_maximum() {
     let a = compose(&m.rows, &cols, &m.spec.0, 0).printed();
     assert_eq!((a.drawn.as_str(), a.shown), ("124 / 200", Shown::Exact));
     let b = compose(&m.rows, &cols, &m.spec.0, 1).printed();
-    assert_eq!((b.drawn.as_str(), b.shown), ("12 / \u{2014}", Shown::Exact));
+    assert_eq!((b.drawn.as_str(), b.shown), ("12", Shown::Exact), "an unknown maximum is left out, never a dash");
     assert_eq!(b.spoken, "12", "a figure whose maximum is not recorded is not spoken as a fraction; the dash marks the maximum where it is drawn");
 }
 
@@ -1028,13 +1028,12 @@ fn a_research_reading_keeps_its_value_and_sign_in_the_figure() {
 }
 
 #[test]
-fn a_meter_that_draws_a_dash_keys_it_in_its_foot_and_one_that_draws_none_does_not() {
+fn a_meter_draws_a_missing_reading_as_a_dash_and_never_names_it() {
     let kit = Kit::new();
     for (model, w) in [(one(unread(), known(1)), 480.0), (one(unread(), known(1)), 160.0), (one(known(1), unread()), 480.0), (one(known(1), known(4)), 480.0)] {
         let d = draw(&kit, &model, w, 200.0);
         let dashes: Vec<String> = d.layout.visible.iter().flat_map(|p| texts(&p.row)).filter(|t| t.contains('\u{2014}')).collect();
-        assert!(dashes.is_empty() || Meters::not_recorded(&model).is_some(), "{w}: a dash the meter draws is keyed in its foot as Not Recorded: {dashes:?}");
-        assert_eq!(Meters::not_recorded(&model).is_some(), model.rows.rows().iter().any(|row| row.cells.iter().any(|cell| matches!(cell, widget_core::model::Cell::Value(Value::NotRecorded(_))))), "{w}: the key follows the readings the meter holds");
+        assert!(dashes.iter().all(|t| !t.contains("Not Recorded")), "{w}: a meter draws a missing reading as a dash and never names it: {dashes:?}");
     }
 }
 
@@ -1043,7 +1042,7 @@ fn texts(row: &crate::meter::row::Row) -> Vec<String> {
 }
 
 #[test]
-fn of_max_draws_both_bounds_plain() {
+fn of_max_draws_both_bounds_with_a_plus() {
     let kit = Kit::new();
     let figure = |max: Value| {
         let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
@@ -1056,8 +1055,8 @@ fn of_max_draws_both_bounds_plain() {
     };
     let (known_max, _) = figure(known(100));
     let (bound_max, tip) = figure(at_least(100));
-    assert!(tip.rows.iter().filter(|r| matches!(r.value, TipValue::Partial { .. })).count() == 2, "the tooltip keeps both typed reasons: {:?}", tip.rows);
-    assert_eq!(bound_max, known_max, "a lower-bound maximum draws as a known one");
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure("20+".into())) && tip.rows.iter().any(|r| r.value == TipValue::Figure("100+".into())), "the tooltip shows both bounds with a plus: {:?}", tip.rows);
+    assert!(known_max.contains("20+") && !known_max.contains("100+") && bound_max.contains("100+"), "each bound draws its figure and a plus: {known_max} / {bound_max}");
     assert!(!bound_max.contains('\u{2265}'), "no bound sign is drawn: {bound_max}");
 }
 
@@ -1118,7 +1117,7 @@ fn pending_extent_stays_pending() {
     assert_eq!(f.fill, Value::Pending(reason("Loading hour 12")), "a fill over a pending maximum is pending, with its reason");
     let d = draw(&kit, &m, 640.0, 300.0);
     let said = &placed(&d.layout, "r").row.spoken.spoken;
-    assert!(said.contains("Loading") && !said.contains("Loading hour 12") && !said.contains(widget_core::missing::NOT_RECORDED), "pending, said without its reason and never as missing: {said}");
+    assert!(said.contains("Loading") && !said.contains("Loading hour 12") && !said.contains("Not Recorded"), "pending, said without its reason and never as missing: {said}");
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Fill" && r.value == TipValue::Pending("Loading hour 12".into())), "{:?}", tip.rows);
     assert!(!tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
@@ -1220,7 +1219,7 @@ fn a_missing_reading_draws_a_dash_in_its_figure_slot() {
     let m = one(unread(), known(100));
     let d = draw(&kit, &m, 750.0, 120.0);
     let shown = texts(&placed(&d.layout, "r").row);
-    assert!(shown.iter().any(|t| t == "\u{2014}"), "the missing figure is a dash: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains('\u{2014}')), "the missing figure is blank: {shown:?}");
     assert!(!shown.iter().any(|t| t.contains("Not recorded")), "{shown:?}");
 }
 
@@ -1265,7 +1264,7 @@ fn chips_sit_in_a_row_under_their_owner_wrap_at_the_edge_and_each_answers_for_it
     assert_eq!(shown_as(&m, &d.layout, "GER>SOV", "pair"), Some(Shown::Exact), "a wide widget names the target");
     assert_eq!(shown_as(&m, &d.layout, "GER>SOV", "chip"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "GER>ENG", "chip"), Some(Shown::Missing), "a break date not recorded is a dash");
-    assert_eq!(eng.row.spoken.printed, "\u{2014}");
+    assert_eq!(eng.row.spoken.printed, "");
     assert_eq!(sov.row.spoken.name, "German Reich to Soviet Union");
     assert!(sov.row.spoken.spoken.contains("12 Mar 1941") && sov.row.spoken.spoken.contains("1 Jan 1936"), "{}", sov.row.spoken.spoken);
     assert!(sov.row.marks.iter().all(|mk| !matches!(mk, crate::meter::row::Mark::Track { .. } | crate::meter::row::Mark::Fill { .. })), "a chip draws no track");

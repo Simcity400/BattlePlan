@@ -80,14 +80,6 @@ pub fn outline_in(cx: &Ctx<'_>, line: Color, radius: f32) -> RectStyle {
     RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line)
 }
 
-pub fn partial_cue<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, ink: Color, cx: &Ctx<'_>) {
-    let r = f32::midpoint(rect.width().min(rect.height()).max(cx.styles.frame.partial_cue_size), 0.0);
-    let ring = rect.centred(r + r, r + r);
-    out.b.rect(key, ring, &RectStyle::fill(Color::TRANSPARENT).radius(r).stroke(cx.styles.frame.partial_cue_stroke.min(r), ink));
-    let left = std::f32::consts::FRAC_PI_2;
-    out.b.sector(key.child("half"), ring.centre(), (0.0, r), (left, left + std::f32::consts::PI), 0.0, ink);
-}
-
 pub fn shadow<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, layers: &[ShadowLayer]) {
     for (i, layer) in layers.iter().enumerate() {
         out.b.shadow(key.child(i), rect, radius, &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: layer.colour.into() });
@@ -224,7 +216,6 @@ pub struct LegendEntry {
 impl LegendEntry {
     pub fn new(label: impl Into<String>, colour: Color) -> Self {
         let label = label.into();
-        let label = if label.trim().is_empty() || label == crate::missing::DASH { crate::missing::NAME_NOT_RECORDED.to_owned() } else { label };
         Self { label, colour, ..Self::default() }
     }
 

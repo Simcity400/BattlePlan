@@ -203,7 +203,7 @@ pub(crate) struct Replayed {
     gaps: Vec<Gap>,
     first: i32,
     hour: i32,
-    dark: bool,
+    dark: Option<Darkness>,
 }
 
 pub(crate) fn replay(slice: &Slice, hour: i32) -> Result<Replayed, String> {
@@ -239,7 +239,7 @@ pub(crate) fn replay(slice: &Slice, hour: i32) -> Result<Replayed, String> {
         }
     });
     let shown = replay.shown(first);
-    Ok(Replayed { runs: shown.runs, gaps, first, hour, dark: shown.dark.is_some() })
+    Ok(Replayed { runs: shown.runs, gaps, first, hour, dark: shown.dark.as_ref().map(darkness) })
 }
 
 fn entries(runs: &[Run], countries: &Labels, hour: i32) -> Vec<WarEntry> {
@@ -306,12 +306,12 @@ fn until(unseen: bool) -> Until {
     if unseen { Until::Unseen } else { Until::Seen }
 }
 
-fn empty(b: &mut TimelineBuilder, dark: bool, whole: bool) {
+fn empty(b: &mut TimelineBuilder, dark: Option<Darkness>, _whole: bool) {
     let label = |text: &str| Text::new(text).expect("a fixed label");
-    match (dark, whole) {
-        (true, _) => b.empty_because(label(widget_data::body::STATE_NOT_RECORDED), "Wars are not recorded at this hour"),
-        (false, true) => b.empty_because(label(NO_WARS), crate::war_choice::NO_WAR),
-        (false, false) => b.empty(label(NO_WARS)),
+    match dark {
+        Some(kind) if kind.is_gap() => b.empty(label(widget_data::body::STATE_NOT_RECORDED)),
+        Some(_) => b.blank_when_empty(),
+        None => b.empty(label(NO_WARS)),
     };
 }
 
@@ -344,8 +344,7 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
         b.trailing(hours);
     }
     if wars.is_empty() && !fought {
-        let player = crate::war_choice::player_name(book.wars.values().find_map(|war| war.viewpoint), &countries);
-        b.empty_because(Text::new(widget_data::body::STATE_NOT_RECORDED).expect("a fixed label"), &crate::war_choice::outside_recorded(player.as_deref()));
+        b.blank_when_empty();
     } else if wars.is_empty() {
         empty(&mut b, dark, gaps.is_empty());
     }

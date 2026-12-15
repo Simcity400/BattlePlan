@@ -586,7 +586,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
                     None => {}
                 }
             }
-            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), unabbreviated: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None, at_least: false };
+            let name = Formatted { look: Look::Figure, drawn: label_text.clone(), unabbreviated: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None };
             (name, None, spoken, figure)
         }
         End::Node(k) => {
@@ -912,13 +912,10 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], al
         }
     }
     let ground = cx.ink(cx.styles.missing.hatch_ground);
-    if shown(&["bar", "amount", "unaccounted"], &[Shown::Missing]) {
-        entries.push(LegendEntry::new(widget_core::missing::NOT_RECORDED, ground));
-    }
     if shown(&["unaccounted", "rest"], &[Shown::Exact]) {
         entries.push(LegendEntry::new(crate::facts::UNACCOUNTED, ground));
     }
-    let keyed = |e: &LegendEntry| e.label != widget_core::missing::NOT_RECORDED && e.label != crate::facts::UNACCOUNTED && (e.hidden || e.size != Some(0.0));
+    let keyed = |e: &LegendEntry| e.label != crate::facts::UNACCOUNTED && (e.hidden || e.size != Some(0.0));
     if entries.iter().filter(|e| keyed(e)).count() == 1 {
         entries.retain(|e| !keyed(e));
     }

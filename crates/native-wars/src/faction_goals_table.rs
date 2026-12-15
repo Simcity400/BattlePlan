@@ -28,10 +28,10 @@ fn faction_of(country: &str, members: &State) -> Result<Followed<String>, String
     Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(NO_FACTION.to_owned()), |member| Followed::Row(member.faction)))
 }
 
-fn no_goals(hour: i32, said: &str, why: Option<&str>) -> Result<Valid<TableModel>, views::Blocked> {
+fn no_goals(hour: i32, said: &str, _: Option<&str>) -> Result<Valid<TableModel>, views::Blocked> {
     let mut b = TableBuilder::new(hour);
     b.who("item", "Goal");
-    b.empty(said, why);
+    b.empty(said);
     b.build().map_err(views::not_built)
 }
 
@@ -118,7 +118,7 @@ fn held_in(key: &str) -> Option<&'static str> {
 fn goals(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let faction = match views::choices::one_followed(options, beside, &FACTION_OPTION)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&FACTION_OPTION)),
     };
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
@@ -218,11 +218,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         let _ = out;
     }
     if shown == 0 {
-        let chosen = match GOALS_FILTER.kind {
-            OptionKind::Choice { choices, .. } => choices.iter().find(|(key, _)| *key == filter).map_or(filter, |(_, label)| *label),
-            _ => filter,
-        };
-        let ask = views::Ask::titled(NO_MATCHING_GOALS).because(&format!("Showing {} goals only.", chosen.to_lowercase()));
+        let ask = views::Ask::titled(NO_MATCHING_GOALS);
         return Err(views::Blocked::NoMatch(ask.offering(widget_data::body::Action::Pick(widget_data::body::Pick::new(GOALS_FILTER.name, "all", views::log::CLEAR_FILTER)))));
     }
     b.build().map_err(views::not_built)

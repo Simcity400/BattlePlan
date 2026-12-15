@@ -9,7 +9,7 @@ use widget_data::date::format_date_time;
 use widget_data::format::{MAX_DISPLAY_DECIMALS, RationalOptions, format_rational, format_rational_nearest};
 use widget_data::model::{Cell, RowKey};
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
-use widget_data::{Bound, Reason, TextValue};
+use widget_data::{Reason, TextValue};
 
 use super::Spec;
 use super::game_text::{Described, ProjectAt, Text};
@@ -67,7 +67,6 @@ pub const DELAYED: &str = "Delayed unassignment, days left";
 pub const SPEED: &str = "Research Speed";
 pub const RESEARCH_BONUS: &str = "research bonus";
 pub const EFFECTS: &str = "Effects";
-pub const WITHHELD: &str = "Withheld Clauses";
 pub const TECHNOLOGY_LINK: &str = "Technology";
 
 const PROGRAM_REFERENCE: u32 = 83;
@@ -133,18 +132,19 @@ fn indented(row: TipRow) -> TipRow {
 
 fn missing_text(missing: &Missing) -> String {
     match missing {
-        Missing::Gap { first, last } => format!("{} · {} – {}", crate::missing::RECORDING_GAP, format_date_time(*first), format_date_time(*last)),
-        Missing::Refused(reason) => reason.clone(),
+        Missing::Gap { .. } => widget_data::body::STATE_NOT_RECORDED.to_owned(),
+        Missing::Refused(_) => crate::missing::BLANK_VALUE.to_owned(),
     }
 }
 
 pub fn missing(title: &str, hour: i32, reason: &str) -> Tooltip {
-    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::NOT_RECORDED, dash(reason))], NOWHERE)
+    let _ = reason;
+    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::BLANK_VALUE, text(String::new()))], NOWHERE)
 }
 
 fn gap_or_missing(title: &str, hour: i32, missing_read: &Missing) -> Tooltip {
     match missing_read {
-        Missing::Gap { first, last } => Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::RECORDING_GAP, text(format!("{} – {}", format_date_time(*first), format_date_time(*last))))], NOWHERE),
+        Missing::Gap { .. } => Tooltip::new(title, Some(hour), vec![TipRow::new(widget_data::body::STATE_NOT_RECORDED, text(String::new()))], NOWHERE),
         Missing::Refused(reason) => missing(title, hour, reason),
     }
 }
@@ -172,7 +172,7 @@ fn plain(value: &TipValue) -> String {
     match value {
         TipValue::Text(text) | TipValue::Figure(text) => text.clone(),
         TipValue::Partial { figure, .. } => figure.clone(),
-        _ => widget_data::missing::DASH.to_owned(),
+        _ => widget_data::missing::BLANK_VALUE.to_owned(),
     }
 }
 
@@ -308,10 +308,6 @@ pub fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i
         }
     }
     flush(shown, &mut line);
-    if let Some((reason, _)) = described.withheld.iter().next() {
-        let count: usize = described.withheld.values().sum();
-        shown.push(indented(TipRow::new(WITHHELD, TipValue::Partial { figure: count.to_string(), reason: why(reason), bound: Bound::Partial })));
-    }
 }
 
 fn row_of<'a>(state: &'a State, key: &str) -> Option<(usize, &'a [Cell])> {
@@ -367,7 +363,7 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
     let frame = match handle.rows(&[(hour, tables.as_slice())]).pop() {
         Some(Ok(frame)) => frame,
         Some(Err(missing_read)) => {
-            shown.push(TipRow::new(crate::missing::NOT_RECORDED, dash(&missing_text(&missing_read))));
+            shown.push(TipRow::new(missing_text(&missing_read), text(String::new())));
             return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links);
         }
         None => return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links),
@@ -432,7 +428,7 @@ fn dossier(shown: &mut Shown, reads: &Reads<'_>, names: &dataset::Names, content
     shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_date_time(read)))));
     let project: Option<ProjectRow> = frame.complete::<tables::Projects>().ok().and_then(|rows| rows.iter().find(|row| row.owner == subject.owner && row.local_id == subject.local).cloned());
     let Some(project) = project else {
-        shown.push(TipRow::new(crate::missing::NOT_RECORDED, dash(NO_ROW)));
+        shown.push(TipRow::new(crate::missing::BLANK_VALUE, text(String::new())));
         return;
     };
     let token = spelled(frame, project.definition_id);
@@ -747,7 +743,7 @@ fn scientists(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, o
         let held = match &traits {
             Ok(rows) => {
                 let named: Vec<String> = rows.iter().filter(|row| row.character == character && row.kind == CharacterRoleTraitRow::SCIENTIST).flat_map(|row| row.tokens.iter().map(|&token| plain(&token_name(frame, names, token)))).collect();
-                if named.is_empty() { text(widget_data::missing::DASH) } else { text(named.join(", ")) }
+                if named.is_empty() { text(widget_data::missing::BLANK_VALUE) } else { text(named.join(", ")) }
             }
             Err(why) => dash(&why.to_string()),
         };
@@ -874,9 +870,6 @@ fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
     };
     let sheet = super::game_text::scoped(&content, || dashboard_base::entity_stats::entity_stats(&content.catalogue, kind, token));
     let mut rows = vec![TipRow::new(title, named(&handle.facts().names, token))];
-    if let Some(why) = &sheet.unavailable {
-        rows.push(TipRow::new(crate::missing::NOT_RECORDED, dash(why)));
-    }
     for stat in &sheet.stats {
         let label = runs_text(&stat.label);
         let value = runs_text(&stat.value);
@@ -884,10 +877,6 @@ fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
         if let Some(source) = &stat.source {
             rows.push(indented(TipRow::new(source.clone(), text(""))));
         }
-    }
-    if let Some((reason, _)) = sheet.refusals.iter().next() {
-        let count: usize = sheet.refusals.values().sum();
-        rows.push(TipRow::new(WITHHELD, TipValue::Partial { figure: count.to_string(), reason: why(reason), bound: Bound::Partial }));
     }
     Tooltip::new(title, Some(hour), rows, NOWHERE)
 }

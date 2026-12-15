@@ -205,7 +205,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty("No Division Templates", None);
+        b.empty("No Division Templates");
     }
     let status = |row: usize| match t.cell(row, obsolete).value() {
         Some(Value::Known(_)) => Status::Obsolete,
@@ -270,7 +270,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
             template(b, row, Some(key));
         }
     };
-    summary(&mut b, "status-unknown", "Status Not Recorded", unknown_why.as_deref().unwrap_or(UNKNOWN), &unknown);
+    summary(&mut b, "status-unknown", widget_data::missing::BLANK_VALUE, unknown_why.as_deref().unwrap_or(UNKNOWN), &unknown);
     summary(&mut b, "obsolete", "Obsolete", OBSOLETE, &old);
     b.build().map_err(views::not_built)
 }

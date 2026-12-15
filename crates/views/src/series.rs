@@ -503,7 +503,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         MixForm::Shares => BarsBuilder::shares(hour, look.measure, look.format.clone(), &specs),
         MixForm::Stacked => BarsBuilder::stacked(hour, look.measure, look.format.clone(), &specs),
     };
-    b.sorted(Direction::Descending).ranked().empty_because(&nothing_of(look.measure), &scope_on(options, &labels, hour));
+    b.sorted(Direction::Descending).ranked().empty(&nothing_of(look.measure));
     if chosen.is_empty()
         && let Some(top) = options.count(TOP.name)
     {
@@ -596,7 +596,6 @@ enum Keys {
 
 #[derive(Clone, Debug)]
 struct Subject {
-    tag: Arc<str>,
     country: usize,
     slot: Option<u64>,
 }
@@ -641,11 +640,6 @@ const REATTRIBUTED: &str = "A slot held by more than one country reads a value a
 
 pub fn unattributed_name() -> TextValue {
     Text::new(UNATTRIBUTED_NAME).map_or_else(|_| TextValue::NotRecorded(reason(UNATTRIBUTED)), |text| TextValue::Partial { text, reason: reason(UNATTRIBUTED), bound: Bound::Partial })
-}
-
-fn none_held(lines: &Lines, whole: bool) -> Option<String> {
-    let Keys::Parts { subject: Ok(subject), .. } = &lines.keys else { return None };
-    lines.labels.tag_name(&subject.tag).filter(|_| whole)
 }
 
 pub fn nothing_of(measure: &str) -> String {
@@ -771,10 +765,6 @@ impl Lines {
 
     pub fn offering(self, pick: widget_data::body::Pick) -> Lines {
         Lines { empty: self.empty.map(|empty| empty.offering(Some(pick))), ..self }
-    }
-
-    pub fn nothing_because(self, label: &str, why: &str) -> Lines {
-        Lines { empty: Some(widget_data::body::Empty::because(label, why)), ..self }
     }
 
     fn family_part(&self, part: u32) -> bool {
@@ -908,7 +898,7 @@ impl Lines {
             (Some(_), None, None) => Err(crate::not_recorded(NO_HISTORY)),
             (Some(tag), None, Some(tenancy)) => match tenancy.countries(tag) {
                 [] => Err(crate::not_recorded(format!("world.holders holds no country {tag} up to this hour, so its parts cannot be found."))),
-                &[country] => Ok(Subject { tag: Arc::from(tag), country, slot: crate::labels::qualified(tag).map(|(_, slot)| slot) }),
+                &[country] => Ok(Subject { country, slot: crate::labels::qualified(tag).map(|(_, slot)| slot) }),
                 _ => Err(crate::common::shared_tag()),
             },
         };
@@ -2160,6 +2150,7 @@ pub fn without_marker_gap(first: i32, hour: i32, why: &Arc<str>) -> MarkerSet {
 fn normalized_gaps(gaps: &[(i32, Option<i32>, Darkness, Arc<str>)], first: i32, hour: i32) -> Vec<(i32, Option<i32>, Darkness, Arc<str>)> {
     let mut spans: Vec<(i32, Option<i32>, Darkness, Arc<str>)> = gaps
         .iter()
+        .filter(|(_, _, kind, _)| kind.is_gap())
         .filter_map(|(a, z, kind, why)| {
             let lo = (*a).max(first);
             let hi = z.map(|x| x.min(hour));
@@ -2309,14 +2300,8 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     }
     if let Some(empty) = &lines.empty {
         b.empty_state(empty.clone());
-    } else if lines.top.is_some() {
-        b.empty_because(&nothing_of(look.measure), EVERY_COUNTRY);
     } else {
-        let nothing = nothing_of(look.measure);
-        match none_held(&lines, spans.is_empty()) {
-            Some(why) => b.empty_because(&nothing, &why),
-            None => b.empty(&nothing),
-        };
+        b.empty(&nothing_of(look.measure));
     }
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);

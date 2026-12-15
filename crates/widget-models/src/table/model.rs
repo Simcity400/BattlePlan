@@ -139,7 +139,6 @@ pub struct Look {
     pub short: Option<Arc<str>>,
     pub widest: Arc<[Arc<str>]>,
     pub unit: Option<Arc<str>>,
-    pub hint: Option<Arc<str>>,
     pub tone: Tone,
     pub head: Option<HeadGroup>,
     pub narrow: Narrow,
@@ -178,7 +177,6 @@ impl Look {
             short: None,
             widest: Arc::from([]),
             unit: None,
-            hint: None,
             tone: Tone::Plain,
             head: None,
             narrow: Narrow::Keep,
@@ -298,7 +296,6 @@ pub const FEEDS: &[Feed] = &[Feed::Day, Feed::Cards];
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Empty {
     pub message: Arc<str>,
-    pub why: Option<Arc<str>>,
     pub unavailable: bool,
 }
 
@@ -324,7 +321,6 @@ pub struct TableSpec {
     pub empty: Option<Empty>,
     pub refused: Option<Arc<str>>,
     pub end_note: Option<Arc<str>>,
-    pub end_why: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
     pub paged: Option<Paged>,
     pub noun: Option<(Arc<str>, Arc<str>)>,
@@ -365,7 +361,6 @@ impl Default for TableSpec {
             empty: None,
             refused: None,
             end_note: None,
-            end_why: None,
             title: None,
             paged: None,
             noun: None,
@@ -1159,7 +1154,7 @@ impl TableModel {
         if empty.is_some_and(|e| e.unavailable) {
             return Some(widget_data::Body::NotApplicable { reason: empty.map_or_else(String::new, |e| e.message.to_string()) });
         }
-        Some(widget_data::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()), why: empty.and_then(|e| e.why.as_deref()).map(str::to_owned) } })
+        Some(widget_data::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()) } })
     }
 }
 
@@ -1337,7 +1332,6 @@ impl Codec for Look {
         opt_str(w, &self.short);
         w.list(&self.widest, |w, s| w.str(s));
         opt_str(w, &self.unit);
-        opt_str(w, &self.hint);
         put_tag(w, TONES, &self.tone);
         w.opt(&self.head, |w, h| h.encode(w));
         put_tag(w, NARROWS, &self.narrow);
@@ -1371,7 +1365,6 @@ impl Codec for Look {
             names,
             widest,
             unit: read_opt_str(r)?,
-            hint: read_opt_str(r)?,
             tone: read_tag(r, TONES)?,
             head: r.opt(HeadGroup::decode)?,
             narrow: read_tag(r, NARROWS)?,
@@ -1440,12 +1433,11 @@ impl Codec for Gap {
 impl Codec for Empty {
     fn encode(&self, w: &mut Writer) {
         w.str(&self.message);
-        opt_str(w, &self.why);
         w.bool(self.unavailable);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Empty { message: r.str()?, why: read_opt_str(r)?, unavailable: r.bool()? })
+        Ok(Empty { message: r.str()?, unavailable: r.bool()? })
     }
 }
 
@@ -1477,7 +1469,6 @@ impl Codec for TableSpec {
         w.opt(&self.empty, |w, e| e.encode(w));
         opt_str(w, &self.refused);
         opt_str(w, &self.end_note);
-        opt_str(w, &self.end_why);
         opt_str(w, &self.title);
         w.opt(&self.paged, |w, p| {
             w.u64(p.newer);
@@ -1528,7 +1519,6 @@ impl Codec for TableSpec {
             empty: r.opt(Empty::decode)?,
             refused: read_opt_str(r)?,
             end_note: read_opt_str(r)?,
-            end_why: read_opt_str(r)?,
             title: read_opt_str(r)?,
             paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
             noun: r.opt(|r| Ok((r.str()?, r.str()?)))?,

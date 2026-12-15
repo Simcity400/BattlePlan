@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::fixed::{Fixed, Ratio};
 use crate::format::{FormatOptions, Formatted, Look, format_share_value, format_value};
-use crate::missing::DASH;
+use crate::missing::BLANK_VALUE;
 use crate::value::{Reason, Value};
 use crate::Format;
 
@@ -36,7 +36,7 @@ pub const UNSHARED: &str = "This share cannot be worked out from the recorded fi
 
 fn unprintable(error: impl std::fmt::Display) -> Formatted {
     let reason = Reason::new(format!("This figure cannot be printed: {error}.")).expect("a non-empty reason");
-    Formatted { look: Look::NotApplicable, drawn: DASH.to_owned(), unabbreviated: DASH.to_owned(), exact: DASH.to_owned(), spoken: DASH.to_owned(), reason: Some(reason), at_least: false }
+    Formatted { look: Look::NotApplicable, drawn: BLANK_VALUE.to_owned(), unabbreviated: BLANK_VALUE.to_owned(), exact: BLANK_VALUE.to_owned(), spoken: BLANK_VALUE.to_owned(), reason: Some(reason) }
 }
 
 pub fn printed(value: &Value, format: &Format) -> Formatted {
@@ -67,7 +67,8 @@ pub struct Fact<'a> {
 }
 
 pub fn said_as(f: &Formatted, word: &str) -> Formatted {
-    Formatted { look: Look::NotApplicable, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: f.reason.clone(), at_least: false }
+    let _ = word;
+    Formatted { look: Look::NotApplicable, drawn: BLANK_VALUE.to_owned(), unabbreviated: BLANK_VALUE.to_owned(), exact: BLANK_VALUE.to_owned(), spoken: BLANK_VALUE.to_owned(), reason: f.reason.clone() }
 }
 
 impl<'a> Fact<'a> {
@@ -134,7 +135,7 @@ impl Share {
 
     pub fn prints_whole(&self) -> bool {
         let text = self.text();
-        !text.look.is_missing() && !text.at_least && self.value.measured().is_some_and(|r| crate::format::prints_whole_share(r.numerator(), r.denominator()))
+        !text.look.is_missing() && !matches!(self.value, Value::Partial { bound: crate::Bound::AtLeast, .. }) && self.value.measured().is_some_and(|r| crate::format::prints_whole_share(r.numerator(), r.denominator()))
     }
 
     pub fn fraction(&self) -> Option<f64> {

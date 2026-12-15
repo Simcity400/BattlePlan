@@ -2,7 +2,7 @@ use dataset::rows::reason;
 use dataset::State;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Followed, OptionSpec, Options, Population, Program, Read, View};
-use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Readout, Who};
+use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Who};
 use widget_data::model::{Cell, Paint, Valid};
 use widget_data::{Format, NumberFormat, Text, TextValue, Value};
 
@@ -51,7 +51,7 @@ fn who(state: &State, row: usize) -> Who {
 fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
@@ -98,7 +98,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     if !members.is_empty() {
         b.section("sec:members", "Sharing Members");
         for (key, member_who) in members {
-            b.row(key, member_who, Value::NotApplicable(reason(SHARING_NO_VALUE))).readout(Readout::of(known_text("Sharing")));
+            b.row(key, member_who, Value::NotApplicable(reason(SHARING_NO_VALUE)));
         }
     }
     b.build().map_err(views::not_built)
@@ -107,7 +107,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
@@ -133,7 +133,7 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     let summary = widget_data::format::counted(doctrines.len(), "doctrine", "doctrines");
     b.caption(faction.name, Some(&summary));
     for (key, doc_who) in doctrines {
-        b.row(key, doc_who, Value::NotApplicable(reason(DOCTRINE_NO_VALUE))).readout(Readout::of(known_text("Shared")));
+        b.row(key, doc_who, Value::NotApplicable(reason(DOCTRINE_NO_VALUE)));
     }
     b.build().map_err(views::not_built)
 }
@@ -262,7 +262,7 @@ mod tests {
         let r_name_col = r10.rows.column(col::NAME).unwrap();
         assert_eq!(r10.rows.cell(m0, r_name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("W00"));
         assert_eq!(r10.rows.cell(m1, r_name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("W01"));
-        assert_eq!(r10.rows.cell(m0, ro_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Sharing"));
+        assert_eq!(r10.rows.cell(m0, ro_col).text().and_then(TextValue::text).map(|t| t.as_str()), None, "a sharing member has no readout word");
         let locked = run(&RESEARCH_VIEW, 10, "W02").unwrap();
         assert_eq!(locked.spec.0.empty.as_ref().map(|empty| empty.label()), Some("Research Pool Locked"));
         assert!(run(&RESEARCH_VIEW, 21, "W00").unwrap_err().to_string().contains("research"), "unread FactionResearch refuses research view");

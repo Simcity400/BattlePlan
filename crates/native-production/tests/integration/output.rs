@@ -592,7 +592,6 @@ fn each_country_s_factory_ic_is_the_sum_of_the_types_each_kind_of_factory_builds
     };
     let offered = asked(&counted);
     assert_eq!(offered.title.as_deref(), Some(produced_view::ONE_TYPE), "units of different types are never added, so units still ask for one type");
-    assert_eq!(offered.why.as_deref(), Some(produced_view::UNITS_APART), "the refusal says why in the game's terms");
     assert_eq!(offered.control, Some(Action::Pick(Pick::new("count", "ic", produced_view::COUNT_IC))), "and offers the one move that draws here: count IC");
     let unconverted = asked(&view.options([("conversions".to_owned(), OptionValue::Toggle(false))]).unwrap());
     assert_eq!((unconverted.title.as_deref(), unconverted.control), (Some(produced_view::IC_WITH_CONVERSIONS), Some(Action::Pick(Pick::toggle("conversions", true, "Count Conversions")))), "IC without conversions has no series here, so the one move is the toggle that counts them");
@@ -726,7 +725,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     };
     let project_at = |options: &views::Options| project(options, &state, &Population::default(), &beside, BASE_HOUR);
     let labels = |m: &Valid<widget_models::bars::BarsModel>| m.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| c.label.to_string()).collect::<Vec<_>>();
-    let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().said();
+    let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().printed();
 
     let top = project_at(&race.options([]).unwrap()).unwrap();
     assert_eq!(
@@ -734,10 +733,10 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
         ["Zeqq Gear", "Zeqq Treads: Heavy Tread", "Zeqq Treads: Light Tread"],
         "Zeqq Treads is 210 of 240 IC, past two thirds, so it opens into its types; the dockyard's capital ship is not here"
     );
-    assert_eq!(total(&top), "Total \u{2265} 240 IC \u{b7} Part Not Recorded", "the foot adds every country, at least where a load missed hours, and says so beside the bound");
+    assert_eq!(total(&top), "Total 240+ IC", "the foot adds every country, at least where a load missed hours, and marks the bound with a plus alone");
     let gear = top.rows.columns().iter().find(|c| &*c.label == "Zeqq Gear").map(|c| Arc::clone(&c.key)).unwrap();
     let without = project_at(&race.options([("hidden".to_owned(), O::Rows(vec![gear]))]).unwrap()).unwrap();
-    assert_eq!(total(&without), "Total 210 IC \u{b7} Part Not Recorded", "a hidden part leaves the foot: the 30 IC of Zeqq Gear");
+    assert_eq!(total(&without), "Total 210 IC", "a hidden part leaves the foot: the 30 IC of Zeqq Gear");
     assert!(matches!(without.spec.0.total.as_ref().unwrap().value, Value::Partial { .. }), "a lower bound less a lower bound is still partial, with no direction to mark");
     let kept = widget_models::bars::parts::SHOWN;
     let kinds: Vec<String> = (0..kept + 2).map(|n| format!("Tread {n}")).collect();
@@ -756,7 +755,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let m = project_at(&heavy).unwrap();
     assert_eq!(m.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["KQA#0", "KQB#1"]);
     assert_eq!(m.rows.cell(0, m.rows.column("value").unwrap()).value().and_then(Value::measured), Some(Fixed::integer(10)), "units count new production only");
-    assert_eq!(total(&m), "Total \u{2265} 14 Units \u{b7} Part Not Recorded");
+    assert_eq!(total(&m), "Total 14+ Units");
     let trail: Vec<String> = m.spec.0.drill.as_ref().unwrap().trail.iter().map(|s| s.title.to_string()).collect();
     assert_eq!(trail, ["Zeqq Treads Produced", "Heavy Tread Produced"]);
     assert_eq!(m.spec.0.drill.as_ref().unwrap().share.as_deref(), None, "the share is said only when counting IC");
@@ -773,7 +772,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let converted = at(&[&armor, "t:heavy_tread", "p:conversions"], 0, &[("count", O::Choice(Arc::from("units")))]);
     assert_eq!(total(&project_at(&converted).unwrap()), "Total 20 IC", "under Conversions units mean nothing, so the widget counts IC");
     let lean = at(&[&armor, "t:heavy_tread"], 0, &[("conversions", O::Toggle(false))]);
-    assert_eq!(total(&project_at(&lean).unwrap()), "Total \u{2265} 140 IC \u{b7} Part Not Recorded", "Count Conversions off leaves conversions out");
+    assert_eq!(total(&project_at(&lean).unwrap()), "Total 140+ IC", "Count Conversions off leaves conversions out");
     let ic = project_at(&at(&[&armor], 0, &[])).unwrap();
     assert_eq!(ic.spec.0.drill.as_ref().unwrap().share.as_deref(), Some("88%"), "a drilled part says its share of the widget's whole");
 
@@ -939,7 +938,7 @@ fn equipment_produced_counts_rocket_site_output_as_its_lines_total_does_and_ship
         let sides = [models, Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
         project(options, &empty, &Population::default(), &Beside::new(view.beside(), &sides), BASE_HOUR).unwrap()
     };
-    let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().said();
+    let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().printed();
     let labels = |m: &Valid<widget_models::bars::BarsModel>| m.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| c.label.to_string()).collect::<Vec<_>>();
 
     let delivered = "5:1:1200000";
@@ -953,7 +952,7 @@ fn equipment_produced_counts_rocket_site_output_as_its_lines_total_does_and_ship
     let unexact = drawn(race, models(1 | 2, "5:0:1200000"), &rockets);
     assert!(matches!(unexact.rows.cell(0, unexact.rows.column("value").unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == game_model::production_detail::ProducedUnknown::RocketInputInexact.reason_text()), "a rocket count the site did not keep exactly is not recorded, never a guess");
     let unread = drawn(race, models(1, delivered), &race.options([]).unwrap());
-    assert!(total(&unread).contains("Not Recorded") && total(&unread).contains("30"), "while rocket site output was not recorded the total is at least the lines' output and says so: {}", total(&unread));
+    assert!(total(&unread).contains("30+") && !total(&unread).contains("Not Recorded"), "while rocket site output was not recorded the total is at least the lines' output, marked by a plus alone: {}", total(&unread));
 
     let ships = &produced_view::SHIPS_RACE;
     assert_eq!(total(&drawn(ships, models(1 | 2, delivered), &ships.options([]).unwrap())), "Total 300 IC", "Ships Produced holds dockyard output alone, never a rocket");

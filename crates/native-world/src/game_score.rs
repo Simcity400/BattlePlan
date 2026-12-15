@@ -60,11 +60,11 @@ fn zero_cause(beside: &Beside<'_>, by: &str) -> Option<String> {
 }
 
 fn zeroed(beside: &Beside<'_>, by: &str) -> Option<Zeroed> {
-    let why = zero_cause(beside, by)?;
+    zero_cause(beside, by)?;
     let shown = measure(by);
     let live = MEASURES.iter().find(|m| m.key != by && zero_cause(beside, m.key).is_none());
     let pick = live.map(|m| Pick::new(RANK_BY.name, m.key, m.rank));
-    Some(Zeroed { empty: Empty::because(shown.zero, &why).offering(pick), live: live.map(|m| m.key) })
+    Some(Zeroed { empty: Empty::new(shown.zero).offering(pick), live: live.map(|m| m.key) })
 }
 
 struct Ranking {
@@ -353,17 +353,13 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let shown_by = ranking.by;
     let scored = zero_cause(beside, shown_by).is_none();
     let mut cols: Vec<(usize, &str, Col<kind::Figure>)> = Vec::with_capacity(COLUMNS.len());
-    for &(key, label, hint) in &COLUMNS {
+    for &(key, label, _) in &COLUMNS {
         let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
         let format = t.columns()[at].format.clone();
         let times_zero = zero_cause(beside, key);
-        let hint = match &times_zero {
-            Some(why) => format!("{hint} {why}."),
-            None => hint.to_owned(),
-        };
         let times = times_zero.as_ref().map(|_| "\u{d7}0".to_owned()).or_else(|| factor(beside, key));
         let marked = |label: &str| times.as_ref().map_or_else(|| label.to_owned(), |times| format!("{label} {times}"));
-        let column = b.figure(key, &marked(label), format).hint(&hint).bars().absent(absent.clone());
+        let column = b.figure(key, &marked(label), format).bars().absent(absent.clone());
         let column = match key {
             _ if times_zero.is_some() && key != shown_by && scored => column.hidden(),
             _ if times_zero.is_some() && key != shown_by => column.optional(),
@@ -380,10 +376,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     b.sort(sort_col, Direction::Descending);
     if let Some(zero) = zero {
         let ranked = live.map(|key| format!("{RANKED_BY} {}", measure(key).label));
-        b.end_note(ranked.as_deref().unwrap_or(zero.empty.label())).empty(zero.empty.label(), zero.empty.why());
-        if let Some(why) = zero.empty.why() {
-            b.end_why(why);
-        }
+        b.end_note(ranked.as_deref().unwrap_or(zero.empty.label())).empty(zero.empty.label());
     } else {
         b.foot_unit("Points");
     }
@@ -438,7 +431,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         r.tips([faction_tip(&faction)].into_iter().chain(tips.iter().cloned()).collect()).country(tag);
     }
     if zero.is_none() && found.rows.is_empty() && found.missing.is_empty() {
-        b.empty("No Countries Scored", None);
+        b.empty("No Countries Scored");
     }
     b.build().map_err(views::not_built)
 }

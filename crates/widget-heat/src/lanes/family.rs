@@ -204,10 +204,10 @@ impl Family for HeatLanes {
 
 fn reading_at(model: &LanesModel, layout: &LanesLayout, lane: &RowKey, hour: i32, label: &str, score: Option<&Score>) -> TipRow {
     if let Some(g) = facts::gap_at(model, hour) {
-        let value = if g.kind.gives_reason() { TipValue::Text(format!("{}. {}", g.kind.label(), g.reason.as_str())) } else { TipValue::NotRecorded(g.reason.clone()) };
-        return TipRow::new(label, value);
+        let _ = g;
+        return TipRow::new(label, TipValue::Text(widget_core::body::STATE_NOT_RECORDED.to_owned()));
     }
-    let idle = || TipRow::new(label, TipValue::Text(facts::IDLE.to_owned()));
+    let idle = || TipRow::new(label, facts::idle_tip());
     let Some(run) = layout.index.covering(model, lane, hour) else { return idle() };
     let tile = facts::tile(model, &run.tile);
     if matches!(&tile.said, facts::Said::Figure(f) if facts::idle(f.value())) {
@@ -252,7 +252,7 @@ fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>,
     };
     let lead = pointed.and_then(|k| lanes.iter().find(|p| &p.key == k)).or(lanes.first()).copied();
     let others: Vec<TipRow> = lanes.iter().filter(|p| lead.is_none_or(|l| l.key != p.key)).map(|p| row(p)).collect();
-    let idle = |v: &TipValue| *v == TipValue::Text(facts::IDLE.to_owned());
+    let idle = |v: &TipValue| *v == facts::idle_tip();
     let mut shared: Vec<(TipValue, usize)> = Vec::new();
     for r in &others {
         match shared.iter_mut().find(|(v, _)| *v == r.value) {
@@ -308,7 +308,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
             let (a, b, why) = facts::uncovered(model, &runs).into_iter().find(|(a, ..)| a == start)?;
             match why {
                 Some(g) => vec![TipRow::new(g.kind.label(), TipValue::Text(facts::gap_said(g, format_hour_span(a, b))))],
-                None => vec![TipRow::new(label, TipValue::Text(facts::IDLE.to_owned())), facts::when(a, b)],
+                None => vec![TipRow::new(label, facts::idle_tip()), facts::when(a, b)],
             }
         }
         LaneTarget::Lane(_) | LaneTarget::Readout(_) => vec![reading_at(model, layout, lane, model.hour, label, None)],
