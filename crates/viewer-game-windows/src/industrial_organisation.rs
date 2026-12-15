@@ -4577,6 +4577,7 @@ fn made(
 ) -> Result<Made, GameWindowError> {
     let RenderContext {
         frames,
+        definitions: _,
         content,
         layers,
         resolve,

@@ -36,6 +36,12 @@ Civilian factory consumers occupy a fixed layout order, but recalculation applie
 
 Sources include the [production-line reader](../../crates/engine-native/src/cproduction_status/equipment_line.rs), [licence reader](../../crates/engine-native/src/cproduction_status/equipment_license.rs), [type layout](../../crates/engine-native-parts/src/cequipment_type.rs), [variant reader](../../crates/engine-native/src/cequipment_variant.rs), [design sources](../../crates/engine-native/src/cequipment_variant/design.rs), and [pool reader](../../crates/engine-native/src/cequipment_variant/pool.rs).
 
+## Record each trait bonus's own name
+
+A design's applied bonus that a trait grants carries its own name, a text the game's stat hover copies unlocalised when the bonus names no idea. The bonus snapshot records it in the trailing `trait_name` column of `VariantBonusSnapshots`, read from the trait bonus in the same walk as its stats and terrain parts, with the design-change hook capturing the string beside the bonus; a plain bonus records that it has none, and a recording made before the column reads the name as not recorded. The name is part of the snapshot's identity, so two traits with equal stats stay two sources, while the stored source keeps its released layout. The production oracle checks that a fresh recording names every bonus a design carries.
+
+[Bonus source reader](../../crates/engine-native/src/cequipment_variant/design.rs) · [Bonus snapshot row](../../crates/replay-rows-economy/src/schema.rs)
+
 ## Record each country's unlocked equipment modules
 
 The production status holds two module arrays: every unlocked module, without repeats, and the newest unlocked module of each parent chain. One writer adds to both. Research completion reaches it through a technology's enabled modules, adding an equipment design through its type's default modules, and special projects through the grants they also save by name. Within a session it only adds, so every write grows the unlocked list and every chain head is in it. `CountryEquipmentModules` keeps both lists per country as module script tokens in native order. It is the token `VariantModules` keeps for a fitted module, so the designer resolves both through the recorded lexer alike.

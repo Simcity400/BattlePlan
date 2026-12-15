@@ -389,7 +389,9 @@ fn a_stat_hover_lists_each_source_of_the_stat_as_the_game_writes_it() {
     sources[soft] = vec![
         (SourceName::Content("light_tank_chassis_1".to_owned()), part(1_000_000, 0)),
         (SourceName::Named { name: b"BONUS_NAME".to_vec(), prefix: b"BONUS_PREFIX".to_vec() }, part(0, 10_000)),
-        (SourceName::Unnamed("the idea synthetic_spirit".to_owned()), part(0, 20_000)),
+        (SourceName::Idea(Ok(IdeaText::Key("SYN_spirit".to_owned()))), part(0, 20_000)),
+        (SourceName::Trait(b"Tank Expert".to_vec()), part(0, 5_000)),
+        (SourceName::Idea(Err("the idea synthetic_unnamed".to_owned())), part(0, 1_000)),
         (SourceName::Team, part(0, 0)),
     ];
     data.sources = Ok(sources);
@@ -397,15 +399,76 @@ fn a_stat_hover_lists_each_source_of_the_stat_as_the_game_writes_it() {
         ("AAA_light_tank_chassis_1", "§YLight Tank§!"),
         ("BONUS_PREFIX", "Spirit: "),
         ("BONUS_NAME", "Steel"),
+        ("SYN_spirit", "Spirit of Steel"),
+        ("light_armor", "Light Armor"),
+        ("DOCTRINE_ARMOR", "Armor Doctrine"),
         ("STAT_SYNTHETIC_SOFT_ATTACK_DIFF", "§G+$VALUE|1$§!"),
     ]);
     let mut warnings = Vec::new();
     assert_eq!(
-        stat_breakdown(&data, soft, &loc, &mut warnings),
-        "\u{11}YLight Tank\u{11}!: \u{11}G+10.0\u{11}!\nSpirit: Steel: \u{11}G+1.0\u{11}!\n",
-        "a line per source, named for the design's country and kept in the game's colours, its multiplier taken against the additive sum, largest first for a stat where more is better, a zero part left out"
+        stat_breakdown(&data, soft, false, &loc, &mut warnings),
+        "\u{11}YLight Tank\u{11}!: \u{11}G+10.0\u{11}!\nSpirit of Steel: \u{11}G+2.0\u{11}!\nSpirit: Steel: \u{11}G+1.0\u{11}!\nTank Expert: \u{11}G+0.5\u{11}!\n",
+        "a line per source, named for the design's country and kept in the game's colours: an idea by the name the game gives it, a trait's bonus by its own recorded name; its multiplier taken against the additive sum, largest first for a stat where more is better, a zero part left out"
     );
-    assert!(warnings.iter().any(|warning| warning.contains("the idea synthetic_spirit")), "a source the window cannot name is left out and named in the warnings, never guessed: {warnings:?}");
+    assert!(warnings.iter().any(|warning| warning.contains("the idea synthetic_unnamed")), "a source the window cannot name is left out and named in the warnings, never guessed: {warnings:?}");
+    let mut stats = vec![0; content_reader_script::equipment_stats::STAT_COUNT];
+    stats[soft] = 200_000;
+    data.subunit = Some(Ok(SubunitPart {
+        key: "light_armor".to_owned(),
+        stats,
+        support: false,
+        fuel_factor: 100_000,
+        equipment: BTreeMap::from([(soft, 1_500_000)]),
+        bonuses: Ok(vec![
+            (BonusName::Key("DOCTRINE_ARMOR".to_owned()), BTreeMap::from([(soft, 100_000)])),
+            (BonusName::Unknown("a doctrine's sub-unit bonus".to_owned()), BTreeMap::from([(soft, 50_000)])),
+            (BonusName::Key("DOCTRINE_ARMOR_OTHER".to_owned()), BTreeMap::new()),
+        ]),
+    }));
+    let mut warnings = Vec::new();
+    assert_eq!(
+        stat_breakdown(&data, soft, true, &loc, &mut warnings),
+        "Light Armor: \u{11}G+31.4\u{11}!\nArmor Doctrine: \u{11}G+15.0\u{11}!\n\u{11}YLight Tank\u{11}!: \u{11}G+10.0\u{11}!\nSpirit of Steel: \u{11}G+2.0\u{11}!\nSpirit: Steel: \u{11}G+1.0\u{11}!\nTank Expert: \u{11}G+0.5\u{11}!\n",
+        "the sub-unit's line is its stat with the equipment, (1 + 2) × 15 = 45, less the equipment's own 13.6; a country bonus's line is the sub-unit rebuilt with the bonus less that; a bonus that leaves the stat unchanged is no line; the lines join the design's in the game's ranking"
+    );
+    assert!(warnings.iter().any(|warning| warning.contains("a doctrine's sub-unit bonus")), "a country bonus the window cannot name is left out by name: {warnings:?}");
+    assert!(warnings.iter().any(|warning| warning.contains("technology's sub-unit line")), "the technologies' lines the window leaves out are named: {warnings:?}");
+    data.subunit = Some(Err("the sub-unit the design fits, from sub-units missing at this hour".to_owned()));
+    let mut warnings = Vec::new();
+    assert!(!stat_breakdown(&data, soft, true, &loc, &mut warnings).contains("Light Armor"));
+    assert!(warnings.iter().any(|warning| warning.contains("from sub-units missing")), "{warnings:?}");
+    data.subunit = None;
+    let cost = content_reader_script::equipment_stats::BUILD_COST_IC_STAT;
+    let mut sources = data.sources.clone().unwrap();
+    sources[cost] = vec![(SourceName::Content("light_tank_chassis_1".to_owned()), part(800_000, 0))];
+    data.sources = Ok(sources);
+    let loc = localisation(&[
+        ("AAA_light_tank_chassis_1", "Light Tank"),
+        ("EQUIPMENT_DESIGNER_PRODUCTION_COST_DESC", "What one costs to build."),
+        ("STAT_SYNTHETIC_COST_DIFF", "$VALUE|1$"),
+        ("STAT_SYNTHETIC_COST_DESC", "Built at $SPEED|1$ a day."),
+        ("STAT_SYNTHETIC_SPEED_AIR_DESC", "How fast it flies."),
+        ("STAT_SYNTHETIC_SPEED_DESC", "How fast it goes."),
+        ("STAT_SYNTHETIC_ARMOR_TRAIN_DESC", "A train's plating."),
+    ]);
+    let tooltip = production_cost_tooltip(&data, &loc);
+    assert_eq!(
+        (tooltip.title.as_str(), tooltip.body.as_deref()),
+        ("What one costs to build.", Some("\nLight Tank: 8.0\n")),
+        "the production cost's hover is the game's description, a blank line and the cost's breakdown, with no sub-unit lines"
+    );
+    let mut warnings = Vec::new();
+    data.factory_speed = Ok(450_000);
+    assert_eq!(stat_header(&data, Some(cost), "STAT_SYNTHETIC_COST", "Cost:", &loc, &mut warnings), ("Built at 4.5 a day.".to_owned(), String::new(), true), "build cost's hover is its description with the factory speed as SPEED, and no name");
+    let speed = stat_index(b"maximum_speed");
+    assert_eq!(stat_header(&data, speed, "STAT_SYNTHETIC_SPEED", "Speed:", &loc, &mut warnings), ("\u{11}YSpeed\u{11}!".to_owned(), "How fast it goes.".to_owned(), false), "a tank's speed is the plain name and description");
+    data.category_mask = engine_executable::native_values::equipment_type::PLANE_MASK;
+    assert_eq!(stat_header(&data, speed, "STAT_SYNTHETIC_SPEED", "Speed:", &loc, &mut warnings).0, "How fast it flies.", "a plane's maximum speed is only its air description");
+    data.category_mask = engine_executable::native_values::equipment_type::TRAIN_MASK;
+    assert_eq!(stat_header(&data, stat_index(b"armor_value"), "STAT_SYNTHETIC_ARMOR", "Armor:", &loc, &mut warnings).0, "A train's plating.", "a train's armour is only its train description");
+    data.factory_speed = Err("NProduction BASE_FACTORY_SPEED_MIL: missing".to_owned());
+    let _ = stat_header(&data, Some(cost), "STAT_SYNTHETIC_COST", "Cost:", &loc, &mut warnings);
+    assert!(warnings.iter().any(|warning| warning.contains("BASE_FACTORY_SPEED_MIL")), "a missing define is named: {warnings:?}");
     let mut text = "Light Tank: 10.0\n".to_owned();
     ensure_trailing_newlines(&mut text, 2);
     assert_eq!(text, "Light Tank: 10.0\n\n", "the unsaved-change line follows the breakdown after one blank line");
@@ -413,7 +476,7 @@ fn a_stat_hover_lists_each_source_of_the_stat_as_the_game_writes_it() {
     ensure_trailing_newlines(&mut empty, 2);
     assert!(empty.is_empty(), "with no breakdown it starts the hover's own part");
     data.sources = Err("The design's state is missing".to_owned());
-    assert!(stat_breakdown(&data, soft, &loc, &mut warnings).is_empty());
+    assert!(stat_breakdown(&data, soft, true, &loc, &mut warnings).is_empty());
     assert!(warnings.iter().any(|warning| warning.contains("The design's state is missing")));
     let scale = ShipScale { supply: 36_000, carrier: 2, submarine_carrier: 3 };
     let supply = stat_index(b"supply_consumption").unwrap();

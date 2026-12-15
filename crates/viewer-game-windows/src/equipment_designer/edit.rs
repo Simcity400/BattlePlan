@@ -509,6 +509,13 @@ pub struct TipContext<'a> {
     pub blocked: Option<String>,
 }
 
+const MISSION_STAT_INDENT: &str = "   ";
+
+pub fn coloured(colour: char, text: &str) -> String {
+    use viewer_native_gui::native_text::COLOR;
+    format!("{COLOR}{colour}{text}{COLOR}!")
+}
+
 fn said(localisation: &Localisation, key: &str, args: &[(&str, Argument<'_>)]) -> String {
     text(localisation, key, args).unwrap_or_else(|| key.to_owned())
 }
@@ -713,7 +720,7 @@ pub fn description(localisation: &Localisation, tag: &str, module: &str) -> Opti
 }
 
 pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, module: &str, experience: Option<i64>, resources: &[(String, String)], context: Option<&TipContext<'_>>) -> Tip {
-    let mut game = full_name(localisation, tag, module);
+    let mut game = coloured('H', &full_name(localisation, tag, module));
     let design = database.module_design(module);
     match (context, design) {
         (Some(context), Some(design)) => {
@@ -752,15 +759,22 @@ pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, m
         body.extend(stat_lines(localisation, group));
     }
     if let Some(design) = design {
+        let blank = |body: &mut Vec<String>| {
+            if body.last().is_some_and(|line| !line.is_empty()) {
+                body.push(String::new());
+            }
+        };
+        if let Some(Ok(manpower)) = design.manpower.as_ref().filter(|manpower| manpower.as_ref().is_ok_and(|manpower| *manpower != 0)) {
+            blank(&mut body);
+            body.push(format!("{}{}", text(localisation, "DESIGNER_MANPOWER", &[]).unwrap_or_default(), coloured('H', &super::format_fixed5(*manpower, 0))));
+        }
         for (missions, group) in &design.mission_terms {
-            let names: Vec<String> = missions.iter().map(|mission| text(localisation, &String::from_utf8_lossy(mission), &[]).unwrap_or_else(|| String::from_utf8_lossy(mission).into_owned())).collect();
+            blank(&mut body);
+            let names: Vec<String> = missions.iter().map(|mission| coloured('Y', &text(localisation, &String::from_utf8_lossy(mission), &[]).unwrap_or_else(|| String::from_utf8_lossy(mission).into_owned()))).collect();
             if let Some(header) = text(localisation, "MODULE_MISSION_RESTRICTED_STATS_HEADER", &[("MISSIONS", Argument::Text(&names.join(", ")))]) {
                 body.push(header);
             }
-            body.extend(stat_lines(localisation, group).into_iter().map(|line| format!("  {line}")));
-        }
-        if let Some(Ok(manpower)) = &design.manpower {
-            body.push(format!("{}{}", text(localisation, "DESIGNER_MANPOWER", &[]).unwrap_or_default(), super::format_fixed5(*manpower, 0)));
+            body.extend(stat_lines(localisation, group).into_iter().map(|line| format!("{MISSION_STAT_INDENT}{line}")));
         }
     }
     if !resources.is_empty() {
@@ -1021,12 +1035,12 @@ mod tests {
         let fitting = Fitting { database: &database, equipment, slots: vec![("main_armament_slot", Some("cannon")), ("special_type_slot_1", Some("flame")), ("special_type_slot_2", None)] };
         let context = |slot: &'static str| TipContext { fitting: &fitting, slot, category: category_mask("armor").unwrap(), archetype: "light_tank_chassis", weapons: crate::equipment_designer::roles::special_mask(), ship: false, blocked: None };
         let cannon = module_tip(&localisation, &database, "AAA", "cannon", None, &[], Some(&context("main_armament_slot")));
-        assert_eq!(cannon.title, "Cannon");
+        assert_eq!(cannon.title, "\u{11}HCannon\u{11}!", "the game wraps the module's name in its H colour");
         assert_eq!(cannon.body.first().map(String::as_str), Some("Allows the Tank Destroyer role, but Flamethrower forbids it"), "a fitted module that forbids the role the module allows is named");
         let flame = module_tip(&localisation, &database, "AAA", "flame", None, &[], Some(&context("special_type_slot_1")));
         assert_eq!(flame.body.first().map(String::as_str), Some("Forbids the Tank Destroyer role"), "a forbidden weapon role is named with the design's own role bits");
         let radio = module_tip(&localisation, &database, "AAA", "radio", None, &[], Some(&context("special_type_slot_2")));
-        assert_eq!(radio.title, "Radio");
+        assert_eq!(radio.title, "\u{11}HRadio\u{11}!");
         assert_eq!(radio.body.first().map(String::as_str), Some("\nRadio disallow modules of category Flamethrowers\n\nTalks."), "the error fitting it would cause sits between the name and the description, a blank line apart, as the game writes it");
         let plain = module_tip(&localisation, &database, "AAA", "radio", None, &[], None);
         assert_eq!(plain.body.first().map(String::as_str), Some("Talks."), "a slot's hover of its fitted module has no role or error lines");

@@ -1095,6 +1095,10 @@ fn applied_sources_authenticate_plain_and_trait_layout_before_following_the_exte
         bytes[BONUS_SOURCES + 12..BONUS_SOURCES + 16].copy_from_slice(&1_i32.to_le_bytes());
         bytes[0xf00..0xf08].copy_from_slice(&0x2000_u64.to_le_bytes());
         bytes[0x1000..0x1008].copy_from_slice(&(table.0 as u64).to_le_bytes());
+        let name = 0x1000 + TRAIT_BONUS_NAME;
+        bytes[name..name + 11].copy_from_slice(b"Tank Expert");
+        bytes[name + 16..name + 24].copy_from_slice(&11_u64.to_le_bytes());
+        bytes[name + 24..name + 32].copy_from_slice(&15_u64.to_le_bytes());
         let memory = CountedFields {
             memory: SliceMemory {
                 base: 0x1000,
@@ -1107,8 +1111,13 @@ fn applied_sources_authenticate_plain_and_trait_layout_before_following_the_exte
         assert_eq!(state.bonus_sources.len(), 1);
         assert!(state.bonus_sources[0].idea.is_none());
         assert_eq!(
+            state.bonus_sources[0].trait_name.as_deref(),
+            trait_source.then_some(b"Tank Expert".as_slice()),
+            "a trait bonus carries its own name, which the game's stat hover shows when no idea names it; a plain bonus has none"
+        );
+        assert_eq!(
             bonus_source_size(&memory, 0, 0x2000).unwrap(),
-            BONUS_IDEA + usize::from(trait_source) * 8
+            if trait_source { TRAIT_BONUS_SIZE } else { BONUS_IDEA }
         );
         engine_sites::with_postern_1_20_2(|| {
             bytes.copy_within(MAXIMUM_SPEED_STAT..0x4f8, MAXIMUM_SPEED_STAT + 8);

@@ -1893,10 +1893,7 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
         let bonus_id = replay_data::rows::variant_bonus_snapshot_id(&bonus);
         *frame.tables[TableId::VariantBonusSnapshots.index()] =
             TableView::Complete(TableRows::VariantBonusSnapshots(vec![
-                replay_data::rows::VariantBonusSnapshotRow {
-                    id: bonus_id,
-                    source: bonus,
-                },
+                replay_data::rows::VariantBonusSnapshotRow::new(bonus_id, bonus),
             ]));
         *frame.tables[TableId::VariantDefinitions.index()] =
             TableView::Complete(TableRows::VariantDefinitions(vec![VariantDefinitionRow {
@@ -1989,6 +1986,22 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
         compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
         assert_eq!(report.differences.len(), 1, "{:?}", report.differences);
         assert!(report.differences[0].contains(".stat_cache"));
+        let TableView::Complete(TableRows::VariantDefinitions(rows)) =
+            &mut *frame.tables[TableId::VariantDefinitions.index()]
+        else {
+            unreachable!()
+        };
+        rows[0].design.require_mut("design").unwrap().stat_cache = cached_design().require("design").unwrap().stat_cache.clone();
+        let TableView::Complete(TableRows::VariantBonusSnapshots(snapshots)) =
+            &mut *frame.tables[TableId::VariantBonusSnapshots.index()]
+        else {
+            unreachable!()
+        };
+        snapshots[0].trait_name = Recorded::NotRecorded;
+        let mut report = Report::default();
+        compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
+        assert_eq!(report.differences.len(), 1, "a fresh recording names every bonus source a design carries: {:?}", report.differences);
+        assert!(report.differences[0].contains("trait_name_unrecorded"));
     }
 }
 

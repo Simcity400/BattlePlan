@@ -1244,10 +1244,7 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
             ..Default::default()
         }),
         Vec::new(),
-        vec![VariantBonusSnapshotRow {
-            id: bonus_id,
-            source: bonus,
-        }],
+        vec![VariantBonusSnapshotRow::new(bonus_id, bonus)],
     );
     let source_bound = convoy_weapon_bound_for_frame(
         static_bound.as_ref().copied().map_err(String::as_str),

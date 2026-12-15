@@ -1050,15 +1050,34 @@ typed_codec!(EquipmentAvailabilityRow, 64, |row| (row.country as u128) << 32 | r
 pub struct VariantBonusSnapshotRow {
     pub id: u64,
     pub source: VariantBonusSource,
+    pub trait_name: Recorded<Option<Vec<u8>>>,
 }
 typed_codec!(VariantBonusSnapshotRow, 64, |row| row.id as u128,
-|key| Self { id: key as u64, ..Default::default() }, { 0 => (source): Opaque }, |row| {
+|key| Self { id: key as u64, ..Default::default() }, { 0 => (source): Opaque, 1 => (trait_name): Opaque }, |row| {
     if row.id == 0
+        || row.source.trait_name.is_some()
         || row.source.stats.iter().any(|entry| entry.index as usize >= VariantStatsRow::MAX_STAT_COUNT) {
         return Err(invalid("invalid applied equipment bonus snapshot"));
     }
     Ok(())
 });
+
+impl VariantBonusSnapshotRow {
+    pub fn new(id: u64, mut source: VariantBonusSource) -> Self {
+        let trait_name = Recorded::Value(source.trait_name.take());
+        Self { id, source, trait_name }
+    }
+
+    pub fn holds(&self, source: &VariantBonusSource) -> bool {
+        let VariantBonusSource { named, idea, idea_token, stats, terrain_attrition, trait_name } = source;
+        self.source.named == *named
+            && self.source.idea == *idea
+            && self.source.idea_token == *idea_token
+            && self.source.stats == *stats
+            && self.source.terrain_attrition == *terrain_attrition
+            && matches!(&self.trait_name, Recorded::Value(held) if held == trait_name)
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

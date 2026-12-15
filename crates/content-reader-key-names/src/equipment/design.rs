@@ -540,7 +540,28 @@ pub enum StatSource {
     Reliability,
 }
 
-pub fn ranked_sources(index: usize, positive: bool, mut sources: Vec<(String, StatContribution)>) -> Vec<(String, i64)> {
+pub fn ranked_sources(index: usize, positive: bool, sources: Vec<(String, StatContribution)>) -> Vec<(String, i64)> {
+    ranked_lines(index, positive, sources, Vec::new())
+}
+
+pub fn finished_stat(index: usize, parts: &[StatContribution]) -> i64 {
+    let mut total = StatContribution::default();
+    for part in parts {
+        total.additive = total.additive.wrapping_add(part.additive);
+        total.average_sum = total.average_sum.wrapping_add(part.average_sum);
+        total.average_count = total.average_count.wrapping_add(part.average_count);
+        total.multiplier = total.multiplier.wrapping_add(part.multiplier);
+    }
+    let base = total.additive.wrapping_add(average_component(&total));
+    if index == CARRIER_SIZE_STAT {
+        let value = base.wrapping_add(total.multiplier);
+        value.wrapping_sub(value.rem_euclid(100_000))
+    } else {
+        total.multiplier.wrapping_add(100_000).wrapping_mul(base) / 100_000
+    }
+}
+
+pub fn ranked_lines(index: usize, positive: bool, mut sources: Vec<(String, StatContribution)>, after: Vec<(String, i64)>) -> Vec<(String, i64)> {
     sources.sort_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
     let mut total = StatContribution::default();
     for (_, part) in &sources {
@@ -560,6 +581,7 @@ pub fn ranked_sources(index: usize, positive: bool, mut sources: Vec<(String, St
             let value = part.additive.wrapping_add(average_component(&part)).wrapping_add(multiplied);
             (value != 0).then_some((name, value))
         })
+        .chain(after.into_iter().filter(|(_, value)| *value != 0))
         .collect();
     ranked.sort_by_key(|(_, value)| *value);
     if positive {
@@ -1516,7 +1538,16 @@ mod tests {
             "a stat where less is better runs smallest first"
         );
         let carrier = vec![("Deck".to_owned(), part(200_000, 0)), ("Hangar".to_owned(), part(0, 150_000))];
-        assert_eq!(lines(ranked_sources(CARRIER_SIZE_STAT, true, carrier)), ["Deck 200000", "Hangar 150000"], "carrier size takes its multipliers as plain parts");
+        assert_eq!(lines(ranked_sources(CARRIER_SIZE_STAT, true, carrier.clone())), ["Deck 200000", "Hangar 150000"], "carrier size takes its multipliers as plain parts");
+        let parts: Vec<StatContribution> = named.iter().map(|(_, part)| part.clone()).collect();
+        assert_eq!(finished_stat(0, &parts), 1_000_000 + 1_600_000 + 450_000 + 300_000 + 160_000 + 200_000, "the equipment's own total: every additive part times one plus every multiplier");
+        assert_eq!(finished_stat(CARRIER_SIZE_STAT, &carrier.iter().map(|(_, part)| part.clone()).collect::<Vec<_>>()), 300_000, "carrier size adds its multipliers and keeps whole units");
+        let after = vec![("Light Armor".to_owned(), 250_000), ("Nothing".to_owned(), 0), ("Doctrine".to_owned(), 160_000)];
+        assert_eq!(
+            lines(ranked_lines(0, true, vec![("Tank".to_owned(), part(160_000, 0))], after)),
+            ["Light Armor 250000", "Doctrine 160000", "Tank 160000"],
+            "the sub-unit's lines go into the game's table after the design's own, so largest first walks an equal value back to them first; a zero line is dropped"
+        );
     }
 
     #[test]

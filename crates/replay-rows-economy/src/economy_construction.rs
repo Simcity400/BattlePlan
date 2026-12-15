@@ -696,6 +696,10 @@ pub fn variant_bonus_snapshot_id(source: &VariantBonusSource) -> u64 {
     for value in &source.terrain_attrition {
         digest.word(*value as u64);
     }
+    if let Some(name) = &source.trait_name {
+        digest.word(name.len() as u64);
+        digest.bytes(name);
+    }
     digest.0.max(1)
 }
 

@@ -46,7 +46,7 @@ fn validate_and_hash(source: &rows::VariantBonusSource) -> Result<u64, &'static 
 impl Cache {
     fn lookup(&self, id: u64, source: &rows::VariantBonusSource) -> Option<Result<u64, &'static str>> {
         let index = *self.indices.get(&id)?;
-        Some(if self.entries[index].source == *source {
+        Some(if self.entries[index].holds(source) {
             Ok(id)
         } else {
             Err("applied design bonus snapshot identity collision")
@@ -72,7 +72,7 @@ impl Cache {
             .saturating_add(rows::NativeValue::heap_bytes(&source));
         self.indices.insert(id, self.entries.len());
         self.entries
-            .push(rows::VariantBonusSnapshotRow { id, source });
+            .push(rows::VariantBonusSnapshotRow::new(id, source));
         self.dirty = true;
         Ok(id)
     }
@@ -240,5 +240,32 @@ mod tests {
             source.stats[0].index = 79;
             assert!(cache.intern(&source).is_err());
         });
+    }
+
+    #[test]
+    fn a_trait_bonus_keeps_its_own_name_in_its_snapshot() {
+        let mut cache = Cache::default();
+        let named = |name: &[u8]| rows::VariantBonusSource {
+            trait_name: Some(name.to_vec()),
+            stats: vec![rows::VariantStatEntry {
+                index: 0,
+                value: 20_000,
+            }],
+            ..Default::default()
+        };
+        let first = cache.intern(&named(b"Tank Enthusiast")).unwrap();
+        let second = cache.intern(&named(b"Air Enthusiast")).unwrap();
+        assert_ne!(first, second, "two traits with the same stats are two sources, each with its own name");
+        assert_eq!(cache.intern(&named(b"Tank Enthusiast")).unwrap(), first);
+        let table = cache.snapshot().unwrap().unwrap();
+        let held = table.rows::<tables::VariantBonusSnapshots>().unwrap();
+        let row = held.iter().find(|row| row.id == first).unwrap();
+        assert_eq!(row.trait_name, rows::Recorded::Value(Some(b"Tank Enthusiast".to_vec())));
+        assert_eq!(row.source.trait_name, None, "the name is stored in its own column, never in the source's");
+        let plain = rows::VariantBonusSource { trait_name: None, ..named(b"") };
+        let id = cache.intern(&plain).unwrap();
+        let table = cache.snapshot().unwrap().unwrap();
+        let row = table.rows::<tables::VariantBonusSnapshots>().unwrap().iter().find(|row| row.id == id).unwrap().clone();
+        assert_eq!(row.trait_name, rows::Recorded::Value(None), "a bonus with no trait name records that it has none");
     }
 }

@@ -7,7 +7,7 @@ pub const NO_LIST: &str = "The recording holds no list of this country's own sub
 pub const NO_SUBUNITS: &str = "The recording holds no sub-units at this hour";
 pub const NO_STOCK: &str = "Whether the country holds this equipment in its stockpile is read from its daily logistics row, which the recording does not hold for this country at this hour";
 pub const UNMAPPED: &str = "The country receives lend-lease of a design the recording holds no definition of, so whether its monthly shipments name this equipment type is not known";
-pub const UNDECIDED_STOCK: &str = "Whether the country holds this equipment is its convoy pool's free convoys, which the game had not counted when the recording read the country's stockpile";
+pub const UNDECIDED_STOCK: &str = "Whether the country holds this equipment is its convoy pool's free convoys, which the game had yet to count when the recording read the country's stockpile";
 pub const NO_INCOMING: &str = "Whether the country receives this equipment through lend-lease is read from the recorded lend-lease agreements, which are not complete at this hour";
 const AVAILABLE_ROSTER: u8 = 0;
 
