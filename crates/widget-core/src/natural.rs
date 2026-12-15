@@ -144,7 +144,7 @@ pub struct Grow {
 }
 
 impl Grow {
-    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 0.05 };
+    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 1.0 };
 
     pub fn of(frame: &FrameStyle) -> Self {
         Self { most: frame.grow_most_ratio, list: frame.grow_list_ratio, chart: frame.grow_chart_ratio, step: frame.grow_step_ratio }
@@ -161,7 +161,7 @@ impl Grow {
             if down >= 1.0 { across.min(down).min(most) } else { across.min(self.list) }
         };
         let step = if self.step > 0.0 { self.step } else { 1.0 };
-        if grown.is_finite() { ((grown / step + 1e-3).floor() * step).max(1.0) } else { 1.0 }
+        if grown.is_finite() { ((grown / step + f32::EPSILON.sqrt()).floor() * step).max(1.0) } else { 1.0 }
     }
 }
 

@@ -646,7 +646,7 @@ impl<F: Family> Panel<F> {
                 let wanted = crate::natural::Grow::of(&cx.styles.frame).by(natural.at(1.0 / self.grow), (content.width(), content.height()));
                 let over = natural.width.is_some_and(|w| w > content.width() + 1.0);
                 let step = cx.styles.frame.grow_step_ratio;
-                if (wanted - self.grow).abs() > step * 1.5 || (wanted < self.grow && over) { wanted } else { return false }
+                if (wanted - self.grow).abs() > step + f32::midpoint(step, 0.0) || (wanted < self.grow && over) { wanted } else { return false }
             }
         };
         if grow == self.grow {
