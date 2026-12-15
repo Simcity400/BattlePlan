@@ -370,13 +370,11 @@ enum BonusName {
     Unknown(String),
 }
 
-const NAMELESS_UNIT_BONUS_SOURCE: u32 = 0x165;
-
 fn bonus_name(row: &replay_data::rows::CountryUnitBonusRow, lexical: &[LexicalTokenRow]) -> BonusName {
     if !row.label.is_empty() {
         return BonusName::Key(String::from_utf8_lossy(c_string(&row.label)).into_owned());
     }
-    if row.source_id == NAMELESS_UNIT_BONUS_SOURCE {
+    if row.source_id == engine_executable::fixed_tokens::FixedToken::NullDefinition.id() {
         return BonusName::Empty;
     }
     match row.source_kind {
@@ -1780,8 +1778,8 @@ fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &Resol
     }
     let state = state?;
     Some(SubunitFigures {
-        max_strength: Some(designer_rules::designer_stat(subunit, designer_rules::MAX_STRENGTH, equipment(state, designer_rules::MAX_STRENGTH))),
-        supply_consumption: Some(designer_rules::designer_stat(subunit, designer_rules::SUPPLY_CONSUMPTION, equipment(state, designer_rules::SUPPLY_CONSUMPTION))),
+        max_strength: Some(designer_rules::designer_stat(subunit, designer_rules::MAX_STRENGTH, equipment_of(state, designer_rules::MAX_STRENGTH))),
+        supply_consumption: Some(designer_rules::designer_stat(subunit, designer_rules::SUPPLY_CONSUMPTION, equipment_of(state, designer_rules::SUPPLY_CONSUMPTION))),
         composed,
     })
 }

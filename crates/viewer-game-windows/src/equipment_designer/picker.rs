@@ -306,7 +306,7 @@ impl Picking<'_> {
             body.extend(text("EQUIPMENT_DESIGNER_SLOT_ALLOWED_CATEGORIES_TOOLTIP", &[]));
             body.extend(rule.categories.iter().map(|category| edit::category_name(localisation, &String::from_utf8_lossy(category))));
             if rule.required {
-                body.extend(text("EQUIPMENT_DESIGNER_SLOT_REQUIRED_TOOLTIP", &[]));
+                body.extend(text("EQUIPMENT_DESIGNER_SLOT_REQUIRED_TOOLTIP", &[]).map(|line| if module.is_none() { edit::coloured('R', &line) } else { line }));
             }
         }
         GameWindowTooltip { title, body: (!body.is_empty()).then(|| body.join("\n")), detail: None, missing: Vec::new() }
