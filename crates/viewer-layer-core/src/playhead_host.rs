@@ -2104,8 +2104,16 @@ impl<P: PlaybackProducts> MapSide<P> {
         if self.superseded && !self.composing && reader_ready && !compose.contains(&true) && self.applied.is_some() {
             self.superseded = false;
         }
+        let mut views_posted = false;
         let skipped_apply = if composed_here {
-            self.compose_here(&compose, &mut frame);
+            if let Some(hour) = self.applied {
+                let post_branch = self.branch.unwrap_or_default();
+                let post_epoch = self.epoch;
+                self.compose_here_with_views(&compose, &mut frame, (hour, post_branch, post_epoch, sought_now));
+                views_posted = true;
+            } else {
+                self.compose_here(&compose, &mut frame);
+            }
             std::mem::replace(&mut compose, vec![false; self.layers.len()])
         } else {
             vec![false; self.layers.len()]
@@ -2132,13 +2140,15 @@ impl<P: PlaybackProducts> MapSide<P> {
                 self.ask_overlay_step(settling.strict(), lay, Arc::new(std::mem::take(&mut moved)));
             }
             if !composing && let Some(hour) = self.applied {
+                if !views_posted {
+                    let _views = replay_frame::cpu::scope("side.views", Some("other"));
+                    let (store, held) = (&mut self.views, self.mirrors.as_ref().expect("the mirrors are home"));
+                    store.post(held, hour, self.branch.unwrap_or_default(), self.epoch, sought_now);
+                }
                 if lay {
                     let engaged = self.engaged();
                     self.combat.ask_step(&self.views, Some(hour), self.branch, self.epoch, engaged);
                 }
-                let _views = replay_frame::cpu::scope("side.views", Some("other"));
-                let (store, held) = (&mut self.views, self.mirrors.as_ref().expect("the mirrors are home"));
-                store.post(held, hour, self.branch.unwrap_or_default(), self.epoch, sought_now);
             }
             let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
             self.clear.resize(self.layers.len(), false);
@@ -2683,7 +2693,10 @@ impl<P: PlaybackProducts> MapSide<P> {
             let moved = self.export.moved().unwrap_or_default();
             let asked = self.ask_overlay_step(true, lay, moved);
             self.post_makers();
-            if !self.makers_home() || !asked || !self.join_overlay(Settling::Whole) || !self.settle_makers()? {
+            if !self.makers_home() || !asked || !self.join_overlay(Settling::Whole) {
+                return Ok(false);
+            }
+            if (!self.makers_home() || !self.head_products_reached(head)) && !self.settle_makers()? {
                 return Ok(false);
             }
         }
@@ -3213,6 +3226,14 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn compose_here(&mut self, compose: &[bool], frame: &mut Frame) {
+        self.compose_here_inner(compose, frame, None);
+    }
+
+    fn compose_here_with_views(&mut self, compose: &[bool], frame: &mut Frame, post: (Hour, replay_data::BranchId, u64, bool)) {
+        self.compose_here_inner(compose, frame, Some(post));
+    }
+
+    fn compose_here_inner(&mut self, compose: &[bool], frame: &mut Frame, post: Option<(Hour, replay_data::BranchId, u64, bool)>) {
         self.composed.fetch_add(1, Ordering::AcqRel);
         self.compose_ns.resize(self.layers.len(), 0);
         self.fresh.resize(self.layers.len(), false);
@@ -3222,7 +3243,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         if count >= 2 {
             let mirrors = Arc::clone(self.mirrors.as_ref().expect("the mirrors are home while not composing"));
             let mut away = Away {
-                mirrors,
+                mirrors: Arc::clone(&mirrors),
                 layers: std::mem::take(&mut self.layers),
                 compose: compose.to_vec(),
                 upstream: self.upstream.clone(),
@@ -3230,7 +3251,19 @@ impl<P: PlaybackProducts> MapSide<P> {
                 cancel: Arc::default(),
                 results: Vec::new(),
             };
-            compose_away(&mut away);
+            if let Some((hour, branch, epoch, sought_now)) = post {
+                let store = &mut self.views;
+                std::thread::scope(|scope| {
+                    let post_handle = job_priority::spawn_in(scope, move || {
+                        let _views = replay_frame::cpu::scope("side.views", Some("other"));
+                        store.post(&mirrors, hour, branch, epoch, sought_now);
+                    });
+                    compose_away(&mut away);
+                    let _ = post_handle.join();
+                });
+            } else {
+                compose_away(&mut away);
+            }
             self.layers = away.layers;
             for (at, (result, ns, did)) in away.results.into_iter().enumerate() {
                 if !did {
@@ -3244,6 +3277,11 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
             }
         } else {
+            if let Some((hour, branch, epoch, sought_now)) = post {
+                let _views = replay_frame::cpu::scope("side.views", Some("other"));
+                let held = self.mirrors.as_ref().expect("the mirrors are home while not composing");
+                self.views.post(held, hour, branch, epoch, sought_now);
+            }
             for at in 0..self.layers.len() {
                 if !compose[at] {
                     continue;

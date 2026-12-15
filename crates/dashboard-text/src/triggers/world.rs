@@ -163,7 +163,7 @@ type NameRows<'a, R> = (Option<ViewIdentity>, &'a [R]);
 type RecentIndexes<T> = Mutex<Vec<(Option<ViewIdentity>, T)>>;
 
 #[derive(Default)]
-pub(crate) struct NameIndexes {
+pub struct NameIndexes {
     folded: RecentIndexes<Folds>,
     variables: RecentIndexes<HashMap<Vec<u8>, u32>>,
 }
@@ -2140,7 +2140,7 @@ impl<'a> World<'a> {
         )
     }
 
-    pub(crate) fn with_name_indexes(mut self, indexes: &'a NameIndexes) -> Self {
+    pub fn with_name_indexes(mut self, indexes: &'a NameIndexes) -> Self {
         self.shared_name_indexes = Some(indexes);
         self
     }
@@ -2433,24 +2433,60 @@ impl<'a> World<'a> {
             mask::<replay_data::rows::ResearchTechnologyRow>(&["classifier"]);
         let techs = get(&self.techs, || {
             let definitions = table::<tables::TechnologyDefinitions>(self.frame, 0)?;
-            let mut names: BTreeMap<i32, Vec<u8>> = BTreeMap::new();
-            let mut first = BTreeMap::new();
+            let mut first: HashMap<Vec<u8>, i32> = HashMap::new();
+            let mut max_id = 0usize;
+            let mut seen_ids: Vec<(i32, bool)> = Vec::new();
             for row in definitions.with_text(|row| &row.id, ID) {
                 let (row, id) = row.map_err(walked::<tables::TechnologyDefinitions>)?;
                 let name = content_reader_parser::parser::c_string(id).to_ascii_lowercase();
-                first.entry(name.clone()).or_insert(row.database_index);
-                names.insert(row.database_index, name);
+                let is_first = match first.entry(name) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(row.database_index);
+                        true
+                    }
+                    std::collections::hash_map::Entry::Occupied(e) => *e.get() == row.database_index,
+                };
+                if row.database_index >= 0 {
+                    max_id = max_id.max(row.database_index as usize + 1);
+                }
+                seen_ids.push((row.database_index, is_first));
             }
-            let mut techs = Techs::default();
-            for row in each::<tables::ResearchTechnologies>(table::<tables::ResearchTechnologies>(self.frame, CLASSIFIER)?) {
+            let use_dense = max_id <= 65_536;
+            let mut dense_state = if use_dense { vec![0u8; max_id] } else { Vec::new() };
+            let mut sparse_state: HashMap<i32, bool> = if use_dense { HashMap::new() } else { HashMap::with_capacity(seen_ids.len()) };
+            for (db_id, is_first) in seen_ids {
+                if use_dense && db_id >= 0 {
+                    dense_state[db_id as usize] = if is_first { 2 } else { 1 };
+                } else {
+                    sparse_state.insert(db_id, is_first);
+                }
+            }
+            let mut techs = Techs {
+                first,
+                researched: std::collections::HashSet::new(),
+                unnamed: std::collections::HashSet::new(),
+                unresolved: false,
+            };
+            let rows = table::<tables::ResearchTechnologies>(self.frame, CLASSIFIER)?;
+            for row in each::<tables::ResearchTechnologies>(rows) {
                 let row = row?;
                 if row.classifier != engine_research::ctechnology::CLASSIFIER_COMPLETED {
                     continue;
                 }
-                match (
-                    self.slot(row.country),
-                    super::refusal::reference(
-                        names.get(&row.database_index),
+                let def_state = if row.database_index < 0 {
+                    None
+                } else if use_dense {
+                    match dense_state.get(row.database_index as usize).copied().unwrap_or(0) {
+                        2 => Some(true),
+                        1 => Some(false),
+                        _ => None,
+                    }
+                } else {
+                    sparse_state.get(&row.database_index).copied()
+                };
+                let missing_ref = if def_state.is_none() {
+                    super::refusal::reference::<()>(
+                        None,
                         row.database_index >= 0,
                         || {
                             super::refusal::missing_reference(
@@ -2458,25 +2494,28 @@ impl<'a> World<'a> {
                                 None,
                             )
                         },
-                    ),
-                ) {
-                    (Some(slot), Some(name)) => {
-                        if first.get(name) == Some(&row.database_index) {
-                            techs.researched.insert((slot, name.clone()));
-                        }
+                    );
+                    true
+                } else {
+                    false
+                };
+                match (self.slot(row.country), def_state, missing_ref) {
+                    (Some(slot), Some(true), _) => {
+                        techs.researched.insert((slot, row.database_index));
                     }
-                    (Some(slot), None) => {
+                    (Some(_), Some(false), _) => {}
+                    (Some(slot), None, _) => {
                         techs.unnamed.insert(slot);
                     }
-                    (None, _) => techs.unresolved = true,
+                    (None, _, _) => techs.unresolved = true,
                 }
             }
             Ok(techs)
         })?;
-        if techs.researched.contains(&(
-            slot,
-            content_reader_parser::parser::c_string(name).to_ascii_lowercase(),
-        )) {
+        let lower = content_reader_parser::parser::c_string(name).to_ascii_lowercase();
+        if let Some(&db_id) = techs.first.get(&lower)
+            && techs.researched.contains(&(slot, db_id))
+        {
             return Ok(true);
         }
         if techs.unresolved || techs.unnamed.contains(&slot) {
@@ -4870,8 +4909,9 @@ impl<'a> World<'a> {
 
 #[derive(Default)]
 struct Techs {
-    researched: BTreeSet<(u32, Vec<u8>)>,
-    unnamed: BTreeSet<u32>,
+    first: HashMap<Vec<u8>, i32>,
+    researched: std::collections::HashSet<(u32, i32)>,
+    unnamed: std::collections::HashSet<u32>,
     unresolved: bool,
 }
 

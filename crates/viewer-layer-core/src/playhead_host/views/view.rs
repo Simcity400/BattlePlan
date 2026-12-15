@@ -176,55 +176,42 @@ fn direct_fast_rows(
     match table {
         TableId::ResearchTechnologies if declared == 1 => {
             let col0 = mirror.resolve(0);
-            let build_chunk = |slice: &[(u128, u32)]| -> Vec<ResearchTechnologyRow> {
-                let mut out = Vec::with_capacity(slice.len());
-                for &(key, slot) in slice {
-                    let classifier = match col0.bits(slot) {
+            let mut rows = vec![ResearchTechnologyRow::default(); order.len()];
+            let fill = |src: &[(u128, u32)], dst: &mut [ResearchTechnologyRow]| {
+                for (&(key, slot), out) in src.iter().zip(dst.iter_mut()) {
+                    out.country = (key >> 32) as u32;
+                    out.database_index = key as u32 as i32;
+                    out.classifier = match col0.bits(slot) {
                         Cell::Value(bits) => bits as u32,
                         _ => 0,
                     };
-                    out.push(ResearchTechnologyRow {
-                        country: (key >> 32) as u32,
-                        database_index: key as u32 as i32,
-                        classifier,
-                        ..Default::default()
-                    });
                 }
-                out
             };
-            let rows = if order.len() >= 16_384 {
-                let workers = job_priority::usable_processors().min(8).min(order.len() / 4096);
+            if order.len() >= 16_384 {
+                let workers = job_priority::usable_processors().min(4).min(order.len() / 4096);
                 if workers > 1 {
                     let chunk_size = order.len().div_ceil(workers);
-                    let parts: Vec<Vec<ResearchTechnologyRow>> = std::thread::scope(|scope| {
-                        let mut handles = Vec::with_capacity(workers);
-                        for slice in order.chunks(chunk_size) {
-                            handles.push(job_priority::spawn_in(scope, move || build_chunk(slice)));
+                    std::thread::scope(|scope| {
+                        for (src, dst) in order.chunks(chunk_size).zip(rows.chunks_mut(chunk_size)) {
+                            job_priority::spawn_in(scope, move || fill(src, dst));
                         }
-                        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
                     });
-                    let mut iter = parts.into_iter();
-                    let mut out = iter.next().unwrap_or_default();
-                    out.reserve(order.len().saturating_sub(out.len()));
-                    for part in iter {
-                        out.extend(part);
-                    }
-                    out
                 } else {
-                    build_chunk(order)
+                    fill(order, &mut rows);
                 }
             } else {
-                build_chunk(order)
-            };
+                fill(order, &mut rows);
+            }
             Some(TableRows::ResearchTechnologies(rows))
         }
         TableId::LexicalTokens if declared == 1 => {
             let col0 = mirror.resolve(0);
-            let build_chunk = |slice: &[(u128, u32)]| -> (Vec<LexicalTokenRow>, u64) {
-                let mut out = Vec::with_capacity(slice.len());
+            let mut rows = vec![LexicalTokenRow::default(); order.len()];
+            let fill = |src: &[(u128, u32)], dst: &mut [LexicalTokenRow]| -> u64 {
                 let mut untold = 0u64;
-                for &(key, slot) in slice {
-                    let literal = match col0.bits(slot) {
+                for (&(key, slot), out) in src.iter().zip(dst.iter_mut()) {
+                    out.token = key as u32;
+                    out.literal = match col0.bits(slot) {
                         Cell::Value(id) => match mirror.string(id as u32) {
                             Some(text) => text.to_vec(),
                             None => {
@@ -234,90 +221,62 @@ fn direct_fast_rows(
                         },
                         _ => Vec::new(),
                     };
-                    out.push(LexicalTokenRow { token: key as u32, literal });
                 }
-                (out, untold)
+                untold
             };
-            let rows = if order.len() >= 16_384 {
-                let workers = job_priority::usable_processors().min(8).min(order.len() / 4096);
+            if order.len() >= 16_384 {
+                let workers = job_priority::usable_processors().min(4).min(order.len() / 4096);
                 if workers > 1 {
                     let chunk_size = order.len().div_ceil(workers);
-                    let parts: Vec<(Vec<LexicalTokenRow>, u64)> = std::thread::scope(|scope| {
+                    let untold: u64 = std::thread::scope(|scope| {
                         let mut handles = Vec::with_capacity(workers);
-                        for slice in order.chunks(chunk_size) {
-                            handles.push(job_priority::spawn_in(scope, move || build_chunk(slice)));
+                        for (src, dst) in order.chunks(chunk_size).zip(rows.chunks_mut(chunk_size)) {
+                            handles.push(job_priority::spawn_in(scope, move || fill(src, dst)));
                         }
-                        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                        handles.into_iter().map(|h| h.join().unwrap_or(0)).sum()
                     });
-                    let mut iter = parts.into_iter();
-                    let (mut out, u0) = iter.next().unwrap_or_default();
-                    made.untold += u0;
-                    out.reserve(order.len().saturating_sub(out.len()));
-                    for (part, u) in iter {
-                        made.untold += u;
-                        out.extend(part);
-                    }
-                    out
+                    made.untold += untold;
                 } else {
-                    let (out, u) = build_chunk(order);
-                    made.untold += u;
-                    out
+                    made.untold += fill(order, &mut rows);
                 }
             } else {
-                let (out, u) = build_chunk(order);
-                made.untold += u;
-                out
-            };
+                made.untold += fill(order, &mut rows);
+            }
             Some(TableRows::LexicalTokens(rows))
         }
         TableId::Projects if declared == 0x9 => {
             let col0 = mirror.resolve(0);
             let col3 = mirror.resolve(3);
-            let build_chunk = |slice: &[(u128, u32)]| -> Vec<ProjectRow> {
-                let mut out = Vec::with_capacity(slice.len());
-                for &(key, slot) in slice {
-                    let definition_id = match col0.bits(slot) {
+            let mut rows = vec![ProjectRow::default(); order.len()];
+            let fill = |src: &[(u128, u32)], dst: &mut [ProjectRow]| {
+                for (&(key, slot), out) in src.iter().zip(dst.iter_mut()) {
+                    out.owner = (key >> 32) as u32;
+                    out.local_id = key as u32;
+                    out.definition_id = match col0.bits(slot) {
                         Cell::Value(bits) => bits as u32,
                         _ => 0,
                     };
-                    let completed = match col3.bits(slot) {
+                    out.completed = match col3.bits(slot) {
                         Cell::Value(bits) => bits as u8,
                         _ => 0,
                     };
-                    out.push(ProjectRow {
-                        owner: (key >> 32) as u32,
-                        local_id: key as u32,
-                        definition_id,
-                        completed,
-                        ..Default::default()
-                    });
                 }
-                out
             };
-            let rows = if order.len() >= 8_192 {
-                let workers = job_priority::usable_processors().min(8).min(order.len() / 2048);
+            if order.len() >= 8_192 {
+                let workers = job_priority::usable_processors().min(4).min(order.len() / 2048);
                 if workers > 1 {
                     let chunk_size = order.len().div_ceil(workers);
-                    let parts: Vec<Vec<ProjectRow>> = std::thread::scope(|scope| {
-                        let mut handles = Vec::with_capacity(workers);
-                        for slice in order.chunks(chunk_size) {
-                            handles.push(job_priority::spawn_in(scope, move || build_chunk(slice)));
+                    std::thread::scope(|scope| {
+                        for (src, dst) in order.chunks(chunk_size).zip(rows.chunks_mut(chunk_size)) {
+                            job_priority::spawn_in(scope, move || fill(src, dst));
                         }
-                        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
                     });
-                    let mut iter = parts.into_iter();
-                    let mut out = iter.next().unwrap_or_default();
-                    out.reserve(order.len().saturating_sub(out.len()));
-                    for part in iter {
-                        out.extend(part);
-                    }
-                    out
                 } else {
-                    build_chunk(order)
+                    fill(order, &mut rows);
                 }
             } else {
-                build_chunk(order)
-            };
+                fill(order, &mut rows);
+            }
             Some(TableRows::Projects(rows))
         }
         _ => None,

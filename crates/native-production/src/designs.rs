@@ -459,62 +459,82 @@ impl EquipmentDesigns {
                 let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
                 equip_cache.entry(token_id).or_insert_with(|| equipment_type(&self.names, &lexical, self.literal_col, token_id));
             }
-            if stats.complete() {
-                let mut unique_orgs: Vec<u64> = Vec::new();
+            // Overlap unique_orgs (including scripted MIO names) with design_batch_with_slots!
+            let unique_orgs: Vec<u64> = if stats.complete() {
+                let mut ids: Vec<u64> = Vec::new();
                 for (slot, _) in stats.rows() {
                     let id = stats.number(self.organisation_col, slot).unwrap_or(0) as u64;
                     if id != 0 {
-                        unique_orgs.push(id);
+                        ids.push(id);
                     }
                 }
-                unique_orgs.sort_unstable();
-                unique_orgs.dedup();
-                if unique_orgs.len() >= 4 {
-                    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4).min(unique_orgs.len());
-                    let chunk = unique_orgs.len().div_ceil(threads);
-                    let names_ref = &self.names;
-                    let definitions_ref = &self.definitions;
-                    let scripted_ref = &self.scripted;
-                    let links_ref = &links;
-                    let link_col = self.link_col;
-                    let lexical_ref = &lexical;
-                    let literal_col = self.literal_col;
-                    let orgs_ref = &orgs;
-                    let org_cols = &self.org_cols;
-                    let hour = at.hour;
-                    let parts: Vec<Vec<(u64, (TextValue, Option<Art>, bool))>> = std::thread::scope(|scope| {
-                        let handles: Vec<_> = unique_orgs
-                            .chunks(chunk)
-                            .map(|slice| {
-                                scope.spawn(move || {
-                                    let mut out = Vec::with_capacity(slice.len());
-                                    for &id in slice {
-                                        let found = lookup_organisation(names_ref, definitions_ref, (scripted_ref, hour), holders, links_ref, link_col, lexical_ref, literal_col, orgs_ref, org_cols, id);
-                                        out.push((id, (found.name, found.art, found.scripted)));
-                                    }
-                                    out
+                ids.sort_unstable();
+                ids.dedup();
+                ids
+            } else {
+                Vec::new()
+            };
+            let variant_slots: Vec<(u64, u32)> = ordered.iter().map(|&(_, variant, slot_row)| (variant, slot_row)).collect();
+            let names_ref = &self.names;
+            let definitions_ref = &self.definitions;
+            let scripted_ref = &self.scripted;
+            let links_ref = &links;
+            let link_col = self.link_col;
+            let lexical_ref = &lexical;
+            let literal_col = self.literal_col;
+            let orgs_ref = &orgs;
+            let org_cols = &self.org_cols;
+            let hour = at.hour;
+            let designs_mut = &mut self.designs;
+            let (orgs_out, resolved_designs) = std::thread::scope(|scope| {
+                let org_handle = scope.spawn(|| {
+                    if unique_orgs.is_empty() {
+                        return Vec::new();
+                    }
+                    if unique_orgs.len() >= 4 {
+                        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4).min(unique_orgs.len());
+                        let chunk = unique_orgs.len().div_ceil(threads);
+                        let parts: Vec<Vec<(u64, (TextValue, Option<Art>, bool))>> = std::thread::scope(|inner| {
+                            let handles: Vec<_> = unique_orgs
+                                .chunks(chunk)
+                                .map(|slice| {
+                                    inner.spawn(move || {
+                                        let mut out = Vec::with_capacity(slice.len());
+                                        for &id in slice {
+                                            let found = lookup_organisation(names_ref, definitions_ref, (scripted_ref, hour), holders, links_ref, link_col, lexical_ref, literal_col, orgs_ref, org_cols, id);
+                                            out.push((id, (found.name, found.art, found.scripted)));
+                                        }
+                                        out
+                                    })
                                 })
-                            })
-                            .collect();
-                        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
-                    });
-                    org_cache.reserve(unique_orgs.len());
-                    for part in parts {
-                        for (id, entry) in part {
-                            org_cache.insert(id, entry);
+                                .collect();
+                            handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                        });
+                        let mut flat = Vec::with_capacity(unique_orgs.len());
+                        for part in parts {
+                            flat.extend(part);
                         }
+                        flat
+                    } else {
+                        unique_orgs
+                            .iter()
+                            .map(|&id| {
+                                let found = lookup_organisation(names_ref, definitions_ref, (scripted_ref, hour), holders, links_ref, link_col, lexical_ref, literal_col, orgs_ref, org_cols, id);
+                                (id, (found.name, found.art, found.scripted))
+                            })
+                            .collect()
                     }
-                } else {
-                    for id in unique_orgs {
-                        let found = lookup_organisation(&self.names, &self.definitions, (&self.scripted, at.hour), holders, &links, self.link_col, &lexical, self.literal_col, &orgs, &self.org_cols, id);
-                        org_cache.insert(id, (found.name, found.art, found.scripted));
-                    }
-                }
+                });
+                let resolved_designs = designs_mut.design_batch_with_slots(at, holders, &variant_slots);
+                let orgs_out = org_handle.join().unwrap_or_default();
+                (orgs_out, resolved_designs)
+            });
+            org_cache.reserve(orgs_out.len());
+            for (id, entry) in orgs_out {
+                org_cache.insert(id, entry);
             }
             let prof_after_orgs = prof_t0.map(|_| std::time::Instant::now());
-            let variant_slots: Vec<(u64, u32)> = ordered.iter().map(|&(_, variant, slot_row)| (variant, slot_row)).collect();
-            let resolved_designs = self.designs.design_batch_with_slots(at, holders, &variant_slots);
-            let prof_after_batch = prof_t0.map(|_| std::time::Instant::now());
+            let prof_after_batch = prof_after_orgs;
             let names_ref = &self.names;
             let equip_col = self.equipment_col;
             let obsolete_col = self.obsolete_col;

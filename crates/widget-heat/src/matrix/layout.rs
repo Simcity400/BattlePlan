@@ -377,13 +377,25 @@ pub fn rest_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Opti
 }
 
 pub fn margin_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Option<String> {
-    let rf = facts::row(m, i);
     let mg = m.spec.0.margin.as_ref()?;
-    match (&rf.margin, &rf.cap, &rf.trailing) {
-        (_, _, Some(t)) => Some(t.drawn.clone()),
-        (Some(f), Some(c), None) => Some(format!("{} / {}", figure(f.value(), &mg.format, compact, cx), figure(c.value(), &mg.format, compact, cx))),
-        (Some(f), None, None) => Some(figure(f.value(), &mg.format, compact, cx)),
-        (None, _, None) => None,
+    let base = |name: &str| m.rows.column(name).and_then(|c| m.rows.get(i, c)).map(MCell::base);
+    if let Some(text) = base(col::TRAILING).and_then(Cell::text) {
+        if let TextValue::NotApplicable(_) = text {
+            return Some(widget_core::tooltip::NOT_APPLICABLE_COMPACT.to_owned());
+        }
+        return Some(facts::name_of(text).drawn);
+    }
+    let missing_margin;
+    let margin_val = match base(col::MARGIN).and_then(Cell::value) {
+        Some(v) => v,
+        None => {
+            missing_margin = Value::NotRecorded(widget_core::value::Reason::new(crate::matrix::model::NO_ENTRY).expect("a fixed reason"));
+            &missing_margin
+        }
+    };
+    match base(col::CAP).and_then(Cell::value) {
+        Some(cap) => Some(format!("{} / {}", figure(margin_val, &mg.format, compact, cx), figure(cap, &mg.format, compact, cx))),
+        None => Some(figure(margin_val, &mg.format, compact, cx)),
     }
 }
 
@@ -403,16 +415,16 @@ impl Sums {
     }
 
     fn rest(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
+        let Some(mg) = m.spec.0.margin.as_ref() else { return };
+        let Some(v) = facts::rest_of(m, i) else { return };
         let font = cx.ty(cx.styles.heat_matrix.margin_font);
-        if let Some((t, shown)) = rest_text(m, i, true, cx) {
-            bump(&mut self.rests, cx.text.width(&t, &font).max(0.0).to_bits(), add);
-            if shown {
-                self.rested = if add { self.rested + 1 } else { self.rested.saturating_sub(1) };
-            }
+        let t_compact = figure(&v, &mg.format, true, cx);
+        bump(&mut self.rests, cx.text.width(&t_compact, &font).max(0.0).to_bits(), add);
+        if !v.is_zero() {
+            self.rested = if add { self.rested + 1 } else { self.rested.saturating_sub(1) };
         }
-        if let Some((t, _)) = rest_text(m, i, false, cx) {
-            bump(&mut self.rests_full, cx.text.width(&t, &font).max(0.0).to_bits(), add);
-        }
+        let t_full = figure(&v, &mg.format, false, cx);
+        bump(&mut self.rests_full, cx.text.width(&t_full, &font).max(0.0).to_bits(), add);
     }
 
     fn head(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
@@ -509,7 +521,18 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let flagged = |i: usize| model.rows.column(col::ART).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.art()).is_some_and(widget_core::Art::is_flag);
     let all_flagged = flags && !model.rows.is_empty() && (0..model.rows.len()).all(flagged);
     let heads: Vec<(String, bool)> = (0..model.rows.len()).map(|i| (facts::row_head(model, i).name.drawn, flagged(i))).collect();
-    let named_in = |gutter: f32| cx.flag_set(heads.iter().map(|(name, _)| (name.as_str(), fits(gutter - flag_part - st.pad))), st.name_font).named();
+    let max_all_least = if all_flagged && cx.names {
+        let refs: Vec<&str> = heads.iter().map(|(name, _)| name.as_str()).collect();
+        let least = widget_core::ctx::unique_ends(refs.iter().copied());
+        refs.iter()
+            .zip(least)
+            .filter(|&(&name, _)| !name.is_empty())
+            .map(|(&name, end)| cx.least_width(name, end, st.name_font))
+            .fold(0.0f32, f32::max)
+    } else {
+        0.0
+    };
+    let named_in = |gutter: f32| cx.names && max_all_least <= fits(gutter - flag_part - st.pad);
     let headed = |gutter: f32| if all_flagged && !named_in(gutter) { (st.flag_w + st.head_gap).min(gutter) } else { gutter };
     let minimum = if all_flagged { st.flag_w + st.head_gap } else { name_width(size, cx) };
     let cols = model.columns.len().max(1) as f32;
@@ -588,7 +611,11 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         flags,
         names: {
             let room = fits(grid_x0 - st.pad - body.x0 - st.flag_w - st.flag_gap);
-            cx.flag_set(heads.iter().filter(|(_, flagged)| *flagged).map(|(name, _)| (name.as_str(), room)), st.name_font)
+            if all_flagged {
+                widget_core::ctx::FlagSet::all(cx.names && max_all_least <= room)
+            } else {
+                cx.flag_set(heads.iter().filter(|(_, flagged)| *flagged).map(|(name, _)| (name.as_str(), room)), st.name_font)
+            }
         },
         column_flag,
         extent_x,
@@ -715,10 +742,17 @@ fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option
 fn full_fits(m: &MatrixModel, rows: (usize, usize), column: &str, cw: f32, cx: &Ctx<'_>) -> bool {
     let st = &cx.styles.heat_matrix;
     let room = fits(cw - st.cell_gap - st.cell_text_pad);
+    let ramp = m.spec.0.scale.ramp;
+    let format = &m.spec.0.scale.format;
+    let font = cx.ty(st.cell_font);
     (rows.0..rows.1).all(|i| {
-        let cf = facts::cell(m, i, column);
-        match &cf.said {
-            Said::Figure(f) if !cf.own && !cf.empty && f.value().measured().is_some() => cx.text.width(&figure(f.value(), &m.spec.0.scale.format, false, cx), &cx.ty(st.cell_font)) <= room,
+        if m.rows.rows()[i].key.as_str() == column {
+            return true;
+        }
+        match facts::entry_of(m, i, column) {
+            crate::matrix::model::Entry::Value(v) if !(ramp != crate::Ramp::Diverging && v.is_zero()) && v.measured().is_some() => {
+                cx.text.width(&figure(v, format, false, cx), &font) <= room
+            }
             _ => true,
         }
     })

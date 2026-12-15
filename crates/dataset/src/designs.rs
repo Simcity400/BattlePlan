@@ -1156,13 +1156,8 @@ impl Designs {
             let designer_map_ref = &designer_map;
             let owner_map_ref = &owner_map;
             type BatchItem = (u64, Option<DesignQuery>, Option<u128>, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>);
-            type ChunkOut = (
-                Vec<BatchItem>,
-                Vec<(NameQuery, TextValue)>,
-                Vec<(String, Result<Option<Category>, String>)>,
-                Vec<(VariantIconQuery, Result<Option<Picture>, String>)>,
-            );
-            let chunks_out: Vec<ChunkOut> = missing_slots
+            type MissedItem = (u64, Option<u128>, DesignQuery, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>);
+            let phase1: Vec<(Vec<BatchItem>, Vec<MissedItem>)> = missing_slots
                 .par_chunks(chunk)
                 .map(|slice| {
                     let cache = this.definitions.design_cache();
@@ -1193,7 +1188,7 @@ impl Designs {
                         }
                     }
                     if slow_variants.is_empty() {
-                        return (out, Vec::new(), Vec::new(), Vec::new());
+                        return (out, Vec::new());
                     }
                     let mut token_local: FastMap<u32, Result<String, String>> = HashMap::with_hasher(FastHash);
                     let mut naming_tag_local: FastMap<(u32, u32), Result<Option<String>, String>> = HashMap::with_hasher(FastHash);
@@ -1217,9 +1212,6 @@ impl Designs {
                         })
                         .collect();
                     let mut missed = Vec::new();
-                    let mut name_local: FastMap<NameQuery, TextValue> = HashMap::with_hasher(FastHash);
-                    let mut cat_local: FastMap<String, Result<Option<Category>, String>> = HashMap::with_hasher(FastHash);
-                    let mut icon_local: FastMap<VariantIconQuery, Result<Option<Picture>, String>> = HashMap::with_hasher(FastHash);
                     {
                         let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                         let names_ok = guard.matches_names(&this.names);
@@ -1229,83 +1221,156 @@ impl Designs {
                             {
                                 out.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
                             } else {
-                                if names_ok
-                                    && let DesignQuery::Read { name, picture } = &query
-                                {
-                                    if !name_local.contains_key(name)
-                                        && let Some(hit) = guard.name_cache.get(name)
-                                    {
-                                        name_local.insert(name.clone(), hit.clone());
-                                    }
-                                    if let Picked::Asked(icon_q) = picture
-                                        && !icon_local.contains_key(icon_q.as_ref())
-                                        && let Some(hit) = guard.icon_cache.get(icon_q.as_ref())
-                                    {
-                                        icon_local.insert(icon_q.as_ref().clone(), hit.clone());
-                                    }
-                                }
                                 missed.push((variant, fp_opt, query, digest, token, slots, designer_id, owner_id));
                             }
                         }
-                        if !missed.is_empty() {
-                            for ((equip, capital), val) in &guard.category_cache {
-                                if !capital {
-                                    cat_local.insert(equip.clone(), val.clone());
-                                }
-                            }
-                        }
                     }
-                    let mut new_names: Vec<(NameQuery, TextValue)> = Vec::new();
-                    let mut new_cats: Vec<(String, Result<Option<Category>, String>)> = Vec::new();
-                    let mut new_icons: Vec<(VariantIconQuery, Result<Option<Picture>, String>)> = Vec::new();
-                    let initial_names = name_local.len();
-                    let initial_cats = cat_local.len();
-                    let initial_icons = icon_local.len();
-                    let mut query_local: FastMap<DesignQuery, Arc<ResolvedDesign>> = HashMap::with_hasher(FastHash);
-                    for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in missed {
-                        if let Some(hit) = query_local.get(&query) {
-                            out.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
-                            continue;
-                        }
-                        let design = this.resolve_design_with_locals(&query, &mut name_local, &mut cat_local, &mut icon_local);
-                        let designer_k = designer_id.and_then(|id| {
-                            designer_map_ref
-                                .get(&id)
-                                .map(|(_, k, _)| k.clone())
-                                .or_else(|| cache.designer_key_for(&this.facts, id))
-                        });
-                        let owner_k = owner_id.and_then(|id| {
-                            owner_map_ref
-                                .get(&id)
-                                .map(|(_, k, _)| k.clone())
-                                .or_else(|| cache.owner_key_for(&this.facts, id))
-                        });
-                        let shared = SharedKey::new(query.key_with(designer_k, owner_k));
-                        let entry = Arc::new(ResolvedDesign { design, shared });
-                        query_local.insert(query.clone(), Arc::clone(&entry));
-                        out.push((variant, Some(query), fp_opt, entry, digest, token, slots));
-                    }
-                    if name_local.len() > initial_names {
-                        new_names.extend(name_local);
-                    }
-                    if cat_local.len() > initial_cats {
-                        new_cats.extend(cat_local);
-                    }
-                    if icon_local.len() > initial_icons {
-                        new_icons.extend(icon_local);
-                    }
-                    (out, new_names, new_cats, new_icons)
+                    (out, missed)
                 })
                 .collect();
             let mut resolved = Vec::with_capacity(missing_slots.len());
-            let mut extra_names = Vec::new();
-            let mut extra_cats = Vec::new();
-            let mut extra_icons = Vec::new();
-            for (o, n, c, ic) in chunks_out {
+            let mut all_missed: Vec<MissedItem> = Vec::new();
+            for (o, m) in phase1 {
                 resolved.extend(o);
-                extra_names.extend(n);
-                extra_cats.extend(c);
-                extra_icons.extend(ic);
+                all_missed.extend(m);
+            }
+            let mut extra_names: Vec<(NameQuery, TextValue)> = Vec::new();
+            let mut extra_cats: Vec<(String, Result<Option<Category>, String>)> = Vec::new();
+            let mut extra_icons: Vec<(VariantIconQuery, Result<Option<Picture>, String>)> = Vec::new();
+            if !all_missed.is_empty() {
+                // Globally deduplicate unique NameQuery, equipment category, and VariantIconQuery
+                // across ALL missed variants so each distinct lookup runs ONCE across the whole batch.
+                let mut name_map: FastMap<NameQuery, TextValue> = HashMap::with_hasher(FastHash);
+                let mut cat_map: FastMap<String, Result<Option<Category>, String>> = HashMap::with_hasher(FastHash);
+                let mut icon_map: FastMap<VariantIconQuery, Result<Option<Picture>, String>> = HashMap::with_hasher(FastHash);
+                let mut need_names: Vec<NameQuery> = Vec::new();
+                let mut seen_names: HashSet<NameQuery, FastHash> = HashSet::with_hasher(FastHash);
+                let mut need_cats: Vec<String> = Vec::new();
+                let mut seen_cats: HashSet<String, FastHash> = HashSet::with_hasher(FastHash);
+                let mut need_icons: Vec<VariantIconQuery> = Vec::new();
+                let mut seen_icons: HashSet<VariantIconQuery, FastHash> = HashSet::with_hasher(FastHash);
+                {
+                    let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let names_ok = guard.matches_names(&this.names);
+                    for (_, _, query, ..) in &all_missed {
+                        if let DesignQuery::Read { name, picture } = query {
+                            if seen_names.insert(name.clone()) {
+                                if names_ok
+                                    && let Some(hit) = guard.name_cache.get(name)
+                                {
+                                    name_map.insert(name.clone(), hit.clone());
+                                } else {
+                                    need_names.push(name.clone());
+                                }
+                            }
+                            match picture {
+                                Picked::Asked(icon_q) => {
+                                    if seen_icons.insert(icon_q.as_ref().clone()) {
+                                        if names_ok
+                                            && let Some(hit) = guard.icon_cache.get(icon_q.as_ref())
+                                        {
+                                            icon_map.insert(icon_q.as_ref().clone(), hit.clone());
+                                        } else {
+                                            need_icons.push(icon_q.as_ref().clone());
+                                        }
+                                    }
+                                    if !icon_q.capital && seen_cats.insert(icon_q.equipment.clone()) {
+                                        if let Some(hit) = guard.category_cache.get(&(icon_q.equipment.clone(), false)) {
+                                            cat_map.insert(icon_q.equipment.clone(), hit.clone());
+                                        } else {
+                                            need_cats.push(icon_q.equipment.clone());
+                                        }
+                                    }
+                                }
+                                Picked::Unpictured { equipment, capital, .. } if !*capital => {
+                                    if seen_cats.insert(equipment.clone()) {
+                                        if let Some(hit) = guard.category_cache.get(&(equipment.clone(), false)) {
+                                            cat_map.insert(equipment.clone(), hit.clone());
+                                        } else {
+                                            need_cats.push(equipment.clone());
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                let (made_names, (made_cats, made_icons)) = rayon::join(
+                    || {
+                        need_names
+                            .into_par_iter()
+                            .map(|q| {
+                                let v = q.text(&this.names);
+                                (q, v)
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                    || {
+                        rayon::join(
+                            || {
+                                need_cats
+                                    .into_par_iter()
+                                    .map(|equip| {
+                                        let v = category_of(&this.definitions, &equip, false);
+                                        (equip, v)
+                                    })
+                                    .collect::<Vec<_>>()
+                            },
+                            || {
+                                need_icons
+                                    .into_par_iter()
+                                    .map(|q| {
+                                        let v = this.definitions.variant_icon(&q);
+                                        (q, v)
+                                    })
+                                    .collect::<Vec<_>>()
+                            },
+                        )
+                    },
+                );
+                name_map.reserve(made_names.len());
+                extra_names.reserve(made_names.len());
+                for (k, v) in made_names {
+                    extra_names.push((k.clone(), v.clone()));
+                    name_map.insert(k, v);
+                }
+                cat_map.reserve(made_cats.len());
+                extra_cats.reserve(made_cats.len());
+                for (k, v) in made_cats {
+                    extra_cats.push((k.clone(), v.clone()));
+                    cat_map.insert(k, v);
+                }
+                icon_map.reserve(made_icons.len());
+                extra_icons.reserve(made_icons.len());
+                for (k, v) in made_icons {
+                    extra_icons.push((k.clone(), v.clone()));
+                    icon_map.insert(k, v);
+                }
+                let mut query_local: FastMap<DesignQuery, Arc<ResolvedDesign>> = HashMap::with_capacity_and_hasher(all_missed.len(), FastHash);
+                for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in all_missed {
+                    if let Some(hit) = query_local.get(&query) {
+                        resolved.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
+                        continue;
+                    }
+                    let design = this.resolve_design_with_locals(&query, &mut name_map, &mut cat_map, &mut icon_map);
+                    let designer_k = designer_id.and_then(|id| {
+                        designer_map_ref
+                            .get(&id)
+                            .map(|(_, k, _)| k.clone())
+                            .or_else(|| cache.designer_key_for(&this.facts, id))
+                    });
+                    let owner_k = owner_id.and_then(|id| {
+                        owner_map_ref
+                            .get(&id)
+                            .map(|(_, k, _)| k.clone())
+                            .or_else(|| cache.owner_key_for(&this.facts, id))
+                    });
+                    let shared = SharedKey::new(query.key_with(designer_k, owner_k));
+                    let entry = Arc::new(ResolvedDesign { design, shared });
+                    query_local.insert(query.clone(), Arc::clone(&entry));
+                    resolved.push((variant, Some(query), fp_opt, entry, digest, token, slots));
+                }
             }
             // Batch-insert all newly resolved entries under ONE single write lock.
             let any_new = !extra_cats.is_empty()

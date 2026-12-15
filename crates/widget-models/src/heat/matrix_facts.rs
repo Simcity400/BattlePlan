@@ -174,15 +174,46 @@ pub struct RowFacts<'a> {
 pub fn rest_of(m: &MatrixModel, i: usize) -> Option<Value> {
     m.spec.0.margin.as_ref()?.rest.as_ref()?;
     let total = at(&m.rows, i, col::MARGIN, MCell::base).value()?;
+    let total_fixed = match total {
+        Value::Known(f) => f.get(),
+        Value::Zero => Fixed::ZERO,
+        _ => return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))),
+    };
     let own = m.rows.rows()[i].key.as_str();
-    let cells: Vec<Value> = m.columns.rows().iter().filter(|c| c.key.as_str() != own).map(|c| match entry_of(m, i, c.key.as_str()) {
-        Entry::Value(Value::NotApplicable(_)) | Entry::Word(_) | Entry::Category(_) => Value::Zero,
-        Entry::Value(v) => v.clone(),
-    }).collect();
-    if !matches!(total, Value::Known(_) | Value::Zero) || cells.iter().any(|v| !matches!(v, Value::Known(_) | Value::Zero)) {
-        return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason")));
+    let list = m.rows.column(col::CELLS).and_then(|c| m.rows.get(i, c)).map_or(&[][..], MCell::entries);
+    let absent = absent_of(m, i);
+    let absent_fixed = match absent {
+        Entry::Value(Value::NotApplicable(_)) | Entry::Word(_) | Entry::Category(_) | Entry::Value(Value::Zero) => Some(Fixed::ZERO),
+        Entry::Value(Value::Known(f)) => Some(f.get()),
+        Entry::Value(_) => None,
+    };
+    let mut sum = Fixed::ZERO;
+    for c in m.columns.rows() {
+        let key = c.key.as_str();
+        if key == own {
+            continue;
+        }
+        let add = match list.binary_search_by(|(k, _)| (**k).cmp(key)) {
+            Ok(idx) => match &list[idx].1 {
+                Entry::Value(Value::NotApplicable(_)) | Entry::Word(_) | Entry::Category(_) | Entry::Value(Value::Zero) => Fixed::ZERO,
+                Entry::Value(Value::Known(f)) => f.get(),
+                Entry::Value(_) => return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))),
+            },
+            Err(_) => match absent_fixed {
+                Some(f) => f,
+                None => return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))),
+            },
+        };
+        if add != Fixed::ZERO {
+            let Ok(next) = sum.checked_add(add) else {
+                return Some(Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason")));
+            };
+            sum = next;
+        }
     }
-    Some(Value::sum(&cells).and_then(|shown| total.difference(&shown)).unwrap_or_else(|_| Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))))
+    let shown = Value::known(sum);
+    let total_val = Value::known(total_fixed);
+    Some(total_val.difference(&shown).unwrap_or_else(|_| Value::NotRecorded(Reason::new(UNSUMMED).expect("a fixed reason"))))
 }
 
 pub const UNSUMMED: &str = "Some of the row's figures are not known exactly, so what lies outside these countries cannot be worked out.";

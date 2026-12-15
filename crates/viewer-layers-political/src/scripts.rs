@@ -276,6 +276,7 @@ struct Evaluating {
     memo: Memo,
     kept: Option<map_products::music_inputs::Kept>,
     failed: Option<u64>,
+    name_indexes: dashboard_text::triggers::world::NameIndexes,
 }
 
 struct Memo(map_products::music_inputs::Memo);
@@ -322,7 +323,7 @@ impl Evaluating {
             return None;
         };
         let (chances, kept) = learning(missed, || {
-            let world = World::read(frame, job.content.triggers.facts());
+            let world = World::read(frame, job.content.triggers.facts()).with_name_indexes(&self.name_indexes);
             self.memo.0.chances_kept(frame, audio, ours, &world)
         });
         if !missed.is_empty() {
@@ -358,7 +359,7 @@ impl Evaluating {
         if restart {
             self.chain = Some(Chain { request: job.request, content: Arc::downgrade(assets), country: job.choice.country.clone(), hour: frame.hour, cycle: Cycle::new(frame.branch, ours), icons: IconCache::default() });
         }
-        let world = match learning(missed, || World::new(frame, assets.trigger_content.facts())) {
+        let world = match learning(missed, || World::new(frame, assets.trigger_content.facts()).map(|w| w.with_name_indexes(&self.name_indexes))) {
             Ok(world) => world,
             Err(reason) => {
                 if job.independent {
@@ -535,15 +536,10 @@ impl Scripts {
 
     pub fn new(held: Held) -> Self {
         use replay_data::rows::{
-            BuildingRow, CountryBuildingResourceRow, LexicalTokenRow, ProjectRow,
-            ResearchTechnologyRow, StateBaseResourceRow, TechnologyDefinitionRow, mask,
+            LexicalTokenRow, ProjectRow, ResearchTechnologyRow, TechnologyDefinitionRow, mask,
         };
         let mut needs = Vec::new();
         joined(&mut needs, [
-            (TableId::Countries, u64::MAX),
-            (TableId::CountryLinks, u64::MAX),
-            (TableId::Provinces, u64::MAX),
-            (TableId::States, u64::MAX),
             (TableId::LocalPlayer, u64::MAX),
             (TableId::RaidPathDistances, u64::MAX),
             (TableId::RaidCountries, u64::MAX),
@@ -552,52 +548,12 @@ impl Scripts {
             (TableId::Raids, u64::MAX),
             (TableId::RaidPlayerAllowedTypes, u64::MAX),
             (TableId::RaidTargets, u64::MAX),
-            (TableId::RaidAirSites, u64::MAX),
             (TableId::ScriptVariables, u64::MAX),
             (TableId::ScriptVariableNames, u64::MAX),
-            (TableId::ScriptFlags, u64::MAX),
-            (TableId::Politics, u64::MAX),
-            (TableId::PoliticalParties, u64::MAX),
-            (TableId::CountryAppearance, u64::MAX),
-            (TableId::CountryCommandPower, u64::MAX),
-            (TableId::CountryCounterInputs, u64::MAX),
-            (TableId::CountryStabilityInputs, u64::MAX),
-            (TableId::FactionMembers, u64::MAX),
-            (TableId::GlobalSavedEventTargets, u64::MAX),
-            (TableId::CountryWars, u64::MAX),
-            (TableId::CountryCivilWars, u64::MAX),
-            (TableId::WarRelations, u64::MAX),
-            (TableId::Subjects, u64::MAX),
             (TableId::LexicalTokens, mask::<LexicalTokenRow>(&["literal"])),
-            (TableId::UnitLeaders, u64::MAX),
-            (TableId::CompletedFocuses, u64::MAX),
-            (TableId::ModifierDefinitions, u64::MAX),
-            (TableId::AdvisorTokens, u64::MAX),
-            (TableId::ReservedCountryNaming, u64::MAX),
-            (TableId::ActiveIdeas, u64::MAX),
-            (TableId::ResourceDefinitions, u64::MAX),
-            (TableId::StateDynamicModifiers, u64::MAX),
-            (TableId::ProvinceBuildings, u64::MAX),
-            (TableId::StateResourceInputs, u64::MAX),
-            (TableId::StateResources, u64::MAX),
-            (TableId::SliceReads, u64::MAX),
-            (TableId::StateBuildings, mask::<BuildingRow>(&["level", "healthy_level"])),
-            (TableId::StateBaseResources, mask::<StateBaseResourceRow>(&["amount"])),
-            (TableId::CountryBuildingResources, mask::<CountryBuildingResourceRow>(&["building", "count", "resource", "amount"])),
-            (TableId::WingEquipment, u64::MAX),
             (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
-            (TableId::Nukes, u64::MAX),
-            (TableId::RaidCooldowns, u64::MAX),
-            (TableId::Divisions, u64::MAX),
-            (TableId::AirBases, u64::MAX),
-            (TableId::AirWings, u64::MAX),
-            (TableId::VariantDefinitions, u64::MAX),
             (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
             (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
-            (TableId::CharacterOperatives, u64::MAX),
-            (TableId::NavalBases, u64::MAX),
-            (TableId::RaidEquipment, u64::MAX),
-            (TableId::RaidSpeedInputs, u64::MAX),
         ]);
         Self::with(held, needs)
     }

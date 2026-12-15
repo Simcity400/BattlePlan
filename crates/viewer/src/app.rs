@@ -4783,9 +4783,9 @@ impl Viewer {
                 && self.playhead_map.as_ref().is_some_and(|side| {
                     side.on_screen().is_some_and(|on| !on.composing && self.playhead.is_some_and(|p| on.drawn == Some(p.hour)))
                 }));
-        if !self.hover_rows.playing
-            && !self.for_export()
-            && !self.scrubbing
+        if self.for_export() || self.scrubbing {
+            self.hover_rows.end_frame(false);
+        } else if !self.hover_rows.playing
             && !self.zoom_moving
             && hover_settled
             && let Some(head) = self.rows_head()
@@ -4832,7 +4832,7 @@ impl Viewer {
                         let wait = if settled || (playing && !self.scrubbing) || (drawing && self.zoom_moving) {
                             Duration::ZERO
                         } else if !playing && !self.scrubbing && !self.zoom_moving {
-                            Duration::from_millis(25)
+                            Duration::from_millis(45)
                         } else {
                             Duration::from_millis(4)
                         };
