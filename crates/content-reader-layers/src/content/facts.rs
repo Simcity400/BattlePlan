@@ -231,6 +231,19 @@ impl CarriedFiles {
         self.entries.iter().map(|&entry| self.path(entry))
     }
 
+    fn paths_with_prefix<'a>(&'a self, lower_prefix: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        let start = self
+            .folded
+            .partition_point(|&idx| cmp_ascii_lower(self.path(self.entries[idx as usize]), lower_prefix) == std::cmp::Ordering::Less);
+        self.folded[start..]
+            .iter()
+            .map(|&idx| self.path(self.entries[idx as usize]))
+            .take_while(move |path| {
+                path.len() >= lower_prefix.len()
+                    && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix)
+            })
+    }
+
     fn file_ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.entries.iter().map(|&(_, _, file)| file)
     }
@@ -269,6 +282,16 @@ impl PackLayer {
         match &self.facts {
             LayerFacts::Withheld(reason) => Err(withheld(&self.id, reason)),
             LayerFacts::Carried(files) => Ok(files.paths()),
+        }
+    }
+
+    pub(super) fn paths_with_prefix<'a>(
+        &'a self,
+        lower_prefix: &'a [u8],
+    ) -> io::Result<impl Iterator<Item = &'a [u8]> + 'a> {
+        match &self.facts {
+            LayerFacts::Withheld(reason) => Err(withheld(&self.id, reason)),
+            LayerFacts::Carried(files) => Ok(files.paths_with_prefix(lower_prefix)),
         }
     }
 

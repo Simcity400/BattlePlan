@@ -347,7 +347,7 @@ pub struct Buildings {
     controller_of: [Vec<Option<u32>>; 2],
     by_controller: BTreeSet<(u32, u8, u32)>,
     targets: BTreeSet<(Scope, u32)>,
-    target_scope: HashMap<u32, Scope>,
+    target_scope: FastMap<u32, Scope>,
     deployments: BTreeMap<(u32, i32, u32), u8>,
     rows_dirty: Vec<(bool, u128)>,
     rows_seen: HashMap<(bool, u128), bool>,
@@ -379,10 +379,11 @@ pub struct Buildings {
     drawn_by: Option<(i64, i64)>,
     supply_read: HashMap<u32, (Option<u16>, Option<u8>)>,
     deployment_of: HashMap<u128, (u32, i32, u32)>,
-    row_snapshots: [FastMap<u128, (Option<Read>, Option<i64>)>; 2],
-    links_seen: HashMap<u32, Option<u32>>,
+    row_snapshots: [FastMap<u128, (u64, (Option<Read>, Option<i64>))>; 2],
+    snap_gen: u64,
+    links_seen: FastMap<u32, Option<u32>>,
     naval_bases_seen: HashSet<u32>,
-    target_detected_seen: HashMap<u32, Option<Vec<u8>>>,
+    target_detected_seen: FastMap<u32, Option<Vec<u8>>>,
     reconciling: bool,
     causes: [u64; CAUSES.len()],
     uploads: [u64; 6],
@@ -420,7 +421,7 @@ impl Buildings {
             controller_of: [Vec::new(), Vec::new()],
             by_controller: BTreeSet::new(),
             targets: BTreeSet::new(),
-            target_scope: HashMap::new(),
+            target_scope: FastMap::default(),
             deployments: BTreeMap::new(),
             rows_dirty: Vec::new(),
             rows_seen: HashMap::new(),
@@ -459,9 +460,10 @@ impl Buildings {
             supply_read: HashMap::new(),
             deployment_of: HashMap::new(),
             row_snapshots: [FastMap::default(), FastMap::default()],
-            links_seen: HashMap::new(),
+            snap_gen: 0,
+            links_seen: FastMap::default(),
             naval_bases_seen: HashSet::new(),
-            target_detected_seen: HashMap::new(),
+            target_detected_seen: FastMap::default(),
             reconciling: false,
             causes: [0; CAUSES.len()],
             uploads: [0; 6],
@@ -741,7 +743,7 @@ impl Buildings {
         let defines = self.content.assets().defines;
         let (read, city_health) = Self::snapshot_row(mirror, columns, &defines, slot);
         if let Some(key) = mirror.key(slot) {
-            self.row_snapshots[at].insert(key, (read, city_health));
+            self.row_snapshots[at].insert(key, (self.snap_gen, (read, city_health)));
         }
         let reads = &mut self.reads[at];
         if reads.len() <= slot as usize {
@@ -929,13 +931,16 @@ impl Buildings {
         self.targets_dirty.clear();
         self.touched.clear();
         self.rows_of.clear();
+        self.snap_gen = self.snap_gen.wrapping_add(1);
+        let snap_gen = self.snap_gen;
         let mut city_only_marks: Vec<(bool, u32, u32)> = Vec::new();
+        let mut row_marks: Vec<(bool, u128)> = Vec::new();
         for (at, table) in TABLES.into_iter().enumerate() {
-            let mut old_snap = std::mem::take(&mut self.row_snapshots[at]);
-            let mut new_snap = FastMap::with_capacity_and_hasher(old_snap.len(), Default::default());
+            let mut snap_map = std::mem::take(&mut self.row_snapshots[at]);
             if let Some(mirror) = rows(mirrors.get(table)) {
                 let cap = mirror.slots();
                 self.reads[at].resize(cap, None);
+                let reads_at = &mut self.reads[at];
                 for slot in mirror.rows() {
                     let Some(key) = mirror.key(slot) else { continue };
                     let token = key as u32;
@@ -943,26 +948,43 @@ impl Buildings {
                         *self.rows_of.entry(token).or_default() += 1;
                     }
                     let snap = Self::snapshot_row(mirror, columns.rows[at], &defines, slot);
-                    if (slot as usize) >= self.reads[at].len() {
-                        self.reads[at].resize(slot as usize + 1, None);
+                    if (slot as usize) >= reads_at.len() {
+                        reads_at.resize(slot as usize + 1, None);
                     }
-                    self.reads[at][slot as usize] = snap.0;
-                    new_snap.insert(key, snap);
-                    match old_snap.remove(&key) {
-                        Some(prev) if prev == snap => {}
-                        Some(prev) if prev.0 == snap.0 => {
-                            city_only_marks.push((at == 1, (key >> 32) as u32, token));
+                    reads_at[slot as usize] = snap.0;
+                    match snap_map.entry(key) {
+                        std::collections::hash_map::Entry::Occupied(mut entry) => {
+                            let (seen_gen, prev) = entry.get_mut();
+                            *seen_gen = snap_gen;
+                            if *prev != snap {
+                                let same_read = prev.0 == snap.0;
+                                *prev = snap;
+                                if same_read {
+                                    city_only_marks.push((at == 1, (key >> 32) as u32, token));
+                                } else {
+                                    row_marks.push((at == 1, key));
+                                }
+                            }
                         }
-                        _ => {
-                            self.mark_row(at == 1, key);
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert((snap_gen, snap));
+                            row_marks.push((at == 1, key));
                         }
                     }
                 }
             }
-            for (gone_key, _) in old_snap {
-                self.mark_row(at == 1, gone_key);
-            }
-            self.row_snapshots[at] = new_snap;
+            snap_map.retain(|&key, &mut (seen_gen, _)| {
+                if seen_gen == snap_gen {
+                    true
+                } else {
+                    row_marks.push((at == 1, key));
+                    false
+                }
+            });
+            self.row_snapshots[at] = snap_map;
+        }
+        for (provincial, key) in row_marks {
+            self.mark_row(provincial, key);
         }
         let tokens: Vec<u32> = self.rows_of.keys().copied().collect();
         for token in tokens {
@@ -1034,7 +1056,7 @@ impl Buildings {
             self.judge(province);
         }
         let mut old_links = std::mem::take(&mut self.links_seen);
-        let mut new_links = HashMap::with_capacity(old_links.len());
+        let mut new_links = FastMap::with_capacity_and_hasher(old_links.len(), Default::default());
         if let Some(mirror) = rows(mirrors.get(TableId::CountryLinks)) {
             for slot in mirror.rows() {
                 let Some(key) = mirror.key(slot) else { continue };
@@ -1097,22 +1119,31 @@ impl Buildings {
                     continue;
                 }
                 let scope = (kind, location, flags, country as u32);
-                let det = mirror
+                let cur_det = mirror
                     .text(columns.target_detected, slot)
                     .value()
-                    .and_then(|id| mirror.string(id))
-                    .map(|s| s.to_vec());
+                    .and_then(|id| mirror.string(id));
                 self.targets.insert((scope, ordinal));
                 self.target_scope.insert(ordinal, scope);
                 let prev_scope = old_target_scope.remove(&ordinal);
                 let prev_det = old_target_det.remove(&ordinal);
-                if prev_scope != Some(scope) || prev_det != Some(det.clone()) {
+                let det_same = match (&prev_det, cur_det) {
+                    (Some(Some(prev)), Some(cur)) => prev.as_slice() == cur,
+                    (Some(None), None) => true,
+                    _ => false,
+                };
+                if prev_scope != Some(scope) || !det_same {
                     if let Some(ps) = prev_scope {
                         self.mark_location(ps.1);
                     }
                     self.mark_location(location);
                 }
-                self.target_detected_seen.insert(ordinal, det);
+                let held_det = if det_same {
+                    prev_det.expect("det_same implies prev_det was Some")
+                } else {
+                    cur_det.map(|s| s.to_vec())
+                };
+                self.target_detected_seen.insert(ordinal, held_det);
             }
         }
         for (_, gone_scope) in old_target_scope {

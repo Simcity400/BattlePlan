@@ -383,7 +383,7 @@ fn direct_unsorted_fast_rows(
                 }
                 pairs
             };
-            let rows = if pairs.len() >= 16_384 && viewer_runtime::parallel::usable_processors() > 1 {
+            let rows = if !in_parallel_views() && pairs.len() >= 16_384 && viewer_runtime::parallel::usable_processors() > 1 {
                 let workers = viewer_runtime::parallel::usable_processors().min(4);
                 let chunk_size = pairs.len().div_ceil(workers);
                 let chunks: Vec<&[(u32, u32)]> = pairs.chunks(chunk_size).collect();
@@ -444,9 +444,10 @@ fn direct_fast_rows(
     made: &mut Made,
 ) -> Option<TableRows> {
     use replay_data::rows::{
-        BuildingRow, CharacterRoleTraitRow, CharacterRow, DayNightClock, LexicalTokenRow,
-        ModifierDefinitionRow, NativeValue, ProjectRow, Recorded, ResearchTechnologyRow,
-        VariantDefinitionRow, WeatherDisplay, WeatherProvinceRow,
+        BuildingRow, CharacterRoleTraitRow, CharacterRow, ControllerAreaNode, DayNightClock,
+        LexicalTokenRow, ModifierDefinitionRow, NativeValue, ProjectRow, ProvinceAttackInputs,
+        ProvinceRow, Recorded, ResearchTechnologyRow, Retired, ScriptVariableEntry,
+        ScriptVariablesRow, VariantDefinitionRow, WeatherDisplay, WeatherProvinceRow, Witnessed,
     };
     let read_bytes = |col: Resolved<'_>, slot: u32, untold: &mut u64| -> Vec<u8> {
         match col.bits(slot) {
@@ -548,7 +549,7 @@ fn direct_fast_rows(
                 }
                 Some(rows)
             };
-            if order.len() >= 2_048 && viewer_runtime::parallel::usable_processors() > 1 {
+            if !in_parallel_views() && order.len() >= 4_096 && viewer_runtime::parallel::usable_processors() > 1 {
                 let workers = viewer_runtime::parallel::usable_processors().min(4);
                 let chunk_size = order.len().div_ceil(workers);
                 let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
@@ -597,7 +598,7 @@ fn direct_fast_rows(
                 }
                 (rows, untold)
             };
-            if order.len() >= 2_048 && viewer_runtime::parallel::usable_processors() > 1 {
+            if !in_parallel_views() && order.len() >= 4_096 && viewer_runtime::parallel::usable_processors() > 1 {
                 let workers = viewer_runtime::parallel::usable_processors().min(4);
                 let chunk_size = order.len().div_ceil(workers);
                 let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
@@ -660,8 +661,8 @@ fn direct_fast_rows(
                 }
                 (rows, untold)
             };
-            if order.len() >= 2_048 && viewer_runtime::parallel::usable_processors() > 1 {
-                let workers = viewer_runtime::parallel::usable_processors().min(8);
+            if !in_parallel_views() && order.len() >= 4_096 && viewer_runtime::parallel::usable_processors() > 1 {
+                let workers = viewer_runtime::parallel::usable_processors().min(6);
                 let chunk_size = order.len().div_ceil(workers);
                 let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
                 let parts: Vec<(Vec<VariantDefinitionRow>, u64)> =
@@ -679,45 +680,29 @@ fn direct_fast_rows(
             }
         }
         TableId::ProvinceBuildings | TableId::StateBuildings => {
-            let decode_slice = |slice: &[(u128, u32)]| -> Vec<BuildingRow> {
-                let c0 = mirror.resolve(0);
-                let c1 = mirror.resolve(1);
-                let c2 = mirror.resolve(2);
-                let c3 = mirror.resolve(3);
-                let c4 = mirror.resolve(4);
-                let c5 = mirror.resolve(5);
-                let c6 = mirror.resolve(6);
-                let mut rows = Vec::with_capacity(slice.len());
-                for &(key, slot) in slice {
-                    let mut row = BuildingRow {
-                        location: (key >> 32) as u32,
-                        building_type: key as u32,
-                        ..Default::default()
-                    };
-                    if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.ordinal = b as u32; }
-                    if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.status_flags = b as u32; }
-                    if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.country = b as u32; }
-                    if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.level = b as i16; }
-                    if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.healthy_level = b as i16; }
-                    if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.partial_health = b as i64; }
-                    if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.active = b != 0; }
-                    rows.push(row);
-                }
-                rows
-            };
-            let rows = if order.len() >= 2_048 && viewer_runtime::parallel::usable_processors() > 1 {
-                let workers = viewer_runtime::parallel::usable_processors().min(4);
-                let chunk_size = order.len().div_ceil(workers);
-                let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
-                let parts: Vec<Vec<BuildingRow>> = viewer_runtime::parallel::map(&chunks, |s| decode_slice(s));
-                let mut rows = Vec::with_capacity(order.len());
-                for part in parts {
-                    rows.extend(part);
-                }
-                rows
-            } else {
-                decode_slice(order)
-            };
+            let c0 = mirror.resolve(0);
+            let c1 = mirror.resolve(1);
+            let c2 = mirror.resolve(2);
+            let c3 = mirror.resolve(3);
+            let c4 = mirror.resolve(4);
+            let c5 = mirror.resolve(5);
+            let c6 = mirror.resolve(6);
+            let mut rows = Vec::with_capacity(order.len());
+            for &(key, slot) in order {
+                let mut row = BuildingRow {
+                    location: (key >> 32) as u32,
+                    building_type: key as u32,
+                    ..Default::default()
+                };
+                if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.ordinal = b as u32; }
+                if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.status_flags = b as u32; }
+                if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.country = b as u32; }
+                if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.level = b as i16; }
+                if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.healthy_level = b as i16; }
+                if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.partial_health = b as i64; }
+                if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.active = b != 0; }
+                rows.push(row);
+            }
             Some(if table == TableId::ProvinceBuildings {
                 TableRows::ProvinceBuildings(rows)
             } else {
@@ -725,54 +710,155 @@ fn direct_fast_rows(
             })
         }
         TableId::ModifierDefinitions => {
-            let decode_slice = |slice: &[(u128, u32)]| -> Option<(Vec<ModifierDefinitionRow>, u64)> {
-                let c0 = mirror.resolve(0);
-                let c1 = mirror.resolve(1);
-                let c2 = mirror.resolve(2);
-                let c3 = mirror.resolve(3);
-                let c4 = mirror.resolve(4);
-                let c5 = mirror.resolve(5);
-                let c6 = mirror.resolve(6);
-                let c7 = mirror.resolve(7);
-                let c8 = mirror.resolve(8);
-                let mut rows = Vec::with_capacity(slice.len());
-                let mut untold = 0u64;
-                for &(key, slot) in slice {
-                    let mut row = ModifierDefinitionRow { index: key as u32, ..Default::default() };
-                    if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.token = b as u32; }
-                    if declared & (1 << 1) != 0 { row.name_key = read_bytes(c1, slot, &mut untold); }
-                    if declared & (1 << 2) != 0 { row.postfix_key = read_bytes(c2, slot, &mut untold); }
-                    if declared & (1 << 3) != 0 { row.argument = read_bytes(c3, slot, &mut untold); }
-                    if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.flags = b as u32; }
-                    if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.category_mask = b as u32; }
-                    if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.feature_selector = b as u32; }
-                    if declared & (1 << 7) != 0 && let Cell::Value(b) = c7.bits(slot) { row.precision = b as i32; }
-                    if declared & (1 << 8) != 0 && let Cell::Value(b) = c8.bits(slot) { row.eligibility = b as u8; }
-                    if row.eligibility > 1 {
-                        return None;
-                    }
-                    rows.push(row);
+            let c0 = mirror.resolve(0);
+            let c1 = mirror.resolve(1);
+            let c2 = mirror.resolve(2);
+            let c3 = mirror.resolve(3);
+            let c4 = mirror.resolve(4);
+            let c5 = mirror.resolve(5);
+            let c6 = mirror.resolve(6);
+            let c7 = mirror.resolve(7);
+            let c8 = mirror.resolve(8);
+            let mut rows = Vec::with_capacity(order.len());
+            let mut untold = 0u64;
+            for &(key, slot) in order {
+                let mut row = ModifierDefinitionRow { index: key as u32, ..Default::default() };
+                if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.token = b as u32; }
+                if declared & (1 << 1) != 0 { row.name_key = read_bytes(c1, slot, &mut untold); }
+                if declared & (1 << 2) != 0 { row.postfix_key = read_bytes(c2, slot, &mut untold); }
+                if declared & (1 << 3) != 0 { row.argument = read_bytes(c3, slot, &mut untold); }
+                if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.flags = b as u32; }
+                if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.category_mask = b as u32; }
+                if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.feature_selector = b as u32; }
+                if declared & (1 << 7) != 0 && let Cell::Value(b) = c7.bits(slot) { row.precision = b as i32; }
+                if declared & (1 << 8) != 0 && let Cell::Value(b) = c8.bits(slot) { row.eligibility = b as u8; }
+                if row.eligibility > 1 {
+                    return None;
                 }
-                Some((rows, untold))
-            };
-            if order.len() >= 2_048 && viewer_runtime::parallel::usable_processors() > 1 {
-                let workers = viewer_runtime::parallel::usable_processors().min(4);
-                let chunk_size = order.len().div_ceil(workers);
-                let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
-                let parts: Vec<Option<(Vec<ModifierDefinitionRow>, u64)>> =
-                    viewer_runtime::parallel::map(&chunks, |s| decode_slice(s));
-                let mut rows = Vec::with_capacity(order.len());
-                for part in parts {
-                    let (part_rows, u) = part?;
-                    made.untold += u;
-                    rows.extend(part_rows);
-                }
-                Some(TableRows::ModifierDefinitions(rows))
-            } else {
-                let (rows, u) = decode_slice(order)?;
-                made.untold += u;
-                Some(TableRows::ModifierDefinitions(rows))
+                rows.push(row);
             }
+            made.untold += untold;
+            Some(TableRows::ModifierDefinitions(rows))
+        }
+        TableId::Provinces if declared & !0x1fff == 0 => {
+            let format = mirror.format();
+            let c0 = mirror.resolve(0);
+            let c1 = mirror.resolve(1);
+            let c2 = mirror.resolve(2);
+            let c3 = mirror.resolve(3);
+            let c4 = mirror.resolve(4);
+            let c5 = mirror.resolve(5);
+            let c6 = mirror.resolve(6);
+            let c7 = mirror.resolve(7);
+            let c8 = mirror.resolve(8);
+            let c9 = mirror.resolve(9);
+            let c10 = mirror.resolve(10);
+            let c11 = mirror.resolve(11);
+            let c12 = mirror.resolve(12);
+            let mut rows = Vec::with_capacity(order.len());
+            for &(key, slot) in order {
+                let mut row = ProvinceRow { id: key as u32, ..Default::default() };
+                if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.state = b as u32; }
+                if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.owner = b as u32; }
+                if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.controller = b as u32; }
+                if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.victory_points = b as u32 as i32; }
+                if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.fort_positive = b as u8; }
+                if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.move_gate = b as u8; }
+                if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.port_sea = b as u32 as i32; }
+                if declared & (1 << 7) != 0 {
+                    row.attack = match c7.list(slot) {
+                        Cell::Value(bytes) => {
+                            <Recorded<Witnessed<ProvinceAttackInputs>> as NativeValue>::from_field(
+                                Field::Opaque(Opaque::Encoded(bytes, format)),
+                            )
+                            .ok()?
+                        }
+                        Cell::Missing | Cell::Unrecorded => Recorded::NotRecorded,
+                    };
+                }
+                if declared & (1 << 8) != 0 {
+                    row.selected_areas = match c8.list(slot) {
+                        Cell::Value(bytes) => {
+                            <Recorded<Retired> as NativeValue>::from_field(
+                                Field::Opaque(Opaque::Encoded(bytes, format)),
+                            )
+                            .ok()?
+                        }
+                        Cell::Missing | Cell::Unrecorded => Recorded::NotRecorded,
+                    };
+                }
+                if declared & (1 << 9) != 0 {
+                    row.fort_bunker = match c9.bits(slot) {
+                        Cell::Value(b) => Recorded::Value(Some(b as i64)),
+                        Cell::Missing => Recorded::Value(None),
+                        Cell::Unrecorded => Recorded::NotRecorded,
+                    };
+                }
+                if declared & (1 << 10) != 0 {
+                    row.controller_area = match c10.bits(slot) {
+                        Cell::Value(b) => Recorded::Value(Some(b as u32)),
+                        Cell::Missing => Recorded::Value(None),
+                        Cell::Unrecorded => Recorded::NotRecorded,
+                    };
+                }
+                if declared & (1 << 11) != 0 {
+                    row.owner_area = match c11.bits(slot) {
+                        Cell::Value(b) => Recorded::Value(Some(b as u32)),
+                        Cell::Missing => Recorded::Value(None),
+                        Cell::Unrecorded => Recorded::NotRecorded,
+                    };
+                }
+                if declared & (1 << 12) != 0 {
+                    row.area_node = match c12.list(slot) {
+                        Cell::Value(bytes) => {
+                            <Recorded<Option<ControllerAreaNode>> as NativeValue>::from_field(
+                                Field::Opaque(Opaque::Encoded(bytes, format)),
+                            )
+                            .ok()?
+                        }
+                        Cell::Missing | Cell::Unrecorded => Recorded::NotRecorded,
+                    };
+                }
+                rows.push(row);
+            }
+            Some(TableRows::Provinces(rows))
+        }
+        TableId::ScriptVariables if declared & !0x3 == 0 => {
+            let format = mirror.format();
+            let c0 = mirror.resolve(0);
+            let c1 = mirror.resolve(1);
+            let mut rows = Vec::with_capacity(order.len());
+            for &(key, slot) in order {
+                let entries = if declared & (1 << 0) != 0 {
+                    match c0.list(slot) {
+                        Cell::Value(bytes) => {
+                            <Vec<ScriptVariableEntry> as NativeValue>::from_field(
+                                Field::Opaque(Opaque::Encoded(bytes, format)),
+                            )
+                            .ok()?
+                        }
+                        Cell::Missing | Cell::Unrecorded => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                };
+                let seed = if declared & (1 << 1) != 0 {
+                    match c1.bits(slot) {
+                        Cell::Value(b) => Recorded::Value(Some(b as u32)),
+                        Cell::Missing => Recorded::Value(None),
+                        Cell::Unrecorded => Recorded::NotRecorded,
+                    }
+                } else {
+                    Recorded::NotRecorded
+                };
+                rows.push(ScriptVariablesRow {
+                    scope_kind: (key >> 32) as u8,
+                    scope_id: key as u32,
+                    entries,
+                    seed,
+                });
+            }
+            Some(TableRows::ScriptVariables(rows))
         }
         TableId::WeatherProvinces if declared & !0x3ff == 0 => {
             let format = mirror.format();
@@ -850,8 +936,8 @@ fn direct_fast_rows(
                 }
                 Some(rows)
             };
-            if order.len() >= 2_048 && viewer_runtime::parallel::usable_processors() > 1 {
-                let workers = viewer_runtime::parallel::usable_processors().min(8);
+            if !in_parallel_views() && order.len() >= 16_384 && viewer_runtime::parallel::usable_processors() > 1 {
+                let workers = viewer_runtime::parallel::usable_processors().min(4);
                 let chunk_size = order.len().div_ceil(workers);
                 let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
                 let parts: Vec<Option<Vec<WeatherProvinceRow>>> =
@@ -891,20 +977,8 @@ fn in_parallel_views() -> bool {
     IN_PARALLEL_VIEWS.with(std::cell::Cell::get)
 }
 
-fn allow_nested_parallel(table: TableId) -> bool {
-    matches!(
-        table,
-        TableId::VariantDefinitions
-            | TableId::Characters
-            | TableId::CharacterRoleTraits
-            | TableId::Provinces
-            | TableId::WeatherProvinces
-            | TableId::LexicalTokens
-            | TableId::ModifierDefinitions
-            | TableId::StateBuildings
-            | TableId::ProvinceBuildings
-            | TableId::ScriptVariables
-    )
+fn allow_nested_parallel(_table: TableId) -> bool {
+    false
 }
 
 fn rows(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), keep: &impl Fn(u128) -> bool, order: &mut Vec<(u128, u32)>, made: &mut Made) -> io::Result<replay_data::rows::TableRows> {

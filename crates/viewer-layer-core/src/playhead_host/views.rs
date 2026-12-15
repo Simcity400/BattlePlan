@@ -571,7 +571,7 @@ pub fn over(mask: u64, columns: usize) -> u64 {
 
 fn make_threads() -> usize {
     std::thread::available_parallelism()
-        .map_or(4, |n| n.get().clamp(4, 12))
+        .map_or(4, |n| n.get().clamp(4, 6))
 }
 
 const MAKE_THREAD: &str = "map views: making";
@@ -2101,6 +2101,7 @@ fn make_next(shared: &Shared, order: &mut Vec<(u128, u32)>) -> bool {
     let mut made = Made::since(origin);
     let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
     let failed = catch_unwind(AssertUnwindSafe(|| {
+        let _par_guard = view::ParallelViewsGuard::enter();
         if let Some(held) = kept[table].as_ref() {
             held.view(table, columns, mirrors.get(TableId::ALL[table]), order, &mut made);
         }

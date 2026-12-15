@@ -585,6 +585,24 @@ impl FolderMap {
         (0..self.ends.len()).map(|i| self.entry(i))
     }
 
+    fn values_with_prefix<'a>(&'a self, lower_prefix: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        let (mut lo, mut hi) = (0, self.ends.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if cmp_ascii_lower(self.entry(mid), lower_prefix) == std::cmp::Ordering::Less {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        (lo..self.ends.len())
+            .map(|i| self.entry(i))
+            .take_while(move |path| {
+                path.len() >= lower_prefix.len()
+                    && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix)
+            })
+    }
+
     fn retain(&mut self, mut keep: impl FnMut(&[u8]) -> bool) {
         let mut bytes = Vec::new();
         let mut ends = Vec::new();
@@ -1996,6 +2014,33 @@ impl ResolvedLayer {
             Some(facts) => facts.layer().archive,
             None => matches!(self.source, LayerSource::Archive(_)),
         }
+    }
+
+    fn listed_keys_with_prefix<'a>(&'a self, lower_prefix: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        let facts = self
+            .facts
+            .as_ref()
+            .and_then(|facts| facts.layer().paths_with_prefix(lower_prefix).ok())
+            .into_iter()
+            .flatten();
+        let use_folders = !lower_prefix.is_empty() && self.lookup.folders.ends.len() == self.files.len();
+        let from_folders = use_folders
+            .then(|| self.lookup.folders.values_with_prefix(lower_prefix))
+            .into_iter()
+            .flatten();
+        let from_files = (!use_folders)
+            .then(|| {
+                self.files
+                    .keys()
+                    .map(AsRef::as_ref)
+                    .filter(move |path: &&[u8]| {
+                        path.len() >= lower_prefix.len()
+                            && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix)
+                    })
+            })
+            .into_iter()
+            .flatten();
+        facts.chain(from_folders).chain(from_files)
     }
 
     fn listed_keys(&self) -> impl Iterator<Item = &[u8]> {
@@ -3689,10 +3734,7 @@ impl ResolvedLayers {
         let mut listed = BTreeSet::new();
         let mut hidden: Vec<(LayerPath, bool)> = Vec::new();
         for layer in self.layers.iter().rev() {
-            for path in layer.listed_keys() {
-                if path.len() < prefix.len() || !path[..prefix.len()].eq_ignore_ascii_case(&prefix) {
-                    continue;
-                }
+            for path in layer.listed_keys_with_prefix(&prefix) {
                 if !suffix.is_empty()
                     && (path.len() < suffix.len()
                         || !path[path.len() - suffix.len()..].eq_ignore_ascii_case(suffix))
