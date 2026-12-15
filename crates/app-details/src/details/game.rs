@@ -9,7 +9,7 @@ use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{FamilyStyles, Tokens};
 use viewer::game_windows::{
-    self as games, Art, Asked, Composition, Facts, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Panel, Service, Tip, TipPanel, View,
+    self as games, Art, Asked, Composition, Facts, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, View,
 };
 
 use super::Spec;
@@ -139,8 +139,11 @@ pub fn control(region: &GameWindowRegion) -> Option<Control> {
     region.tooltip.as_ref().map(|_| Control::Note)
 }
 
-pub fn pressed_view(region: &GameWindowRegion, view: String, shift: bool) -> String {
-    region.shift_view.clone().filter(|_| shift).unwrap_or(view)
+pub fn pressed_view(region: &GameWindowRegion, view: String, modifiers: Modifiers) -> String {
+    if modifiers == Modifiers::default() {
+        return view;
+    }
+    region.modified_views.iter().find(|(held, _)| *held == modifiers).map_or(view, |(_, modified)| modified.clone())
 }
 
 pub fn actionable(region: &GameWindowRegion) -> bool {
@@ -488,7 +491,7 @@ impl Held {
         }
     }
 
-    pub fn press(&mut self, hit: Hit, at: Option<[f32; 2]>, shift: bool) -> Press {
+    pub fn press(&mut self, hit: Hit, at: Option<[f32; 2]>, modifiers: Modifiers) -> Press {
         match hit {
             Hit::Close => Press::Close,
             Hit::Region(index) => {
@@ -499,7 +502,7 @@ impl Held {
                 match control(&region) {
                     Some(Control::Close) => Press::Close,
                     Some(Control::View(view)) => {
-                        let view = pressed_view(&region, view, shift);
+                        let view = pressed_view(&region, view, modifiers);
                         if self.show_view(&view) { Press::Changed } else { Press::Nothing }
                     }
                     Some(Control::Scroll(scroll)) => {
@@ -1414,7 +1417,7 @@ mod tests {
     use viewer::game_windows::{GameWindowTooltip, RegionAlphaMask};
 
     fn region(path: &str, rect: [f32; 4]) -> GameWindowRegion {
-        GameWindowRegion { label: None, path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, preview: None, shift_view: None, tooltip: None, alpha_mask: None, scroll: None }
+        GameWindowRegion { label: None, path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, preview: None, modified_views: Vec::new(), tooltip: None, alpha_mask: None, scroll: None }
     }
 
     fn list(path: &str, control: GameWindowScrollControl, position: f32) -> GameWindowScroll {
@@ -1444,10 +1447,12 @@ mod tests {
         assert_eq!(region_name(&close, "Equipment Designer"), "Close Equipment Designer");
         let mut slot = region("root.slot", [0.0, 0.0, 10.0, 10.0]);
         slot.view = Some("open".to_owned());
-        assert_eq!(pressed_view(&slot, "open".to_owned(), true), "open", "a region with no Shift+Click action acts as a click");
-        slot.shift_view = Some("removed".to_owned());
-        assert_eq!(pressed_view(&slot, "open".to_owned(), false), "open");
-        assert_eq!(pressed_view(&slot, "open".to_owned(), true), "removed", "Shift+Click takes the region's own Shift+Click view, as the game's designer slot removes on Shift+Click");
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::SHIFT), "open", "a region with no Shift+Click action acts as a click");
+        slot.modified_views = vec![(Modifiers::SHIFT, "removed".to_owned()), (Modifiers::CTRL, "regiment removed".to_owned())];
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::default()), "open");
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::SHIFT), "removed", "Shift+Click takes the region's own Shift+Click view, as the game's designer slot removes on Shift+Click");
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::CTRL), "regiment removed", "Ctrl+Click takes the region's own Ctrl+Click view");
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::CTRL_SHIFT), "open", "a held set of keys the region names no action for acts as a click, never as one of its keys alone");
     }
 
     #[test]

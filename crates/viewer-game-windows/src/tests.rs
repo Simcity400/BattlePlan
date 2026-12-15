@@ -1283,7 +1283,7 @@ fn sub_window_regions_take_their_place_in_paint_order() {
         passthrough: false,
         view: None,
         preview: None,
-        shift_view: None,
+        modified_views: Vec::new(),
         tooltip: None,
         alpha_mask: None,
         scroll: None,
@@ -1597,7 +1597,7 @@ fn a_placeholder_takes_the_place_and_rectangle_of_the_art_it_stands_for() {
 #[test]
 fn a_window_withholds_each_typed_missing_reason_once_under_its_data_and_never_its_art() {
     let tip = |title: &str, body: Option<&str>, missing: &[&str]| GameWindowTooltip { title: title.to_owned(), body: body.map(str::to_owned), detail: None, missing: missing.iter().map(|why| (*why).to_owned()).collect() };
-    let region = |path: &str, tooltip: GameWindowTooltip| GameWindowRegion { label: None, path: path.to_owned(), rect: [0.0; 4], clip: None, disabled: false, close: false, passthrough: false, view: None, preview: None, shift_view: None, tooltip: Some(tooltip), alpha_mask: None, scroll: None };
+    let region = |path: &str, tooltip: GameWindowTooltip| GameWindowRegion { label: None, path: path.to_owned(), rect: [0.0; 4], clip: None, disabled: false, close: false, passthrough: false, view: None, preview: None, modified_views: Vec::new(), tooltip: Some(tooltip), alpha_mask: None, scroll: None };
     let regions = vec![
         region("funds", tip("Funds", Some("12"), &["funds are unavailable at this hour"])),
         region("trait", tip(BLANK_VALUE, None, &["the trait's visibility cannot be evaluated"])),

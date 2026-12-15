@@ -431,6 +431,24 @@ pub fn grouped(layout: &TemplateLayout) -> Vec<TemplateSubunit> {
     grouped
 }
 
+pub fn needs(rows: &Rows<'_>, scope: u32, subunits: &[TemplateSubunit]) -> Result<Vec<(u32, i64)>, String> {
+    let mut needs: Vec<(u32, i64)> = Vec::new();
+    for unit in subunits {
+        let (key, local) = if unit.local != 0 { (scope, "country's own") } else { (SubunitDesignRow::GLOBAL, "global") };
+        let Some(row) = rows.design_row(key, unit.token) else {
+            return Err(format!("The recording holds no {local} stat block for sub-unit {}", spell(rows, unit.token)));
+        };
+        for need in &row.design.requirements {
+            let amount = need.amount_raw.wrapping_mul(i64::from(unit.count));
+            match needs.iter_mut().find(|(archetype, _)| *archetype == need.archetype_token) {
+                Some((_, sum)) => *sum = sum.wrapping_add(amount),
+                None => needs.push((need.archetype_token, amount)),
+            }
+        }
+    }
+    Ok(needs)
+}
+
 pub struct Framed<'a> {
     designer: Designer,
     rows: Rows<'a>,

@@ -14,6 +14,8 @@ pub struct Edit {
     pub changes: Vec<(Slot, Option<Unit>)>,
     #[serde(default, rename = "o", skip_serializing_if = "Option::is_none")]
     pub open: Option<(Slot, Option<u32>)>,
+    #[serde(default, rename = "f", skip_serializing_if = "std::ops::Not::not")]
+    pub fill: bool,
 }
 
 impl Edit {
@@ -33,17 +35,42 @@ impl Edit {
     }
 
     pub fn opened(&self, slot: Slot, group: Option<u32>) -> Self {
-        Self { changes: self.changes.clone(), open: Some((slot, group)) }
+        Self { changes: self.changes.clone(), open: Some((slot, group)), fill: self.fill }
+    }
+
+    pub fn filling(&self, slot: Slot) -> Self {
+        Self { changes: self.changes.clone(), open: Some((slot, None)), fill: true }
     }
 
     pub fn closed(&self) -> Self {
-        Self { changes: self.changes.clone(), open: None }
+        Self { changes: self.changes.clone(), open: None, fill: false }
     }
 
     pub fn picked(&self, slot: Slot, unit: Option<Unit>) -> Self {
         let mut changes = self.changes.clone();
         changes.push((slot, unit));
-        Self { changes, open: None }
+        Self { changes, open: None, fill: false }
+    }
+
+    pub fn filled(&self, (kind, column, from): Slot, unit: Unit, rows: u32, addable: impl Fn(&Self, u8) -> bool) -> Self {
+        let mut edit = self.closed();
+        for row in u32::from(from)..rows.min(u32::from(u8::MAX) + 1) {
+            let row = row as u8;
+            if addable(&edit, row) {
+                edit = edit.picked((kind, column, row), Some(unit));
+            }
+        }
+        edit
+    }
+
+    pub fn regiment_removed(&self, layout: &TemplateLayout, column: u8) -> Self {
+        let mut edit = self.closed();
+        for row in (0..layout.regiments.rows).rev() {
+            if cell(&layout.regiments, u32::from(column), row).is_some() {
+                edit = edit.picked((LINE, column, row as u8), None);
+            }
+        }
+        edit
     }
 
     pub fn layout(&self, recorded: &TemplateLayout) -> TemplateLayout {
@@ -338,6 +365,27 @@ mod tests {
         let mut headquarters = recorded.regiments;
         normalize(&mut headquarters, true, group);
         assert_eq!((0..5).map(|row| cell(&headquarters, 0, row).map_or(0, |cell| cell.token)).collect::<Vec<_>>(), [7, 7, 7, 0, 0], "an army headquarters' column holds copies of its first battalion");
+    }
+
+    #[test]
+    fn ctrl_click_fills_a_regiment_down_to_its_limit_and_on_a_filled_first_row_removes_the_whole_regiment() {
+        let recorded = layout();
+        let limits = Limits { editable: true, hq: false, brigade_rows: [5, 5], regimental: Some(vec![3]) };
+        let addable = |edit: &Edit, row: u8| state(&edit.layout(&recorded), LINE, 0, u32::from(row), &limits) == State::Addable;
+        let tokens = |edit: &Edit| (0..5).map(|row| cell(&edit.layout(&recorded).regiments, 0, row).map_or(0, |cell| cell.token)).collect::<Vec<_>>();
+        let filled = Edit::default().filled((LINE, 0, 3), (8, 0), 5, addable);
+        assert_eq!(tokens(&filled), [7, 7, 8, 8, 8], "Ctrl+Click below a column copies the battalion above into every row it may still take");
+        let short = Limits { brigade_rows: [4, 4], ..limits.clone() };
+        let stops = Edit::default().filled((LINE, 0, 3), (8, 0), 5, |edit, row| state(&edit.layout(&recorded), LINE, 0, u32::from(row), &short) == State::Addable);
+        assert_eq!(tokens(&stops), [7, 7, 8, 8, 0], "a fill stops where the column's row limit blocks the next row");
+        let picked = Edit::default().filling((LINE, 2, 0));
+        assert!(picked.fill && Edit::of(Some(&picked.view())) == Ok(picked.clone()), "a picker opened by Ctrl+Click fills the column with the pick, and says so in its view");
+        assert!(picked.opened((LINE, 2, 0), Some(20)).fill, "choosing a group keeps the fill");
+        assert!(!picked.closed().fill && !picked.picked((LINE, 2, 0), Some((9, 0))).fill, "closing or picking ends it");
+        let removed = Edit::default().regiment_removed(&recorded, 0);
+        assert_eq!(tokens(&removed), [0, 0, 0, 0, 0], "Ctrl+Click on a regiment's first battalion removes every battalion in it");
+        assert_eq!(cell(&removed.layout(&recorded).regiments, 1, 0).map(|cell| cell.token), Some(9), "and no other regiment");
+        assert_eq!(removed.changes.iter().map(|&((_, _, row), _)| row).collect::<Vec<_>>(), [2, 1, 0], "from its last battalion up, as the game removes them");
     }
 
     #[test]

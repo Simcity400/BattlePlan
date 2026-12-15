@@ -9927,13 +9927,13 @@ impl Shell {
         );
     }
 
-    fn press_game(&mut self, id: app_state::details::DetailId, hit: crate::details::game::Hit, at: Option<[f32; 2]>, shift: bool) {
+    fn press_game(&mut self, id: app_state::details::DetailId, hit: crate::details::game::Hit, at: Option<[f32; 2]>, modifiers: egui::Modifiers) {
         use crate::details::game::{Hit, Press};
         let pressed = self.games.get_mut(id).map_or(Press::Nothing, |held| {
             if hit != Hit::Body {
                 held.focus = Some(hit);
             }
-            held.press(hit, at, shift)
+            held.press(hit, at, viewer::game_windows::Modifiers { shift: modifiers.shift, ctrl: modifiers.ctrl })
         });
         match pressed {
             Press::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -9967,7 +9967,7 @@ impl Shell {
                 let thumb = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.thumb_at(hit)));
                 let drags = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.drags(hit)));
                 match hit {
-                    Some(hit) if thumb && *button == egui::PointerButton::Primary => self.press_game(id, hit, at, modifiers.shift),
+                    Some(hit) if thumb && *button == egui::PointerButton::Primary => self.press_game(id, hit, at, *modifiers),
                     Some(_) if drags && *button == egui::PointerButton::Primary => self.routing.drag = Some((id, *pos)),
                     _ => {}
                 }
@@ -9987,7 +9987,7 @@ impl Shell {
                     && !thumb
                     && matches!(down, Hit::Close | Hit::Region(_))
                 {
-                    self.press_game(id, down, at, modifiers.shift);
+                    self.press_game(id, down, at, *modifiers);
                 }
             }
             egui::Event::PointerMoved(at) => {
@@ -10054,7 +10054,7 @@ impl Shell {
             Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
             Key::Enter | Key::Space if pressable => {
                 if let Some(hit) = focus {
-                    self.press_game(id, hit, None, modifiers.shift);
+                    self.press_game(id, hit, None, modifiers);
                 }
             }
             _ => {
