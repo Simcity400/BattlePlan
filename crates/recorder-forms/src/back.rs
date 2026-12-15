@@ -1864,46 +1864,26 @@ impl FormedRead {
             let descriptor = self.registration.descriptor();
             let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec))).map(|(at, _)| at).collect();
             let col_count = columns.len();
-            let mut flat_bytes: Vec<u8> = Vec::with_capacity(64 * 1024);
-            let mut raw_packed: Vec<(Key, u64, usize, usize)> = Vec::with_capacity(2048);
-            self.cells.for_each_row(|form_key, held: &[Cell<'_>]| {
-                let rank = held.get(usize::from(PACKED_RANK)).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
-                let bytes = held.get(usize::from(PACKED_ROW)).and_then(bytes_of).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;
-                let start = flat_bytes.len();
-                flat_bytes.extend_from_slice(bytes);
-                raw_packed.push((form_key, rank, start, flat_bytes.len()));
-                Ok::<(), Refusal>(())
-            })?;
-            if raw_packed.len() > 4_096 {
-                let chunk_size = raw_packed.len().div_ceil(12).max(64);
-                let mut chunks: Vec<Vec<(Key, u64, usize, usize)>> = Vec::with_capacity(raw_packed.len().div_ceil(chunk_size));
-                let mut rest = raw_packed;
-                while !rest.is_empty() {
-                    let take = rest.len().min(chunk_size);
-                    let tail = rest.split_off(take);
-                    chunks.push(rest);
-                    rest = tail;
-                }
-                let flat_ref = flat_bytes.as_slice();
-                let parts = reader.spread(chunks, |chunk| -> Result<Vec<FormKeyRowRaw>, Refusal> {
-                    let mut out = Vec::with_capacity(chunk.len());
-                    for (form_key, rank, start, end) in chunk {
-                        let (key, cells, name_key) = crate::chain::unpack_row_raw(&flat_ref[start..end], &kept_columns, col_count).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
-                        out.push((form_key, rank, Some(key), cells, name_key));
-                    }
-                    Ok(out)
-                });
-                let mut out = Vec::with_capacity(parts.iter().filter_map(|p| p.as_ref().ok()).map(Vec::len).sum());
-                for part in parts {
-                    out.extend(part?);
-                }
-                out
+            if let Some(unpacked) = self.cells.par_map_packed_rows(
+                reader,
+                usize::from(PACKED_RANK),
+                usize::from(PACKED_ROW),
+                |form_key, rank, bytes| -> Result<FormKeyRowRaw, Refusal> {
+                    let (key, cells, name_key) = crate::chain::unpack_row_raw(bytes, &kept_columns, col_count)
+                        .map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
+                    Ok((form_key, rank, Some(key), cells, name_key))
+                },
+            )? {
+                unpacked
             } else {
-                let mut out = Vec::with_capacity(raw_packed.len());
-                for (form_key, rank, start, end) in raw_packed {
-                    let (key, cells, name_key) = crate::chain::unpack_row_raw(&flat_bytes[start..end], &kept_columns, col_count).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
+                let mut out = Vec::with_capacity(256);
+                self.cells.for_each_row(|form_key, held: &[Cell<'_>]| {
+                    let rank = held.get(usize::from(PACKED_RANK)).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
+                    let bytes = held.get(usize::from(PACKED_ROW)).and_then(bytes_of).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;
+                    let (key, cells, name_key) = crate::chain::unpack_row_raw(bytes, &kept_columns, col_count).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
                     out.push((form_key, rank, Some(key), cells, name_key));
-                }
+                    Ok::<(), Refusal>(())
+                })?;
                 out
             }
         } else {

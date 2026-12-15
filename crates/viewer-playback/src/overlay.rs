@@ -243,12 +243,26 @@ const WEATHER_PROVINCE_CLOCK: u64 =
         "permanent_snow",
     ]);
 
+const WEATHER_PROVINCE_TOOLTIPS: u64 =
+    WEATHER_PROVINCE_CLOCK
+        | replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
+            "modifiers",
+            "daylight",
+        ]);
+
 const LEXICAL_TOKEN_LITERAL: u64 =
     replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
 
-fn overlay_need(table: TableId, weather_wide: bool) -> RowNeed {
+fn overlay_need(table: TableId, weather_wide: bool, tooltips: bool) -> RowNeed {
     if table == TableId::WeatherProvinces && !weather_wide {
-        RowNeed::columns(table, WEATHER_PROVINCE_CLOCK)
+        RowNeed::columns(
+            table,
+            if tooltips {
+                WEATHER_PROVINCE_TOOLTIPS
+            } else {
+                WEATHER_PROVINCE_CLOCK
+            },
+        )
     } else if table == TableId::LexicalTokens {
         RowNeed::columns(table, LEXICAL_TOKEN_LITERAL)
     } else {
@@ -1011,7 +1025,7 @@ impl Overlay {
         let initial_needs: Vec<RowNeed> = initial_declared
             .iter()
             .copied()
-            .map(|table| overlay_need(table, initial_wide))
+            .map(|table| overlay_need(table, initial_wide, true))
             .collect();
         let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
         rows.set_lagging(true);
@@ -1022,6 +1036,7 @@ impl Overlay {
             declared: initial_declared,
             learned: initial_learned,
             weather_wide: initial_wide,
+            weather_tooltips: true,
             shown: Shown::EVERY,
             by_key: false,
             left_radar: false,
@@ -1229,6 +1244,7 @@ struct Maker {
     declared: Vec<TableId>,
     learned: Vec<TableId>,
     weather_wide: bool,
+    weather_tooltips: bool,
     shown: Shown,
     by_key: bool,
     left_radar: bool,
@@ -1430,16 +1446,18 @@ impl Maker {
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
         (self.shown, self.by_key, self.left_radar) = (shown, by_key, left_radar);
-        if self.declared != tables {
+        let tooltips = shown.units || shown.bases;
+        if self.declared != tables || self.weather_tooltips != tooltips {
             let weather_wide = self.weather_wide;
             let needs: Vec<RowNeed> = tables
                 .iter()
                 .copied()
-                .map(|table| overlay_need(table, weather_wide))
+                .map(|table| overlay_need(table, weather_wide, tooltips))
                 .collect();
             let held = lock(&self.shared.held);
             self.rows.declare_only_needs(&needs);
             self.declared = tables;
+            self.weather_tooltips = tooltips;
             drop(held);
             self.shared.signal.notify_all();
         }

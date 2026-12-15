@@ -96,20 +96,27 @@ fn table_full_mask(table: Recorded) -> u64 {
     full_mask(table.schema().len())
 }
 
-fn stale_tables(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<Recorded> {
-    let mut stale = Vec::new();
+fn stale_table_masks(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<(Recorded, u64)> {
+    let mut stale: Vec<(Recorded, u64)> = Vec::new();
     let mut check_read = |read: &TableRead| {
-        if let Some(&(_, valid)) = loaded.iter().find(|&&(table, _)| table == read.table)
-            && read.fields & !valid != 0
-            && !stale.contains(&read.table)
-        {
-            stale.push(read.table);
+        if let Some(&(_, valid)) = loaded.iter().find(|&&(table, _)| table == read.table) {
+            let missing = read.fields & !valid;
+            if missing != 0 {
+                if let Some((_, mask)) = stale.iter_mut().find(|(table, _)| *table == read.table) {
+                    *mask |= missing;
+                } else {
+                    stale.push((read.table, missing));
+                }
+            }
         }
     };
-    let all_partial = || {
+    let all_partial = || -> Vec<(Recorded, u64)> {
         loaded
             .iter()
-            .filter_map(|&(table, valid)| (valid != table_full_mask(table)).then_some(table))
+            .filter_map(|&(table, valid)| {
+                let full = table_full_mask(table);
+                (valid != full).then_some((table, full))
+            })
             .collect()
     };
     let Some(inputs) = inputs else {
@@ -141,6 +148,11 @@ fn stale_tables(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<Reco
         }
     }
     stale
+}
+
+#[cfg(test)]
+fn stale_tables(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<Recorded> {
+    stale_table_masks(loaded, inputs).into_iter().map(|(table, _)| table).collect()
 }
 
 fn record_seen_read(seen: &mut Vec<(Recorded, u64)>, read: &TableRead) {
@@ -343,7 +355,7 @@ impl<'a> Scripted<'a> {
             }
             slot => &mut slot.insert((run, HeldFrame::unread(reader.revision(), hour))).1,
         };
-        expand_on(reader, line, scripting, content, held, (Scope::Country(slot), OwnedScope::Country(slot)), key, text, &[])
+        expand_on(reader, line, scripting, content, held, (Scope::Country(slot), OwnedScope::Country(slot)), key, text, &[], None)
     }
 }
 
@@ -368,26 +380,65 @@ fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, script
         .as_ref()
 }
 
+fn mask_for_table(table: Recorded, seen: &[(Recorded, u64)], learned: Option<&Mutex<HashMap<Recorded, u64>>>) -> u64 {
+    let full = table_full_mask(table);
+    let mut mask = seen.iter().find(|&&(t, _)| t == table).map_or(0, |&(_, m)| m);
+    if let Some(learned) = learned
+        && let Some(&m) = learned.lock().unwrap_or_else(PoisonError::into_inner).get(&table)
+    {
+        mask |= m;
+    }
+    mask &= full;
+    if mask == 0 { full } else { mask }
+}
+
+#[cfg(test)]
 fn load_tables(reader: &Reader, line: &Line, hour: i32, needed: &[Recorded], held: &mut HeldFrame) -> io::Result<()> {
-    let missing: Vec<Recorded> = needed.iter().copied().filter(|table| !held.loaded.iter().any(|&(held_table, _)| held_table == *table)).collect();
-    if missing.is_empty() {
+    let masked: Vec<(Recorded, u64)> = needed.iter().map(|&table| (table, table_full_mask(table))).collect();
+    load_tables_masked(reader, line, hour, &masked, held)
+}
+
+fn load_tables_masked(reader: &Reader, line: &Line, hour: i32, needed: &[(Recorded, u64)], held: &mut HeldFrame) -> io::Result<()> {
+    let mut to_load: Vec<(Recorded, u64)> = Vec::new();
+    for &(table, want) in needed {
+        let full = table_full_mask(table);
+        let existing = held.loaded.iter().find(|&&(held_table, _)| held_table == table).map_or(0, |&(_, m)| m);
+        let want_clamped = if want == 0 { full } else { want & full };
+        if (want_clamped & !existing) == 0 && held.loaded.iter().any(|&(held_table, _)| held_table == table) {
+            continue;
+        }
+        let target = (existing | want_clamped) & full;
+        if let Some((_, m)) = to_load.iter_mut().find(|(t, _)| *t == table) {
+            *m |= target;
+        } else {
+            to_load.push((table, target));
+        }
+    }
+    if to_load.is_empty() {
         return Ok(());
     }
     let at = At { revision: reader.revision(), line: line.id, hour };
-    let tables: Vec<TableId> = missing.iter().map(|&table| TableId::from(table)).collect();
+    let masked: Vec<(TableId, u64)> = to_load.iter().map(|&(table, mask)| (TableId::from(table), mask)).collect();
     let generation = Generation::new(0);
     let mut batch = reader.batch(&generation);
     batch.follow(recording::Follow::Own);
-    let asked = batch.rows(&at, &tables);
+    let asked = batch.rows_masked(&at, &masked);
     let rows = recording::run_inline(|| batch.run(None)).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
-    scoped::merge(&mut held.frame, &missing, rows.frame());
+    let recorded_tables: Vec<Recorded> = to_load.iter().map(|&(table, _)| table).collect();
+    scoped::merge(&mut held.frame, &recorded_tables, rows.frame());
     held.branch = Some(held.frame.branch);
-    held.loaded.extend(missing.into_iter().map(|table| (table, table_full_mask(table))));
+    for (table, mask) in to_load {
+        if let Some((_, valid)) = held.loaded.iter_mut().find(|(held_table, _)| *held_table == table) {
+            *valid = mask;
+        } else {
+            held.loaded.push((table, mask));
+        }
+    }
     Ok(())
 }
 
 #[expect(clippy::too_many_arguments, reason = "scripted expansion needs the reader, line, scripting content, frame cache, scope, text and any pre-probed table needs")]
-fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &ScriptedContent, held: &mut HeldFrame, scope: (Scope<'_>, OwnedScope), key: &str, text: &str, pre_needed: &[Recorded]) -> Result<String, String> {
+fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &ScriptedContent, held: &mut HeldFrame, scope: (Scope<'_>, OwnedScope), key: &str, text: &str, pre_needed: &[Recorded], learned: Option<&Mutex<HashMap<Recorded, u64>>>) -> Result<String, String> {
     let (scope, owned) = scope;
     let cache_key: CacheKey = (owned, key.to_owned(), text.to_owned());
     if let Some(cached) = held.cache.get(&cache_key) {
@@ -406,10 +457,17 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
     let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
     let t_total = prof.then(std::time::Instant::now);
     let t_pre = prof.then(std::time::Instant::now);
-    if !pre_needed.is_empty()
-        && let Err(error) = load_tables(reader, line, held.hour, pre_needed, held)
-    {
-        return Err(scoped::not_evaluated(key, &error.to_string()));
+    if !pre_needed.is_empty() {
+        let pre_masked: Vec<(Recorded, u64)> = pre_needed
+            .iter()
+            .filter(|table| !held.loaded.iter().any(|&(held_table, _)| held_table == **table))
+            .map(|&table| (table, mask_for_table(table, &held.seen_fields, learned)))
+            .collect();
+        if !pre_masked.is_empty()
+            && let Err(error) = load_tables_masked(reader, line, held.hour, &pre_masked, held)
+        {
+            return Err(scoped::not_evaluated(key, &error.to_string()));
+        }
     }
     let pre_ms = t_pre.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
     let at = At { revision: reader.revision(), line: line.id, hour: held.hour };
@@ -418,21 +476,25 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
     let mut eval_ms = 0.0f64;
     loop {
         let mut loaded = std::mem::take(&mut held.loaded);
+        let seen_snapshot = &held.seen_fields;
         let mut read = |needed: &[Recorded], frame: &mut DecodedFrame| -> io::Result<()> {
             let t_r = prof.then(std::time::Instant::now);
-            let tables: Vec<TableId> = needed.iter().map(|&table| TableId::from(table)).collect();
+            let masked: Vec<(Recorded, u64)> = needed
+                .iter()
+                .map(|&table| (table, mask_for_table(table, seen_snapshot, learned)))
+                .collect();
+            let ask_tables: Vec<(TableId, u64)> = masked.iter().map(|&(table, mask)| (TableId::from(table), mask)).collect();
             let generation = Generation::new(0);
             let mut batch = reader.batch(&generation);
             batch.follow(recording::Follow::Own);
-            let asked = batch.rows(&at, &tables);
+            let asked = batch.rows_masked(&at, &ask_tables);
             let rows = recording::run_inline(|| batch.run(None)).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
             scoped::merge(frame, needed, rows.frame());
-            for &table in needed {
-                let full = table_full_mask(table);
+            for (table, mask) in masked {
                 if let Some((_, valid)) = loaded.iter_mut().find(|(held_table, _)| *held_table == table) {
-                    *valid = full;
+                    *valid = mask;
                 } else {
-                    loaded.push((table, full));
+                    loaded.push((table, mask));
                 }
             }
             if let Some(t) = t_r {
@@ -456,13 +518,17 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
         }
         match expanded {
             Ok((result, inputs)) => {
-                let stale = stale_tables(&held.loaded, inputs.as_ref());
+                let stale = stale_table_masks(&held.loaded, inputs.as_ref());
                 if !stale.is_empty() {
-                    for table in &stale {
-                        held.loaded.retain(|&(held_table, _)| held_table != *table);
-                        scoped::evict(&mut held.frame, *table);
+                    let mut reload: Vec<(Recorded, u64)> = Vec::with_capacity(stale.len());
+                    for (table, missing) in stale {
+                        let prev = held.loaded.iter().find(|&&(held_table, _)| held_table == table).map_or(0, |&(_, m)| m);
+                        let want = (prev | missing) & table_full_mask(table);
+                        held.loaded.retain(|&(held_table, _)| held_table != table);
+                        scoped::evict(&mut held.frame, table);
+                        reload.push((table, want));
                     }
-                    if let Err(error) = load_tables(reader, line, held.hour, &stale, held) {
+                    if let Err(error) = load_tables_masked(reader, line, held.hour, &reload, held) {
                         return Err(scoped::not_evaluated(key, &error.to_string()));
                     }
                     continue;
@@ -478,6 +544,12 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
                 }
                 if let Some(inputs) = inputs {
                     record_seen_inputs(&mut held.seen_fields, &inputs);
+                    if let Some(learned) = learned {
+                        let mut guard = learned.lock().unwrap_or_else(PoisonError::into_inner);
+                        for &(table, mask) in &held.seen_fields {
+                            *guard.entry(table).or_insert(0) |= mask;
+                        }
+                    }
                     if let Some(footprint) = inputs.footprint() {
                         let footprint_copy = footprint.to_vec();
                         let entry = CachedExpansion { inputs, result: result.clone() };
@@ -754,6 +826,7 @@ pub(crate) struct OnLine {
     frames: Mutex<FramePool>,
     results: Mutex<ResultCache>,
     in_flight: Mutex<FlightMap>,
+    learned_fields: Mutex<HashMap<Recorded, u64>>,
     release_gen: AtomicU64,
 }
 
@@ -768,6 +841,7 @@ impl OnLine {
             frames: Mutex::new(FramePool::default()),
             results: Mutex::new(ResultCache::new(revision)),
             in_flight: Mutex::new(HashMap::new()),
+            learned_fields: Mutex::new(HashMap::new()),
             release_gen: AtomicU64::new(0),
         }
     }
@@ -851,7 +925,7 @@ impl ScriptedSource for OnLine {
             let out = recording::run_inline(|| {
                 let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
                 held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
-                expand_on(&self.reader, &self.line, &scripting, content, &mut held, (eval_scope, owned), key, text, &needed)
+                expand_on(&self.reader, &self.line, &scripting, content, &mut held, (eval_scope, owned), key, text, &needed, Some(&self.learned_fields))
             });
             let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
             if self.release_gen.load(Ordering::Acquire) != gen_before {

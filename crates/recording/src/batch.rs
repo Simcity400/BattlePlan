@@ -73,7 +73,7 @@ impl From<Keys<'_>> for Scope {
 pub(crate) enum Ask {
     Column { at: At, column: ColumnId, scope: Scope, events: bool },
     Alive { at: At, table: TableId, scope: Scope, events: bool },
-    Rows { at: At, tables: Vec<TableId>, since: Option<Hour> },
+    Rows { at: At, tables: Vec<(TableId, u64)>, since: Option<Hour> },
     Changed { from: At, to: At, columns: Vec<ColumnId> },
     TableChanges { from: At, to: At, watched: Vec<(TableId, u64)> },
     Moves { from: At, to: At, column: ColumnId },
@@ -271,11 +271,15 @@ impl<'r> Batch<'r> {
     }
 
     pub fn rows(&mut self, at: &At, tables: &[TableId]) -> Slot<HourRows> {
+        self.ask(Ask::Rows { at: *at, tables: tables.iter().map(|&t| (t, u64::MAX)).collect(), since: None })
+    }
+
+    pub fn rows_masked(&mut self, at: &At, tables: &[(TableId, u64)]) -> Slot<HourRows> {
         self.ask(Ask::Rows { at: *at, tables: tables.to_vec(), since: None })
     }
 
     pub fn rows_since(&mut self, at: &At, tables: &[TableId], since: Hour) -> Slot<HourRows> {
-        self.ask(Ask::Rows { at: *at, tables: tables.to_vec(), since: Some(since) })
+        self.ask(Ask::Rows { at: *at, tables: tables.iter().map(|&t| (t, u64::MAX)).collect(), since: Some(since) })
     }
 
     pub fn changed(&mut self, from: &At, to: &At, columns: &[ColumnId]) -> Slot<Changed> {

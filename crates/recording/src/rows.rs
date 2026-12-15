@@ -62,54 +62,60 @@ impl Tables for HourRows {
 pub(crate) struct Planned {
     table: TableId,
     recorded: replay_frame::rows::TableId,
+    mask: u64,
     standing: Result<Standing, String>,
     capture: replay_data::scope::CaptureMode,
     alive: Option<usize>,
-    columns: Vec<usize>,
+    columns: Vec<Option<usize>>,
     read: Option<usize>,
     log: bool,
 }
 
-fn unavailable(table: TableId, recorded: replay_frame::rows::TableId, reason: String) -> Planned {
-    Planned { table, recorded, standing: Err(reason), capture: replay_data::scope::CaptureMode::Full, alive: None, columns: Vec::new(), read: None, log: false }
+fn unavailable(table: TableId, recorded: replay_frame::rows::TableId, mask: u64, reason: String) -> Planned {
+    Planned { table, recorded, mask, standing: Err(reason), capture: replay_data::scope::CaptureMode::Full, alive: None, columns: Vec::new(), read: None, log: false }
 }
 
-pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: &Placed, tables: &[TableId]) -> Result<Vec<Planned>, Refusal> {
+pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: &Placed, tables: &[(TableId, u64)]) -> Result<Vec<Planned>, Refusal> {
     let run = placed.stretch.run;
     let hour = placed.hour;
     let mut planned = Vec::with_capacity(tables.len());
-    for &table in tables {
+    for &(table, mask) in tables {
         let recorded = table.recorded().ok_or_else(|| Refusal::refused("not a recorded table", format!("{table:?} has no rows of the game's tables")))?;
         let info = match ctx.table_if_held(run, table) {
             Ok(Some((_, info))) => info,
             Ok(None) => {
-                planned.push(unavailable(table, recorded, format!("{recorded:?} {}", replay_data::scope::NOT_IN_SESSION)));
+                planned.push(unavailable(table, recorded, mask, format!("{recorded:?} {}", replay_data::scope::NOT_IN_SESSION)));
                 continue;
             }
             Err(Refusal::Refused { name, detail }) => {
-                planned.push(unavailable(table, recorded, format!("{name}: {detail}")));
+                planned.push(unavailable(table, recorded, mask, format!("{name}: {detail}")));
                 continue;
             }
             Err(refusal) => return Err(refusal),
         };
         let standing = info.standing_at(hour);
         if !has_values(&standing) || info.log {
-            planned.push(Planned { table, recorded, standing: Ok(standing), capture: info.capture, alive: None, columns: Vec::new(), read: None, log: info.log });
+            planned.push(Planned { table, recorded, mask, standing: Ok(standing), capture: info.capture, alive: None, columns: Vec::new(), read: None, log: info.log });
             continue;
         }
         let alive = Some(needs.need(run, info, Field::Alive, hour)?);
-        let columns = (0..info.kinds.len() as u16).map(|column| needs.need(run, info, Field::Value(column), hour)).collect::<Result<Vec<_>, _>>()?;
+        let columns = (0..info.kinds.len() as u16)
+            .map(|column| {
+                let want = mask == u64::MAX || (column < 64 && (mask & (1u64 << column)) != 0);
+                if want { needs.need(run, info, Field::Value(column), hour).map(Some) } else { Ok(None) }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let read = match standing {
             Standing::Truncated { .. } if info.truncatable => Some(needs.need(run, info, Field::Read, hour)?),
             _ => None,
         };
-        planned.push(Planned { table, recorded, standing: Ok(standing), capture: info.capture, alive, columns, read, log: false });
+        planned.push(Planned { table, recorded, mask, standing: Ok(standing), capture: info.capture, alive, columns, read, log: false });
     }
     Ok(planned)
 }
 
-fn field<'a>(table: replay_frame::rows::TableId, column: usize, planes: &'a [Arc<Plane>], ordinal: usize, format: u16) -> io::Result<RowField<'a>> {
-    let Some(plane) = planes.get(column) else { return Ok(RowField::NotRecorded) };
+fn field<'a>(table: replay_frame::rows::TableId, column: usize, planes: &'a [Option<Arc<Plane>>], ordinal: usize, format: u16) -> io::Result<RowField<'a>> {
+    let Some(Some(plane)) = planes.get(column) else { return Ok(RowField::NotRecorded) };
     let kind: Kind = plane.kind;
     let value = match plane.state(ordinal) {
         VALUE => match width(kind) {
@@ -127,7 +133,7 @@ fn field<'a>(table: replay_frame::rows::TableId, column: usize, planes: &'a [Arc
     value_field(kind, value, |_| Some(bytes), format).map(|read| check_table_field(table, column, read))
 }
 
-fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: &[Arc<Plane>], read: Option<&Plane>, standing: &Standing) -> io::Result<TableView> {
+fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: &[Option<Arc<Plane>>], read: Option<&Plane>, standing: &Standing) -> io::Result<TableView> {
     let mut keyed: Vec<(u128, u32)> = Vec::with_capacity(alive.len());
     let mut sorted = true;
     let mut prev_key = 0u128;
@@ -154,7 +160,7 @@ fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: 
     let format = replay_data::FORMAT_VERSION;
     let keys: Vec<u128> = keyed.iter().map(|&(key, _)| key).collect();
     let table = planned.recorded;
-    let rows = rows_of_fields(table, &keys, table.full_mask(), &mut |at, column| field(table, column, columns, keyed[at].1 as usize, format))?;
+    let rows = rows_of_fields(table, &keys, planned.mask & table.full_mask(), &mut |at, column| field(table, column, columns, keyed[at].1 as usize, format))?;
     Ok(match standing {
         Standing::Truncated { missing } => TableView::Truncated { rows, missing: *missing },
         _ => TableView::Complete(rows),
@@ -179,12 +185,19 @@ fn table_view(
         }
         Ok(standing) => {
             let alive = plane(planes, planned.alive)?.ok_or(Refusal::Late)?;
-            let columns = planned.columns.iter().map(|&at| plane(planes, Some(at)).and_then(|held| held.ok_or(Refusal::Late))).collect::<Result<Vec<_>, _>>()?;
+            let columns: Vec<Option<Arc<Plane>>> = planned
+                .columns
+                .iter()
+                .map(|&opt| match opt {
+                    Some(at) => plane(planes, Some(at))?.ok_or(Refusal::Late).map(Some),
+                    None => Ok(None),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let read = plane(planes, planned.read)?;
             if let Some(prev) = since
                 && ctx.table(run, planned.table).ok().is_some_and(|(_, info)| info.standing_at(prev) == *standing)
                 && alive.touched_since(prev).is_some_and(<[u32]>::is_empty)
-                && columns.iter().all(|column| column.touched_since(prev).is_some_and(<[u32]>::is_empty))
+                && columns.iter().flatten().all(|column| column.touched_since(prev).is_some_and(<[u32]>::is_empty))
                 && read.as_ref().is_none_or(|plane| plane.touched_since(prev).is_some_and(<[u32]>::is_empty))
             {
                 return Ok(None);

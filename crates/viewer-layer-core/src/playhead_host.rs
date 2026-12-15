@@ -2399,6 +2399,33 @@ impl<P: PlaybackProducts> MapSide<P> {
             overlay.stepped();
         }
         self.combat.join(settling, viewer_runtime::simulation_rate::interval());
+        if frame.side_ns >= 30_000_000 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+            let s = &frame.stages.ns;
+            let mut slow_settle: Vec<(&'static str, f64)> = frame
+                .layers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| {
+                    let ms = (l.apply_ns + l.settle_ns + l.stage_ns) as f64 / 1e6;
+                    (ms >= 2.0).then_some((self.names[i], (ms * 10.0).round() / 10.0))
+                })
+                .collect();
+            slow_settle.sort_by(|a, b| b.1.total_cmp(&a.1));
+            slow_settle.truncate(6);
+            eprintln!(
+                "[PROF frame-step] {:.1}ms (s0={:.1} take={:.1} apply/comp={:.1} settles={:.1} joins={:.1} inview={:.1} stage={:.1} end={:.1}) top_layers={:?}",
+                frame.side_ns as f64 / 1e6,
+                s[0] as f64 / 1e6,
+                s[1] as f64 / 1e6,
+                s[2] as f64 / 1e6,
+                s[3] as f64 / 1e6,
+                s[4] as f64 / 1e6,
+                s[5] as f64 / 1e6,
+                s[6] as f64 / 1e6,
+                s[7] as f64 / 1e6,
+                slow_settle,
+            );
+        }
         timeline::close(frame.composing);
         self.last = frame.clone();
         Ok(frame)

@@ -119,7 +119,8 @@ impl Fold {
         }
         let [width, height] = self.content.cells.dimensions();
         let cells = &self.texels;
-        let edited = self.built.as_ref().is_some_and(|built| built.unknown.len() == self.unknown.len() && built.province_snow.len() == self.provinces.len() && built.post_factors.as_ref().is_some_and(|factors| factors.len() == self.factors.len()));
+        let edited = self.changed_cells.len().saturating_mul(4) < self.texels.len()
+            && self.built.as_ref().is_some_and(|built| built.unknown.len() == self.unknown.len() && built.province_snow.len() == self.provinces.len() && built.post_factors.as_ref().is_some_and(|factors| factors.len() == self.factors.len()));
         let (texels, unknown, province_snow, post_factors) = match &self.built {
             Some(built) if edited => (
                 built.texels.try_edited(self.changed_cells.iter().flat_map(|&cell| (0..4).map(move |channel| (cell as usize * 4 + channel, cells[cell as usize][channel]))))?,

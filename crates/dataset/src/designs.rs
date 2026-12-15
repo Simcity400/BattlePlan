@@ -905,77 +905,7 @@ impl Designs {
         (entry, digest, token, slots)
     }
 
-    fn resolve_design_with_locals(
-        &self,
-        query: &DesignQuery,
-        name_local: &mut FastMap<NameQuery, TextValue>,
-        cat_local: &mut FastMap<String, Result<Option<Category>, String>>,
-        icon_local: &mut FastMap<VariantIconQuery, Result<Option<Picture>, String>>,
-    ) -> Design {
-        let (name_query, picked) = match query {
-            DesignQuery::Missing(why) => return Design::missing(why),
-            DesignQuery::Read { name, picture } => (name, picture),
-        };
-        let name = if let Some(hit) = name_local.get(name_query) {
-            hit.clone()
-        } else {
-            let made = name_query.text(&self.names);
-            name_local.insert(name_query.clone(), made.clone());
-            made
-        };
-        let short = shown_text(&name).unwrap_or("Equipment").to_owned();
-        let (picture, entry) = match picked {
-            Picked::Asked(query) => {
-                let pic = if let Some(hit) = icon_local.get(query.as_ref()) {
-                    hit.clone()
-                } else {
-                    let made = self.definitions.variant_icon(query);
-                    icon_local.insert(query.as_ref().clone(), made.clone());
-                    made
-                };
-                (pic.map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry)
-            }
-            Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
-        };
-        let category = match picked {
-            Picked::Asked(query) => {
-                if query.capital {
-                    Ok(Some(Category::CapitalShips))
-                } else if let Some(hit) = cat_local.get(&query.equipment) {
-                    hit.clone()
-                } else {
-                    let made = category_of(&self.definitions, &query.equipment, false);
-                    cat_local.insert(query.equipment.clone(), made.clone());
-                    made
-                }
-            }
-            Picked::Unpictured { equipment, capital, .. } => {
-                if *capital {
-                    Ok(Some(Category::CapitalShips))
-                } else if let Some(hit) = cat_local.get(equipment) {
-                    hit.clone()
-                } else {
-                    let made = category_of(&self.definitions, equipment, false);
-                    cat_local.insert(equipment.clone(), made.clone());
-                    made
-                }
-            }
-            Picked::Unasked { why, .. } => Err(why.clone()),
-        };
-        let art = match picture {
-            Ok(Ok(Picture::Sprite(name))) => art::equipment(EquipmentIcon::Sprite(&name), short),
-            Ok(Ok(Picture::Path(path))) => art::equipment(EquipmentIcon::Path(&path), short),
-            Ok(Err(none)) => art::equipment(EquipmentIcon::Unresolved(&none), short),
-            Err(why) => match entry {
-                RecordedIcon::Sprite(name) if usable(name) => art::equipment(EquipmentIcon::Sprite(name), short),
-                RecordedIcon::Path(path) if usable(path) => art::equipment(EquipmentIcon::Path(path), short),
-                _ => art::equipment(EquipmentIcon::Unresolved(&why), short),
-            },
-        };
-        Design { name, art, category }
-    }
-
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "fast fingerprint borrows pre-snapshotted per-batch maps and scratch caches")]
     fn raw_fingerprint_fast<'a>(
         &self,
         definitions: &In<'a>,
@@ -1077,7 +1007,7 @@ impl Designs {
         Some((fp, token, slots))
     }
 
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[expect(clippy::too_many_arguments, clippy::type_complexity, reason = "fast query builder reuses pre-snapshotted per-batch maps and thread-local caches")]
     fn query_fast(
         &self,
         at: &Hour<'_>,
@@ -1423,22 +1353,22 @@ impl Designs {
             let mut extra_icons: Vec<(VariantIconQuery, Result<Option<Picture>, String>)> = Vec::new();
             if !all_missed.is_empty() {
                 // Globally deduplicate unique NameQuery, equipment category, and VariantIconQuery
-                // across ALL missed variants so each distinct lookup runs ONCE across the whole batch.
+                // across ALL missed variants by reference so we only clone once per unique miss.
                 let mut name_map: FastMap<NameQuery, TextValue> = HashMap::with_hasher(FastHash);
                 let mut cat_map: FastMap<String, Result<Option<Category>, String>> = HashMap::with_hasher(FastHash);
                 let mut icon_map: FastMap<VariantIconQuery, Result<Option<Picture>, String>> = HashMap::with_hasher(FastHash);
                 let mut need_names: Vec<NameQuery> = Vec::new();
-                let mut seen_names: HashSet<NameQuery, FastHash> = HashSet::with_hasher(FastHash);
+                let mut seen_names: HashSet<&NameQuery, FastHash> = HashSet::with_hasher(FastHash);
                 let mut need_cats: Vec<String> = Vec::new();
-                let mut seen_cats: HashSet<String, FastHash> = HashSet::with_hasher(FastHash);
+                let mut seen_cats: HashSet<&str, FastHash> = HashSet::with_hasher(FastHash);
                 let mut need_icons: Vec<VariantIconQuery> = Vec::new();
-                let mut seen_icons: HashSet<VariantIconQuery, FastHash> = HashSet::with_hasher(FastHash);
+                let mut seen_icons: HashSet<&VariantIconQuery, FastHash> = HashSet::with_hasher(FastHash);
                 {
                     let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let names_ok = guard.matches_names(&this.names);
                     for (_, _, query, ..) in &all_missed {
                         if let DesignQuery::Read { name, picture } = query {
-                            if seen_names.insert(name.clone()) {
+                            if seen_names.insert(name) {
                                 if names_ok
                                     && let Some(hit) = guard.name_cache.get(name)
                                 {
@@ -1449,7 +1379,7 @@ impl Designs {
                             }
                             match picture {
                                 Picked::Asked(icon_q) => {
-                                    if seen_icons.insert(icon_q.as_ref().clone()) {
+                                    if seen_icons.insert(icon_q.as_ref()) {
                                         if names_ok
                                             && let Some(hit) = guard.icon_cache.get(icon_q.as_ref())
                                         {
@@ -1458,20 +1388,22 @@ impl Designs {
                                             need_icons.push(icon_q.as_ref().clone());
                                         }
                                     }
-                                    if !icon_q.capital && seen_cats.insert(icon_q.equipment.clone()) {
-                                        if let Some(hit) = guard.category_cache.get(&(icon_q.equipment.clone(), false)) {
-                                            cat_map.insert(icon_q.equipment.clone(), hit.clone());
+                                    if !icon_q.capital && seen_cats.insert(icon_q.equipment.as_str()) {
+                                        let key = (icon_q.equipment.clone(), false);
+                                        if let Some(hit) = guard.category_cache.get(&key) {
+                                            cat_map.insert(key.0, hit.clone());
                                         } else {
-                                            need_cats.push(icon_q.equipment.clone());
+                                            need_cats.push(key.0);
                                         }
                                     }
                                 }
                                 Picked::Unpictured { equipment, capital, .. } if !*capital => {
-                                    if seen_cats.insert(equipment.clone()) {
-                                        if let Some(hit) = guard.category_cache.get(&(equipment.clone(), false)) {
-                                            cat_map.insert(equipment.clone(), hit.clone());
+                                    if seen_cats.insert(equipment.as_str()) {
+                                        let key = (equipment.clone(), false);
+                                        if let Some(hit) = guard.category_cache.get(&key) {
+                                            cat_map.insert(key.0, hit.clone());
                                         } else {
-                                            need_cats.push(equipment.clone());
+                                            need_cats.push(key.0);
                                         }
                                     }
                                 }
@@ -1531,17 +1463,71 @@ impl Designs {
                     extra_icons.push((k.clone(), v.clone()));
                     icon_map.insert(k, v);
                 }
-                let mut query_local: FastMap<DesignQuery, Arc<ResolvedDesign>> = HashMap::with_capacity_and_hasher(all_missed.len(), FastHash);
-                for (variant, fp_opt, query, digest, token, slots, _designer_id, _owner_id) in all_missed {
-                    if let Some(hit) = query_local.get(&query) {
-                        resolved.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
-                        continue;
-                    }
-                    let design = this.resolve_design_with_locals(&query, &mut name_map, &mut cat_map, &mut icon_map);
-                    let entry = Arc::new(ResolvedDesign::without_key(design));
-                    query_local.insert(query.clone(), Arc::clone(&entry));
-                    resolved.push((variant, Some(query), fp_opt, entry, digest, token, slots));
-                }
+                let name_map_ref = &name_map;
+                let cat_map_ref = &cat_map;
+                let icon_map_ref = &icon_map;
+                let built_missed: Vec<BatchItem> = all_missed
+                    .into_par_iter()
+                    .map(|(variant, fp_opt, query, digest, token, slots, _designer_id, _owner_id)| {
+                        let design = match &query {
+                            DesignQuery::Missing(why) => Design::missing(why),
+                            DesignQuery::Read { name: name_query, picture: picked } => {
+                                let name = name_map_ref
+                                    .get(name_query)
+                                    .cloned()
+                                    .unwrap_or_else(|| name_query.text(&this.names));
+                                let short = shown_text(&name).unwrap_or("Equipment").to_owned();
+                                let (picture, entry) = match picked {
+                                    Picked::Asked(q) => {
+                                        let pic = icon_map_ref
+                                            .get(q.as_ref())
+                                            .cloned()
+                                            .unwrap_or_else(|| this.definitions.variant_icon(q));
+                                        (pic.map(|p| p.ok_or_else(|| no_picture(&q.equipment))), &q.entry)
+                                    }
+                                    Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
+                                };
+                                let category = match picked {
+                                    Picked::Asked(q) => {
+                                        if q.capital {
+                                            Ok(Some(Category::CapitalShips))
+                                        } else {
+                                            cat_map_ref
+                                                .get(&q.equipment)
+                                                .cloned()
+                                                .unwrap_or_else(|| category_of(&this.definitions, &q.equipment, false))
+                                        }
+                                    }
+                                    Picked::Unpictured { equipment, capital, .. } => {
+                                        if *capital {
+                                            Ok(Some(Category::CapitalShips))
+                                        } else {
+                                            cat_map_ref
+                                                .get(equipment)
+                                                .cloned()
+                                                .unwrap_or_else(|| category_of(&this.definitions, equipment, false))
+                                        }
+                                    }
+                                    Picked::Unasked { why, .. } => Err(why.clone()),
+                                };
+                                let art = match picture {
+                                    Ok(Ok(Picture::Sprite(name))) => art::equipment(EquipmentIcon::Sprite(&name), short),
+                                    Ok(Ok(Picture::Path(path))) => art::equipment(EquipmentIcon::Path(&path), short),
+                                    Ok(Err(none)) => art::equipment(EquipmentIcon::Unresolved(&none), short),
+                                    Err(why) => match entry {
+                                        RecordedIcon::Sprite(name) if usable(name) => art::equipment(EquipmentIcon::Sprite(name), short),
+                                        RecordedIcon::Path(path) if usable(path) => art::equipment(EquipmentIcon::Path(path), short),
+                                        _ => art::equipment(EquipmentIcon::Unresolved(&why), short),
+                                    },
+                                };
+                                Design { name, art, category }
+                            }
+                        };
+                        let entry = Arc::new(ResolvedDesign::without_key(design));
+                        (variant, Some(query), fp_opt, entry, digest, token, slots)
+                    })
+                    .collect();
+                resolved.extend(built_missed);
             }
             // Batch-insert all newly resolved entries under ONE single write lock.
             let any_new = !extra_cats.is_empty()
@@ -1564,18 +1550,18 @@ impl Designs {
                         guard.name_cache.entry(k).or_insert(v);
                     }
                 }
-                for (variant, query_opt, fp_opt, entry, digest, _, _) in &resolved {
-                    if let Some(query) = query_opt {
+                for (variant, query_opt, fp_opt, entry, digest, _, _) in &mut resolved {
+                    if let Some(query) = query_opt.take() {
                         if guard.resolved.len() >= SHARED_RESOLVED_LIMIT {
                             guard.resolved.clear();
                         }
-                        guard.resolved.entry(query.clone()).or_insert_with(|| Arc::clone(entry));
+                        guard.resolved.entry(query).or_insert_with(|| Arc::clone(entry));
                     }
-                    if let Some(fp) = fp_opt {
+                    if let Some(fp) = *fp_opt {
                         if guard.fast_resolved.len() >= SHARED_RESOLVED_LIMIT {
                             guard.fast_resolved.clear();
                         }
-                        guard.fast_resolved.entry((*variant, *fp)).or_insert_with(|| (Arc::clone(entry), *digest));
+                        guard.fast_resolved.entry((*variant, fp)).or_insert_with(|| (Arc::clone(entry), *digest));
                     }
                 }
             }

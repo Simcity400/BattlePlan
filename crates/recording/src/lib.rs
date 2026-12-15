@@ -774,6 +774,172 @@ impl CarriedView {
             _ => Ok(()),
         }
     }
+
+    /// Parallel zero-copy unpack of packed chain rows (`width == 2`: rank u64 + packed bytes)
+    /// when the view is either `Planes` or a `Merged` view without field-level merge (`seeded`,
+    /// `Union`, `None`, or `Local`). Returns `Ok(None)` when the caller should fall back to
+    /// `for_each_row`.
+    pub fn par_map_packed_rows<T: Send, E: Send>(
+        &self,
+        reader: &Reader,
+        rank_col: usize,
+        bytes_col: usize,
+        f: impl Fn(Key, u64, &[u8]) -> Result<T, E> + Sync,
+    ) -> Result<Option<Vec<T>>, E> {
+        use rayon::prelude::*;
+        fn extract<'a>(rank_cell: &Cell<'_>, bytes_cell: &'a Cell<'_>) -> Option<(u64, &'a [u8])> {
+            let rank = match rank_cell {
+                Cell::Value(Scalar::Int(v)) => *v as u64,
+                Cell::Value(Scalar::Uint(v)) => *v,
+                _ => return None,
+            };
+            let bytes = match bytes_cell {
+                Cell::Value(Scalar::Bytes(b)) => b.as_ref(),
+                _ => return None,
+            };
+            Some((rank, bytes))
+        }
+        match &self.body {
+            CarriedViewBody::Planes { keys, alive: Some(alive), columns, width } if *width == 2 && columns.len() == 2 => {
+                let len = alive.len();
+                if len < 512 {
+                    return Ok(None);
+                }
+                let rank_plane = &columns[rank_col];
+                let bytes_plane = &columns[bytes_col];
+                let chunk_size = len.div_ceil(12).max(128);
+                let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
+                let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
+                    ranges
+                        .into_par_iter()
+                        .map(|range| {
+                            let mut out = Vec::new();
+                            for ordinal in range {
+                                if alive.state(ordinal) != crate::plane::VALUE {
+                                    continue;
+                                }
+                                let Some(key) = keys.key(ordinal) else { continue };
+                                let rc = rank_plane.cell(ordinal);
+                                let bc = bytes_plane.cell(ordinal);
+                                let Some((rank, bytes)) = extract(&rc, &bc) else { return Ok(None) };
+                                out.push(f(key, rank, bytes)?);
+                            }
+                            Ok(Some(out))
+                        })
+                        .collect()
+                });
+                let mut total = 0usize;
+                for part in &parts {
+                    match part {
+                        Ok(Some(v)) => total += v.len(),
+                        Ok(None) => return Ok(None),
+                        Err(_) => break,
+                    }
+                }
+                let mut out = Vec::with_capacity(total);
+                for part in parts {
+                    if let Some(v) = part? {
+                        out.extend(v);
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(out))
+            }
+            CarriedViewBody::Merged { prior, seeded, carry, keys, alive, columns, gone, width, .. }
+                if *width == 2
+                    && (*seeded || matches!(carry, Carry::Union | Carry::None | Carry::Local))
+                    && (alive.as_ref().map_or(0, |a| a.len()) + prior.len()) >= 512 =>
+            {
+                let mut out = Vec::new();
+                if let Some(alive) = alive
+                    && columns.len() == 2
+                {
+                    let len = alive.len();
+                    let rank_plane = &columns[rank_col];
+                    let bytes_plane = &columns[bytes_col];
+                    let chunk_size = len.div_ceil(12).max(128);
+                    let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
+                    let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
+                        ranges
+                            .into_par_iter()
+                            .map(|range| {
+                                let mut local = Vec::new();
+                                for ordinal in range {
+                                    if alive.state(ordinal) != crate::plane::VALUE {
+                                        continue;
+                                    }
+                                    let Some(key) = keys.key(ordinal) else { continue };
+                                    let rc = rank_plane.cell(ordinal);
+                                    let bc = bytes_plane.cell(ordinal);
+                                    let Some((rank, bytes)) = extract(&rc, &bc) else { return Ok(None) };
+                                    local.push(f(key, rank, bytes)?);
+                                }
+                                Ok(Some(local))
+                            })
+                            .collect()
+                    });
+                    for part in parts {
+                        if let Some(v) = part? {
+                            out.extend(v);
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                }
+                if *seeded || matches!(carry, Carry::Union) {
+                    let prior_items: Vec<(Key, &[Cell<'static>])> = prior
+                        .iter()
+                        .filter_map(|(&key, before)| {
+                            if let Some(alive) = alive
+                                && let Some(ord) = keys.ordinal(key)
+                                && alive.state(ord as usize) == crate::plane::VALUE
+                            {
+                                return None;
+                            }
+                            if *seeded
+                                && let Some((gk, gp)) = gone
+                                && let Some(ord) = gk.ordinal(key)
+                                && gp.state(ord as usize) == crate::plane::VALUE
+                            {
+                                return None;
+                            }
+                            Some((key, before.as_slice()))
+                        })
+                        .collect();
+                    if !prior_items.is_empty() {
+                        let chunk_size = prior_items.len().div_ceil(12).max(128);
+                        let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
+                            prior_items
+                                .par_chunks(chunk_size)
+                                .map(|chunk| {
+                                    let mut local = Vec::with_capacity(chunk.len());
+                                    for &(key, before) in chunk {
+                                        let (Some(rc), Some(bc)) = (before.get(rank_col), before.get(bytes_col)) else {
+                                            return Ok(None);
+                                        };
+                                        let Some((rank, bytes)) = extract(rc, bc) else { return Ok(None) };
+                                        local.push(f(key, rank, bytes)?);
+                                    }
+                                    Ok(Some(local))
+                                })
+                                .collect()
+                        });
+                        out.reserve(prior_items.len());
+                        for part in parts {
+                            if let Some(v) = part? {
+                                out.extend(v);
+                            } else {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+                Ok(Some(out))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

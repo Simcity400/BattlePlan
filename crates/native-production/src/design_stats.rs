@@ -508,22 +508,63 @@ impl DesignStats {
         }
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
 
-        let mut scratch = EncodeScratch::new(stat_count);
         let mut rows: Vec<((u8, u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len() + 1);
         rows.push(((0, 0, 0), RowKey::from(STAT_INDEX_ROW), vec![meta.index_cell.clone()]));
-        for (country_slot, variant, slot_row) in ordered {
-            let Some(country) = holders.country(country_slot) else { continue };
-            let cell = scratch.encode(
-                &definitions,
-                self.design_col,
-                slot_row,
-                &stats,
-                &self.lane_cols,
-                stats_refusal.as_deref(),
-                variant,
-                stat_count,
-            );
-            rows.push(((1, country_slot, variant), RowKey::new(format!("{}/{variant}", country.key.as_str())), vec![cell]));
+        let design_col = self.design_col;
+        let lane_cols = &self.lane_cols;
+        let stats_refusal_ref = stats_refusal.as_deref();
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        if ordered.len() >= 512 && workers > 1 {
+            let chunk_size = ordered.len().div_ceil(workers);
+            let parts: Vec<Vec<((u8, u32, u64), RowKey, Vec<Cell>)>> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for chunk in ordered.chunks(chunk_size) {
+                    handles.push(scope.spawn(move || {
+                        let mut scratch = EncodeScratch::new(stat_count);
+                        let mut key_buf = String::with_capacity(32);
+                        let mut local = Vec::with_capacity(chunk.len());
+                        for &(country_slot, variant, slot_row) in chunk {
+                            let Some(country) = holders.country(country_slot) else { continue };
+                            let cell = scratch.encode(
+                                &definitions,
+                                design_col,
+                                slot_row,
+                                &stats,
+                                lane_cols,
+                                stats_refusal_ref,
+                                variant,
+                                stat_count,
+                            );
+                            key_buf.clear();
+                            key_buf.push_str(country.key.as_str());
+                            key_buf.push('/');
+                            let _ = write!(key_buf, "{variant}");
+                            local.push(((1, country_slot, variant), RowKey::new(key_buf.as_str()), vec![cell]));
+                        }
+                        local
+                    }));
+                }
+                handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            });
+            for part in parts {
+                rows.extend(part);
+            }
+        } else {
+            let mut scratch = EncodeScratch::new(stat_count);
+            for (country_slot, variant, slot_row) in ordered {
+                let Some(country) = holders.country(country_slot) else { continue };
+                let cell = scratch.encode(
+                    &definitions,
+                    design_col,
+                    slot_row,
+                    &stats,
+                    lane_cols,
+                    stats_refusal_ref,
+                    variant,
+                    stat_count,
+                );
+                rows.push(((1, country_slot, variant), RowKey::new(format!("{}/{variant}", country.key.as_str())), vec![cell]));
+            }
         }
         self.shown.clear();
         self.shown.set_sorted(rows);
