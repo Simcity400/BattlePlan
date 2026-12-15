@@ -1198,6 +1198,7 @@ mod design_contract_tests {
         assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row, "the sub-unit's edit cost key rides its own trailing column");
         row.cost_modifier = Recorded::NotRecorded;
         assert_eq!(row.not_recorded_fields() & (1 << 2), 1 << 2, "a recording made before the column reads the key as not recorded");
+        row.cost_modifier = Recorded::Value(0x2a7);
         let adjuster = |attack, movement| SubunitAdjuster { attack, defence: -1, movement };
         row.adjusters = Recorded::Value(SubunitAdjusters { fixed: vec![adjuster(-10_000, 0); SubunitAdjusters::FIXED], terrain: vec![adjuster(5_000, -20_000), adjuster(0, 0)] });
         let delta = row.delta(None).unwrap().unwrap();
