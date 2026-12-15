@@ -207,6 +207,23 @@ class Pool(unittest.TestCase):
                     self.assertEqual([call.args[0] for call in command.call_args_list], ["list", "limits", "resume"])
 
 
+    def test_a_new_pool_deletes_the_stopped_sandboxes_of_the_pool_it_replaced(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            group = bt.pool_name(state, bt.SNAPSHOT)
+            (state / "pools.json").write_text('["old"]')
+            listed = [dict(id="gone", name="old", state="stopped"), dict(id="busy", name="old", state="running"),
+                      dict(id="other", name="someone-else", state="stopped"), dict(id="mine", name=group, state="stopped")]
+            with mock.patch.object(bt, "boat", return_value=(None, [])) as command:
+                bt.retire_old_pools(state, group, listed)
+                self.assertEqual([call.args for call in command.call_args_list], [("delete", "gone", "--yes")])
+            self.assertEqual(bt.json.loads((state / "pools.json").read_text()), [group, "old"])
+            with mock.patch.object(bt, "boat") as command:
+                bt.retire_old_pools(state, group, [listed[2], listed[3]])
+                command.assert_not_called()
+            self.assertEqual(bt.json.loads((state / "pools.json").read_text()), [group])
+
+
 class Room(unittest.TestCase):
     def test_the_shared_compile_cache_is_budgeted_from_the_machines_disk(self):
         gib = room.GIB

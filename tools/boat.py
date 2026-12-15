@@ -705,8 +705,9 @@ def select_vm(state, lane, size, passed, limit):
             continue
         with gate:
             _, events = boat("list", "--all")
-            machines = [vm for event in events for vm in event.get("sandboxes", ())
-                        if vm.get("name") == group and vm["type"] == size]
+            listed = [vm for event in events for vm in event.get("sandboxes", ())]
+            retire_old_pools(state, group, listed)
+            machines = [vm for vm in listed if vm.get("name") == group and vm["type"] == size]
             live = [vm for vm in machines if vm["state"] in USABLE - {"stopped"}]
             own = preferred.read_text() if preferred.exists() else None
             candidates = sorted((vm for vm in machines if vm["state"] in USABLE
@@ -755,6 +756,30 @@ def select_vm(state, lane, size, passed, limit):
                 say(f"Waiting for a {size} sandbox: all {limit} are busy")
         time.sleep(5)
     raise Failure("The Boat pool stayed busy for 30 minutes")
+
+
+def retire_old_pools(state, group, listed):
+    """Delete the stopped sandboxes of pools this state folder used before, so an image change strands none of them.
+
+    A retired pool's live sandboxes may still be finishing a job; the pool is kept on record until they stop and go."""
+    record = state / "pools.json"
+    pools = json.loads(record.read_text(encoding="utf-8")) if record.exists() else []
+    retired = set(pools) - {group}
+    remaining = set()
+    for vm in listed:
+        if vm.get("name") not in retired:
+            continue
+        if vm["state"] != "stopped":
+            remaining.add(vm["name"])
+            continue
+        try:
+            boat("delete", vm["id"], "--yes")
+        except Failure as error:
+            remaining.add(vm["name"])
+            say(f"Could not delete {vm['id']} from retired pool {vm['name']}: {str(error)[:300]}")
+    kept = [group, *sorted(remaining)]
+    if kept != pools:
+        write_json(record, kept)
 
 
 def sandbox_limit(common, size):
