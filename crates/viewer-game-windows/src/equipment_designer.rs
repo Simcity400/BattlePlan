@@ -43,6 +43,7 @@ use viewer_native_gui::native_text::{COLOR, ICON};
 
 pub mod edit;
 mod picker;
+mod roles;
 #[cfg(test)]
 mod tests;
 
@@ -324,6 +325,7 @@ struct EquipmentDesignData {
     build_cost: Option<i64>,
     build_resources: Option<Vec<RecordedResource>>,
     extra_warnings: Vec<String>,
+    licensed: bool,
     editing: Editing,
 }
 
@@ -1238,7 +1240,10 @@ fn made(
                 }
             }
         }
-        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), recorded_levels, edit, ..Editing::default() };
+        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), recorded_levels, recorded_flags: data.category_mask, edit, ..Editing::default() };
+        if let Some(role) = data.editing.edit.role.filter(|_| kind == DesignerKind::Tank && !data.licensed) {
+            data.category_mask = role;
+        }
         let inputs = EditInputs {
             frame: &frame,
             definition,
@@ -1300,6 +1305,11 @@ fn made(
 
     let xp_rules = defines::for_layers(layers).ok().and_then(|defines| content_reader_key_names::equipment::ModuleXpRules::load(&defines).ok());
     let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref() };
+    let fitted_names: Vec<String> = recorded_fit(&data.fitted_modules).into_values().collect();
+    let dropdown = roles::Dropdown {
+        data: &data,
+        roles: if kind == DesignerKind::Tank { roles::roles(data.editing.recorded_flags, &archetype_key, equipment, &equipment_db, &fitted_names) } else { Vec::new() },
+    };
     let window_name = kind.window_name();
     let cache_key = WindowCacheKey {
         source_id: request.source_id.clone(),
@@ -1581,6 +1591,7 @@ fn made(
                 localisation,
                 instance,
                 MainWindowContext {
+                    dropdown: &dropdown,
                     picking: &picking,
                     data: &data,
                     resource_db: &resource_db,
@@ -1599,6 +1610,7 @@ fn made(
                 resources,
                 localisation,
                 SubWindowContext {
+                    dropdown: &dropdown,
                     picking: &picking,
                     data: &data,
                     equipment_db: &equipment_db,
@@ -2043,6 +2055,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         build_cost,
         build_resources,
         extra_warnings,
+        licensed: definition.origin_link != 0,
         editing: Editing::default(),
     }
 }
@@ -2412,6 +2425,7 @@ fn element_name(element: &Element) -> &str {
 }
 
 struct MainWindowContext<'a> {
+    dropdown: &'a roles::Dropdown<'a>,
     picking: &'a picker::Picking<'a>,
     data: &'a EquipmentDesignData,
     resource_db: &'a ResourceDatabase,
@@ -2428,6 +2442,7 @@ fn configure_main_window(
     tooltips: &mut BTreeMap<String, GameWindowTooltip>,
 ) {
     let MainWindowContext {
+        dropdown,
         picking,
         data,
         resource_db,
@@ -2704,6 +2719,7 @@ fn configure_main_window(
                     }
                 }
                 disable_by_name(instance, root, "dropdown_tank_roles/expand_button");
+                dropdown.configure(root, instance);
 
                 if let Some(preview_box) = find_direct(root, "border_container") {
                     tooltips.insert(
@@ -2908,6 +2924,7 @@ fn configure_main_window(
 }
 
 struct SubWindowContext<'a> {
+    dropdown: &'a roles::Dropdown<'a>,
     picking: &'a picker::Picking<'a>,
     data: &'a EquipmentDesignData,
     equipment_db: &'a Database,
@@ -2932,6 +2949,7 @@ fn compose_sub_windows(
     ctx: SubWindowContext<'_>,
 ) -> Result<(), GameWindowError> {
     let SubWindowContext {
+        dropdown,
         picking,
         data,
         equipment_db,
@@ -2992,6 +3010,7 @@ fn compose_sub_windows(
             }
         }
         picking.compose(plan, main_layout, root, guis, resources, localisation)?;
+        dropdown.compose(plan, main_layout, root, guis, resources, localisation)?;
 
         let stat_root = guis.template(b"stat_entry").ok_or_else(|| {
             GameWindowError::refused(
@@ -3783,6 +3802,7 @@ struct Editing {
     edit: edit::Edit,
     recorded: BTreeMap<String, String>,
     recorded_levels: BTreeMap<String, u8>,
+    recorded_flags: u64,
     steps: BTreeMap<String, (Option<String>, Result<String, String>)>,
     unlocked: Option<Result<Vec<String>, String>>,
     refused: Option<String>,
@@ -3953,9 +3973,10 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditIn
         max_resources: usize::try_from(max_resources).unwrap_or(0),
     })?;
     let stats = composed.stats;
+    let sub_unit = matches!(data.kind, DesignerKind::Tank | DesignerKind::Plane);
     data.stats = RecordedStats::Available {
         values: VariantStatsRow::LANE_STATS.map(|index| Some(stats[index as usize])),
-        residuals: stats.iter().copied().enumerate().collect(),
+        residuals: if sub_unit { BTreeMap::new() } else { stats.iter().copied().enumerate().collect() },
     };
     data.build_cost = Some(stats[content_reader_script::equipment_stats::BUILD_COST_IC_STAT]);
     let token = |name: &str| lexical.iter().find(|row| c_string(&row.literal).eq_ignore_ascii_case(name.as_bytes())).map(|row| row.token);
@@ -3987,6 +4008,7 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditIn
         }
     }
     if matches!(data.kind, DesignerKind::Tank | DesignerKind::Plane) {
+        let definition = &VariantDefinitionRow { classifier_flags: data.category_mask, ..definition.clone() };
         let mut edited = state.clone();
         edited.stat_cache = stats.iter().enumerate().map(|(index, &value)| game_base::equipment::VariantStatEntry { index: index as u32, value }).collect();
         edited.mission_stats.clear();

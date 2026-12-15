@@ -12,6 +12,10 @@ pub struct Edit {
     pub pick: Option<Pick>,
     #[serde(default, rename = "l", skip_serializing_if = "BTreeMap::is_empty")]
     pub levels: BTreeMap<String, u8>,
+    #[serde(default, rename = "r", skip_serializing_if = "Option::is_none")]
+    pub role: Option<u64>,
+    #[serde(default, rename = "o", skip_serializing_if = "std::ops::Not::not")]
+    pub roles_open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,7 +39,15 @@ impl Edit {
     }
 
     pub fn edited(&self) -> bool {
-        !self.fit.is_empty() || !self.levels.is_empty()
+        !self.fit.is_empty() || !self.levels.is_empty() || self.role.is_some()
+    }
+
+    pub fn toggling_roles(&self) -> Self {
+        Self { roles_open: !self.roles_open, pick: None, ..self.clone() }
+    }
+
+    pub fn choosing_role(&self, mask: u64, recorded: u64) -> Self {
+        Self { role: (mask != recorded).then_some(mask), roles_open: false, pick: None, ..self.clone() }
     }
 
     pub fn leveled(&self, upgrade: &str, level: u8, recorded: Option<u8>) -> Self {
@@ -56,7 +68,7 @@ impl Edit {
     }
 
     pub fn opening(&self, slot: &str) -> Self {
-        Self { pick: Some(Pick { slot: slot.to_owned(), category: None }), ..self.clone() }
+        Self { pick: Some(Pick { slot: slot.to_owned(), category: None }), roles_open: false, ..self.clone() }
     }
 
     pub fn browsing(&self, category: Option<&str>) -> Self {
@@ -75,7 +87,7 @@ impl Edit {
         } else {
             fit.insert(slot.to_owned(), module.map(str::to_owned));
         }
-        Self { fit, pick: None, levels: self.levels.clone() }
+        Self { fit, pick: None, roles_open: false, ..self.clone() }
     }
 }
 
