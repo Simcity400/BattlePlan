@@ -492,7 +492,7 @@ impl HourTables {
         for decl in self.declared.drain(..) {
             let index = decl.table.index();
             if !kept.contains(&index) {
-                mirrors.remove(index);
+                mirrors.drop_table(index);
             }
         }
         self.interest.clear();

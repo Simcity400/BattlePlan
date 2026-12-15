@@ -1202,6 +1202,13 @@ impl Mirrors {
         self.tables
             .get_mut(table)
             .and_then(Option::take)
+            .map(|prev| Box::new(Arc::try_unwrap(prev).unwrap_or_else(|shared| (*shared).clone())))
+    }
+
+    pub fn drop_table(&mut self, table: usize) -> Option<Box<Mirror>> {
+        self.tables
+            .get_mut(table)
+            .and_then(Option::take)
             .and_then(|prev| Arc::try_unwrap(prev).ok().map(Box::new))
     }
 

@@ -1796,7 +1796,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 self.views.settled();
                 if let Some(mirrors) = self.mirrors.as_mut().and_then(Arc::get_mut) {
                     for table in self.declared.keys().filter(|table| !declared.contains_key(table)) {
-                        if let Some(old) = mirrors.remove(*table) {
+                        if let Some(old) = mirrors.drop_table(*table) {
                             self.worker.drop_later(old);
                         }
                     }

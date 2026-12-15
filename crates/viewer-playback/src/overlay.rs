@@ -1371,7 +1371,7 @@ impl Maker {
             perspective: want.perspective.clone(),
             vision: Arc::as_ptr(&want.vision) as usize,
             engaged: want.engaged.as_deref().is_some_and(|index| index.covers(rows.branch, rows.hour)),
-            left_out: self.left_out,
+            left_out: effective_left_out,
             labels: want.labels,
             need: want.ask.need(&self.content.counters.defines),
             raids: want.lay_ins.raids.as_ref().map(|icons| Arc::as_ptr(&**icons) as usize),
