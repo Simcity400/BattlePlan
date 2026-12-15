@@ -7,14 +7,14 @@ use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{Cadence, Descriptor, Grouping, Instance, NAME, NAME_NOTE, Names, PAINT, Shape, Shown, State, handover};
-use game_model::diplomacy::{PACT_TOKENS, canonical_pact_kind, normalize_pact, pact_kind_words, relation_title_key};
+use game_model::diplomacy::{PACT_TOKENS, canonical_pact_kind, normalize_pact, pact_kind_words, relation_title_key, shown_title_key};
 use replay_data::rows::TableId;
 use widget_data::TextValue;
 use widget_data::model::{Cell, Column, Paint, RowKey};
 
 pub static PACTS: Descriptor = Descriptor {
     name: "diplomacy.pacts",
-    version: 2,
+    version: 3,
     title: "Diplomatic agreements",
     shape: Shape::History,
     key: "Normalized agreement key (first_slot << 48 | second_slot << 32 | kind_token) with lane (first_slot << 32 | second_slot) for active agreements between distinct held country slots; offer relations are merged into their access kind with endpoints reversed, mutual non-aggression pacts are canonicalized by slot order, and relations shown in other views are excluded; a run's id holds the agreement's start hour (0 where not written) in its low 32 bits and, where the game dates an end later than the start, that end hour in its high 32 bits, so a changed end date is a new run",
@@ -27,7 +27,7 @@ pub static PACTS: Descriptor = Descriptor {
 
 pub static PACT_KINDS: Descriptor = Descriptor {
     name: "diplomacy.pact-kinds",
-    version: 2,
+    version: 3,
     title: "Diplomatic agreement kinds",
     shape: Shape::Table,
     key: "#{token} for each standard diplomatic agreement kind and any additional canonical relation token active in RelationTuples at the hour",
@@ -449,7 +449,10 @@ impl PactKinds {
         let spelling = if PACT_TOKENS.contains(&kind) { Ok(None) } else { self.lexicon.spelling(tokens, kind) };
         match spelling.map(|spelling| relation_title_key(kind, spelling.unwrap_or(""))) {
             Ok(Ok(key)) => match pact_kind_words(kind) {
-                Some(own) => self.names.grouping(key, Some(own)),
+                Some(own) => {
+                    let titled = shown_title_key(kind).filter(|shown| !matches!(self.names.format(key, &[]), Ok(Some(_))) && matches!(self.names.format(shown, &[]), Ok(Some(_))));
+                    self.names.grouping(titled.unwrap_or(key), Some(own))
+                }
                 None => Grouping { name: self.names.text(key), note: TextValue::NotApplicable(reason(NO_NAME_TO_NOTE)) },
             },
             Ok(Err(why)) | Err(why) => refused(&why),
@@ -643,6 +646,7 @@ mod tests {
         let mut names = Names::default();
         names.insert("DIPLOMACY_NONAGGRESSIONPACT", "Non-Aggression Pact");
         names.insert("DIPLOMACY_GUARANTEE_TITLE", "Guarantee");
+        names.insert(game_model::diplomacy::MARKET_ACCESS_TITLE, "Market Access");
         names.insert("DIPLOMACY_MILACC", "Military Access");
         let facts = Facts { names: Arc::new(names), ..Facts::default() };
         let campaign = make_campaign!(facts, 2, vec![(0, 0, 1)], |s, h| {
@@ -673,6 +677,7 @@ mod tests {
 
         assert_eq!(name_at(&states[&0], NON_AGGRESSION_PACT).text().map(|t| t.as_str()), Some("Non-Aggression Pact"));
         assert_eq!(name_at(&states[&0], GUARANTEE).text().map(|t| t.as_str()), Some("Guarantee"));
+        assert_eq!(name_at(&states[&0], game_model::diplomacy::MARKET_ACCESS_RIGHTS).text().map(|t| t.as_str()), Some("Market Access"), "market access, whose own title key the game leaves without text, takes the game's Market Access title");
         let note_at = |state: &State, token: u32| {
             let row = state.table.position(&RowKey::new(format!("#{token}"))).unwrap();
             state.table.cell(row, state.table.column(dataset::NAME_NOTE.key).unwrap()).text().cloned().unwrap()

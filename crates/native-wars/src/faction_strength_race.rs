@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dataset::rows::reason;
 use dataset::{NAME, State};
 use views::series::{KEY, Labels};
-use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
+use views::{Beside, Choices, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, Unset, View};
 use widget_models::bars::{BarsBuilder, BarsModel, Who};
 use widget_data::model::{Cell, Column, Table, Valid};
 use widget_data::{Direction, Format, Value};
@@ -42,7 +42,16 @@ pub const RULE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled"), ("owned", "Owned")], default: "controlled" },
 };
 
-pub const OPTIONS: &[OptionSpec] = &[MEASURE, COUNT, TERRITORY_MEASURE, RULE];
+pub static FACTION_CHOICES: Choices = Choices { dataset: &FACTION_NAMES, key: crate::factions::FACTION.key, label: "name", art: None, group: None, choose: "Choose Factions", find: "Find A Faction", every: None, unset: Unset::Every };
+
+pub const FACTIONS: OptionSpec = OptionSpec { name: "factions", label: "Factions", kind: OptionKind::Rows(&FACTION_CHOICES) };
+
+pub const OPTIONS: &[OptionSpec] = &[FACTIONS, MEASURE, COUNT, TERRITORY_MEASURE, RULE];
+
+pub fn chosen_factions(options: &Options) -> Option<std::collections::BTreeSet<u64>> {
+    let keys = options.rows(FACTIONS.name);
+    (!keys.is_empty()).then(|| keys.iter().filter_map(|key| key.strip_prefix("faction#").and_then(|id| id.parse().ok())).collect())
+}
 
 pub const READS: &[Read] = &[
     Read {
@@ -77,12 +86,16 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let key_col = table.column(KEY).ok_or("wars.faction-strength holds no series key column").map_err(views::not_recorded)?;
     let val_col = table.column(FACTORIES.key).ok_or("wars.faction-strength holds no value column").map_err(views::not_recorded)?;
     let names = faction_labels(beside);
+    let picked = chosen_factions(options);
     let shown = chosen(options);
     let mut b = BarsBuilder::race(hour, shown.label, Format::Integer);
     b.unit(shown.unit).sorted(Direction::Descending).ranked();
     let mut drawn: Vec<Value> = Vec::with_capacity(table.len());
     for row in table.rows() {
         let Some(faction_id) = row.cells[key_col].int().map(|k| k as u64) else { continue };
+        if picked.as_ref().is_some_and(|picked| !picked.contains(&faction_id)) {
+            continue;
+        }
         let (name, _, _) = names.who(faction_id);
         let paint = widget_data::series::faction_paint(faction_id);
         let value = match &row.cells[val_col] {
@@ -137,7 +150,7 @@ mod tests {
         let registration = Registration::Stream(&crate::faction_strength::DATASET);
         let read = dataset_fixtures::series(&campaign(ORDINARY), registration, &defaults(registration));
 
-        let at_hour = |h: i32| {
+        let at_hour_with = |h: i32, options: &Options| {
             let mut held = BTreeMap::new();
             if let Some(dark) = read.dark(h) {
                 held.insert(RECORDED, Held::Dark(dark.clone()));
@@ -154,8 +167,12 @@ mod tests {
             let raw = series_state(&FACTION_STRENGTH, &held);
             let labeled = label_state(&raw, &beside);
             let pop = dataset::rows::population(&labeled);
-            project(&RACE.options(Vec::new()).unwrap(), &labeled, &pop, &beside, h)
+            project(options, &labeled, &pop, &beside, h)
         };
+        let at_hour = |h: i32| at_hour_with(h, &RACE.options(Vec::new()).unwrap());
+        let one = RACE.options([(FACTIONS.name.to_owned(), views::OptionValue::Rows(vec![Arc::from(format!("faction#{EMBER}"))]))]).unwrap();
+        let picked: Vec<String> = at_hour_with(10, &one).unwrap().rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
+        assert_eq!(picked, [EMBER.to_string()], "a chosen faction is the only one raced");
 
         let m10 = at_hour(10).unwrap();
         let keys: Vec<&str> = m10.rows.rows().iter().map(|r| r.key.as_str()).collect();

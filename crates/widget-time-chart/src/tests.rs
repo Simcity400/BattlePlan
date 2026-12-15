@@ -742,6 +742,23 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
     let shown = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap().summary(most);
     assert!(shown.len() <= most && shown.iter().any(|r| r.label == format!("C{}", most + 3)), "the followed series stays on a crowded card, never cut by its cap: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
+
+    for layers in [most + 2, most - 1] {
+        let mut b = TimeChartBuilder::stacked(H1936, H1936 + 20, "Tension", Format::Integer);
+        b.step();
+        for i in 0..layers {
+            b.line(&format!("k{i}"), who(&format!("K{i}"), u8::try_from(i).unwrap())).readings([(H1936, known(i64::try_from(i).unwrap() + 1))]);
+        }
+        b.fact("Uncapped sum", Format::Integer, [(H1936, known(999))]);
+        b.follow("k0");
+        let m = b.build().unwrap().into_model();
+        let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
+        let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap();
+        let summed = values(&tip);
+        assert_eq!(summed.get(1), Some(&("Uncapped sum".to_owned(), figure("999"))), "a fact about the whole chart sits beside the total, so a crowded hover never folds it away: {summed:?}");
+        let shown = tip.summary(most);
+        assert!(shown.iter().any(|r| r.label == "K0") && shown.iter().any(|r| r.label == "Uncapped sum"), "with {layers} layers the followed layer stays on the card beside the total and the chart's facts: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
+    }
 }
 
 #[test]
@@ -1760,6 +1777,21 @@ fn a_folded_legend_keeps_to_its_one_line_band_even_when_its_first_name_is_long()
     let (rect, entries, _) = d.layout.legend.as_ref().unwrap();
     let rows = widget_core::paint::legend_rows(entries, rect.width(), None, &cx);
     assert_eq!(rows.len(), 1, "a short chart's legend has one line, so what it shows fits one line: {rows:?}");
+}
+
+#[test]
+fn a_keyed_stack_still_marks_each_flagged_layer_at_its_end() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Share Of World Tension", Format::Integer);
+    b.legend(true);
+    b.line("GER", who("German Reich", 0).art(flag("GER"))).readings([(H1936, known(60)), (H1936 + 100, known(64))]);
+    b.line("ITA", who("Greater Italy", 1).art(flag("ITA"))).readings([(H1936, known(10)), (H1936 + 100, known(12))]);
+    b.line("other", who("Other", 2)).readings([(H1936, known(1)), (H1936 + 100, known(1))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 1200.0, 420.0);
+    assert!(d.layout.legend.is_some(), "the legend names the layers");
+    let ends: Vec<(&str, bool, bool, bool)> = d.layout.labels.iter().map(|e| (e.key.as_str(), e.value_only, e.art.is_some(), e.name.is_some())).collect();
+    assert_eq!(ends, [("GER", false, true, false), ("ITA", false, true, false), ("other", false, false, true)], "a wide stack's end labels keep each layer's flag beside its figure, as a narrow one does, and a layer with no flag keeps its name");
 }
 
 #[test]
@@ -3529,12 +3561,14 @@ fn a_stacked_hover_over_a_summarised_column_says_its_summary_and_a_layer_with_no
 
     let mut r = TimeChartBuilder::stacked(at, at, "Line Battalions", Format::Integer);
     r.line("inf", who("Infantry Battalions", 0)).reading(at, known(20));
+    r.fact("Uncapped sum", Format::Integer, [(at, known(31))]);
     let arrived = hovered.read(at, Ok(r.build().unwrap().into_model()));
     let d = draw(&kit, &m, None, &arrived, 800.0, 320.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
     let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
     assert!(matches!(row("Mobile Battalions").value, TipValue::NotApplicable) && row("Mobile Battalions").hour.is_none(), "a layer the hour's read does not hold has nothing then, with no stray date: {tip:?}");
     assert_eq!(row(crate::family::TOTAL).value, TipValue::Figure("20".into()), "and the total is the read's own sum: {tip:?}");
+    assert_eq!(row("Uncapped sum").value, TipValue::Figure("31".into()), "a fact about the whole chart comes from the hour's read too, where the summarised chart holds none: {tip:?}");
 }
 
 #[test]
