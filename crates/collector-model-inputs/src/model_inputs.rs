@@ -502,6 +502,7 @@ impl Captured {
                     amount: need.amount,
                 })),
             }),
+            cost_modifier: Recorded::Value(row.cost_modifier),
         })
     }
     fn local_table(&self) -> TableView {

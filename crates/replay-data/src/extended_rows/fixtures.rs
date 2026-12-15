@@ -1123,6 +1123,7 @@ impl Fixture for SubunitDesignRow {
                 fill_weights: Vec::sample(tick + 1),
             },
             listing: Recorded::Value(SubunitListing::sample(tick)),
+            cost_modifier: Recorded::Value(tick as u32),
         }
     }
 }
