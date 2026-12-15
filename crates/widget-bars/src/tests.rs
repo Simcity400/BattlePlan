@@ -688,6 +688,10 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     });
     let l = layout_of(&kit, &counted, None, 640.0, 300.0);
     assert_eq!((reach(&l, 0), reach(&l, 1)), (132.0, 65.0), "as counts each bar is as long as its total");
+    let total = |l: &BarsLayout| l.visible[0].marks.iter().find_map(|m| match m { Mark::Text { axis, origin, text, .. } if glyph_string(text) == "132" => Some((*axis, origin.from.x)), _ => None });
+    assert!(matches!(total(&l), Some((None, _))), "a tile keeps each total in its column at the right: {:?}", total(&l));
+    let open = Bars::layout(&counted, None, &BarsState { expanded: true, ..BarsState::default() }, canvas(&kit, 1600.0, 300.0), &kit.cx());
+    assert_eq!(total(&open), Some((Some(0), 132.0)), "expanded, each total rides its bar's tip instead of sitting a plate's width from a short bar");
     assert!(!texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "labels on bars are off");
     assert_eq!(crate::layout::foot(&counted).scope.map(|s| s.text()).as_deref(), Some("Battalions"), "counts without a whole name their unit in the foot");
     let shared = model(&|b| {

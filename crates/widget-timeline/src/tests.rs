@@ -421,6 +421,9 @@ fn an_expanded_timeline_opens_its_shut_groups_where_they_fit_and_a_group_shut_th
     assert_eq!(lines(&expanded, 300.0), 5, "expanded with room, the group opens to show its lanes");
     let opened = draw_with(&kit, &cx, &shut, None, &expanded, Rect::new(0.0, 0.0, 640.0, 300.0)).layout;
     assert!(opened.every, "the layout says it opened every group, so a click shuts one there");
+    let wide = draw_with(&kit, &cx, &shut, None, &expanded, Rect::new(0.0, 0.0, 1600.0, 300.0)).layout;
+    let label = wide.geo.label.1 - wide.geo.label.0;
+    assert!(wide.natural.stretches && wide.natural.width.is_some_and(|w| w >= label + label && w < 1600.0), "its natural width keeps a lane at least as wide as its names, so growing it never squeezes its runs into a sliver, and it still spans its plate: {:?} for {label}", wide.natural);
     assert_eq!(lines(&TimelineState { shut: vec![RowKey::from("axis")], ..expanded.clone() }, 300.0), 3, "a group shut while expanded stays shut there");
     assert_eq!(lines(&TimelineState { flipped: vec![RowKey::from("axis")], ..TimelineState::default() }, 300.0), 5, "the tile's own choice is kept apart from the expanded one");
     assert_eq!(lines(&expanded, 90.0), 3, "expanded without room for its lanes, the group keeps the tile's choice rather than scroll");

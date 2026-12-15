@@ -538,6 +538,11 @@ fn two_panes_sit_side_by_side_only_with_their_headings_whole_and_otherwise_stack
             }
         }
         assert!(beside && stacked, "at {scale}x the panes both stack and sit side by side somewhere between 200 and 700");
+        let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+        let wide = draw(&kit, &model, None, &TableState::default(), body(1600.0 * scale, 800.0 * scale)).layout;
+        let open = draw(&kit, &model, None, &opened, body(1600.0 * scale, 800.0 * scale)).layout;
+        assert!(!wide.stacked && open.stacked, "at {scale}x an expanded table stacks its panes even where they fit side by side, so its sides grow down a tall plate rather than holding it to their combined width");
+        assert!(open.natural.width.is_some_and(|w| w * 1.5 < wide.natural.width.unwrap_or(0.0)), "and its natural width is one pane's: {:?} against {:?}", open.natural.width, wide.natural.width);
     }
 }
 
@@ -5691,6 +5696,17 @@ fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag()
         let hit = panel.pick(event.bounds.centre()).map(|hit| hit.target);
         assert_eq!(hit, Some(widget_core::Target::Body(TableTarget::Row(RowKey::from("war")))), "{look:?}: the accessible row targets the event below the year heading");
     }
+    let mut t = TableBuilder::log(hour, None);
+    t.feed(widget_models::table::Feed::Day);
+    let title = t.who(widget_models::table::feed::TITLE, "Event").id();
+    let actor = t.who(widget_models::table::feed::ACTOR, "Country").id();
+    let targets = t.flags(widget_models::table::feed::TARGETS, "Countries").id();
+    let kind = t.text(widget_models::table::feed::KIND, "Kind").id();
+    t.row("peace").hour(hour).who(title, Who::named("Peace: Tannu Tuva And 12 Countries")).who(actor, failed("TAN")).flags(targets, (0..12).map(|k| failed(&format!("C{k:02}"))).collect()).label(kind, "War Declared");
+    let m = t.build().unwrap().into_model();
+    let arts = |w: f32| draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout.placed.iter().flat_map(|p| &p.marks).filter(|(_, mk)| matches!(mk, crate::layout::Mark::Art { .. })).count();
+    assert_eq!(arts(1800.0), 13, "a wide feed draws every country a peace names while the row has the room, rather than folding them to +N");
+    assert!(arts(560.0) < 13, "a narrower one folds the rest into +N");
 }
 
 

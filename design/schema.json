@@ -311,8 +311,6 @@
    "growListRatio",
    "growChartRatio",
    "growStepRatio",
-   "growShortRatio",
-   "growLiftRatio",
    "relayoutCount",
    "plotLeast",
    "timePlotLeast",

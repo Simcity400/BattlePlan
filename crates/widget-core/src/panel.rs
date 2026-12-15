@@ -583,19 +583,8 @@ impl<F: Family> Panel<F> {
         self.plate.is_some() || self.frame.pane
     }
 
-    fn centred(&self, body: Rect, foot: f32, cx: &Ctx<'_>) -> Rect {
-        let frame = &cx.styles.frame;
-        let Some(height) = self.natural.filter(|natural| self.plate.is_some() && !self.frame.pane && self.reserve().is_none() && !natural.grows).and_then(|natural| natural.height) else { return body };
-        let spare = body.height() - height - foot;
-        if height + foot >= body.height() * frame.grow_short_ratio || spare <= 0.0 {
-            return body;
-        }
-        let lift = (spare * frame.grow_lift_ratio).floor();
-        Rect::new(body.x0, body.y0 + lift, body.x1, body.y1 + lift)
-    }
-
     fn held_body(&self, body: Rect) -> Rect {
-        self.natural.filter(|_| self.expanded()).map_or(body, |natural| natural.held(body))
+        self.natural.filter(|_| self.expanded() && !self.frame.pane).map_or(body, |natural| natural.held(body))
     }
 
     fn reserve(&self) -> Option<(crate::natural::Reserve, crate::natural::Pane)> {
@@ -985,7 +974,7 @@ impl<F: Family> Panel<F> {
         if self.regrow(split, cx) {
             self.ensure_zoom(cx);
         }
-        let body = self.centred(self.held_body(split), foot_h, cx);
+        let body = self.held_body(split);
         self.whole = Some(whole);
         self.band = band;
         let laid = self.fitted(shows, body, cx);
@@ -1128,7 +1117,7 @@ impl<F: Family> Panel<F> {
             self.out.retain_targets(|k| live.contains(k));
         }
         let column = self.column(cx);
-        if self.fault.is_none() && self.relaying < cx.styles.frame.relayout_count && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.centred(self.held_body(split), foot_h, cx) != body || self.regrow(split, cx)) {
+        if self.fault.is_none() && self.relaying < cx.styles.frame.relayout_count && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.held_body(split) != body || self.regrow(split, cx)) {
             self.dirty = true;
             self.relaying += 1;
             let rebuilt = self.rebuild(cx, fades);

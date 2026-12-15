@@ -549,6 +549,7 @@ pub struct Geo {
     pub gap: f32,
     pub names: FlagSet,
     pub held: f32,
+    pub tips: bool,
     pub forms: Vec<(Format, widget_core::format::Shared)>,
 }
 
@@ -2062,6 +2063,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     }
     g.names = FlagSet::all(cx.names && flag_least <= g.name_w);
     g.forms = column_forms(t, cols, rows, g.short);
+    g.tips = !reading;
     g
 }
 
@@ -2464,6 +2466,7 @@ fn place(
             r.areas.push((BarTarget::Row(key.clone()), band));
             let wn = whole.amount().filter(|w| *w > 0.0);
             let nothing = !wf.look.is_missing() && wn.is_none();
+            let mut tip = None;
             if wf.look.is_missing() || facts.withheld.is_some() || facts.unsplit.is_some() {
                 let signed = !wf.look.is_missing();
                 let words = match facts.withheld.as_ref().or(facts.unsplit.as_ref()) {
@@ -2499,6 +2502,7 @@ fn place(
                 }).unwrap_or((None, None));
                 let len_now = if spec.counts { wn.unwrap_or(0.0) } else { 1.0 };
                 let len_next = if spec.counts { next_whole.filter(|_| next_parts.is_some()).unwrap_or(len_now) } else { 1.0 };
+                tip = (spec.counts && g.tips).then_some(Tween::new(len_now as f32, len_next as f32));
                 let ends: Option<Vec<Piece>> = next_parts.map(|parts| parts.iter().map(|p| piece(p, p.share.as_ref().and_then(Share::fraction))).collect());
                 let (spans, end, unread) = spans(&pieces, len_now, ends.as_deref().map(|e| (e, len_next)), f64::from(a.data(st.min_bar + st.segment_gap)));
                 let rest = (unread || whole.value().reason().is_some()) && (end.0 < len_now || end.1 < len_next);
@@ -2587,8 +2591,17 @@ fn place(
                 (true, false) => {
                     let drawn = g.figure(whole.value(), whole.format()).drawn;
                     let shaped = cx.shape(&drawn, st.share_total_font, Some(g.readout_w.max(0.0)));
-                    let (w, x1) = (shaped.width, g.readout_x + g.readout_w);
-                    r.text(None, Tween::from((x1 - w).round()), shaped, if wf.look.is_missing() { cx.ink(st.missing_ink) } else { ink }, (x1 - w, x1));
+                    let total_ink = if wf.look.is_missing() { cx.ink(st.missing_ink) } else { ink };
+                    match tip {
+                        Some(end) => {
+                            let (w, x0) = (shaped.width, axes[0].px(end.from) + st.name_gap);
+                            r.text(Some(0), end, widget_core::ctx::shifted(shaped, st.name_gap), total_ink, (x0, x0 + w));
+                        }
+                        None => {
+                            let (w, x1) = (shaped.width, g.readout_x + g.readout_w);
+                            r.text(None, Tween::from((x1 - w).round()), shaped, total_ink, (x1 - w, x1));
+                        }
+                    }
                 }
                 (false, _) => {}
             }

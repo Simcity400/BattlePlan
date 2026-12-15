@@ -302,24 +302,33 @@ pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usiz
     }
 }
 
-fn targets_width(m: &Moment<'_>, wide: bool, cx: &Ctx<'_>) -> f32 {
+fn target_cap(m: &Moment<'_>, wide: bool, room: f32, cx: &Ctx<'_>) -> usize {
+    let st = &cx.styles.table;
+    if !wide {
+        return (st.feed_target_narrow_count as usize).max(1);
+    }
+    let arrow = cx.text.width(crate::cells::ARROW, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
+    let fits = ((room - st.feed_part_gap - arrow + st.flags_gap) / (st.flag_w + st.flags_gap)).floor().max(0.0) as usize;
+    let cap = fits.max(st.feed_target_wide_count as usize).max(1);
+    if cap >= m.targets.len() { cap } else { (fits.saturating_sub(1)).max(st.feed_target_wide_count as usize).max(1) }
+}
+
+fn targets_width(m: &Moment<'_>, cap: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     if m.targets.is_empty() {
         return 0.0;
     }
-    let cap = (if wide { st.feed_target_wide_count } else { st.feed_target_narrow_count } as usize).max(1);
     let shown = m.targets.len().min(cap);
     let arrow = cx.text.width(crate::cells::ARROW, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
     let more = if m.targets.len() > cap { cx.text.width(&format!("+{}", m.targets.len() - (cap - 1)), &cx.ty(TypeRole::Label)) } else { 0.0 };
     st.feed_part_gap + arrow + shown as f32 * (st.flag_w + st.flags_gap) - st.flags_gap + more
 }
 
-fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, top: f32, height: f32, wide: bool) {
+fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, top: f32, height: f32, cap: usize) {
     let st = &pen.cx.styles.table;
     if m.targets.is_empty() {
         return;
     }
-    let cap = (if wide { st.feed_target_wide_count } else { st.feed_target_narrow_count } as usize).max(1);
     let shown = if m.targets.len() > cap { cap - 1 } else { m.targets.len() };
     let more = m.targets.len() - shown;
     let arrow = pen.cx.shape(crate::cells::ARROW, TypeRole::Label, None);
@@ -403,7 +412,8 @@ fn day_row(m: &Moment<'_>, band: Rect, (first, cued, acts): (bool, bool, bool), 
         pen.text(right, top, h, t, cx.ink(st.tertiary_ink));
         right -= st.feed_part_gap;
     }
-    let after = if m.war() { targets_width(m, size == Size::Wide, cx) } else { 0.0 };
+    let cap = if m.war() { target_cap(m, size == Size::Wide, right - x - cx.text.width(&words(&m.title()), &cx.ty(st.name_font)), cx) } else { 0 };
+    let after = if m.war() { targets_width(m, cap, cx) } else { 0.0 };
     right -= after;
     if size == Size::Wide && m.chosen.is_some() {
         let col = (band.width() * st.feed_chosen_ratio).round();
@@ -421,7 +431,7 @@ fn day_row(m: &Moment<'_>, band: Rect, (first, cued, acts): (bool, bool, bool), 
     }
     let end = title_marks(pen, m, x, (right - x).max(0.0), top, h);
     if m.war() {
-        targets(pen, m, end, top, h, size == Size::Wide);
+        targets(pen, m, end, top, h, cap);
     }
 }
 

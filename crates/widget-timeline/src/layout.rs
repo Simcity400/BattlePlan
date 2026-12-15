@@ -862,7 +862,11 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let (mut lines, vis, extent, places, geo) = opened.unwrap_or_else(|| laid(false));
     let extent = if geo.inline && !geo.compact { inline_groups(model, &mut lines, cx) } else { extent };
     let frame = &cx.styles.frame;
-    let natural = widget_core::natural::Natural::tall(geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
+    let tall = geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1);
+    let label = geo.label.1 - geo.label.0;
+    let outcome = geo.outcome.map_or(0.0, |(x0, x1)| x1 - x0 + cx.styles.timeline.outcome_gap);
+    let lane = label.max(frame.named_time_plot_least);
+    let natural = widget_core::natural::Natural::size((label + cx.styles.timeline.plot_gap + lane + outcome).ceil(), tall).stretching(true);
     let extent = {
         let mut tops: Vec<(f32, f32)> = lines.iter().map(|l| (l.top, l.height)).collect();
         let (extent, _) = widget_core::list::stack(&mut tops, extent, geo.viewport, frame.row_tighten);

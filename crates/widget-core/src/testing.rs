@@ -970,7 +970,7 @@ mod tests {
         expanded.rebuild(&cx, scene_marks::Fades::NONE);
         expanded.rebuild(&cx, scene_marks::Fades::NONE);
         let body = expanded.body_rect().expect("a laid body");
-        assert!((body.centre().x - 800.0).abs() < 1.0 && body.width() <= width, "the column sits centred on the plate with its header and foot, never at its top left: {body:?}");
+        assert!((body.x0 - tile.x0).abs() < 1.0 && body.width() <= width && body.x1 < 800.0 + f32::midpoint(width, 0.0), "the column starts at the plate's left edge under its header, as a page reads, never centred in the plate: {body:?} {tile:?}");
         assert_eq!(expanded.plate(room), Some(plate), "laid in its column it measures the same plate again, so it never flips");
         assert_eq!(expanded.rows_in(), Some(1600), "a program that cuts its rows to the room is offered the plate's room, not its column's, so a matrix can still grow");
         expanded.set_state(0);
@@ -980,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn expanded_short_content_moves_to_the_middle_without_losing_height_and_a_grow_lowered_for_overflow_holds() {
+    fn expanded_short_content_keeps_to_the_top_of_its_plate_and_a_grow_lowered_for_overflow_holds() {
         use crate::natural::Plate;
         bare_frame();
         let (tokens, styles) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE));
@@ -998,7 +998,7 @@ mod tests {
         };
         let whole = expanded(2).body_rect().expect("a laid frame");
         let laid = BODY.with(std::cell::Cell::get);
-        assert!(laid.y0 > whole.y0 && (laid.height() - whole.height()).abs() < 1.0, "two rows sit lower on the plate, laid in a body as tall as the plate's, so what reads the body's height decides as it did at the top: {laid:?} in {whole:?}");
+        assert!((laid.y0 - whole.y0).abs() < 1.0 && (laid.height() - whole.height()).abs() < 1.0, "two rows keep to the top of the plate under its header, laid in a body as tall as the plate's, never lifted into its middle: {laid:?} in {whole:?}");
         let rows = (whole.height() / 20.0).floor() as u32 + 1;
         WRAP.with(|wrap| wrap.set(Some((1.2, -25.0))));
         let mut flipping = expanded(rows);
