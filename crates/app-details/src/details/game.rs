@@ -8,7 +8,7 @@ use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{FamilyStyles, Tokens};
 use viewer::game_windows::{
-    self as games, Art, Asked, Composition, Facts, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, Panel, Service, View,
+    self as games, Art, Asked, Composition, Facts, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, Panel, Service, Tip, TipPanel, View,
 };
 
 use super::Spec;
@@ -241,6 +241,8 @@ pub struct Shown {
     pub hour: i32,
     pub scale: f32,
     panel: Option<Panel>,
+    tip_panel: Option<TipPanel>,
+    pub tip: Option<(usize, Result<Arc<Tip>, String>)>,
 }
 
 struct Thumb {
@@ -262,6 +264,7 @@ pub struct Held {
     pub focus: Option<Hit>,
     pub keys: bool,
     pub hover: Option<usize>,
+    pointer: Option<[f32; 2]>,
     thumb: Option<Thumb>,
     widget: Option<WidgetId>,
     front: Option<WidgetId>,
@@ -294,6 +297,7 @@ impl Held {
             focus: None,
             keys: false,
             hover: None,
+            pointer: None,
             thumb: None,
             widget: None,
             front: None,
@@ -459,7 +463,50 @@ impl Held {
         let next = at.and_then(|at| region_at(self.regions(), at, false)).filter(|index| self.regions().get(*index).is_some_and(|region| region.tooltip.is_some()));
         let changed = next != self.hover;
         self.hover = next;
+        self.pointer = at;
         changed
+    }
+
+    fn tip_region(&self) -> Option<usize> {
+        self.hover.or(match self.focus {
+            Some(Hit::Region(at)) => Some(at),
+            _ => None,
+        })
+    }
+
+    fn bake_tip(&mut self) {
+        let at = self.tip_region();
+        let Some(shown) = self.shown.as_mut() else { return };
+        if shown.tip.as_ref().map(|(held, _)| *held) == at {
+            return;
+        }
+        shown.tip = at.and_then(|at| {
+            let line = shown.composition.regions.get(at).and_then(tooltip_line)?;
+            Some((at, shown.composition.tooltip.as_ref().map_err(Clone::clone).and_then(|art| art.bake(&line)).map(Arc::new)))
+        });
+        if let Some(panel) = shown.tip_panel.as_mut() {
+            panel.failed = None;
+        }
+    }
+
+    pub fn tip(&self) -> Option<(usize, &Arc<Tip>, [f32; 2])> {
+        let shown = self.shown.as_ref()?;
+        let (at, Ok(tip)) = shown.tip.as_ref()? else { return None };
+        if shown.tip_panel.as_ref().is_some_and(|panel| panel.failed.is_some()) {
+            return None;
+        }
+        let region = shown.composition.regions.get(*at)?;
+        let pointer = self.hover.filter(|hovered| hovered == at).and(self.pointer);
+        Some((*at, tip, tip.placed(shown.composition.logical_size, pointer, region.rect)))
+    }
+
+    pub fn tip_refused(&self) -> Option<(usize, String)> {
+        let shown = self.shown.as_ref()?;
+        let (at, tip) = shown.tip.as_ref()?;
+        match tip {
+            Err(why) => Some((*at, why.clone())),
+            Ok(_) => shown.tip_panel.as_ref().and_then(|panel| panel.failed.clone()).map(|why| (*at, why)),
+        }
     }
 
     pub fn key(&mut self, key: egui::Key) -> bool {
@@ -611,6 +658,7 @@ pub struct Pane<'a> {
     pub clip: PixelClip,
     pub body: Option<(Pass<'a>, PixelClip)>,
     pub front: Option<(WidgetId, PixelClip)>,
+    pub top: Option<(TipPass<'a>, PixelClip)>,
 }
 
 impl Games {
@@ -745,10 +793,10 @@ impl Games {
                 for (data, why) in &composition.withheld {
                     crate::missing::met(data, why, composition.read_hour.or(Some(reply.hour)));
                 }
-                let panel = held.shown.take().and_then(|shown| shown.panel);
+                let (panel, tip_panel) = held.shown.take().map_or((None, None), |shown| (shown.panel, shown.tip_panel));
                 held.note = None;
                 held.hover = None;
-                held.shown = Some(Shown { composition, epoch: reply.epoch, hour: reply.hour, scale: reply.scale, panel });
+                held.shown = Some(Shown { composition, epoch: reply.epoch, hour: reply.hour, scale: reply.scale, panel, tip_panel, tip: None });
             }
             Err(GameWindowError::Waiting(_)) => {
                 held.shown = None;
@@ -780,6 +828,20 @@ impl Games {
             if let Err(why) = made {
                 held.failed = Some(why.to_string());
                 shown.panel = None;
+            }
+            let tipped = match shown.tip_panel.as_mut() {
+                Some(panel) if Arc::ptr_eq(panel.composition(), &shown.composition) => Ok(()),
+                Some(panel) => panel.replace(device, queue, Arc::clone(&shown.composition)),
+                None if shown.composition.tooltip.is_ok() => TipPanel::new(device, queue, format, Arc::clone(&shown.composition)).map(|panel| {
+                    shown.tip_panel = Some(panel);
+                }),
+                None => Ok(()),
+            };
+            if let Err(why) = tipped {
+                shown.tip_panel = None;
+                if let Some((_, tip)) = shown.tip.as_mut() {
+                    *tip = Err(why.to_string());
+                }
             }
         }
     }
@@ -816,6 +878,7 @@ impl Games {
                 held.rect = rect;
                 held.drawn = None;
             }
+            held.bake_tip();
             let stamp = stamp(window, held, rect, revision, ppp);
             if held.drawn == Some(stamp) {
                 continue;
@@ -872,14 +935,25 @@ impl Games {
             let body_clip = body_px.and_then(|body| viewport.map_or(Some(body), |view| meet(body, view))).and_then(|body| clip_of(body, size));
             let front = held.front.zip(body_clip);
             let origin = held.origin().map(|([x, y], scale)| ([x + held.rect.x0.round() as i32, y + held.rect.y0.round() as i32], scale));
-            let body = match (body_clip, origin, held.failed.is_none()) {
+            let tipped = held.tip().map(|(_, tip, at)| (Arc::clone(tip), at));
+            let (body, top) = match (body_clip, origin, held.failed.is_none()) {
                 (Some(body_clip), Some((origin, scale)), true) => {
                     let Held { shown, failed, .. } = held;
-                    shown.as_mut().and_then(|shown| shown.panel.as_mut()).map(|panel| (Pass { panel, origin, scale, failed }, body_clip))
+                    match shown.as_mut() {
+                        Some(Shown { panel, tip_panel, .. }) => {
+                            let body = panel.as_mut().map(|panel| (Pass { panel, origin, scale, failed }, body_clip));
+                            let top = tipped.zip(tip_panel.as_mut()).map(|((tip, [x, y]), panel)| {
+                                let at = [origin[0] + (x * scale).round() as i32, origin[1] + (y * scale).round() as i32];
+                                (TipPass { panel, tip, origin: at, scale }, body_clip)
+                            });
+                            (body, top)
+                        }
+                        None => (None, None),
+                    }
                 }
-                _ => None,
+                _ => (None, None),
             };
-            out.push(Pane { id, widget, clip, body, front });
+            out.push(Pane { id, widget, clip, body, front, top });
         }
         out
     }
@@ -909,6 +983,11 @@ impl Games {
                 census.gpu_bytes += pool * 64 + order * 4;
                 census.cpu_bytes += pool * 64 + order * 4 + scene.record_count() as u64 * 64;
             }
+            if let Some(panel) = held.shown.as_ref().and_then(|shown| shown.tip_panel.as_ref()) {
+                let bytes = panel.bytes();
+                census.gpu_bytes += bytes.gpu;
+                census.cpu_bytes += bytes.cpu;
+            }
             if let Some(panel) = held.shown.as_ref().and_then(|shown| shown.panel.as_ref()) {
                 let bytes = panel.bytes();
                 census.gpu_bytes += bytes.gpu;
@@ -933,6 +1012,7 @@ impl Games {
             held.front_scene = Scene::new();
             if let Some(shown) = held.shown.as_mut() {
                 shown.panel = None;
+                shown.tip_panel = None;
             }
         }
         self.service = None;
@@ -976,6 +1056,35 @@ impl app_base::draw_pass::PreparedPass for Pass<'_> {
     }
 }
 
+pub struct TipPass<'a> {
+    pub panel: &'a mut TipPanel,
+    pub tip: Arc<Tip>,
+    pub origin: [i32; 2],
+    pub scale: f32,
+}
+
+impl app_base::draw_pass::PreparedPass for TipPass<'_> {
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target_size: [u32; 2], _layout: &app_base::draw_pass::DrawLayout) -> Vec<wgpu::CommandBuffer> {
+        match self.panel.prepare(device, queue, &self.tip, self.scale) {
+            Ok(made) => made,
+            Err(why) => {
+                self.panel.failed = Some(why.to_string());
+                Vec::new()
+            }
+        }
+    }
+
+    fn render(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, target_size: [u32; 2], clip: Option<PixelClip>) {
+        if self.panel.failed.is_some() {
+            return;
+        }
+        let clip = clip.unwrap_or(PixelClip { x: 0, y: 0, width: target_size[0], height: target_size[1] });
+        if let Err(why) = self.panel.render(encoder, target, self.origin, [clip.x, clip.y, clip.width, clip.height], target_size) {
+            self.panel.failed = Some(why.to_string());
+        }
+    }
+}
+
 fn stamp(window: &Window, held: &Held, rect: Rect, revision: u64, ppp: f32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -985,6 +1094,8 @@ fn stamp(window: &Window, held: &Held, rect: Rect, revision: u64, ppp: f32) -> u
     held.hour().hash(&mut hasher);
     held.focus.map(key).map(|key| key.0).hash(&mut hasher);
     held.hover.hash(&mut hasher);
+    held.tip().map(|(at, _, [x, y])| (at, x.to_bits(), y.to_bits())).hash(&mut hasher);
+    held.tip_refused().hash(&mut hasher);
     held.note().hash(&mut hasher);
     held.shown.as_ref().map(|shown| (Arc::as_ptr(&shown.composition) as usize, shown.scale.to_bits())).hash(&mut hasher);
     hasher.finish()

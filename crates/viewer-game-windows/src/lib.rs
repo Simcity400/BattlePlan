@@ -45,9 +45,11 @@ pub mod event_window;
 pub mod facts;
 pub mod industrial_organisation;
 mod panel;
+mod tooltip;
 
 pub use facts::{Art, Asked, Facts, View, Window};
-pub use panel::{Panel, PanelBytes};
+pub use panel::{Panel, PanelBytes, TipPanel};
+pub use tooltip::{Tip, TooltipArt};
 
 pub const SETTLE_TICK: Tick = Tick {
     time: 10.0,
@@ -646,6 +648,7 @@ pub struct CachedWindow {
     base_assets: Assets,
     base_bytes: u64,
     dirty_textures: bool,
+    tooltip: Result<Arc<TooltipArt>, String>,
 }
 
 fn resolve_map_size(recorded_layers: &ResolvedLayers, warnings: &mut Vec<String>) -> [u32; 2] {
@@ -687,11 +690,12 @@ impl CachedWindow {
         if let Some(recorded_registry) = &shared.recorded_registry {
             gui = gui.with_recorded_registry(Arc::clone(recorded_registry));
         }
-        let base_assets = native_gui::assets_in(
+        let mut base_assets = native_gui::assets_in(
             root,
             &|name| guis.template(name),
             localisation.as_ref(),
         );
+        base_assets.extend(TooltipArt::assets(guis.as_ref(), localisation.as_ref()));
         let mut images = Vec::new();
         gui.load(art_layers, &base_assets, &mut images).map_err(|error| {
             GameWindowError::failed(format!("Could not load assets for '{window_name}': {error}"))
@@ -724,6 +728,7 @@ impl CachedWindow {
         pass.set_layer(true);
         pass.warm(&gpu.device, gui.effects());
         let base_bytes = textures.resident_bytes();
+        let tooltip = TooltipArt::read(&gui, guis.as_ref(), Arc::clone(&localisation)).map(Arc::new);
         Ok(Self {
             guis,
             gui,
@@ -742,6 +747,7 @@ impl CachedWindow {
             base_assets,
             base_bytes,
             dirty_textures: false,
+            tooltip,
         })
     }
 
@@ -818,6 +824,7 @@ impl CachedWindow {
             })?;
             pass.set_layer(true);
             pass.warm(&gpu.device, fresh.effects());
+            self.tooltip = TooltipArt::read(&fresh, self.guis.as_ref(), Arc::clone(&self.localisation)).map(Arc::new);
             self.gui = fresh;
             self.images = rebuilt;
             self.base_bytes = textures.resident_bytes();
@@ -2249,6 +2256,7 @@ pub struct Composition {
     pub text: Vec<GameWindowText>,
     pub placeholders: Vec<GameWindowPlaceholder>,
     pub withheld: Vec<(String, String)>,
+    pub tooltip: Result<Arc<TooltipArt>, String>,
 }
 
 impl Composition {
@@ -3103,6 +3111,7 @@ impl Service {
             text: std::mem::take(&mut plan.text),
             placeholders,
             withheld,
+            tooltip: cached.tooltip.clone(),
         };
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
