@@ -140,6 +140,7 @@ pub fn launch(first: Option<&std::ffi::OsStr>) -> Launch {
 pub struct Alerts {
     raised: Option<AlertKey>,
     held: bool,
+    saved: Option<String>,
     untouched: Option<AlertKey>,
 }
 
@@ -165,7 +166,20 @@ pub enum Alert {
 }
 
 impl Alerts {
+    fn current_save(snapshot: &crate::snapshot::Snapshot, path: &str) -> bool {
+        snapshot.phase == crate::snapshot::Phase::Saved && snapshot.problem.is_none() && snapshot.recording.as_deref() == Some(path)
+    }
+
+    pub fn saved(&mut self, snapshot: &crate::snapshot::Snapshot, path: String, exclusive_fullscreen: bool) -> bool {
+        if !Self::current_save(snapshot, &path) {
+            return false;
+        }
+        self.saved = exclusive_fullscreen.then_some(path);
+        !exclusive_fullscreen
+    }
+
     pub fn raise(&mut self, snapshot: &crate::snapshot::Snapshot, exclusive_fullscreen: bool) -> Option<Alert> {
+        self.saved.take_if(|path| !Self::current_save(snapshot, path));
         let Some(problem) = snapshot.problem.as_ref() else {
             self.raised = None;
             self.held = false;
@@ -185,6 +199,7 @@ impl Alerts {
     }
 
     pub fn touched(&mut self) {
+        self.saved = None;
         self.untouched = None;
     }
 
@@ -197,13 +212,16 @@ impl Alerts {
     }
 
     pub fn waiting(&self) -> bool {
-        self.held
+        self.held || self.saved.is_some()
     }
 
     pub fn released(&mut self, exclusive_fullscreen: bool) -> bool {
-        let released = self.held && !exclusive_fullscreen;
-        self.held &= exclusive_fullscreen;
-        released
+        if exclusive_fullscreen || !self.waiting() {
+            return false;
+        }
+        self.saved = None;
+        self.held = false;
+        true
     }
 }
 
@@ -527,6 +545,20 @@ mod tests {
         cleared.raise(&at(Some(stopped)), true);
         assert!(cleared.raise(&at(None), true).is_none());
         assert!(!cleared.released(false), "an error that cleared while the game was fullscreen opens nothing afterwards");
+        let saved = Snapshot { phase: crate::snapshot::Phase::Saved, recording: Some("Spain.battleplan".into()), ..Snapshot::default() };
+        let mut reveal = Alerts::default();
+        assert!(!reveal.saved(&saved, "Spain.battleplan".into(), true));
+        assert!(reveal.waiting());
+        reveal.raise(&saved, true);
+        assert!(reveal.released(false), "the first saved replay waits for fullscreen to end");
+        assert!(!reveal.released(false), "the same save never reopens the tray");
+        assert!(!reveal.saved(&saved, "old.battleplan".into(), false));
+        assert!(!reveal.saved(&saved, "Spain.battleplan".into(), true));
+        reveal.raise(&at(None), true);
+        assert!(!reveal.released(false), "a new session cancels a deferred reveal");
+        assert!(!reveal.saved(&saved, "Spain.battleplan".into(), true));
+        reveal.touched();
+        assert!(!reveal.released(false), "opening the tray manually consumes the reveal");
     }
 
     #[test]

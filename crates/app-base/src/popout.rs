@@ -73,7 +73,7 @@ pub fn tile_body(shows: Shows, map: &MapView, closed: bool, game_set: bool) -> B
         },
         Shows::Live => match map {
             MapView::Failed { why, .. } if !closed => match crate::map::recovery(game_set, why) {
-                crate::map::Recovery::Folders => Body::Choose { choice: Choice::Row { prompt: Some(crate::map::COULD_NOT_OPEN.to_owned()), action: crate::map::OPEN_FOLDER_SETTINGS } },
+                crate::map::Recovery::Folders => Body::Choose { choice: Choice::Row { prompt: Some(crate::map::COULD_NOT_OPEN.to_owned()), action: crate::map::SET_UP_MAP } },
                 crate::map::Recovery::Retry => Body::Failed { failure: Failure { reason: Some(crate::map::COULD_NOT_OPEN.to_owned()), detail: why.clone() }, retry: Retry::Render },
             },
             _ => Body::Picture,
@@ -86,7 +86,7 @@ pub fn tile_act(placement: PlacementId, shows: Shows, intent: &widget_data::Inte
     match (shows, intent) {
         (Shows::Plate { at }, widget_data::Intent::State(Action::Choose(label))) if plate(at).1 == Some(*label) => plate_act(at, Some(placement)),
         (Shows::Live, widget_data::Intent::State(Action::Retry(_))) => Some(AppEvent::Map(MapSurface::Widget(placement), MapEvent::Retry)),
-        (Shows::Live, widget_data::Intent::State(Action::Choose(label))) if *label == crate::map::OPEN_FOLDER_SETTINGS => Some(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::Folders))),
+        (Shows::Live, widget_data::Intent::State(Action::Choose(label))) if *label == crate::map::SET_UP_MAP => Some(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::Folders))),
         _ => None,
     }
 }
@@ -155,8 +155,8 @@ mod tests {
             MapView::Failed { camera, showing, .. } => MapView::Failed { camera, showing, why: why.into() },
             other => other,
         };
-        assert_eq!(tile_body(Shows::Live, &failed_with(MISSING_GAME), false, true), Body::Choose { choice: Choice::Row { prompt: Some(crate::map::COULD_NOT_OPEN.into()), action: crate::map::OPEN_FOLDER_SETTINGS } }, "a wrong game folder offers the folder settings on the tile");
-        assert_eq!(tile_act(tile, Shows::Live, &widget_data::Intent::State(Action::Choose(crate::map::OPEN_FOLDER_SETTINGS))), Some(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::Folders))), "and its control opens them");
+        assert_eq!(tile_body(Shows::Live, &failed_with(MISSING_GAME), false, true), Body::Choose { choice: Choice::Row { prompt: Some(crate::map::COULD_NOT_OPEN.into()), action: crate::map::SET_UP_MAP } }, "a wrong game folder offers the folder settings on the tile");
+        assert_eq!(tile_act(tile, Shows::Live, &widget_data::Intent::State(Action::Choose(crate::map::SET_UP_MAP))), Some(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::Folders))), "and its control opens them");
         assert_eq!(tile_body(Shows::Live, &failed_with(crate::map::DEVICE_LOST), false, true).retry(), Some(Retry::Render), "a lost device offers Try Again");
     }
 }

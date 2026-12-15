@@ -20,25 +20,26 @@ BattlePlan is in early alpha, so expect bugs.
 
 ## Download and install
 
-[Download BattlePlan from GitHub Releases](https://github.com/Simcity400/BattlePlan/releases). You need your own copy of Hearts of Iron IV.
+[Download BattlePlan from GitHub Releases](https://github.com/Simcity400/BattlePlan/releases). Check the release notes for the verified Hearts of Iron IV version. Nightly builds include the latest changes.
 
-| Platform | BattlePlan desktop app | BattlePlan Recorder |
+| Platform | Download | Included |
 | --- | --- | --- |
-| Windows | Replay and analyse campaigns | Record while HOI4 is running |
-| Linux | Replay and analyse campaigns | Not available yet |
+| Windows x64 | Run the setup `.exe`, choose your shortcuts, then select **Finish** to open BattlePlan | BattlePlan and BattlePlan Recorder |
+| Linux x86-64 | Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay and analysis, plus the command-line tool |
 
-The Windows installer includes two apps:
+On first launch, check the detected game and Paradox user folders and the destination for recordings. Choose **Continue** to use them. You can change them later in **Settings → Folders**.
 
-- **BattlePlan** (`battleplan.exe`): Open `.battleplan` files, replay campaigns and explore them with widgets.
-- **BattlePlan Recorder** (`battleplan-recorder.exe`): Run this while you play HOI4 to record a campaign.
-
-Linux packages include the desktop app and command-line tool, but not the recorder. Use the app settings to choose between the stable and nightly update channels.
+You need your own copy of HOI4 to record and to see the map and game artwork. You can explore a shared recording in Analytics before setting up the game folders.
 
 ## Record a campaign
 
-1. Start HOI4 and run **BattlePlan Recorder** on Windows.
-2. Open the recorder from the system tray and press **Record**. You can start at any point in the campaign.
-3. When you're done, press **Stop**, then **Save**. The `.battleplan` file is your recording.
+1. On Windows, choose **Record my campaign** in BattlePlan or open **BattlePlan Recorder** directly.
+2. Load a campaign in HOI4. **Auto Record** is on by default. Click the tray icon to check the campaign flag, in-game date and recording status. For a manual start, turn off **Auto Record** and press **Record** when ready.
+3. **Auto Save** saves the replay when you load another campaign or exit HOI4. To watch sooner, press **Stop**, then **Save**. Choose **Watch** on the saved campaign.
+
+Closing or minimising the panel leaves Recorder running in the tray. The first time you exit HOI4 with a saved replay, the panel opens with **Watch**. Turn on **Show After Save** in Recorder settings to see it after later sessions.
+
+To start Recorder whenever you open BattlePlan, turn on **With BattlePlan** in Recorder settings. Starting Recorder at Windows sign-in is a separate option.
 
 The recorder reads the game state. It doesn't record your screen, control the game or turn an old HOI4 save into a replay. In multiplayer, only one person needs to record, and they don't have to be the host.
 
@@ -48,13 +49,13 @@ You can continue the same recording the next time you load the campaign. If you 
 
 ## Watch a replay
 
-Open the `.battleplan` file in the **BattlePlan desktop app**. You don't need HOI4 running, but playback is separate from recording: save the recording before you try to watch it.
+Choose **Open a replay…**, drop a `.battleplan` file into BattlePlan, or select a recording in **Archive**. HOI4 can be closed. On your next visit BattlePlan resumes the last campaign, history and hour unless you open another file.
 
 - Use the playback controls to pause, change speed or jump to a recorded hour.
-- Open **Campaign History** in the top bar to switch branches.
+- On campaigns with multiple histories, select **Main History** or the current history in the top bar to switch branches.
 - Add and rearrange widgets to compare military, economic and political data.
 
-To share a replay, send the `.battleplan` file, not your HOI4 save. The file keeps the recorded game state. For the original artwork, the other person needs the matching game files, DLC and mods; missing artwork shows as placeholders. A shared recording can contain data from the mods you played with, including unpublished mods.
+To share a replay, use **Show in folder** in Recorder’s recordings menu and send the `.battleplan` file. The file keeps the recorded game state and may include data from unpublished mods. The other person needs the matching game files, DLC and mods for the original artwork. Missing artwork shows as placeholders.
 
 ## Mods
 
@@ -70,6 +71,10 @@ A 15-year vanilla campaign I recorded took about **1.5 GB** on disk. Results var
 
 ## Help
 
+- **Missing map or artwork** — Open **Settings → Folders** and choose **Detect Folders** or browse to the HOI4 installation and Paradox user folder.
+- **Missing replay** — Choose **Locate file…** and select the moved `.battleplan` file. In Recorder, choose **Recover** for an interrupted session or **Save** for a session waiting to be saved.
+- **Newer replay format** — Choose **Check for updates** on the replay. When an upgrade is available, choose **Download update**, then **Update and reopen**.
+- **Reporting a problem** — Review the **Support Report** under **Settings → About & Data** before copying it into a report.
 - [Discord FAQ](https://discord.com/channels/1552506583634813000/1554013082043289721) for common questions.
 - [GitHub Issues](https://github.com/Simcity400/BattlePlan/issues) for bugs and feature requests.
 - Run `battleplan-cli --help` for command-line playback, inspection and export.

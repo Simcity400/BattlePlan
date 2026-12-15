@@ -628,6 +628,67 @@ pub const THEME_NOT_IMPORTED: &str = "Theme Not Imported";
 pub const THEME_NOT_EXPORTED: &str = "Theme Not Exported";
 pub const IMAGE_NOT_ADDED: &str = "Image Not Added";
 
+pub(crate) fn folder_setup(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+    let settings = app.settings().value();
+    if !settings.review_folders || app.prompt().is_some() {
+        return;
+    }
+    let id = egui::Id::new("first launch folders");
+    let c = kit.c;
+    let width = c.modal_pad_x + c.settings_path_width + c.modal_pad_x;
+    let size = crate::menu::modal::fitted(ctx, kit, egui::vec2(width, ctx.content_rect().height()));
+    let shape = crate::menu::Modal { id, label: "Set up folders", width: size.x, height: None, radius: Some(c.overlay_radius) };
+    let folders = app.folders();
+    let checking = app.folders_asked().is_some();
+    let out = crate::menu::modal(ctx, kit, &shape, |m| {
+        let body = Style { padding: build::pad(c.modal_pad_x, c.modal_pad_y), ..build::column(c.settings_row_pad_x) };
+        m.boxed(body, |m| {
+            m.heading_text(shape.label);
+            let header = c.modal_pad_y + c.settings_modal_header_height + c.settings_row_pad_x;
+            let footer = c.settings_row_pad_x + c.button_height + c.modal_pad_y;
+            m.scroll(id.with("locations"), (size.y - header - footer).max(kit.row().height), |m| {
+                group(m, |m| {
+                    for (folder, path, choose) in [
+                        (Folder::Game, folders.game, "Find Game…"),
+                        (Folder::User, folders.user, "Browse…"),
+                        (Folder::Recordings, folders.recordings, "Choose folder…"),
+                    ] {
+                        let failed = folder == Folder::Recordings && matches!(app.library().state(), app_state::library::Listing::Failed { .. });
+                        let action = if path.is_some() && !failed { "Change…" } else { choose };
+                        settings_row(m, folder.search_id(), folder == Folder::Game, Height::Row, |m| {
+                            m.row(c.settings_row_pad_x, |m| {
+                                m.boxed(build::grow(build::column(c.menu_item_gap)), |m| {
+                                    m.wrapped(folder.label(), TypeRole::BodyStrong, c.overlay_ink);
+                                    match path {
+                                        Some(path) => {
+                                            let ink = if failed { c.error_ink } else { c.overlay_quiet_ink };
+                                            m.multiline(&path.display().to_string(), TypeRole::Label, ink, crate::menu::Lines::Path);
+                                        }
+                                        None => m.wrapped("Not found", TypeRole::Label, c.warning_ink),
+                                    }
+                                });
+                                if m.button_as(id.with(folder), Kind::Secondary, Size::Small, None, action, !checking).clicked() {
+                                    acts.push(Act::PickFolder(folder));
+                                }
+                            });
+                        });
+                    }
+                });
+                if let Some(notice) = app.notices().about(&app_state::notice::About::Fact(app_state::app::FOLDER_REFUSED.into())) {
+                    m.space(c.popover_gap);
+                    m.wrapped(&notice.text, TypeRole::Label, c.error_ink);
+                }
+            });
+            m.buttons(|m| m.button_as(id.with("continue"), Kind::Primary, Size::Regular, None, "Continue", !checking).clicked())
+        })
+    });
+    if out.inner || out.dismissed {
+        let mut next = settings.clone();
+        next.review_folders = false;
+        change(acts, next);
+    }
+}
+
 fn folder_row(m: &mut Menu<'_>, app: &App, folder: Folder, first: bool, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
     let session = app.session();
@@ -917,11 +978,15 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
     section(m, "Version And Channel", None, |_| {}, |m| {
         row(m, "about.version", true, "Version", |m| {
             status(m, inputs.version);
-            if let Some((label, event)) = crate::update_entry::about(app.update().state())
-                && m.button_as(egui::Id::new("settings update"), Kind::Secondary, Size::Small, None, &label, event.is_some()).clicked()
-                && let Some(event) = event
-            {
-                acts.push(Act::app(event));
+            let id = egui::Id::new("settings update");
+            if let Some((label, event)) = crate::update_entry::about(app.update().state()) {
+                if m.button_as(id, Kind::Secondary, Size::Small, None, &label, event.is_some()).clicked()
+                    && let Some(event) = event
+                {
+                    acts.push(Act::app(event));
+                }
+            } else if m.button_as(id, Kind::Secondary, Size::Small, None, "Downloads", true).clicked() {
+                m.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/Simcity400/BattlePlan/releases"));
             }
         });
         row(m, "about.channel", false, "Channel", |m| {

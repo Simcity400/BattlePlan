@@ -30,6 +30,7 @@ pub struct ReleaseNote {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Found {
+    NoStableRelease,
     UpToDate { version: String },
     Available { version: String, offer: Offer },
     AvailableWithNotes { version: String, offer: Offer, notes: Vec<ReleaseNote> },
@@ -41,6 +42,7 @@ pub enum Updating {
     Disabled { why: String },
     Idle,
     Checking { token: Token, asked: bool, kept: Option<Box<Updating>> },
+    NoStableRelease,
     UpToDate { version: String },
     CheckFailed { why: String },
     Available { version: String, offer: Offer },
@@ -58,7 +60,7 @@ impl Updating {
     }
 
     fn rechecks(&self) -> bool {
-        matches!(self, Updating::Idle | Updating::UpToDate { .. } | Updating::CheckFailed { .. }) || self.holds_offer()
+        matches!(self, Updating::Idle | Updating::NoStableRelease | Updating::UpToDate { .. } | Updating::CheckFailed { .. }) || self.holds_offer()
     }
 }
 
@@ -230,12 +232,15 @@ impl Machine for Update {
     const TABLE: &'static [Transition] = table! {
         "idle", "check" => "checking" ["check"];
         "checking", "check" => "checking" ["check"];
+        "no-stable-release", "check" => "checking" ["check"];
         "up-to-date", "check" => "checking" ["check"];
         "check-failed", "check" => "checking" ["check"];
         "available", "check" => "checking" ["check"];
         "download-failed", "check" => "checking" ["check"];
         "idle", "tick" => "idle";
         "idle", "tick" => "checking" ["check"];
+        "no-stable-release", "tick" => "no-stable-release";
+        "no-stable-release", "tick" => "checking" ["check"];
         "up-to-date", "tick" => "up-to-date";
         "up-to-date", "tick" => "checking" ["check"];
         "check-failed", "tick" => "check-failed";
@@ -246,6 +251,7 @@ impl Machine for Update {
         "download-failed", "tick" => "checking" ["check"];
         "idle", "channel-changed" => "checking" ["check"];
         "checking", "channel-changed" => "checking" ["check"];
+        "no-stable-release", "channel-changed" => "checking" ["check"];
         "up-to-date", "channel-changed" => "checking" ["check"];
         "check-failed", "channel-changed" => "checking" ["check"];
         "available", "channel-changed" => "checking" ["check"];
@@ -254,6 +260,7 @@ impl Machine for Update {
         "blocked", "channel-changed" => "checking" ["check"];
         "install-failed", "channel-changed" => "checking" ["check"];
         "checking", "checked" => "up-to-date";
+        "checking", "checked" => "no-stable-release";
         "checking", "checked" => "available";
         "checking", "checked" => "disabled";
         "checking", "not-checked" => "check-failed";
@@ -274,6 +281,7 @@ impl Machine for Update {
         "disabled",
         "idle",
         "checking",
+        "no-stable-release",
         "up-to-date",
         "check-failed",
         "available",
@@ -306,6 +314,7 @@ impl Machine for Update {
             (Updating::Checking { .. }, UpdateEvent::Checked { found, .. }) => {
                 self.release_notes.clear();
                 self.state = match found {
+                    Found::NoStableRelease => Updating::NoStableRelease,
                     Found::UpToDate { version } => Updating::UpToDate { version },
                     Found::Available { version, offer } => Updating::Available { version, offer },
                     Found::AvailableWithNotes { version, offer, notes } => {
@@ -369,6 +378,7 @@ impl Machine for Update {
             Updating::Disabled { .. } => "disabled",
             Updating::Idle => "idle",
             Updating::Checking { .. } => "checking",
+            Updating::NoStableRelease => "no-stable-release",
             Updating::UpToDate { .. } => "up-to-date",
             Updating::CheckFailed { .. } => "check-failed",
             Updating::Available { .. } => "available",

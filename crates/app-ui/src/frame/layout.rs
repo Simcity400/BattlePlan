@@ -98,6 +98,7 @@ pub enum Kind {
     Split,
     Dot(super::Dot),
     Ring(f32),
+    Upgrade(Option<f32>),
     Step(u8),
     Slot(Slot),
     Hidden(Ctl),
@@ -128,6 +129,7 @@ pub struct Laid {
     pub pages: Option<(Rect, f32)>,
     pub pages_clip: Option<(Rect, Rect, f32)>,
     pub library: Option<(Rect, f32)>,
+    pub loading_upgrade: bool,
     pub tint: Option<(Rect, Rect)>,
     pub scrim: Option<(Rect, f32)>,
     pub folded: Vec<Tool>,
@@ -394,8 +396,18 @@ impl Builder<'_> {
         if entry.close.is_some() {
             trailing.push(action(Ctl::Close(at), Icon::Close));
         }
+        let actions_width = trailing.len() as f32 * c.lib_add_size;
         if !trailing.is_empty() {
             kids.push(el(Style { margin: push_right(), ..row(0.0) }, Kind::Box, trailing));
+        }
+        if let Some(upgrade) = entry.upgrade {
+            let style = Style {
+                position: Position::Absolute,
+                inset: taffy::Rect { left: length(c.lib_row_pad_left), right: length(c.lib_row_pad_right + actions_width + c.lib_row_gap), top: auto(), bottom: length(self.hairline()) },
+                ..column(0.0)
+            };
+            let bar = el(Style { size: tall(c.slider_track_height), ..Default::default() }, Kind::Upgrade(upgrade.progress), vec![]);
+            kids.push(el(style, Kind::Control(Ctl::Upgrade(at), Skin::plain(Hover::None, 0.0)), vec![bar]));
         }
         let skin = if entry.current { Skin::tinted(c.lib_row_radius) } else { Skin::plain(Hover::Glow, c.lib_row_radius) };
         el(Style { size: tall(c.lib_row_height), padding: pad(c.lib_row_pad_left, c.lib_row_pad_right, 0.0, 0.0), ..row(c.lib_row_gap) }, Kind::Control(Ctl::Line(at), skin), kids)
@@ -413,8 +425,9 @@ impl Builder<'_> {
             LibLine::Action(label, enter) => {
                 let icon = match enter {
                     Enter::PickFolder | Enter::Setup => Icon::Folder,
-                    Enter::Retry | Enter::Refresh | Enter::EditsRetry | Enter::Campaign(_, app_state::session::CampaignEvent::Retry) => Icon::Refresh,
-                    Enter::EditsDismiss | Enter::Campaign(..) => Icon::Close,
+                    Enter::Retry | Enter::Refresh | Enter::EditsRetry => Icon::Refresh,
+                    Enter::Recover(_, failure) => failure.icon(),
+                    Enter::EditsDismiss => Icon::Close,
                     Enter::Show(_) | Enter::Open(_) => Icon::File,
                     Enter::Detail(_) => Icon::Info,
                 };
@@ -424,8 +437,8 @@ impl Builder<'_> {
         }
     }
 
-    fn head_height(&self, model: &Model) -> f32 {
-        self.c.bar_row_height + if model.timeline.is_some() { self.c.line_height } else { 0.0 }
+    fn head_height(&self) -> f32 {
+        self.c.bar_row_height + self.c.line_height
     }
 
     fn campaign_head(&self, chip: &super::CampaignChip, width: f32) -> El {
@@ -469,7 +482,7 @@ impl Builder<'_> {
         let mut kids = vec![el(Style { size: tall(head), ..column(0.0) }, Kind::Box, top)];
         kids.push(el(Style { size: tall(self.hairline() + c.side_head_gap), flex_shrink: 0.0, ..Default::default() }, Kind::Box, vec![]));
         let mut pages_content = 0.0;
-        if side.nav {
+        if !side.archive {
             let mut nav = vec![self.nav(Ctl::Map, &side.icons.map, crate::chrome::CAMPAIGN_MAP, (side.map_current, false, true), vec![])];
             nav.push(el(
                 Style { size: tall(self.hairline()), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, c.side_sep_margin_y, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
@@ -577,7 +590,7 @@ impl Builder<'_> {
             let mut kids = Vec::new();
             if let Some(flag) = &chip.flag {
                 kids.push(self.flag(flag, slot.flag));
-            } else if fold.country {
+            } else if fold.country || model.timeline.is_none() {
                 kids.push(self.icon(Icon::Flag, slot.glyph, Ink::Quiet));
             }
             if !fold.country {
@@ -606,7 +619,7 @@ impl Builder<'_> {
         }
         let left = el(Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..row(c.bar_left_gap) }, Kind::Region(Region::BarLeft), left);
         let mut kids = vec![left];
-        let below = (model.narrow || fold.transport) && model.timeline.is_some();
+        let below = model.narrow || fold.transport;
         if let Some(transport) = bar.transport.as_ref().filter(|_| !below) {
             kids.push(self.transport(transport));
         }
@@ -692,9 +705,7 @@ impl Builder<'_> {
         kids.push(el(Style { justify_content: JustifyContent::FLEX_END, padding: pad(0.0, clear.max(0.0), 0.0, 0.0), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), ..row(c.bar_stub_gap) }, Kind::Region(Region::BarRight), right));
         let bar_row = el(Style { size: tall(c.bar_row_height), ..row(0.0) }, Kind::Region(Region::BarRow), kids);
         let mut column_kids = vec![bar_row];
-        if model.timeline.is_some() {
-            column_kids.push(self.line_row(bar.transport.as_ref().filter(|_| below)));
-        }
+        column_kids.push(self.line_row(bar.transport.as_ref().filter(|_| below)));
         column_kids.push(el(Style { size: tall(self.hairline()), flex_shrink: 0.0, ..Default::default() }, Kind::Box, vec![]));
         let inner = el(Style { padding: pad(c.bar_pad_left, c.bar_pad_right, 0.0, 0.0), ..column(0.0) }, Kind::Region(Region::Bar), column_kids);
         let main = el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Region(Region::Main), vec![]);
@@ -794,7 +805,7 @@ fn shell(b: &Builder<'_>, model: &Model, size: (f32, f32), fold: Fold) -> (Vec<P
     let mut root_kids = Vec::new();
     let mut contents = (0.0, 0.0);
     if let Some(side) = model.side.as_ref().filter(|side| side.float == Float::Docked && docked_width(side) >= 1.0) {
-        let (mut el_side, pages, library) = b.sidebar(side, model.brand, b.head_height(model));
+        let (mut el_side, pages, library) = b.sidebar(side, model.brand, b.head_height());
         contents = (pages, library);
         let shown = docked_width(side);
         el_side.style.margin = edge(shown - side.width, 0.0, 0.0, 0.0);
@@ -868,7 +879,7 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
             fold.history = true;
         } else if !fold.country && model.bar.country.is_some() {
             fold.country = true;
-        } else if !fold.transport && !model.narrow && model.timeline.is_some() && model.bar.transport.is_some() {
+        } else if !fold.transport && !model.narrow && model.bar.transport.is_some() {
             fold.transport = true;
             fold.history = false;
             fold.country = false;
@@ -907,7 +918,7 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
             items.push(Placed { kind: Kind::Control(Ctl::Scrim, Skin::plain(Hover::None, 0.0)), rect: Rect::new(0.0, 0.0, size.0, size.1), zone: Zone::Side, owner: Some(items.len()), parent: None, clip: None });
         }
         let (start, room) = (items.len(), (side.width.min(size.0), size.1));
-        let head = b.head_height(model);
+        let head = b.head_height();
         let mut lists = place_side(&b, side, (model.brand, head), room, &mut items);
         if !b.squeezed && settings_below(&items, start, size.1) {
             items.truncate(start);
@@ -1052,6 +1063,7 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
             if y > region.y1 {
                 break;
             }
+            laid.loading_upgrade |= matches!(line, LibLine::Row(row) if row.upgrade.is_some_and(|upgrade| upgrade.progress.is_none()));
             place(b.library_line(at, line), (region.x0, y), (region.width(), c.lib_row_height), Zone::Side, Some(clip), items);
         }
         rail_beside(region, (offset, contents.1), items);
@@ -1083,6 +1095,7 @@ mod tests {
         LibLine::Row(Box::new(Row {
             lead: Lead::Icon(Icon::File),
             title: format!("Campaign {at}"),
+            upgrade: None,
             spoken: format!("Show Campaign {at}"),
             hover: None,
             current,
@@ -1100,7 +1113,6 @@ mod tests {
             shown: 1.0,
             float,
             campaign: Some(CampaignChip { title: SPAIN.into(), mods: Some("1 Mod".into()), flag: Some(Art::missing("SPR", "a test flag")) }),
-            nav: true,
             archive: false,
             tint_at: None,
             map_current: location == Location::Map,
@@ -1332,25 +1344,18 @@ mod tests {
     }
 
     #[test]
-    fn with_no_campaign_open_there_are_no_pages_map_transport_or_timeline() {
-        let mut m = model(Location::Analytics, 7, 4, false);
-        if let Some(side) = m.side.as_mut() {
-            side.campaign = None;
-            side.nav = false;
-            side.pages.clear();
+    fn opening_a_campaign_keeps_the_sidebar_and_timeline_in_place() {
+        for width in [800.0, 1280.0] {
+            let mut m = model(Location::Map, 7, 4, false);
+            let layout = |m: &Model| laid(m, (width, 800.0), &Scroll::default());
+            let opened = layout(&m);
+            m.timeline = None;
+            let empty = layout(&m);
+            assert_eq!(empty.main, opened.main);
+            assert_eq!(empty.rect_of(Ctl::Map), opened.rect_of(Ctl::Map));
+            assert_eq!(empty.rect_of(Ctl::Page(0)), opened.rect_of(Ctl::Page(0)));
+            assert_eq!(empty.line, opened.line);
         }
-        m.bar.transport = None;
-        m.bar.country = None;
-        m.bar.history = None;
-        m.bar.page_actions = crate::frame::PageActions::None;
-        m.timeline = None;
-        let l = laid(&m, (1600.0, 1000.0), &Scroll::default());
-        for (_, ctl, ..) in l.controls() {
-            assert!(!matches!(ctl, Ctl::Page(_) | Ctl::Map | Ctl::Analytics | Ctl::Play | Ctl::Speed | Ctl::Timeline | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Campaign), "{ctl:?} waits for a campaign");
-        }
-        assert!(l.line.is_none());
-        let c = chrome();
-        assert_eq!(l.rule.map(|rule| rule.y0), Some(c.bar_row_height), "the bar takes the hairline");
     }
 
     #[test]
@@ -1614,21 +1619,6 @@ mod tests {
             assert!(!unmeasured.items.iter().any(|p| matches!(p.kind, Kind::Ring(_))), "{width}: a note with no measure draws no made-up ring");
             m.bar.note = None;
         }
-    }
-
-    #[test]
-    fn analytics_updating_uses_the_same_bar_note_slot_with_a_ring() {
-        let mut m = model(Location::Analytics, 3, 3, false);
-        let quiet = laid(&m, (1600.0, 900.0), &Scroll::default());
-        m.bar.note = Some(crate::frame::PageNote {
-            title: "Updating Analytics".into(),
-            value: Some("35,082 Of 65,107 Hours · about 48 s left".into()),
-            progress: Some(0.53),
-        });
-        let l = laid(&m, (1600.0, 900.0), &Scroll::default());
-        assert!(l.items.iter().any(|p| p.kind == Kind::Region(Region::Note)));
-        assert_eq!(l.controls().count(), quiet.controls().count());
-        assert!(l.items.iter().any(|p| p.kind == Kind::Ring(0.53)));
     }
 
     #[test]
