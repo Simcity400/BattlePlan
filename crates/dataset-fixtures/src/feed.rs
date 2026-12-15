@@ -18,6 +18,20 @@ impl Folding {
     }
 
     pub(crate) fn hour(&mut self, read: &dataset::fold::Hour<'_>, holders: &mut Holders, registration: Registration, identities: &dataset::Identities, hour: i32) {
+        if let Folding::Stream(stream) = self {
+            stream.take(&mut Vec::new());
+        }
+        self.fed(read, holders, registration, identities, hour);
+        match self {
+            Folding::Chain(fold) => {
+                if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
+                fold.take(&mut Vec::new());
+            }
+            Folding::Stream(stream) => { stream.take(&mut Vec::new()); }
+        }
+    }
+
+    pub(crate) fn fed(&mut self, read: &dataset::fold::Hour<'_>, holders: &mut Holders, registration: Registration, identities: &dataset::Identities, hour: i32) {
         let inputs = registration.inputs();
         let fields: Vec<Vec<usize>> = inputs.iter().map(|input| {
             let mut fields: Vec<_> = input.columns.iter().map(|name| column(input.table, name)).collect();
@@ -36,12 +50,8 @@ impl Folding {
             None => read,
         };
         match self {
-            Folding::Chain(fold) => {
-                fold.hour(&read);
-                if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
-                fold.take(&mut Vec::new());
-            }
-            Folding::Stream(stream) => { stream.take(&mut Vec::new()); stream.hour(&read); stream.take(&mut Vec::new()); }
+            Folding::Chain(fold) => fold.hour(&read),
+            Folding::Stream(stream) => stream.hour(&read),
         }
     }
 

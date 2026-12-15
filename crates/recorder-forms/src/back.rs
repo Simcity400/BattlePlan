@@ -2127,6 +2127,7 @@ pub fn place_run(reader: &Reader, line: &recording::Line, hour: i32) -> Option<R
 pub(crate) struct Replayer {
     reader: Reader,
     line: recording::Line,
+    own: recording::Line,
     dir: recording_format::RunDir,
 }
 
@@ -2169,7 +2170,9 @@ impl Replayer {
     pub(crate) fn open_cached(cached: Option<&Reader>, file: &recording_format::RecordingFile, run: recording_format::RunId) -> Result<Replayer, String> {
         let dir = file.run_dir(run).map_err(|why| format!("the earlier session's run directory does not read: {why}"))?;
         let (reader, line) = crate::logs::opened_cached(cached, file, run)?;
-        Ok(Replayer { reader, line, dir })
+        let alone = recording::Choices { parents: BTreeMap::from([(run, None)]) };
+        let own = reader.line(u64::from(run.0), &alone).map_err(|why| why.to_string())?;
+        Ok(Replayer { reader, line, own, dir })
     }
 
     pub(crate) fn dir(&self) -> &recording_format::RunDir {
@@ -2210,7 +2213,7 @@ impl Replayer {
         let registrations: Vec<Registration> = jobs.iter().map(|job| job.registration).collect();
         let mut driver = Driver::new(&registrations, facts);
         let tables = driver.tables().to_vec();
-        let at = At { revision: self.reader.revision(), line: self.line.id, hour };
+        let at = At { revision: self.reader.revision(), line: self.own.id, hour };
         let mut batch = self.reader.batch(generation);
         let asks = ask_tables(&mut batch, &at, &tables);
         let mut answers = batch.run(None);
@@ -2269,7 +2272,7 @@ impl Replayer {
         let mut prev_hour: Option<i32> = None;
         let mut work = Work::default();
         for hour in min_from..=through {
-            let at = At { revision: self.reader.revision(), line: self.line.id, hour };
+            let at = At { revision: self.reader.revision(), line: self.own.id, hour };
             let mut batch = self.reader.batch(generation);
             let asks = ask_tables(&mut batch, &at, &tables);
             let mut answers = batch.run(None);

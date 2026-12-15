@@ -89,7 +89,6 @@ recording-format = { path = "crates/recording-format" }
 recording-writer = { path = "crates/recording-writer" }
 recorder = { path = "crates/recorder" }
 recorder-forms = { path = "crates/recorder-forms" }
-branch-links = { path = "crates/branch-links" }
 views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
 dashboard-engine = { path = "crates/dashboard-engine" }
