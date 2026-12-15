@@ -33,7 +33,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(VALUE_SPEC);
 
 pub static BOMBING: Descriptor = Descriptor {
     name: "air.bombing",
-    version: 6,
+    version: 7,
     title: "Bombing damage breakdown",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage since the branch began",
@@ -41,7 +41,7 @@ pub static BOMBING: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[DIRECTION],
-    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become at-least lower bounds with their named reason (hours it could not count are named with their cause and date: a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part) (at least zero when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
+    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become at-least lower bounds with their named reason (hours it could not count are named with their cause and date: a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part) (at least zero when no attributed damage was witnessed); a building type LexicalTokens do not spell is keyed by its id and its name is not recorded, naming why, and from the hour they spell it every country's row for it is keyed by its spelling; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
 };
 
 const BOMBING_FIELDS: [&str; 6] = ["attacker", "victim", "state", "building_type", "cause", "amount_raw"];
@@ -624,6 +624,7 @@ impl Fold for Bombing {
         let holders_changed = holding.version() != self.seen_holders;
         self.seen_holders = holding.version();
         let mut dirty: BTreeSet<u32> = held.changed().iter().copied().collect();
+        let mut respelled: BTreeSet<u32> = BTreeSet::new();
 
         let events = if bombing.whole { bombing.rows() } else { bombing.touched() };
         let f = self.fields.bombing;
@@ -643,7 +644,9 @@ impl Fold for Bombing {
                     }
                     let state = bombing.number(f[2], row_slot).unwrap_or(0) as u32;
                     let building = bombing.number(f[3], row_slot).unwrap_or(0) as u32;
-                    self.spell(&lexical, building);
+                    if self.spell(&lexical, building) {
+                        respelled.insert(building);
+                    }
                     match self.resolve_slot(&links, held, raw_country) {
                         Some(slot) => {
                             self.damage.get_or_insert_with(slot, CountryDamage::default).add(building, state, i128::from(amount));
@@ -678,12 +681,16 @@ impl Fold for Bombing {
         }
 
         if lexical.complete() && (back || lexical.whole || lexical.moved || !lexical.quiet()) {
-            let building_ids: Vec<u32> = self.damage.iter().flat_map(|(_, d)| d.by_building.keys().copied()).collect();
+            let building_ids: BTreeSet<u32> = self.damage.iter().flat_map(|(_, d)| d.by_building.keys().copied()).collect();
             for building_id in building_ids {
                 if self.spell(&lexical, building_id) {
-                    all = true;
+                    respelled.insert(building_id);
                 }
             }
+        }
+
+        if !respelled.is_empty() {
+            dirty.extend(self.damage.iter().filter(|(_, damage)| damage.by_building.keys().any(|building| respelled.contains(building))).map(|(&slot, _)| slot));
         }
 
         if states.whole || states.moved || !states.quiet() {
