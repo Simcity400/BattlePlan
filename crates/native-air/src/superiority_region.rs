@@ -310,10 +310,9 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
 
     let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
-    let none = format!("No region has seen air combat involving {} at this date", viewer.label);
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
-    b.unit("Air Score").empty_because(NO_AIR_REGIONS, &none);
+    b.unit("Air Score").empty(NO_AIR_REGIONS);
     b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
@@ -566,7 +565,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
     });
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
-    b.unit("Air Score").empty_because(NO_AIR_REGIONS, "No region has seen air combat between these sides at this date");
+    b.unit("Air Score").empty(NO_AIR_REGIONS);
     b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(gone) = &kept.gone {
         b.warn(gone);

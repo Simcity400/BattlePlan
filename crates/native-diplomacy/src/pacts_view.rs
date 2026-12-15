@@ -187,11 +187,6 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     }
 
     let kind_labels = Labels::from(beside, &PACT_KINDS);
-    let kind_note = |kind: u32| -> Option<TextValue> {
-        let Some(Side::Read(state)) = beside.of(&PACT_KINDS) else { return None };
-        let t = &state.table;
-        t.cell(t.position(&widget_data::model::RowKey::new(format!("#{kind}")))?, t.column(dataset::NAME_NOTE.key)?).text().cloned()
-    };
     let mut kinds: Vec<(u32, TextValue, Option<Paint>)> = grouped
         .keys()
         .map(|&kind| {
@@ -209,12 +204,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let mut b = TimelineBuilder::new(hour, first);
     if kinds.is_empty() {
         let label = Text::new(NO_AGREEMENTS).expect("a fixed label");
-        let said = if include_ended { "has made no diplomatic agreement up to this date" } else { "holds no diplomatic agreement in force at this date" };
-        let why = options.country(COUNTRY.name).and_then(|tag| countries.tag_name(tag)).filter(|_| gaps.is_empty() && options.rows(KINDS.name).is_empty());
-        match why {
-            Some(name) => b.empty_because(label, &format!("{name} {said}")),
-            None => b.empty(label),
-        };
+        b.empty(label);
     }
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
@@ -227,9 +217,6 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let active = entries.values().filter(|partner_runs| partner_runs.iter().any(|r| r.end.is_none())).count();
         let kind_key = format!("kind:{kind}");
         let mut group = b.group(&kind_key, kind_name.clone()).opens(true);
-        if let Some(note) = kind_note(kind) {
-            group = group.note(note);
-        }
         if let Ok(sub) = Text::new(format!("{active} in force")) {
             group = group.sub(TextValue::Known(sub));
         }
@@ -431,9 +418,9 @@ mod tests {
         assert!(emb_in < emb_out, "embargoes list incoming before outgoing");
 
         assert_eq!(kind_of(&model.lanes.rows()[guar_out]), Some(Kind::Heading));
-        let note_of = |kind: u32| model.lanes.cell(model.lanes.position(&RowKey::new(format!("kind:{kind}"))).unwrap(), L::Note.at()).clone();
-        assert_eq!(note_of(GUARANTEE), known(unnamed), "a kind the game has no name for carries its key on the heading's hover");
-        assert!(matches!(note_of(EMBARGO), Cell::Text(TextValue::NotApplicable(_))), "a kind the game names carries no note to show");
+        let name_of = |kind: u32| model.lanes.cell(model.lanes.position(&RowKey::new(format!("kind:{kind}"))).unwrap(), L::Name.at()).clone();
+        assert_eq!(name_of(GUARANTEE), known("Guarantee"), "a kind keeps its name and never the note about it");
+        assert!(!format!("{:?}", model.lanes).contains(unnamed), "the note never reaches the timeline");
 
         let nap_lane = format!("pact:{NON_AGGRESSION_PACT}:mut:2");
         let start_at = widget_models::timeline::RUNS.iter().position(|c| *c == widget_models::timeline::col::START).unwrap();

@@ -49,7 +49,7 @@ pub struct EventWindow;
 pub const EVENT: EventWindow = EventWindow;
 
 fn printed(value: &Result<String, String>) -> String {
-    value.as_ref().map_or_else(|_| super::DASH.to_owned(), |words| words.replace("\\n", "\n").replace('\u{2026}', "..."))
+    value.as_ref().map_or_else(|_| super::BLANK_VALUE.to_owned(), |words| words.replace("\\n", "\n").replace('\u{2026}', "..."))
 }
 
 fn text_height(resources: &dyn Resources, element: &Element, text: &str) -> Option<i32> {
@@ -152,7 +152,7 @@ fn configure(root: &Element, instance: &mut Instance, tooltips: &mut BTreeMap<St
     set_sprite_by_name(instance, root, shown.picture_path(), drawn);
     let picture = find_direct(root, shown.picture_path()).map(|element| element.path.clone());
     let tip = match (missing, shown.news) {
-        (Some(why), _) => Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![why.to_owned()] }),
+        (Some(why), _) => Some(GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![why.to_owned()] }),
         (None, true) => Some(GameWindowTooltip { title: countries(shown.seen.len()), body: Some(shown.seen.join(", ")), detail: None, missing: Vec::new() }),
         (None, false) => None,
     };
@@ -168,8 +168,8 @@ fn configure(root: &Element, instance: &mut Instance, tooltips: &mut BTreeMap<St
 
 fn text_tip(value: &Result<String, String>) -> Option<GameWindowTooltip> {
     match value {
-        Ok(words) => super::unrecorded_tooltip(words),
-        Err(why) => Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![why.clone()] }),
+        Ok(_) => None,
+        Err(why) => Some(GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![why.clone()] }),
     }
 }
 

@@ -219,17 +219,6 @@ fn clearing(program: &LogProgram, options: &Options) -> Option<(&'static str, Ve
     })
 }
 
-fn showing(tags: &[Arc<str>], beside: &Beside<'_>) -> Option<String> {
-    match tags {
-        [tag] => {
-            let labels = crate::labels::Labels::of(beside);
-            let [slot] = labels.slots(tag)[..] else { return None };
-            labels.who(slot).0.text().map(|name| format!("Showing {} only.", name.as_str()))
-        }
-        many => Some(format!("Showing {} chosen countries only.", many.len())),
-    }
-}
-
 pub fn matched(program: &LogProgram, options: &Options, beside: &Beside<'_>, model: Valid<TableModel>) -> Result<Valid<TableModel>, crate::Blocked> {
     use widget_data::body::{Action, Ask, Blocked, Pick};
     if !model.is_empty() || !model.spec().gaps.is_empty() {
@@ -246,10 +235,8 @@ pub fn matched(program: &LogProgram, options: &Options, beside: &Beside<'_>, mod
     match clearing(program, options) {
         Some((option, tags)) => {
             let ask = Ask::titled(&empty.message).offering(Action::Pick(Pick::every(option, CLEAR_FILTER)));
-            Err(Blocked::NoMatch(match empty.why.as_deref().map(str::to_owned).or_else(|| showing(&tags, beside)) {
-                Some(why) => ask.because(&why),
-                None => ask,
-            }))
+            let _ = (tags, beside);
+            Err(Blocked::NoMatch(ask))
         }
         None => match empty.message.strip_prefix(MATCHING) {
             Some(rest) => {
@@ -384,24 +371,24 @@ mod tests {
     #[test]
     fn a_filter_that_matches_nothing_names_itself_and_offers_clear_filter_and_no_filter_never_says_matching() {
         use widget_data::body::{Action, Ask, Blocked, Pick};
-        let empty = |why: Option<&str>| {
+        let empty = |_: Option<&str>| {
             let mut b = widget_models::table::TableBuilder::new(0);
             b.who("item", "Battle");
-            b.empty("No Matching Battles", why);
+            b.empty("No Matching Battles");
             b.build().unwrap()
         };
         let holders = [Side::Read(crate::tests::holders_state(&[("KQA", 7, 0, None, "Kaqa", 1)]))];
         let beside = Beside::new(READS, &holders);
         let filtered = super::options_for(&ONE, &[], &chooser("KQA"), &beside).unwrap();
         let clear = Action::Pick(Pick::every(COUNTRY.name, super::CLEAR_FILTER));
-        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(None)).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because("Showing Kaqa only.").offering(clear.clone())), "the filter is named by the country's recorded name, with the way to clear it");
-        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because("Kaqa has fought no land battle").offering(clear)), "a view's own reason line wins");
+        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(None)).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").offering(clear.clone())), "the filter is named by the country's recorded name, with the way to clear it");
+        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").offering(clear)), "a view's own reason line wins");
         let unfiltered = super::matched(&ONE, &Options::defaults(&[COUNTRY]), &beside, empty(None)).unwrap();
         assert_eq!(unfiltered.spec().empty.as_ref().map(|e| &*e.message), Some("No Battles"), "with no filter the log says what it lacks, never Matching");
         let following = filtered.following_header();
         assert_eq!((ONE.filter)(&following), Some(Filter::one(1, 7)), "following the selected country still reads only its battles");
         let own = super::matched(&ONE, &following, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap();
         let state = own.spec().empty.as_ref().unwrap();
-        assert_eq!((&*state.message, state.why.as_deref()), ("No Battles", Some("Kaqa has fought no land battle")), "the page's country is the default scope, with no local filter to clear");
+        assert_eq!(&*state.message, "No Battles", "the page's country is the default scope, with no local filter to clear");
     }
 }

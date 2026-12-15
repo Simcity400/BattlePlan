@@ -432,6 +432,9 @@ impl LanesBuilder {
     }
 
     pub fn gap(&mut self, first: i32, last: i32, kind: Darkness, reason: Reason) -> &mut Self {
+        if !kind.is_gap() {
+            return self;
+        }
         self.spec.gaps.push(Gap { first, last, kind, reason });
         self
     }
@@ -441,10 +444,6 @@ impl LanesBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
-        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
-        self
-    }
 
     pub fn legend(&mut self, at: LegendAt) -> &mut Self {
         self.spec.legend = at;

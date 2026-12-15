@@ -210,7 +210,7 @@ fn country_name(labels: Option<&State>, tag: &str) -> Option<String> {
 fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
+        views::Followed::Absent(_) => return Err(views::choices::not_here(&COMMANDER_OPTION)),
     };
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
@@ -223,7 +223,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         (at(ATTACK.key).map_err(views::not_recorded)?, at(DEFENSE.key).map_err(views::not_recorded)?, at(THIRD.key).map_err(views::not_recorded)?, at(FOURTH.key).map_err(views::not_recorded)?, at(EXPERIENCE.key).map_err(views::not_recorded)?, at(REQUIRED.key).map_err(views::not_recorded)?, at(FOUGHT.key).map_err(views::not_recorded)?, at(WON.key).map_err(views::not_recorded)?, at(LOST.key).map_err(views::not_recorded)?);
     let (dkind_c, dhour_c, traits_status_c, training_status_c) = (at(DATE_KIND.key).map_err(views::not_recorded)?, at(DATE_HOUR.key).map_err(views::not_recorded)?, at(TRAITS_STATUS.key).map_err(views::not_recorded)?, at(TRAINING_STATUS.key).map_err(views::not_recorded)?);
     let Some(row) = t.position(&RowKey::from(picked.key.as_str())) else {
-        return Err(views::choices::not_here(&COMMANDER_OPTION, NOT_SERVING));
+        return Err(views::choices::not_here(&COMMANDER_OPTION));
     };
     let (leaders, trait_table, skill_table, labels) = (read(beside, &LEADERS), read(beside, &TRAIT_VALUES), read(beside, &SKILL_VALUES), read(beside, views::series::LABELS.dataset));
     let category = t.column(CATEGORY.key).and_then(|c| whole_i64(t.cell(row, c)));
@@ -514,7 +514,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     }
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
+        views::Followed::Absent(_) => return Err(views::choices::not_here(&COMMANDER_OPTION)),
     };
     let leader: u64 = picked.key.parse().map_err(|_| format!("Leader key {:?} is not a valid 64-bit reference", picked.key)).map_err(views::not_recorded)?;
     let first = slice.window.first;
@@ -589,7 +589,8 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     if !career.training.is_empty() {
         let _ = b.group(TRAINING_LANE, known_text("Training")).opens(false);
         for (at, (name, progress)) in career.training.iter().enumerate() {
-            let _ = b.lane(&training_key(at), name.clone()).note(progress.clone()).within(TRAINING_LANE);
+            let _ = progress;
+            let _ = b.lane(&training_key(at), name.clone()).within(TRAINING_LANE);
         }
     }
     if entries.is_empty() {
@@ -652,8 +653,8 @@ fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
             && model.lanes.cell(pos, L::Icon.at()) == &portrait.map_or(Cell::Empty, Cell::Art)
             && model.lanes.cell(pos, L::Sub.at()) == &sub.map_or(Cell::Empty, Cell::Text)
             && model.lanes.cell(pos, L::Outcome.at()) == &career.battles.map_or(Cell::Empty, Cell::Text)
-    }) && career.training.iter().enumerate().all(|(at, (name, progress))| {
-        model.lanes.position(&RowKey::from(training_key(at).as_str())).is_some_and(|pos| model.lanes.cell(pos, L::Name.at()) == &Cell::Text(name.clone()) && model.lanes.cell(pos, L::Note.at()) == &Cell::Text(progress.clone()))
+    }) && career.training.iter().enumerate().all(|(at, (name, _))| {
+        model.lanes.position(&RowKey::from(training_key(at).as_str())).is_some_and(|pos| model.lanes.cell(pos, L::Name.at()) == &Cell::Text(name.clone()))
     }) && model.lanes.position(&RowKey::from(training_key(career.training.len()).as_str())).is_none();
     let has_open_gap = model.spec.0.gaps.last().is_some_and(|g| g.last.is_none());
     let quiet = same_heading

@@ -249,7 +249,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     t.counted(page.total, "Service Record Entry", "Service Record Entries");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty("No Service Record Entries", None);
+        t.empty("No Service Record Entries");
     }
     t.build().map_err(views::not_built)
 }

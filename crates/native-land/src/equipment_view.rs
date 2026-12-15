@@ -14,7 +14,6 @@ use crate::template_equipment::TEMPLATE_EQUIPMENT;
 const CHOOSE: &str = "Choose a country to see its division equipment.";
 const MISSING: &str = "Division equipment was not recorded";
 const NONE: &str = "No Divisions";
-const UNREAD: &str = "Divisions not recorded";
 const STOCKPILE: &str = "In stockpile";
 const OTHER_DESIGNS: &str = "Other designs";
 const DESIGNS_LISTED: usize = 5;
@@ -37,18 +36,14 @@ fn columns<'t>(state: &'t State, keys: &[&str]) -> Result<Vec<usize>, String> {
     keys.iter().map(|key| state.table.column(key).ok_or_else(|| MISSING.to_owned())).collect()
 }
 
-fn unread(unknown: Value) -> Option<TipLine> {
-    (!matches!(unknown, Value::Zero)).then(|| TipLine::value(UNREAD, unknown, Format::Integer).divider())
-}
-
 fn type_tips(t: &Table, row: usize, c: &[usize], rows: &[usize]) -> Vec<TipLine> {
-    let mut tips: Vec<TipLine> = unread(chosen::value(t, row, c[10])).into_iter().collect();
+    let mut tips: Vec<TipLine> = Vec::new();
     let key = t.rows()[row].key.as_str();
     let mut designs: Vec<usize> = rows.iter().copied().filter(|&design| chosen::text(t, design, c[1]).text().is_some_and(|parent| parent.as_str() == key)).collect();
     designs.sort_by_key(|&design| std::cmp::Reverse(chosen::value(t, design, c[5]).measured()));
     let rest = designs.split_off(designs.len().min(DESIGNS_LISTED + usize::from(designs.len() == DESIGNS_LISTED + 1)));
     for (at, &design) in designs.iter().enumerate() {
-        let label = chosen::text(t, design, c[2]).text().map_or_else(|| widget_data::missing::DASH.to_owned(), |name| name.as_str().to_owned());
+        let label = chosen::text(t, design, c[2]).text().map_or_else(|| widget_data::missing::BLANK_VALUE.to_owned(), |name| name.as_str().to_owned());
         let line = TipLine::value(label, chosen::value(t, design, c[5]), Format::Integer).indent();
         tips.push(if at == 0 { line.divider() } else { line });
     }
@@ -83,7 +78,7 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty(NONE, None);
+        b.empty(NONE);
     }
     let mut warned = false;
     for &row in &rows {
@@ -129,14 +124,14 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty(NONE, None);
+        b.empty(NONE);
     }
     for row in rows {
         let mut name = Who::new(chosen::text(t, row, c[1]));
         if let Cell::Art(art) = t.cell(row, c[2]) {
             name = name.art(art.clone());
         }
-        let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).value(divisions, chosen::value(t, row, c[3])).tips(unread(chosen::value(t, row, c[8])).into_iter().collect());
+        let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).value(divisions, chosen::value(t, row, c[3]));
         for (at, &col) in shares.iter().enumerate() {
             let share = chosen::value(t, row, c[4 + at]);
             r = r.figure(col, Figure::of(share.clone()).bar(fraction(&share)));

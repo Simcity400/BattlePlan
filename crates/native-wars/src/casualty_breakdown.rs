@@ -1311,7 +1311,6 @@ struct ChildEntry {
     paint: Option<Paint>,
     art: Option<Art>,
     value: Value,
-    note: Option<String>,
     last_hour: Option<i32>,
 }
 
@@ -1320,7 +1319,6 @@ struct WarPart {
     neutral: bool,
     name: TextValue,
     value: Value,
-    note: Option<String>,
     children: Vec<ChildEntry>,
 }
 
@@ -1470,7 +1468,7 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
             }
             Some(war) => {
                 let name = t.cell(row, name_col).text().cloned().map_or_else(unnamed_opponent, opponent);
-                children.entry((owner.to_owned(), war.to_owned())).or_default().push(ChildEntry { key: part.to_owned(), name, paint: None, art: None, value, note: None, last_hour: None });
+                children.entry((owner.to_owned(), war.to_owned())).or_default().push(ChildEntry { key: part.to_owned(), name, paint: None, art: None, value, last_hour: None });
             }
         }
     }
@@ -1537,21 +1535,18 @@ impl Pairs {
 fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, views::Blocked> {
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("wars.casualty-breakdown holds no {key} column"));
-    let (owner_col, part_col, parent_col, name_col, value_col, comp_col) = (col(OWNER.key).map_err(views::not_recorded)?, col(PART.key).map_err(views::not_recorded)?, col(PARENT.key).map_err(views::not_recorded)?, col(NAME.key).map_err(views::not_recorded)?, col(VALUE).map_err(views::not_recorded)?, col(COMPOSITION.key).map_err(views::not_recorded)?);
+    let (owner_col, part_col, parent_col, name_col, value_col) = (col(OWNER.key).map_err(views::not_recorded)?, col(PART.key).map_err(views::not_recorded)?, col(PARENT.key).map_err(views::not_recorded)?, col(NAME.key).map_err(views::not_recorded)?, col(VALUE).map_err(views::not_recorded)?);
     let (paint_col, art_col, last_col) = (t.column(PAINT.key), t.column(ART.key), t.column(LAST_HOUR.key));
     let Some((owner_key, whole_row)) = resolve_owner(t, owner_col, part_col, last_col, tag)? else {
         if let Some(status_row) = (0..t.len()).find(|&r| cell_text(t, r, owner_col) == Some(STATUS_OWNER) && cell_text(t, r, part_col).is_none()) {
             let whole = t.cell(status_row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
-            let mut out = Parts::new(Format::Integer, whole);
-            out.unsplit = cell_text(t, status_row, comp_col).map(str::to_owned);
-            return Ok(out);
+            return Ok(Parts::new(Format::Integer, whole));
         }
         let mut out = Parts::new(Format::Integer, Value::Zero);
         out.empty = Some(NO_CASUALTIES.to_owned());
         return Ok(out);
     };
     let whole = t.cell(whole_row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
-    let unsplit = cell_text(t, whole_row, comp_col).map(str::to_owned);
     let mut war_rows: Vec<(String, usize)> = Vec::new();
     let mut children_by_war: HashMap<String, Vec<ChildEntry>> = HashMap::new();
     for row in 0..t.len() {
@@ -1566,9 +1561,8 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, views::Block
                 let paint = paint_col.and_then(|c| t.cell(row, c).paint());
                 let art = art_col.and_then(|c| t.cell(row, c).art().cloned());
                 let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
-                let note = cell_text(t, row, comp_col).map(str::to_owned);
                 let last_hour = last_col.and_then(|c| i32_cell(t.cell(row, c)));
-                children_by_war.entry(parent_key.to_owned()).or_default().push(ChildEntry { key: part_key.to_owned(), name, paint, art, value, note, last_hour });
+                children_by_war.entry(parent_key.to_owned()).or_default().push(ChildEntry { key: part_key.to_owned(), name, paint, art, value, last_hour });
             }
         }
     }
@@ -1579,16 +1573,13 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, views::Block
         children.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
         let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_WAR_LABEL)));
         let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
-        let note = cell_text(t, row, comp_col).map(str::to_owned);
-        wars.push(WarPart { key: war_key, neutral, name, value, note, children });
+        wars.push(WarPart { key: war_key, neutral, name, value, children });
     }
     wars.sort_by(|a, b| a.neutral.cmp(&b.neutral).then_with(|| sort_key(&a.value).cmp(&sort_key(&b.value))).then_with(|| a.key.cmp(&b.key)));
     let mut out = Parts::new(Format::Integer, whole);
-    out.unsplit = unsplit;
     for war in wars {
         let war_name = named_text(&war.name, UNNAMED_WAR);
         let mut part = Part::new(war.key.clone(), Who::unpainted(war.name.clone()), war.value).title(titled(&war_name));
-        part.note = war.note;
         let base_labels: Vec<String> = war.children.iter().map(|c| named_text(&c.name, UNNAMED_OPPONENT)).collect();
         let dates: Vec<Option<String>> = war.children.iter().map(|c| c.last_hour.map(format_day)).collect();
         let ordinals: Vec<String> = (1..=war.children.len()).map(|n| n.to_string()).collect();
@@ -1607,8 +1598,7 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, views::Block
             if let Some(d) = pairs.entity(&child.key).and_then(|e| pairs.detail(e)) {
                 out.details.push((Some(widget_models::breakdown::child_key(&war.key, &child.key)), d));
             }
-            let mut enemy = Part::new(child.key, who, child.value).title(titled(&label));
-            enemy.note = child.note;
+            let enemy = Part::new(child.key, who, child.value).title(titled(&label));
             part.children.push(enemy);
         }
         out.parts.push(part);
@@ -1661,16 +1651,12 @@ pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<
     let dealt = options.choice(MEASURE.name) == "dealt";
     let by_enemy_split = dealt || options.choice(SPLIT_BY.name) == "enemy";
     let pairs = Pairs::of(beside, tag);
-    let mut parts = if by_enemy_split {
+    let parts = if by_enemy_split {
         let whole = (!dealt).then(|| by_war(tag, state, &pairs).ok().map(|p| p.whole)).flatten().filter(|w| w.measured().is_some());
         by_enemy(dealt, whole, &pairs)?
     } else {
         by_war(tag, state, &pairs)?
     };
-    if parts.empty.is_some() {
-        let verb = if dealt { "dealt" } else { "taken" };
-        parts.why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} has {verb} no war casualties up to this date"));
-    }
     let look = if dealt { Look::country(TITLE, "Dealt", CHOOSE, CHOOSE).unit(CASUALTIES) } else { Look::country(TITLE, "Taken", CHOOSE, CHOOSE).unit(CASUALTIES) };
     let basis = format!("{tag}:{}", options.choice(MEASURE.name));
     let hierarchy = if by_enemy_split { "enemy" } else { "war" };

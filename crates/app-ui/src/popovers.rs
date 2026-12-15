@@ -604,8 +604,7 @@ fn measure_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, se
         m.separator();
     }
     for (name, label) in unoffered {
-        let hint = crate::catalogue::unoffered(&placement.view, name).unwrap_or_default();
-        m.item(&MenuItem::new(label).hint(hint).disabled(true).checked(name == current).reserve_icon_slot(false));
+        m.item(&MenuItem::new(label).disabled(true).checked(name == current).reserve_icon_slot(false));
     }
     if let Some(target) = focus_target {
         m.scope.autofocus(&target);
@@ -694,11 +693,7 @@ fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, dr
     views
         .iter()
         .map(|(view, label, icon)| {
-            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown);
-            let item = match drawn.and_then(|d| d.refused(&view.view)) {
-                Some(why) => item.hint(why).disabled(true),
-                None => item,
-            };
+            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown).disabled(drawn.is_some_and(|d| d.refused(&view.view).is_some()));
             (view, item)
         })
         .collect()
@@ -1239,8 +1234,7 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
         }
         let at = choices.iter().position(|(name, _)| *name == current);
         let held: Vec<usize> = (0..choices.len()).filter(|&i| greyed.get(i).copied().flatten().is_some()).collect();
-        let tips: Vec<&str> = (0..choices.len()).map(|i| greyed.get(i).copied().flatten().unwrap_or("")).collect();
-        let picked = padded(m, |m| m.segments(menu_id, &Segments::new(label, &labels, at).full().tips(&tips).held(&held)));
+        let picked = padded(m, |m| m.segments(menu_id, &Segments::new(label, &labels, at).full().held(&held)));
         return picked.and_then(|chosen| choices.get(chosen)).filter(|(name, _)| *name != current).map(|(name, _)| OptionValue::Choice((*name).to_owned()));
     }
     let shown = choices.iter().find(|(name, _)| *name == current).map_or(current, |(_, shown)| *shown);
@@ -1279,12 +1273,7 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
         }
         for (at, (name, shown)) in choices.iter().enumerate() {
             let checked = *name == current && (inherit.is_none() || overridden);
-            let why = greyed.get(at).copied().flatten();
-            let item = MenuItem::new(shown).checked(checked).reserve_icon_slot(false);
-            let item = match why {
-                Some(why) => item.hint(why).disabled(true),
-                None => item,
-            };
+            let item = MenuItem::new(shown).checked(checked).reserve_icon_slot(false).disabled(greyed.get(at).copied().flatten().is_some());
             let response = s.item(&item);
             rows.push(response.id);
             if checked {
@@ -1317,7 +1306,7 @@ fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&Op
         _ => default,
     };
     let id = Id::new(("toggle option", label));
-    let availability = held.map_or(Availability::Open, Availability::Held);
+    let availability = held.map_or(Availability::Open, |_| Availability::Held(""));
     let tip = inherit.and_then(Inherit::tip);
     let (used, flip) = m.setting_row_edited(id.with("use default"), label, tip.as_deref(), |m| m.switch(id, on, label, availability));
     if used {
@@ -2185,10 +2174,7 @@ fn time_menu(m: &mut Menu<'_>, current: TimeKind, supported: &[TimeKind], has_ca
         let reason = time_mode_disabled_reason(kind, true, has_campaign);
         let selected = kind == current;
         let response = m.item(&MenuItem::new(label).checked(selected).disabled(reason.is_some()).reserve_icon_slot(false));
-        if let Some(why) = reason {
-            m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
-        }
-        let response = kit_ui::on_hover_tooltip(response, &m.kit, reason.unwrap_or(tooltip), false);
+        let response = if reason.is_none() { kit_ui::on_hover_tooltip(response, &m.kit, tooltip, false) } else { response };
         if reason.is_none() {
             enabled_ids.push(response.id);
             if focus_target.is_none() || selected {
@@ -2436,22 +2422,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_with_its_reason() {
+    fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_without_a_reason() {
         let view = app_state::layout::ViewRef { kind: "political-power-spending-breakdown".into(), view: "ring".into() };
         let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the ring is catalogued");
         let views = own_views(&view.kind);
-        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled.then_some(item.hint).flatten())).collect::<Vec<_>>();
-        fn state<'a>(rows: &[(String, bool, Option<&'a str>)], id: &str) -> (bool, Option<&'a str>) {
-            rows.iter().find(|(v, ..)| v == id).map(|(_, checked, why)| (*checked, *why)).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
+        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled, item.hint.is_some())).collect::<Vec<_>>();
+        fn state(rows: &[(String, bool, bool, bool)], id: &str) -> (bool, bool) {
+            rows.iter().find(|(v, ..)| v == id).map(|(_, checked, held, hinted)| {
+                assert!(!hinted, "{id} carries no hint");
+                (*checked, *held)
+            }).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
         }
         let saved = rows(None);
-        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, None), (false, None)), "with nothing said of the drawing, the saved choice is ticked");
+        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, false), (false, false)), "with nothing said of the drawing, the saved choice is ticked");
         let why = "Too many small parts to show as a ring at this size.";
         let fell = widget_core::ViewDrawn { view: Some("parts"), refused: vec![("ring", why)], shown: None };
         let fell = rows(Some(&fell));
-        assert_eq!(state(&fell, "parts"), (true, None), "the form drawn is ticked");
-        assert_eq!(state(&fell, "ring"), (false, Some(why)), "the saved form that cannot be drawn is held, its reason kept for the hover and a screen reader");
-        assert_eq!(state(&fell, "mosaic"), (false, None), "a form that can be drawn stays offered");
+        assert_eq!(state(&fell, "parts"), (true, false), "the form drawn is ticked");
+        assert_eq!(state(&fell, "ring"), (false, true), "the saved form that cannot be drawn is held, with no reason on hover or for a screen reader");
+        assert_eq!(state(&fell, "mosaic"), (false, false), "a form that can be drawn stays offered");
         assert_eq!(placement.view, view, "the saved choice is kept, so the ring comes back when its parts allow");
     }
 
@@ -2511,7 +2500,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_held_control_lays_out_no_reason_text_and_keeps_it_for_the_hover() {
+    fn a_held_control_shows_no_reason_beside_it_on_hover_or_to_a_screen_reader() {
         let (styled, ctx) = kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
@@ -2524,7 +2513,7 @@ pub(crate) mod tests {
                     crate::menu::popover(ui.ctx(), &kit, PopoverConfig::new(Id::new("held controls under test"), anchor, "Held"), |m| {
                         toggle_option(m, "Count Refits", true, None, Some(why), None);
                         choice_option(m, "Count", &[("ic", "IC"), ("units", "Units")], "ic", None, &[Some(why), Some(why)], None);
-                        m.item(&MenuItem::new("Delete Page").hint(why).disabled(true));
+                        m.item(&MenuItem::new("Delete Page").disabled(true));
                     });
                 });
                 out.textures_delta.clear();
@@ -2538,7 +2527,7 @@ pub(crate) mod tests {
         let (labels, described) = labels(3);
         assert!(["Count Refits", "IC", "Units", "Delete Page"].iter().all(|shown| labels.iter().any(|label| label == shown)), "the held controls are laid out: {labels:?}");
         assert!(!labels.iter().any(|label| label.contains(why)), "no reason text sits under or beside a held control: {labels:?}");
-        assert!(described, "the reason stays with the control, for its hover and a screen reader");
+        assert!(!described, "a held widget setting says no reason, on hover or to a screen reader");
     }
 
     #[test]

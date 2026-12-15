@@ -300,7 +300,7 @@ mod tests {
     fn shown(value: &TextValue) -> String {
         match value {
             TextValue::Known(text) | TextValue::Partial { text, .. } => text.as_str().to_owned(),
-            _ => "—".to_owned(),
+            _ => String::new(),
         }
     }
 
@@ -319,11 +319,11 @@ mod tests {
         assert_eq!(name(STABILITY, key(ADVISOR, b"zz_adv", None, None)), "Army Chief: Ada Vane", "an advisor without a recorded name is the role's character, under the seat's name");
         assert_eq!(name(STABILITY, key(ADVISOR, b"zz_adv", Some(b"zz_saved"), Some(b"zz_char"))), "Army Chief: Lena Holt", "the recorded saved name comes first");
         assert_eq!(name(STABILITY, key(COUNTRY_LEADER, b"", None, Some(b"zz_nobody"))), "Country leader: zz_nobody", "a leader whose character has no name entry shows the script key");
-        assert_eq!(name(STABILITY, key(COUNTRY_LEADER, b"", None, None)), "—", "a leader whose character was not recorded is a dash");
+        assert_eq!(name(STABILITY, key(COUNTRY_LEADER, b"", None, None)), "", "a leader whose character was not recorded is blank");
         assert_eq!(name(STABILITY, key(IDEOLOGY, b"zz_ideology", None, None)), "Ideology: Calm Way");
         assert_eq!(name(STABILITY, key(DYNAMIC_MODIFIER, b"zz_dynamic", None, None)), "zz_dynamic", "a modifier with no localisation entry shows its key");
         assert_eq!(name(STABILITY, key(UNPAIRED, b"Mystery bonus", None, None)), "Mystery bonus", "an unpaired line is its recorded text");
-        assert_eq!(name(STABILITY, key(REFUSED_LABEL, &[0xff, 0xfe], None, None)), "—", "a label the recorder could not read as text is a dash");
+        assert_eq!(name(STABILITY, key(REFUSED_LABEL, &[0xff, 0xfe], None, None)), "", "a label the recorder could not read as text is blank");
         assert_eq!(name(STABILITY, key(TERM, b"popularity", None, None)), "Party popularity");
         assert_eq!(name(WAR_SUPPORT, key(TERM, b"convoys", None, None)), "Convoys sunk");
         assert_eq!(name(WAR_SUPPORT, key(TERM, b"zz_new_term", None, None)), "zz_new_term", "a term the old app had no label for shows its id");

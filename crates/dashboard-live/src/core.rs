@@ -1051,7 +1051,7 @@ impl Engine {
             playback: None,
         };
         if self.outside {
-            return Decision { body: Body::Unavailable { message: widget_data::missing::DASH.to_owned() }, chip: TimeChip::Reading { hour, spinner: false }, generation: Some(generation), ..waiting };
+            return Decision { body: Body::Unavailable { message: widget_data::missing::BLANK_VALUE.to_owned() }, chip: TimeChip::Reading { hour, spinner: false }, generation: Some(generation), ..waiting };
         }
         let broken = |failure: widget_data::body::Failure, waiting: &Decision| Decision { body: Body::Failed { failure, retry: widget_data::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, generation: Some(generation), ..waiting.clone() };
         match source.answer(hour).map(|a| &a.answer) {
@@ -1116,7 +1116,7 @@ impl Engine {
         let hour = posed.hour();
         let base = Decision { body: Body::Waiting, chip, rest: chip, now: None, next: None, hour, next_hour: None, at: hour, fraction: 0.0, generation: None, behind: false, playback: None };
         let settled = |body: Body| Decision { body, generation: Some(generation), ..base.clone() };
-        let dash = || settled(Body::Unavailable { message: widget_data::missing::DASH.to_owned() });
+        let dash = || settled(Body::Unavailable { message: widget_data::missing::BLANK_VALUE.to_owned() });
         let pose = match posed {
             Posed::Absent { missing: Missing::Gap { first, last }, .. } => return settled(Body::NotRecorded { reason: None, span: Some(widget_data::body::Span { first, last }) }),
             Posed::Absent { missing: Missing::Outside { .. }, .. } => return dash(),

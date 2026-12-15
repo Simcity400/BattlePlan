@@ -282,7 +282,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 
     let share = Format::Number(NumberFormat::new(widget_data::format::DEFAULT_PERCENT_DECIMALS).fixed().percent(Percent::Points));
     let mut b = BarsBuilder::shares(hour, "Dominance Share", share, &parts);
-    b.unit("Naval Dominance").readout_header(SHIPS).empty_because("No Active Sea Regions", &viewer.label).status(CONTROL_LABEL);
+    b.unit("Naval Dominance").readout_header(SHIPS).empty("No Active Sea Regions").status(CONTROL_LABEL);
     if unranked {
         b.unranked(UNRANKED_WHY);
     }

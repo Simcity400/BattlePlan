@@ -436,7 +436,7 @@ fn title(m: &Moment, labels: &Labels) -> TextValue {
         }
         None => {
             missing.get_or_insert_with(|| reason(NO_COUNTRY));
-            widget_data::missing::DASH.to_owned()
+            widget_data::missing::BLANK_VALUE.to_owned()
         }
     };
     let a = named(m.side);
@@ -669,8 +669,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let older = page.rows.iter().map(|row| row.position).min().unwrap_or(0);
     t.paged(page.ask.offset, older);
     if moments.is_empty() {
-        let why = views::log::none_among(options, COUNTRIES.name, beside, page, |names| format!("No event has fired for {names}"), "No event has fired");
-        t.empty(NO_EVENTS, why.as_deref());
+        t.empty(NO_EVENTS);
     }
     t.build().map_err(views::not_built)
 }

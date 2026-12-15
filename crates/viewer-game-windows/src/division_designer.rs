@@ -318,12 +318,12 @@ fn display_name(template: &Template, localisation: &Localisation) -> String {
     match &template.name {
         Ok(name) => name.clone(),
         Err(key) if !key.is_empty() => loc_or(localisation, key),
-        Err(_) => super::DASH.to_owned(),
+        Err(_) => super::BLANK_VALUE.to_owned(),
     }
 }
 
 fn missing(why: &str) -> GameWindowTooltip {
-    GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![why.to_owned()] }
+    GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![why.to_owned()] }
 }
 
 #[expect(clippy::too_many_arguments, reason = "the window's root, its instance and every fact it shows")]

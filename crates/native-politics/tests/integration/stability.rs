@@ -445,7 +445,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         [(7, String::new(), Some(stability_markers::FACTION_FOUNDED.to_owned())), (9, String::new(), Some(stability_markers::FACTION_LEFT.to_owned()))],
         "an idea whose names are not read cannot be told a law or an advisor, and a faction whose names are not read is not named"
     );
-    assert_eq!(blind.marker_gap_spans().iter().map(|g| (g.first, g.last)).collect::<Vec<_>>(), [(0, None)], "an unread name or focus list leaves the whole lane a gap");
+    assert!(blind.marker_gap_spans().is_empty(), "an unread name or focus list is not a gap in the recording, so the lane draws none");
 
     let mut read_nine = dataset::chart_read::read(&mut source, None, 0, 9, 0).unwrap();
     let nine_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_nine.gains)

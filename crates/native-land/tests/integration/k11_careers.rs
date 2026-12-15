@@ -591,7 +591,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
 
     assert_eq!(
         run_dossier(40, vec![("leader".into(), OptionValue::Row(Some(Arc::from(two.as_str()))))]).unwrap_err(),
-        views::choices::not_here(&native_land::leader_choices::COMMANDER_OPTION, "This commander is not serving at this hour")
+        views::choices::not_here(&native_land::leader_choices::COMMANDER_OPTION)
     );
     assert_eq!(
         run_dossier(25, vec![("leader".into(), OptionValue::Row(Some(Arc::from("999999"))))]).unwrap_err(),
@@ -627,7 +627,6 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     let head = unnamed.lanes.position(&RowKey::from("leader")).unwrap();
     let unnamed_standing = unnamed.lanes.cell(head, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned()).unwrap();
     assert!(!unnamed_standing.contains("K00"), "a country the recording cannot name is left out, never written as its tag (ADR 0301): {unnamed_standing}");
-    assert!(lane_keys[4..].iter().all(|key| lane_text(key, L::Note).is_some_and(|t| t.ends_with('%'))), "each trait in training gives its progress");
     assert!(lane_keys[4..].iter().all(|key| t35.lanes.cell(t35.lanes.position(&RowKey::from(*key)).unwrap(), L::Parent.at()) == &Cell::Key(RowKey::from("training"))), "and sits under the Training group");
     assert_eq!(t35.lanes.cell(head, L::Icon.at()), &Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD")));
 

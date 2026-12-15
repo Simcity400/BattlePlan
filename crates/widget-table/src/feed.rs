@@ -79,13 +79,6 @@ fn words(t: &TextValue) -> String {
     crate::facts::name_of(t).drawn
 }
 
-fn partial(t: &TextValue) -> Option<&str> {
-    match t {
-        TextValue::Partial { reason, .. } => Some(reason.as_str()),
-        _ => None,
-    }
-}
-
 struct Moment<'m> {
     key: &'m RowKey,
     hour: i32,
@@ -266,12 +259,6 @@ impl Pen<'_, '_> {
         self.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, y - self.cx.hairline(), x1, y), role: st.divider }));
     }
 
-    fn dot(&mut self, x: f32, top: f32, height: f32) {
-        let card = &self.cx.styles.card;
-        let d = card.partial_dot;
-        let rect = Rect::from_size((x + card.partial_dot_gap).round(), (top + f32::midpoint(height, -d)).round(), d, d);
-        self.marks.push((ROW, Mark::Partial { rect, colour: self.cx.ink(card.partial_mark) }));
-    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "a feed row is drawn from its line, its place and its look")]
@@ -361,16 +348,10 @@ fn lead_mark(pen: &mut Pen<'_, '_>, m: &Moment<'_>, rect: Rect) {
 fn title_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) -> f32 {
     let st = &pen.cx.styles.table;
     let title = m.title();
-    let dot = partial(&title).map_or(0.0, |_| pen.cx.styles.card.partial_dot + pen.cx.styles.card.partial_dot_gap);
-    let t = pen.cx.fit_label(&words(&title), st.name_font, (room - dot).max(0.0));
+    let t = pen.cx.fit_label(&words(&title), st.name_font, room.max(0.0));
     let t = pen.said(words(&title), t);
     let ink = if title.text().is_some() { pen.cx.ink(st.primary_ink) } else { pen.cx.ink(st.missing_ink) };
-    let end = x + pen.text(x, top, height, t, ink);
-    if dot > 0.0 {
-        pen.dot(end, top, height);
-        return end + dot;
-    }
-    end
+    x + pen.text(x, top, height, t, ink)
 }
 
 fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) {
@@ -379,14 +360,9 @@ fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f
     let tick = st.feed_tick;
     pen.icon(Rect::from_size(x.round(), (top + f32::midpoint(height, -tick)).round(), tick, tick), Icon::Check, pen.cx.ink(st.accent_mark));
     let tx = x + tick + f32::midpoint(st.feed_part_gap, 0.0);
-    let dot = partial(chosen).map_or(0.0, |_| pen.cx.styles.card.partial_dot + pen.cx.styles.card.partial_dot_gap);
-    let t = pen.cx.fit_label(&words(chosen), TypeRole::Label, (room - tick - f32::midpoint(st.feed_part_gap, 0.0) - dot).max(0.0));
+    let t = pen.cx.fit_label(&words(chosen), TypeRole::Label, (room - tick - f32::midpoint(st.feed_part_gap, 0.0)).max(0.0));
     let t = pen.said(words(chosen), t);
-    let w = t.width;
     pen.text(tx, top, height, t, pen.cx.ink(st.secondary_ink));
-    if dot > 0.0 {
-        pen.dot(tx + w, top, height);
-    }
 }
 
 fn day_row(m: &Moment<'_>, band: Rect, (first, cued, acts): (bool, bool, bool), pen: &mut Pen<'_, '_>) {
@@ -436,8 +412,7 @@ fn day_row(m: &Moment<'_>, band: Rect, (first, cued, acts): (bool, bool, bool), 
         right = cx0 - st.feed_part_gap;
     } else if m.chosen.is_some() {
         let title = m.title();
-        let dot = partial(&title).map_or(0.0, |_| cx.styles.card.partial_dot + cx.styles.card.partial_dot_gap);
-        let need = cx.text.width(&words(&title), &cx.ty(st.name_font)) + dot + st.feed_part_gap + st.feed_part_gap;
+        let need = cx.text.width(&words(&title), &cx.ty(st.name_font)) + st.feed_part_gap + st.feed_part_gap;
         let spare = right - x - need;
         if spare >= st.feed_chosen_min_width {
             chosen_marks(pen, m, right - spare, spare, top, h);
@@ -502,22 +477,17 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
     let room = (right - x).max(0.0);
     let compact = density == Density::Compact;
     let title = m.title();
-    let dot = partial(&title).map_or(0.0, |_| cx.styles.card.partial_dot + cx.styles.card.partial_dot_gap);
-    let lines = cx.wrap_clamped(&words(&title), st.feed_title_font, (room - dot).max(0.0), title_lines(density, cx));
+    let lines = cx.wrap_clamped(&words(&title), st.feed_title_font, room, title_lines(density, cx));
     if lines.last().is_some_and(|last| !last.truncated) {
         pen.said.push(words(&title));
     }
     let mut y = top;
     let multiple = lines.len() > 1;
     let ink = if title.text().is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.missing_ink) };
-    let mut end = x;
     for (n, shaped) in lines.into_iter().enumerate() {
         let h = if n == 0 { title_lh } else { label_lh };
-        end = x + pen.text(x, y, h, shaped, ink);
+        pen.text(x, y, h, shaped, ink);
         y += h;
-    }
-    if dot > 0.0 {
-        pen.dot(end, y - label_lh, label_lh);
     }
     let mut wx = x;
     let sub = &cx.styles.card;
@@ -596,16 +566,9 @@ pub fn tooltip(model: &TableModel, target: &TableTarget, anchor: Rect, said: &[S
     for country in m.targets {
         rows.push(TipRow::new("Target", TipValue::Text(words(&country.name))).art(country.art.clone()));
     }
-    let mut tip = Tooltip::new(words(&title), Some(m.hour), rows, anchor)
+    let tip = Tooltip::new(words(&title), Some(m.hour), rows, anchor)
         .art(m.actor.and_then(|a| a.art.clone()))
         .sub(m.actor.map(|a| words(&a.name)));
-    if tip.unrecorded().is_empty() {
-        for value in [Some(&title), m.chosen, m.actor.map(|w| &w.name)].into_iter().flatten() {
-            if let Some(why) = partial(value) {
-                tip.rows.push(TipRow::new("Partial", TipValue::Text(why.to_owned())));
-            }
-        }
-    }
     let seen = widget_core::tooltip::Seen::of(said);
     let seen = if said.contains(&hour_words(m.hour)) { seen.at(m.hour) } else { seen };
     Some(tip.beyond(&seen))

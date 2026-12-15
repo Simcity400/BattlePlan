@@ -58,7 +58,7 @@ pub const STEADY_TICK: Tick = Tick {
     dt: 0.0,
 };
 pub const DEFAULT_VIEWPORT: [u32; 2] = [2752, 1152];
-pub const DASH: &str = "\u{2014}";
+pub const BLANK_VALUE: &str = "";
 pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
@@ -1359,23 +1359,6 @@ fn uniform_list_overflow(
         };
         (count as i32).saturating_sub(fit).max(0)
     }
-}
-
-pub fn unrecorded_tooltip(text: &str) -> Option<GameWindowTooltip> {
-    let mut said: Vec<String> = Vec::new();
-    for part in scene_marks::parts(text) {
-        if let scene_marks::Part::Unrecorded(kind) = part {
-            let row = format!("{} \u{b7} {}", kind.word(), scene_marks::NOT_RECORDED);
-            if !said.contains(&row) {
-                said.extend([row, kind.reason().to_owned()]);
-            }
-        }
-    }
-    let mut said = said.into_iter();
-    let title = said.next()?;
-    let body = said.next();
-    let rest: Vec<String> = said.collect();
-    Some(GameWindowTooltip { title, body, detail: (!rest.is_empty()).then(|| rest.join(" \u{2014} ")), missing: Vec::new() })
 }
 
 pub fn blank(layout: &mut Layout, path: &str) -> Option<Region> {
@@ -3136,7 +3119,7 @@ impl Service {
 }
 
 fn withheld(regions: &[GameWindowRegion], text: &[GameWindowText], art: &BTreeSet<String>, window: &str) -> Vec<(String, String)> {
-    let named = |title: &str| if title.is_empty() || title == DASH { window.to_owned() } else { title.to_owned() };
+    let named = |title: &str| if title.is_empty() || title == BLANK_VALUE { window.to_owned() } else { title.to_owned() };
     let mut out: Vec<(String, String)> = regions
         .iter()
         .filter_map(|region| region.tooltip.as_ref())

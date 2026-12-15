@@ -1103,7 +1103,6 @@ fn political_power_spending_breakdown_shows_whole_parts_and_children_in_every_vi
     assert_eq!(model.spec.0.form, widget_models::breakdown::Form::Ring);
     assert_eq!((model.spec.0.label.as_ref(), model.spec.0.unit.as_deref()), ("Spent", Some("PP")));
     assert_eq!(model.spec.0.whole, Value::known(Fixed::from_i64(20_000_000, 5).unwrap()));
-    assert_eq!(model.spec.0.since, None, "spending is carried across loads, so the foot names no start");
     assert_eq!(model.rows.len(), 4);
     let title = |key: &str| model.rows.position(&RowKey::from(key)).and_then(|i| model.rows.cell(i, model.rows.column(widget_models::breakdown::col::TITLE).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
     assert!(title("decisions").is_some_and(|t| t.ends_with("\u{b7} Political Power")), "a category drills to <Category> \u{b7} Political Power: {:?}", title("decisions"));

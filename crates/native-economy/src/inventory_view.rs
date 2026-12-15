@@ -19,10 +19,8 @@ const LOOK: TableLook = TableLook {
     absent: "This listing was not recorded at this hour",
     missing: "The dataset holds no market inventory",
     empty: "No Equipment On The Market",
-    hints: &[],
     noun: Some(("Listing", "Listings")),
     words: &[],
-    why: None,
 };
 
 fn inventory_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

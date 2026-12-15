@@ -15,8 +15,6 @@ use crate::ratio::{self, Ratio};
 pub const PARTS_EXCEED: &str = "The parts add up to more than the whole, so no share of it can be drawn.";
 pub const SHORTFALL: &str = "Shortfall";
 pub const NEGATIVE_WHOLE: &str = "The whole is below zero, so it cannot be split into its parts.";
-const SHARES: &str = "Shares";
-const PARTS: &str = "Parts";
 const CAPTION: &str = "Caption";
 const RANK: &str = "Rank";
 pub const OTHER: &str = "Other";
@@ -332,7 +330,7 @@ impl Facts<'_> {
             }
             Shape::Sides { left, right, ratio } => {
                 said.extend([spoken_as(left), spoken_as(right)]);
-                said.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", ratio::named(left.label, right.label), r.text(*decimals))));
+                said.extend(ratio.as_ref().map(|(r, decimals)| r.text(*decimals)).filter(|t| !t.is_empty()).map(|t| format!("{} {t}", ratio::named(left.label, right.label))));
             }
             Shape::Split { ours, theirs, .. } => {
                 said.extend(ours.iter().map(|f| f.text().spoken.clone()));
@@ -397,13 +395,6 @@ impl Facts<'_> {
                 }
                 rows.extend(inflow.iter().chain(outflow).map(row_of));
             }
-        }
-        if let Some(r) = &self.withheld {
-            rows.push((About::Row, TipRow::new(SHARES, TipValue::NotApplicable(r.clone()))));
-        }
-        if let Some(r) = &self.unsplit {
-            let label = if matches!(self.shape, Shape::Race { .. }) { PARTS } else { SHARES };
-            rows.push((About::Row, TipRow::new(label, TipValue::NotRecorded(r.clone()))));
         }
         let figures_listed = matches!(self.shape, Shape::Race { .. }) && self.readout.note.is_some();
         if let Some(v) = self.readout.tip().filter(|_| !figures_listed) {

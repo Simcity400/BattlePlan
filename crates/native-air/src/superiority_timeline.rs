@@ -400,11 +400,9 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), share_scale());
     b.legend(views::chart::legend_at(options)).ends(ENEMY, FRIENDLY).scored(AIR_SCORE);
-    let name = options.country(COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
-    match name.filter(|_| bands.is_empty()) {
-        Some(name) => b.empty_because(NO_AIR_ACTIVITY, &format!("No region has seen air combat involving {name} up to this date")),
-        None => b.empty(NO_AIR_ACTIVITY),
-    };
+    if bands.is_empty() {
+        b.empty(NO_AIR_ACTIVITY);
+    }
     for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }

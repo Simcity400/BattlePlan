@@ -2162,9 +2162,11 @@ pub struct WithRow {
     pub one_line: bool,
 }
 
+const RECORDED_WITH_UNKNOWN: &str = "Not recorded";
+
 pub fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<WithRow> {
     let row = |label, value: String, hover: Option<String>| WithRow { label, value, hover, names: None, one_line: false };
-    let not_recorded = || crate::missing::NOT_RECORDED.to_owned();
+    let not_recorded = || RECORDED_WITH_UNKNOWN.to_owned();
     let mut rows = vec![
         row(GAME, with.game_version.clone(), None),
         row(FORMAT, with.format.map_or_else(not_recorded, |format| format.to_string()), Some("Every recording opens in every later version".to_owned())),
@@ -2760,7 +2762,7 @@ pub(crate) mod tests {
         assert_eq!(mods(&many), Some((Some("Mod 0, Mod 1, Mod 2, Mod 3, Mod 4, +3".into()), Some("Mod 0\nMod 1\nMod 2\nMod 3\nMod 4\nMod 5\nMod 6\nMod 7".into()))), "a long list collapses under its count and reads in full on hover");
         assert_eq!(recorded_with_rows(&with, 5)[1].hover.as_deref(), Some("Every recording opens in every later version"), "the format's meaning is on hover, never inline");
         let unread = crate::io::RecordedWith { format: None, recorder: None, ..with.clone() };
-        assert_eq!(shown(&unread)[1..3], [row(FORMAT, crate::missing::NOT_RECORDED), row(RECORDER, crate::missing::NOT_RECORDED)], "a header or identity without the fact says Not Recorded, never a guess");
+        assert_eq!(shown(&unread)[1..3], [row(FORMAT, RECORDED_WITH_UNKNOWN), row(RECORDER, RECORDED_WITH_UNKNOWN)], "a header or identity without the fact says Not Recorded, never a guess");
         let with = crate::io::RecordedWith { dlc: (0..24).map(|at| format!("dlc{at:03}_pack")).collect(), ..with };
         assert_eq!(shown(&with), [row(GAME, "v1"), row(FORMAT, "42"), row(RECORDER, "1.4.2"), row(MODS, "Overhaul"), row(DLC, "24"), row(HISTORIES, "3")], "the panel counts the DLC");
         assert_eq!(recorded_with_rows(&with, 5)[4].hover.as_deref().map(|all| all.lines().count()), Some(24), "every DLC is named on hover");

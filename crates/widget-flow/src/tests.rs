@@ -405,7 +405,7 @@ fn a_missing_edge_is_drawn_as_missing_never_as_a_zero_width_ribbon() {
     assert!(raj.marks.iter().any(|m| matches!(m, Mark::Band { ink, .. } if *ink == grey())), "the missing edge is a neutral band from end to end");
     let at = inside(raj)[0];
     assert_eq!(d.scene.hit(Point::new(at.x, at.y + d.layout.offset())).and_then(|k| d.picture.target(k)), Some(Target::Body(ribbon("RAJ", "USA"))), "the missing edge stays a target where it is hatched");
-    assert!(raj.sem.spoken.contains("Not recorded") && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
+    assert!(!raj.sem.spoken.contains('\u{2014}') && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA"), None).unwrap();
     assert_eq!(tip.rows[0].value, TipValue::NotRecorded(UNREAD.into()));
     let none = centred(known(26), Value::Zero, known(74));
@@ -508,13 +508,13 @@ fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_on
     let partly = TextValue::Partial { text: Text::new("Nether").unwrap(), reason: reason("name cut"), bound: Bound::Partial };
     let cases: Vec<(&str, FlowModel, &str, &str, Shown, bool)> = vec![
         ("partial ribbon", one(partial(26), Some(known(30)), text("Netherlands")), "HOL>USA", "amount", Shown::Exact, false),
-        ("at-least ribbon", one(at_least(26), Some(known(30)), text("Netherlands")), "HOL>USA", "amount", Shown::Exact, false),
+        ("at-least ribbon", one(at_least(26), Some(known(30)), text("Netherlands")), "HOL>USA", "amount", Shown::Exact, true),
         ("missing ribbon", one(unread(), Some(known(26)), text("Netherlands")), "HOL>USA", "amount", Shown::Missing, true),
         ("unaccounted", one(known(20), Some(known(26)), text("Netherlands")), "HOL", "unaccounted", Shown::Exact, true),
         ("partial unaccounted", one(partial(20), Some(known(26)), text("Netherlands")), "HOL", "unaccounted", Shown::Exact, true),
         ("withheld unaccounted", one(known(30), Some(known(26)), text("Netherlands")), "HOL", "unaccounted", Shown::Withheld, true),
         ("partial total", one(known(26), Some(partial(26)), text("Netherlands")), "HOL", "figure", Shown::Exact, false),
-        ("at-least total", one(known(26), Some(at_least(26)), text("Netherlands")), "HOL", "bar", Shown::Exact, false),
+        ("at-least total", one(known(26), Some(at_least(26)), text("Netherlands")), "HOL", "bar", Shown::Exact, true),
         ("missing total", one(known(26), Some(unread()), text("Netherlands")), "HOL", "bar", Shown::Missing, true),
         ("not applicable total", one(known(26), Some(Value::NotApplicable(reason("no deals"))), text("Netherlands")), "HOL", "figure", Shown::Withheld, true),
         ("partial name", one(known(26), Some(known(26)), partly), "HOL", "name", Shown::Exact, true),
@@ -528,7 +528,7 @@ fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_on
             assert_ne!(drawing(&d.layout, subject), drawing(&twin.layout, subject), "{what}: the reading says {shown:?}, so the row draws differently from its exact twin");
         } else {
             let plain = if what.ends_with("ribbon") { &ribbon_twin } else { &twin };
-            assert_eq!(drawing(&d.layout, subject), drawing(&plain.layout, subject), "{what}: a partial figure draws as its exact twin");
+            assert_eq!(drawing(&d.layout, subject), drawing(&plain.layout, subject), "{what}: a figure read in part draws as its exact twin");
         }
     }
     let split = |steel: Value| {

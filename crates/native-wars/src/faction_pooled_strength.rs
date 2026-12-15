@@ -34,10 +34,8 @@ pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<Followed<C
 
 pub(crate) fn no_pool(hour: i32, label: &str, said: &str, why: Option<&str>) -> Result<Valid<BarsModel>, views::Blocked> {
     let mut b = BarsBuilder::race(hour, label, Format::Integer);
-    match why {
-        Some(why) => b.empty_because(said, why),
-        None => b.empty(said),
-    };
+    let _ = why;
+    b.empty(said);
     b.build().map_err(views::not_built)
 }
 
@@ -164,7 +162,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
 fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
     let spec = PoolSpec { wanted: MANPOWER_POOL, status_key: MANPOWER_STATUS_KEY, figure: MANPOWER.key, label: MANPOWER.label, format: Format::Integer, empty: NO_MANPOWER };
     pool(state, &faction, &spec, hour)
@@ -173,7 +171,7 @@ fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
     let spec = PoolSpec {
         wanted: RESOURCE_POOL,

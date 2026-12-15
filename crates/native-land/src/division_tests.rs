@@ -583,7 +583,7 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     assert_eq!(model.len(), 2);
     let fill = model.column("fill").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(fill).unwrap(), widget_data::Direction::Ascending)), "the emptiest template first");
-    assert_eq!((labels(&model, "s0/501"), labels(&model, "s0/500")), (vec!["Divisions not recorded".to_owned()], Vec::new()), "a template names its divisions whose equipment went unread");
+    assert!(labels(&model, "s0/501").is_empty() && labels(&model, "s0/500").is_empty(), "a template never counts its divisions whose equipment went unread");
 }
 
 const NO_MANPOWER: u32 = 4;

@@ -14,8 +14,6 @@ use super::layout::{Latest, Size, UpgradesLayout, UpgradesState, UpgradesTarget}
 
 pub const BRANCHES: &str = "Agency Branches";
 pub const LATEST: &str = "Latest Upgrade";
-pub const WORK_NOT_RECORDED: &str = "Upgrade In Progress";
-pub const NOT_RECORDED: &str = "Not Recorded";
 
 pub fn list_key() -> Key {
     Key::of(("upgrades", "list"))
@@ -57,18 +55,16 @@ fn shown(f: &Formatted, font: TypeRole, ink: ColourRole, cx: &Ctx<'_>) -> Piece 
     }
 }
 
-pub fn figure_pieces(fig: &Figure, cx: &Ctx<'_>) -> (Vec<Piece>, bool) {
+pub fn figure_pieces(fig: &Figure, cx: &Ctx<'_>) -> Vec<Piece> {
     let st = &cx.styles.upgrades;
     let value = printed(&fig.value, &fig.format);
     let mut pieces = vec![shown(&value, st.figure_font, st.figure_ink, cx)];
-    let mut partial = value.reason.is_some() && !value.look.is_missing();
     if let Some(of) = &fig.of {
         let of = printed(of, &fig.format);
-        partial |= of.reason.is_some() && !of.look.is_missing();
         pieces.push(Piece::new(" / ", st.tally_font, st.of_ink));
         pieces.push(if of.look.is_missing() { shown(&of, st.tally_font, st.of_ink, cx) } else { Piece::new(of.drawn, st.tally_font, st.of_ink) });
     }
-    (pieces, partial)
+    pieces
 }
 
 pub fn width(pieces: &[Piece], cx: &Ctx<'_>) -> f32 {
@@ -97,14 +93,6 @@ fn said(label: &str, pieces: &[Piece]) -> String {
     if label.is_empty() { value } else { format!("{label} {value}") }
 }
 
-fn partial_dot<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: (f32, f32), cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.upgrades;
-    let cy = row.0 + f32::midpoint(row.1, 0.0);
-    let r = f32::midpoint(st.partial_dot, 0.0);
-    let left = x + st.partial_dot_gap;
-    widget_core::paint::partial_cue(out, key, Rect::new(left, cy - r, left + st.partial_dot, cy + r), cx.ink(st.partial_mark), cx);
-    left + st.partial_dot
-}
 
 fn circle(rect: Rect) -> f32 {
     f32::midpoint(rect.width().min(rect.height()), 0.0)
@@ -234,11 +222,6 @@ pub fn marks(model: &UpgradesModel, l: &UpgradesLayout, state: &UpgradesState, c
     let k = Key::of(("upgrades", "section"));
     let title = cx.shape(BRANCHES, st.section_font, Some(section.width()));
     out.b.text(k.child("title"), Point::new(section.x0.round(), baseline(head.0, head.1, &title)), &title, cx.ink(st.label_ink));
-    if tree.lead.work.is_some() && l.size == Size::Wide {
-        let after = section.x0 + title.width + st.kpi_gap;
-        let missing = &cx.styles.missing;
-        draw_pieces(out, k.child("work"), &[Piece::new(format!("{WORK_NOT_RECORDED} {NOT_RECORDED}"), missing.not_applicable_font, missing.not_applicable_ink)], after, head, cx);
-    }
     if let Ok(branches) = &tree.branches {
         let (held, of) = totals(branches);
         let pieces = tally_pieces(&held, &of, cx);
@@ -452,30 +435,22 @@ pub fn right_side(model: &UpgradesModel, size: Size, latest: Option<Latest>, rec
     match size {
         Size::Compact => {
             let Some(fig) = lead.figures.iter().find(|f| f.compact) else { return RightSide { left: rect.x1, said: Vec::new() } };
-            let (mut pieces, partial) = figure_pieces(fig, cx);
+            let mut pieces = figure_pieces(fig, cx);
             let shown = said(&fig.label, &pieces);
             pieces.push(Piece::new(format!(" {}", fig.label), st.label_font, st.label_ink));
-            let dot = if partial { st.partial_dot_gap + st.partial_dot } else { 0.0 };
-            let x = rect.x1 - width(&pieces, cx) - dot;
-            let end = put(&mut out, k.child("compact"), &pieces, x, full, cx);
-            if partial && let Some(out) = out.as_deref_mut() {
-                partial_dot(out, k.child("compact-dot"), end, full, cx);
-            }
+            let x = rect.x1 - width(&pieces, cx);
+            put(&mut out, k.child("compact"), &pieces, x, full, cx);
             RightSide { left: x, said: vec![shown] }
         }
         Size::Standard => {
             let lines = row_pair(rect.y0, rect.height(), lead.figures.len().max(1), line_height(st.figure_font, cx), st.lead_line_gap);
             let mut side = RightSide { left: rect.x1, said: Vec::with_capacity(lead.figures.len()) };
             for (i, (fig, at)) in lead.figures.iter().zip(lines).enumerate() {
-                let (mut pieces, partial) = figure_pieces(fig, cx);
+                let mut pieces = figure_pieces(fig, cx);
                 side.said.push(said(&fig.label, &pieces));
                 pieces.push(Piece::new(format!(" {}", fig.label), st.label_font, st.label_ink));
-                let dot = if partial { st.partial_dot_gap + st.partial_dot } else { 0.0 };
-                let x = rect.x1 - width(&pieces, cx) - dot;
-                let end = put(&mut out, k.child(("figure", i)), &pieces, x, at, cx);
-                if partial && let Some(out) = out.as_deref_mut() {
-                    partial_dot(out, k.child(("dot", i)), end, at, cx);
-                }
+                let x = rect.x1 - width(&pieces, cx);
+                put(&mut out, k.child(("figure", i)), &pieces, x, at, cx);
                 side.left = side.left.min(x);
             }
             side
@@ -484,14 +459,12 @@ pub fn right_side(model: &UpgradesModel, size: Size, latest: Option<Latest>, rec
     }
 }
 
-pub fn latest_words(upgrade: &Upgrade, level: usize) -> Option<(String, bool)> {
+pub fn latest_words(upgrade: &Upgrade, level: usize) -> Option<String> {
     let Held::Levels(levels) = &upgrade.held else { return None };
     let reached = levels.get(level)?;
     let hour = reached.measured().and_then(|h| i32::try_from(h.trunc()).ok())?;
     let day = widget_core::date::format_day(hour);
-    let partial = matches!(reached, Value::Partial { .. });
-    let day = if partial { format!("By {day}") } else { day };
-    Some(if upgrade.levels > 1 { (format!("Level {} \u{b7} {day}", level + 1), partial) } else { (day, partial) })
+    Some(if upgrade.levels > 1 { format!("Level {} \u{b7} {day}", level + 1) } else { day })
 }
 
 fn wide_kpis(model: &UpgradesModel, latest: Option<Latest>, rect: Rect, cx: &Ctx<'_>, mut out: Option<&mut Out<UpgradesTarget>>) -> RightSide {
@@ -506,19 +479,19 @@ fn wide_kpis(model: &UpgradesModel, latest: Option<Latest>, rect: Rect, cx: &Ctx
         let upgrade = &branches[at.branch].upgrades[at.upgrade];
         Some((upgrade, latest_words(upgrade, at.level)?))
     });
-    let mut blocks: Vec<(String, Vec<Piece>, bool, f32)> = Vec::new();
+    let mut blocks: Vec<(String, Vec<Piece>, f32)> = Vec::new();
     for fig in &lead.figures {
-        let (pieces, partial) = figure_pieces(fig, cx);
-        let w = width(&pieces, cx).max(cx.text.width(&fig.label, &cx.ty(st.label_font))) + if partial { st.partial_dot_gap + st.partial_dot } else { 0.0 };
-        blocks.push((fig.label.to_string(), pieces, partial, w));
+        let pieces = figure_pieces(fig, cx);
+        let w = width(&pieces, cx).max(cx.text.width(&fig.label, &cx.ty(st.label_font)));
+        blocks.push((fig.label.to_string(), pieces, w));
     }
     let mut side = RightSide { left: rect.x1, said: Vec::with_capacity(blocks.len()) };
     let mut x = rect.x1;
-    if let Some((upgrade, (words, partial))) = &latest {
+    if let Some((upgrade, words)) = &latest {
         let name = text_of(&upgrade.name).drawn;
         side.said.extend([name.clone(), words.clone()]);
         let pieces = vec![Piece::new(name, st.figure_font, st.name_ink), Piece::new(format!("  {words}"), st.tally_font, st.label_ink)];
-        let w = st.kpi_art + st.kpi_art_gap + width(&pieces, cx) + if *partial { st.partial_dot_gap + st.partial_dot } else { 0.0 };
+        let w = st.kpi_art + st.kpi_art_gap + width(&pieces, cx);
         let left = x - w;
         if let Some(out) = out.as_deref_mut() {
             let label = cx.shape(LATEST, st.label_font, None);
@@ -526,10 +499,7 @@ fn wide_kpis(model: &UpgradesModel, latest: Option<Latest>, rect: Rect, cx: &Ctx
             let cy = lines[1].0 + f32::midpoint(lines[1].1, 0.0);
             let art = Rect::new(left, cy - f32::midpoint(st.kpi_art, 0.0), left + st.kpi_art, cy + f32::midpoint(st.kpi_art, 0.0));
             medallion(out, k.child("latest-art"), art, upgrade, State::Held, cx);
-            let end = draw_pieces(out, k.child("latest"), &pieces, art.x1 + st.kpi_art_gap, lines[1], cx);
-            if *partial {
-                partial_dot(out, k.child("latest-dot"), end, lines[1], cx);
-            }
+            draw_pieces(out, k.child("latest"), &pieces, art.x1 + st.kpi_art_gap, lines[1], cx);
             out.area(UpgradesTarget::Latest, Rect::new(left, rect.y0, x, rect.y1));
         }
         x = left - st.kpi_gap;
@@ -538,16 +508,13 @@ fn wide_kpis(model: &UpgradesModel, latest: Option<Latest>, rect: Rect, cx: &Ctx
         }
         x -= st.kpi_gap;
     }
-    for (i, (label, pieces, partial, w)) in blocks.iter().enumerate().rev() {
+    for (i, (label, pieces, w)) in blocks.iter().enumerate().rev() {
         let left = x - w;
         side.said.push(said(label, pieces));
         if let Some(out) = out.as_deref_mut() {
             let t = cx.shape(label, st.label_font, None);
             out.b.text(k.child(("label", i)), Point::new(left.round(), baseline(lines[0].0, lines[0].1, &t)), &t, cx.ink(st.label_ink));
-            let end = draw_pieces(out, k.child(("figure", i)), pieces, left, lines[1], cx);
-            if *partial {
-                partial_dot(out, k.child(("dot", i)), end, lines[1], cx);
-            }
+            draw_pieces(out, k.child(("figure", i)), pieces, left, lines[1], cx);
         }
         x = left - st.kpi_gap;
         if i > 0 && let Some(out) = out.as_deref_mut() {

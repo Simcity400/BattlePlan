@@ -5,7 +5,6 @@ use widget_core::fact::printed;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
-use widget_core::model::Darkness;
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::fixed::Ratio;
 use widget_core::format::format_share_ratio;
@@ -21,7 +20,7 @@ pub fn formatted(v: &Value, model: &TimeChartModel) -> Formatted {
 
 pub fn name_of(t: Option<&TextValue>) -> Formatted {
     let fallback = TextValue::NotRecorded(widget_core::value::Reason::new(crate::model::NO_NAME).expect("fixed reason"));
-    widget_core::missing::named(format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() }))
+    format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
 }
 
 pub const UNREAD: &str = "No reading is recorded in the hours this chart shows.";
@@ -66,7 +65,7 @@ fn held_text(model: &TimeChartModel, sum: &Summary, exact: Option<(widget_core::
         if let Some(r) = &reason {
             widget_core::missing::met_reason(r, None);
         }
-        return Some((Formatted { look: Look::Figure, drawn, unabbreviated, exact: range.clone(), spoken: range, reason, at_least: false }, lo.exact != hi.exact));
+        return Some((Formatted { look: Look::Figure, drawn, unabbreviated, exact: range.clone(), spoken: range, reason }, lo.exact != hi.exact));
     }
     let (recorded, text) = match (partly, missing, absent) {
         (true, true, _) => (true, PARTLY_MISSING),
@@ -90,14 +89,13 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             let why = Reason::new(format!("{} {} {}.", reason.as_str(), crate::family::LEFT_WITHIN, widget_core::date::format_date_range(a, z))).unwrap_or(reason);
             (a, None, value(&Value::NotApplicable(why)), None, false)
         }
-        Answer::Dark { first, last, kind: kind @ (Darkness::Gap | Darkness::Blind), reason } => {
+        Answer::Dark { first, last, kind, reason } if kind.is_gap() => {
             widget_core::missing::met_reason(&reason, Some(first));
             let words = format!("{} \u{b7} {}", kind.label(), widget_core::date::format_hour_span(first, last));
-            let spoken = if kind.gives_reason() { format!("{words}. {}", reason.as_str()) } else { words.clone() };
-            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words, spoken, reason: Some(reason), at_least: false };
+            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::BLANK_VALUE.to_owned(), unabbreviated: widget_core::missing::BLANK_VALUE.to_owned(), exact: words.clone(), spoken: words, reason: Some(reason) };
             return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, gap: true, range: false });
         }
-        Answer::Dark { first, kind, reason, .. } => (first, None, value(&Value::NotRecorded(Reason::new(format!("{}. {}", kind.words(), reason.as_str())).unwrap_or(reason))), None, false),
+        Answer::Dark { first, reason, .. } => (first, None, value(&Value::NotRecorded(reason)), None, false),
         Answer::Held { first, last, sum, exact, partly } => {
             let (text, range) = held_text(model, &sum, exact, partly)?;
             (first, Some((first, last)), text, None, range)
@@ -177,7 +175,7 @@ pub fn known_over(model: &TimeChartModel, (a, z): (u64, u64)) -> bool {
 pub fn lit_gaps(model: &TimeChartModel) -> Vec<(u64, u64)> {
     let covered = model.covered();
     model
-        .gap_spans()
+        .dark_spans()
         .into_iter()
         .filter_map(|g| {
             let a = model.offset(g.first).unwrap_or(0).min(covered);

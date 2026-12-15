@@ -444,8 +444,8 @@ impl MeterBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, label: &str, why: &str) -> &mut Self {
-        self.spec.empty = Some(widget_data::body::Empty::because(label, why));
+    pub fn empty(&mut self, label: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::new(label));
         self
     }
 
@@ -595,20 +595,14 @@ impl Codec for MeterSpec {
         w.u8(tag(MEDIA, &self.media));
         w.u8(tag(HEIGHTS, &self.height));
         w.bool(self.ends);
-        w.opt(&self.empty, |w, e| {
-            w.str(e.label());
-            w.opt(&e.why(), |w, why| w.str(why));
-        });
+        w.opt(&self.empty, |w, e| w.str(e.label()));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let (figure, media, height, ends) = (pick(FIGURES, r)?, pick(MEDIA, r)?, pick(HEIGHTS, r)?, r.bool()?);
         let empty = r.opt(|r| {
             let label = r.str()?;
-            Ok(match r.opt(Reader::str)? {
-                Some(why) => widget_data::body::Empty::because(&label, &why),
-                None => widget_data::body::Empty::new(&label),
-            })
+            Ok(widget_data::body::Empty::new(&label))
         })?;
         Ok(MeterSpec { figure, media, height, ends, empty })
     }

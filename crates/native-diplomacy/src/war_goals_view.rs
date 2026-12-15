@@ -190,10 +190,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         };
     }
     if rows.is_empty() {
-        match views::series::Labels::of(beside).tag_name(tag) {
-            Some(name) => builder.empty_because(NONE, &format!("{name} holds none")),
-            None => builder.empty(NONE),
-        };
+        builder.empty(NONE);
     }
     builder.build().map_err(views::not_built)
 }

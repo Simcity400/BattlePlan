@@ -552,7 +552,7 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     let company = model.columns().iter().position(|c| &*c.key == designs::MIO.key).expect("the design company is a column");
     let carbine_row = model.rows().position(&RowKey::from(carbine_key.as_str())).unwrap();
     assert!(matches!(model.rows().cell(carbine_row, company), widget_models::table::TableCell::Mark(_)), "a design built by a design company shows its icon");
-    assert_eq!(model.spec().end_note.as_deref(), Some("1 Current \u{b7} 1 Obsolete \u{b7} 1 By An MIO, 1 Not Recorded"), "the foot counts the designs by a design company and names those it cannot tell");
+    assert_eq!(model.spec().end_note.as_deref(), Some("1 Current \u{b7} 1 Obsolete \u{b7} 1 By An MIO"), "the foot counts the designs by a design company and never those it cannot tell");
 
     let all = |tag: &str| project_with(view, vec![("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))), (designs_view::SHOW_ALL.name.to_owned(), OptionValue::Toggle(true))], h2, &Beside::NONE, BASE_HOUR + 2).unwrap();
     assert!(designs_view::DEFAULT.options.iter().any(|o| o.name == designs_view::SHOW_ALL.name && o.kind == views::OptionKind::Toggle { default: false }), "Show All Equipment is a gear switch, off by default");

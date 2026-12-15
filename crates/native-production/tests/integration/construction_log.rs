@@ -290,7 +290,7 @@ fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_a
     let works = model.rows().position(&RowKey::from("1-1")).expect("the plant's row, keyed by its birth hour and id");
     let text = widget_models::table::exact_text(&model, works, model.column("country").unwrap());
     assert!(text.contains("Korr Republic"), "the owner named through world.countries: {text}");
-    assert_eq!(model.spec().gaps.len(), 1);
+    assert!(model.spec().gaps.is_empty(), "a stretch the reads missed is not a gap in the recording");
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Construction Projects"), "{:?}", model.spec().end_note);
     let tips = |model: &widget_models::table::TableModel, row: usize| model.rows().info(row).tips.iter().map(|tip| tip.label.to_string()).collect::<Vec<_>>();
     assert_eq!(tips(&model, works), ["Started", "Finished", "Cost Per Level", "Construction Output"], "an ended project's lifecycle and what went into it");

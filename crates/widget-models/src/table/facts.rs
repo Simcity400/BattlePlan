@@ -145,7 +145,7 @@ impl<'a> Item<'a> {
     }
 
     fn word(field: Field, label: impl Into<Cow<'a, str>>, word: &str) -> Self {
-        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None, at_least: false })
+        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None })
     }
 
     pub fn value(&self) -> Option<&Value> {
@@ -268,7 +268,7 @@ fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
     match (TipValue::of(value.text()), TipValue::of(of.text())) {
         (TipValue::Figure(a), TipValue::Figure(b)) => Some(TipValue::Figure(format!("{a} of {b}"))),
         (TipValue::Partial { figure, reason, bound }, TipValue::Figure(b)) => Some(TipValue::Partial { figure: format!("{figure} of {b}"), reason, bound }),
-        (none @ TipValue::NotApplicable(_), TipValue::Figure(b)) => none.said().map(|said| TipValue::Text(format!("{said} of {b}"))),
+        (none @ TipValue::NotApplicable(_), TipValue::Figure(_)) => Some(none),
         _ => None,
     }
 }
@@ -290,7 +290,7 @@ fn list_text(items: &[Item<'_>], partial: Option<&Reason>, word: Option<&str>) -
     if let Some(r) = partial {
         widget_data::missing::met_reason(r, None);
     }
-    Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None, at_least: false }
+    Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None }
 }
 
 pub fn inapplicable(look: &super::model::Look) -> &str {
@@ -318,8 +318,11 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
     let shape = match cell {
         _ if heading => Shape::Blank,
         TableCell::Blank if look.kind == Kind::Mark => {
-            let none = Formatted { look: Look::NotApplicable, drawn: String::new(), unabbreviated: String::new(), exact: String::new(), spoken: String::new(), reason: Some(Reason::new(NO_MARK).expect("a fixed reason")), at_least: false };
-            Shape::Text { value: Item::ready(Field::Value, label, widget_data::fact::said_as(&none, inapplicable(look))), note: None, who: None, status: None }
+            let unmarked = match look.inapplicable.as_deref() {
+                Some(word) => Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None },
+                None => Formatted { look: Look::NotApplicable, drawn: String::new(), unabbreviated: String::new(), exact: String::new(), spoken: String::new(), reason: Some(Reason::new(NO_MARK).expect("a fixed reason")) },
+            };
+            Shape::Text { value: Item::ready(Field::Value, label, unmarked), note: None, who: None, status: None }
         }
         TableCell::Blank | TableCell::Info(_) => Shape::Blank,
         TableCell::Figure(f) => {
@@ -481,7 +484,7 @@ impl CellFacts<'_> {
             Shape::Mark(m) => mark_art(m).short.to_string(),
             Shape::Figure(f) => {
                 let value = match &f.of {
-                    Some(of) if !of.text().look.is_missing() => format!("{} of {}", said(f.value.text()), said(of.text())),
+                    Some(of) if !of.text().look.is_missing() && !f.value.text().look.is_missing() => format!("{} of {}", said(f.value.text()), said(of.text())),
                     _ => said(f.value.text()).to_owned(),
                 };
                 let value = with([f.prefix.as_ref().map(|p| said(p.text())), Some(&value)], " ");
@@ -490,8 +493,15 @@ impl CellFacts<'_> {
             Shape::Text { value, note, .. } => with([Some(said(value.text())), note.as_ref().map(|n| said(n.text()))], ", "),
             Shape::List(l) => said(l.list.text()).to_owned(),
             Shape::Absent(i) | Shape::Date(i, _) | Shape::Action(i) => said(i.text()).to_owned(),
-            Shape::WinRate { won, lost, rate } => format!("{} won, {} lost, win rate {}", said(won.text()), said(lost.text()), said(rate.text())),
-            Shape::Pair { a, b, heads: (la, lb), .. } => format!("{la} {}, {lb} {}", said(a.text()), said(b.text())),
+            Shape::WinRate { won, lost, rate } => {
+                let (w, l, r) = (said(won.text()), said(lost.text()), said(rate.text()));
+                let parts = [(!w.is_empty()).then(|| format!("{w} won")), (!l.is_empty()).then(|| format!("{l} lost")), (!r.is_empty()).then(|| format!("win rate {r}"))];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+            }
+            Shape::Pair { a, b, heads: (la, lb), .. } => {
+                let (a, b) = (said(a.text()), said(b.text()));
+                [(!a.is_empty()).then(|| format!("{la} {a}")), (!b.is_empty()).then(|| format!("{lb} {b}"))].into_iter().flatten().collect::<Vec<_>>().join(", ")
+            }
         };
         body
     }
@@ -501,7 +511,7 @@ impl CellFacts<'_> {
             Shape::Blank | Shape::Mark(_) => String::new(),
             Shape::Figure(f) => {
                 let value = match &f.of {
-                    Some(of) => format!("{} / {}", said(f.value.text()), said(of.text())),
+                    Some(of) => widget_data::missing::slashed(said(f.value.text()), said(of.text())),
                     None => said(f.value.text()).to_owned(),
                 };
                 with([f.prefix.as_ref().map(|p| said(p.text())), Some(&value), f.note.as_ref().map(|n| said(n.text()))], " ")
@@ -509,8 +519,13 @@ impl CellFacts<'_> {
             Shape::Text { value, note, .. } => with([Some(said(value.text())), note.as_ref().map(|n| said(n.text()))], " "),
             Shape::List(l) => said(l.list.text()).to_owned(),
             Shape::Absent(i) | Shape::Date(i, _) | Shape::Action(i) => said(i.text()).to_owned(),
-            Shape::WinRate { won, lost, rate } => format!("{}\u{2013}{}, {} {}", said(won.text()), said(lost.text()), RATE.to_lowercase(), said(rate.text())),
-            Shape::Pair { a, b, .. } => format!("{} / {}", said(a.text()), said(b.text())),
+            Shape::WinRate { won, lost, rate } => {
+                let (w, l, r) = (said(won.text()), said(lost.text()), said(rate.text()));
+                let counts = if w.is_empty() || l.is_empty() { String::new() } else { format!("{w}\u{2013}{l}") };
+                let rate = (!r.is_empty()).then(|| format!("{} {r}", RATE.to_lowercase()));
+                with([Some(counts.as_str()), rate.as_deref()], ", ")
+            }
+            Shape::Pair { a, b, .. } => with([Some(said(a.text())), Some(said(b.text()))], " / "),
         }
     }
 
@@ -529,7 +544,9 @@ impl CellFacts<'_> {
                         Some(both) => rows.push(tone(TipRow::new(f.value.label.to_string(), both))),
                         None => {
                             rows.extend(row(&f.value).map(tone));
-                            rows.extend(row(of).map(under));
+                            if !f.value.text().look.is_missing() {
+                                rows.extend(row(of).map(under));
+                            }
                         }
                     },
                     None => rows.extend(row(&f.value).map(tone)),

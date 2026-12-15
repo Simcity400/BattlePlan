@@ -90,14 +90,6 @@ impl Family for Bars {
         layout.grown.map(|n| widget_core::frame::ViewDrawn { view: None, refused: Vec::new(), shown: Some(n) })
     }
 
-    fn part_not_recorded(model: &BarsModel) -> Option<std::sync::Arc<str>> {
-        layout::part_not_recorded(model)
-    }
-
-    fn not_recorded(model: &BarsModel) -> Option<std::sync::Arc<str>> {
-        layout::not_recorded(model)
-    }
-
     fn stops(_: &BarsModel, layout: &BarsLayout) -> Vec<(BarTarget, Rect)> {
         layout.legend_stops.clone()
     }
@@ -223,7 +215,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         let spec = &model.spec.0;
         let (rect, _) = l.caption.zip(l.caption_text.as_ref().filter(|c| c.cut))?;
         let title = spec.caption.as_ref().map(|c| name_of(c).drawn).unwrap_or_default();
-        return Some(Tooltip::new(title, Some(model.hour), Vec::new(), rect).note(spec.caption_right.as_deref().map(str::to_owned)));
+        return Some(Tooltip::new(title, Some(model.hour), Vec::new(), rect).sub(spec.caption_right.as_deref().map(str::to_owned)));
     }
     let t = &model.rows;
     let c = &l.cols;
@@ -283,7 +275,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         && !rows.iter().any(|r| r.strong)
         && let Some((_, label)) = placed.and_then(|p| p.entering.iter().find(|(k, _)| k == part))
     {
-        rows.push(TipRow::new(&**label, TipValue::NotRecorded(layout::ENTERING.into())).strong());
+        rows.push(TipRow::new(&**label, TipValue::NotRecorded("Not in this reading yet".into())).strong());
     }
     rows.extend(facts::fact_rows(t, i));
     let name = match (&facts.shape, target) {
@@ -299,7 +291,6 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
     }
     let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
-    let note = model.spec.0.caption.as_ref().filter(|_| !l.caption_text.as_ref().is_some_and(|c| !c.cut)).map(|c| name_of(c).spoken);
     let flag = |art| cell(t, i, art).art().filter(|a| a.is_flag());
     let (main, pair) = match target {
         BarTarget::Opponent(..) => (flag(c.opp_art), None),
@@ -307,7 +298,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         _ => (flag(c.art), None),
     };
     let seen = placed.map_or_else(|| widget_core::tooltip::Seen::of(None::<&str>), |p| seen(p, &title, cell(t, i, c.rank).int(), facts.readout.printed())).at(model.hour);
-    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(main, pair).note(note).beyond(&seen))
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(main, pair).beyond(&seen))
 }
 
 fn seen(p: &layout::Placed, title: &str, rank: Option<i64>, readout: Option<String>) -> widget_core::tooltip::Seen {

@@ -32,9 +32,18 @@ recording's own vocabulary (VOCABULARY: a stretch, read (only) in part, partly r
 an observation): missing data reads Not Recorded with its span. tools/ui-copy.allow lists the
 sentences that still do, one `<file> <word>` per line, so a new one is refused and a listed one
 that no longer appears fails as stale.
+
+A widget says what the recording holds and nothing about what it lacks (owner, December 2026). In the
+crates of DISCLAIMER_SCANNED, outside test code, a mechanism that put such words on a widget (BANNED: a
+tooltip note, a foot's part or dash key, an empty state's or an ask's reason) and a label that said
+them (BANNED_LABELS) are refused outright. A string literal holding disclaimer wording (DISCLAIMER) is
+counted per file and refused when a file holds more than tools/ui-copy-disclaimers.json allows: the
+recordings' reasons that no widget draws any longer still sit in those crates, and the count only
+goes down.
 """
 import argparse
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
@@ -76,6 +85,13 @@ IDENTIFIER = re.compile(r"\b(?:[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[a-z][a-z0-9]*_[a
 VOCABULARY = re.compile(r"\b(?:stretch(?:es)?|read (?:only )?in part|(?:only )?partly read|between reads?|datasets?|observations?)\b", re.IGNORECASE)
 WIDGET_SCANNED = ("crates/widget-data/src", "crates/widget-core/src")
 ALLOW = "tools/ui-copy.allow"
+
+DISCLAIMER_SCANNED = ("crates/widget-", "crates/views/", "crates/native-", "crates/app-details/", "crates/app-details-ui/", "crates/viewer-game-windows/", "crates/app-ui/src/table_menu.rs", "crates/app-ui/src/popovers.rs")
+BANNED = re.compile(r"\b(?:part_not_recorded|part_reasons|NOT_RECORDED_KEY|said_scope|empty_because|none_because|nothing_because|shown_note|expand_note|end_why|hit_note|gives_reason|since_words)\b|\.because\(|\bTarget::Note\b|\bTooltip::new\([^;]*\)\s*\.note\(")
+BANNED_LABELS = re.compile(r"Part Not Recorded|Parts Not Recorded|Name Not Recorded|Counted Since|Read In Part|Save Loaded|\u2014 Not Recorded|Columns Not Recorded|Hatching marks")
+DISCLAIMER = re.compile(r"not recorded|could not be read|couldn\u2019t be read|withheld|lower bound|\bat least\b|is not shown|are not shown|cannot show|before the recorder|before recording|not read\b|unread|read only in part|was made before|not counted|recording missed|recording gap", re.IGNORECASE)
+DASH_MARKS = ("\u2014", "\\u{2014}")
+BASELINE = Path(__file__).resolve().parent / "ui-copy-disclaimers.json"
 
 
 def scanned(root):
@@ -246,6 +262,57 @@ def reason_scan(root):
     return lines
 
 
+def widget_files(root):
+    for file in sorted((root / "crates").glob("*/src/**/*.rs")):
+        relative = file.relative_to(root)
+        if relative.as_posix().startswith(DISCLAIMER_SCANNED) and LABELS.checked(relative):
+            yield relative
+
+
+def disclaimers(text):
+    """(banned, counted) for a file: each mechanism or label refused outright as (line, what), and the
+    disclaimer literals counted, outside test code and the text of panics, assertions and logs."""
+    tokens = LABELS.lex(text)
+    skip = LABELS.test_spans(text)
+    spans = unread(tokens)
+    banned = []
+    code = text
+    for x, y in sorted(skip, reverse=True):
+        code = code[:x] + "\n" * code.count("\n", x, y) + code[y:]
+    for found in BANNED.finditer(code):
+        banned.append((code.count("\n", 0, found.start()) + 1, found.group()))
+    counted = 0
+    for i, (kind, value, offset) in enumerate(tokens):
+        if kind != "string" or any(x <= offset < y for x, y in skip) or any(x <= i <= y for x, y in spans):
+            continue
+        found = BANNED_LABELS.search(value)
+        if found:
+            banned.append((text.count("\n", 0, offset) + 1, found.group()))
+        elif value in DASH_MARKS:
+            banned.append((text.count("\n", 0, offset) + 1, "a dash as a missing value"))
+        elif DISCLAIMER.search(value):
+            counted += 1
+    return banned, counted
+
+
+def disclaimer_counts(root):
+    out = {}
+    for relative in widget_files(root):
+        out[relative.as_posix()] = disclaimers((root / relative).read_text(encoding="utf-8"))
+    return out
+
+
+def disclaimer_scan(root, baseline):
+    lines = []
+    for path, (banned, counted) in disclaimer_counts(root).items():
+        for line, what in banned:
+            lines.append(f"{path}:{line}: {what!r} puts words about what the recording lacks on a widget; show the value or leave it blank")
+        allowed = baseline.get(path, 0)
+        if counted > allowed:
+            lines.append(f"{path}: {counted} string(s) word what the recording lacks, more than the {allowed} allowed; a widget shows the value, a dash or nothing, never why")
+    return lines
+
+
 def scan(root):
     lines = []
     for relative in scanned(root):
@@ -258,8 +325,15 @@ def scan(root):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--write-baseline", action="store_true", help="record each file's disclaimer count as its allowance")
     args = parser.parse_args(argv)
-    lines = scan(args.root) + reason_scan(args.root) + vocabulary_scan(args.root)
+    if args.write_baseline:
+        counts = {path: counted for path, (_, counted) in disclaimer_counts(args.root).items() if counted}
+        BASELINE.write_text(json.dumps(dict(sorted(counts.items())), indent=1) + "\n", encoding="utf-8")
+        print(f"ui-copy: {sum(counts.values())} disclaimer string(s) in {len(counts)} file(s) recorded")
+        return 0
+    baseline = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
+    lines = scan(args.root) + reason_scan(args.root) + vocabulary_scan(args.root) + disclaimer_scan(args.root, baseline)
     for line in lines:
         print(line)
     if lines:

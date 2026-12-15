@@ -47,8 +47,7 @@ fn a_click_on_a_gap_hides_its_card_until_the_pointer_comes_back_and_pins_nothing
     let mid = Point::new(l.to_px(f32::midpoint(g.x0, g.x1)), l.plot.centre().y);
     moved(&kit, &mut panel, mid);
     let hovered = panel.tooltip().expect("the hover shows the gap");
-    assert_eq!(hovered.title, format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(H1936 + 5000, H1936 + 5000)), "the gap says Recording gap and its dates: {hovered:?}");
-    assert_eq!(hovered.note, None);
+    assert_eq!(hovered.title, format!("{} \u{b7} {}", widget_core::body::STATE_NOT_RECORDED, widget_core::date::format_date_range(H1936 + 5000, H1936 + 5000)), "the gap says Not Recorded and its dates: {hovered:?}");
     click(&kit, &mut panel, mid);
     assert_eq!(panel.tooltip(), None, "a click hides the card until the pointer reaches another target");
     moved(&kit, &mut panel, Point::new(mid.x, l.plot.y1 + 400.0));

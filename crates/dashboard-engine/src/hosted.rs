@@ -97,7 +97,6 @@ pub struct Presentation {
     pub exported: Option<widget_core::Exported>,
     pub expand: Option<widget_core::Expand>,
     pub expand_key: Option<String>,
-    pub expand_note: Option<String>,
     pub counted: Option<widget_core::frame::Scope>,
     pub campaign: Option<String>,
     pub root: Vec<String>,
@@ -143,7 +142,7 @@ impl Cost {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, short: None, icon: None, icon_ink: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
+        Self { title: None, short: None, icon: None, icon_ink: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
     }
 }
 

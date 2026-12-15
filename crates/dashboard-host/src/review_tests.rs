@@ -215,10 +215,10 @@ fn a_view_that_cannot_draw_says_why_in_its_own_kind_and_only_a_missing_reading_r
     let base = crate::tests::view("factories", "country");
     let cases: [(views::PerHour<widget_models::table::TableModel>, BodyKind, &str, Option<&str>); 5] = [
         (|_, _, _, _, _| Err(Blocked::Choose(Ask::titled("No Columns Chosen").offering(Action::Pick(Pick::toggle("showFactories", true, "Show Factories"))))), BodyKind::Choose, "No Columns Chosen", Some("Show Factories")),
-        (|_, _, _, _, _| Err(Blocked::Gone(Ask::titled("Chosen War Not Found").because("The chosen war is not in this recording at this hour.").offering(Action::Choose("Choose A War")))), BodyKind::Gone, "Chosen War Not Found", Some("Choose A War")),
+        (|_, _, _, _, _| Err(Blocked::Gone(Ask::titled("Chosen War Not Found").offering(Action::Choose("Choose A War")))), BodyKind::Gone, "Chosen War Not Found", Some("Choose A War")),
         (|_, _, _, _, _| Err(Blocked::NoMatch(Ask::titled("No Matching Battles").offering(Action::Pick(Pick::every("country", "Clear Filter"))))), BodyKind::NoMatch, "No Matching Battles", Some("Clear Filter")),
-        (|_, _, _, _, _| Err(Blocked::NotHere(Ask::titled("No Faction").because("Not in a faction at this date.").offering(Action::Choose("Choose A Faction")))), BodyKind::NotHere, "No Faction", Some("Choose A Faction")),
-        (|_, _, _, _, _| Err(Blocked::not_recorded("Factories were not recorded at this hour")), BodyKind::NotRecorded, "Not Recorded", None),
+        (|_, _, _, _, _| Err(Blocked::NotHere(Ask::titled("No Faction").offering(Action::Choose("Choose A Faction")))), BodyKind::NotHere, "No Faction", Some("Choose A Faction")),
+        (|_, _, _, _, _| Err(Blocked::not_recorded("Factories were not recorded at this hour")), BodyKind::NotRecorded, widget_core::missing::BLANK_VALUE, None),
     ];
     let subject = Subject { subject: "factories".to_owned(), things: "factories".to_owned(), loading_label: None, pinned: false };
     for (program, kind, title, control) in cases {

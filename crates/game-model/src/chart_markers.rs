@@ -47,9 +47,11 @@ fn format_threat_delta(raw_fixed5: i64) -> String {
 }
 
 pub fn format_threat_group(lead_reason: &str, lead_delta: Option<i64>, count: usize) -> (String, Option<String>) {
-    let amount = lead_delta.map_or_else(|| "\u{2014}".to_owned(), format_threat_delta);
     let detail = (count > 1).then(|| format!("+{} More", count - 1));
-    (format!("{lead_reason} ({amount})"), detail)
+    match lead_delta {
+        Some(delta) => (format!("{lead_reason} ({})", format_threat_delta(delta)), detail),
+        None => (lead_reason.to_owned(), detail),
+    }
 }
 
 #[cfg(test)]
@@ -65,7 +67,7 @@ mod tests {
         assert_eq!(format_threat_delta(250_000), "+2.5%");
         assert_eq!(format_threat_delta(-100_000), "\u{2212}1%");
         assert_eq!(format_threat_group("Border clash", Some(250_000), 1), ("Border clash (+2.5%)".to_owned(), None));
-        assert_eq!(format_threat_group("Border clash", None, 1), ("Border clash (\u{2014})".to_owned(), None));
-        assert_eq!(format_threat_group("Border clash", None, 3), ("Border clash (\u{2014})".to_owned(), Some("+2 More".to_owned())), "a marker of several names its first and counts the rest in two words");
+        assert_eq!(format_threat_group("Border clash", None, 1), ("Border clash".to_owned(), None), "an amount not witnessed is left out");
+        assert_eq!(format_threat_group("Border clash", None, 3), ("Border clash".to_owned(), Some("+2 More".to_owned())), "a marker of several names its first and counts the rest in two words");
     }
 }

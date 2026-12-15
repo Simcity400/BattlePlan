@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK_TO, COUNTRIES, Count, Cut, Drill, Foot, Lead, NOT_RECORDED_KEY, Phrase, ROWS, Scope, TOTAL, Total, count_words, counted_scope, not_recorded, part_not_recorded, part_reasons, said_scope, shown_more};
+pub use widget_data::frame::{BACK_TO, COUNTRIES, Count, Cut, Drill, Foot, Lead, Phrase, ROWS, Scope, TOTAL, Total, count_words, counted_scope, shown_more};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
@@ -26,8 +26,8 @@ fn folded(phrase: &Phrase) -> Vec<Phrase> {
 }
 
 fn folds(scope: Option<&Scope>, total: Option<&Total>, all: Option<usize>) -> Vec<Fold> {
-    let (own, keys): (Vec<Phrase>, Vec<Phrase>) = scope.map(|s| s.phrases.clone()).unwrap_or_default().into_iter().partition(|p| !p.is_key());
-    let keyed = |own: &[Phrase]| own.iter().chain(&keys).cloned().collect::<Vec<_>>();
+    let own: Vec<Phrase> = scope.map(|s| s.phrases.clone()).unwrap_or_default();
+    let keyed = |own: &[Phrase]| own.to_vec();
     let at = own.iter().position(|p| folded(p).len() > 1);
     let counts: Vec<Option<Vec<Phrase>>> = match (scope, at) {
         (None, _) => vec![None],
@@ -60,19 +60,17 @@ pub struct FootContent<'a> {
     pub scope: Option<&'a Scope>,
     pub total: Option<&'a Total>,
     pub all: Option<usize>,
-    pub part: Option<&'a str>,
-    pub dash: Option<&'a str>,
 }
 
 impl FootContent<'_> {
     fn rows(&self) -> usize {
-        let left = self.scope.is_some() || self.part.is_some() || self.dash.is_some();
+        let left = self.scope.is_some();
         let last = self.path.is_some() || left || self.total.is_some();
         usize::from(last) + usize::from(self.path.is_some() && left)
     }
 
     pub fn left(&self) -> Option<Scope> {
-        said_scope(self.scope, self.dash, self.part, self.total)
+        self.scope.cloned()
     }
 }
 
@@ -132,7 +130,7 @@ pub fn foot_height(content: &FootContent<'_>, cx: &Ctx<'_>) -> f32 {
 pub(crate) fn foot_on_title<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, layout: &FrameLayout, cx: &Ctx<'_>) -> FootPlaced {
     let Some((x, title)) = &layout.title else { return FootPlaced::default() };
     let scope = content.left();
-    let total = content.total.map(|t| t.of_all(content.all).said());
+    let total = content.total.map(|t| t.of_all(content.all).printed());
     let said = scope.as_ref().map(Scope::text);
     let words: Vec<_> = said.as_deref().into_iter().chain(content.share).chain(total.as_deref()).collect();
     if words.is_empty() {
@@ -140,30 +138,13 @@ pub(crate) fn foot_on_title<T: Hash + Clone>(out: &mut Out<T>, content: &FootCon
     }
     let f = &cx.styles.frame;
     let area = Rect::new(*x, 0.0, x + title.width, f.header_height);
-    if content.part.is_some() || content.dash.is_some() || content.total.is_some_and(|t| t.reason().is_some()) {
-        let left = layout.grip.or(layout.back).or(layout.icon).map_or(*x, |r| r.x0);
-        let dot = partial_mark(out, Key::of(("frame", "scope", "dot")), f32::midpoint(left, -f.foot_dot_size).max(0.0), area, f, cx);
-        out.hit_frame(FrameControl::Scope, dot);
-    }
     if !title.truncated && layout.back.is_none() {
         out.hit_frame(FrameControl::Title, area);
     }
-    let mut text = words.join(" \u{b7} ");
-    let node = Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(text.clone());
-    let mut notes: Vec<_> = scope.as_ref().and_then(|s| s.note.as_deref()).into_iter().flat_map(str::lines).collect();
-    if let Some(reason) = content.total.and_then(Total::reason)
-        && !notes.contains(&reason)
-    {
-        notes.push(reason);
-    }
-    if notes.is_empty() {
-        out.node(node);
-    } else {
-        let note = notes.join("\n");
-        text.push('\n');
-        text.push_str(&note);
-        out.node(node.value(note.clone(), note));
-    }
+    let text = words.join(" \u{b7} ");
+    let spoken_total = content.total.map(|t| t.of_all(content.all).said());
+    let spoken: Vec<_> = said.as_deref().into_iter().chain(content.share).chain(spoken_total.as_deref()).collect();
+    out.node(Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(spoken.join(" \u{b7} ")));
     FootPlaced { scope: Some(area), title_note: Some(text), ..FootPlaced::default() }
 }
 
@@ -179,12 +160,9 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
     let last = Rect::new(band.x0, band.y1 - row_h, band.x1, band.y1);
     let mut placed = FootPlaced { band: Some(band), ..FootPlaced::default() };
     let scope = content.left();
-    let total_part = content.total.is_some_and(|t| t.lower().is_some());
     let beside = scope.as_ref().filter(|_| content.path.is_none());
     let crumb = content.path.and_then(|d| d.path.last()).map_or(0.0, |name| cx.text.width(name, &cx.ty(f.foot_font)) + f.foot_slot_gap);
     let steps = folds(beside, content.total, content.all);
-    let worded = total_part || scope.as_ref().is_some_and(|s| s.keyed().part);
-    let words = if worded && content.path.is_none() { cx.text.width(widget_data::frame::PART_NOT_RECORDED, &cx.ty(f.foot_font)) + f.foot_word_gap } else { 0.0 };
     let kept = std::mem::take(&mut out.foot_words);
     let measured: std::cell::RefCell<Vec<FootWord>> = std::cell::RefCell::new(Vec::new());
     let word = |text: &str, style: scene_style::TypeStyle| -> ShapedText {
@@ -195,8 +173,8 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
         measured.borrow_mut().push((text.to_owned(), style, shaped.clone()));
         shaped
     };
-    let fits = |fold: &Fold, extra: f32| fold.scope.as_deref().map_or(crumb, |s| scope_width(s, cx) + f.foot_slot_gap) + fold.total.as_ref().map_or(0.0, |t| total_width(t, fold.short, &word, cx)) + extra <= last.width();
-    let chosen = steps.iter().find(|fold| fits(fold, words)).or_else(|| steps.iter().find(|fold| fits(fold, 0.0))).unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
+    let fits = |fold: &Fold| fold.scope.as_deref().map_or(crumb, |s| scope_width(s, cx) + f.foot_slot_gap) + fold.total.as_ref().map_or(0.0, |t| total_width(t, fold.short, &word, cx)) <= last.width();
+    let chosen = steps.iter().find(|fold| fits(fold)).unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
     let left = match &chosen.total {
         Some(t) => {
             let area = total(out, t, chosen.short, last, &word, cx);
@@ -213,17 +191,10 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
                 let above = Rect::new(band.x0, (last.y0 - row_h).max(band.y0), band.x1, last.y0);
                 let alone = folds(Some(&scope), None, None);
                 let shown = alone.iter().filter_map(|fold| fold.scope.as_deref()).find(|s| scope_width(s, cx) <= above.width()).or_else(|| alone.last().and_then(|fold| fold.scope.as_deref())).unwrap_or(&scope.phrases);
-                placed.scope = scoped(out, shown, &scope, above, total_part, cx);
+                placed.scope = scoped(out, shown, &scope, above, cx);
             }
         }
-        (None, Some(scope)) => placed.scope = scoped(out, chosen.scope.as_deref().unwrap_or(&scope.phrases), &scope, left_slot, total_part, cx),
-        (None, None) if total_part => {
-            let words = cx.shape(widget_data::frame::PART_NOT_RECORDED, f.foot_font, None);
-            if words.width <= left_slot.width() {
-                out.b.text(Key::of(("frame", "scope", "part")), Point::new(left_slot.x0.round(), baseline(left_slot.y0, left_slot.height(), &words)), &words, cx.ink(f.foot_ink));
-                placed.scope = Some(Rect::new(left_slot.x0, left_slot.y0, left_slot.x0 + words.width, left_slot.y1));
-            }
-        }
+        (None, Some(scope)) => placed.scope = scoped(out, chosen.scope.as_deref().unwrap_or(&scope.phrases), &scope, left_slot, cx),
         (None, None) => {}
     }
     (rest, placed)
@@ -231,54 +202,21 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
 
 fn scope_width(shown: &[Phrase], cx: &Ctx<'_>) -> f32 {
     let f = &cx.styles.frame;
-    let keyed = widget_data::frame::keyed(shown);
-    let width = |text: &str| cx.text.width(text, &cx.ty(f.foot_font));
-    let parts = [(!keyed.own.is_empty()).then(|| width(&keyed.own)), keyed.dash.then(|| width(NOT_RECORDED_KEY)), keyed.part.then_some(f.foot_dot_size)];
-    let drawn: Vec<f32> = parts.into_iter().flatten().collect();
-    drawn.iter().sum::<f32>() + f.foot_word_gap * drawn.len().saturating_sub(1) as f32
+    cx.text.width(&widget_data::frame::said(shown), &cx.ty(f.foot_font))
 }
 
-fn scoped<T: Hash + Clone>(out: &mut Out<T>, shown: &[Phrase], scope: &Scope, rect: Rect, total_part: bool, cx: &Ctx<'_>) -> Option<Rect> {
+fn scoped<T: Hash + Clone>(out: &mut Out<T>, shown: &[Phrase], scope: &Scope, rect: Rect, cx: &Ctx<'_>) -> Option<Rect> {
     let f = &cx.styles.frame;
-    let room = rect.width().max(0.0);
-    let keyed = widget_data::frame::keyed(shown);
-    let cue = keyed.part && room >= f.foot_dot_size;
-    let key = keyed.dash.then(|| cx.shape(NOT_RECORDED_KEY, f.foot_font, None)).filter(|k| k.width <= room);
-    let reserved = if cue { f.foot_dot_size + f.foot_word_gap } else { 0.0 } + key.as_ref().map_or(0.0, |k| k.width + f.foot_word_gap);
-    let t = cx.fit_whole(&keyed.own, f.foot_font, (room - reserved).max(0.0));
-    if t.width <= 0.0 && !cue && key.is_none() && !total_part {
+    let t = cx.fit_whole(&widget_data::frame::said(shown), f.foot_font, rect.width().max(0.0));
+    if t.width <= 0.0 {
         return None;
     }
-    let after = |end: f32| if end > rect.x0 { end + f.foot_word_gap } else { rect.x0 };
     out.b.text(Key::of(("frame", "scope")), Point::new(rect.x0.round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(f.foot_ink));
-    let mut end = rect.x0 + t.width;
-    if let Some(k) = key {
-        let x = after(end);
-        foot_word(Key::of(("frame", "scope", "key")), Point::new(x.round(), baseline(rect.y0, rect.height(), &k)), &k, cx, out);
-        end = x + k.width;
-    }
-    if cue {
-        let x = after(end);
-        partial_mark(out, Key::of(("frame", "scope", "dot")), x, rect, f, cx);
-        end = x + f.foot_dot_size;
-    }
-    if cue || total_part {
-        let words = cx.shape(widget_data::frame::PART_NOT_RECORDED, f.foot_font, None);
-        let x = after(end);
-        if x + words.width <= rect.x1 {
-            out.b.text(Key::of(("frame", "scope", "part")), Point::new(x.round(), baseline(rect.y0, rect.height(), &words)), &words, cx.ink(f.foot_ink));
-            end = x + words.width;
-        }
-    }
-    let area = Rect::new(rect.x0, rect.y0, end, rect.y1);
-    let node = Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(scope.text());
-    if t.truncated || shown != scope.phrases.as_slice() || scope.note.is_some() {
+    let area = Rect::new(rect.x0, rect.y0, rect.x0 + t.width, rect.y1);
+    if t.truncated || shown != scope.phrases.as_slice() {
         out.hit_frame(FrameControl::Scope, area);
     }
-    out.node(match &scope.note {
-        Some(note) => node.value(note.clone(), note.clone()),
-        None => node,
-    });
+    out.node(Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(scope.text()));
     Some(area)
 }
 
@@ -379,15 +317,13 @@ type FootWord = (String, scene_style::TypeStyle, ShapedText);
 fn total_width(total: &Total, short: bool, word: &impl Fn(&str, scene_style::TypeStyle) -> ShapedText, cx: &Ctx<'_>) -> f32 {
     let f = &cx.styles.frame;
     let words = total.words(short);
-    let cue = total.lower().map_or(0.0, |_| f.foot_dot_size + f.foot_word_gap);
-    words.iter().map(|(t, strong)| word(t, cx.ty(if *strong { f.foot_figure_font } else { f.foot_font })).width).sum::<f32>() + f.foot_word_gap * words.len().saturating_sub(1) as f32 + cue
+    words.iter().map(|(t, strong)| word(t, cx.ty(if *strong { f.foot_figure_font } else { f.foot_font })).width).sum::<f32>() + f.foot_word_gap * words.len().saturating_sub(1) as f32
 }
 
 fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Rect, word: &impl Fn(&str, scene_style::TypeStyle) -> ShapedText, cx: &Ctx<'_>) -> Rect {
     let f = &cx.styles.frame;
     let words = total.words(short);
     let gap = f.foot_word_gap;
-    let dot = total.lower().map_or(0.0, |_| f.foot_dot_size + gap);
     let shaped: Vec<(ShapedText, bool)> = words
         .iter()
         .map(|(t, strong)| {
@@ -398,7 +334,7 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Re
         })
         .collect();
     let w: f32 = shaped.iter().map(|(t, _)| t.width).sum::<f32>() + gap * shaped.len().saturating_sub(1) as f32;
-    let start = (rect.x1 - dot - w).max(rect.x0);
+    let start = (rect.x1 - w).max(rect.x0);
     let mut x = start;
     for (n, (t, strong)) in shaped.into_iter().enumerate() {
         let tw = t.width;
@@ -406,29 +342,15 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Re
         x += tw + gap;
     }
     let area = Rect::new(start, rect.y0, rect.x1, rect.y1);
-    if total.lower().is_some() {
-        partial_mark(out, Key::of(("frame", "total", "dot")), rect.x1 - f.foot_dot_size, rect, f, cx);
-    }
     out.hit_frame(FrameControl::Total, area);
-    let said = total.said();
-    out.node(Node::new(Key::of(("frame", "total", "said")), Role::Label, area).name(TOTAL.to_owned()).value(said.clone(), said));
+    out.node(Node::new(Key::of(("frame", "total", "said")), Role::Label, area).name(TOTAL.to_owned()).value(total.printed(), total.said()));
     area
-}
-
-fn partial_mark<T: Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: Rect, f: &scene_style::FrameStyle, cx: &Ctx<'_>) -> Rect {
-    let d = f.foot_dot_size;
-    let r = Rect::from_size(x.round(), (row.y0 + f32::midpoint(row.height(), -d)).round(), d, d);
-    crate::paint::partial_cue(out, key, r, cx.ink(f.foot_dot_mark), cx);
-    r
 }
 
 pub fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {
     use crate::tooltip::{TipRow, TipValue, Tooltip};
-    let value = match (total.value.measured(), total.reason()) {
-        (None, Some(why)) => TipValue::NotRecorded(crate::value::Reason::from(why)),
-        _ => TipValue::Figure(total.figure_words(false).into_iter().skip(1).map(|(t, _)| t).collect::<Vec<_>>().join(" ")),
-    };
-    Tooltip::new(TOTAL, None, vec![TipRow::new(TOTAL, value).strong()], anchor).note(total.reason().map(str::to_owned))
+    let value = TipValue::Figure(total.figure_words(false).into_iter().skip(1).map(|(t, _)| t).collect::<Vec<_>>().join(" "));
+    Tooltip::new(TOTAL, None, vec![TipRow::new(TOTAL, value).strong()], anchor)
 }
 
 pub fn shown_title(content: &FrameContent) -> String {
@@ -628,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn a_foot_folds_by_whole_phrases_in_one_order_and_never_folds_its_part_not_recorded_key_away() {
+    fn a_foot_folds_by_whole_phrases_in_one_order() {
         use super::{COUNTRIES, Count, Fold, Phrase, Scope, Total, folds};
         let total = |unit: Option<&str>| Total { value: crate::Value::known(crate::Fixed::integer(1_081)), format: crate::Format::Integer, unit: unit.map(std::sync::Arc::from), out: None };
         let said = |steps: Vec<Fold>| steps.into_iter().map(|f| (f.scope.map(|s| widget_data::frame::said(&s)).unwrap_or_default(), f.total.and_then(|t| t.unit.map(|u| u.to_string())), f.short)).collect::<Vec<_>>();
@@ -657,15 +579,14 @@ mod tests {
             ],
             "a count after the family's own words folds in place, and the other phrases go before it"
         );
-        let keyed = said(folds(Some(&Scope::of([count(74), Phrase::PartNotRecorded])), Some(&total(None)), Some(74)));
-        assert_eq!(keyed[0].1.as_deref(), Some("In All 74"), "a Total with no unit says its In All tail alone");
-        assert!(keyed.iter().all(|(scope, ..)| scope.ends_with("Part Not Recorded")), "a key is never folded away: {keyed:?}");
-        assert_eq!(keyed[1].1, None, "a Total with only its tail for a unit keeps no unit");
+        let bare = said(folds(Some(&Scope::of([count(74)])), Some(&total(None)), Some(74)));
+        assert_eq!(bare[0].1.as_deref(), Some("In All 74"), "a Total with no unit says its In All tail alone");
+        assert_eq!(bare[1].1, None, "a Total with only its tail for a unit keeps no unit");
         assert_eq!(said(folds(Some(&Scope::said("Every Country")), None, None)), [step("Every Country", None, false), step("Every Country", None, true)], "a scope that is not a count has nothing to fold");
     }
 
     #[test]
-    fn a_total_keeps_its_full_figure_while_it_fits_and_the_foot_says_part_not_recorded_once_where_there_is_room() {
+    fn a_total_keeps_its_full_figure_while_it_fits_and_the_foot_never_says_part_not_recorded() {
         use super::{FootContent, Scope, Total, foot};
         use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
         let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), crate::testing::MonoMeasure { em: 0.55 });
@@ -675,28 +596,23 @@ mod tests {
         let scope = Scope::of([super::Phrase::Count(super::Count::new(369, Some(10), super::COUNTRIES, false))]);
         let laid = |width: f32, scope: &Scope, total: Option<&Total>| {
             let mut out: crate::Out<()> = crate::Out::new();
-            let content = FootContent { title: "Territory", path: None, share: None, scope: Some(scope), total, all: None, part: None, dash: None };
+            let content = FootContent { title: "Territory", path: None, share: None, scope: Some(scope), total, all: None };
             let (_, placed) = foot(&mut out, &content, scene_marks::Rect::new(0.0, 0.0, width, 100.0), None, &cx);
             (out.foot_words.iter().map(|(t, ..)| t.clone()).collect::<Vec<_>>(), placed.scope.map_or(0.0, |r| r.width()))
         };
         let drawn = |width: f32| laid(width, &scope, Some(&total)).0;
         let compact = drawn(280.0);
-        assert!(compact.iter().any(|w| w.contains("1,081")), "a compact foot keeps the full figure while it fits: {compact:?}");
-        assert!(!compact.iter().any(|w| w.contains("Not Recorded")), "the Total marks its lower bound by its cue alone: {compact:?}");
+        assert!(compact.iter().any(|w| w == "1,081+"), "a compact foot keeps the full figure and its plus while it fits: {compact:?}");
+        assert!(!compact.iter().any(|w| w.contains("Not Recorded")), "and says nothing about what is missing: {compact:?}");
         let narrow = drawn(120.0);
-        assert!(narrow.iter().any(|w| w.contains("1.08K")), "only a foot too narrow for the figure shortens it: {narrow:?}");
-        let words = cx.text.width(widget_data::frame::PART_NOT_RECORDED, &cx.ty(cx.styles.frame.foot_font));
+        assert!(narrow.iter().any(|w| w == "1.08K+"), "only a foot too narrow for the figure shortens it: {narrow:?}");
         let (_, beside_total) = laid(900.0, &scope, Some(&total));
         let (_, plain) = laid(900.0, &scope, None);
-        assert!(beside_total >= plain + words, "a roomy foot says Part Not Recorded once, in words, beside the scope: {beside_total} against {plain}");
-        let keyed = Scope { phrases: [scope.phrases.clone(), vec![super::Phrase::PartNotRecorded]].concat(), note: Some("Gaps".into()) };
-        let (_, roomy) = laid(900.0, &keyed, None);
-        let (_, tight) = laid(cx.text.width("Top 10 Of 369 Countries", &cx.ty(cx.styles.frame.foot_font)) + 30.0, &keyed, None);
-        assert!(roomy >= plain + words && tight < plain + words, "the cue carries its words where they fit, and stands alone where they do not: {roomy} {tight} {plain}");
+        assert!((beside_total - plain).abs() < 0.5, "a partial Total adds nothing beside the scope: {beside_total} against {plain}");
         let mut out: crate::Out<()> = crate::Out::new();
-        let bare = FootContent { title: "Territory", path: None, share: None, scope: None, total: Some(&total), all: None, part: None, dash: None };
+        let bare = FootContent { title: "Territory", path: None, share: None, scope: None, total: Some(&total), all: None };
         let (_, placed) = foot(&mut out, &bare, scene_marks::Rect::new(0.0, 0.0, 600.0, 100.0), None, &cx);
-        assert!(placed.scope.is_some_and(|r| (r.width() - words).abs() < 0.5), "a foot with no scope still says Part Not Recorded beside a partial Total: {:?}", placed.scope);
+        assert!(placed.scope.is_none(), "a foot with no scope says nothing beside a partial Total");
     }
 
     #[test]

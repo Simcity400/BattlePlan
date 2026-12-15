@@ -190,10 +190,7 @@ fn signed(paid: Value, buyer: bool) -> Value {
 }
 
 pub(crate) fn equipment_who(cells: &[Cell]) -> Who {
-    let name = match text(&cells[ledger::EQUIPMENT]) {
-        TextValue::NotRecorded(why) => TextValue::Partial { text: widget_data::Text::new(widget_data::missing::NAME_NOT_RECORDED).expect("a fixed name"), reason: why, bound: Bound::Partial },
-        other => other,
-    };
+    let name = text(&cells[ledger::EQUIPMENT]);
     match &cells[ledger::ART] {
         Cell::Art(art) => Who::new(name).art(art.clone()),
         _ => Who::new(name),
@@ -272,8 +269,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.counted(page.total, "Contract", "Contracts");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none_among(options, CHOSEN.name, beside, page, |names| format!("No market contracts involve {names}"), "No market contracts have been made");
-        t.empty(EMPTY, why.as_deref());
+        t.empty(EMPTY);
     }
     t.build().map_err(views::not_built)
 }

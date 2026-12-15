@@ -126,8 +126,7 @@ pub fn name_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.meter;
     facts.pair.or(facts.name).map_or(0.0, |n| {
         let f = text_of(n, "Name");
-        let dot = if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-        cx.text.width(&f.drawn, &cx.ty(st.name_font)) + dot
+        cx.text.width(&f.drawn, &cx.ty(st.name_font))
     })
 }
 
@@ -205,7 +204,6 @@ impl Field {
 pub enum Mark {
     Track { rect: Rect, radius: f32, ink: Color },
     Fill { rect: Tween<Rect>, radius: f32, ink: Color },
-    Partial { rect: Rect, ink: Color },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32, alone: bool },
@@ -252,10 +250,9 @@ struct Pen<'a, 'b> {
 }
 
 pub fn name_room(t: &TextValue, width: f32, cx: &Ctx<'_>) -> (String, f32) {
-    let st = &cx.styles.meter;
+    let _ = cx;
     let f = text_of(t, "Name");
-    let dot = if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-    (f.drawn, (width - dot).max(0.0))
+    (f.drawn, width.max(0.0))
 }
 
 pub fn names_fit(named: impl IntoIterator<Item = (String, f32)>, cx: &Ctx<'_>) -> FlagSet {
@@ -296,21 +293,14 @@ impl Pen<'_, '_> {
         let st = &self.cx.styles.meter;
         let f = text_of(t, label);
         let ink = if f.look.is_missing() { self.cx.ink(st.missing_ink) } else { ink };
-        let partial = f.reason.is_some() && !f.look.is_missing();
-        let dot = if partial { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-        let shaped = self.cx.fit_name(&f.drawn, font, (width - dot).max(0.0), flag, self.names);
+        let shaped = self.cx.fit_name(&f.drawn, font, width.max(0.0), flag, self.names);
         if !shaped.truncated && !shaped.glyphs.is_empty() {
             self.said.push(f.drawn.clone());
         }
         let end = x + shaped.width;
         self.text(x, dy, shaped, ink);
-        if partial {
-            let d = st.partial_dot;
-            let rect = Rect::from_size((end + st.partial_dot_gap).round(), (f32::midpoint(self.height, -d) + dy).round(), d, d);
-            self.marks.push(Mark::Partial { rect, ink: self.cx.ink(st.partial_mark) });
-        }
         self.shows(field, Shown::of(f.look));
-        end + dot
+        end
     }
 }
 
@@ -585,7 +575,6 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Opti
                 }
             }
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
-            Mark::Partial { rect, ink } => widget_core::paint::partial_cue(out, k, *rect, *ink, cx),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius, alone: true } => widget_core::art::art_alone(out, k, *rect, a, *radius, cx),
             Mark::Art { rect, art: a, radius, alone: false } => art(out, k, *rect, a, *radius, cx),

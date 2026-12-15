@@ -70,7 +70,7 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
             .value(rank, value(i, priority));
     }
     if t.len() == 0 {
-        b.empty(EMPTY, None);
+        b.empty(EMPTY);
     }
     let model = b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     let total = views::table::column_total(&filtered, ACTIVE.key, Format::Integer, FACTORIES);

@@ -89,7 +89,6 @@ pub struct BreakdownSpec {
     pub labels: bool,
     pub hierarchy: Arc<str>,
     pub basis: Arc<str>,
-    pub since: Option<(Arc<str>, Arc<str>)>,
     pub count_label: Option<Arc<str>>,
     pub per_unit: Option<Arc<str>>,
     pub empty: Option<widget_data::body::Empty>,
@@ -132,12 +131,11 @@ pub mod col {
     pub const PARENT: &str = "parent";
     pub const VALUE: &str = "value";
     pub const COUNT: &str = "count";
-    pub const NOTE: &str = "note";
     pub const COUNTRY: &str = "country";
     pub const TITLE: &str = "title";
     pub const KIND: &str = "kind";
     pub const QUALIFY: &str = "qualify";
-    pub const ALL: &[&str] = &[NAME, ART, PAINT, PARENT, VALUE, COUNT, NOTE, COUNTRY, TITLE, KIND, QUALIFY];
+    pub const ALL: &[&str] = &[NAME, ART, PAINT, PARENT, VALUE, COUNT, COUNTRY, TITLE, KIND, QUALIFY];
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -232,7 +230,7 @@ fn check_cell(column: &Column, row: &RowKey, cell: &Cell) -> Result<(), BuildErr
         col::PAINT => matches!(cell, Cell::Empty | Cell::Paint(_)),
         col::PARENT => matches!(cell, Cell::Empty | Cell::Key(_)),
         col::VALUE | col::COUNT => matches!(cell, Cell::Empty | Cell::Value(_)),
-        col::NOTE | col::COUNTRY | col::TITLE | col::QUALIFY => matches!(cell, Cell::Empty | Cell::Text(_)),
+        col::COUNTRY | col::TITLE | col::QUALIFY => matches!(cell, Cell::Empty | Cell::Text(_)),
         col::KIND => matches!(cell, Cell::Empty | Cell::Int(0 | 1)),
         _ => true,
     };
@@ -358,10 +356,6 @@ impl RowMut<'_> {
         self.set(col::COUNT, Cell::Value(count))
     }
 
-    pub fn note(self, note: &str) -> Self {
-        self.set(col::NOTE, known_text(note))
-    }
-
     pub fn country(self, tag: &str) -> Self {
         self.set(col::COUNTRY, known_text(tag))
     }
@@ -414,7 +408,6 @@ impl BreakdownBuilder {
                 labels: true,
                 hierarchy: Arc::from(""),
                 basis: Arc::from(""),
-                since: None,
                 count_label: None,
                 per_unit: None,
                 empty: None,
@@ -473,11 +466,6 @@ impl BreakdownBuilder {
         self
     }
 
-    pub fn since(&mut self, date: &str, why: &str) -> &mut Self {
-        self.spec.since = Some((date.into(), why.into()));
-        self
-    }
-
     pub fn count_label(&mut self, label: &str) -> &mut Self {
         self.spec.count_label = Some(label.into());
         self
@@ -493,10 +481,6 @@ impl BreakdownBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, sentence: &str, why: &str) -> &mut Self {
-        self.spec.empty = Some(widget_data::body::Empty::because(sentence, why));
-        self
-    }
 
     pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
         self.spec.empty = Some(empty);
@@ -648,10 +632,6 @@ impl Codec for BreakdownSpec {
         w.bool(self.labels);
         w.str(&self.hierarchy);
         w.str(&self.basis);
-        w.opt(&self.since, |w, (d, why)| {
-            w.str(d);
-            w.str(why);
-        });
         w.opt(&self.count_label, |w, s| w.str(s));
         w.opt(&self.per_unit, |w, s| w.str(s));
         w.opt(&self.empty, |w, e| e.encode(w));
@@ -682,7 +662,6 @@ impl Codec for BreakdownSpec {
             labels: r.bool()?,
             hierarchy: r.str()?,
             basis: r.str()?,
-            since: r.opt(|r| Ok((r.str()?, r.str()?)))?,
             count_label: r.opt(Reader::str)?,
             per_unit: r.opt(Reader::str)?,
             empty: r.opt(widget_data::body::Empty::decode)?,

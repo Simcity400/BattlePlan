@@ -26,10 +26,8 @@ const LOOK: TableLook = TableLook {
     absent: "This contract was not recorded at this hour",
     missing: "The dataset holds no market contracts",
     empty: "No Active Market Contracts",
-    hints: &[],
     noun: Some(("Contract", "Contracts")),
     words: &[],
-    why: None,
 };
 
 fn contracts_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

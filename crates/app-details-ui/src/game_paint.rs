@@ -68,7 +68,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
             let bounds = shown.composition.regions.iter().find(|region| region.path == entry.path).map_or(body, |region| place(region.rect));
             let value = match (&entry.value, &entry.missing) {
                 (Some(value), _) => Some(scene_marks::spoken(value).into_owned()),
-                (None, Some(_)) => Some(app_base::missing::DASH.to_owned()),
+                (None, Some(_)) => Some(app_base::missing::BLANK_VALUE.to_owned()),
                 (None, None) => None,
             };
             nodes.push(access::Node { key: Key::of(("game text", at)), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: entry.label.clone(), value, bounds });

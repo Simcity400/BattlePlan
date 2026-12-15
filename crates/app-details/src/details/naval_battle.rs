@@ -4,7 +4,7 @@ use app_state::details::Read;
 use game_model::battle_link::{HourSpan, NavalBattleKey};
 use game_model::naval_battle::{NO_FLEETS, NO_NAMED_SHIPS, NavalBattleDetail, NavalBattleStatus, SinkingSummary};
 use scene_marks::Rect;
-use crate::missing::{BUSY, DASH, NOT_RECORDED};
+use crate::missing::{BUSY, BLANK_VALUE};
 use widget_data::tooltip::{TipRow, TipValue, Tone};
 
 pub const DETAIL_UNREAD: &str = "The naval battle’s details couldn’t be read.";
@@ -157,7 +157,7 @@ pub fn hover_tooltip_rows(read: &Read<NavalBattleDetail>, as_of: i32) -> Vec<Tip
     match read {
         Read::Loading => vec![divider_row(BUSY, TipValue::Text(String::new()), false, Tone::Muted)],
         Read::Failed(_) => vec![divider_row("Couldn’t load battle details.", TipValue::Text(String::new()), false, Tone::Muted)],
-        Read::Missing(_) | Read::Unsupported(_) | Read::Empty => vec![divider_row(NOT_RECORDED, TipValue::Text(String::new()), false, Tone::Muted)],
+        Read::Missing(_) | Read::Unsupported(_) | Read::Empty => vec![divider_row(BLANK_VALUE, TipValue::Text(String::new()), false, Tone::Muted)],
         Read::Ready(detail) => {
             let mut rows = Vec::new();
             let (_, fleets) = detail.fleets_at(as_of, true, as_of);
@@ -168,7 +168,7 @@ pub fn hover_tooltip_rows(read: &Read<NavalBattleDetail>, as_of: i32) -> Vec<Tip
                     rows.push(indent_row(name.clone(), TipValue::Text(String::new()), Tone::Default));
                 }
                 if side.unknown.is_some() {
-                    rows.push(indent_row(DASH.to_owned(), TipValue::Text(String::new()), Tone::Muted));
+                    rows.push(indent_row(BLANK_VALUE.to_owned(), TipValue::Text(String::new()), Tone::Muted));
                 }
                 if side.names.is_empty() && side.unknown.is_none() {
                     rows.push(indent_row(NO_FLEETS.to_owned(), TipValue::Text(String::new()), Tone::Default));
@@ -177,13 +177,13 @@ pub fn hover_tooltip_rows(read: &Read<NavalBattleDetail>, as_of: i32) -> Vec<Tip
             rows.push(divider_row(NAMED_SHIPS_LOST, TipValue::Text(String::new()), true, Tone::Default));
             let (ship_read, ships) = detail.named_ships_at(as_of, true, as_of);
             if detail.unavailable.is_some() || ship_read.is_none() {
-                rows.push(TipRow::new(DASH, TipValue::Text(String::new())).tone(Tone::Muted));
+                rows.push(TipRow::new(BLANK_VALUE, TipValue::Text(String::new())).tone(Tone::Muted));
             } else if ships.is_empty() {
                 rows.push(TipRow::new(NO_NAMED_SHIPS, TipValue::Text(String::new())).tone(Tone::Muted));
             } else {
                 for ship in ships {
-                    let name = ship.name.as_deref().unwrap_or(DASH);
-                    let class = ship.class_name.as_deref().unwrap_or(DASH);
+                    let name = ship.name.as_deref().unwrap_or(BLANK_VALUE);
+                    let class = ship.class_name.as_deref().unwrap_or(BLANK_VALUE);
                     rows.push(indent_row(name.to_owned(), TipValue::Text(class.to_owned()), Tone::Default));
                     rows.push(indent_row("Sunk".to_owned(), TipValue::Text(widget_data::date::format_date_time(ship.sink_hour)), Tone::Default));
                 }

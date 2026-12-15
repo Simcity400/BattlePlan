@@ -16,7 +16,7 @@ fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let reason = spec.refused.as_ref()?;
     widget_core::missing::met(reason, None, Some(model.hour));
     let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } };
-    Some((body, StateText { title: Some(widget_core::missing::NOT_RECORDED.to_owned()), why: Some(reason.to_string()), ..StateText::default() }))
+    Some((body, StateText { title: Some(widget_core::missing::BLANK_VALUE.to_owned()), ..StateText::default() }))
 }
 
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_>) {
@@ -34,7 +34,6 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
             }
         }
         Mark::Ring { rect, colour, width, radius } => out.b.rect(key, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(*radius).stroke(*width, *colour)),
-        Mark::Partial { rect, colour } => widget_core::paint::partial_cue(out, key, *rect, *colour, cx),
         Mark::Focus { rect } => focus_ring(out, key, *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(key, *rect, &RectStyle::fill(cx.ink(*role))),
         Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
@@ -82,7 +81,6 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Band { .. } => "band",
         Mark::Fill { .. } => "fill",
         Mark::Ring { .. } => "ring",
-        Mark::Partial { .. } => "partial",
         Mark::Focus { .. } => "focus",
         Mark::Rule { .. } => "rule",
         Mark::Hatch { .. } => "hatch",
@@ -103,7 +101,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             let unavailable = spec.empty.as_ref().is_some_and(|e| e.unavailable);
             let said = match l.panes.iter().find_map(|p| p.nothing.as_ref()) {
                 Some(topped) => Nothing::of(Some(topped), true),
-                None => Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), why: spec.empty.as_ref().filter(|_| !unavailable).and_then(|e| e.why.as_deref()), pick: None, ranked: !unavailable && !model.is_empty() },
+                None => Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), pick: None, ranked: !unavailable && !model.is_empty() },
             };
             nothing("table", model.hour, &said, l.body, cx, out);
             return;
@@ -320,10 +318,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             };
             let mut said: Vec<String> = Vec::new();
             if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
-                said.extend(parts.iter().map(|part| match &part.missing {
-                    Some(_) => format!("{}, {}", part.label, widget_core::missing::NOT_RECORDED),
-                    None => part.label.to_string(),
-                }));
+                said.extend(parts.iter().map(|part| part.label.to_string()));
             }
             if !sort.is_empty() {
                 said.push(sort.to_owned());

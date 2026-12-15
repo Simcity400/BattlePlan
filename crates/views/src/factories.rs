@@ -5,7 +5,7 @@ use dataset::catalogue::FACTORY_GROUPS;
 use dataset::factories::{CIVILIAN_USES, FACTORY_FLOWS, FACTORY_TYPES};
 use widget_data::drill::{Into, Sibling};
 use widget_data::hold::HeldOption;
-use widget_data::missing::DASH;
+use widget_data::missing::BLANK_VALUE;
 use widget_data::model::{Cell, Paint, RowKey, Valid};
 use widget_data::{Drillable, Format, Reason, TextValue, Value};
 use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Bind, Measure, PartSpec, Parts, Who};
@@ -105,7 +105,7 @@ fn breakdown(state: &State, row: usize, under: Option<(Into, String)>, hour: i32
     let table = &state.table;
     let missing = || Value::NotRecorded(Reason::new(ABSENT).expect("fixed reason"));
     let value = |group: &str, part: &str| table.column(&format!("{group}.{part}")).and_then(|at| table.cell(row, at).value().cloned()).unwrap_or_else(missing);
-    let group_name = |group: &str| table.column(&format!("{group}.{BUILT}")).map_or_else(|| Arc::from(DASH), |at| Arc::clone(&table.columns()[at].label));
+    let group_name = |group: &str| table.column(&format!("{group}.{BUILT}")).map_or_else(|| Arc::from(BLANK_VALUE), |at| Arc::clone(&table.columns()[at].label));
     let [military, _, civilian] = FACTORY_GROUPS;
     let from = [OWN, FACTORY_FLOWS[0], FACTORY_FLOWS[1]];
     let used = [MODE_AVAILABLE, DAMAGED, FACTORY_FLOWS[2], FACTORY_FLOWS[3]];
@@ -126,14 +126,14 @@ fn breakdown(state: &State, row: usize, under: Option<(Into, String)>, hour: i32
         .filter(|((part, _), _)| !empty(part))
         .map(|((part, group), paint)| {
             let key = format!("{group}.{part}");
-            let label = dataset::catalogue::FACTORIES.columns.iter().find(|column| column.key == key).map_or(DASH, |column| column.label);
+            let label = dataset::catalogue::FACTORIES.columns.iter().find(|column| column.key == key).map_or(BLANK_VALUE, |column| column.label);
             let spec = PartSpec::new(part, label, Paint::Series(paint));
             if part == DAMAGED { spec.hatched() } else { spec }
         })
         .collect();
     let mut b = BarsBuilder::race_with_parts(hour, UNIT, Format::Integer, &parts);
     b.axis(AxisChoice::Off);
-    let named = |group: &str| TextValue::from_option(Some(&*group_name(group)).filter(|name| *name != DASH), Reason::new(ABSENT).expect("fixed reason"));
+    let named = |group: &str| TextValue::from_option(Some(&*group_name(group)).filter(|name| *name != BLANK_VALUE), Reason::new(ABSENT).expect("fixed reason"));
     let mut into = Vec::new();
     let mut section = "";
     for (side, group) in rows.iter().copied() {

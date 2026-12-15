@@ -346,7 +346,6 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert!(model.rows().position(&RowKey::from("MNN#1")).is_none(), "agencies not created are left out by default");
     assert!(!view.options(Vec::new()).unwrap().toggle("uncreated"));
     assert_eq!(&*model.columns()[def_col].label, "CI", "the head is short, so it is never cut");
-    assert_eq!(model.look(def_col).hint.as_deref(), Some("Counter-Intelligence"), "and its hover spells it out");
     assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
     assert_eq!(model.spec().top, None, "the comparison opens on every agency, as the old one did");
     let by_active = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("active"))), ("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();

@@ -78,48 +78,6 @@ pub static GRAPH: View = View {
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
 };
 
-macro_rules! counted {
-    () => {
-        "Only actions that reach the server count, like moving a unit; clicks and camera moves don't."
-    };
-}
-
-macro_rules! bound {
-    () => {
-        "\u{2265} means some orders couldn't be confirmed."
-    };
-}
-
-const COUNTRY_HINTS: &[(&str, &str)] = &[
-    (EAPM.key, concat!("Orders per minute of unpaused play since this history began, co-op players combined. ", counted!(), " ", bound!())),
-    (ORDERS.key, concat!("Orders given while unpaused since this history began. ", counted!(), " ", bound!())),
-    (PAUSED.key, "Orders given while paused. Counted only with Include Paused."),
-    (PLAYED.key, "Unpaused time with a player present since this history began."),
-];
-
-const COUNTRY_HINTS_PAUSED: &[(&str, &str)] = &[
-    (EAPM.key, concat!("Orders per minute with a player present since this history began, paused or not, co-op players combined. ", counted!(), " ", bound!())),
-    (ORDERS.key, concat!("Orders since this history began, paused or not. ", counted!(), " ", bound!())),
-    (PAUSED.key, "Orders given while paused."),
-    (PLAYED.key, "Time with a player present since this history began, paused or not."),
-];
-
-const PLAYER_HINTS: &[(&str, &str)] = &[
-    (PLAYER.key, "The player's in-game name. Co-op players each get their own row."),
-    (EAPM.key, concat!("This player's orders per minute of unpaused play since this history began. ", counted!(), " ", bound!())),
-    (ORDERS.key, concat!("Orders this player gave while unpaused since this history began. ", counted!(), " ", bound!())),
-    (PAUSED.key, "Orders this player gave while paused. Counted only with Include Paused."),
-    (PLAYED.key, "Unpaused time this player was present since this history began."),
-];
-
-const PLAYER_HINTS_PAUSED: &[(&str, &str)] = &[
-    (PLAYER.key, "The player's in-game name. Co-op players each get their own row."),
-    (EAPM.key, concat!("This player's orders per minute they were present since this history began, paused or not. ", counted!(), " ", bound!())),
-    (ORDERS.key, concat!("Orders this player gave since this history began, paused or not. ", counted!(), " ", bound!())),
-    (PAUSED.key, "Orders this player gave while paused."),
-    (PLAYED.key, "Time this player was present since this history began, paused or not."),
-];
-
 const TABLE_LOOK: TableLook = TableLook {
     who: "Country",
     countries: true,
@@ -129,13 +87,10 @@ const TABLE_LOOK: TableLook = TableLook {
     absent: "No player of this country was seen since this history's first hour.",
     missing: "The dataset holds no eAPM",
     empty: "No Player Commands",
-    hints: COUNTRY_HINTS,
     noun: None,
     words: &[],
-    why: None,
 };
 
-const TABLE_LOOK_PAUSED: TableLook = TableLook { hints: COUNTRY_HINTS_PAUSED, ..TABLE_LOOK  };
 
 fn rates(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
@@ -143,7 +98,7 @@ fn rates(options: &Options, state: &State, population: &Population, beside: &Bes
     }
     let named = series::label_state(&Arc::new(state.clone()), beside);
     let basis = table_basis(options);
-    views::table::said(if included(options) { &TABLE_LOOK_PAUSED } else { &TABLE_LOOK }, said(options, &basis), options, &named, population, beside, hour)
+    views::table::said(&TABLE_LOOK, said(options, &basis), options, &named, population, beside, hour)
 }
 
 pub static TABLE: View = View {
@@ -168,13 +123,10 @@ const PLAYER_LOOK: TableLook = TableLook {
     absent: "This player was not seen since this history's first hour.",
     missing: "The dataset holds no eAPM by player",
     empty: "No Player Commands",
-    hints: PLAYER_HINTS,
     noun: Some(("Player", "Players")),
     words: &[],
-    why: None,
 };
 
-const PLAYER_LOOK_PAUSED: TableLook = TableLook { hints: PLAYER_HINTS_PAUSED, ..PLAYER_LOOK  };
 
 fn players(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     if let Some(why) = &state.missing {
@@ -182,7 +134,7 @@ fn players(options: &Options, state: &State, population: &Population, beside: &B
     }
     let named = series::label_state(&Arc::new(state.clone()), beside);
     let basis = table_basis(options);
-    views::table::said(if included(options) { &PLAYER_LOOK_PAUSED } else { &PLAYER_LOOK }, said(options, &basis), options, &named, population, beside, hour)
+    views::table::said(&PLAYER_LOOK, said(options, &basis), options, &named, population, beside, hour)
 }
 
 pub static PLAYERS: View = View {

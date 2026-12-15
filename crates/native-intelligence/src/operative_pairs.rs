@@ -34,7 +34,7 @@ pub static PAIRS: Descriptor = Descriptor {
         ColumnSpec::new(
             "names",
             CellKind::Text,
-            "The names of the operatives the pair counts, in the order the recording keeps them, localised as the roster's names are; a name that is not recorded is a dash, and makes the list partial naming why",
+            "The names of the operatives the pair counts, in the order the recording keeps them, localised as the roster's names are; a name that is not recorded is left out and makes the list partial naming why, and a list with no recorded name is not recorded",
         )
         .label("Names"),
         ColumnSpec::new("target_art", CellKind::Art, "The target country's recorded flag chain at the hour; empty where the target is not known"),
@@ -97,11 +97,17 @@ pub fn names_of(names: &[&TextValue]) -> Cell {
             }
             TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
                 why.get_or_insert(reason.as_str());
-                widget_data::missing::DASH
+                widget_data::missing::BLANK_VALUE
             }
         })
+        .filter(|name| !name.is_empty())
         .collect();
-    let Ok(text) = Text::new(shown.join(", ")) else { return Cell::Empty };
+    let Ok(text) = Text::new(shown.join(", ")) else {
+        return match why {
+            Some(why) => Cell::Text(TextValue::NotRecorded(reason(why))),
+            None => Cell::Empty,
+        };
+    };
     Cell::Text(match why {
         None => TextValue::Known(text),
         Some(why) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },

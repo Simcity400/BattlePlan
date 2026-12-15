@@ -220,7 +220,7 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
         match model.answer(&korr, 20) {
             Some(Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
                 assert_eq!(value.measured(), Some(Fixed::from(3)));
-                assert_eq!(widget_data::fact::printed(&value, &Format::Integer).spoken, "3", "shift {shift}: said as its plain number, never at least or its reason");
+                assert_eq!(widget_data::fact::printed(&value, &Format::Integer).spoken, "3 or more", "shift {shift}: said as at least its number, never its reason");
                 assert_eq!(value.reason().map(|r| r.as_str()), Some(&*why), "shift {shift}: the reading keeps the gap as its reason by type");
             }
             other => panic!("shift {shift}: the count after the gap is at least, never exact and never from nothing: {other:?}"),

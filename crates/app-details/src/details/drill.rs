@@ -86,5 +86,5 @@ pub(super) fn int_at(table: &Table, row: usize, key: &str) -> Option<i64> {
 }
 
 pub(super) fn country_name(labels: &Labels, slot: u32) -> String {
-    label_text(Some(&labels.who(u64::from(slot)).0), crate::missing::DASH)
+    label_text(Some(&labels.who(u64::from(slot)).0), crate::missing::BLANK_VALUE)
 }

@@ -424,7 +424,7 @@ impl Rows<TimelineTarget> for RowsOf<'_> {
             TimelineTarget::Lane(_) => Some(v),
             TimelineTarget::Toggle(_) => line.open.map(|_| v),
             TimelineTarget::Run(lane, run) => self.model.runs.row(run).filter(|r| lane_of(r) == Some(lane)).map(|_| v),
-            TimelineTarget::Gap(_, first) => self.model.spec.0.gaps.iter().any(|g| g.first == *first).then_some(v),
+            TimelineTarget::Gap(_, first) => self.model.spec.0.gaps.iter().any(|g| g.kind.is_gap() && g.first == *first).then_some(v),
             TimelineTarget::Blank(lane, first) => self.layout.blank(self.model, lane, *first).map(|_| v),
         }
     }
@@ -748,7 +748,7 @@ impl TimelineLayout {
 pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, alike: &[Paint], cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let spec = &model.spec.0;
     let mut out = Vec::new();
-    let labels: std::collections::BTreeSet<&str> = spec.gaps.iter().map(|g| g.kind.label()).collect();
+    let labels: std::collections::BTreeSet<&str> = spec.gaps.iter().filter(|g| g.kind.is_gap()).map(|g| g.kind.label()).collect();
     for label in labels {
         out.push(LegendEntry { hatched: true, ..LegendEntry::new(label, Color::TRANSPARENT) });
     }
@@ -1773,6 +1773,10 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         out.push(Mark::Text { origin: Tween::new(Point::new(xe0, y), Point::new(xe1, y)), text: shown, ink });
         let id = last.id;
         out.push(Mark::Shown { subject: subject.clone(), fact: format!("label {id}"), shown: Shown::of(*look) });
+    }
+    let label_fact = format!("label {}", last.id);
+    if last.label_said().is_some_and(|said| said.look.is_missing()) && !out.iter().any(|m| matches!(m, Mark::Shown { fact, .. } if *fact == label_fact)) {
+        out.push(Mark::Shown { subject: subject.clone(), fact: label_fact, shown: Shown::Missing });
     }
     if art
         && let Some(a) = last.icon

@@ -260,7 +260,7 @@ impl Surface {
                 Readiness::Ready(Shot::Picture(_)) => return Err(Stopped::failed(OTHER_FRAME)),
                 Readiness::Ready(Shot::Absent(missing)) => return Ok(match missing.absence {
                     Absence::Gap { first, last } => Body::NotRecorded { reason: None, span: Some(Span { first, last }) },
-                    Absence::Outside { .. } => Body::Unavailable { message: widget_core::missing::DASH.to_owned() },
+                    Absence::Outside { .. } => Body::Unavailable { message: widget_core::missing::BLANK_VALUE.to_owned() },
                 }),
                 Readiness::Failed(failed) => return Err(control.stopped(named(&failed))),
                 Readiness::Cancelled => return Err(Stopped::Cancelled),

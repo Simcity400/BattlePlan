@@ -53,7 +53,6 @@ pub fn shades(base: Colour, rules: Rules, tokens: &scene_style::Tokens) -> Vec<s
 
 pub const OTHER: &str = "Other";
 pub const UNACCOUNTED: &str = "Not Accounted For";
-pub const UNACCOUNTED_REASON: &str = "No recorded part accounts for this much of the whole.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Step {
@@ -609,7 +608,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
         let mut said = vec![plain_name(t, at)];
         while let Some(k) = sole(m, tree, at) {
             at = k;
-            let Some(kid) = name_of(t, k).filter(|n| crate::breakdown::facts::unnamed(n).is_none()).map(|n| crate::breakdown::facts::name_of(n).drawn) else { continue };
+            let Some(kid) = name_of(t, k).filter(|n| n.text().is_some()).map(|n| crate::breakdown::facts::name_of(n).drawn) else { continue };
             if !said.contains(&kid) {
                 p.name = format!("{} \u{b7} {kid}", p.name);
                 p.full = format!("{} \u{b7} {kid}", p.full);

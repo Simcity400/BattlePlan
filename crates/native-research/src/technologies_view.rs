@@ -118,7 +118,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     b.end_note(&format!("{done} Researched \u{b7} {} In Progress", researched.len() - done));
     b.foot_unit(&format!("Since {}", format_day(first)));
     if researched.is_empty() {
-        b.empty(EMPTY, None);
+        b.empty(EMPTY);
     }
     let researching = (done < researched.len()).then(|| b.group(RESEARCHING_GROUP, said(RESEARCHING.to_owned()), 0));
     let researched_group = (done > 0).then(|| b.group(COMPLETED_GROUP, said(COMPLETED_WORD.to_owned()), 1));

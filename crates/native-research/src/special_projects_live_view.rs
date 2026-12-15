@@ -9,7 +9,7 @@ use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::projects::{
     COL_ART, COL_COMPLETED_AT, COL_LOCAL, COL_NAME, COL_OWNER, COL_PROGRESS, COL_SCIENTIST, COL_SPECIALIZATION, COL_STATE, COMPLETION_DATE_MISSING,
-    NO_SCIENTIST, PROJECTS, STATE_CANCELLED, STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, STATE_UNKNOWN,
+    PROJECTS, STATE_CANCELLED, STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, STATE_UNKNOWN,
 };
 
 pub const CHOOSE: &str = "Choose a country to see its special projects.";
@@ -73,7 +73,6 @@ fn sort_name(cell: &Cell) -> &str {
 
 fn scientist_text(cell: &Cell) -> TextValue {
     match cell.text() {
-        Some(TextValue::NotApplicable(_)) => known(NO_SCIENTIST),
         Some(other) => other.clone(),
         None => TextValue::NotRecorded(reason("The scientist was not recorded")),
     }

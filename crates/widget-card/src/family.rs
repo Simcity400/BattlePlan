@@ -116,24 +116,6 @@ impl Family for Card {
         (!crate::marks::says_nothing(model, layout)).then_some(layout.natural)
     }
 
-    fn part_not_recorded(model: &CardModel) -> Option<std::sync::Arc<str>> {
-        let head = model.head.entries().filter_map(|(_, cell)| cell.value());
-        widget_core::frame::part_not_recorded(head.chain(model.rows.values()).chain(model.meters.rows.values()))
-    }
-
-    fn not_recorded(model: &CardModel) -> Option<std::sync::Arc<str>> {
-        use crate::model::col;
-        let keys = model.rows.columns();
-        let items = |cells: &[widget_core::model::Cell]| keys.iter().zip(cells).any(|(column, cell)| column.key.starts_with(col::ITEM) && *cell != widget_core::model::Cell::Empty);
-        let drawn = model.rows.rows().iter().flat_map(|row| {
-            let listed = items(&row.cells);
-            keys.iter().zip(row.cells.iter()).filter(move |(column, _)| ![col::DETAIL, col::TIP].contains(&&*column.key) && (&*column.key != col::NONE || !listed)).map(|(_, cell)| cell)
-        });
-        let head = model.head.entries().map(|(_, cell)| cell);
-        let meters = model.meters.rows.rows().iter().flat_map(|row| row.cells.iter());
-        dashes(head.chain(drawn).chain(meters))
-    }
-
     fn drawn(_model: &CardModel, layout: &CardLayout) -> Vec<Drawn> {
         let mut all = Vec::new();
         if layout.head.flag.is_some() {
@@ -155,20 +137,6 @@ impl Family for Card {
     fn resting(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<CardTarget> {
         layout.visible.iter().map(|p| CardTarget::Row(p.key.clone())).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
-}
-
-pub(crate) fn dashes<'a>(cells: impl IntoIterator<Item = &'a widget_core::model::Cell>) -> Option<std::sync::Arc<str>> {
-    let mut reasons: Vec<&widget_core::value::Reason> = Vec::new();
-    for cell in cells {
-        let reason = match cell {
-            widget_core::model::Cell::Value(widget_core::Value::NotRecorded(reason)) | widget_core::model::Cell::Text(widget_core::TextValue::NotRecorded(reason)) => reason,
-            _ => continue,
-        };
-        if !reasons.contains(&reason) {
-            reasons.push(reason);
-        }
-    }
-    (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
 }
 
 pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option<Tooltip> {

@@ -311,17 +311,6 @@ pub(crate) struct Source {
     pub pending: bool,
 }
 
-impl Source {
-    fn counted(&self, placement: &Placement) -> Option<widget_core::frame::Scope> {
-        let first = self.extent.first;
-        if first <= self.game_start? || !crate::catalogue::find(&placement.view)?.reads.iter().any(|read| dataset::counted::from_first_read(read.dataset.name)) {
-            return None;
-        }
-        let (text, note) = dataset::counted::since_words(&widget_core::date::format_day(first));
-        Some(widget_core::frame::Scope::said(text).noted(Some(note)))
-    }
-}
-
 pub(crate) fn with_icons(presentations: &mut BTreeMap<PlacementId, dashboard_engine::Presentation>, placements: &[Placement], icons: &BTreeMap<String, app_state::settings::IconStyle>) {
     for placement in placements {
         let (Some(style), Some(presentation)) = (icons.get(&placement.view.kind), presentations.get_mut(&placement.id)) else { continue };
@@ -396,8 +385,7 @@ pub(crate) fn presented<'a>(
                 exported: None,
                 expand: None,
                 expand_key: None,
-                expand_note: None,
-                counted: source.and_then(|source| source.counted(placement)),
+                counted: None,
                 campaign: None,
                 root: placement.root.clone(),
                 folded: placement.folded.clone(),

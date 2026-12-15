@@ -188,7 +188,7 @@ fn stat_columns_distinguish_recorded_values_from_not_recorded_rows() {
     let ship = build_stat_columns(DesignerKind::Ship, &recorded, None, Some(300), None);
     assert_eq!(ship.base[0].value, None);
     assert_eq!(ship.base[1].value, None);
-    assert!(ship.base[1].detail.is_some());
+    assert!(ship.base[1].detail.is_none(), "a stat the recording lacks is a dash with no explanation");
     assert_eq!(ship.base[4].value.as_deref(), Some("85.0%"));
     assert_eq!(ship.base[6].value.as_deref(), Some("300"));
     assert_eq!(ship.misc[0].value.as_deref(), Some("8.00"));
@@ -207,12 +207,7 @@ fn stat_columns_distinguish_recorded_values_from_not_recorded_rows() {
     );
     assert_eq!(classic_naval.base[0].label_key, "STAT_NAVY_MAXIMUM_SPEED");
     assert_eq!(classic_naval.base[0].value, None);
-    assert!(
-        classic_naval.base[0]
-            .detail
-            .as_deref()
-            .is_some_and(|d| d.contains("Not recorded"))
-    );
+    assert!(classic_naval.base[0].detail.is_none(), "a stat the recording lacks has no explanation");
 
     let unavailable = RecordedStats::Unavailable {
         reason: "table truncated".to_owned(),
@@ -537,7 +532,7 @@ fn roles_resources_and_missing_inputs_never_guess() {
     let mut warnings = Vec::new();
     assert_eq!(
         format_resources_text(None, &empty_resources, &loc, &mut warnings),
-        "\u{2014}"
+        ""
     );
     let bill = vec![
         RecordedResource {
@@ -553,7 +548,7 @@ fn roles_resources_and_missing_inputs_never_guess() {
     ];
     assert_eq!(
         format_resources_text(Some(&bill), &empty_resources, &loc, &mut warnings),
-        "3 Custom Ore 2 \u{2014}"
+        "3 Custom Ore 2"
     );
     assert_eq!(warnings.len(), 2);
     assert!(warnings[0].contains("custom_ore"));

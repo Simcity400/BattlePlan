@@ -19,10 +19,8 @@ const LOOK: TableLook = TableLook {
     absent: "This request was not recorded at this hour",
     missing: "The dataset holds no market requests",
     empty: "No Open Market Requests",
-    hints: &[],
     noun: Some(("Request", "Requests")),
     words: &[],
-    why: None,
 };
 
 fn requests_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

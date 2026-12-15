@@ -81,14 +81,14 @@ fn every_missing_state_the_reading_reports_changes_the_scene_and_a_partial_head_
     let hover = ChartState { hover: Some(H1936 + 30), ..ChartState::default() };
     let exact = head(known(12));
     let base = draw(&kit, &exact, None, &hover, 600.0, 240.0);
-    for v in [Value::partial(Fixed::integer(12), reason("2 states unread"), Bound::Partial), at_least(12)] {
+    for (v, plain) in [(Value::partial(Fixed::integer(12), reason("2 states unread"), Bound::Partial), true), (at_least(12), false)] {
         let m = head(v);
         let d = draw(&kit, &m, None, &hover, 600.0, 240.0);
         let r = read(&m, &d.layout);
         for fact in ["end label", "head"] {
             assert!(has(&r, "A", fact, Shown::Exact), "{fact} in {r:?}");
         }
-        assert_eq!(words(&d), words(&base), "a partial head draws as the exact one");
+        assert_eq!(words(&d) == words(&base), plain, "a partial head draws as the exact one; a lower bound draws its plus");
     }
 
     let gapped = |gap: bool| {
@@ -255,7 +255,7 @@ fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
     b.line("T", who("Trucks", 1)).reading(H1936, known(2));
     let m = b.build().unwrap().into_model();
     let (_, entries, _) = draw(&kit, &m, None, &ChartState::default(), 800.0, 300.0).layout.legend.unwrap();
-    assert_eq!(entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["Name Not Recorded", "Trucks"], "a series the recording does not name keeps a named key, never a dash");
+    assert_eq!(entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), [widget_core::missing::BLANK_VALUE, "Trucks"], "a series the recording does not name keeps its key, drawn as a dash");
     let (n, hits) = one_folded.expect("some series count folds exactly one series");
     assert!(hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore)), "a legend folding a single series still offers +1 More");
     assert_eq!(hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count(), n - 1, "and lists every other series");

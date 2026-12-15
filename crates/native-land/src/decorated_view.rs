@@ -151,12 +151,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
             r.country(&owner);
         }
     }
-    let why = match chosen {
-        [] => Some(crate::battles_log_view::EVERY_COUNTRY.to_owned()),
-        tags => views::series::Labels::of(beside).names_of(tags),
-    }
-    .filter(|_| withheld(population).is_none());
-    b.empty("No Decorated Divisions", why.as_deref());
+    b.empty("No Decorated Divisions");
     b.build().map_err(views::not_built)
 }
 

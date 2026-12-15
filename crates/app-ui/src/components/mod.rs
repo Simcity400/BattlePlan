@@ -1176,11 +1176,8 @@ fn tone_ink(c: &ChromeStyle, tone: Tone) -> ColourRole {
     }
 }
 
-fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone, shared_partial: bool) -> (String, TypeRole, ColourRole) {
-    let printed = match value {
-        TipValue::Partial { figure, .. } if shared_partial => (figure.clone(), false),
-        _ => crate::details::layout::value_text(value),
-    };
+fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone) -> (String, TypeRole, ColourRole) {
+    let printed = crate::details::layout::value_text(value);
     match printed {
         (text, true) => (text, c.tooltip_font, c.overlay_quiet_ink),
         (text, false) => (text, if tone == Tone::Muted { c.tooltip_font } else { c.tooltip_value_font }, tone_ink(c, tone)),
@@ -1299,14 +1296,9 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let outside = !tip.inside;
     let mut lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
     lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
-    let partial = |row: &widget_core::TipRow| matches!(&row.value, TipValue::Partial { reason, .. } if reason.short().is_none());
-    let shared_partial = lines.iter().filter(|row| partial(row)).count() > 1;
-    let parts = lines.iter().filter(|row| partial(row)).map(|row| row.label.as_str()).filter(|label| !label.is_empty()).collect::<Vec<_>>().join(", ");
-    let state = shared_partial.then(|| format!("{} \u{b7} {parts}", widget_core::tooltip::State::Partial.words()));
-    let note = tip.shown_note().filter(|_| lines.is_empty());
     let pictures = tip.art.iter().chain(&tip.pair_art).filter(|_| !tip.title_seen);
     let count = pictures.clone().count();
-    let bare = lines.is_empty() && count == 0 && tip.keys.is_none() && sub.is_none() && hour_line.is_none() && note.is_none();
+    let bare = lines.is_empty() && count == 0 && tip.keys.is_none() && sub.is_none() && hour_line.is_none();
     let plain = bare && tip.click.is_none();
     if plain && title.trim().is_empty() {
         return;
@@ -1368,7 +1360,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         .filter_map(|row| match (&row.art, &row.pair_art, &row.pair) {
             (Some(_), Some(_), Some(widget_core::tooltip::Pair { from: a, to: b })) => {
                 let role = if row.strong { c.tooltip_value_font } else { c.tooltip_font };
-                let (text, value_role, _) = tip_value(c, &row.value, row.tone, shared_partial);
+                let (text, value_role, _) = tip_value(c, &row.value, row.tone);
                 let indent = if row.indent { c.tooltip_swatch_size + c.tooltip_mark_gap } else { 0.0 };
                 let value = if text.is_empty() { 0.0 } else { c.tooltip_value_gap + natural(&text, value_role) };
                 Some(indent + spaced(&[c.tooltip_row_flag_width, natural(a, role), natural(PAIR.trim(), role), c.tooltip_row_flag_width, natural(b, role)], c.tooltip_mark_gap) + value + padding.x + padding.x)
@@ -1383,7 +1375,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         let parts = chord.parts();
         c.tooltip_head_gap + parts.iter().map(|part| (natural(part, caps.font) + caps.pad_x + caps.pad_x).max(caps.min_width)).sum::<f32>() + caps.gap * parts.len().saturating_sub(1) as f32
     });
-    let subtitles = [sub.as_deref(), hour_line.as_deref(), state.as_deref()];
+    let subtitles = [sub.as_deref(), hour_line.as_deref()];
     let headed = !title.is_empty() || count > 0 || subtitles.iter().any(Option::is_some);
     let named = subtitles.iter().flatten().map(|line| natural(line, TypeRole::Label)).fold(natural(&title, title_role) + keyed, f32::max);
     let (art_width, art_height) = if count > 1 { (c.tooltip_row_flag_width, c.tooltip_row_flag_height) } else { (c.tooltip_flag_width, c.tooltip_flag_height) };
@@ -1468,7 +1460,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     }
                     crate::missing::met_value(&row.label, &row.value, row.hour.or(tip.hour));
                     let (role, ink) = if row.strong { (c.tooltip_value_font, c.overlay_ink) } else { (c.tooltip_font, c.overlay_quiet_ink) };
-                    let (text, value_role, value_ink) = tip_value(c, &row.value, row.tone, shared_partial);
+                    let (text, value_role, value_ink) = tip_value(c, &row.value, row.tone);
                     let pair_value = match (&row.art, &row.pair_art, &row.value) {
                         (Some(from), Some(to), TipValue::Pair(p)) => Some((from.clone(), p.from.clone(), to.clone(), p.to.clone())),
                         _ => None,
@@ -1606,11 +1598,6 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     });
                 }
             });
-            if let Some(note) = &note {
-                m.space(c.tooltip_row_gap);
-                let width = note.lines().map(|line| natural(line, TypeRole::Label)).fold(0.0, f32::max).min(inner);
-                m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(width), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| m.wrapped(note, TypeRole::Label, c.overlay_quiet_ink));
-            }
             if let Some(click) = tip.click {
                 m.space(c.tooltip_rule_above);
                 m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
@@ -1975,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hover_card_says_a_missing_value_in_words_on_its_row_and_draws_no_reason_sentence() {
+    fn a_hover_card_leaves_out_a_missing_value_and_draws_no_reason_sentence() {
         let scale = Scale::new(1.0).unwrap();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
         let styles = FamilyStyles::at(scale);
@@ -2008,11 +1995,10 @@ mod tests {
         }).collect();
         let drawn = |words: &str| texts.iter().filter(|text| text.as_str() == words).count();
         assert_eq!((drawn(casualties), drawn(gap)), (0, 0), "no reason sentence is drawn on the card: {texts:?}");
-        assert_eq!((drawn(widget_core::body::STATE_NOT_RECORDED), drawn("Casualties Dealt, Fleet")), (1, 1), "every value not recorded is named on one line: {texts:?}");
-        let shared = format!("{} \u{b7} Actions, Played", widget_core::tooltip::State::Partial.words());
-        assert_eq!((drawn(&shared), drawn("171"), drawn("0:08:26")), (1, 1, 1), "figures known in part say it once, on one line naming them, beside other states: {texts:?}");
+        assert_eq!((drawn(widget_core::body::STATE_NOT_RECORDED), drawn("\u{2014}"), drawn("Casualties Dealt"), drawn("Fleet")), (0, 0, 0, 0), "a missing value leaves its row out, with no dash and no words: {texts:?}");
+        assert_eq!((drawn("171"), drawn("0:08:26")), (1, 1), "a figure known in part is its figure: {texts:?}");
         assert!(!texts.iter().any(|text| text.contains("fleet.ships")), "and a reason not written for a reader stays in the log: {texts:?}");
-        assert_eq!((drawn(widget_core::format::NOT_APPLICABLE_LABEL), drawn("N/A")), (1, 0), "a reading that does not apply says None, as its row does: {texts:?}");
+        assert_eq!((drawn("None"), drawn("N/A"), drawn("Progress")), (0, 0, 0), "and so does a reading that does not apply: {texts:?}");
         assert_eq!(sheet.elevation, Some(kit.c.tooltip_elevation), "a hover card lifts by the tooltip's own, tighter elevation");
         let reach = |role| tokens.elevation.get(role).iter().map(|layer| layer.y + layer.blur + layer.spread).fold(0.0, f32::max);
         assert!(reach(kit.c.tooltip_elevation) < reach(scene_style::ElevationRole::Overlay), "a tooltip's shadow reaches less far than a menu's");
@@ -2027,8 +2013,7 @@ mod tests {
             _ => None,
         }).collect();
         assert!(words.contains(&"171") && words.contains(&"0:08:26"));
-        let named = format!("{} \u{b7} Actions, Played", widget_core::tooltip::State::Partial.words());
-        assert_eq!(words.iter().filter(|text| **text == named).count(), 1, "the state shared by every figure is stated once, naming the parts it covers: {words:?}");
+        assert!(!words.iter().any(|text| text.contains("Part Not Recorded")), "a card of partial figures says nothing about it: {words:?}");
     }
 
     #[test]
@@ -2083,22 +2068,6 @@ mod tests {
         assert_eq!(sheet.laid.size.0, styles.chrome.tooltip_max_width, "a long title fills the card's widest");
         assert!(sheet.laid.size.1 > short.1, "and wraps onto a second line inside it rather than running past its edge: {:?} against {:?}", sheet.laid.size, short);
         assert!(short.0 < styles.chrome.tooltip_min_width, "a label following a wide card sizes to its own text: {short:?}");
-
-        let note = "Effective actions per minute: this player's orders per minute they played since this history began. Orders are the gameplay commands players give the game, such as moving units, starting production or picking a focus; clicks, selection and camera moves are not orders.";
-        let card = Tooltip::new("eAPM", None, Vec::new(), tip.anchor).note(Some(note.to_owned()));
-        let laid = {
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("noted card"), &card, anchor, within, Some(pointer)));
-            out.textures_delta.clear();
-            crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("noted card")).expect("the noted card is drawn").laid
-        };
-        let measure = crate::menu::measure(&ctx);
-        let text = crate::menu::layout::Text { tokens: &tokens, measure: &*measure };
-        let (pad_x, pad_y) = (styles.chrome.tooltip_pad_x, styles.chrome.tooltip_pad_y);
-        let placed = laid.items.iter().find(|item| matches!(&item.kind, crate::menu::Kind::Text { text, .. } if text == note)).expect("the note is laid out");
-        let lines = text.wrap(note, TypeRole::Label, placed.rect.width(), usize::MAX).len() as f32;
-        assert!(placed.rect.x1 <= laid.size.0 - pad_x + 0.5, "the note runs past the card's padding: {:?} in {:?}", placed.rect, laid.size);
-        assert!(placed.rect.y0 + lines * tokens.type_scale.get(TypeRole::Label).line_height <= laid.size.1 - pad_y + 0.5, "the note's {lines} lines run past the card's foot: {:?} in {:?}", placed.rect, laid.size);
-        assert_eq!(laid.size.0, styles.chrome.tooltip_max_width, "a long note widens the card to its widest before it wraps");
     }
 
     #[test]

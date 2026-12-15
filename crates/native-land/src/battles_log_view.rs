@@ -178,8 +178,7 @@ pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, ho
     t.counted(page.total, "Land Battle", "Land Battles");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, CHOSEN.name, beside, page, str::to_owned, crate::battles_log_view::EVERY_COUNTRY);
-        t.empty(EMPTY, why.as_deref());
+        t.empty(EMPTY);
     }
     t.build().map_err(views::not_built)
 }

@@ -83,12 +83,10 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let current = groups.values().map(Vec::len).sum::<usize>() - obsolete;
     let listed = || groups.values().flatten().map(|row| text(row.at, mio));
     let by_company = listed().filter(|name| matches!(name, TextValue::Known(_) | TextValue::Partial { .. })).count();
-    let not_known = listed().filter(|name| matches!(name, TextValue::NotRecorded(_) | TextValue::Pending(_))).count();
-    let unknown_companies = if not_known > 0 { format!(", {not_known} Not Recorded") } else { String::new() };
     let editable = if all { format!(" \u{b7} {} Customisable", groups.values().flatten().filter(|row| row.editable).count()) } else { String::new() };
-    b.end_note(&format!("{current} Current \u{b7} {obsolete} Obsolete{editable} \u{b7} {by_company} By An MIO{unknown_companies}"));
+    b.end_note(&format!("{current} Current \u{b7} {obsolete} Obsolete{editable} \u{b7} {by_company} By An MIO"));
     if groups.is_empty() {
-        b.empty(if all { "No Designs" } else { "No Customisable Designs" }, None);
+        b.empty(if all { "No Designs" } else { "No Customisable Designs" });
     }
     let na = || Value::NotApplicable(reason(HEADING));
     let heading = |b: &mut TableBuilder, key: &str, who_cell: Who, parent: Option<&str>| {

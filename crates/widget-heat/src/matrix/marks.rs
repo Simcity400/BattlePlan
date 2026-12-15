@@ -307,11 +307,6 @@ fn row(l: &MatrixLayout, p: &PlacedRow, followed: bool, c: &Clips, cx: &Ctx<'_>,
             _ => {}
         }
         out.area(target, cell.rect);
-        if cell.partial {
-            let d = st.own_dot;
-            let dot = Rect::from_size((cell.rect.x1 - d - st.cell_gap).round(), (cell.rect.y0 + st.cell_gap).round(), d, d);
-            widget_core::paint::partial_cue(out, ck.child("partial"), dot, cx.ink(st.partial_mark), cx);
-        }
         if let Some((tx, text, ink)) = &cell.label {
             out.b.text(ck.child("label"), Point::new(*tx, baseline(cell.rect.y0, cell.rect.height(), text)), text, *ink);
         }

@@ -39,7 +39,6 @@ fn content() -> FrameContent {
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
         expand_key: None,
-        expand_note: None,
         short: None,
         measure: None,
         busy: false,
@@ -440,17 +439,17 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert!(targets.contains(&Target::Action(Action::Retry(Retry::Stream))), "failed always offers retry");
 
     let (spoken, _, hatched) = state(&Body::NotRecorded { reason: Some("spy table absent".into()), span: Some(Span { first: 100, last: 200 }) });
-    assert!(spoken.iter().any(|s| s.starts_with("Recording Gap · ")), "{spoken:?}");
+    assert_eq!(spoken, vec![widget_core::body::STATE_NOT_RECORDED.to_owned(), "Change Time".to_owned()], "a genuine gap in the timeline says Not Recorded, with no reason, and offers to change time");
     assert!(hatched, "a recording gap hatches the body");
 
     let missing = [
-        (Body::NotRecorded { reason: Some("spy table absent".into()), span: None }, "spy table absent"),
-        (Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } }, "Routes are drawn only for vanilla seas."),
+        Body::NotRecorded { reason: Some("spy table absent".into()), span: None },
+        Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } },
     ];
-    for (body, why) in missing {
+    for body in missing {
         let (spoken, targets, hatched) = state(&body);
-        assert_eq!(spoken, vec![format!("{} {why}", widget_core::body::STATE_NOT_RECORDED), "Change Time".to_owned()], "an unread reading says Not Recorded and its reason: {body:?}");
-        assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time; its reason is on screen, so no hover repeats it: {body:?}");
+        assert_eq!(spoken, vec![widget_core::missing::BLANK_VALUE.to_owned(), "Change Time".to_owned()], "a reading missing outside a gap is a dash, never Not Recorded, and never its reason: {body:?}");
+        assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
 
@@ -465,30 +464,21 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert_eq!(spoken, vec![widget_core::body::NOTHING_SHOWN.to_owned()], "not applicable is the ordinary empty sentence");
     assert!(targets.is_empty() && !hatched, "an empty state offers nothing and hatches nothing");
 
-    let (spoken, targets, hatched) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, why: None } });
+    let (spoken, targets, hatched) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None } });
     assert_eq!(spoken, vec!["No Battles Yet".to_owned()]);
     assert!(targets.is_empty(), "an empty state with no reason offers no hover");
     assert!(!hatched, "an empty period draws no partial swatch");
-    let why = "The total score multiplier is 0 in this recording, so the game gives every country a total score of 0.";
-    let (spoken, targets, _) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()), why: Some(why.into()) } });
-    assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}")], "an empty state with a reason speaks it after its label");
-    assert!(targets.is_empty(), "a reason shown whole has no hover card repeating it");
-    let k = kit();
-    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let mut out: Out<()> = Out::new();
-    let body = Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()), why: Some(why.into()) } };
-    states::marks(&body, &body.text(&subject()), Rect::new(0.0, 0.0, 300.0, 60.0), &cx, &mut out);
-    let (_, short) = out.finish();
-    assert_eq!(short.targets.values().cloned().collect::<Vec<Target<()>>>(), vec![Target::Note(why.into())], "a body too short to say the reason offers it on hover");
+    let (spoken, targets, _) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("Every Country Scores 0".into()) } });
+    assert_eq!(spoken, vec!["Every Country Scores 0".to_owned()], "an empty state says its label and nothing about why");
+    assert!(targets.is_empty(), "and offers no hover");
     let pick = widget_core::body::Pick::new("rankBy", "land", "Rank By Land");
-    let said = states::Nothing { said: Some("Every Country Scores 0"), why: Some(why), pick: Some(&pick), ranked: false };
+    let said = states::Nothing { said: Some("Every Country Scores 0"), pick: Some(&pick), ranked: false };
     let (spoken, targets, _) = drawn(|cx, rect, out| states::nothing("bars", 0, &said, rect, cx, out));
-    assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}"), "Rank By Land".to_owned()], "a family's empty state that offers a choice speaks it as its one button");
+    assert_eq!(spoken, vec!["Every Country Scores 0".to_owned(), "Rank By Land".to_owned()], "a family's empty state that offers a choice speaks it as its one button");
     assert_eq!(targets, vec![Target::Action(Action::Pick(pick.clone()))], "and the button carries the option it sets");
 
-    let gone = "The chosen war is not in this recording at this hour.";
-    let (spoken, targets, hatched) = state(&widget_core::body::Blocked::Gone(widget_core::body::Ask::titled("Chosen War Not Found").because(gone).offering(Action::Choose("Choose A War"))).body());
-    assert_eq!(spoken, vec![format!("Chosen War Not Found {gone}"), "Choose A War".to_owned()], "a blocked state speaks its label, its reason, then its one control");
+    let (spoken, targets, hatched) = state(&widget_core::body::Blocked::Gone(widget_core::body::Ask::titled("Chosen War Not Found").offering(Action::Choose("Choose A War"))).body());
+    assert_eq!(spoken, vec!["Chosen War Not Found".to_owned(), "Choose A War".to_owned()], "a blocked state speaks its label, then its one control, and never a reason");
     assert_eq!(targets, vec![Target::Action(Action::Choose("Choose A War"))], "the control is a button; the reason is on its face, so no hover repeats it");
     assert!(!hatched, "a choice the user can make is never hatched as a gap");
 
@@ -2270,7 +2260,7 @@ fn a_widget_reports_each_dash_and_plain_partial_it_draws_to_the_recording_once_u
     p.set_model(Valid::new(Count(3, 0)).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     let drawn: Vec<String> = Reported::layout(&Count(1, 0), None, &(), Rect::new(0.0, 0.0, 0.0, 0.0), &cx).into_iter().map(|f| f.drawn).collect();
-    assert_eq!(drawn, vec![widget_core::missing::DASH.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
+    assert_eq!(drawn, vec![widget_core::missing::BLANK_VALUE.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
     let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
     met.sort();
     let both = || vec!["Army size".to_owned(), "Name".to_owned()];

@@ -133,7 +133,7 @@ fn title_of(war_label: Option<&TextValue>, as_of: Option<&str>) -> Option<String
 pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let war = match select_war(options, state, beside, hour)? {
         views::Followed::Row(war) => war,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        views::Followed::Absent(_) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION)),
     };
     let specs = measure_specs();
     let mut computed: Vec<([MeasureSide<usize>; 2], Option<String>)> = Vec::with_capacity(specs.len());
@@ -173,7 +173,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
     let country_col = b.who("country", "Country").pinned().priority(0).id();
     let mut cols: Vec<widget_models::table::Col<kind::Figure>> = Vec::with_capacity(specs.len());
     for (at, spec) in specs.iter().enumerate() {
-        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).hint(spec.hint).priority((at + 1) as u16);
+        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).priority((at + 1) as u16);
         cols.push(if spec.column == PARTICIPATION { col.inapplicable(NOT_SUMMED).id() } else { col.id() });
     }
     b.sort(cols[0], Direction::Descending);
@@ -262,7 +262,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
             total = total.value(cols[m_idx], value);
         }
     }
-    b.empty("No War Contribution", None);
+    b.empty("No War Contribution");
     b.build().map_err(views::not_built)
 }
 
