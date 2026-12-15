@@ -70,7 +70,7 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub static PRODUCED: Descriptor = Descriptor {
     name: "production.produced",
-    version: 7,
+    version: 8,
     title: "Equipment produced by country",
     shape: Shape::Series,
     key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together, or bit 31 with the high word of a design's recorded variant handle (whose low word is the game's equipment reference type) for that design alone, counted from ProductionTotals and RocketProductionOutput as ProducedValues counts its type; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts, at least that when a produced type's factories are not known; a country whose id no slot holds is not shown",

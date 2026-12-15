@@ -18,9 +18,9 @@ pub const fn is_design(part: u32) -> bool {
 }
 
 pub const INPUTS: [Input; 4] = [
-    Input { table: TableId::ProductionTotals, columns: &["units", "inexact_rows", "spent"], keyed: false },
+    Input { table: TableId::ProductionTotals, columns: &["units", "inexact_rows", "spent"], keyed: true },
     Input { table: TableId::ProductionCoverage, columns: &["units_unknown_from", "spending_unknown_from", "spending_reason"], keyed: true },
-    Input { table: TableId::RocketProductionOutput, columns: &["units", "units_exact", "spent_raw"], keyed: false },
+    Input { table: TableId::RocketProductionOutput, columns: &["units", "units_exact", "spent_raw"], keyed: true },
     Input { table: TableId::ProductionCountryTotals, columns: &[], keyed: true },
 ];
 

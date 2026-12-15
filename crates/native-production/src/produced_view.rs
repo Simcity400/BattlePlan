@@ -605,7 +605,13 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>, hour: i32) -> Re
     };
     let path = options.drill().map(|d| d.path.as_slice()).unwrap_or_default();
     let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());
+    let picked = options
+        .row("type")
+        .filter(|_| !units && options.toggle_or(w.purpose.name, true))
+        .filter(|chosen| token_lookup(types_state(beside))(chosen).is_some_and(|(_, of)| of.is_none_or(|of| of.factory() == w.factory)))
+        .and_then(|chosen| chosen.parse().ok());
     let token = match path.last().map(|id| &**id) {
+        None if picked.is_some() => picked,
         None if root_total(w, options).is_some() => root_total(w, options),
         None if units => return counted(w.one_type, Some(w.apart)),
         None => return purposed(w.series_only),
@@ -639,13 +645,13 @@ pub const UNNAMED_DESIGN: &str = "Unnamed Design";
 
 fn designs_of(beside: &Beside<'_>, token: u32, hour: i32) -> Breakdown {
     let mut breakdown = Breakdown { from: crate::produced_designs::DESIGN, format: Format::Integer, decimals: AMOUNT.decimals, names: BTreeMap::new() };
-    let Some((key, category)) = token_lookup(types_state(beside))(&token.to_string()) else { return breakdown };
+    let Some((key, _)) = token_lookup(types_state(beside))(&token.to_string()) else { return breakdown };
     let Some(Side::Read(models)) = beside.of(&PRODUCED_MODELS) else { return breakdown };
     let Ok(produced) = Produced::read(models, hour) else { return breakdown };
     let mut named: BTreeMap<u32, &str> = BTreeMap::new();
     for design in &produced.designs {
         let kind = &produced.kinds[design.kind];
-        if *kind.key != *key || category.is_some_and(|of| of != kind.category) {
+        if *kind.key != *key {
             continue;
         }
         let Some(part) = crate::produced_designs::design_part(design.variant) else { continue };

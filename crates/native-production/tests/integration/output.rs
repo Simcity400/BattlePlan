@@ -550,9 +550,11 @@ fn designs_campaign() -> Campaign {
         let world = RocketProductionOutputRow { ticks: 1, ..RocketProductionOutputRow::default() };
         let launched = RocketProductionOutputRow { country: KQA, variant: mortar, spent_raw: 7, ticks: 1, exact: true, units: 1, units_exact: true, deliveries: 1, ..RocketProductionOutputRow::default() };
         snapshot(synthetic, TableId::RocketProductionOutput, &[world, launched]);
+        let units = |value: i64| if lines_unknown.is_some() { Recorded::NotRecorded } else { Recorded::Value(value) };
+        let units_reason = if lines_unknown.is_some() { ProducedValueRow::SPENDING_UNAVAILABLE } else { ProducedValueRow::KNOWN };
         let rows = [
             ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(0), as_of: Some(hour), ..Default::default() },
-            ProducedValueRow { country: KQA, archetype: 41, units: Recorded::Value(3 * n + 1), units_without_refits: Recorded::Value(2 * n), ic: Recorded::Value(190 * n + 7), ic_without_refits: Recorded::Value(140 * n + 7), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: 41, units: units(4 * n + 1), units_reason: units_reason, units_without_refits: units(3 * n + 1), units_without_refits_reason: units_reason, ic: Recorded::Value(190 * n + 7), ic_without_refits: Recorded::Value(140 * n + 7), ..Default::default() },
         ];
         snapshot(synthetic, TableId::ProducedValues, &rows);
     });
@@ -577,6 +579,15 @@ fn equipment_produced_counts_each_design_as_its_type_is_counted_from_the_design_
     assert_eq!(units.at(4, design(3)), amount(12), "units count every line's deliveries: 2 × 4 new and 4 refitted");
     assert_eq!(units.at(4, design(5)), amount(5), "a delivered rocket counts with the lines' units");
     assert!(refused(&units.at(6, design(3)), "The factory IC a line applied was not recorded"), "once the run's lines go uncounted a design's units are not recorded with ProducedValues' own words for its type: {:?}", units.at(6, design(3)));
+    assert_eq!(units.at(6, design(3)), units.at(6, produced::key_of(0, 41)), "and its type's units say the same");
+    for (count, refits) in [("units", "with"), ("units", "without"), ("ic", "with"), ("ic", "without")] {
+        let read = read(count, refits, "total");
+        let sum = |hour: i32| [3, 5].iter().map(|&id| match read.at(hour, design(id)) {
+            Held::Value(value) => value,
+            other => panic!("{count} {refits}: a design reads {other:?}"),
+        }).sum::<i64>();
+        assert_eq!(Held::Value(sum(4)), read.at(4, produced::key_of(0, 41)), "{count} {refits}: the designs add up to their type, as ProducedValues counts it");
+    }
     assert_eq!(ic.at(6, design(3)), Held::Value(900), "the run's uncounted units leave its IC known");
 }
 
@@ -613,6 +624,11 @@ fn equipment_produced_lines_hover_gives_each_design_s_amount_under_its_country()
     let facts: Vec<(String, Value)> = chart.fact_at(line.as_str(), 3).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect();
     let ic = |n: i64| Value::known(Fixed::new(i128::from(n), 5).unwrap());
     assert_eq!(facts, [("Zq-3".to_owned(), ic(800)), ("Zq-5".to_owned(), ic(600))], "the hover lists each design of the line's type with its own amount, and no design of another type");
+    let picked = lines.options([("count".to_owned(), O::Choice(Arc::from("ic"))), ("period".to_owned(), O::Choice(Arc::from("total"))), ("type".to_owned(), O::Row(Some(Arc::from("41"))))]).unwrap();
+    let chart = (stepping.project)(&picked, &sl, &beside, 3).unwrap();
+    let line = chart.keys().next().expect("KQA's carbine line").clone();
+    let labels: Vec<String> = chart.fact_at(line.as_str(), 3).into_iter().map(|(spec, _)| spec.label.to_string()).collect();
+    assert_eq!(labels, ["Zq-3", "Zq-5"], "choosing the type in the picker draws that type's lines with their designs, as drilling into it does");
 
     let mut r = dataset::chart_read::read(&mut src, None, 0, 1, 0).unwrap();
     let gained = |gains: Vec<dataset::chart_read::Gain>| -> Vec<(i32, views::Gain)> {
