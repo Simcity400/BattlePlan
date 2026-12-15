@@ -1257,19 +1257,34 @@ fn made(
             };
             data.category_mask = data.category_mask & !added(data.editing.recorded.get(slot)) | added(module.as_ref());
         }
+        let role_equipment = if data.category_mask == data.editing.recorded_flags {
+            Ok(equipment)
+        } else {
+            edit::role_equipment(&equipment_db, equipment, data.category_mask).ok_or_else(|| "The game has no equipment of this chassis for that role".to_owned())
+        };
+        let role_definition = VariantDefinitionRow {
+            archetype_token: role_equipment
+                .as_ref()
+                .ok()
+                .and_then(|found| found.archetype)
+                .and_then(|at| equipment_db.equipment.get(at))
+                .and_then(|archetype| lexical.iter().find(|row| c_string(&row.literal).eq_ignore_ascii_case(c_string(&archetype.name))))
+                .map_or(definition.archetype_token, |row| row.token),
+            ..definition.clone()
+        };
         let inputs = EditInputs {
             frame: &frame,
-            definition,
+            definition: &role_definition,
             design_state,
             lexical,
-            equipment,
+            equipment: role_equipment.as_ref().map_or(equipment, |found| *found),
             equipment_db: &equipment_db,
             layers,
             dlc_mask: dlc_mask.as_ref().ok().copied(),
         };
         if data.editing.edit.edited() {
             let editing = data.editing.clone();
-            if let Err(why) = apply_edit(&mut data, &editing, &inputs) {
+            if let Err(why) = role_equipment.as_ref().map(|_| ()).map_err(Clone::clone).and_then(|()| apply_edit(&mut data, &editing, &inputs)) {
                 data.stats = RecordedStats::Unavailable { reason: why.clone(), residuals: BTreeMap::new() };
                 data.figures = None;
                 data.build_cost = None;
@@ -1319,9 +1334,10 @@ fn made(
     let xp_rules = defines::for_layers(layers).ok().and_then(|defines| content_reader_key_names::equipment::ModuleXpRules::load(&defines).ok());
     let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref() };
     let fitted_names: Vec<(String, String)> = recorded_fit(&data.fitted_modules).into_iter().collect();
+    let base_chassis = equipment_db.equipment.get(equipment.family).and_then(|base| base.archetype).and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.name_str().ok()).unwrap_or(&archetype_key);
     let dropdown = roles::Dropdown {
         data: &data,
-        roles: if kind == DesignerKind::Tank { roles::roles(data.editing.recorded_flags, &archetype_key, equipment, &equipment_db, &fitted_names) } else { Vec::new() },
+        roles: if kind == DesignerKind::Tank { roles::roles(data.editing.recorded_flags, base_chassis, equipment, &equipment_db, &fitted_names) } else { Vec::new() },
     };
     let window_name = kind.window_name();
     let cache_key = WindowCacheKey {

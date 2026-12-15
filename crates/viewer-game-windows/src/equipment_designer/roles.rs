@@ -31,7 +31,7 @@ pub fn roles(flags: u64, archetype: &str, equipment: &Equipment, database: &Data
     let base = flags & !special;
     let assignments: Vec<Assignment<'_>> = modules.iter().map(|(slot, module)| Assignment { slot: slot.as_bytes(), module: module.as_bytes(), active: true }).collect();
     let permitted = |role: u64| database.role_permitted(equipment, &assignments, role).unwrap_or(false);
-    let mut out = vec![Role { key: format!("tank_designer_{archetype}"), mask: base, allowed: permitted(database.primary_category(equipment)) }];
+    let mut out = vec![Role { key: format!("tank_designer_{archetype}"), mask: base, allowed: permitted(database.equipment.get(equipment.family).map_or(0, |base| database.primary_category(base))) }];
     for name in SPECIAL {
         let Some(mask) = category_mask(name) else { continue };
         if name == "amphibious" && !database.modules_add(mask) && !database.all_module_designs().any(|(_, design, _)| design.allow_types & mask != 0) {

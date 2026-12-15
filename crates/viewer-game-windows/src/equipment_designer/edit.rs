@@ -173,6 +173,21 @@ pub fn reachable(design: Option<&content_reader_key_names::equipment::UpgradeDes
     Ok(())
 }
 
+pub fn role_equipment<'a>(database: &'a Database, equipment: &'a Equipment, mask: u64) -> Option<&'a Equipment> {
+    let mut best: Option<(&Equipment, u32)> = None;
+    for candidate in database.equipment.iter().filter(|candidate| !candidate.is_archetype && candidate.family == equipment.family) {
+        let category = database.category(candidate);
+        if category & mask != category {
+            continue;
+        }
+        let bits = category.count_ones();
+        if best.is_none_or(|(_, held)| bits > held) {
+            best = Some((candidate, bits));
+        }
+    }
+    best.map(|(found, _)| found)
+}
+
 pub fn experience(rules: &ModuleXpRules, database: &Database, target: Option<&str>, parent: Option<&str>) -> Result<i64, String> {
     fn design<'a>(database: &'a Database, name: &'a str) -> Result<(&'a [u8], &'a content_reader_key_names::equipment::ModuleDesign), String> {
         database.module_design(name).map(|design| (name.as_bytes(), design)).ok_or_else(|| format!("Module {name} is not in the recorded content"))
@@ -477,5 +492,24 @@ mod tests {
         assert_eq!(sorted(capped.resources), [("chromium".into(), 100_000), ("rubber".into(), 200_000), ("steel".into(), 400_000)], "the smallest (tungsten) is dropped to keep three, and chromium 1.5 is cut to a whole unit");
         let index = content_reader_script::equipment_stats::stat_index(b"armor_value").unwrap();
         assert_eq!(capped.stats[index], 15 * 100_000, "a module's stats add to the hull's");
+    }
+
+    #[test]
+    fn a_role_change_finds_the_roles_own_copy_of_the_same_level() {
+        let (database, _) = content_reader_key_names::equipment::fixture::load(&[
+            ("common/units/equipment/a.txt", "equipments = {
+                kite = { is_archetype = yes type = armor }
+                kite_mk1 = { archetype = kite }
+                kite_mk2 = { archetype = kite parent = kite_mk1 }
+            }"),
+            ("common/units/equipment/b.txt", "duplicate_archetypes = { spotter = { archetype = kite type = { armor anti_tank } } }"),
+        ]);
+        let interceptor = content_reader_script::equipment_stats::category_mask("armor").unwrap();
+        let scout = content_reader_script::equipment_stats::category_mask("anti_tank").unwrap();
+        let name = |equipment: Option<&Equipment>| equipment.map(|equipment| String::from_utf8_lossy(&equipment.name).into_owned());
+        let kite = database.named("kite_mk2").unwrap();
+        assert_eq!(name(role_equipment(&database, kite, interceptor | scout)), Some("spotter_mk2".to_owned()), "a role's copy of the same level");
+        let spotter = database.named("spotter_mk2").unwrap();
+        assert_eq!(name(role_equipment(&database, spotter, interceptor)), Some("kite_mk2".to_owned()), "and back to the base role");
     }
 }
