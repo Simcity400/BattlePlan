@@ -5253,13 +5253,15 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
     let drawn_of = |key: &str| -> Option<String> {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let out = row.outs.iter().find(|o| o.column == who.index()).unwrap();
-        out.marks.iter().find_map(|mk| match mk {
-            crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+        let mut lines: Vec<(f32, String)> = out.marks.iter().filter_map(|mk| match mk {
+            crate::layout::Mark::Text { origin, text, .. } => Some((origin.y, text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())),
             _ => None,
-        })
+        }).collect();
+        lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (!lines.is_empty()).then(|| lines.into_iter().map(|(_, line)| line).collect::<Vec<_>>().join(" "))
     };
     assert_eq!(drawn_of("ITA").as_deref(), Some("Italy"), "a country whose name fits keeps it whole");
-    assert!(drawn_of("DRC").is_none_or(|t| t != "DRC" && widget_core::testing::beside_flag(&t, long)), "one too long is cut after a word that tells it apart, or shows its flag alone, never a tag: {:?}", drawn_of("DRC"));
+    assert!(drawn_of("DRC").is_none_or(|t| t != "DRC" && widget_core::testing::beside_flag(&t, long)), "one too long is cut after a word that tells it apart, read over the lines its row has, or shows its flag alone, never a tag: {:?}", drawn_of("DRC"));
     assert!(drawn_of("gun").is_some_and(|g| g.starts_with("Infan") && g != "ITA"), "a row that belongs to a country but names something else keeps its own label, shortened: {:?}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
