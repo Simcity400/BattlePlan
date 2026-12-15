@@ -613,6 +613,31 @@ fn equipment_produced_lines_hover_gives_each_design_s_amount_under_its_country()
     let facts: Vec<(String, Value)> = chart.fact_at(line.as_str(), 3).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect();
     let ic = |n: i64| Value::known(Fixed::new(i128::from(n), 5).unwrap());
     assert_eq!(facts, [("Zq-3".to_owned(), ic(800)), ("Zq-5".to_owned(), ic(600))], "the hover lists each design of the line's type with its own amount, and no design of another type");
+
+    let mut r = dataset::chart_read::read(&mut src, None, 0, 1, 0).unwrap();
+    let gained = |gains: Vec<dataset::chart_read::Gain>| -> Vec<(i32, views::Gain)> {
+        gains
+            .into_iter()
+            .map(|g| {
+                let at = match &g {
+                    dataset::chart_read::Gain::Hour { hour, .. } => *hour,
+                    dataset::chart_read::Gain::Closed { bucket } => i32::try_from(bucket + 1).unwrap(),
+                };
+                (at, views::Gain::Series(g))
+            })
+            .collect()
+    };
+    let first = gained(std::mem::take(&mut r.gains));
+    let mut edge = r.edge.clone();
+    let window = views::Window::new(views::Base::Series(Box::new(r)), 0, 1, first);
+    let mut stepped = (stepping.project)(&options, &views::Slice { window: Arc::clone(&window), through: 1 }, &beside, 1).unwrap();
+    let appended = edge.append(&mut src, 2);
+    assert_eq!(appended.failed, None);
+    let gains = gained(appended.gains);
+    assert!(window.extend(2, gains.clone()));
+    let later = views::Slice { window: Arc::clone(&window), through: 2 };
+    (stepping.step)(&options, &later, &beside, &mut stepped, &gains, 2).unwrap();
+    assert_eq!(*stepped, *(stepping.project)(&options, &later, &beside, 2).unwrap(), "stepping an hour moves each design's amount as projecting it again does");
 }
 
 const TYPE_KEY_COLUMN: &str = "type-key";
