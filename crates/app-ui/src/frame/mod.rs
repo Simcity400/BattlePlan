@@ -134,7 +134,7 @@ pub enum LibLine {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageRow {
     pub id: PageId,
-    pub icon: Icon,
+    pub icon: crate::icon_style::Drawn,
     pub label: String,
     pub count: usize,
     pub unsaved: bool,
@@ -165,6 +165,21 @@ pub struct Side {
     pub library: Arc<[LibLine]>,
     pub sole: Option<app_state::library::Sole>,
     pub settings_current: bool,
+    pub icons: SideIcons,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideIcons {
+    pub map: crate::icon_style::Drawn,
+    pub analytics: crate::icon_style::Drawn,
+    pub library: crate::icon_style::Drawn,
+}
+
+impl Default for SideIcons {
+    fn default() -> Self {
+        let plain = |icon| crate::icon_style::Drawn::Glyph(icon, None);
+        Self { map: plain(Icon::Map), analytics: plain(Icon::Grid), library: plain(Icon::Folder) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +208,7 @@ impl Side {
             && self.archive == other.archive
             && self.library == other.library
             && self.settings_current == other.settings_current
+            && self.icons == other.icons
     }
 }
 
@@ -522,6 +538,7 @@ mod tests {
             library: Arc::default(),
             sole: None,
             settings_current: false,
+            icons: SideIcons::default(),
         };
         assert!(make(Some(12.0)).same_layout(&make(Some(64.0))), "sliding tint_at keeps the sidebar layout cached");
         assert!(!make(None).same_layout(&make(Some(12.0))), "showing or hiding tint_at still invalidates layout");

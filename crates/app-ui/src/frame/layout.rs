@@ -51,6 +51,7 @@ pub enum Ink {
     Accent,
     Danger,
     Notice(crate::components::Severity),
+    Own(scene_marks::Color),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -341,7 +342,7 @@ impl Builder<'_> {
         lines
     }
 
-    fn nav(&self, ctl: Ctl, icon: Icon, label: &str, (current, child, tinted): (bool, bool, bool), extra: Vec<El>) -> El {
+    fn nav(&self, ctl: Ctl, icon: &crate::icon_style::Drawn, label: &str, (current, child, tinted): (bool, bool, bool), extra: Vec<El>) -> El {
         let c = self.c;
         let (height, glyph, role) = match (child, current) {
             (true, true) => (c.nav_child_height, c.nav_child_icon_size, c.nav_child_current_font),
@@ -349,7 +350,11 @@ impl Builder<'_> {
             (false, true) => (c.nav_parent_height, c.nav_parent_icon_size, c.nav_parent_current_font),
             (false, false) => (c.nav_parent_height, c.nav_parent_icon_size, c.nav_parent_font),
         };
-        let mut kids = vec![self.icon(icon, glyph, if current { Ink::Text } else { Ink::Quiet }), self.fill_text(label, role, Ink::Text)];
+        let lead = match icon {
+            crate::icon_style::Drawn::Glyph(icon, own) => self.icon(*icon, glyph, own.map_or(if current { Ink::Text } else { Ink::Quiet }, Ink::Own)),
+            crate::icon_style::Drawn::Image(art) => el(Style { size: sq(glyph, glyph), flex_shrink: 0.0, ..Default::default() }, Kind::Art { art: art.clone() }, vec![]),
+        };
+        let mut kids = vec![lead, self.fill_text(label, role, Ink::Text)];
         kids.extend(extra);
         let skin = match (current, tinted) {
             (true, true) => Skin::tinted(c.nav_item_radius),
@@ -465,7 +470,7 @@ impl Builder<'_> {
         kids.push(el(Style { size: tall(self.hairline() + c.side_head_gap), flex_shrink: 0.0, ..Default::default() }, Kind::Box, vec![]));
         let mut pages_content = 0.0;
         if side.nav {
-            let mut nav = vec![self.nav(Ctl::Map, Icon::Map, crate::chrome::CAMPAIGN_MAP, (side.map_current, false, true), vec![])];
+            let mut nav = vec![self.nav(Ctl::Map, &side.icons.map, crate::chrome::CAMPAIGN_MAP, (side.map_current, false, true), vec![])];
             nav.push(el(
                 Style { size: tall(self.hairline()), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, c.side_sep_margin_y, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
                 Kind::Rule,
@@ -473,7 +478,7 @@ impl Builder<'_> {
             ));
             let add = el(centred(c.lib_add_size, c.lib_add_size), Kind::Control(Ctl::AddPage, Skin::plain(Hover::Fill, c.lib_add_radius)), vec![self.icon(Icon::Plus, c.lib_add_glyph_size, Ink::Faint)]);
             let trailing = el(Style { margin: push_right(), ..row(0.0) }, Kind::Box, vec![add, self.chevron(!side.analytics_open)]);
-            nav.push(self.nav(Ctl::Analytics, Icon::Grid, crate::chrome::ANALYTICS, (false, false, false), vec![trailing]));
+            nav.push(self.nav(Ctl::Analytics, &side.icons.analytics, crate::chrome::ANALYTICS, (false, false, false), vec![trailing]));
             if side.analytics_open && !side.pages.is_empty() {
                 pages_content = side.pages.len() as f32 * (c.nav_child_height + c.side_nav_gap) - c.side_nav_gap + c.nav_children_pad_top + c.nav_children_pad_bottom;
                 nav.push(el(
@@ -491,8 +496,7 @@ impl Builder<'_> {
         }
         let add = self.ghost(Ctl::AddRecording, c.lib_add_size, true, Icon::Plus, c.lib_add_glyph_size);
         let trailing = el(Style { margin: push_right(), ..row(0.0) }, Kind::Box, vec![add, self.chevron(!side.archive)]);
-        let folder = if side.archive { Icon::FolderOpen } else { Icon::Folder };
-        let mut library = vec![self.nav(Ctl::Archive, folder, crate::chrome::LIBRARY, (false, false, false), vec![trailing])];
+        let mut library = vec![self.nav(Ctl::Archive, &side.icons.library, crate::chrome::LIBRARY, (false, false, false), vec![trailing])];
         let mut library_min = c.lib_pad_top + c.nav_parent_height + c.lib_list_gap;
         if side.archive {
             library.push(el(
@@ -1024,7 +1028,7 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
             } else {
                 vec![tally]
             };
-            let mut row = b.nav(Ctl::Page(at), page.icon, &page.label, (page.current, true, side.tint_at.is_none()), extra);
+            let mut row = b.nav(Ctl::Page(at), &page.icon, &page.label, (page.current, true, side.tint_at.is_none()), extra);
             if page.renaming {
                 let role = if page.current { c.nav_child_current_font } else { c.nav_child_font };
                 row.children[1] = el(Style { size: tall(b.line_height(role)), ..grow() }, Kind::Slot(Slot::PageName(at)), vec![]);
@@ -1101,10 +1105,11 @@ mod tests {
             tint_at: None,
             map_current: location == Location::Map,
             analytics_open: true,
-            pages: (0..pages).map(|at| PageRow { id: app_state::layout::PageId(format!("p{at}")), icon: Icon::Grid, label: format!("Page {at}"), count: at, unsaved: false, current: at == 0, renaming: false }).collect(),
+            pages: (0..pages).map(|at| PageRow { id: app_state::layout::PageId(format!("p{at}")), icon: crate::icon_style::Drawn::Glyph(Icon::Grid, None), label: format!("Page {at}"), count: at, unsaved: false, current: at == 0, renaming: false }).collect(),
             library: (0..library).map(|at| row(at, at == 0)).collect(),
             sole: None,
             settings_current: false,
+            icons: crate::frame::SideIcons::default(),
         }
     }
 

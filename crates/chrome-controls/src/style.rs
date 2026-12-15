@@ -3,11 +3,6 @@ use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, Scale, SpaceRole,
 
 use crate::text::{colour, font_id, font_of, radius};
 
-pub fn backdrop_veil(reach: f32) -> f32 {
-    let c = FamilyStyles::at(Scale::ONE).chrome;
-    c.backdrop_image_veil_min_opacity + (c.backdrop_image_veil_max_opacity - c.backdrop_image_veil_min_opacity) * reach
-}
-
 fn margin(tokens: &Tokens, x: SpaceRole, y: SpaceRole) -> Margin {
     let at = |role| tokens.space.get(role).round().clamp(0.0, f32::from(i8::MAX)) as i8;
     Margin::symmetric(at(x), at(y))

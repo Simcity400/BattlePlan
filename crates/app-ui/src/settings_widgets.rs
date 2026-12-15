@@ -2,7 +2,7 @@ use app_state::app::{App, AppEvent, Location};
 use app_state::frame::{FramesEvent, Popover};
 use app_state::layout::{Overriding, Placement};
 use app_state::pages::PagesEvent;
-use app_state::settings::Settings;
+use app_state::settings::{CountryColours, Settings};
 use app_state::widget_defaults::Key;
 use taffy::prelude::*;
 
@@ -28,6 +28,10 @@ pub const SECTIONS: &[(&str, &[Key])] = &[
 pub const RESET_OVERRIDES: &str = "Reset Overrides";
 pub const RESET: &str = "Reset";
 pub const COUNTRY_COLOURS: &str = "Country Colours";
+pub const RECORDED_COLOURS: &str = "Recorded Colours";
+pub const RECORDED_COLOURS_NOTE: &str = "Raw draws each country as the game coloured it; Adjusted lightens or darkens it until it reads on this theme.";
+pub const ADJUSTED: &str = "Adjusted";
+pub const RAW: &str = "Raw";
 
 pub fn search_id(key: Key) -> &'static str {
     match key {
@@ -157,6 +161,16 @@ pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, countries: &[crate
                 }
                 if *key == Key::Names {
                     crate::settings_page::row(m, "widgets.country_colours", false, COUNTRY_COLOURS, |m| country_colours(m, app, countries, acts));
+                    crate::settings_page::settings_row(m, "widgets.recorded_colours", false, crate::settings_page::Height::Row, |m| {
+                        m.labelled_noted(RECORDED_COLOURS, RECORDED_COLOURS_NOTE, |m| {
+                            let current = settings.appearance.country_colours;
+                            crate::settings_page::choice(m, egui::Id::new("settings recorded colours"), RECORDED_COLOURS, current, &[(CountryColours::Adjusted, ADJUSTED), (CountryColours::Raw, RAW)], |picked| {
+                                let mut next = settings.clone();
+                                next.appearance.country_colours = picked;
+                                out.push(next);
+                            });
+                        });
+                    });
                 }
             }
         });

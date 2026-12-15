@@ -631,6 +631,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             hover_owner = Some(ctl);
         }
         act(ui, frame, &laid, model, shown, kit, ctl, &response, acts, &mut look);
+        side_icon_asked(&ctx, ctl, &response);
     }
     if let Some(Ctl::Close(at) | Ctl::Pin(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
@@ -649,6 +650,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             look.hovered = Some(Ctl::Page(at));
         }
     }
+    side_icon_menu(&ctx, kit, shown.app, acts);
     sidebar_over_keys(ui, model, &laid);
     body_stops(ui, kit, shown, &laid, acts);
     let sidebar = over.as_mut().unwrap_or(ui);
@@ -661,6 +663,48 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         ctx.request_repaint();
     }
     frame.look = look;
+}
+
+fn side_icon_menu_id() -> egui::Id {
+    egui::Id::new("sidebar icon menu")
+}
+
+fn side_icon_asked(ctx: &egui::Context, ctl: Ctl, response: &egui::Response) {
+    let (key, label) = match ctl {
+        Ctl::Map => (crate::icon_style::MAP, crate::chrome::CAMPAIGN_MAP),
+        Ctl::Analytics => (crate::icon_style::ANALYTICS, crate::chrome::ANALYTICS),
+        Ctl::Archive => (crate::icon_style::LIBRARY, crate::chrome::LIBRARY),
+        _ => return,
+    };
+    let keyed = response.has_focus() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    let anchor = if response.secondary_clicked() {
+        egui::Rect::from_min_size(response.interact_pointer_pos().unwrap_or(response.rect.left_bottom()), egui::Vec2::ZERO)
+    } else if keyed {
+        response.rect
+    } else {
+        return;
+    };
+    ctx.data_mut(|data| data.insert_temp(side_icon_menu_id().with("target"), (key.to_owned(), label.to_owned(), anchor)));
+    kit_ui::popover_open(ctx, side_icon_menu_id(), Some(response.id));
+}
+
+fn side_icon_menu(ctx: &egui::Context, kit: &Kit, app: &app_state::app::App, acts: &mut Vec<Act>) {
+    let id = side_icon_menu_id();
+    if !kit_ui::popover_is_open(ctx, id) {
+        return;
+    }
+    let Some((key, label, anchor)) = ctx.data(|data| data.get_temp::<(String, String, egui::Rect)>(id.with("target"))) else { return };
+    let settings = app.settings().value();
+    let target = crate::icon_style::Target::Sidebar(key);
+    let (choices, items): (Vec<crate::icon_style::Choice>, Vec<kit_ui::MenuItem<'_>>) = crate::icon_style::entries(settings, &target).into_iter().unzip();
+    let title = format!("{label}: {}", crate::icon_style::ICON_MENU);
+    let out = kit_ui::context_menu(ctx, kit, id, AnchorRect::of(anchor), &title, &items);
+    if let Some(choice) = out.chosen.and_then(|at| choices.get(at).copied()) {
+        crate::icon_style::choose(ctx, settings, (target, &label), anchor, choice, acts);
+    }
+    if out.closed {
+        kit_ui::popover_close(ctx, id, false);
+    }
 }
 
 fn hand_on(ctx: &egui::Context, to: Ctl) {

@@ -154,6 +154,7 @@ impl HeldSource {
 struct Inputs {
     sources: BTreeMap<Role, HeldSource>,
     widgets: app_state::widget_defaults::WidgetDefaults,
+    icons: BTreeMap<String, app_state::settings::IconStyle>,
     editing: bool,
     expanded: Option<PlacementId>,
     cut: Option<PlacementId>,
@@ -164,6 +165,7 @@ struct Inputs {
 pub(crate) struct Shown<'a> {
     pub placements: &'a [Placement],
     pub widgets: &'a app_state::widget_defaults::WidgetDefaults,
+    pub icons: &'a BTreeMap<String, app_state::settings::IconStyle>,
     pub page: &'a PageId,
     pub recording: &'a RecordingId,
     pub country_colours: Option<&'a views::CountryColours>,
@@ -329,7 +331,7 @@ fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
 }
 
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<EmptyFamily> {
-    let frame = FrameContent { title: title.to_owned(), short: presentation.short.clone().filter(|_| presentation.title.is_none()), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), counted: presentation.counted.clone(), ..FrameContent::default() };
+    let frame = FrameContent { title: title.to_owned(), short: presentation.short.clone().filter(|_| presentation.title.is_none()), icon: presentation.icon.clone(), icon_ink: presentation.icon_ink, editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), counted: presentation.counted.clone(), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_footers(presentation.footers);
@@ -756,6 +758,7 @@ impl Dashboard {
         let (Some(content), Some(inputs)) = (self.content.as_ref(), self.inputs.as_ref()) else { return false };
         content.placements == shown.placements
             && inputs.widgets == *shown.widgets
+            && inputs.icons == *shown.icons
             && content.page == *shown.page
             && content.recording == *shown.recording
             && content.country_colours.as_ref() == shown.country_colours
@@ -795,6 +798,7 @@ impl Dashboard {
         self.inputs = Some(Inputs {
             sources: shown.sources.iter().map(|(&role, source)| (role, HeldSource::new(source))).collect(),
             widgets: shown.widgets.clone(),
+            icons: shown.icons.clone(),
             editing: shown.editing,
             expanded: shown.expanded,
             cut: shown.cut,

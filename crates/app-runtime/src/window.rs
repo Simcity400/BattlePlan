@@ -909,6 +909,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             Message::Maximised(on) => shell.window_maximised(on),
             Message::FullScreen(at) => shell.set_full_screen(at),
             Message::Redraw | Message::Wake => pending.redraw = true,
+            Message::Open(path) if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")) => pending.app.push(AppEvent::Files(app_state::files::FilesEvent::Start(app_state::files::Job::ImportTheme { from: path }))),
             Message::Open(path) => pending.app.push(AppEvent::Open(path)),
             Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
             Message::PopOutMade(token, drawable) => {

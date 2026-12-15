@@ -1218,6 +1218,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
     let presentation = dashboard_engine::Presentation {
         title: Some("Frontline Force".into()),
         icon: None,
+        icon_ink: None,
         country: Some(CountryChip { label: "Following".into(), art: None, count: None, shown: None, pinned: false }),
         folded: Vec::new(),
         views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], ids: Vec::new(), current: 0 }),

@@ -8,6 +8,8 @@ struct Lights {
     pattern: vec4f,
     ink: vec4f,
     image: vec4f,
+    main_rect: vec4f,
+    main: vec4f,
 };
 
 struct Pass {
@@ -25,6 +27,7 @@ struct Pass {
 @group(0) @binding(1) var<uniform> pass_: Pass;
 @group(0) @binding(2) var src: texture_2d<f32>;
 @group(0) @binding(3) var lin: sampler;
+@group(0) @binding(4) var main_src: texture_2d<f32>;
 
 struct V {
     @builtin(position) pos: vec4f,
@@ -55,16 +58,35 @@ fn cover(uv: vec2f, page: f32, image: f32) -> vec2f {
     return vec2f((uv.x - 0.5) * page / image + 0.5, uv.y);
 }
 
+fn pictured(seen: vec4f, dim: f32) -> vec3f {
+    let over = lights.canvas.rgb * (1.0 - seen.a) + seen.rgb;
+    return mix(over, lights.canvas.rgb, dim);
+}
+
 @fragment
 fn generate(v: V) -> @location(0) vec4f {
     let p = v.uv * lights.page;
+    let page_aspect = lights.page.x / max(lights.page.y, 1.0);
+    let r = lights.main_rect;
+    let in_main = lights.main.x > 0.5 && v.uv.x >= r.x && v.uv.x < r.z && v.uv.y >= r.y && v.uv.y < r.w;
     var col = lights.canvas.rgb;
-    if lights.image.x > 0.5 {
-        let at = cover(v.uv, lights.page.x / max(lights.page.y, 1.0), lights.image.z);
-        let seen = textureSampleLevel(src, lin, at, 0.0);
-        col = mix(mix(lights.canvas.rgb, seen.rgb, seen.a), lights.canvas.rgb, lights.image.y);
+    var lit = lights.count;
+    if in_main {
+        if lights.main.z > 0.5 {
+            col = pictured(textureSampleLevel(main_src, lin, cover(v.uv, page_aspect, lights.main.w), 0.0), lights.main.y);
+        }
+        if lights.main.x < 1.5 {
+            lit = 0u;
+        }
+    } else {
+        if lights.image.x > 0.5 {
+            col = pictured(textureSampleLevel(src, lin, cover(v.uv, page_aspect, lights.image.z), 0.0), lights.image.y);
+        }
+        if lights.image.w < 0.5 {
+            lit = 0u;
+        }
     }
-    for (var i = 0u; i < lights.count; i = i + 1u) {
+    for (var i = 0u; i < lit; i = i + 1u) {
         let r = lights.rects[i];
         let c = (r.xy + r.zw) * 0.5 * lights.page;
         let radii = max((r.zw - r.xy) * 0.5 * lights.page, vec2f(1.0));
@@ -90,13 +112,13 @@ fn down(v: V) -> @location(0) vec4f {
 @fragment
 fn gauss(v: V) -> @location(0) vec4f {
     let step = pass_.dir * pass_.texel;
-    var c = textureSampleLevel(src, lin, v.uv, 0.0).rgb * pass_.weights[0].x;
+    var c = textureSampleLevel(src, lin, v.uv, 0.0) * pass_.weights[0].x;
     for (var i = 1u; i < pass_.count; i = i + 1u) {
         let at = step * pass_.offsets[i / 4u][i % 4u];
         let w = pass_.weights[i / 4u][i % 4u];
-        c += (textureSampleLevel(src, lin, v.uv + at, 0.0).rgb + textureSampleLevel(src, lin, v.uv - at, 0.0).rgb) * w;
+        c += (textureSampleLevel(src, lin, v.uv + at, 0.0) + textureSampleLevel(src, lin, v.uv - at, 0.0)) * w;
     }
-    return vec4f(c, 1.0);
+    return c;
 }
 
 const GRID_CELL: f32 = 24.0;

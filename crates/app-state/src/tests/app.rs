@@ -845,23 +845,30 @@ fn an_imported_theme_opens_as_a_draft_and_cannot_take_a_built_in_name() {
 }
 
 #[test]
-fn a_stored_backdrop_image_becomes_the_backdrop_and_a_failed_store_is_named() {
+fn a_stored_backdrop_image_joins_the_library_becomes_the_chosen_ground_and_a_failed_store_is_named() {
     use crate::files::{failure, FilesEffect, FilesEvent, ImageUse, Job};
+    use crate::settings::{Backdrop, StoredImage};
     let mut app = start();
-    let job = Job::StoreImage { from: "sky.png".into(), use_for: ImageUse::Backdrop };
-    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job.clone()))).effects()[..] else { panic!() };
+    let job = |use_for| Job::StoreImage { from: "/pictures/sky.png".into(), use_for };
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job(ImageUse::Backdrop)))).effects()[..] else { panic!() };
     app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "Not an image.".into() }));
-    assert_eq!(failure(&job), "Couldn’t keep that image.");
+    assert_eq!(failure(&job(ImageUse::Backdrop)), "Couldn’t keep that image.");
     let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Retry)).effects()[..] else { panic!() };
-    let effects = app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() })).effects();
-    assert!(effects.is_empty(), "with no theme open the image is kept but not used: {effects:?}");
-    assert!(matches!(app.files().state(), crate::files::Files::Failed { why, .. } if why == crate::files::NO_THEME_OPEN));
-    app.step(AppEvent::Files(FilesEvent::Dismiss));
-    let draft = crate::look::built_in_theme(crate::look::built_in("lagoon").unwrap());
-    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: crate::settings::Half::Light }));
-    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job))).effects()[..] else { panic!() };
     app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() }));
-    assert_eq!(app.theme().draft().map(|theme| theme.style.backdrop.clone()), Some(crate::settings::Backdrop::Image("img-1".into())), "the image becomes the edited theme's backdrop");
+    assert_eq!(app.settings().value().backdrops, [StoredImage { name: "img-1".into(), label: "sky".into() }], "with no theme open the image is kept in the library, named by its file");
+    assert!(app.notices().about(&crate::notice::About::Fact("kept image img-1".into())).is_some(), "and the user is told it wasn't used");
+    let draft = crate::look::built_in_theme(crate::look::built_in("lagoon").unwrap());
+    let window = draft.style.backdrop.clone();
+    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: crate::settings::Half::Light }));
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job(ImageUse::MainBackdrop)))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-2".into() }));
+    let style = app.theme().draft().map(|theme| (theme.style.backdrop.clone(), theme.style.main.as_ref().map(|main| main.backdrop.clone()))).unwrap();
+    assert_eq!(style, (window, Some(Backdrop::Image("img-2".into()))), "an image asked for the main view becomes its own ground and leaves the window's alone");
+    assert_eq!(app.settings().value().backdrops.len(), 2);
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job(ImageUse::Backdrop)))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-2".into() }));
+    assert_eq!(app.theme().draft().map(|theme| theme.style.backdrop.clone()), Some(Backdrop::Image("img-2".into())), "the image becomes the window's backdrop too");
+    assert_eq!(app.settings().value().backdrops.len(), 2, "an image already in the library isn't listed twice");
 }
 
 #[test]

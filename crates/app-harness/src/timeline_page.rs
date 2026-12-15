@@ -227,6 +227,7 @@ pub fn frame(kind: TimelineKind, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: Some(summary.into()),
         country: None,
         views: None,

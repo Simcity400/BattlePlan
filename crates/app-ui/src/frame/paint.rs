@@ -110,6 +110,7 @@ impl Painter<'_> {
             Ink::Danger => self.colour(self.c.negative_ink),
             Ink::Notice(crate::components::Severity::Warning) => self.colour(self.c.warning_mark),
             Ink::Notice(crate::components::Severity::Error) => self.colour(self.c.negative_ink),
+            Ink::Own(colour) => colour,
         }
     }
 

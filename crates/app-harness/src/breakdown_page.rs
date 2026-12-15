@@ -200,6 +200,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: None,
         country: None,
         views: None,

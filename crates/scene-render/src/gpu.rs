@@ -67,6 +67,8 @@ pub(crate) struct LightsGpu {
     pub pattern: [f32; 4],
     pub ink: [f32; 4],
     pub image: [f32; 4],
+    pub main_rect: [f32; 4],
+    pub main: [f32; 4],
 }
 
 #[repr(C)]

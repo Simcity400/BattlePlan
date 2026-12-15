@@ -663,6 +663,7 @@ impl Chrome {
                 Location::Map | Location::Analytics => crate::settings_page::closed(&ctx, &kit),
             }
             crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
+            crate::icon_style::popover(&ctx, &kit, app.settings().value(), &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
             if let Some(detail) = shown.detail {
                 detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
@@ -1832,7 +1833,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         .iter()
         .map(|page| PageRow {
             id: page.id.clone(),
-            icon: crate::catalogue::page_icon(&page.id),
+            icon: crate::icon_style::drawn(&crate::icon_style::Target::Sidebar(crate::icon_style::page(&page.id)).style(settings), crate::catalogue::page_icon(&page.id)),
             label: app.pages().label(page).to_owned(),
             count: page.layouts.iter().find(|layout| layout.id == page.current).map_or(0, |layout| layout.placements.len()),
             unsaved: unsaved_page(app, page),
@@ -1864,6 +1865,11 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             library,
             sole,
             settings_current: matches!(app.location(), Location::Settings(_)),
+            icons: crate::frame::SideIcons {
+                map: crate::icon_style::drawn(&crate::icon_style::Target::Sidebar(crate::icon_style::MAP.into()).style(settings), crate::icons::Icon::Map),
+                analytics: crate::icon_style::drawn(&crate::icon_style::Target::Sidebar(crate::icon_style::ANALYTICS.into()).style(settings), crate::icons::Icon::Grid),
+                library: crate::icon_style::drawn(&crate::icon_style::Target::Sidebar(crate::icon_style::LIBRARY.into()).style(settings), if archive { crate::icons::Icon::FolderOpen } else { crate::icons::Icon::Folder }),
+            },
         }
     });
     let settings_page = false;

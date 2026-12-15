@@ -212,6 +212,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: (!summary.is_empty()).then(|| summary.into()),
         country: match kind {
             Kind::Race | Kind::Need => Some(CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])), count: None, shown: None, pinned: false }),
