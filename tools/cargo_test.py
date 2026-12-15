@@ -285,7 +285,7 @@ class Slots(unittest.TestCase):
             loaded = cargo.load_installed(shared)
             self.assertIsNotNone(loaded)
             self.assertEqual(Path(loaded.__file__).resolve(), installed.resolve())
-            self.assertEqual(loaded.boat_script(), shared / "tools" / "boat.py")
+            self.assertEqual(loaded.boat_script(), (shared / "tools" / "boat.py").resolve())
             self.assertTrue((shared / "tools" / "ci.py").is_file())
             self.assertFalse((shared / "tools" / "boat_test.py").exists())
             self.assertEqual(cargo.main(["config", "install"]), 0)

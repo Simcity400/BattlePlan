@@ -218,6 +218,10 @@ class Pool(unittest.TestCase):
                 bt.retire_old_pools(state, group, listed)
                 self.assertEqual([call.args for call in command.call_args_list], [("delete", "gone", "--yes")])
             self.assertEqual(bt.json.loads((state / "pools.json").read_text()), [group, "old"])
+            with bt.hold_lock(state / "gone.lock"), mock.patch.object(bt, "boat") as command:
+                bt.retire_old_pools(state, group, listed)
+                command.assert_not_called()
+            self.assertEqual(bt.json.loads((state / "pools.json").read_text()), [group, "old"])
             with mock.patch.object(bt, "boat") as command:
                 bt.retire_old_pools(state, group, [listed[2], listed[3]])
                 command.assert_not_called()

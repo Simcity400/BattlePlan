@@ -769,14 +769,16 @@ def retire_old_pools(state, group, listed):
     for vm in listed:
         if vm.get("name") not in retired:
             continue
-        if vm["state"] != "stopped":
+        lock = hold_lock(state / (vm["id"] + ".lock")) if vm["state"] == "stopped" else None
+        if lock is None:
             remaining.add(vm["name"])
             continue
-        try:
-            boat("delete", vm["id"], "--yes")
-        except Failure as error:
-            remaining.add(vm["name"])
-            say(f"Could not delete {vm['id']} from retired pool {vm['name']}: {str(error)[:300]}")
+        with lock:
+            try:
+                boat("delete", vm["id"], "--yes")
+            except Failure as error:
+                remaining.add(vm["name"])
+                say(f"Could not delete {vm['id']} from retired pool {vm['name']}: {str(error)[:300]}")
     kept = [group, *sorted(remaining)]
     if kept != pools:
         write_json(record, kept)
