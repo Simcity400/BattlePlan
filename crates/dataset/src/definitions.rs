@@ -519,6 +519,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn define_fixed5(&self, _section: &str, _name: &str) -> Result<i64, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -936,6 +940,10 @@ impl Definitions {
 
     pub fn building(&self, token: &str) -> Result<Option<Building>, String> {
         self.source()?.building(token)
+    }
+
+    pub fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
+        self.source()?.buildings()
     }
 
     pub fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {

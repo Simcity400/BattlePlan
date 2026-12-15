@@ -503,6 +503,13 @@ pub struct RowInfo {
     pub tips: Arc<[TipLine]>,
     pub band: Option<Arc<[Arc<str>]>>,
     pub collect: Option<Collect>,
+    pub fold: Option<Fold>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fold {
+    More(u16),
+    Fewer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -532,6 +539,7 @@ impl RowInfo {
             tips: Arc::from([]),
             band: None,
             collect: None,
+            fold: None,
         }
     }
 }
@@ -1644,6 +1652,13 @@ impl Codec for RowInfo {
             w.str(&c.into);
             w.str(&c.option);
         });
+        w.opt(&self.fold, |w, fold| match fold {
+            Fold::More(shown) => {
+                w.u8(0);
+                put_u16(w, *shown);
+            }
+            Fold::Fewer => w.u8(1),
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1669,6 +1684,11 @@ impl Codec for RowInfo {
             tips: arc_list(r)?,
             band: r.opt(|r| r.list(Reader::str).map(Arc::from))?,
             collect: r.opt(|r| Ok(Collect { into: r.str()?, option: r.str()? }))?,
+            fold: r.opt(|r| match r.u8()? {
+                0 => Ok(Fold::More(u16_of(r)?)),
+                1 => Ok(Fold::Fewer),
+                tag => Err(CodecError::BadTag(tag)),
+            })?,
         })
     }
 }

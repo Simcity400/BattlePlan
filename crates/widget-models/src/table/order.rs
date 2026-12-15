@@ -577,9 +577,29 @@ fn emit(store: &Store, row: usize, level: u32, pane: u16, children: &HashMap<usi
     if is_open(store, row, toggled)
         && let Some(kids) = children.get(&row)
     {
-        for &k in kids {
+        for k in folded(store, kids, toggled) {
             emit(store, k, level.saturating_add(1), pane, children, toggled, lines, seen);
         }
+    }
+}
+
+pub fn showing_all(store: &Store, more: usize, toggled: &BTreeMap<RowKey, bool>) -> bool {
+    toggled.get(store.key(more)).copied().unwrap_or(false)
+}
+
+fn folded(store: &Store, kids: &[usize], toggled: &BTreeMap<RowKey, bool>) -> Vec<usize> {
+    let fold = |k: usize| store.info(k).fold;
+    let Some((more, shown)) = kids.iter().find_map(|&k| match fold(k) {
+        Some(super::model::Fold::More(shown)) => Some((k, usize::from(shown))),
+        _ => None,
+    }) else {
+        return kids.iter().copied().filter(|&k| fold(k) != Some(super::model::Fold::Fewer)).collect();
+    };
+    let plain = kids.iter().copied().filter(|&k| fold(k).is_none());
+    if showing_all(store, more, toggled) {
+        plain.chain(kids.iter().copied().filter(|&k| fold(k) == Some(super::model::Fold::Fewer))).collect()
+    } else {
+        plain.take(shown).chain([more]).collect()
     }
 }
 

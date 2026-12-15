@@ -17,6 +17,7 @@ pub struct Search(Arc<str>);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Word {
     Text(Arc<str>),
+    Key(Arc<str>),
     NotApplicable(Arc<str>),
     NotRecorded,
 }
@@ -92,6 +93,7 @@ impl Word {
     fn holds(&self, cell: &Cell) -> bool {
         match (self, cell) {
             (Word::Text(word), cell) => written(cell) == Some(word),
+            (Word::Key(word), Cell::Key(key)) => key.as_str() == &**word,
             (Word::NotApplicable(why), Cell::Text(TextValue::NotApplicable(held)) | Cell::Value(Value::NotApplicable(held))) => held.as_str() == &**why,
             (Word::NotRecorded, Cell::Text(TextValue::NotRecorded(_)) | Cell::Value(Value::NotRecorded(_))) => true,
             _ => false,

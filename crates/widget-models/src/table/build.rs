@@ -473,6 +473,14 @@ impl RowMut<'_> {
     pub fn collect(self, into: &str, option: &str) -> Self {
         self.info(|i| i.collect = Some(Collect { into: into.into(), option: option.into() }))
     }
+
+    pub fn shows_more(self, shown: u16) -> Self {
+        self.info(|i| i.fold = Some(super::model::Fold::More(shown)))
+    }
+
+    pub fn shows_fewer(self) -> Self {
+        self.info(|i| i.fold = Some(super::model::Fold::Fewer))
+    }
 }
 
 fn name_from(cell: &TableCell) -> Option<TextValue> {

@@ -119,7 +119,7 @@ fn plant(h: i32) -> Option<P> {
 }
 
 fn rail(h: i32) -> Option<P> {
-    (h >= 2).then(|| P { line: RAIL, kind: P::RAILWAY, country: MNN, building_type: Some(12), target_state: Some(5), to_state: Some(6), created_hour: Some(2), first_read: 2, earlier_unknown: true, factories: Recorded::Value(0), remaining: Recorded::Value(4), repair_levels: Recorded::Value(0), census_read: Some(2), route_provinces: Some(7), base_level: Some(1), target_level: Some(3), cost: Some(5_000_000_000), first_repair_tick: Some(2), observed_since_creation: true, left_unbuilt: Recorded::NotRecorded, ..Default::default() })
+    (h >= 2).then(|| P { line: RAIL, kind: P::RAILWAY, country: MNN, building_type: Some(12), target_state: Some(5), to_state: Some(6), created_hour: Some(0), first_read: 2, earlier_unknown: true, factories: Recorded::Value(0), remaining: Recorded::Value(4), repair_levels: Recorded::Value(0), census_read: Some(2), route_provinces: Some(7), base_level: Some(1), target_level: Some(3), cost: Some(5_000_000_000), first_repair_tick: Some(2), observed_since_creation: true, left_unbuilt: Recorded::NotRecorded, ..Default::default() })
 }
 
 fn seen(h: i32) -> Option<P> {
@@ -201,6 +201,9 @@ fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_a
     let track = row(&early, RAIL);
     assert_eq!(said(&track[log::PLACE]), Some("Alder Reach \u{2013} Brisk Fold"), "a railway runs between two states");
     assert_eq!(said(&track[log::STATUS]), Some(log::WAITING), "no factories on it");
+    assert_eq!((track[log::DATE].clone(), track[log::FIRST_SEEN].clone()), (Cell::Int(0), Cell::Int(2)), "created before the recording first read it, the railway is dated by its creation and remembers when it was first seen");
+    assert_eq!((works[log::BUILDING_KEY].clone(), track[log::BUILDING_KEY].clone()), (Cell::Key(RowKey::from("zq_plant")), Cell::Key(RowKey::from("zq_track"))), "each project keeps its building's token for the building-type filter");
+    assert_eq!((works[log::WORK].clone(), track[log::WORK].clone()), (Cell::Key(RowKey::from(log::NEW_WORK)), Cell::Key(RowKey::from(log::BOTH_WORK))), "levels left to build are new work, and a begun repair makes the railway a repair too");
     assert_eq!(said(&track[log::LEVELS]), Some("0 / 4 levels"), "a project read before levels were counted shows the levels its queue reads support, as of its first read");
     assert!(matches!(track[log::ART], Cell::Art(_)), "a special icon is the building's own sprite");
     assert_eq!(track[log::MOST_FACTORIES], Cell::Empty, "the game settles a railway line's most factories only once factories arrive");
@@ -211,11 +214,13 @@ fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_a
     assert!(why(&alone[log::COUNTRY]).is_some_and(|w| w.contains("owner")), "{:?}", alone[log::COUNTRY]);
     assert_eq!(said(&alone[log::STATUS]), Some(log::OBSERVED));
     assert!(why(&alone[log::BUILDING]).is_some_and(|w| w.contains("Building type")));
+    assert_eq!((alone[log::BUILDING_KEY].clone(), alone[log::WORK].clone()), (Cell::Empty, Cell::Empty), "a project whose building and work no read shows matches no building type and no work kind");
 
     let done = baked.page(7, all());
     let works = row(&done, PLANT);
     assert_eq!(said(&works[log::STATUS]), Some(log::BUILT), "amended at its end");
     assert_eq!(said(&works[log::LEVELS]), Some("3 / 3 levels"));
+    assert_eq!(works[log::WORK], Cell::Key(RowKey::from(log::NEW_WORK)), "a finished project keeps the work it did");
     assert!(why(&works[log::FACTORIES]).is_some_and(|w| w.contains("No longer in queue")));
     assert_eq!((works[log::ENDED].clone(), works[log::MOST_FACTORIES].clone()), (Cell::Int(6), Cell::Empty), "the hour its end was known, and no factory cap once out of the queue");
     assert_eq!(done.total, 3, "an ended project keeps its place");
@@ -411,4 +416,37 @@ fn the_construction_log_taken_up_at_any_hour_keeps_untouched_projects_as_the_unb
             }
         }
     }
+}
+
+fn sifted_ids(baked: &mut dataset_fixtures::Log, hour: i32, options: &views::Options) -> Vec<u64> {
+    let views::Program::Stamped(views::Stamped::Log(program)) = CONSTRUCTION_LOG.program else { panic!("the construction log is a stamped log") };
+    let sift = views::log::sifted(&program, options, &Beside::NONE);
+    baked.page(hour, Ask { sift, ..all() }).rows.iter().map(|row| row.occurrence.id).collect()
+}
+
+#[test]
+fn the_construction_log_narrows_to_building_types_work_and_the_queue_and_orders_by_its_date() {
+    use native_production::construction_log_view::{ORDER, PROJECTS, QUEUED, START, TYPES};
+    let campaign = campaign();
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let with = |given: Vec<(&str, OptionValue)>| CONSTRUCTION_LOG.options(given.into_iter().map(|(name, value)| (name.to_owned(), value))).unwrap();
+    let types = |keys: &[&str]| (TYPES.name, OptionValue::Rows(keys.iter().map(|key| Arc::from(*key)).collect()));
+
+    assert_eq!(sifted_ids(&mut baked, 7, &with(Vec::new())), [SEEN, RAIL, PLANT], "with nothing chosen, every project in the order first seen");
+    assert_eq!(sifted_ids(&mut baked, 7, &with(vec![types(&["zq_track"])])), [RAIL], "a building type keeps its own projects");
+    assert_eq!(sifted_ids(&mut baked, 7, &with(vec![types(&["zq_plant", "zq_track"])])), [RAIL, PLANT], "several types keep each, and a project whose building is not spelled matches none");
+    let projects = |kind: &str| (PROJECTS.name, OptionValue::Choice(Arc::from(kind)));
+    assert_eq!(sifted_ids(&mut baked, 7, &with(vec![projects("new")])), [RAIL, PLANT], "new buildings keep every project that builds levels");
+    assert_eq!(sifted_ids(&mut baked, 7, &with(vec![projects("repair")])), [RAIL], "repairs keep a project that repairs, though it also builds");
+    let queued = (QUEUED.name, OptionValue::Toggle(true));
+    let in_queue = sifted_ids(&mut baked, 7, &with(vec![queued.clone()]));
+    assert!(in_queue.contains(&RAIL) && !in_queue.contains(&PLANT), "the queue keeps the waiting railway and leaves out the finished plant: {in_queue:?}");
+    assert_eq!(sifted_ids(&mut baked, 5, &with(vec![queued])), [SEEN, RAIL, PLANT], "and keeps every project still building at the hour shown");
+
+    let order = |choice: &str| (ORDER.name, OptionValue::Choice(Arc::from(choice)));
+    assert_eq!(sifted_ids(&mut baked, 7, &with(vec![order(START)])), [SEEN, PLANT, RAIL], "by date, the railway created before the recording read it comes last");
+    assert_eq!(sifted_ids(&mut baked, 7, &with(vec![order(START), (views::log::REVERSED.name, OptionValue::Toggle(true))])), [RAIL, PLANT, SEEN]);
+    assert_eq!(sifted_ids(&mut baked, 7, &with(vec![(views::log::REVERSED.name, OptionValue::Toggle(true))])), [PLANT, RAIL, SEEN], "first seen reversed is the order the recording first read them");
+
+    assert!(CONSTRUCTION_LOG.options([("search".to_owned(), OptionValue::Text(Arc::from("works")))]).is_err(), "the construction log offers no search");
 }
