@@ -1506,7 +1506,7 @@ where
     fn hover_read(&mut self, hour: i32, read: Result<&Content, widget_core::value::Reason>) {
         let read = match read {
             Ok(content) => {
-                let options = self.placement.options.unranked();
+                let options = self.options.unranked();
                 let projection = &mut self.projection;
                 let (model, done) = project_with(self.placement.view, &options, (&self.reads, &self.beside), (&self.window_reads, &self.window_beside), projection.steps(), content, hour, |options, content, beside, hour| projection.project(options, content, beside, hour));
                 self.work = self.work.plus(done);
