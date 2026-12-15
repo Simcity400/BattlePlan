@@ -197,7 +197,8 @@ fn icons(m: &mut Menu<'_>, target: &Target, (settings, style): (&Settings, &Icon
         _ => None,
     };
     let gap = m.kit.space(SpaceRole::Xs);
-    let inner = c.icon_picker_width - 2.0 * m.kit.space(SpaceRole::Lg) - gap;
+    let pad = m.kit.space(SpaceRole::Lg);
+    let inner = c.icon_picker_width - pad - pad - gap;
     let columns = ((inner + gap) / (c.icon_picker_cell_size + gap)).floor().max(1.0);
     let cell = ((inner - gap * (columns - 1.0)) / columns).floor();
     let columns = columns as usize;
