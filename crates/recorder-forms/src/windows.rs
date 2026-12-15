@@ -670,26 +670,19 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                 && let Some(amended) = form.amended
             {
                 let amended_table = TableId::Form(amended);
-                let mut any_held = false;
-                let mut any_missing = false;
-                for s in line.stretches.iter() {
-                    if s.last <= lo || s.first > hi {
-                        continue;
-                    }
-                    if reader.run_holds(s.run, amended_table) {
-                        any_held = true;
-                    } else {
-                        any_missing = true;
-                    }
-                }
-                if any_held && any_missing {
-                    valid = false;
-                } else if any_held {
-                    if reader.log_amended(line, amended_table, (lo + 1)..=hi) {
+                let held_stretches: Vec<Stretch> = line
+                    .stretches
+                    .iter()
+                    .copied()
+                    .filter(|s| s.last > lo && s.first <= hi && reader.run_holds(s.run, amended_table))
+                    .collect();
+                if !held_stretches.is_empty() {
+                    let comp_line = Line { id: line.id, stretches: Arc::from(held_stretches), joins: Arc::new([]) };
+                    if reader.log_amended(&comp_line, amended_table, (lo + 1)..=hi) {
                         valid = false;
                     } else {
                         let mut batch = reader.batch(generation);
-                        let slot = batch.born(line, amended_table, (lo + 1)..=hi);
+                        let slot = batch.born(&comp_line, amended_table, (lo + 1)..=hi);
                         let births_am = batch.run(None).take(slot)?;
                         if births_am.stretches.iter().any(|(_, rows)| rows.start < rows.end) {
                             valid = false;
@@ -971,33 +964,41 @@ pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, f
     page_with_cursor_shallow(reader, line, generation, form, hour, ask, prev, true)
 }
 
-fn check_companion_amended(reader: &Reader, line: &Line, amended: Option<recording::FormId>, lo: i32, hi: i32) -> (bool, Option<TableId>) {
+fn check_companion_amended(
+    reader: &Reader,
+    line: &Line,
+    amended: Option<recording::FormId>,
+    lo: i32,
+    hi: i32,
+) -> (bool, Option<(Line, TableId)>, Vec<(RunId, u64)>) {
     let Some(amended) = amended else {
-        return (false, None);
+        return (false, None, Vec::new());
     };
     let table = TableId::Form(amended);
-    let mut any_held = false;
-    let mut any_missing = false;
-    for stretch in line.stretches.iter() {
-        if stretch.last <= lo || stretch.first > hi {
-            continue;
-        }
-        if reader.run_holds(stretch.run, table) {
-            any_held = true;
-        } else {
-            any_missing = true;
-        }
+    let held_stretches: Vec<Stretch> = line
+        .stretches
+        .iter()
+        .copied()
+        .filter(|s| s.last > lo && s.first <= hi && reader.run_holds(s.run, table))
+        .collect();
+    if held_stretches.is_empty() {
+        return (false, None, Vec::new());
     }
-    if any_held && any_missing {
-        (true, None)
-    } else if any_held {
-        if reader.log_amended(line, table, (lo + 1)..=hi) {
-            (true, None)
-        } else {
-            (false, Some(table))
+    let comp_line = Line { id: line.id, stretches: Arc::from(held_stretches), joins: Arc::new([]) };
+    match reader.log_amended_rows(&comp_line, table, (lo + 1)..=hi) {
+        Some(list) => {
+            let mut rows: Vec<(RunId, u64)> = list.into_iter().map(|(run, row, _)| (run, row)).collect();
+            rows.sort_unstable();
+            rows.dedup();
+            (false, Some((comp_line, table)), rows)
         }
-    } else {
-        (false, None)
+        None => {
+            if reader.log_amended(&comp_line, table, (lo + 1)..=hi) {
+                (true, None, Vec::new())
+            } else {
+                (false, Some((comp_line, table)), Vec::new())
+            }
+        }
     }
 }
 
@@ -1015,19 +1016,15 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
     {
         let index = TableId::Form(form.index);
         let exact_amended = reader.log_amended_rows(line, index, (hour + 1)..=prev.hour);
-        let (comp_am, comp_table) = check_companion_amended(reader, line, form.amended, hour, prev.hour);
-        let query_amended = if !comp_am && exact_amended.as_ref().is_some_and(Vec::is_empty) {
-            Some(comp_table)
-        } else {
-            None
-        };
-        if let Some(amended_table) = query_amended {
+        let (comp_unknown, comp_query, comp_rows) = check_companion_amended(reader, line, form.amended, hour, prev.hour);
+        let can_rewind = !comp_unknown && comp_rows.is_empty() && exact_amended.as_ref().is_some_and(Vec::is_empty);
+        if can_rewind {
             let at = at_of(reader, line, hour);
             let first_hour = line.stretches.first().map_or(hour, |stretch| stretch.first);
             let mut batch = reader.batch(generation);
             let born_slot = batch.carried(&at, form.index);
             let standing_slot = batch.standings(line, index, first_hour..=hour);
-            let amended_slot = amended_table.map(|table| batch.born(line, table, (hour + 1)..=prev.hour));
+            let amended_slot = comp_query.as_ref().map(|(comp_line, table)| batch.born(comp_line, *table, (hour + 1)..=prev.hour));
             let mut answers = batch.run(None);
             let born = answers.take(born_slot)?;
             let standings = answers.take(standing_slot)?;
@@ -1197,9 +1194,12 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
             }
             None => reader.log_amended(line, index, (prev.hour + 1)..=hour),
         };
-        let (comp_am, comp_table) = check_companion_amended(reader, line, form.amended, prev.hour, hour);
+        let (comp_unknown, comp_query, comp_amended_rows) = check_companion_amended(reader, line, form.amended, prev.hour, hour);
+        let can_patch_companion = ask.filter.is_none()
+            && form.numbering.is_none()
+            && form.named.as_ref().is_none_or(|(naming, ..)| naming.hides.is_none());
+        let comp_am = comp_unknown || (!comp_amended_rows.is_empty() && !can_patch_companion);
         let amended_in_range = idx_am || comp_am;
-        let query_amended = if !amended_in_range { comp_table } else { None };
         if !amended_in_range {
             let (births_carried, delta_standings, child_births, amended_births) = {
                 let mut batch = reader.batch(generation);
@@ -1207,7 +1207,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                 let s_births = batch.carried(&at_of(reader, line, hour), form.index);
                 let s_stand = batch.standings(line, index, (prev.hour + 1)..=hour);
                 let s_child = include_children.then(|| batch.born(line, children_table, (prev.hour + 1)..=hour));
-                let s_amended = query_amended.map(|table| batch.born(line, table, (prev.hour + 1)..=hour));
+                let s_amended = comp_query.as_ref().map(|(comp_line, table)| batch.born(comp_line, *table, (prev.hour + 1)..=hour));
                 let mut answers = batch.run(None);
                 let child_births = match s_child {
                     Some(slot) => Some(answers.take(slot)?),
@@ -1219,7 +1219,66 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                 };
                 (answers.take(s_births)?, answers.take(s_stand)?, child_births, amended_births)
             };
-            let inherited_amended = amended_births.is_some_and(|births| births.stretches.iter().any(|(_, rows)| rows.start < rows.end));
+            let born_am_count: u64 = amended_births
+                .as_ref()
+                .map_or(0, |b| b.stretches.iter().map(|(_, rows)| rows.end.saturating_sub(rows.start)).sum());
+            let mut inherited_amended = false;
+            if born_am_count > 0 || !comp_amended_rows.is_empty() {
+                if can_patch_companion
+                    && let Some((_, comp_table)) = comp_query.as_ref()
+                {
+                    let mut ranges_to_read: Vec<(usize, Range<u64>)> = Vec::new();
+                    if let Some(births) = &amended_births {
+                        for (stretch, rows) in &births.stretches {
+                            if rows.start < rows.end
+                                && let Some(s_idx) = line.stretches.iter().position(|held| held == stretch)
+                            {
+                                ranges_to_read.push((s_idx, rows.clone()));
+                            }
+                        }
+                    }
+                    let mut single_rows: Vec<(usize, u64)> = Vec::with_capacity(comp_amended_rows.len());
+                    for &(am_run, am_row) in &comp_amended_rows {
+                        if let Some(s_idx) = line.stretches.iter().position(|s| s.run == am_run && s.last > prev.hour && s.first <= hour) {
+                            single_rows.push((s_idx, am_row));
+                        }
+                    }
+                    single_rows.sort_unstable();
+                    single_rows.dedup();
+                    for (s_idx, am_row) in single_rows {
+                        match ranges_to_read.last_mut() {
+                            Some((last_s, last_r)) if *last_s == s_idx && last_r.end == am_row => {
+                                last_r.end = am_row + 1;
+                            }
+                            _ => ranges_to_read.push((s_idx, am_row..am_row + 1)),
+                        }
+                    }
+                    if !ranges_to_read.is_empty() {
+                        let at = at_of(reader, line, hour);
+                        let mut batch = reader.batch(generation);
+                        let slots: Vec<_> = ranges_to_read
+                            .iter()
+                            .map(|(s_idx, range)| batch.line_log_fields(&at, *comp_table, *s_idx, range.clone(), &[]))
+                            .collect();
+                        let mut answers = batch.run(None);
+                        let mut seen_patch: std::collections::HashSet<(RunId, u64)> = patch_rows.iter().copied().collect();
+                        for slot in slots {
+                            let held = answers.take(slot)?;
+                            for row in &held.rows {
+                                let origin_run = RunId((row.key >> 64) as u32);
+                                let origin_row = row.key as u64;
+                                if prev.births.iter().any(|(s, r)| s.run == origin_run && r.contains(&origin_row))
+                                    && seen_patch.insert((origin_run, origin_row))
+                                {
+                                    patch_rows.push((origin_run, origin_row));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    inherited_amended = true;
+                }
+            }
             if !inherited_amended {
                 let recording::Carried::Log { rows: births } = births_carried.body else { return Err(damaged(form.name, "a log form read back as a table")) };
                 let new_gaps = dark_runs(form.name, &delta_standings, &reader.loads(line))?;
@@ -1318,43 +1377,81 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                     let tally = numbered(reader, line, generation, form, hour, &births, prev.tally.as_ref(), false, &mut found)?;
                     if !patch_rows.is_empty() && !found.is_empty() {
                         let mut to_refresh: Vec<(usize, usize, u64)> = Vec::new();
-                        for &(run, row_id) in &patch_rows {
-                            if let Some(pos) = found.iter().position(|&(_, r, rid, _)| r == run && rid == row_id)
-                                && let Some(stretch_idx) = births
-                                    .iter()
-                                    .find(|(s, rows)| s.run == run && rows.contains(&row_id))
-                                    .and_then(|(s, _)| line.stretches.iter().position(|held| held == s))
-                            {
-                                to_refresh.push((pos, stretch_idx, row_id));
+                        if patch_rows.len() > 8 {
+                            let mut by_key: HashMap<(RunId, u64), usize, crate::chain::FastHash> =
+                                HashMap::with_capacity_and_hasher(found.len(), crate::chain::FastHash);
+                            for (pos, &(_, r, rid, _)) in found.iter().enumerate() {
+                                by_key.insert((r, rid), pos);
+                            }
+                            for &(run, row_id) in &patch_rows {
+                                if let Some(&pos) = by_key.get(&(run, row_id))
+                                    && let Some(stretch_idx) = births
+                                        .iter()
+                                        .find(|(s, rows)| s.run == run && rows.contains(&row_id))
+                                        .and_then(|(s, _)| line.stretches.iter().position(|held| held == s))
+                                {
+                                    to_refresh.push((pos, stretch_idx, row_id));
+                                }
+                            }
+                        } else {
+                            for &(run, row_id) in &patch_rows {
+                                if let Some(pos) = found.iter().position(|&(_, r, rid, _)| r == run && rid == row_id)
+                                    && let Some(stretch_idx) = births
+                                        .iter()
+                                        .find(|(s, rows)| s.run == run && rows.contains(&row_id))
+                                        .and_then(|(s, _)| line.stretches.iter().position(|held| held == s))
+                                {
+                                    to_refresh.push((pos, stretch_idx, row_id));
+                                }
                             }
                         }
                         if !to_refresh.is_empty() {
+                            to_refresh.sort_unstable_by_key(|&(_, stretch_idx, row_id)| (stretch_idx, row_id));
+                            let mut coalesced: Vec<(usize, Range<u64>, Vec<(usize, u64)>)> = Vec::new();
+                            for &(pos, stretch_idx, row_id) in &to_refresh {
+                                match coalesced.last_mut() {
+                                    Some((last_s, last_r, items)) if *last_s == stretch_idx && last_r.end == row_id => {
+                                        last_r.end = row_id + 1;
+                                        items.push((pos, row_id));
+                                    }
+                                    _ => coalesced.push((stretch_idx, row_id..row_id + 1, vec![(pos, row_id)])),
+                                }
+                            }
                             let refreshed: Vec<LogAt> = {
+                                let at = at_of(reader, line, hour);
                                 let mut batch = reader.batch(generation);
-                                let slots: Vec<_> = to_refresh
+                                let slots: Vec<_> = coalesced
                                     .iter()
-                                    .map(|&(_, stretch_idx, row_id)| batch.line_log(&at_of(reader, line, hour), index, stretch_idx, row_id..row_id + 1))
+                                    .map(|(stretch_idx, range, _)| batch.line_log(&at, index, *stretch_idx, range.clone()))
                                     .collect();
                                 let mut answers = batch.run(None);
                                 slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
                             };
-                            let mut refreshed_entries: Vec<(u64, RunId, u64, Occurrence)> = Vec::with_capacity(to_refresh.len());
-                            for (&(pos, _, _), held) in to_refresh.iter().zip(&refreshed) {
-                                let Some((row, cells)) = held.row(0) else { continue };
-                                let mut occurrence = form.occurrence(row, cells, hour, include_children)?;
-                                if let Some(numbering) = &form.numbering
-                                    && let Some(prev_num) = found[pos].3.cells.get(numbering.at)
-                                    && let Some(slot) = occurrence.cells.get_mut(numbering.at)
-                                {
-                                    *slot = prev_num.clone();
+                            let mut refreshed_entries: Vec<(usize, (u64, RunId, u64, Occurrence))> = Vec::with_capacity(to_refresh.len());
+                            let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
+                            for ((_, _, items), held) in coalesced.iter().zip(&refreshed) {
+                                for (local_idx, &(pos, _)) in items.iter().enumerate() {
+                                    let Some((row, cells)) = held.row(local_idx) else { continue };
+                                    let mut occurrence = form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?;
+                                    if let Some(numbering) = &form.numbering
+                                        && let Some(prev_num) = found[pos].3.cells.get(numbering.at)
+                                        && let Some(slot) = occurrence.cells.get_mut(numbering.at)
+                                    {
+                                        *slot = prev_num.clone();
+                                    }
+                                    refreshed_entries.push((pos, (found[pos].0, found[pos].1, found[pos].2, occurrence)));
                                 }
-                                refreshed_entries.push((found[pos].0, found[pos].1, found[pos].2, occurrence));
                             }
                             if include_children && !refreshed_entries.is_empty() {
-                                children(reader, line, generation, form, hour, &mut refreshed_entries)?;
-                            }
-                            for ((pos, _, _), entry) in to_refresh.into_iter().zip(refreshed_entries) {
-                                found[pos] = entry;
+                                let mut just_entries: Vec<(u64, RunId, u64, Occurrence)> = refreshed_entries.iter().map(|(_, e)| e.clone()).collect();
+                                children(reader, line, generation, form, hour, &mut just_entries)?;
+                                for ((pos, _), entry) in refreshed_entries.into_iter().zip(just_entries) {
+                                    found[pos] = entry;
+                                }
+                            } else {
+                                for (pos, entry) in refreshed_entries {
+                                    found[pos] = entry;
+                                }
                             }
                         }
                     }

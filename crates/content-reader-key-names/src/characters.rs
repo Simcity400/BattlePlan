@@ -1139,36 +1139,157 @@ fn merge<K: Ord + Clone, R: PartialEq>(
     }
 }
 
+fn scan_character_tokens_fast(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut found = Vec::new();
+    let len = bytes.len();
+    let mut i = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
+    let mut depth = 0u32;
+    let mut in_characters = false;
+    let mut pending_characters = false;
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+            if depth == 1 && pending_characters {
+                in_characters = true;
+                pending_characters = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            if depth == 1 {
+                in_characters = false;
+            }
+            depth = depth.saturating_sub(1);
+            pending_characters = false;
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            let start = i + 1;
+            i = start;
+            let mut has_escape = false;
+            while i < len && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    has_escape = true;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            let raw = &bytes[start..i];
+            if i < len {
+                i += 1;
+            }
+            if depth == 1 && in_characters {
+                if has_escape {
+                    return None;
+                }
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'=' {
+                    found.push(parser::c_string(raw).to_ascii_lowercase());
+                    i = j + 1;
+                }
+            }
+            continue;
+        }
+        if depth >= 2 {
+            // Inside a character body: fast-forward to next structural/comment/quote byte.
+            i += 1;
+            while i < len && !matches!(bytes[i], b'{' | b'}' | b'#' | b'"') {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'@' && depth == 1 && in_characters {
+            // Fall back to full parser if scripted variables appear inside `characters = { ... }`.
+            return None;
+        }
+        if b == b'=' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'{' | b'}' | b'#' | b'"' | b'=') {
+            i += 1;
+        }
+        let token = &bytes[start..i];
+        if depth == 0 {
+            if token.eq_ignore_ascii_case(b"characters") {
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'=' {
+                    pending_characters = true;
+                    i = j + 1;
+                }
+            } else {
+                pending_characters = false;
+            }
+        } else if depth == 1 && in_characters {
+            let mut j = i;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < len && bytes[j] == b'=' {
+                found.push(parser::c_string(token).to_ascii_lowercase());
+                i = j + 1;
+            }
+        }
+    }
+    Some(found)
+}
+
+fn scan_character_tokens(bytes: &[u8]) -> Vec<Vec<u8>> {
+    if let Some(found) = scan_character_tokens_fast(bytes) {
+        return found;
+    }
+    let read = native::read(
+        bytes,
+        native::Mode::SkipMark,
+        native::Top::File(false),
+        None,
+        &mut |table, field| match table {
+            true => Shape::SkipIfOpen,
+            false if field.keyword_is("characters") => Shape::Object(true),
+            false => Shape::Skip,
+        },
+    );
+    let mut found = Vec::new();
+    for table in read
+        .items
+        .iter()
+        .filter(|item| item.keyword_is("characters"))
+    {
+        found.extend(table.value.items().unwrap_or_default().iter().map(|item| {
+            parser::c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase()
+        }));
+    }
+    found
+}
+
 pub fn tokens(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
     let paths = paths(layers)?;
-    let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
-        content_reader_layers::parallel::map(&paths, |path| {
-            let read = native::read(
-                &path.read(layers)?,
-                native::Mode::SkipMark,
-                native::Top::File(false),
-                None,
-                &mut |table, field| match table {
-                    true => Shape::SkipIfOpen,
-                    false if field.keyword_is("characters") => Shape::Object(true),
-                    false => Shape::Skip,
-                },
-            );
-            let mut found = Vec::new();
-            for table in read
-                .items
-                .iter()
-                .filter(|item| item.keyword_is("characters"))
-            {
-                found.extend(table.value.items().unwrap_or_default().iter().map(|item| {
-                    parser::c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase()
-                }));
-            }
-            Ok(found)
-        });
+    let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let per_file = layers.scan_paths(&raw_paths, scan_character_tokens)?;
     let mut tokens = BTreeSet::new();
     for found in per_file {
-        tokens.extend(found?);
+        tokens.extend(found);
     }
     Ok(tokens)
 }

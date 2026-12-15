@@ -652,6 +652,18 @@ impl OnDemand {
     }
 
     fn index_at(&self, index: usize) -> Option<Arc<OnDemandFile>> {
+        self.index_at_with_prefetched(index, None, true)
+    }
+
+    fn index_at_with_prefetched(
+        &self,
+        index: usize,
+        prefetched: Option<(
+            content_reader_layers::content::Bytes,
+            content_reader_layers::disk_cache::Witnesses,
+        )>,
+        release_after: bool,
+    ) -> Option<Arc<OnDemandFile>> {
         {
             let guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(file) = guard.get(index).and_then(Option::as_ref) {
@@ -676,28 +688,30 @@ impl OnDemand {
             }
             return Some(built);
         }
-        let (indexed_opt, witnesses) = self.layers.witnessed(|layers| {
-            let bytes = path.read(layers).ok()?;
-            let indexed = if let Some(fast) = index_file_parallel_opt(&bytes, self.tables.clone(), || self.trigger_names()) {
-                fast
-            } else {
-                content_reader_script::scope_tables(self.tables.clone(), || {
-                    let (first, needs_names) = index_file_opt(&bytes, None);
-                    if needs_names {
-                        if let Some(names) = self.trigger_names() {
-                            index_file(&bytes, &names)
-                        } else {
-                            first
-                        }
+        let (bytes, witnesses) = match prefetched {
+            Some(pair) => pair,
+            None => {
+                let (bytes_opt, witnesses) = self.layers.witnessed(|layers| path.read(layers).ok());
+                (bytes_opt?, witnesses)
+            }
+        };
+        let indexed = if let Some(fast) = index_file_parallel_opt(&bytes, self.tables.clone(), || self.trigger_names()) {
+            fast
+        } else {
+            content_reader_script::scope_tables(self.tables.clone(), || {
+                let (first, needs_names) = index_file_opt(&bytes, None);
+                if needs_names {
+                    if let Some(names) = self.trigger_names() {
+                        index_file(&bytes, &names)
                     } else {
                         first
                     }
-                })
-            };
-            Some(indexed)
-        });
-        let indexed = indexed_opt?;
-        if !self.layers.is_loading() {
+                } else {
+                    first
+                }
+            })
+        };
+        if release_after && !self.layers.is_loading() {
             self.layers.release_caches();
         }
         let built = Arc::new(match indexed {
@@ -787,38 +801,74 @@ impl OnDemand {
             const SCAN_BATCH: usize = 8;
             let mut floor = 0usize;
             let mut scan_hi = idx + 1;
+            let mut prefetched_map: HashMap<
+                usize,
+                (
+                    content_reader_layers::content::Bytes,
+                    content_reader_layers::disk_cache::Witnesses,
+                ),
+            > = HashMap::new();
             while scan_hi > 0 {
                 let scan_lo = scan_hi.saturating_sub(SCAN_BATCH);
                 let batch_indices: Vec<usize> = (scan_lo..scan_hi).collect();
-                let hits: Vec<bool> = content_reader_layers::parallel::map(&batch_indices, |&i| {
+                let results: Vec<(
+                    bool,
+                    Option<(
+                        content_reader_layers::content::Bytes,
+                        content_reader_layers::disk_cache::Witnesses,
+                    )>,
+                )> = content_reader_layers::parallel::map(&batch_indices, |&i| {
                     if let Some(f) = self.load_cached_index(i) {
-                        return f.contains(name);
+                        return (f.contains(name), None);
                     }
                     let Some(path) = self.paths.get(i) else {
-                        return false;
+                        return (false, None);
                     };
-                    let Ok(bytes) = path.read(&self.layers) else {
-                        return false;
+                    let (bytes_opt, witnesses) = self.layers.witnessed(|layers| path.read(layers).ok());
+                    let Some(bytes) = bytes_opt else {
+                        return (false, None);
                     };
-                    contains_bytes(&bytes, name)
+                    let hit = contains_bytes(&bytes, name);
+                    (hit, Some((bytes, witnesses)))
                 });
-                if let Some(pos) = hits.iter().rposition(|&h| h) {
+                let hit_pos = results.iter().rposition(|(h, _)| *h);
+                let keep_from = hit_pos.unwrap_or(0);
+                for (offset, (_, pre)) in results.into_iter().enumerate() {
+                    if offset >= keep_from
+                        && let Some(pair) = pre
+                    {
+                        prefetched_map.insert(scan_lo + offset, pair);
+                    }
+                }
+                if let Some(pos) = hit_pos {
                     floor = scan_lo + pos;
                     break;
                 }
                 scan_hi = scan_lo;
             }
             let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
-            let to_index: Vec<usize> = {
+            let to_index: Vec<(
+                usize,
+                Option<(
+                    content_reader_layers::content::Bytes,
+                    content_reader_layers::disk_cache::Witnesses,
+                )>,
+            )> = {
                 let guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
                 (floor..=idx)
                     .filter(|&i| guard.get(i).is_some_and(Option::is_none))
+                    .map(|i| (i, prefetched_map.remove(&i)))
                     .collect()
             };
+            drop(prefetched_map);
+            let to_index_len = to_index.len();
             if !to_index.is_empty() {
-                let _ = content_reader_layers::parallel::map(&to_index, |&i| {
-                    let _ = self.index_at(i);
+                let _ = content_reader_layers::parallel::map(&to_index, |(i, pre)| {
+                    let _ = self.index_at_with_prefetched(*i, pre.clone(), false);
                 });
+                if !self.layers.is_loading() {
+                    self.layers.release_caches();
+                }
             }
             if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
                 let total = t0.elapsed().as_secs_f64() * 1000.0;
@@ -830,7 +880,7 @@ impl OnDemand {
                         t1.elapsed().as_secs_f64() * 1000.0,
                         floor,
                         idx,
-                        to_index.len(),
+                        to_index_len,
                         String::from_utf8_lossy(name),
                     );
                 }

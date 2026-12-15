@@ -790,6 +790,86 @@ fn resolve(buildings: &mut Buildings) {
         .collect();
 }
 
+pub fn read_factory_flags(layers: &ResolvedLayers) -> io::Result<Option<Vec<(String, FactoryFlags)>>> {
+    let cached = layers.product("building factory flags", 2, &[], |layers| {
+        layers.cached_content("key-names", "building_factory_flags", 2, |layers| {
+            if !layers.paths()?.any(is_building_file) {
+                return Err(invalid("no common/buildings file declares any building"));
+            }
+            let paths = content_reader_layers::script_files::database_paths(layers, BUILDINGS)?;
+            let mut order: Vec<String> = Vec::new();
+            let mut flags_map: BTreeMap<String, FactoryFlags> = BTreeMap::new();
+            let mut ambiguous: BTreeSet<String> = BTreeSet::new();
+            for path in paths {
+                let input = path.read(layers)?;
+                let document = native::read(
+                    &input,
+                    native::Mode::SkipMark,
+                    native::Top::File(0u8),
+                    None,
+                    &mut |node, field| match (node, field.keyword().as_deref()) {
+                        (0, Some(b"buildings")) => Shape::Object(1),
+                        (1, _) => Shape::Object(2),
+                        (
+                            2,
+                            Some(
+                                b"military_production"
+                                | b"naval_production"
+                                | b"general_production"
+                                | b"rocket_production",
+                            ),
+                        ) => Shape::One,
+                        _ => Shape::Skip,
+                    },
+                );
+                if !document.misreads.is_empty() {
+                    return Ok(None);
+                }
+                for block in document.items.iter().filter(|item| item.keyword_is("buildings")) {
+                    let Some(entries) = block.value.items() else { continue };
+                    for entry in entries {
+                        let name = key_str(entry, "building name")
+                            .map_err(|error| invalid(format!("{path}: {error}")))?
+                            .to_owned();
+                        let mut flags = FactoryFlags::default();
+                        if let Some(fields) = entry.value.items() {
+                            for field in fields {
+                                let bytes = field.value.scalar().unwrap_or_default();
+                                if bytes.starts_with(b"@") {
+                                    return Ok(None);
+                                }
+                                match field.keyword().map(|k| k.folded()).as_deref() {
+                                    Some(b"military_production") => integer(bytes, &mut flags.military_production),
+                                    Some(b"naval_production") => integer(bytes, &mut flags.naval_production),
+                                    Some(b"general_production") => integer(bytes, &mut flags.general_production),
+                                    Some(b"rocket_production") => integer(bytes, &mut flags.rocket_production),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if !flags_map.contains_key(&name) {
+                            order.push(name.clone());
+                        }
+                        if flags_map.insert(name.clone(), flags).is_some_and(|earlier| earlier != flags) {
+                            ambiguous.insert(name);
+                        }
+                    }
+                }
+            }
+            let out: Vec<(String, FactoryFlags)> = order
+                .into_iter()
+                .filter(|token| !ambiguous.contains(token))
+                .filter_map(|token| {
+                    let flags = *flags_map.get(&token)?;
+                    (flags.military() || flags.naval() || flags.civilian()).then_some((token, flags))
+                })
+                .collect();
+            Ok(Some(out))
+        })
+    })?;
+    Ok((*cached).clone())
+}
+
 pub fn read(layers: &ResolvedLayers) -> io::Result<Buildings> {
     let direct = layers.product("building types direct", 1, &[], |layers| {
         layers.cached_content("key-names", "buildings_direct", 1, |layers| {

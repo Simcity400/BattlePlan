@@ -532,6 +532,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn sprite_declared(&self, name: &str) -> Result<bool, String> {
+        self.sprite(name).map(|found| found.is_some())
+    }
+
     fn ideology(&self, _token: &str) -> Result<Option<Ideology>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -952,6 +956,10 @@ impl Definitions {
 
     pub fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
         self.source()?.sprite(name)
+    }
+
+    pub fn sprite_declared(&self, name: &str) -> Result<bool, String> {
+        self.source()?.sprite_declared(name)
     }
 
     pub fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {

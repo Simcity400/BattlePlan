@@ -386,8 +386,8 @@ impl EquipmentDesigns {
         orgs: &In<'_>,
         links: &In<'_>,
         speed_index: &Result<u32, String>,
-        equip_cache: &mut HashMap<u32, TextValue>,
-        org_cache: &mut HashMap<u64, (TextValue, Option<Art>, bool)>,
+        equip_cache: &mut HashMap<u32, TextValue, KeyHash>,
+        org_cache: &mut HashMap<u64, (TextValue, Option<Art>, bool), KeyHash>,
         country_slot: u32,
         variant: u64,
         slot_row: u32,
@@ -476,21 +476,26 @@ impl EquipmentDesigns {
             }
         }
         let speed_index = self.speed_index();
-        let mut equip_cache: HashMap<u32, TextValue> = HashMap::new();
-        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool)> = HashMap::new();
-        let mut ordered: Vec<(u32, u64, u32)> = Vec::new();
+        let mut equip_cache: HashMap<u32, TextValue, KeyHash> = HashMap::with_hasher(KeyHash);
+        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool), KeyHash> = HashMap::with_hasher(KeyHash);
+        let mut creator_slots: HashMap<u32, Result<u32, ()>, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
+        let def_rows = definitions.rows();
+        let mut ordered: Vec<(u32, u64, u32)> = Vec::with_capacity(def_rows.len());
         self.variant_owner.clear();
         self.unplaced.clear();
         self.scripted_variants.clear();
-        for (slot_row, key) in definitions.rows() {
+        for (slot_row, key) in def_rows {
             let variant = key as u64;
             let creator = definitions.number(self.creator_col, slot_row).unwrap_or(0) as u32;
             if creator == 0 {
                 continue;
             }
-            let Ok(country_slot) = self.designs.slot(at, creator) else {
-                self.unplaced.insert(variant);
-                continue;
+            let country_slot = match *creator_slots.entry(creator).or_insert_with(|| self.designs.slot(at, creator).map_err(|_| ())) {
+                Ok(slot) => slot,
+                Err(()) => {
+                    self.unplaced.insert(variant);
+                    continue;
+                }
             };
             if holders.country(country_slot).is_none() {
                 self.unplaced.insert(variant);
@@ -753,8 +758,8 @@ impl EquipmentDesigns {
         let stats = at.input(STATS);
         let (orgs, links) = (at.input(ORGS), at.input(LINKS));
         let speed_index = self.speed_index();
-        let mut equip_cache: HashMap<u32, TextValue> = HashMap::new();
-        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool)> = HashMap::new();
+        let mut equip_cache: HashMap<u32, TextValue, KeyHash> = HashMap::default();
+        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool), KeyHash> = HashMap::default();
         for &variant in dirty {
             self.unplaced.remove(&variant);
             let placed = definitions.find(u128::from(variant)).and_then(|slot_row| {

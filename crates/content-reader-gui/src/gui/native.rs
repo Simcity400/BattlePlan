@@ -1802,6 +1802,7 @@ fn contains_ascii_icase(haystack: &[u8], needle: &[u8]) -> bool {
     false
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct GuiWindowIndex {
     paths: Vec<Vec<u8>>,
     by_name: std::collections::HashMap<Vec<u8>, Vec<u32>>,
@@ -1858,6 +1859,9 @@ fn collect_gui_window_names(bytes: &[u8]) -> Vec<Vec<u8>> {
             let start = i;
             while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
+            }
+            if !matches!(b, b'c' | b'C' | b'w' | b'W' | b'n' | b'N') {
+                continue;
             }
             let ident = &bytes[start..i];
             if ident.eq_ignore_ascii_case(b"containerWindowType") || ident.eq_ignore_ascii_case(b"windowType") {
@@ -1919,26 +1923,32 @@ fn collect_gui_window_names(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWindowIndex>> {
-    layers.retained_recorded_product("gui window index", 2, &[], |layers| {
-        let listed = layers.listed_layer_paths(b"interface/")?;
-        let paths: Vec<Vec<u8>> = content_reader_defines::defines::load_order_paths(
-            b"interface/",
-            b".gui",
-            listed.iter().map(Vec::as_slice),
-        )
-        .into_iter()
-        .filter(|path| path != LOAD_SCREEN.as_bytes())
-        .collect();
-        let per_file: Vec<Vec<Vec<u8>>> = layers.scan_paths(&paths, collect_gui_window_names)?;
-        let mut by_name: std::collections::HashMap<Vec<u8>, Vec<u32>> =
-            std::collections::HashMap::with_capacity(512);
-        for (idx, names) in per_file.into_iter().enumerate() {
-            let idx = idx as u32;
-            for name in names {
-                by_name.entry(name).or_default().push(idx);
+    layers.retained_recorded_product("gui window index", 3, &[], |layers| {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("gui_window_index/v3");
+        hasher.update_fixed(&layers.context_digest());
+        let key = hasher.finish();
+        layers.cached_serde("gui", "window_index", 3, key, |layers| {
+            let listed = layers.listed_layer_paths(b"interface/")?;
+            let paths: Vec<Vec<u8>> = content_reader_defines::defines::load_order_paths(
+                b"interface/",
+                b".gui",
+                listed.iter().map(Vec::as_slice),
+            )
+            .into_iter()
+            .filter(|path| path != LOAD_SCREEN.as_bytes())
+            .collect();
+            let per_file: Vec<Vec<Vec<u8>>> = layers.scan_paths(&paths, collect_gui_window_names)?;
+            let mut by_name: std::collections::HashMap<Vec<u8>, Vec<u32>> =
+                std::collections::HashMap::with_capacity(512);
+            for (idx, names) in per_file.into_iter().enumerate() {
+                let idx = idx as u32;
+                for name in names {
+                    by_name.entry(name).or_default().push(idx);
+                }
             }
-        }
-        Ok(GuiWindowIndex { paths, by_name })
+            Ok(GuiWindowIndex { paths, by_name })
+        })
     })
 }
 

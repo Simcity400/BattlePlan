@@ -72,6 +72,25 @@ struct ParsedGfxFile {
 }
 
 impl ParsedGfxFile {
+    fn declared(&self, name: &str) -> Option<Result<(), String>> {
+        let target = name.as_bytes();
+        let idx = self
+            .entries
+            .binary_search_by(|e| {
+                let start = e.name_off as usize;
+                let end = start + e.name_len as usize;
+                self.blob[start..end].cmp(target)
+            })
+            .ok()?;
+        let e = self.entries[idx];
+        if e.is_err {
+            let val = &self.blob[e.val_off as usize..(e.val_off + e.val_len) as usize];
+            let why = std::str::from_utf8(val).ok()?.to_owned();
+            return Some(Err(why));
+        }
+        Some(Ok(()))
+    }
+
     fn get(&self, name: &str) -> Option<Result<SpriteType, String>> {
         let target = name.as_bytes();
         let idx = self
@@ -468,6 +487,26 @@ impl LazyInner {
             _ => None,
         }
     }
+
+    fn declared(&self, name: &str) -> Result<bool, String> {
+        let Some(index) = self.find(name) else {
+            return Ok(false);
+        };
+        let e = self.entries[index];
+        let f_start = e.files_off as usize;
+        let f_end = f_start + e.files_len as usize;
+        let files = &self.file_indices[f_start..f_end];
+        for &file_u16 in files.iter().rev() {
+            let parsed = self.parse_file(file_u16 as usize)?;
+            if let Some(res) = parsed.declared(name) {
+                return match res {
+                    Ok(()) => Ok(true),
+                    Err(reason) => Err(format!("sprite {name} is refused: {reason}")),
+                };
+            }
+        }
+        Ok(false)
+    }
 }
 
 fn encode_lazy_index(inner: &LazyInner) -> Option<Vec<u8>> {
@@ -498,18 +537,20 @@ fn decode_lazy_index(bytes: &[u8], expected_order_len: usize) -> Option<(Box<[u8
     let text_len = usize::try_from(input.u64().ok()?).ok()?;
     let text = input.take(text_len).ok()?.to_vec().into_boxed_slice();
     let entry_count = usize::try_from(input.u64().ok()?).ok()?;
+    let raw_entries = input.take(entry_count.checked_mul(14)?).ok()?;
     let mut entries = Vec::with_capacity(entry_count);
-    for _ in 0..entry_count {
-        let name_off = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
-        let name_len = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
-        let files_off = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
-        let files_len = u16::from_le_bytes(input.take(2).ok()?.try_into().ok()?);
+    for chunk in raw_entries.chunks_exact(14) {
+        let name_off = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let name_len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        let files_off = u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+        let files_len = u16::from_le_bytes([chunk[12], chunk[13]]);
         entries.push(LazyEntry { name_off, name_len, files_off, files_len });
     }
     let fi_count = usize::try_from(input.u64().ok()?).ok()?;
+    let raw_fi = input.take(fi_count.checked_mul(2)?).ok()?;
     let mut file_indices = Vec::with_capacity(fi_count);
-    for _ in 0..fi_count {
-        file_indices.push(u16::from_le_bytes(input.take(2).ok()?.try_into().ok()?));
+    for chunk in raw_fi.chunks_exact(2) {
+        file_indices.push(u16::from_le_bytes([chunk[0], chunk[1]]));
     }
     if input.at() != bytes.len() {
         return None;
@@ -1101,6 +1142,13 @@ impl SpriteSet {
             Some(Err(why)) => Err(format!("sprite {name} is unavailable: {why}")),
             None => Ok(None),
         }
+    }
+
+    pub fn declared(&self, name: &str) -> Result<bool, String> {
+        if let Declared::Lazy(lazy) = &self.sprites {
+            return lazy.0.declared(name);
+        }
+        self.find(name).map(|found| found.is_some())
     }
 
     pub fn refusal(&self, name: &str) -> Option<String> {

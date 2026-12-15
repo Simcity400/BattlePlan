@@ -836,16 +836,15 @@ impl IconContent {
 
     fn sprite(&self, name: &str) -> Result<Option<Icon>, String> {
         if let Some(catalogue) = &self.catalogue {
-            if let Some(reason) = catalogue.sprites.refusal(name) {
-                return Err(reason);
-            }
-            return Ok(matches!(catalogue.sprites.find(name), Ok(Some(_)))
-                .then(|| Icon::Sprite(name.to_owned())));
+            return catalogue
+                .sprites
+                .declared(name)
+                .map(|found| found.then(|| Icon::Sprite(name.to_owned())));
         }
         if let Some(base) = &self.base_definitions {
             return base
-                .sprite(name)
-                .map(|found| found.map(|_| Icon::Sprite(name.to_owned())));
+                .sprite_declared(name)
+                .map(|found| found.then(|| Icon::Sprite(name.to_owned())));
         }
         if let Some(reason) = self.refused_sprites.get(name) {
             return Err(format!("sprite {name} is refused: {reason}"));

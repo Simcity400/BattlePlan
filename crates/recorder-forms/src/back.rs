@@ -1935,6 +1935,12 @@ impl FormedRead {
                     let guard = shard.read();
                     for (idx, (_, _, _, _, raw_name_key)) in ordered.iter().enumerate() {
                         if let Some(raw) = raw_name_key.as_deref()
+                            && !(ctx.cache_mode == RawCacheMode::LeaderCareer
+                                && raw.len() >= 4
+                                && raw[0] == 5
+                                && raw[1] < 128
+                                && raw[2] == 0
+                                && raw[3] == 0)
                             && seen.insert(raw)
                             && guard.get(raw).is_none()
                         {
@@ -1967,13 +1973,11 @@ impl FormedRead {
                 }
             }
             let chunk_size = ordered.len().div_ceil(12).max(32);
-            let mut chunks: Vec<Vec<FormKeyRowRaw>> = Vec::with_capacity(ordered.len().div_ceil(chunk_size));
-            let mut rest = ordered;
-            while !rest.is_empty() {
-                let take = rest.len().min(chunk_size);
-                let tail = rest.split_off(take);
-                chunks.push(rest);
-                rest = tail;
+            let n_chunks = ordered.len().div_ceil(chunk_size);
+            let mut chunks: Vec<Vec<FormKeyRowRaw>> = Vec::with_capacity(n_chunks);
+            let mut iter = ordered.into_iter();
+            for _ in 0..n_chunks {
+                chunks.push(iter.by_ref().take(chunk_size).collect());
             }
             if has_finish {
                 let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {

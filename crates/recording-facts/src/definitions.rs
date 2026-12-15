@@ -406,6 +406,20 @@ impl Decoded {
 
     pub fn factory_buildings(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::FactoryBuilding>, String> {
         loaded(from, &self.factory_buildings, || {
+            if self.buildings.get().is_none()
+                && let Ok(layers) = from.layers()
+                && let Ok(Some(flags)) = content_reader_key_names::buildings::read_factory_flags(&layers)
+            {
+                return Ok(flags
+                    .into_iter()
+                    .map(|(token, flags)| dataset::definitions::FactoryBuilding {
+                        name_key: token,
+                        military_production: flags.military(),
+                        naval_production: flags.naval(),
+                        general_production: flags.civilian(),
+                    })
+                    .collect());
+            }
             let buildings = self.buildings(from)?;
             Ok(buildings
                 .declaration_order
@@ -445,9 +459,9 @@ impl Decoded {
         match presentation {
             Ok(Some(pres)) if !pres.icon.is_empty() => {
                 let sprite = text_of(&pres.icon, "Doctrine sprite")?;
-                match self.sprites(from)?.find(&sprite)? {
-                    Some(_) => Ok(Some(sprite)),
-                    None => Err(format!("doctrine {token}: sprite {sprite} is not declared in the recording's content")),
+                match self.sprites(from)?.declared(&sprite)? {
+                    true => Ok(Some(sprite)),
+                    false => Err(format!("doctrine {token}: sprite {sprite} is not declared in the recording's content")),
                 }
             }
             Ok(_) => Ok(None),
@@ -492,7 +506,7 @@ impl Decoded {
 
     pub fn technology_icon(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
         let sprite_name = format!("GFX_{token}_medium");
-        self.sprites(from).and_then(|sprites| sprites.find(&sprite_name)).map(|found| found.map(|_| sprite_name))
+        self.sprites(from).and_then(|sprites| sprites.declared(&sprite_name)).map(|found| found.then_some(sprite_name))
     }
 
     pub fn technology_details(&self, from: &dyn Holder, token: &str, database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
@@ -798,12 +812,12 @@ impl Decoded {
                 let mut found = None;
                 let mut sprite_err = None;
                 for name in def.button_sprite_overrides(token, tag) {
-                    match sprites.find(&name) {
-                        Ok(Some(_)) => {
+                    match sprites.declared(&name) {
+                        Ok(true) => {
                             found = Some(name);
                             break;
                         }
-                        Ok(None) => {}
+                        Ok(false) => {}
                         Err(why) => {
                             sprite_err = Some(why);
                             break;
@@ -818,9 +832,9 @@ impl Decoded {
                     match &def.icon {
                         StaticIcon::Chosen(chosen) => {
                             let candidate = chosen.as_deref().unwrap_or(content_reader_focus::focus::UNKNOWN_ICON);
-                            match sprites.find(candidate) {
-                                Ok(Some(_)) => Ok(Some(candidate.to_owned())),
-                                Ok(None) => Err(format!("focus {token}: sprite {candidate} is not declared in the recording's content")),
+                            match sprites.declared(candidate) {
+                                Ok(true) => Ok(Some(candidate.to_owned())),
+                                Ok(false) => Err(format!("focus {token}: sprite {candidate} is not declared in the recording's content")),
                                 Err(why) => Err(why),
                             }
                         }
@@ -843,7 +857,7 @@ impl Decoded {
         let sprites = self.sprites(from)?;
         if let Some(idea) = idea {
             for name in idea.sprite_candidates(tag) {
-                if sprites.find(&name)?.is_some() {
+                if sprites.declared(&name)? {
                     return Ok(Some(IconAsset::Sprite(name)));
                 }
             }
@@ -862,7 +876,7 @@ impl Decoded {
             }
         }
         let fallback = format!("GFX_idea_{token}");
-        Ok(sprites.find(&fallback)?.map(|_| IconAsset::Sprite(fallback)))
+        Ok(sprites.declared(&fallback)?.then_some(IconAsset::Sprite(fallback)))
     }
 
     pub fn idea_description_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
@@ -971,9 +985,9 @@ impl Decoded {
             Err(why) => Err(why),
             Ok(sprites) => {
                 if let Some(custom) = definition.icon.as_deref().filter(|s| !s.is_empty()) {
-                    match sprites.find(custom) {
-                        Ok(Some(_)) => Ok(Some(custom.to_owned())),
-                        Ok(None) => Err(format!("project {token}: sprite {custom} is not declared in the recording's content")),
+                    match sprites.declared(custom) {
+                        Ok(true) => Ok(Some(custom.to_owned())),
+                        Ok(false) => Err(format!("project {token}: sprite {custom} is not declared in the recording's content")),
                         Err(why) => Err(why),
                     }
                 } else {
@@ -981,19 +995,19 @@ impl Decoded {
                     let mut chosen: Result<Option<String>, String> = Ok(None);
                     if let Some(tag) = tag {
                         let candidate = format!("{prefix}{tag}_{token}");
-                        match sprites.find(&candidate) {
-                            Ok(Some(_)) => chosen = Ok(Some(candidate)),
-                            Ok(None) => {}
+                        match sprites.declared(&candidate) {
+                            Ok(true) => chosen = Ok(Some(candidate)),
+                            Ok(false) => {}
                             Err(why) => chosen = Err(why),
                         }
                     }
                     if matches!(chosen, Ok(None)) {
                         let generic = format!("{prefix}{token}");
-                        match sprites.find(&generic) {
-                            Ok(Some(_)) => chosen = Ok(Some(generic)),
-                            Ok(None) => match sprites.find(PLACEHOLDER_ICON) {
-                                Ok(Some(_)) => chosen = Ok(Some(PLACEHOLDER_ICON.to_owned())),
-                                Ok(None) => {}
+                        match sprites.declared(&generic) {
+                            Ok(true) => chosen = Ok(Some(generic)),
+                            Ok(false) => match sprites.declared(PLACEHOLDER_ICON) {
+                                Ok(true) => chosen = Ok(Some(PLACEHOLDER_ICON.to_owned())),
+                                Ok(false) => {}
                                 Err(why) => chosen = Err(why),
                             },
                             Err(why) => chosen = Err(why),
@@ -1191,9 +1205,9 @@ impl Decoded {
         };
         let group = text_of(group, "Faction goal artwork group")?;
         let sprite = format!("GFX_{group}");
-        match self.sprites(from)?.find(&sprite)? {
-            Some(_) => Ok(Some(sprite)),
-            None => Err(format!("Faction goal {goal:?} artwork: sprite {sprite} is not declared in the recording's content")),
+        match self.sprites(from)?.declared(&sprite)? {
+            true => Ok(Some(sprite)),
+            false => Err(format!("Faction goal {goal:?} artwork: sprite {sprite} is not declared in the recording's content")),
         }
     }
 
@@ -1299,6 +1313,10 @@ impl Decoded {
 
     pub fn sprite(&self, from: &dyn Holder, name: &str) -> Result<Option<Sprite>, String> {
         Ok(self.sprites(from)?.find(name)?.map(|sprite| Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
+    }
+
+    pub fn sprite_declared(&self, from: &dyn Holder, name: &str) -> Result<bool, String> {
+        self.sprites(from)?.declared(name)
     }
 
     pub fn occupation_law(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::OccupationLaw>, String> {
@@ -1469,12 +1487,12 @@ impl Decoded {
         let probe = |name: &str| -> Result<Option<String>, String> {
             if let Some(tag) = tag {
                 let candidate = format!("GFX_{tag}_{name}_medium");
-                if sprites.find(&candidate)?.is_some() {
+                if sprites.declared(&candidate)? {
                     return Ok(Some(candidate));
                 }
             }
             let generic = format!("GFX_{name}_medium");
-            if sprites.find(&generic)?.is_some() {
+            if sprites.declared(&generic)? {
                 return Ok(Some(generic));
             }
             Ok(None)
@@ -1553,7 +1571,7 @@ impl Decoded {
         };
         let sprites = self.sprites(from)?;
         for name in &candidates {
-            if sprites.find(name)?.is_some() {
+            if sprites.declared(name)? {
                 return Ok(Some(name.clone()));
             }
         }
@@ -1576,9 +1594,9 @@ impl Decoded {
         let picture = if found.picture.is_empty() {
             Ok(None)
         } else {
-            text_of(&found.picture, &format!("Event {token} picture key")).and_then(|picture| match self.sprites(from).and_then(|sprites| sprites.find(&picture)) {
-                Ok(Some(_)) => Ok(Some(picture)),
-                Ok(None) => Err(format!("Event {token}: picture {picture} is undeclared")),
+            text_of(&found.picture, &format!("Event {token} picture key")).and_then(|picture| match self.sprites(from).and_then(|sprites| sprites.declared(&picture)) {
+                Ok(true) => Ok(Some(picture)),
+                Ok(false) => Err(format!("Event {token}: picture {picture} is undeclared")),
                 Err(why) => Err(why),
             })
         };
@@ -1936,6 +1954,10 @@ mod source {
 
         fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
             self.decoded().sprite(&*self.content, name)
+        }
+
+        fn sprite_declared(&self, name: &str) -> Result<bool, String> {
+            self.decoded().sprite_declared(&*self.content, name)
         }
 
         fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
