@@ -80,9 +80,11 @@ pub const EDIT: &str = "Edit Theme";
 pub const COPY_JSON: &str = "Copy Theme As JSON";
 pub const EXPORT: &str = "Export Theme";
 pub const DELETE: &str = "Delete Theme";
-pub const PASTE_HERE: &str = "Paste A Theme Here";
-pub const PASTE_HINT: &str = "Click here, then press Ctrl+V to paste a theme’s JSON.";
-pub const IMPORT_HINT: &str = "BattlePlan themes and VS Code colour themes (.json). A VS Code theme sets the background, accent and glow; BattlePlan derives the rest. You can also drop a theme file anywhere on the window.";
+pub const IMPORT_TITLE: &str = "Import A Theme";
+pub const PASTE_HERE: &str = "Paste Theme JSON";
+pub const PASTE_HINT: &str = "Click here, then press Ctrl+V.";
+pub const PASTE_READY: &str = "Press Ctrl+V to paste.";
+pub const DROP_HINT: &str = "You can also drop a theme file anywhere on the window.";
 pub const CHOOSE_FILE: &str = "Choose A File…";
 pub const THEME_NOT_READ: &str = "Theme Not Read";
 pub const PASTED: &str = "Pasted Theme";
@@ -133,16 +135,19 @@ pub fn import(m: &mut Menu<'_>, opener: &egui::Response, app: &app_state::app::A
     }
     let settings = app.settings().value();
     let c = m.kit.c;
-    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), page::IMPORT_THEME).align(kit_ui::PopoverAlign::End).width(c.settings_import_width).opener(kit_ui::popover_opener(&ctx, id));
+    let pad = m.kit.space(SpaceRole::Lg);
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), page::IMPORT_THEME).align(kit_ui::PopoverAlign::End).width(c.settings_import_width).padding(egui::Vec2::splat(pad)).opener(kit_ui::popover_opener(&ctx, id));
     let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
-        let gap = m.kit.space(SpaceRole::Sm);
+        let gap = m.kit.space(SpaceRole::Md);
         m.column(gap, |m| {
-            m.wrapped(IMPORT_HINT, TypeRole::Label, c.quiet_ink);
+            m.text(IMPORT_TITLE, TypeRole::BodyStrong, c.overlay_ink);
             let zone = Style { size: Size { width: auto(), height: length(c.settings_import_drop_height) }, padding: build::pad(gap, gap), ..build::centred(build::column(m.kit.space(SpaceRole::Xs))) };
-            let (target, ()) = m.hit(id.with("paste"), Look::Tile { selected: false, filled: false }, Sense::click(), zone, |m, response| {
-                m.icon(Icon::Copy, c.popover_small_icon_size, if response.has_focus() { c.overlay_ink } else { c.quiet_ink }, false);
+            let focused = ctx.memory(|memory| memory.has_focus(id.with("paste")));
+            let (target, ()) = m.hit(id.with("paste"), Look::Tile { selected: focused, filled: false }, Sense::click(), zone, |m, response| {
+                let ink = if response.has_focus() || response.hovered() { c.overlay_ink } else { c.quiet_ink };
+                m.icon(Icon::Copy, c.empty_icon_size, ink, false);
                 m.text(PASTE_HERE, TypeRole::BodyStrong, c.overlay_ink);
-                m.text(PASTE_HINT, TypeRole::Label, c.quiet_ink);
+                m.text(if response.has_focus() { PASTE_READY } else { PASTE_HINT }, TypeRole::Label, c.quiet_ink);
             });
             target.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, PASTE_HERE));
             if target.clicked() {
@@ -165,12 +170,11 @@ pub fn import(m: &mut Menu<'_>, opener: &egui::Response, app: &app_state::app::A
                 let shown = chrome_controls::status::failure(THEME_NOT_READ, "", &why);
                 m.status(id.with("refused status"), &shown);
             }
-            m.boxed(Style { justify_content: JustifyContent::FLEX_END, ..build::row(gap) }, |m| {
-                if m.button_as(id.with("choose"), crate::components::Kind::Secondary, crate::components::Size::Small, Some(Icon::Folder), CHOOSE_FILE, true).clicked() {
-                    acts.push(Act::PickTheme);
-                    m.scope.close();
-                }
-            });
+            if m.button_as(id.with("choose"), crate::components::Kind::Secondary, crate::components::Size::Regular, Some(Icon::Folder), CHOOSE_FILE, true).clicked() {
+                acts.push(Act::PickTheme);
+                m.scope.close();
+            }
+            m.note(DROP_HINT);
         });
     });
     if out.closed {

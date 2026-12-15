@@ -737,7 +737,8 @@ pub fn confirm_from(m: &mut Menu<'_>, id: egui::Id, opener: &egui::Response, ope
         return false;
     }
     let mut confirmed = false;
-    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), title).align(kit_ui::PopoverAlign::End).opener(kit_ui::popover_opener(&ctx, id));
+    let pad = m.kit.space(scene_style::SpaceRole::Md);
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), title).align(kit_ui::PopoverAlign::End).padding(egui::Vec2::splat(pad)).opener(kit_ui::popover_opener(&ctx, id));
     let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
         let just = m.scope.just_opened;
         match m.confirm(Confirmation { title, action }, just) {

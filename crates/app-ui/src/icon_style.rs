@@ -20,6 +20,8 @@ pub const SEARCH_ICONS: &str = "Search Icons";
 pub const NO_ICONS: &str = "No icons match.";
 pub const IMAGE_COLOURS: &str = "An image keeps its own colours.";
 pub const ICON_MENU: &str = "Icon";
+pub const PICK_ICON: &str = "Choose an icon, or use an image of your own.";
+pub const PICK_COLOUR: &str = "Choose the colour this icon is drawn in.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
@@ -158,11 +160,18 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, settings: &Settings, acts: &mut V
     let c = kit.c;
     let style = editing.target.style(settings);
     let title = format!("{}: {ICON_MENU}", editing.label);
-    let config = PopoverConfig::new(id(), AnchorRect::of(editing.anchor), &title).align(PopoverAlign::Start).width(c.icon_picker_width).opener(kit_ui::popover_opener(ctx, id()));
+    let pad = kit.space(SpaceRole::Lg);
+    let config = PopoverConfig::new(id(), AnchorRect::of(editing.anchor), &title).align(PopoverAlign::Start).width(c.icon_picker_width).padding(egui::Vec2::splat(pad)).opener(kit_ui::popover_opener(ctx, id()));
     let out = crate::menu::popover(ctx, kit, config, |m| {
-        let gap = m.kit.space(SpaceRole::Sm);
+        let gap = m.kit.space(SpaceRole::Md);
         m.column(gap, |m| {
-            m.text(&title, TypeRole::BodyStrong, c.overlay_ink);
+            m.column(m.kit.space(SpaceRole::Hair), |m| {
+                m.text(&editing.label, TypeRole::BodyStrong, c.overlay_ink);
+                m.note(match editing.part {
+                    Part::Icon => PICK_ICON,
+                    Part::Colour => PICK_COLOUR,
+                });
+            });
             match editing.part {
                 Part::Icon => icons(m, &editing.target, (settings, &style), acts),
                 Part::Colour => colour(m, &editing.target, (settings, &style), acts),
@@ -187,11 +196,14 @@ fn icons(m: &mut Menu<'_>, target: &Target, (settings, style): (&Settings, &Icon
         Some(Chosen::Named(name)) => Icon::from_name(name),
         _ => None,
     };
-    let cell = c.icon_picker_cell_size;
     let gap = m.kit.space(SpaceRole::Xs);
-    let columns = ((c.icon_picker_width - c.widget_menu_pad - c.widget_menu_pad + gap) / (cell + gap)).floor().max(1.0) as usize;
+    let inner = c.icon_picker_width - 2.0 * m.kit.space(SpaceRole::Lg) - gap;
+    let columns = ((inner + gap) / (c.icon_picker_cell_size + gap)).floor().max(1.0);
+    let cell = ((inner - gap * (columns - 1.0)) / columns).floor();
+    let columns = columns as usize;
     let mut picked = None;
     m.scroll(id().with("grid"), c.icon_picker_grid_height, |m| {
+        m.boxed(Style { padding: taffy::Rect { left: length(0.0), right: length(gap), top: length(0.0), bottom: length(0.0) }, ..build::column(gap) }, |m| {
         if shown.is_empty() {
             m.text(NO_ICONS, TypeRole::Label, c.quiet_ink);
         }
@@ -210,13 +222,19 @@ fn icons(m: &mut Menu<'_>, target: &Target, (settings, style): (&Settings, &Icon
                 }
             });
         }
+        });
     });
     if let Some(icon) = picked {
         crate::settings_page::change(acts, target.with(settings, |style| style.icon = Some(Chosen::Named(icon.name().to_owned()))));
     }
-    m.boxed(Style { justify_content: JustifyContent::FLEX_END, ..build::row(gap) }, |m| {
-        if style.icon.is_some() && m.button_as(id().with("reset icon"), crate::components::Kind::Quiet, crate::components::Size::Small, Some(Icon::Undo), RESET_ICON, true).clicked() {
-            crate::settings_page::change(acts, target.with(settings, |style| style.icon = None));
+    m.separator();
+    m.boxed(Style { justify_content: JustifyContent::SPACE_BETWEEN, ..build::row(gap) }, |m| {
+        if style.icon.is_some() {
+            if m.button_as(id().with("reset icon"), crate::components::Kind::Quiet, crate::components::Size::Small, Some(Icon::Undo), RESET_ICON, true).clicked() {
+                crate::settings_page::change(acts, target.with(settings, |style| style.icon = None));
+            }
+        } else {
+            m.filler();
         }
         if m.button_as(id().with("image"), crate::components::Kind::Secondary, crate::components::Size::Small, Some(Icon::Upload), UPLOAD_IMAGE, true).clicked() {
             acts.push(Act::PickImage(target.image_use()));

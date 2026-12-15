@@ -1,7 +1,7 @@
 use app_base::chrome_host::{InspectAsk, Inspected, Paint, UsageAsk, Use};
 use app_state::app::{App, AppEvent};
 use app_state::files::ImageUse;
-use app_state::settings::{Backdrop, Corner, CornerRole, FontRole, Ground, Half, ImageLook, Panels, Pattern, Settings, StoredImage, Theme, ThemeEditor, ThemeEvent, ThemeHalf};
+use app_state::settings::{Backdrop, Corner, CornerRole, FontRole, Ground, Half, ImageLook, Panels, Pattern, Settings, Theme, ThemeEditor, ThemeEvent, ThemeHalf};
 use egui::{Pos2, Rect, Sense, Vec2};
 use scene_style::{ColourRole, FloatingSurface, Hsv, SpaceRole, Srgb8, TypeRole};
 use taffy::prelude::*;
@@ -52,7 +52,6 @@ pub const BACKDROP_IMAGE: &str = "Backdrop Image";
 pub const ADD_IMAGE: &str = "Add Image…";
 pub const REMOVE_IMAGE: &str = "Remove Image";
 pub const REMOVE_IMAGE_TITLE: &str = "Remove this image from your backdrop images? A theme that shows it keeps it until you choose another.";
-pub const IMAGES_STORED: &str = "PNG images are kept in BattlePlan's data folder, on this computer only.";
 pub const CLEAR_NOT_YET: &str = "Not Available Yet";
 pub const PATTERN: &str = "Pattern";
 pub const PANELS: &str = "Panels";
@@ -630,8 +629,6 @@ fn gate(m: &mut Menu<'_>, refused: Option<&str>, acts: &mut Vec<Act>) {
 fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme, Half, Option<&str>), acts: &mut Vec<Act>) {
     let c = m.kit.c;
     m.space(m.kit.space(SpaceRole::Sm));
-    remove_variant(m, theme, half, acts);
-    m.space(m.kit.space(SpaceRole::Sm));
     let modes = [SIMPLE, ADVANCED];
     if let Some(at) = m.segments(egui::Id::new("theme editor mode"), &Segments::new(MODE, &modes, Some(usize::from(state.advanced))).full().sliding()) {
         state.advanced = at == 1;
@@ -835,55 +832,48 @@ fn ground_controls(m: &mut Menu<'_>, place: Place, theme: &Theme, settings: &Set
 }
 
 fn images(m: &mut Menu<'_>, place: Place, theme: &Theme, (settings, chosen): (&Settings, &str), acts: &mut Vec<Act>) {
-    let library = settings.backdrops.as_slice();
     let c = m.kit.c;
-    let gap = m.kit.space(SpaceRole::Xs);
+    let gap = m.kit.space(SpaceRole::Sm);
     let (w, h) = (c.builder_thumb_width, c.builder_thumb_height);
     let radius = m.kit.tokens.radius.get(c.control_radius);
-    let remove = m.kit.icon_button().hit;
-    let columns = ((c.builder_min_width - c.builder_pad_x - c.builder_pad_x + gap) / (w + gap + remove + gap)).floor().max(1.0) as usize;
-    let mut tiles: Vec<Option<&StoredImage>> = library.iter().map(Some).collect();
-    tiles.push(None);
-    for row in tiles.chunks(columns) {
-        m.row(gap, |m| {
-            for tile in row {
-                let tile_style = Style { size: build::sq(w, h), flex_shrink: 0.0, padding: build::pad(c.control_stroke, c.control_stroke), ..build::centred(build::column(gap)) };
-                match tile {
-                    Some(image) => {
-                        let id = egui::Id::new(("backdrop image", place, image.name.as_str()));
-                        let selected = image.name == chosen;
-                        let (response, ()) = m.hit(id, Look::Tile { selected, filled: false }, Sense::click(), tile_style, |m, _| {
-                            m.add(Style { size: taffy::Size { width: percent(1.0), height: percent(1.0) }, ..Default::default() }, Mark::Art { art: app_base::art::stored(&image.name, &image.label), radius });
-                        });
-                        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, format!("{BACKDROP_IMAGE}: {}", image.label)));
-                        let response = kit_ui::on_hover_tooltip(response, &m.kit, &image.label, true);
-                        if response.clicked() && !selected {
-                            let mut ground = place.ground(theme).unwrap_or_else(|| app_state::look::ground(theme));
-                            ground.backdrop = Backdrop::Image(image.name.clone());
-                            edit(acts, place.with(theme, Some(ground)));
-                        }
-                        let remove = m.icon_button(id.with("remove"), Icon::Trash, &format!("{REMOVE_IMAGE}: {}", image.label), true, chrome_controls::Availability::Open);
-                        if crate::settings_page::confirm_from(m, id.with("confirm"), &remove, remove.clicked(), REMOVE_IMAGE_TITLE, REMOVE_IMAGE) {
-                            crate::settings_page::change(acts, settings.without_backdrop(&image.name));
-                            acts.push(Act::ForgetImage(image.name.clone()));
-                        }
-                    }
-                    None => {
-                        let id = egui::Id::new(("backdrop add image", place));
-                        let (response, ()) = m.hit(id, Look::Tile { selected: false, filled: false }, Sense::click(), tile_style, |m, _| {
-                            m.icon(Icon::Image, c.popover_small_icon_size, c.quiet_ink, false);
-                            m.text(ADD_IMAGE, TypeRole::Label, c.quiet_ink);
-                        });
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, ADD_IMAGE));
-                        if response.clicked() {
-                            acts.push(Act::PickImage(place.image_use()));
-                        }
-                    }
+    let tile_style = Style { size: build::sq(w, h), flex_shrink: 0.0, padding: build::pad(c.control_stroke, c.control_stroke), ..build::centred(build::column(m.kit.space(SpaceRole::Xs))) };
+    let wrap = Style { flex_wrap: FlexWrap::Wrap, align_items: AlignItems::FLEX_START, gap: taffy::Size { width: length(gap), height: length(gap) }, ..build::row(gap) };
+    m.boxed(wrap, |m| {
+        for image in &settings.backdrops {
+            let id = egui::Id::new(("backdrop image", place, image.name.as_str()));
+            let selected = image.name == chosen;
+            m.boxed(Style { size: taffy::Size { width: length(w), height: auto() }, ..build::column(0.0) }, |m| {
+                let (response, ()) = m.hit(id, Look::Tile { selected, filled: false }, Sense::click(), tile_style.clone(), |m, _| {
+                    m.add(Style { size: taffy::Size { width: percent(1.0), height: percent(1.0) }, ..Default::default() }, Mark::Art { art: app_base::art::stored(&image.name, &image.label), radius });
+                });
+                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, format!("{BACKDROP_IMAGE}: {}", image.label)));
+                let response = kit_ui::on_hover_tooltip(response, &m.kit, &image.label, true);
+                if response.clicked() && !selected {
+                    let mut ground = place.ground(theme).unwrap_or_else(|| app_state::look::ground(theme));
+                    ground.backdrop = Backdrop::Image(image.name.clone());
+                    edit(acts, place.with(theme, Some(ground)));
                 }
-            }
+                m.row(0.0, |m| {
+                    m.label(&image.label, TypeRole::Label, if selected { c.overlay_ink } else { c.quiet_ink }, false);
+                    let remove = m.icon_button(id.with("remove"), Icon::Trash, &format!("{REMOVE_IMAGE}: {}", image.label), true, chrome_controls::Availability::Open);
+                    if crate::settings_page::confirm_from(m, id.with("confirm"), &remove, remove.clicked(), REMOVE_IMAGE_TITLE, REMOVE_IMAGE) {
+                        crate::settings_page::change(acts, settings.without_backdrop(&image.name));
+                        acts.push(Act::ForgetImage(image.name.clone()));
+                    }
+                });
+            });
+        }
+        let id = egui::Id::new(("backdrop add image", place));
+        let (response, ()) = m.hit(id, Look::Tile { selected: false, filled: false }, Sense::click(), tile_style, |m, response| {
+            let ink = if response.hovered() || response.has_focus() { c.overlay_ink } else { c.quiet_ink };
+            m.icon(Icon::Plus, c.popover_small_icon_size, ink, false);
+            m.text(ADD_IMAGE, TypeRole::Label, ink);
         });
-    }
-    m.text(IMAGES_STORED, TypeRole::Label, c.quiet_ink);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, ADD_IMAGE));
+        if response.clicked() {
+            acts.push(Act::PickImage(place.image_use()));
+        }
+    });
 }
 
 fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, (installed, settings): (Option<&[scene_text::InstalledFamily]>, &Settings), acts: &mut Vec<Act>) {
@@ -1053,7 +1043,7 @@ fn remove_variant(m: &mut Menu<'_>, theme: &Theme, half: Half, acts: &mut Vec<Ac
     let word = if half == Half::Light { LIGHT } else { DARK };
     let label = format!("Remove {word} Variant");
     let id = egui::Id::new("theme editor remove variant");
-    let button = m.button_as(id, Kind::Quiet, Size::Small, Some(Icon::Trash), &label, true);
+    let button = m.icon_button(id, Icon::Trash, &label, true, chrome_controls::Availability::Open);
     let title = format!("Remove the {} variant? When you save, the theme keeps only its {} colours.", half.word(), half.other().word());
     if crate::settings_page::confirm_from(m, id.with("confirm"), &button, button.clicked(), &title, &label) {
         edit(acts, theme.with_half(half, None));
@@ -1310,6 +1300,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                     edit(acts, next);
                 }
                 variants(m, theme, half, acts);
+                remove_variant(m, theme, half, acts);
             });
             m.boxed(Style { padding: build::pad(c.builder_pad_x, 0.0), flex_shrink: 0.0, ..build::column(0.0) }, |m| tabs(m, &mut state));
             let body_most = (most - c.builder_header_height - c.builder_header_height - c.builder_header_height - c.builder_tab_height).max(0.0);
