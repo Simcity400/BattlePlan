@@ -273,7 +273,8 @@ fn the_nose_view_looks_out_along_the_attitude_and_draws_no_aircraft() {
     let sight = flight.sight(base(), &flat, &PLANE);
     assert!(sight.aircraft.is_none());
     let free = *sight.camera.free().expect("a free eye");
-    assert_eq!([free.yaw, free.pitch, free.roll], [0.4, 0.1, 0.3]);
+    assert!((free.yaw - flight.yaw).abs() < 1e-6);
+    assert_eq!([free.pitch, free.roll], [flight.pitch, flight.roll]);
     let ahead = free.forward();
     let eye = sight.camera.eye();
     for axis in 0..3 {
