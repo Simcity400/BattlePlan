@@ -1540,8 +1540,8 @@ impl Maker {
         if self.declared != tables {
             if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && tables.len() > 60 {
                 eprintln!(
-                    "[PROF overlay-decl] n={} shown={:?} by_key={} left_out={:?} learned={}",
-                    tables.len(), shown, by_key, left_out, self.learned.len(),
+                    "[PROF overlay-decl] n={} shown={:?} by_key={} left_out={:?} learned={} ({:?})",
+                    tables.len(), shown, by_key, left_out, self.learned.len(), self.learned,
                 );
             }
             let weather_wide = self.weather_wide;

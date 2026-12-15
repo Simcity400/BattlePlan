@@ -566,12 +566,46 @@ impl Designs {
         self.stale = true;
     }
 
+    pub fn variant_fields(&self) -> &[usize; 10] {
+        &self.variant
+    }
+
     pub fn reset_for_full(&mut self, at: &Hour<'_>) {
+        let _ = self.reset_for_full_changed(at);
+    }
+
+    /// Refreshes originals and icon facts for a full/fresh hour and clears per-instance memo.
+    /// Returns `None` if all country slots must be treated as invalidated (first load or error),
+    /// or `Some(dirty_slots)` containing only the canonical country slots whose originals or
+    /// icon facts actually changed since the previous hour.
+    pub fn reset_for_full_changed(&mut self, at: &Hour<'_>) -> Option<HashSet<u32>> {
         let (lexical, appearance, links) = (self.input(at, LEXICAL), self.input(at, APPEARANCE), self.input(at, LINKS));
         let changed = |input: &In<'_>| input.whole || input.moved || !input.quiet();
         let was_stale = self.stale;
+        let mut dirty_slots: Option<HashSet<u32>> = (!was_stale).then(HashSet::new);
         if was_stale || changed(&appearance) || changed(&links) {
-            self.originals = self.definitions.design_cache().originals_for_tick(at.tick, || self.originals(&appearance, &links));
+            let next = self.definitions.design_cache().originals_for_tick(at.tick, || self.originals(&appearance, &links));
+            let differed = was_stale || (!Arc::ptr_eq(&self.originals, &next) && *next != *self.originals);
+            if differed && !was_stale {
+                match (self.originals.as_ref(), next.as_ref()) {
+                    (Ok(a), Ok(b)) => {
+                        if let Some(slots) = dirty_slots.as_mut() {
+                            for (&slot, val) in a {
+                                if b.get(&slot) != Some(val) {
+                                    slots.insert(slot);
+                                }
+                            }
+                            for (&slot, val) in b {
+                                if a.get(&slot) != Some(val) {
+                                    slots.insert(slot);
+                                }
+                            }
+                        }
+                    }
+                    _ => dirty_slots = None,
+                }
+            }
+            self.originals = next;
         }
         let tables = self.icon_tables(at);
         if was_stale
@@ -580,7 +614,22 @@ impl Designs {
                 Err(_) => changed(&links) || lexical.whole || lexical.moved || tables.changed(),
             }
         {
-            self.facts = self.definitions.design_cache().facts_for_tick(at.tick, || HourFacts::read(&tables, &self.icon_columns));
+            let next = self.definitions.design_cache().facts_for_tick(at.tick, || HourFacts::read(&tables, &self.icon_columns));
+            let differed = was_stale || (!Arc::ptr_eq(&self.facts, &next) && *next != *self.facts);
+            if differed && !was_stale {
+                match (self.facts.as_ref(), next.as_ref()) {
+                    (Ok(a), Ok(b)) => match a.changed_slots(b) {
+                        Some(changed) => {
+                            if let Some(slots) = dirty_slots.as_mut() {
+                                slots.extend(changed);
+                            }
+                        }
+                        None => dirty_slots = None,
+                    },
+                    _ => dirty_slots = None,
+                }
+            }
+            self.facts = next;
         }
         self.stale = false;
         self.memo.clear();
@@ -588,6 +637,7 @@ impl Designs {
         self.by_lexical.clear();
         self.by_slot.clear();
         self.unlinked.clear();
+        dirty_slots
     }
 
     pub fn changes(&mut self, at: &Hour<'_>, holders_changed: bool) -> Changed {

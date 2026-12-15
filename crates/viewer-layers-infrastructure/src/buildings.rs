@@ -943,8 +943,6 @@ impl Buildings {
                 self.mark_city(provincial, location);
             }
         }
-        let mut by_controller_vec: Vec<(u32, u8, u32)> = Vec::with_capacity(16_384);
-        let mut state_provinces_vec: Vec<(u32, u32)> = Vec::with_capacity(16_384);
         let mut state_changed_provinces: Vec<u32> = Vec::new();
         for (at, table) in [TableId::Provinces, TableId::States].into_iter().enumerate() {
             let mut old_ctrl = std::mem::take(&mut self.controller_of[at]);
@@ -955,9 +953,15 @@ impl Buildings {
                     let raw = mirror.number(columns.controller[at], slot).value();
                     if let Some(raw_val) = raw {
                         new_ctrl.insert(location, raw_val);
-                        by_controller_vec.push((raw_val, at as u8, location));
                     }
-                    if old_ctrl.remove(&location) != raw {
+                    let prev_raw = old_ctrl.remove(&location);
+                    if prev_raw != raw {
+                        if let Some(prev) = prev_raw {
+                            self.by_controller.remove(&(prev, at as u8, location));
+                        }
+                        if let Some(next) = raw {
+                            self.by_controller.insert((next, at as u8, location));
+                        }
                         self.mark_location(location);
                     }
                     if at == 0 {
@@ -968,25 +972,26 @@ impl Buildings {
                         if idx >= self.province_state.len() {
                             self.province_state.resize(idx + 1, NO_ROW);
                         }
-                        if self.province_state[idx] != state_val {
+                        let prev_state = self.province_state[idx];
+                        if prev_state != state_val {
+                            if prev_state != NO_ROW {
+                                self.state_provinces.remove(&(prev_state, location));
+                            }
+                            if state_val != NO_ROW {
+                                self.state_provinces.insert((state_val, location));
+                            }
                             self.province_state[idx] = state_val;
                             state_changed_provinces.push(location);
-                        }
-                        if let Some(state_id) = state {
-                            state_provinces_vec.push((state_id, location));
                         }
                     }
                 }
             }
-            for (gone_loc, _) in old_ctrl {
+            for (gone_loc, prev) in old_ctrl {
+                self.by_controller.remove(&(prev, at as u8, gone_loc));
                 self.mark_location(gone_loc);
             }
             self.controller_of[at] = new_ctrl;
         }
-        by_controller_vec.sort_unstable();
-        self.by_controller = by_controller_vec.into_iter().collect();
-        state_provinces_vec.sort_unstable();
-        self.state_provinces = state_provinces_vec.into_iter().collect();
         for province in state_changed_provinces {
             self.judge(province);
         }

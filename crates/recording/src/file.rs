@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
@@ -94,6 +94,74 @@ impl<T> BlockLru<T> {
     }
 }
 
+struct InFlight<T> {
+    done: Mutex<Option<Result<Arc<T>, String>>>,
+    signal: Condvar,
+}
+
+struct SingleFlight<T> {
+    active: Mutex<HashMap<BlockKey, Arc<InFlight<T>>>>,
+}
+
+impl<T> Default for SingleFlight<T> {
+    fn default() -> Self {
+        Self { active: Mutex::new(HashMap::new()) }
+    }
+}
+
+impl<T> SingleFlight<T> {
+    fn run(&self, key: BlockKey, make: impl FnOnce() -> io::Result<Arc<T>>) -> io::Result<Arc<T>> {
+        let (slot, leader) = {
+            let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = active.get(&key) {
+                (Arc::clone(existing), false)
+            } else {
+                let slot = Arc::new(InFlight { done: Mutex::new(None), signal: Condvar::new() });
+                active.insert(key, Arc::clone(&slot));
+                (slot, true)
+            }
+        };
+        if !leader {
+            let mut guard = slot.done.lock().unwrap_or_else(PoisonError::into_inner);
+            while guard.is_none() {
+                guard = slot.signal.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            }
+            return match guard.as_ref().expect("in-flight result") {
+                Ok(val) => Ok(Arc::clone(val)),
+                Err(msg) => Err(io::Error::other(msg.clone())),
+            };
+        }
+        struct Cleanup<'a, T>(&'a SingleFlight<T>, BlockKey, Arc<InFlight<T>>, bool);
+        impl<T> Drop for Cleanup<'_, T> {
+            fn drop(&mut self) {
+                if !self.3 {
+                    let mut done = self.2.done.lock().unwrap_or_else(PoisonError::into_inner);
+                    if done.is_none() {
+                        *done = Some(Err("in-flight block load cancelled".to_owned()));
+                    }
+                    self.2.signal.notify_all();
+                    drop(done);
+                    self.0.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.1);
+                }
+            }
+        }
+        let mut guard = Cleanup(self, key, Arc::clone(&slot), false);
+        let result = make();
+        let stored = match &result {
+            Ok(val) => Ok(Arc::clone(val)),
+            Err(err) => Err(err.to_string()),
+        };
+        {
+            let mut done = slot.done.lock().unwrap_or_else(PoisonError::into_inner);
+            *done = Some(stored);
+            slot.signal.notify_all();
+        }
+        self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+        guard.3 = true;
+        result
+    }
+}
+
 pub(crate) struct File {
     file: Arc<RecordingFile>,
     revision: Revision,
@@ -101,7 +169,9 @@ pub(crate) struct File {
     dirs: Vec<RunDir>,
     facts: Facts,
     log_blocks: Mutex<BlockLru<recording_format::LogRows>>,
+    log_blocks_flight: SingleFlight<recording_format::LogRows>,
     amendments: Mutex<BlockLru<recording_format::Amendments>>,
+    amendments_flight: SingleFlight<recording_format::Amendments>,
     release_gen: AtomicU64,
 }
 
@@ -382,7 +452,9 @@ impl File {
             dirs,
             facts,
             log_blocks: Mutex::new(BlockLru::default()),
+            log_blocks_flight: SingleFlight::default(),
             amendments: Mutex::new(BlockLru::default()),
+            amendments_flight: SingleFlight::default(),
             release_gen: AtomicU64::new(0),
         })
     }
@@ -408,7 +480,9 @@ impl File {
             dirs,
             facts,
             log_blocks: Mutex::new(BlockLru::default()),
+            log_blocks_flight: SingleFlight::default(),
             amendments: Mutex::new(BlockLru::default()),
+            amendments_flight: SingleFlight::default(),
             release_gen: AtomicU64::new(0),
         })
     }
@@ -436,15 +510,18 @@ impl File {
             let cached = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key);
             let rows = match cached {
                 Some(rows) => rows,
-                None => {
+                None => self.log_blocks_flight.run(key, || {
+                    if let Some(rows) = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+                        return Ok(rows);
+                    }
                     let rows = Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?);
                     let size = log_rows_bytes(&rows);
                     let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
                     if self.release_gen.load(Ordering::Acquire) == gen_before {
                         cache.insert(key, Arc::clone(&rows), size, LOG_BLOCK_CACHE_CAP, LOG_BLOCK_CACHE_BYTES);
                     }
-                    rows
-                }
+                    Ok(rows)
+                })?,
             };
             out.push(rows);
         }
@@ -457,13 +534,18 @@ impl File {
         if let Some(decoded) = self.amendments.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
             return Ok(decoded);
         }
-        let decoded = Arc::new(self.file.amendments(entry, column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?);
-        let size = amendments_bytes(&decoded);
-        let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.release_gen.load(Ordering::Acquire) == gen_before {
-            cache.insert(key, Arc::clone(&decoded), size, AMENDMENT_CACHE_CAP, AMENDMENT_CACHE_BYTES);
-        }
-        Ok(decoded)
+        self.amendments_flight.run(key, || {
+            if let Some(decoded) = self.amendments.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+                return Ok(decoded);
+            }
+            let decoded = Arc::new(self.file.amendments(entry, column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?);
+            let size = amendments_bytes(&decoded);
+            let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.release_gen.load(Ordering::Acquire) == gen_before {
+                cache.insert(key, Arc::clone(&decoded), size, AMENDMENT_CACHE_CAP, AMENDMENT_CACHE_BYTES);
+            }
+            Ok(decoded)
+        })
     }
 
     fn log_through_selected(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: Option<&[u16]>) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {

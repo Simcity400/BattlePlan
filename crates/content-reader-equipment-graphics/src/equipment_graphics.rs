@@ -412,44 +412,94 @@ impl Content {
                 hasher.update_str(name);
             }
         }
+        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let t_all = prof.then(std::time::Instant::now);
+        let mut built_miss = false;
         let cached = layers.cached_serde("equipment_graphics", "pools", 1, hasher.finish(), |layers| {
-            let mut content = Self::default();
+            built_miss = true;
+            let t0 = prof.then(std::time::Instant::now);
             let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
-            let first: Vec<io::Result<Result<Vec<Item>, content_reader_layers::content::Bytes>>> =
+            let first: Vec<io::Result<Result<Self, content_reader_layers::content::Bytes>>> =
                 content_reader_layers::parallel::map(&paths, |path| {
                     let bytes = path.read_uncovered(layers)?;
                     match document(&bytes, names, None) {
-                        Ok(items) => Ok(Ok(items)),
+                        Ok(items) => {
+                            let mut local = Self::default();
+                            local
+                                .read_document(&items, names, &path.text())
+                                .map_err(|error| invalid(format!("{path}: {error}")))?;
+                            Ok(Ok(local))
+                        }
                         Err(_) => Ok(Err(bytes)),
                     }
                 });
-            let mut key_names = None;
-            let mut parsed: Vec<io::Result<Vec<Item>>> = Vec::with_capacity(paths.len());
-            for (path, item) in paths.iter().zip(first) {
+            let t1 = prof.then(std::time::Instant::now);
+            let mut partials: Vec<Option<Self>> = Vec::with_capacity(paths.len());
+            let mut retries: Vec<(usize, content_reader_layers::content::Bytes)> = Vec::new();
+            for (idx, item) in first.into_iter().enumerate() {
                 match item? {
-                    Ok(items) => parsed.push(Ok(items)),
+                    Ok(local) => partials.push(Some(local)),
                     Err(bytes) => {
-                        let kn = match &key_names {
-                            Some(kn) => kn,
-                            None => key_names.insert(layers.key_names()?),
-                        };
-                        parsed.push(
-                            document(&bytes, names, Some(kn))
-                                .map_err(|error| invalid(format!("{path}: {error}"))),
-                        );
+                        partials.push(None);
+                        retries.push((idx, bytes));
                     }
                 }
             }
-            for (path, items) in paths.iter().zip(parsed) {
-                content
-                    .read_document(&items?, names, &path.text())
-                    .map_err(|error| invalid(format!("{path}: {error}")))?;
+            let retry_count = retries.len();
+            if !retries.is_empty() {
+                let kn = layers.key_names()?;
+                let retried: Vec<io::Result<(usize, Self)>> =
+                    content_reader_layers::parallel::map(&retries, |(idx, bytes)| {
+                        let path = &paths[*idx];
+                        let items = document(bytes, names, Some(&kn))
+                            .map_err(|error| invalid(format!("{path}: {error}")))?;
+                        let mut local = Self::default();
+                        local
+                            .read_document(&items, names, &path.text())
+                            .map_err(|error| invalid(format!("{path}: {error}")))?;
+                        Ok((*idx, local))
+                    });
+                for entry in retried {
+                    let (idx, local) = entry?;
+                    partials[idx] = Some(local);
+                }
+            }
+            let t2 = prof.then(std::time::Instant::now);
+            let mut merged: BTreeMap<Bucket, BTreeMap<String, Vec<Pool>>> = BTreeMap::new();
+            let mut pool_count = 0usize;
+            for part in partials.into_iter().flatten() {
+                pool_count += part.pool_count;
+                let part_buckets = Arc::try_unwrap(part.buckets).unwrap_or_else(|arc| (*arc).clone());
+                for (bucket, eqs) in part_buckets {
+                    let dst = merged.entry(bucket).or_default();
+                    for (eq, pools) in eqs {
+                        dst.entry(eq).or_default().extend(pools);
+                    }
+                }
+            }
+            if let (Some(t0), Some(t1), Some(t2)) = (t0, t1, t2) {
+                eprintln!(
+                    "[PROF equip-pools-miss] total={:.1}ms first={:.1}ms retry={:.1}ms(n={}) merge={:.1}ms files={} pools={}",
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    retry_count,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                    paths.len(),
+                    pool_count,
+                );
             }
             Ok(Cached {
-                buckets: Arc::try_unwrap(content.buckets).unwrap_or_else(|arc| (*arc).clone()),
-                pool_count: content.pool_count,
+                buckets: merged,
+                pool_count,
             })
         })?;
+        if let Some(t_all) = t_all {
+            let ms = t_all.elapsed().as_secs_f64() * 1000.0;
+            if ms >= 10.0 {
+                eprintln!("[PROF equip-pools] {:.1}ms miss={}", ms, built_miss);
+            }
+        }
         Ok(Self {
             buckets: Arc::new(cached.buckets),
             pool_count: cached.pool_count,

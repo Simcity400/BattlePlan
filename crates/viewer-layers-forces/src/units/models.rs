@@ -90,6 +90,19 @@ pub fn tables() -> Vec<TableId> {
     tables
 }
 
+const LEXICAL_LITERAL: u64 = replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
+
+fn model_needs(tables: &[TableId]) -> Vec<Need> {
+    tables
+        .iter()
+        .copied()
+        .map(|table| match table {
+            TableId::LexicalTokens => Need::columns(table, LEXICAL_LITERAL),
+            _ => Need::every(table),
+        })
+        .collect()
+}
+
 fn declared(learned: &[TableId]) -> Vec<TableId> {
     let mut tables = tables();
     tables.extend_from_slice(learned);
@@ -293,7 +306,7 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
             (held.tables, held.working) = (tables.clone(), true);
             shared.done.notify_all();
             drop(held);
-            reader.declare_only(&tables);
+            reader.declare_only_needs(&model_needs(&tables));
             reader.ready();
             (built, standing, handled) = (None, None, None);
             continue;
@@ -349,7 +362,7 @@ pub struct Models {
 impl Models {
     pub fn new(select: Arc<dyn Select>, views: &views::Views, learned: &[TableId]) -> Self {
         let tables = declared(learned);
-        let reader = Arc::new(views.reader_at("unit_models", &tables.iter().copied().map(Need::every).collect::<Vec<Need>>(), views::Pace::Ready));
+        let reader = Arc::new(views.reader_at("unit_models", &model_needs(&tables), views::Pace::Ready));
         reader.set_lagging(true);
         reader.ready();
         let maker = timeline::maker("unit_models");

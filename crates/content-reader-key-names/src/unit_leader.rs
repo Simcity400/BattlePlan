@@ -79,17 +79,21 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         terrain: &dyn Fn(&str) -> Option<String>,
     ) -> io::Result<Self> {
         let loaded_files = files(layers)?;
-        let (mut fast, had_gaps) = Self::read_files_opt(&loaded_files, terrain, &|_| None, None);
-        if !had_gaps {
+        let (mut fast, failed_indices) = Self::read_files_per_file(&loaded_files, terrain, &|_| None, None, None);
+        if failed_indices.is_empty() {
             fast.detach_sources();
             return Ok(fast);
         }
         if let Ok(trig) = layers.trigger_key_names() {
-            let (mut mid, mid_gaps) = Self::read_files_opt(&loaded_files, terrain, &|_| None, Some(&trig));
-            if !mid_gaps {
+            let (mut mid, mid_failed) = Self::read_files_per_file(&loaded_files, terrain, &|_| None, Some(&trig), Some(&failed_indices));
+            if mid_failed.is_empty() {
                 mid.detach_sources();
                 return Ok(mid);
             }
+            let names = layers.key_names()?;
+            let mut full = Self::read_files(loaded_files, terrain, &|_| None, names);
+            full.detach_sources();
+            return Ok(full);
         }
         let names = layers.key_names()?;
         let mut full = Self::read_files(loaded_files, terrain, &|_| None, names);
@@ -128,6 +132,38 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         leaders.names = names;
         leaders.files = files;
         leaders
+    }
+
+    fn read_files_per_file(
+        files: &[(String, content_reader_layers::content::Bytes)],
+        terrain: &dyn Fn(&str) -> Option<String>,
+        registry: Registry<'_>,
+        names: Option<&content_reader_script::key_names::KeyNames>,
+        _only: Option<&[usize]>,
+    ) -> (Self, Vec<usize>) {
+        let mut leaders = Self::default();
+        for (path, bytes) in files {
+            leaders.traits.register(bytes, path);
+        }
+        let mut adjusters = BTreeMap::new();
+        let mut failed_indices = Vec::new();
+        let mut gaps = Vec::new();
+        for (idx, (path, bytes)) in files.iter().enumerate() {
+            if let Some(gap) = leaders.read(bytes, path, terrain, registry, names, &mut adjusters) {
+                failed_indices.push(idx);
+                gaps.push(gap);
+            }
+        }
+        for reason in gaps {
+            for effects in leaders.traits.traits.values_mut() {
+                if !effects.unsupported.contains(&reason) {
+                    effects.unsupported.push(reason.clone());
+                }
+            }
+            leaders.skills.refuse(reason.clone());
+            leaders.traits.unsupported.push(reason);
+        }
+        (leaders, failed_indices)
     }
 
     fn read_files_opt(
@@ -284,13 +320,13 @@ impl Leaders<String> {
 }
 
 fn files(layers: &ResolvedLayers) -> io::Result<Vec<(String, content_reader_layers::content::Bytes)>> {
-    script_files::paths(layers, DIRECTORY, Some(".txt"))?
-        .into_iter()
-        .map(|path| {
+    let paths = script_files::paths(layers, DIRECTORY, Some(".txt"))?;
+    let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes)>> =
+        content_reader_layers::parallel::map(&paths, |path| {
             let bytes = path.read(layers)?;
             Ok((path.to_string(), bytes))
-        })
-        .collect()
+        });
+    loaded.into_iter().collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

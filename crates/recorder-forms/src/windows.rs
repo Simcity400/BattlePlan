@@ -1820,6 +1820,24 @@ fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             merged.push((lo, hi));
         }
     }
+    if merged.len() > 16 {
+        let span = merged.last().unwrap().1.saturating_sub(merged[0].0);
+        let mut gap = (span / 16).max(24);
+        while merged.len() > 16 {
+            let mut next: Vec<(i32, i32)> = Vec::with_capacity(merged.len());
+            for (lo, hi) in merged {
+                if let Some(last) = next.last_mut()
+                    && lo <= last.1.saturating_add(gap)
+                {
+                    last.1 = last.1.max(hi);
+                } else {
+                    next.push((lo, hi));
+                }
+            }
+            merged = next;
+            gap = gap.saturating_mul(2).max(48);
+        }
+    }
     let table = TableId::Form(form.children);
     let wanted: Vec<(Stretch, Range<u64>)> = {
         let mut batch = reader.batch(generation);

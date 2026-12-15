@@ -432,6 +432,67 @@ fn linked_slot(links: &In<'_>, link_col: usize, raw: u32) -> Option<u32> {
     links.find(u128::from(raw)).and_then(|slot| links.number(link_col, slot)).and_then(|slot| u32::try_from(slot).ok())
 }
 
+fn hash_mix(h1: &mut u64, h2: &mut u64, v: u64) {
+    *h1 = h1.rotate_left(5).wrapping_add(v).wrapping_mul(0x517cc1b727220a95);
+    *h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ v.rotate_right(13);
+}
+
+fn hash_bytes_128(h1: &mut u64, h2: &mut u64, bytes: &[u8]) {
+    hash_mix(h1, h2, bytes.len() as u64);
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        hash_mix(h1, h2, u64::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        hash_mix(h1, h2, u64::from_le_bytes(tail));
+    }
+}
+
+fn row_signature(
+    country_slot: u32,
+    country_key: &str,
+    definitions: &In<'_>,
+    design_col: usize,
+    def_slot: u32,
+    stats: &In<'_>,
+    lane_cols: &[usize; 10],
+    stats_complete: bool,
+    variant: u64,
+) -> u128 {
+    let (mut h1, mut h2) = (0x243f6a8885a308d3u64, 0x13198a2e03707344u64);
+    hash_mix(&mut h1, &mut h2, u64::from(country_slot));
+    hash_bytes_128(&mut h1, &mut h2, country_key.as_bytes());
+    if stats_complete {
+        if let Some(slot) = stats.find(u128::from(variant)) {
+            hash_mix(&mut h1, &mut h2, 1);
+            for &col in lane_cols {
+                match stats.number(col, slot) {
+                    None => hash_mix(&mut h1, &mut h2, 0xfeed_face_dead_beef),
+                    Some(raw) => {
+                        hash_mix(&mut h1, &mut h2, 2);
+                        hash_mix(&mut h1, &mut h2, raw as u64);
+                    }
+                }
+            }
+        } else {
+            hash_mix(&mut h1, &mut h2, 3);
+        }
+    } else {
+        hash_mix(&mut h1, &mut h2, 4);
+    }
+    match definitions.text(design_col, def_slot) {
+        Some(bytes) => {
+            hash_mix(&mut h1, &mut h2, 5);
+            hash_bytes_128(&mut h1, &mut h2, bytes);
+        }
+        None => hash_mix(&mut h1, &mut h2, 6),
+    }
+    (u128::from(h1) << 64) | u128::from(h2)
+}
+
 pub struct DesignStats {
     definitions: Arc<Definitions>,
     meta: Option<StatMeta>,
@@ -440,6 +501,7 @@ pub struct DesignStats {
     link_col: usize,
     lane_cols: [usize; 10],
     variant_owner: HashMap<u64, u32>,
+    row_sigs: HashMap<u64, (u32, u128)>,
     unplaced: BTreeSet<u64>,
     last_stats_refusal: Option<String>,
     shown: Shown<(u8, u32, u64)>,
@@ -456,6 +518,7 @@ impl DesignStats {
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             lane_cols: LANE_FIELDS.map(|field| fold::column(TableId::VariantStats, field)),
             variant_owner: HashMap::new(),
+            row_sigs: HashMap::new(),
             unplaced: BTreeSet::new(),
             last_stats_refusal: None,
             shown: Shown::full(table_columns()),
@@ -468,6 +531,7 @@ impl DesignStats {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.variant_owner.clear();
+        self.row_sigs.clear();
         self.unplaced.clear();
         self.last_stats_refusal = None;
         self.refused = true;
@@ -478,12 +542,15 @@ impl DesignStats {
         let definitions = at.input(DEFINITIONS);
         let links = at.input(LINKS);
         let stats = at.input(STATS_INPUT);
-        if self.meta.is_none() {
+        let had_meta = self.meta.is_some();
+        if !had_meta {
             self.meta = Some(StatMeta::build(&self.definitions));
         }
         let meta = self.meta.as_ref().expect("stat meta initialised");
         let stat_count = meta.stat_count;
-        let stats_refusal = (!stats.complete()).then(|| sanitize_single_line(&stats.refusal()));
+        let stats_complete = stats.complete();
+        let stats_refusal = (!stats_complete).then(|| sanitize_single_line(&stats.refusal()));
+        let can_diff = had_meta && !self.row_sigs.is_empty() && stats_refusal == self.last_stats_refusal;
         self.last_stats_refusal = stats_refusal.clone();
 
         let mut ordered: Vec<(u32, u64, u32)> = Vec::new();
@@ -506,13 +573,65 @@ impl DesignStats {
             self.variant_owner.insert(variant, country_slot);
             ordered.push((country_slot, variant, slot_row));
         }
+
+        let design_col = self.design_col;
+        let lane_cols = &self.lane_cols;
+        let stats_refusal_ref = stats_refusal.as_deref();
+
+        if can_diff {
+            let mut old_sigs = std::mem::take(&mut self.row_sigs);
+            let mut new_sigs = HashMap::with_capacity(ordered.len());
+            let mut dirty: Vec<(Option<u32>, u32, u64, u32)> = Vec::new();
+            for &(country_slot, variant, slot_row) in &ordered {
+                let Some(country) = holders.country(country_slot) else { continue };
+                let sig = row_signature(country_slot, country.key.as_str(), &definitions, design_col, slot_row, &stats, lane_cols, stats_complete, variant);
+                new_sigs.insert(variant, (country_slot, sig));
+                match old_sigs.remove(&variant) {
+                    Some((old_slot, old_sig)) if old_slot == country_slot && old_sig == sig => {}
+                    Some((old_slot, _)) => dirty.push((Some(old_slot), country_slot, variant, slot_row)),
+                    None => dirty.push((None, country_slot, variant, slot_row)),
+                }
+            }
+            if dirty.len().saturating_mul(2) < ordered.len().max(64) {
+                for (gone_variant, (old_slot, _)) in old_sigs {
+                    self.shown.remove((1, old_slot, gone_variant));
+                }
+                let mut scratch = EncodeScratch::new(stat_count);
+                let mut key_buf = String::with_capacity(32);
+                for (old_slot, country_slot, variant, slot_row) in dirty {
+                    if let Some(old_slot) = old_slot
+                        && old_slot != country_slot
+                    {
+                        self.shown.remove((1, old_slot, variant));
+                    }
+                    let Some(country) = holders.country(country_slot) else { continue };
+                    let cell = scratch.encode(&definitions, design_col, slot_row, &stats, lane_cols, stats_refusal_ref, variant, stat_count);
+                    key_buf.clear();
+                    key_buf.push_str(country.key.as_str());
+                    key_buf.push('/');
+                    let _ = write!(key_buf, "{variant}");
+                    self.shown.set((1, country_slot, variant), RowKey::new(key_buf.as_str()), vec![cell]);
+                }
+                self.row_sigs = new_sigs;
+                self.update_population(holders);
+                return;
+            }
+            self.row_sigs = new_sigs;
+        } else {
+            self.row_sigs.clear();
+            self.row_sigs.reserve(ordered.len());
+            for &(country_slot, variant, slot_row) in &ordered {
+                if let Some(country) = holders.country(country_slot) {
+                    let sig = row_signature(country_slot, country.key.as_str(), &definitions, design_col, slot_row, &stats, lane_cols, stats_complete, variant);
+                    self.row_sigs.insert(variant, (country_slot, sig));
+                }
+            }
+        }
+
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
 
         let mut rows: Vec<((u8, u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len() + 1);
         rows.push(((0, 0, 0), RowKey::from(STAT_INDEX_ROW), vec![meta.index_cell.clone()]));
-        let design_col = self.design_col;
-        let lane_cols = &self.lane_cols;
-        let stats_refusal_ref = stats_refusal.as_deref();
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
         if ordered.len() >= 512 && workers > 1 {
             let chunk_size = ordered.len().div_ceil(workers);
@@ -607,6 +726,8 @@ impl DesignStats {
                     }
                     self.variant_owner.insert(variant, country_slot);
                     let Some(country) = holders.country(country_slot) else { continue };
+                    let sig = row_signature(country_slot, country.key.as_str(), &definitions, self.design_col, slot_row, &stats, &self.lane_cols, stats.complete(), variant);
+                    self.row_sigs.insert(variant, (country_slot, sig));
                     let cell = scratch.encode(
                         &definitions,
                         self.design_col,
@@ -620,6 +741,7 @@ impl DesignStats {
                     self.shown.set((1, country_slot, variant), RowKey::new(format!("{}/{variant}", country.key.as_str())), vec![cell]);
                 }
                 None => {
+                    self.row_sigs.remove(&variant);
                     if let Some(old_slot) = self.variant_owner.remove(&variant) {
                         self.shown.remove((1, old_slot, variant));
                     }
