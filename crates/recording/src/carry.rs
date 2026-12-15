@@ -99,6 +99,22 @@ pub(crate) fn log_walk(ctx: &Ctx<'_>, placed: &Placed, info: &TableInfo) -> Resu
         index = before;
     }
     walk.stretches.reverse();
+    let tip = line.stretches.len() - 1;
+    let empty = |at: usize| line.stretches[at].first > line.stretches[at].last;
+    if placed.index + 1 == tip
+        && empty(tip)
+        && line.shown_from(tip) <= placed.hour
+        && let Some(join) = line.joins.iter().find(|join| join.child == line.stretches[tip].run)
+    {
+        let goes_on = match info.carry {
+            Carry::Local => false,
+            Carry::None => seeded(ctx, join, dataset_of(&info.title), AMENDED)?.is_some(),
+            Carry::Union | Carry::Add | Carry::Continue | Carry::Concatenate => true,
+        };
+        if goes_on {
+            walk.stretches.push(tip);
+        }
+    }
     Ok(walk)
 }
 
@@ -126,7 +142,8 @@ pub(crate) struct Plan {
 }
 
 fn group_first(placed: &Placed, run: RunId) -> Hour {
-    placed.line.line.stretches.iter().find(|stretch| stretch.run == run).map_or(Hour::MIN, |stretch| stretch.first)
+    let line = &placed.line.line;
+    line.stretches.iter().position(|stretch| stretch.run == run).map_or(Hour::MIN, |index| line.readings_from(index))
 }
 
 fn readable(standing: &Standing, through_dark: bool, held: &TableInfo) -> bool {
@@ -456,11 +473,12 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Pl
         for &index in &walk.stretches {
             let stretch = stretches[index];
             let last = stretch.last.min(at.hour);
-            if stretch.first > last {
+            let first = plan.placed.line.line.readings_from(index);
+            if first > last {
                 continue;
             }
             ctx.admit()?;
-            let born = ctx.inner.source.births(stretch.run, table, stretch.first..=last).map_err(|error| Refusal::from(unreadable(&error)))?;
+            let born = ctx.inner.source.births(stretch.run, table, first..=last).map_err(|error| Refusal::from(unreadable(&error)))?;
             rows.push((stretch, born));
         }
         return Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: Carried::Log { rows } });

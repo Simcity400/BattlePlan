@@ -435,3 +435,24 @@ fn the_game_speed_levels_are_read_from_the_recording_s_own_defines_and_refused_b
     assert_eq!(speeds, Ok(vec![2.0, 0.5, 0.2, 0.1, 0.0]), "the five seconds per game hour the recording carries");
     assert!(missing.as_ref().is_err_and(|why| why.contains("NDefines.NGame.GAME_SPEED_SECONDS")), "a recording without the define is refused by its name: {missing:?}");
 }
+
+#[test]
+fn both_sessions_keep_their_commands_in_the_hour_the_later_one_read_again_even_when_it_holds_only_that_hour() {
+    use recording::{Join as Joined, Run, Stretch};
+    let run = |id: u32, first, last| Run { id: RunId(id), first, last, live: false, loaded: None, parent: None, carried: true, candidates: Vec::new(), spool_branch: Some(u64::from(id) + 1) };
+    let runs = [run(0, 0, 10), run(1, 10, 10), run(2, 11, 20)];
+    let stretch = |id: u32, first, last| Stretch { run: RunId(id), first, last };
+    let line = Line {
+        id: dataset::live::LineId(7),
+        stretches: vec![stretch(0, 0, 10), stretch(1, 11, 10), stretch(2, 11, 20)].into(),
+        joins: vec![
+            Joined { hour: 10, parent: RunId(0), child: RunId(1), carried: true, rereads: true },
+            Joined { hour: 11, parent: RunId(1), child: RunId(2), carried: true, rereads: false },
+        ]
+        .into(),
+    };
+    let pieces = crate::commands::pieces(&line, &runs, &[]);
+    let held: Vec<_> = pieces.iter().map(|piece| (piece.segment, piece.first_hour, piece.last_hour)).collect();
+    assert_eq!(held, [(1, 0, 10), (2, 10, 10), (3, 11, 20)], "the session that held only the hour it read again keeps its packets, and its parent keeps that hour too");
+    assert_eq!(replay_capture_spool::commands::command_hours(&pieces), [(0, 10), (10, 10), (11, 20)], "both sessions' commands of the shared hour are read");
+}

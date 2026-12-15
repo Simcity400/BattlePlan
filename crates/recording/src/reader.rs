@@ -248,12 +248,8 @@ impl Reader {
         if first > last {
             return false;
         }
-        for stretch in line.stretches.iter() {
-            if stretch.last < first || stretch.first > last {
-                continue;
-            }
-            let lo = stretch.first.max(first);
-            let hi = stretch.last.min(last);
+        for (index, stretch) in line.stretches.iter().enumerate() {
+            let Some((lo, hi)) = line.read_within(index, first, last) else { continue };
             if self.inner.source.has_amendments(stretch.run, table, lo..=hi).unwrap_or(true) {
                 return true;
             }
@@ -346,7 +342,7 @@ impl Reader {
     }
 
     pub fn loads(&self, line: &Line) -> Vec<Hour> {
-        line.stretches.iter().filter(|stretch| self.inner.run(stretch.run).is_some_and(|run| run.loaded == Some(stretch.first))).map(|stretch| stretch.first).collect()
+        (0..line.stretches.len()).map(|index| (line.stretches[index].run, line.readings_from(index))).filter(|&(run, from)| self.inner.run(run).is_some_and(|run| run.loaded == Some(from))).map(|(_, from)| from).collect()
     }
 
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {

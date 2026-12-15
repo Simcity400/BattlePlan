@@ -5,7 +5,7 @@ use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
 use replay_recording::{capture::{Capture, Stop}, schema::schema, control::ControlRecord};
 use replay_capture_spool::spool;
 use recorder_derive_framework::framework::{Definitions, Facts, Writers};
-use branch_links::{Clocks, Counters, Evidence as Links, Extent, found_link, run_counters, store_counters};
+use recording::links::{Clocks, Counters, Evidence as Links, Extent, found_link, run_counters, store_counters};
 use recording_format::{Candidate, CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, Sink, StartReason};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Rebuilt, Settings as HourSettings, records};
 pub use recording_writer::cycle::{Cycles, Outcome as Compaction, Pace, Timing};
@@ -1718,7 +1718,7 @@ impl LiveWriter {
         let Some(extent) = earlier.iter().find(|extent| extent.start.id == parent) else { return Ok((None, Vec::new())) };
         let hour = match link.evidence {
             Links::Process => extent.last + 1,
-            _ => branch_links::join_hour(start, run.first_hour),
+            _ => recording::links::join_hour(start, run.first_hour),
         };
         let before = |branch: BranchId| runs.iter().rev().find(|(entry, _)| entry.branch == branch && entry.first_hour < hour).map(|(entry, _)| entry.run);
         let open = link.evidence.open();

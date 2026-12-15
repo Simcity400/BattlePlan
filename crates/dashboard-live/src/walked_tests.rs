@@ -14,7 +14,7 @@ fn commanded(plan: &Plan, first: i32, last: i32, scanned: &Arc<Scanned>) -> data
     let records = Records { sessions: packets.sessions, branches: Vec::new(), controls: Arc::from(packets.controls) };
     let scanned = Arc::clone(scanned);
     dataset::Commands::lazy(move || {
-        let pieces = [LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first }];
+        let pieces = [LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first, shares_first: false }];
         let index = recording_facts::commands::index(&records, &pieces, dataset::testing::COMMANDS_BRANCH, &scanned).expect("the packets index");
         recording_facts::commands::of_index(&index, Some((first, last)), Arc::new(|from, _, raws: &[u32]| raws.iter().map(|&raw| (raw, vec![(from, Placement::Placed(raw - 100))])).collect()))
     })
