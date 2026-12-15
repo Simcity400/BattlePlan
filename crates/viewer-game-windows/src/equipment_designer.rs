@@ -3148,7 +3148,7 @@ fn compose_unknown_auto_upgrade(
         passthrough: false,
         view: None,
         preview: None,
-        shift_view: None,
+        modified_views: Vec::new(),
         tooltip: Some(tip),
         alpha_mask: None,
         scroll: None,

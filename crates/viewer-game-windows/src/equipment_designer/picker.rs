@@ -508,7 +508,7 @@ impl Picking<'_> {
                 passthrough: true,
                 view: None,
                 preview: None,
-                shift_view: None,
+                modified_views: Vec::new(),
                 tooltip: None,
                 alpha_mask: None,
                 scroll: Some(GameWindowScroll { list: SELECTOR.to_owned(), vertical: true, position: first as f32, range: range as f32, step: 1.0, page: visible_rows as f32, control: GameWindowScrollControl::List }),

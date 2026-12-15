@@ -10,7 +10,7 @@ use std::{
 };
 
 use content_reader_layers::ResolvedLayers;
-use content_reader_key_names::{equipment::{Database, Equipment}, unit_leader::needs};
+use content_reader_key_names::{equipment::{Database, Equipment}, terrain::TerrainAdjuster, unit_leader::needs};
 use content_reader_parser::parser::{self, Item, Value};
 use content_reader_script::sub_units::SubUnits;
 use replay_data::{rows::DivisionTemplateIconRow, rows::VariantDefinitionRow, rows::tables};
@@ -65,7 +65,15 @@ pub struct Sheet {
     pub grants: Vec<Grant>,
     pub transport: Option<String>,
     pub own_fuel_consumption: Option<i64>,
+    pub deployment_cost: i64,
+    pub adjusters: Vec<(String, TerrainAdjuster)>,
     pub refused: Vec<Refusal>,
+}
+
+impl Sheet {
+    pub fn adjuster(&self, name: &str) -> TerrainAdjuster {
+        self.adjusters.iter().find(|(held, _)| held.eq_ignore_ascii_case(name)).map(|&(_, adjuster)| adjuster).unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -444,6 +452,14 @@ fn read_subunit(key: &str, previous: Option<&SubUnit>, fields: &[Item]) -> io::R
                 subunit.sheet.grants.extend(grant);
             }
             b"need" => subunit.requirements.extend(needs::entries(&field.value)?),
+            b"deployment_cost" => {
+                subunit.sheet.deployment_cost = sheet_fixed5(
+                    key,
+                    "deployment_cost",
+                    &field.value,
+                    &mut subunit.sheet.refused,
+                );
+            }
             word => {
                 if let Some(value) = field.value.scalar_str() {
                     let word = String::from_utf8_lossy(word).into_owned();
@@ -451,6 +467,9 @@ fn read_subunit(key: &str, previous: Option<&SubUnit>, fields: &[Item]) -> io::R
                         assigned.push(word.clone());
                     }
                     subunit.sheet.words.push((word, value.to_owned()));
+                } else if let Some(items) = field.value.items() {
+                    let word = String::from_utf8_lossy(word).into_owned();
+                    read_adjuster(key, &word, items, &mut subunit.sheet);
                 }
             }
         }
@@ -463,6 +482,35 @@ fn read_subunit(key: &str, previous: Option<&SubUnit>, fields: &[Item]) -> io::R
     refused.append(&mut subunit.sheet.refused);
     subunit.sheet.refused = refused;
     Ok(subunit)
+}
+
+const ADJUSTED: [&[u8]; 3] = [b"attack", b"defence", b"movement"];
+
+fn read_adjuster(key: &str, name: &str, items: &[Item], sheet: &mut Sheet) {
+    let adjusts = |item: &Item| item.keyword().is_some_and(|keyword| ADJUSTED.contains(&keyword.folded().as_slice()));
+    if !items.iter().any(adjusts) {
+        return;
+    }
+    let at = match sheet.adjusters.iter().position(|(held, _)| held.eq_ignore_ascii_case(name)) {
+        Some(at) => at,
+        None => {
+            sheet.adjusters.push((name.to_owned(), TerrainAdjuster::default()));
+            sheet.adjusters.len() - 1
+        }
+    };
+    for item in items {
+        let Some(keyword) = item.keyword() else { continue };
+        let slot = match keyword.folded().as_slice() {
+            b"attack" => &mut sheet.adjusters[at].1.attack,
+            b"defence" => &mut sheet.adjusters[at].1.defence,
+            b"movement" => &mut sheet.adjusters[at].1.movement,
+            _ => continue,
+        };
+        match item.value.scalar_str().map(|text| authored_fixed5(text.as_bytes())) {
+            Some(Ok(value)) => *slot = value,
+            _ => refuse(&mut sheet.refused, name, format!("sub-unit {key}: {name} {} is not a number", String::from_utf8_lossy(&keyword.folded()))),
+        }
+    }
 }
 
 fn extend_tokens(
