@@ -627,24 +627,66 @@ pub static REMOVALS_DATASET: dataset::stream::StreamDataset =
     dataset::stream::StreamDataset { descriptor: &WAR_GOAL_REMOVALS, inputs: DATASET.inputs, kind: dataset::stream::Kind::Log, seed: Seed::HourBefore, open: open_removals };
 
 fn open_removals(_: &dataset::Instance, facts: &dataset::Facts) -> Box<dyn dataset::stream::Stream> {
-    Box::new(WarGoalRemovals { out: dataset::log::LogOut::new(&WAR_GOAL_REMOVALS), fields: Fields::new(), names: Arc::clone(&facts.names), definitions: Arc::clone(&facts.definitions), held: None, seen: u64::MAX })
+    Box::new(WarGoalRemovals {
+        out: dataset::log::LogOut::new(&WAR_GOAL_REMOVALS),
+        fields: Fields::new(),
+        names: Arc::clone(&facts.names),
+        definitions: Arc::clone(&facts.definitions),
+        held: dataset::handover::Kept::new(),
+        primed: false,
+        told: dataset::handover::Scalars::default(),
+        seen: u64::MAX,
+    })
 }
 
-type Held = BTreeMap<(u32, i64), (Vec<u32>, [Cell; 4])>;
+const PRIMED: u8 = dataset::handover::OWN;
+const HELD_GOALS: u8 = dataset::handover::OWN + 1;
+
+#[derive(Clone, Debug, PartialEq)]
+struct HeldGoal {
+    owners: Vec<u32>,
+    cells: [Cell; 4],
+}
+
+fn held_key(country: u32, handle: i64) -> u128 {
+    (u128::from(country) << 64) | u128::from(handle as u64)
+}
+
+fn put_held(held: &HeldGoal, w: &mut widget_data::model::Writer) {
+    use widget_data::model::Codec;
+    w.list(&held.owners, |w, &owner| w.u64(u64::from(owner)));
+    for cell in &held.cells {
+        cell.encode(w);
+    }
+}
+
+fn take_held(r: &mut widget_data::model::Reader<'_>) -> Result<HeldGoal, widget_data::model::CodecError> {
+    use widget_data::model::Codec;
+    let owners = r.list(|r| r.u64().and_then(|owner| u32::try_from(owner).map_err(|_| widget_data::model::CodecError::BadNumber)))?;
+    let cells = [Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?];
+    Ok(HeldGoal { owners, cells })
+}
 
 pub struct WarGoalRemovals {
     out: dataset::log::LogOut,
     fields: Fields,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
-    held: Option<Held>,
+    held: dataset::handover::Kept<u128, HeldGoal>,
+    primed: bool,
+    told: dataset::handover::Scalars,
     seen: u64,
 }
 
 impl WarGoalRemovals {
     fn dark(&mut self, dark: dataset::stream::Dark) {
-        self.held = None;
+        self.held.clear();
+        self.primed = false;
         self.out.dark(dark);
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        dataset::handover::bytes(|w| w.bool(self.primed))
     }
 }
 
@@ -667,7 +709,7 @@ impl dataset::stream::Stream for WarGoalRemovals {
             }
         }
         self.out.lit();
-        let changed = self.held.is_none() || holding.version() != self.seen || holders.whole() || holders.renamed() || inputs.iter().any(|rows| !rows.quiet() || rows.moved);
+        let changed = !self.primed || holding.version() != self.seen || holders.whole() || holders.renamed() || inputs.iter().any(|rows| !rows.quiet() || rows.moved);
         self.seen = holding.version();
         if !changed {
             return;
@@ -687,22 +729,31 @@ impl dataset::stream::Stream for WarGoalRemovals {
             states: inputs[STATES - GOALS],
             links: inputs[LINKS - GOALS],
         };
-        let next: Held = goals.iter().map(|goal| ((goal.country, goal.handle), (hourly.slots(goal.country).collect(), hourly.named(&self.fields, goal)))).collect();
-        if let Some(before) = self.held.take() {
-            let mut id = 0_u64;
-            for (key, (owners, [kind, target, art, place])) in before {
-                if next.contains_key(&key) {
-                    continue;
-                }
-                for owner in owners {
-                    let cells = vec![Cell::Int(i64::from(at.hour)), count(Some(i64::from(owner)), None, None), kind.clone(), target.clone(), art.clone(), place.clone()];
-                    let birth = dataset::log::Birth { id, index: vec![(REMOVED_COUNTRY as u8, u64::from(owner))], cells, children: Vec::new() };
-                    id += 1;
-                    self.out.born_closed(birth);
-                }
+        let next: BTreeMap<u128, HeldGoal> = goals.iter().map(|goal| (held_key(goal.country, goal.handle), HeldGoal { owners: hourly.slots(goal.country).collect(), cells: hourly.named(&self.fields, goal) })).collect();
+        let gone: Vec<u128> = self.held.keys().copied().filter(|key| !next.contains_key(key)).collect();
+        let mut id = 0_u64;
+        for key in gone {
+            let Some(HeldGoal { owners, cells: [kind, target, art, place] }) = self.held.remove(&key) else { continue };
+            if !self.primed {
+                continue;
+            }
+            for owner in owners {
+                let cells = vec![Cell::Int(i64::from(at.hour)), count(Some(i64::from(owner)), None, None), kind.clone(), target.clone(), art.clone(), place.clone()];
+                let birth = dataset::log::Birth { id, index: vec![(REMOVED_COUNTRY as u8, u64::from(owner))], cells, children: Vec::new() };
+                id += 1;
+                self.out.born_closed(birth);
             }
         }
-        self.held = Some(next);
+        for (key, held) in next {
+            if self.held.get(&key) != Some(&held) {
+                self.held.insert(key, held);
+            }
+        }
+        self.primed = true;
+    }
+
+    fn joined(&mut self, seam: dataset::fold::Seam) {
+        self.out.joined(seam);
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
@@ -711,6 +762,7 @@ impl dataset::stream::Stream for WarGoalRemovals {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.held.settle();
         self.out.take(out)
     }
 
@@ -719,16 +771,27 @@ impl dataset::stream::Stream for WarGoalRemovals {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.out.export(dataset::handover::LOG, out)
+        out(dataset::handover::key(PRIMED, 0), self.scalars().as_slice());
+        self.out.export(dataset::handover::LOG, out) && self.held.export(HELD_GOALS, out, put_held)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        dataset::handover::claimed(records, &[dataset::handover::LOG])?;
-        self.out.import(dataset::handover::LOG, records)
+        dataset::handover::claimed(records, &[PRIMED, dataset::handover::LOG, HELD_GOALS])?;
+        let mut scalars = dataset::handover::of(records, PRIMED);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the removed war goals log's loose fields are not one record".to_owned());
+        };
+        self.primed = dataset::handover::read("removed war goals log's fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.out.import(dataset::handover::LOG, records)?;
+        self.held.import(HELD_GOALS, records, take_held)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.out.changed(dataset::handover::LOG, out)
+        let scalars = self.told.changed(dataset::handover::key(PRIMED, 0), self.scalars(), out);
+        let log = self.out.changed(dataset::handover::LOG, out);
+        let held = self.held.changed(HELD_GOALS, out, put_held);
+        scalars && log && held
     }
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
