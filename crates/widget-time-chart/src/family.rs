@@ -723,7 +723,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let wide: Vec<TipRow> = if stacked { fact_rows(exact_read.map_or(model, |read| &**read), "", h, false).collect() } else { Vec::new() };
     let head = usize::from(stacked) + wide.len();
     let room = l.tip_rows.saturating_sub(head);
-    let cut = said.len() + head > l.tip_rows + 1;
+    let cut = said.len() + head > l.tip_rows;
     let kept = room.saturating_sub(1).max(1);
     if let Some(at) = model.spec().followed.as_ref().and_then(|f| said.iter().position(|(k, _)| *k == f)).filter(|&at| cut && room > 0 && at >= kept) {
         let followed = said.remove(at);

@@ -743,20 +743,22 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
     let shown = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap().summary(most);
     assert!(shown.len() <= most && shown.iter().any(|r| r.label == format!("C{}", most + 3)), "the followed series stays on a crowded card, never cut by its cap: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
 
-    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 20, "Tension", Format::Integer);
-    b.step();
-    for i in 0..most + 2 {
-        b.line(&format!("k{i}"), who(&format!("K{i}"), u8::try_from(i).unwrap())).readings([(H1936, known(i64::try_from(i).unwrap() + 1))]);
+    for layers in [most + 2, most - 1] {
+        let mut b = TimeChartBuilder::stacked(H1936, H1936 + 20, "Tension", Format::Integer);
+        b.step();
+        for i in 0..layers {
+            b.line(&format!("k{i}"), who(&format!("K{i}"), u8::try_from(i).unwrap())).readings([(H1936, known(i64::try_from(i).unwrap() + 1))]);
+        }
+        b.fact("Uncapped sum", Format::Integer, [(H1936, known(999))]);
+        b.follow("k0");
+        let m = b.build().unwrap().into_model();
+        let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
+        let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap();
+        let summed = values(&tip);
+        assert_eq!(summed.get(1), Some(&("Uncapped sum".to_owned(), figure("999"))), "a fact about the whole chart sits beside the total, so a crowded hover never folds it away: {summed:?}");
+        let shown = tip.summary(most);
+        assert!(shown.iter().any(|r| r.label == "K0") && shown.iter().any(|r| r.label == "Uncapped sum"), "with {layers} layers the followed layer stays on the card beside the total and the chart's facts: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
     }
-    b.fact("Uncapped sum", Format::Integer, [(H1936, known(999))]);
-    b.follow("k0");
-    let m = b.build().unwrap().into_model();
-    let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
-    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap();
-    let summed = values(&tip);
-    assert_eq!(summed.get(1), Some(&("Uncapped sum".to_owned(), figure("999"))), "a fact about the whole chart sits beside the total, so a crowded hover never folds it away: {summed:?}");
-    let shown = tip.summary(most);
-    assert!(shown.iter().any(|r| r.label == "K0") && shown.iter().any(|r| r.label == "Uncapped sum"), "the followed layer stays on a crowded card beside the total and the chart's facts: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
 }
 
 #[test]
