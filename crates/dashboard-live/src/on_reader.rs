@@ -733,6 +733,24 @@ impl OnReader {
             self.counting.hours_read.fetch_add(hours_read, Ordering::Relaxed);
             self.counting.tables_read.fetch_add(planned_tables, Ordering::Relaxed);
             work.tables_read += planned_tables;
+            let warm_land = at.iter().any(|&i| {
+                matches!(
+                    asks[i].instance.descriptor.name,
+                    "land.army" | "land.leaders" | "land.leader-career"
+                )
+            });
+            if warm_land {
+                let defs = Arc::clone(&self.facts.definitions);
+                let _ = std::thread::Builder::new().name("dash-warm-defs".into()).spawn(move || {
+                    std::thread::scope(|s| {
+                        let t = s.spawn(|| {
+                            let _ = defs.leader_trait(0);
+                        });
+                        let _ = defs.sub_unit("");
+                        let _ = t.join();
+                    });
+                });
+            }
             let mut answers = batch.run(deadline);
             let countries_ready = countries_plan.map(|plan| match plan {
                 Ok(plan) => match plan.take(&mut answers) {

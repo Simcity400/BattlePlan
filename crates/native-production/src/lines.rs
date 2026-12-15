@@ -165,6 +165,25 @@ const BANKED: u8 = handover::OWN + 1;
 const SCALARS: u8 = handover::OWN + 2;
 const UNCOUNTED: u8 = handover::OWN + 3;
 
+pub fn warm_mio_keys(facts: &Facts, keys: &[NameKey], hour: i32) {
+    if keys.is_empty() {
+        return;
+    }
+    let _ = org_of_key(&facts.names, &facts.definitions, (&facts.scripted, hour), &keys[0]);
+    if keys.len() > 1 {
+        std::thread::scope(|scope| {
+            let chunk = keys[1..].len().div_ceil(4).max(4);
+            for part in keys[1..].chunks(chunk) {
+                scope.spawn(move || {
+                    for key in part {
+                        let _ = org_of_key(&facts.names, &facts.definitions, (&facts.scripted, hour), key);
+                    }
+                });
+            }
+        });
+    }
+}
+
 pub fn resolve_line(facts: &Facts, key: &NameKey, hour: i32) -> Option<(Vec<Cell>, bool)> {
     let [design, mio] = key.list() else { return None };
     let (design, equipment) = designs::design_and_equipment_of_key(&facts.names, &facts.definitions, design)?;

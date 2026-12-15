@@ -167,8 +167,56 @@ impl Registry {
         Ok((units, categories))
     }
 
+    fn encode_bin(registry: &Self) -> Option<Vec<u8>> {
+        fn put_set(out: &mut Vec<u8>, set: &BTreeSet<Vec<u8>>) {
+            out.extend_from_slice(&(set.len() as u32).to_le_bytes());
+            for item in set {
+                out.extend_from_slice(&(item.len() as u32).to_le_bytes());
+                out.extend_from_slice(item);
+            }
+        }
+        let mut out = Vec::with_capacity(8192);
+        put_set(&mut out, &registry.units);
+        put_set(&mut out, &registry.categories);
+        put_set(&mut out, &registry.terrains);
+        put_set(&mut out, &registry.equipment);
+        Some(out)
+    }
+
+    fn decode_bin(bytes: &[u8]) -> Option<Self> {
+        let mut pos = 0usize;
+        let get_u32 = |pos: &mut usize| -> Option<u32> {
+            let slice = bytes.get(*pos..*pos + 4)?;
+            *pos += 4;
+            Some(u32::from_le_bytes(slice.try_into().ok()?))
+        };
+        let get_set = |pos: &mut usize| -> Option<BTreeSet<Vec<u8>>> {
+            let len = get_u32(pos)? as usize;
+            let mut set = BTreeSet::new();
+            for _ in 0..len {
+                let item_len = get_u32(pos)? as usize;
+                let slice = bytes.get(*pos..*pos + item_len)?;
+                *pos += item_len;
+                set.insert(slice.to_vec());
+            }
+            Some(set)
+        };
+        let units = get_set(&mut pos)?;
+        let categories = get_set(&mut pos)?;
+        let terrains = get_set(&mut pos)?;
+        let equipment = get_set(&mut pos)?;
+        if pos != bytes.len() {
+            return None;
+        }
+        Some(Self { units, categories, terrains, equipment })
+    }
+
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        layers.cached_recorded_content("military", "unit_registry", 1, |layers| {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("unit_registry_bin/v1");
+        hasher.update_fixed(&layers.recorded_cache_digest());
+        let key = hasher.finish();
+        layers.cached_bytes("military", "unit_registry_bin", 1, key, |layers| {
             let (equipment, terrains) = std::thread::scope(|scope| {
                 let t_eq = content_reader_layers::parallel::spawn(scope, || {
                     content_reader_key_names::equipment::Database::shared_complete(layers)
@@ -203,6 +251,6 @@ impl Registry {
                 registry.categories.extend(categories);
             }
             Ok(registry)
-        })
+        }, Self::encode_bin, Self::decode_bin)
     }
 }

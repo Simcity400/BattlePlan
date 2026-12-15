@@ -373,6 +373,131 @@ fn eval_static_enabler_any(
     Some(out)
 }
 
+fn encode_enablers(enablers: &Enablers) -> Option<Vec<u8>> {
+    fn put_str(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    }
+    let mut out = Vec::with_capacity(16 * 1024);
+    out.extend_from_slice(&(enablers.plain.len() as u32).to_le_bytes());
+    for (key, list) in &enablers.plain {
+        put_str(&mut out, key);
+        out.extend_from_slice(&(list.len() as u32).to_le_bytes());
+        for entry in list {
+            put_str(&mut out, &entry.id);
+            match &entry.parent {
+                Ok(None) => out.push(0),
+                Ok(Some(parent)) => {
+                    out.push(1);
+                    put_str(&mut out, parent);
+                }
+                Err(err) => {
+                    out.push(2);
+                    put_str(&mut out, err);
+                }
+            }
+        }
+    }
+    out.extend_from_slice(&(enablers.uncertain.len() as u32).to_le_bytes());
+    for (key, set) in &enablers.uncertain {
+        put_str(&mut out, key);
+        out.extend_from_slice(&(set.len() as u32).to_le_bytes());
+        for item in set {
+            put_str(&mut out, item);
+        }
+    }
+    out.extend_from_slice(&(enablers.any.len() as u32).to_le_bytes());
+    for (id, set) in &enablers.any {
+        put_str(&mut out, id);
+        out.extend_from_slice(&(set.len() as u32).to_le_bytes());
+        for item in set {
+            put_str(&mut out, item);
+        }
+    }
+    out.extend_from_slice(&(enablers.refused.len() as u32).to_le_bytes());
+    for item in &enablers.refused {
+        put_str(&mut out, item);
+    }
+    out.extend_from_slice(&(enablers.unverified.len() as u32).to_le_bytes());
+    for item in &enablers.unverified {
+        put_str(&mut out, item);
+    }
+    Some(out)
+}
+
+fn decode_enablers(bytes: &[u8]) -> Option<Enablers> {
+    let mut pos = 0usize;
+    let get_u32 = |pos: &mut usize| -> Option<u32> {
+        let slice = bytes.get(*pos..*pos + 4)?;
+        *pos += 4;
+        Some(u32::from_le_bytes(slice.try_into().ok()?))
+    };
+    let get_u8 = |pos: &mut usize| -> Option<u8> {
+        let b = *bytes.get(*pos)?;
+        *pos += 1;
+        Some(b)
+    };
+    let get_str = |pos: &mut usize| -> Option<String> {
+        let len = get_u32(pos)? as usize;
+        let slice = bytes.get(*pos..*pos + len)?;
+        *pos += len;
+        std::str::from_utf8(slice).ok().map(str::to_owned)
+    };
+    let mut enablers = Enablers::default();
+    let plain_len = get_u32(&mut pos)? as usize;
+    for _ in 0..plain_len {
+        let key = get_str(&mut pos)?;
+        let list_len = get_u32(&mut pos)? as usize;
+        let mut list = Vec::with_capacity(list_len);
+        for _ in 0..list_len {
+            let id = get_str(&mut pos)?;
+            let parent = match get_u8(&mut pos)? {
+                0 => Ok(None),
+                1 => Ok(Some(get_str(&mut pos)?)),
+                2 => Err(get_str(&mut pos)?),
+                _ => return None,
+            };
+            list.push(content_reader_military::technology::Enabler { id, parent });
+        }
+        enablers.plain.insert(key, list);
+    }
+    let uncertain_len = get_u32(&mut pos)? as usize;
+    for _ in 0..uncertain_len {
+        let key = get_str(&mut pos)?;
+        let set_len = get_u32(&mut pos)? as usize;
+        let mut set = BTreeSet::new();
+        for _ in 0..set_len {
+            set.insert(get_str(&mut pos)?);
+        }
+        enablers.uncertain.insert(key, set);
+    }
+    let any_len = get_u32(&mut pos)? as usize;
+    enablers.any.reserve(any_len);
+    for _ in 0..any_len {
+        let id = get_str(&mut pos)?;
+        let set_len = get_u32(&mut pos)? as usize;
+        let mut set = BTreeSet::new();
+        for _ in 0..set_len {
+            set.insert(get_str(&mut pos)?);
+        }
+        enablers.any.push((id, set));
+    }
+    let refused_len = get_u32(&mut pos)? as usize;
+    enablers.refused.reserve(refused_len);
+    for _ in 0..refused_len {
+        enablers.refused.push(get_str(&mut pos)?);
+    }
+    let unverified_len = get_u32(&mut pos)? as usize;
+    enablers.unverified.reserve(unverified_len);
+    for _ in 0..unverified_len {
+        enablers.unverified.push(get_str(&mut pos)?);
+    }
+    if pos != bytes.len() {
+        return None;
+    }
+    Some(enablers)
+}
+
 fn load_enablers(
     content: &Arc<content_reader_layers::content::ResolvedContent>,
     language: &str,
@@ -380,35 +505,43 @@ fn load_enablers(
     let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
     let layers = &content.layers;
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("tech_enablers/v1");
+    hasher.update_str("tech_enablers_bin/v1");
     hasher.update_fixed(&layers.recorded_cache_digest());
     hasher.update_str(language);
     let enablers_key = hasher.finish();
     let res = layers
-        .cached_serde("military", "tech_enablers", 1, enablers_key, |layers| {
-            let dlcs = layers.dlc_names().ok();
-            let scripted_cell = std::cell::OnceCell::new();
-            content_reader_military::technology::read_enablers(layers, |limit| {
-                if let Some(dlcs) = dlcs.as_ref()
-                    && let Some(decided) = eval_static_enabler_all(limit, dlcs)
-                {
-                    return Ok(decided);
-                }
-                let scripted = scripted_cell
-                    .get_or_init(|| {
-                        dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
-                            Arc::clone(content),
-                            language.to_owned(),
-                        )
-                    })
-                    .as_ref()
-                    .map_err(Clone::clone)?;
-                scripted
-                    .unrecorded_trigger_world()?
-                    .evaluate(limit, crate::triggers::Scopes::empty())
-                    .decided()
-            })
-        })
+        .cached_bytes(
+            "military",
+            "tech_enablers_bin",
+            1,
+            enablers_key,
+            |layers| {
+                let dlcs = layers.dlc_names().ok();
+                let scripted_cell = std::cell::OnceCell::new();
+                content_reader_military::technology::read_enablers(layers, |limit| {
+                    if let Some(dlcs) = dlcs.as_ref()
+                        && let Some(decided) = eval_static_enabler_all(limit, dlcs)
+                    {
+                        return Ok(decided);
+                    }
+                    let scripted = scripted_cell
+                        .get_or_init(|| {
+                            dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
+                                Arc::clone(content),
+                                language.to_owned(),
+                            )
+                        })
+                        .as_ref()
+                        .map_err(Clone::clone)?;
+                    scripted
+                        .unrecorded_trigger_world()?
+                        .evaluate(limit, crate::triggers::Scopes::empty())
+                        .decided()
+                })
+            },
+            encode_enablers,
+            decode_enablers,
+        )
         .map_err(|error| format!("technology equipment enablers are unreadable: {error}"));
     if !layers.is_loading() {
         layers.release_caches();
@@ -1829,14 +1962,7 @@ impl RecordedIcons {
                 std::sync::atomic::Ordering::Acquire,
             ).is_ok()
         {
-            std::thread::scope(|scope| {
-                use content_reader_layers::parallel::{join, spawn};
-                let t_sprites = spawn(scope, || {
-                    let _ = self.base.sprite_declared("");
-                });
-                let _ = self.units();
-                join(t_sprites);
-            });
+            let _ = self.full();
         }
         let units = self.units()?;
         let key = units
@@ -1934,12 +2060,31 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
         cache.insert(query.clone(), shown.clone());
         shown
     };
+    let icons_for_warm = Arc::clone(&icons);
+    let base_for_warm = Arc::clone(&facts.definitions);
+    let warm = move || {
+        let slot = Arc::clone(&icons_for_warm.read().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let resolved = slot.get_or_init(|| {
+            let stack = recording_facts::RecordedStack::of(&base_for_warm)?;
+            Some(Arc::new(RecordedIcons {
+                stack,
+                base: Arc::clone(&base_for_warm),
+                warm_started: std::sync::atomic::AtomicBool::new(false),
+                units: std::sync::OnceLock::new(),
+                full: std::sync::OnceLock::new(),
+            }))
+        });
+        if let Some(recorded) = resolved {
+            recorded.warm_started.store(true, std::sync::atomic::Ordering::Release);
+            let _ = recorded.full();
+        }
+    };
     let icons_for_has = Arc::clone(&icons);
     let has_caches = move || icons_for_has.read().unwrap_or_else(std::sync::PoisonError::into_inner).get().is_some();
     let release = move || {
         *icons.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(std::sync::OnceLock::new());
     };
-    dataset::Facts { definitions: Arc::new(facts.definitions.choosing_pictures_with_release(Arc::new(choose), Arc::new(has_caches), Arc::new(release))), ..facts }
+    dataset::Facts { definitions: Arc::new(facts.definitions.choosing_pictures_with_release_and_warm(Arc::new(choose), Arc::new(has_caches), Arc::new(release), Arc::new(warm))), ..facts }
 }
 
 #[cfg(test)]

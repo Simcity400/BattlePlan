@@ -810,6 +810,7 @@ pub struct Definitions {
     design_cache: Arc<crate::designs::SharedDesignCache>,
     pictures_has_caches: Option<Arc<HasPictureCaches>>,
     pictures_release: Option<Arc<ReleasePictures>>,
+    pictures_warm: Option<Arc<ReleasePictures>>,
 }
 
 pub const NOT_OPENED: &str = "The recording's game content was not read";
@@ -831,11 +832,11 @@ impl fmt::Debug for Definitions {
 
 impl Definitions {
     pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
-        Self { backing: Backing::Unavailable(reason.into()), pictures: None, pictures_has_caches: None, pictures_release: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
+        Self { backing: Backing::Unavailable(reason.into()), pictures: None, pictures_has_caches: None, pictures_release: None, pictures_warm: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
     }
 
     pub fn with_source(source: Arc<dyn DefinitionSource>) -> Self {
-        Self { backing: Backing::Source(source), pictures: None, pictures_has_caches: None, pictures_release: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
+        Self { backing: Backing::Source(source), pictures: None, pictures_has_caches: None, pictures_release: None, pictures_warm: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
     }
 
     pub fn has_source(&self) -> bool {
@@ -843,7 +844,17 @@ impl Definitions {
     }
 
     pub fn choosing_pictures_with_release(&self, pictures: Arc<ChoosePicture>, has_caches: Arc<HasPictureCaches>, release: Arc<ReleasePictures>) -> Self {
-        Self { backing: self.backing.clone(), pictures: Some(pictures), pictures_has_caches: Some(has_caches), pictures_release: Some(release), design_cache: Arc::default() }
+        Self { backing: self.backing.clone(), pictures: Some(pictures), pictures_has_caches: Some(has_caches), pictures_release: Some(release), pictures_warm: None, design_cache: Arc::default() }
+    }
+
+    pub fn choosing_pictures_with_release_and_warm(&self, pictures: Arc<ChoosePicture>, has_caches: Arc<HasPictureCaches>, release: Arc<ReleasePictures>, warm: Arc<ReleasePictures>) -> Self {
+        Self { backing: self.backing.clone(), pictures: Some(pictures), pictures_has_caches: Some(has_caches), pictures_release: Some(release), pictures_warm: Some(warm), design_cache: Arc::default() }
+    }
+
+    pub fn warm_pictures(&self) {
+        if let Some(warm) = &self.pictures_warm {
+            warm();
+        }
     }
 
     pub(crate) fn design_cache(&self) -> &crate::designs::SharedDesignCache {

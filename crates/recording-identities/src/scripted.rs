@@ -364,7 +364,9 @@ fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, script
         .get_or_init(|| {
             let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let _loading = scripting.content.layers.loading();
-            let res = ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone());
+            let res = executable_tables::scope(scripting.tables, || {
+                ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone())
+            });
             drop(_loading);
             if !scripting.content.layers.is_loading() {
                 scripting.content.layers.release_caches();

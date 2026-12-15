@@ -1952,14 +1952,19 @@ impl FormedRead {
                 }
                 if !sample_indices.is_empty() && matches!(name, "production.lines" | "production.produced-models" | "economy.licence-totals") {
                     let mut design_keys: Vec<NameKey> = Vec::with_capacity(sample_indices.len());
+                    let mut mio_keys: Vec<NameKey> = Vec::new();
+                    let mut seen_mio: std::collections::HashSet<NameKey, crate::chain::FastHash> = std::collections::HashSet::with_hasher(crate::chain::FastHash);
                     for &idx in &sample_indices {
                         if let Some(raw) = ordered[idx].4.as_deref()
                             && let Ok(decoded) = NameKey::of(raw)
                         {
                             match name {
                                 "production.lines" => {
-                                    if let [design, _mio] = decoded.list() {
+                                    if let [design, mio] = decoded.list() {
                                         design_keys.push(design.clone());
+                                        if !matches!(mio, NameKey::Code(_)) && seen_mio.insert(mio.clone()) {
+                                            mio_keys.push(mio.clone());
+                                        }
                                     }
                                 }
                                 "production.produced-models" => {
@@ -1974,7 +1979,20 @@ impl FormedRead {
                             }
                         }
                     }
-                    dataset::designs::warm_design_keys(&ctx.facts.names, &ctx.facts.definitions, &design_keys);
+                    if mio_keys.is_empty() {
+                        dataset::designs::warm_design_keys(&ctx.facts.names, &ctx.facts.definitions, &design_keys);
+                    } else {
+                        std::thread::scope(|scope| {
+                            let facts = &ctx.facts;
+                            let hour = ctx.hour;
+                            let mio_ref = &mio_keys;
+                            let t_mio = scope.spawn(move || {
+                                native_production::lines::warm_mio_keys(facts, mio_ref, hour);
+                            });
+                            dataset::designs::warm_design_keys(&ctx.facts.names, &ctx.facts.definitions, &design_keys);
+                            let _ = t_mio.join();
+                        });
+                    }
                 }
                 if !sample_indices.is_empty() && (ctx.cache_mode == RawCacheMode::ProductionLines || sample_indices.len() * 2 <= ordered.len()) {
                     let ordered_ref = &ordered;

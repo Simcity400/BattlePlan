@@ -72,14 +72,26 @@ fn tag_of(text: &TextValue) -> Option<&str> {
     text.text().map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag))
 }
 
-fn trait_date(t: &Table, row: usize, date: usize, gain: usize) -> TextValue {
+fn trait_date_cached(
+    t: &Table,
+    row: usize,
+    date: usize,
+    gain: usize,
+    cache: &mut FastMap<(Option<i32>, Option<i32>), TextValue>,
+) -> TextValue {
     let whole = |column: usize| t.cell(row, column).value().and_then(Value::measured).and_then(|f| i32::try_from(f.trunc()).ok());
-    let text = match (whole(date), whole(gain)) {
+    let key = (whole(date), whole(gain));
+    if let Some(hit) = cache.get(&key) {
+        return hit.clone();
+    }
+    let text = match key {
         (Some(hour), Some(0)) => format!("{HELD_BEFORE} {}", format_date_time(hour)),
         (Some(hour), Some(_)) => format!("{GAINED} {}", format_date_time(hour)),
         _ => UNDATED.to_owned(),
     };
-    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(UNDATED)), TextValue::Known)
+    let val = Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(UNDATED)), TextValue::Known);
+    cache.insert(key, val.clone());
+    val
 }
 
 #[derive(Default)]
@@ -116,8 +128,9 @@ type Held<'a> = (FastMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)>, HashMap<&'a
 
 fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
     let [parent, name, art, date, gain] = *columns;
-    let mut by_parent: FastMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)> = HashMap::with_hasher(FnvBuild);
+    let mut by_parent: FastMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)> = HashMap::with_capacity_and_hasher((t.len() / 6).max(64), FnvBuild);
     let mut skill_sprites: HashMap<&'a str, Art> = HashMap::new();
+    let mut date_cache: FastMap<(Option<i32>, Option<i32>), TextValue> = HashMap::with_hasher(FnvBuild);
     let fallback_name = Text::new(NO_TRAITS_NAMED).expect("fixed text");
     for row in 0..t.len() {
         let Cell::Text(TextValue::Known(of)) = t.cell(row, parent) else { continue };
@@ -136,7 +149,7 @@ fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
         let name = named.unwrap_or_else(|| fallback_name.clone());
         let (icons_vec, lines, extra) = by_parent.entry(parent_str).or_default();
         if lines.len() < TRAITS_LISTED {
-            let line = TipLine::text(name.as_str(), trait_date(t, row, date, gain)).indent();
+            let line = TipLine::text(name.as_str(), trait_date_cached(t, row, date, gain, &mut date_cache)).indent();
             lines.push(if lines.is_empty() { line.divider() } else { line });
         } else {
             *extra += 1;
@@ -228,13 +241,16 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         b.warn(&why);
     }
     let chosen = options.countries(COUNTRIES.name);
+    let mut label_cache: FastMap<&str, Option<Text>> = HashMap::with_hasher(FnvBuild);
     for row in 0..t.len() {
         if !matches!(t.cell(row, parent), Cell::Empty) {
             continue;
         }
-        let tag = text(t, row, country);
-        let owner = tag_of(&tag).map(str::to_owned);
-        if !chosen.is_empty() && !owner.as_deref().is_some_and(|owner| chosen.iter().any(|c| &**c == owner)) {
+        let owner = match t.cell(row, country) {
+            Cell::Text(tv) => tag_of(tv),
+            _ => None,
+        };
+        if !chosen.is_empty() && !owner.is_some_and(|owner| chosen.iter().any(|c| &**c == owner)) {
             continue;
         }
         let key = t.rows()[row].key.as_str();
@@ -242,11 +258,18 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         if let Cell::Art(portrait) = t.cell(row, art) {
             commander = commander.art(portrait.clone());
         }
-        if let Some(rank) = text(t, row, rank).text() {
+        if let Cell::Text(tv) = t.cell(row, rank)
+            && let Some(rank) = tv.text()
+        {
             commander = commander.sub(TextValue::Known(rank.clone()));
         }
-        let named = owner.as_deref().and_then(|owner| labels.tag_name(owner)).and_then(|name| Text::new(name).ok());
-        let mut flagged = Who::new(named.map_or(tag, TextValue::Known));
+        let named = owner.and_then(|o| {
+            label_cache
+                .entry(o)
+                .or_insert_with(|| labels.tag_name(o).and_then(|n| Text::new(n).ok()))
+                .clone()
+        });
+        let mut flagged = Who::new(named.map_or_else(|| text(t, row, country), TextValue::Known));
         if let Cell::Art(a) = t.cell(row, flag) {
             flagged = flagged.art(a.clone());
         }
@@ -281,7 +304,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             .tips(tips)
             .detail(DETAIL, "Dossier", key);
         if let Some(owner) = owner {
-            r.country(&owner);
+            r.country(owner);
         }
     }
     b.empty("No Commanders", None);
