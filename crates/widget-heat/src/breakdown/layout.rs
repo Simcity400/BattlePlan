@@ -411,7 +411,10 @@ fn fitting<R>(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &C
     let memory = if fresh { Memory { colours: &[], opened: &state.opened } } else { Memory { colours: &state.colours, opened: &state.opened } };
     let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
     let small = size != Size::Tiny;
-    then(&Fitting { model, sizing: unhidden.as_ref().unwrap_or(model), tree, memory, rows: room_rows(body, cx), size, small, rules: Rules::of(&cx.styles.breakdown, cx.tokens), body, cx })
+    let rules = Rules::of(&cx.styles.breakdown, cx.tokens);
+    let rows = room_rows(body, cx);
+    let rules = if state.every { Rules { colours: rules.colours.max(rows), ..rules } } else { rules };
+    then(&Fitting { model, sizing: unhidden.as_ref().unwrap_or(model), tree, memory, rows, size, small, rules, body, cx })
 }
 
 fn missing_root(model: &BreakdownModel, state: &BreakdownState, tree: &Tree) -> bool {

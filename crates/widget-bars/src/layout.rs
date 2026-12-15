@@ -628,8 +628,8 @@ pub fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> w
     let all = (matches!(spec.form, Form::Race | Form::Shares) && counted.is_some() && top.is_some_and(|top| (top as usize) < rows)).then_some(rows);
     let scope: Option<Vec<Phrase>> = match spec.form {
         _ if headed => (!spec.foot.is_empty())
-            .then(|| match (spec.counted, grown) {
-                (Some((chosen, _)), Some(drawn)) => spec.foot.iter().map(|phrase| phrase.shown_top(chosen, drawn)).collect(),
+            .then(|| match (spec.counted.map(|(chosen, _)| chosen).or(spec.top), grown) {
+                (Some(chosen), Some(drawn)) => spec.foot.iter().map(|phrase| phrase.shown_top(chosen, drawn)).collect(),
                 _ => spec.foot.clone(),
             })
             .or_else(|| known.and(spec.left_header.as_deref()).map(ranked_by)),
@@ -2069,7 +2069,7 @@ fn first_fit<'l>(labels: &[&'l str], fits: impl Fn(&str, bool) -> bool) -> (Opti
 }
 
 fn fills(form: Form, state: &BarsState) -> bool {
-    state.expanded && !matches!(form, Form::Paired | Form::Net)
+    state.expanded && form != Form::Net
 }
 
 fn held_to_reading_width(g: &mut Geo, most: f32) {
@@ -2609,22 +2609,23 @@ fn place(
                     let field = if side == Side::Left { Field::Left } else { Field::Right };
                     let right_side = side == Side::Right;
                     let f = g.figure(fact.value(), fact.format());
-                    if !f.look.is_missing() {
-                        let min = axes[axis].data(st.min_bar);
-                        let len = |x: f32| if x > 0.0 { x.max(min) } else { 0.0 };
-                        if now > 0.0 || later > 0.0 {
-                            let rect = Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h));
-                            r.marks.push(Mark::Bar { axis, rect, colour: paint.resolve(cx.tokens), corners: if right_side { Corners::ROUND_RIGHT } else { Corners::ROUND_LEFT }, radius, sign: Sign::Any });
-                        }
+                    let min = axes[axis].data(st.min_bar);
+                    let len = |x: f32| if x > 0.0 { x.max(min) } else { 0.0 };
+                    let drawn = !f.look.is_missing() && (now > 0.0 || later > 0.0);
+                    if drawn {
+                        let rect = Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h));
+                        r.marks.push(Mark::Bar { axis, rect, colour: paint.resolve(cx.tokens), corners: if right_side { Corners::ROUND_RIGHT } else { Corners::ROUND_LEFT }, radius, sign: Sign::Any });
                     }
                     if !g.show_pair {
                         continue;
                     }
                     let text = cx.shape(&f.drawn, value_style, None);
                     let w = text.width;
-                    let x0 = if right_side { g.pair_x + g.gutter_right - w } else { g.plot_left - g.gap - w };
                     let lead = if f.look.is_missing() { cx.ink(st.missing_ink) } else if f.look == Look::Zero { muted } else { value_ink };
-                    r.text(None, Tween::from(x0.round()), text, lead, (x0, x0 + w));
+                    let end = if drawn { Tween::new(len(now), len(later)) } else { Tween::from(0.0) };
+                    let tip = axes[axis].px(end.from);
+                    let (x0, shifted) = if right_side { (tip + g.gap, widget_core::ctx::shifted(text, g.gap)) } else { (tip - g.gap - w, widget_core::ctx::shifted(text, -(w + g.gap))) };
+                    r.text(Some(axis), end, shifted, lead, (x0, x0 + w));
                     r.shows(field, f.look);
                     if !f.look.is_missing() {
                         r.said.shows(crate::facts::fact(if right_side { crate::facts::RIGHT } else { crate::facts::LEFT }), f.drawn);

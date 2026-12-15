@@ -573,6 +573,10 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     for &i in &cut.shown {
         parts.push(row_shown(m, tree, i, base, colour_of(t, i, &held)));
     }
+    let uncoloured: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| p.colour == Colour::Other).map(|(n, _)| n).collect();
+    for (n, step) in uncoloured.iter().zip(spread(uncoloured.len(), steps_of(Colour::Other))) {
+        parts[*n].shade = Some(Shade { base: Colour::Other, step });
+    }
     if !cut.other.is_empty() {
         parts.push(other_shown(t, &cut.other, base, parent_key, from + cut.shown.len()));
     }

@@ -957,6 +957,7 @@
   "mediumMin": 330,
   "compressedMin": 230,
   "barHeight": 18,
+  "expandedBarRatio": 2.5,
   "barRadius": 3,
   "barGap": 10,
   "segmentGap": 1,

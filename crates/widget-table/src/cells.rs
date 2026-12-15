@@ -474,8 +474,9 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
         let later = cc.later(n, f.bar.is_some());
         let colour = match f.mark {
-            None | Some(Tone::Accent | Tone::Grey | Tone::Muted) => cc.ink(st.behind_bar_mark),
+            Some(Tone::Grey | Tone::Muted) => cc.ink(st.behind_bar_mark),
             Some(tone) => cc.fill_tone(tone),
+            None => cc.fill_tone(Tone::Accent),
         };
         let end = (right_edge - cc.col.slot - st.bar_gap).floor();
         let span = (end - left).clamp(0.0, st.behind_bar_max_width);

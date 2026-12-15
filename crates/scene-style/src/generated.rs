@@ -5054,6 +5054,7 @@ pub struct BreakdownStyle {
     pub medium_min: f32,
     pub compressed_min: f32,
     pub bar_height: f32,
+    pub expanded_bar_ratio: f32,
     pub bar_radius: f32,
     pub bar_gap: f32,
     pub segment_gap: f32,
@@ -5164,6 +5165,7 @@ impl BreakdownStyle {
         medium_min: 330.0,
         compressed_min: 230.0,
         bar_height: 18.0,
+        expanded_bar_ratio: 2.5,
         bar_radius: 3.0,
         bar_gap: 10.0,
         segment_gap: 1.0,
@@ -5274,6 +5276,7 @@ impl BreakdownStyle {
             medium_min: scale.px(d.medium_min),
             compressed_min: scale.px(d.compressed_min),
             bar_height: scale.px(d.bar_height),
+            expanded_bar_ratio: d.expanded_bar_ratio,
             bar_radius: scale.px(d.bar_radius),
             bar_gap: scale.px(d.bar_gap),
             segment_gap: scale.px(d.segment_gap),
@@ -5379,13 +5382,14 @@ impl BreakdownStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("breakdown", &["wideMin", "listMaxWidth", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringGrowMax", "ringHeightRatio", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "ringOneRatio", "holeFillRatio", "holeNameDropRatio", "holeNameLineCount", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
+        let t = r.family("breakdown", &["wideMin", "listMaxWidth", "mediumMin", "compressedMin", "barHeight", "expandedBarRatio", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringGrowMax", "ringHeightRatio", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "ringOneRatio", "holeFillRatio", "holeNameDropRatio", "holeNameLineCount", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             list_max_width: t.real("listMaxWidth")?,
             medium_min: t.real("mediumMin")?,
             compressed_min: t.real("compressedMin")?,
             bar_height: t.real("barHeight")?,
+            expanded_bar_ratio: t.real("expandedBarRatio")?,
             bar_radius: t.real("barRadius")?,
             bar_gap: t.real("barGap")?,
             segment_gap: t.real("segmentGap")?,

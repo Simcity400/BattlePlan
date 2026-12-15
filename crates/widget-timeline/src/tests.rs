@@ -401,6 +401,32 @@ fn a_closed_group_hides_its_lanes_and_headings_are_neither_navigable_nor_targets
 }
 
 #[test]
+fn an_expanded_timeline_opens_its_shut_groups_where_they_fit_and_a_group_shut_there_stays_shut_only_there() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimelineBuilder::new(FIRST + 200 * DAY, FIRST);
+    b.group("axis", text("Axis")).opens(false);
+    b.lane("ger", text("Germany")).within("axis");
+    b.lane("ita", text("Italy")).within("axis");
+    b.heading("h", text("Others"));
+    b.lane("jap", text("Japan"));
+    b.run("axis", "a", FIRST + 10 * DAY, None);
+    b.run("ger", "g", FIRST + 10 * DAY, None);
+    b.run("ita", "i", FIRST + 40 * DAY, Some(FIRST + 90 * DAY));
+    b.run("jap", "j", FIRST + 60 * DAY, None);
+    let shut = b.build().unwrap().into_model();
+    let lines = |state: &TimelineState, h: f32| draw_with(&kit, &cx, &shut, None, state, Rect::new(0.0, 0.0, 640.0, h)).layout.lines.len();
+    assert_eq!(lines(&TimelineState::default(), 300.0), 3, "a tile keeps a shut group shut");
+    let expanded = TimelineState { expanded: true, ..TimelineState::default() };
+    assert_eq!(lines(&expanded, 300.0), 5, "expanded with room, the group opens to show its lanes");
+    let opened = draw_with(&kit, &cx, &shut, None, &expanded, Rect::new(0.0, 0.0, 640.0, 300.0)).layout;
+    assert!(opened.every, "the layout says it opened every group, so a click shuts one there");
+    assert_eq!(lines(&TimelineState { shut: vec![RowKey::from("axis")], ..expanded.clone() }, 300.0), 3, "a group shut while expanded stays shut there");
+    assert_eq!(lines(&TimelineState { flipped: vec![RowKey::from("axis")], ..TimelineState::default() }, 300.0), 5, "the tile's own choice is kept apart from the expanded one");
+    assert_eq!(lines(&expanded, 90.0), 3, "expanded without room for its lanes, the group keeps the tile's choice rather than scroll");
+}
+
+#[test]
 fn a_run_opens_its_linked_popup_and_otherwise_leaves_playback_alone() {
     let kit = Kit::new();
     let cx = kit.cx();

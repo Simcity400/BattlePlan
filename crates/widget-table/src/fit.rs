@@ -824,6 +824,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             w.max((desired_content(model, c, cx) + pad2).ceil())
         } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
             w.max((flag_names_width(model, c, cx) + pad2).ceil())
+        } else if l.subject.is_some() && set(c).is_none() {
+            w.max(subject_want(model, c, cx))
         } else {
             w
         }

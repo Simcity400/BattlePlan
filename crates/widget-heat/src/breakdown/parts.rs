@@ -100,9 +100,11 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let has_bar = !c.level.parts.is_empty();
     let cols = layout::columns(c.size, c.form);
     let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };
+    let every = c.state.every;
     let group = Rect::new(content.x0, content.y0, content.x0 + content.width().min(st.list_max_width), content.y1);
     if has_bar {
-        let bar_rect = Rect::new(group.x0, top, group.x1, top + st.bar_height);
+        let bar_h = if every { (st.bar_height * st.expanded_bar_ratio).round() } else { st.bar_height };
+        let bar_rect = Rect::new(group.x0, top, group.x1, top + bar_h);
         bar(c, bar_rect, &mut marks, &mut anchors);
         top = bar_rect.y1 + st.bar_gap + bracket_room(c);
     }

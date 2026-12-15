@@ -839,6 +839,7 @@
    "mediumMin",
    "compressedMin",
    "barHeight",
+   "expandedBarRatio",
    "barRadius",
    "barGap",
    "segmentGap",

@@ -1598,6 +1598,8 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
         assert!(col.width + 0.5 >= want, "a table in a page makes room for a heading's name and country whole: {} < {want}", col.width);
     }
     assert!(d.layout.fit.content < 0.8 * 1600.0, "and keeps the rest after its columns: {}", d.layout.fit.content);
+    let wanted: f32 = designs.iter().map(|c| crate::fit::subject_want(&m, c.index(), &cx)).sum();
+    assert!(d.layout.natural.width.is_some_and(|w| w + 0.5 >= wanted), "its natural width holds every heading whole, so a plate that lays it at that width cuts none: {:?} < {wanted}", d.layout.natural.width);
 
 }
 

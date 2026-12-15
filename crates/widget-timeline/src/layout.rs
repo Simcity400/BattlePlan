@@ -44,6 +44,8 @@ pub struct TimelineState {
     pub zoom: Option<Zoom>,
     pub flipped: Vec<RowKey>,
     pub legend_open: bool,
+    pub expanded: bool,
+    pub shut: Vec<RowKey>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -256,6 +258,7 @@ impl Decor {
 #[derive(Clone, Debug)]
 pub struct TimelineLayout {
     pub body: Rect,
+    pub every: bool,
     pub geo: Geometry,
     pub hour: i32,
     pub origin: i32,
@@ -762,7 +765,7 @@ pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, alike: &[Paint]
     out
 }
 
-fn lines(model: &TimelineModel, state: &TimelineState, compact: bool, cx: &Ctx<'_>) -> (Vec<Line>, Vec<u32>, f32, bool, u32) {
+fn lines(model: &TimelineModel, state: &TimelineState, (compact, every): (bool, bool), cx: &Ctx<'_>) -> (Vec<Line>, Vec<u32>, f32, bool, u32) {
     let st = &cx.styles.timeline;
     let t = &model.lanes;
     let n = t.len();
@@ -781,7 +784,7 @@ fn lines(model: &TimelineModel, state: &TimelineState, compact: bool, cx: &Ctx<'
             hidden[i] = hidden[p] || !open[p];
             depth[i] = depth[p].saturating_add(1);
         }
-        let is_open = opens_of(row).map(|o| (o == Opens::Open) != state.flipped.contains(&row.key));
+        let is_open = opens_of(row).map(|o| if every { !state.shut.contains(&row.key) } else { (o == Opens::Open) != state.flipped.contains(&row.key) });
         open[i] = is_open.unwrap_or(false);
         if hidden[i] {
             continue;
@@ -800,6 +803,12 @@ fn lines(model: &TimelineModel, state: &TimelineState, compact: bool, cx: &Ctx<'
         y += height;
     }
     (out, vis, y, any_outcome, places)
+}
+
+fn inlined(model: &TimelineModel, lines: &[Line], geo: &Geometry, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.timeline;
+    let inline = |line: &Line| geo.inline && !geo.compact && kind_of(&model.lanes.rows()[line.index]) == Some(Kind::Group) && model.lanes.cell(line.index, L::Sub.at()).text().is_some();
+    lines.iter().map(|line| if inline(line) { st.lane_height_compact } else { line.height }).sum()
 }
 
 fn inline_groups(model: &TimelineModel, lines: &mut [Line], cx: &Ctx<'_>) -> f32 {
@@ -832,7 +841,6 @@ struct Prior<'a> {
 fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
     let next = next.filter(|n| facts::tweens(model, n));
     let compact = compact(model, body, cx);
-    let (mut lines, vis, extent, any_outcome, places) = lines(model, state, compact, cx);
     let series = series_of(model, cx.tokens);
     let alike = alike_of(model, &series, cx);
     let entries = legend_entries(model, &series, &alike, cx);
@@ -843,8 +851,15 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         Some(p) => std::mem::take(&mut p.layout.index).follow(p.model, model),
         None => Index::build(model),
     };
-    let desired = (desired_label_width(model, &lines, &index, compact, cx), desired_outcome_width(model, &lines, compact, cx));
-    let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
+    let laid = |every: bool| {
+        let (lines, vis, extent, any_outcome, places) = self::lines(model, state, (compact, every), cx);
+        let desired = (desired_label_width(model, &lines, &index, compact, cx), desired_outcome_width(model, &lines, compact, cx));
+        let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
+        (lines, vis, extent, places, geo)
+    };
+    let opened = state.expanded.then(|| laid(true)).filter(|(lines, _, _, _, geo)| inlined(model, lines, geo, cx) <= geo.viewport);
+    let every = opened.is_some();
+    let (mut lines, vis, extent, places, geo) = opened.unwrap_or_else(|| laid(false));
     let extent = if geo.inline && !geo.compact { inline_groups(model, &mut lines, cx) } else { extent };
     let frame = &cx.styles.frame;
     let natural = widget_core::natural::Natural::tall(geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
@@ -904,7 +919,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(), empty_b));
     let focus = Decor::keep(focus_marks(&ctx, &lines, &vis, whole, scroll), focus_b);
     let legend_stops = legend.as_ref().map(|(r, e, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, None, geo.placed, cx), |id| TimelineTarget::Legend(RowKey(id)))).unwrap_or_default();
-    TimelineLayout { legend_stops, body, hour: model.hour, origin, room, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, sliding, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip, focus, empty, geo, natural, series, alike }
+    TimelineLayout { legend_stops, body, every, hour: model.hour, origin, room, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, sliding, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip, focus, empty, geo, natural, series, alike }
 }
 
 struct Context<'a, 'c> {
