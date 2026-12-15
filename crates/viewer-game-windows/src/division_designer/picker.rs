@@ -515,16 +515,16 @@ mod tests {
             LendLeaseAgreementRow { receiver, monthly: pool(Some(variant)), percentage: pool(None), once: pool(None), ..Default::default() }
         };
         let lent = [VariantDefinitionRow { id: 72, archetype_token: 33, ..Default::default() }, VariantDefinitionRow { id: 73, archetype_token: 35, ..Default::default() }];
-        let rows = Rows { variants: &lent, ..rows };
+        let shipping = Rows { variants: &lent, ..rows };
         let agreements = [shipped(OWN, 72), shipped(OWN + 1, 73)];
-        let receiving = Supply::of(&rows, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(&agreements[..]));
+        let receiving = Supply::of(&shipping, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(&agreements[..]));
         assert_eq!(receiving.fielding(&[33]), Fielding::Fielded, "a type the country's incoming lend-lease ships each month is fielded, as the game matches a shipped design's archetype");
         assert_eq!(receiving.fielding(&[35]), Fielding::Unknown(NO_STOCK.to_owned()), "lend-lease shipped to another country fields nothing here");
         let mut once = shipped(OWN, 72);
         std::mem::swap(&mut once.monthly, &mut once.once);
-        let one_shipment = Supply::of(&rows, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(std::slice::from_ref(&once)));
+        let one_shipment = Supply::of(&shipping, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(std::slice::from_ref(&once)));
         assert_eq!(one_shipment.fielding(&[33]), Fielding::Lacking, "the game tests only the monthly terms, so a one-time shipment fields nothing");
-        let unknown = Supply::of(&rows, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(&[shipped(OWN, 99)][..]));
+        let unknown = Supply::of(&shipping, OWN, Err(OLDER.to_owned()), Ok(&stock[..]), Ok(&[shipped(OWN, 99)][..]));
         assert_eq!(unknown.fielding(&[33]), Fielding::Unknown(UNMAPPED.to_owned()), "a shipped design the recording does not define is not guessed");
         let held = |country, archetype, token, state| EquipmentAvailabilityRow { country, archetype, token, state };
         let every = [
