@@ -105,12 +105,55 @@ pub struct Changed {
 type FastMap<K, V> = HashMap<K, V, FastHash>;
 type FastSet<K> = HashSet<K, FastHash>;
 
+struct AltHasher(u64);
+
+impl AltHasher {
+    const fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::hash::Hasher for AltHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0 ^ i).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
 fn query_digest<T: std::hash::Hash>(query: &T) -> [u8; 16] {
     use std::hash::{BuildHasher as _, Hasher as _};
     let mut h1 = FastHash.build_hasher();
     query.hash(&mut h1);
     let a = h1.finish();
-    let mut h2 = std::collections::hash_map::DefaultHasher::new();
+    let mut h2 = AltHasher::new();
     query.hash(&mut h2);
     let b = h2.finish();
     let mut out = [0u8; 16];
@@ -947,7 +990,7 @@ impl Designs {
         };
         use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
         let mut h1 = FastHash.build_hasher();
-        let mut h2 = std::collections::hash_map::DefaultHasher::new();
+        let mut h2 = AltHasher::new();
         macro_rules! feed {
             ($val:expr) => {
                 ($val).hash(&mut h1);

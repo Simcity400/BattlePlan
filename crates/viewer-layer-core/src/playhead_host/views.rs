@@ -2116,7 +2116,7 @@ fn reader_keyed_view(
                 return (SharedView::from(view), failure);
             }
         };
-        for (ord, &key) in key_map.keys.iter().enumerate() {
+        for (ord, key) in key_map.iter().enumerate() {
             if keys.contains(&prefix(key)) {
                 matched.push((key, ord as u32));
             }

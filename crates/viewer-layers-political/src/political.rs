@@ -652,7 +652,17 @@ impl Political {
                 }
             }
         }
-        let natives_changed = old_natives != self.natives;
+        let mut changed_slots: HashSet<u32> = HashSet::new();
+        for &(slot, native) in &old_natives {
+            if !self.natives.contains(&(slot, native)) {
+                changed_slots.insert(slot);
+            }
+        }
+        for &(slot, native) in &self.natives {
+            if !old_natives.contains(&(slot, native)) {
+                changed_slots.insert(slot);
+            }
+        }
         self.beyond.clear();
         let mut next_rows: Vec<Option<Row>> = vec![None; self.count];
         if let Some(provinces) = mirrors.get(TableId::Provinces) {
@@ -673,11 +683,20 @@ impl Political {
             }
         }
         self.resize();
-        let all_links_dirty = natives_changed;
         for id in 0..self.count {
             let pid = id as u32;
             let row = next_rows[id];
             let held = self.recorded[id];
+            let slot_dirty = !changed_slots.is_empty() && {
+                let old_c = self.country_of[id];
+                let old_o = self.owner_of[id];
+                (old_c != 0 && changed_slots.contains(&(old_c - 1)))
+                    || (old_o != 0 && changed_slots.contains(&(old_o - 1)))
+                    || row.is_some_and(|r| {
+                        r.owner.and_then(|o| self.links.get(&o)).is_some_and(|s| changed_slots.contains(s))
+                            || r.controller.and_then(|c| self.links.get(&c)).is_some_and(|s| changed_slots.contains(s))
+                    })
+            };
             let raw_dirty = !changed_raws.is_empty() && {
                 let raws = self.raws[id];
                 (raws[0] != 0 && changed_raws.contains(&raws[0]))
@@ -687,7 +706,7 @@ impl Political {
                             || r.controller.is_some_and(|c| c != 0 && changed_raws.contains(&c))
                     })
             };
-            if all_links_dirty || raw_dirty || held != row || self.errors.contains_key(&pid) {
+            if slot_dirty || raw_dirty || held != row || self.errors.contains_key(&pid) {
                 self.paint_from(pid, row);
             }
         }

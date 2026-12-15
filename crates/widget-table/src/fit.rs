@@ -205,8 +205,33 @@ fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ct
 
 fn shortest_named_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let named: Vec<&str> = placed.iter().filter_map(|&row| cell_name(model, row, column)).collect();
-    let least = cx.least_widths(&named, st.name_font).into_iter().filter(|&w| w > 0.0).fold(f32::INFINITY, f32::min);
+    let named: Vec<&str> = placed.iter().filter_map(|&row| cell_name(model, row, column)).filter(|s| !s.is_empty()).collect();
+    if named.is_empty() {
+        return 0.0;
+    }
+    let ends = widget_core::ctx::unique_ends(named.iter().copied());
+    let sample_cap = (cx.styles.frame.label_sample_count as usize).max(32);
+    let mut candidates: Vec<(usize, &str, usize)> = named
+        .iter()
+        .copied()
+        .zip(ends)
+        .filter(|&(name, end)| end > 0 && !name.is_empty())
+        .map(|(name, end)| {
+            let cut = end < name.len();
+            let prefix = if cut { &name[..end] } else { name };
+            (prefix.chars().count() + usize::from(cut), name, end)
+        })
+        .collect();
+    if candidates.len() > sample_cap {
+        candidates.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)).then_with(|| a.2.cmp(&b.2)));
+        candidates.dedup_by(|a, b| a.2 == b.2 && a.1.get(..a.2) == b.1.get(..b.2) && (a.2 < a.1.len()) == (b.2 < b.1.len()));
+        candidates.truncate(sample_cap);
+    }
+    let least = candidates
+        .into_iter()
+        .map(|(_, name, end)| cx.least_width(name, end, st.name_font))
+        .filter(|&w| w > 0.0)
+        .fold(f32::INFINITY, f32::min);
     if !least.is_finite() {
         return 0.0;
     }

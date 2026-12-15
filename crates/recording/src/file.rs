@@ -1200,6 +1200,36 @@ impl Source for File {
         Ok(YearPage { epochs })
     }
 
+    fn latest_year_at(&self, run: RunId, column: ColumnId, max_year: u32) -> Option<u32> {
+        let Ok((dir, table)) = self.table(run, column.table) else {
+            return Some(max_year);
+        };
+        let Some(at) = table.spec.column(column.field) else {
+            return match self.info(run, column.table) {
+                Ok(info) if info.kind(column.field).is_some() => Some(0),
+                _ => Some(max_year),
+            };
+        };
+        let held = &table.columns[at];
+        let mut best: Option<u32> = None;
+        let top = (max_year as usize).min(held.years.len().saturating_sub(1));
+        if !held.years.is_empty() {
+            for y in (0..=top).rev() {
+                if held.years[y].is_some() {
+                    best = Some(y as u32);
+                    break;
+                }
+            }
+        }
+        for entry in &held.recent {
+            let y = year_of(dir.start.first, entry.first);
+            if y <= max_year && best.is_none_or(|b| y > b) {
+                best = Some(y);
+            }
+        }
+        best
+    }
+
     fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
         let info = self.info(run, column.table)?;
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;

@@ -685,7 +685,9 @@ impl ReaderFeed {
                 let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
                 let same = shown == Some(head) && !sought;
                 let next_epoch = if same || essential_behind { epoch } else { self.clock.taken(decided, held) };
-                if let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref()) {
+                if !sought
+                    && let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref())
+                {
                     let essential_decl = self.essential_declared(scope.essential);
                     ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                 }
@@ -718,7 +720,9 @@ impl ReaderFeed {
                     }
                 };
                 let mut steps = vec![step];
-                if let Some(scope) = scope.as_ref().filter(|_| !essential_behind) {
+                if !sought
+                    && let Some(scope) = scope.as_ref().filter(|_| !essential_behind)
+                {
                     if let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);

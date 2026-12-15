@@ -1225,19 +1225,34 @@ fn squared_fit(base: &MatrixModel, whole: &Census, geo: &Geo, state: &MatrixStat
         Some(Squared { model, sums, census, legend, geo, placed })
     };
     let start = ((geo.grid.height() / geo.ch).floor() as usize).min((geo.grid.width() / geo.cw).floor() as usize).max(least);
-    let mut n = start;
-    let mut best = fit(n)?;
-    while !whole_in(&best.geo) && n > least {
-        n -= 1;
-        best = fit(n)?;
-    }
-    while whole_in(&best.geo) {
-        match fit(n + 1).filter(|f| whole_in(&f.geo)) {
-            Some(f) => {
-                n += 1;
-                best = f;
+    let mut best = fit(start)?;
+    if !whole_in(&best.geo) && start > least {
+        let mut lo = least;
+        let mut hi = start - 1;
+        let mut found: Option<Squared> = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let candidate = fit(mid)?;
+            if whole_in(&candidate.geo) {
+                found = Some(candidate);
+                lo = mid + 1;
+            } else if mid == least {
+                best = candidate;
+                break;
+            } else {
+                hi = mid - 1;
             }
-            None => break,
+        }
+        if let Some(f) = found {
+            best = f;
+        } else if !whole_in(&best.geo) {
+            best = fit(least)?;
+        }
+    } else if whole_in(&best.geo) {
+        let mut n = start;
+        while let Some(f) = fit(n + 1).filter(|f| whole_in(&f.geo)) {
+            n += 1;
+            best = f;
         }
     }
     Some(best)

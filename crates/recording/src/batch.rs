@@ -486,13 +486,16 @@ fn holding(epochs: &[EpochEntry], hour: Hour) -> Option<usize> {
     }
 }
 
-fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
+fn located(source: &dyn crate::source::Source, view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
     let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
     if table.years == 0 {
         return Some(Err(none()));
     }
-    let mut year = run.year_of(hour).min(table.years - 1);
+    let mut cap = run.year_of(hour).min(table.years - 1);
     loop {
+        let Some(year) = source.latest_year_at(run.id, column, cap) else {
+            return Some(Err(none()));
+        };
         let Some(Held::Page(page)) = view.get(&Item::Page { run: run.id, column, year }) else { return None };
         if let Some(at) = holding(&page.epochs, hour) {
             return Some(if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) });
@@ -500,7 +503,7 @@ fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, 
         if year == 0 {
             return Some(Err(none()));
         }
-        year -= 1;
+        cap = year - 1;
     }
 }
 
@@ -581,8 +584,11 @@ impl<'r> Ctx<'r> {
         if table.years == 0 {
             return Err(none());
         }
-        let mut year = run.year_of(hour).min(table.years - 1);
+        let mut cap = run.year_of(hour).min(table.years - 1);
         loop {
+            let Some(year) = self.inner.source.latest_year_at(run.id, column, cap) else {
+                return Err(none());
+            };
             let page = self.page(run.id, column, year)?;
             if let Some(at) = holding(&page.epochs, hour) {
                 return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
@@ -590,7 +596,7 @@ impl<'r> Ctx<'r> {
             if year == 0 {
                 return Err(none());
             }
-            year -= 1;
+            cap = year - 1;
         }
     }
 
@@ -652,7 +658,7 @@ impl<'r> Ctx<'r> {
         if let Some(Held::Keys(keys)) = view.get(&Item::Keys { run: need.run, table: need.table }) {
             need.keys = Some(keys);
         }
-        need.entry = located(view, run, table, need.column, need.hour);
+        need.entry = located(&*self.inner.source, view, run, table, need.column, need.hour);
         if let Some(Ok(entry)) = &need.entry
             && let Some(Held::Epoch(epoch)) = view.get(&Item::Epoch { run: need.run, column: need.column, first: entry.first, chunks: need.chunks })
         {
@@ -697,8 +703,11 @@ impl<'r> Ctx<'r> {
                                     if table.years == 0 {
                                         return Err(none());
                                     }
-                                    let mut year = run.year_of(hour).min(table.years - 1);
+                                    let mut cap = run.year_of(hour).min(table.years - 1);
                                     loop {
+                                        let Some(year) = self.inner.source.latest_year_at(run_id, column, cap) else {
+                                            return Err(none());
+                                        };
                                         let cached = {
                                             let view = self.inner.cache().read();
                                             match view.get(&Item::Page { run: run_id, column, year }) {
@@ -721,7 +730,7 @@ impl<'r> Ctx<'r> {
                                         if year == 0 {
                                             return Err(none());
                                         }
-                                        year -= 1;
+                                        cap = year - 1;
                                     }
                                 });
                                 (((run_id, table_id, column, hour), res), local_pages)

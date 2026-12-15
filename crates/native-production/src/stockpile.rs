@@ -213,41 +213,8 @@ impl Stockpile {
             }
             let targets: Vec<&[u8]> = archetypes.iter().map(String::as_bytes).collect();
             let literal_col = self.fields.literal;
-            let all_rows = lexical.rows();
-            if all_rows.len() >= 4096 {
-                let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
-                let chunk = all_rows.len().div_ceil(threads);
-                let targets_ref = &targets;
-                let parts: Vec<Vec<u32>> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = all_rows
-                        .chunks(chunk)
-                        .map(|slice| {
-                            scope.spawn(move || {
-                                slice
-                                    .iter()
-                                    .filter_map(|&(row, token)| {
-                                        let bytes = lexical.text(literal_col, row)?;
-                                        let c_bytes = match bytes.iter().position(|&b| b == 0) {
-                                            Some(z) => &bytes[..z],
-                                            None => bytes,
-                                        };
-                                        targets_ref
-                                            .iter()
-                                            .any(|t| c_bytes.len() == t.len() && c_bytes.eq_ignore_ascii_case(t))
-                                            .then(|| u32::try_from(token).ok())
-                                            .flatten()
-                                    })
-                                    .collect()
-                            })
-                        })
-                        .collect();
-                    handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
-                });
-                let mut found: Vec<u32> = parts.into_iter().flatten().collect();
-                found.sort_unstable();
-                return found;
-            }
-            return all_rows
+            let mut found: Vec<u32> = lexical
+                .rows()
                 .into_iter()
                 .filter_map(|(row, token)| {
                     let bytes = lexical.text(literal_col, row)?;
@@ -262,6 +229,8 @@ impl Stockpile {
                         .flatten()
                 })
                 .collect();
+            found.sort_unstable();
+            return found;
         }
         let Ok(Some(mask)) = self.definitions.unit_category_mask("convoy") else { return Vec::new() };
         lexical

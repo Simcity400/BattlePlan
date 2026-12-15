@@ -280,7 +280,11 @@ impl Fold {
     fn settle_cell(&mut self, cell: usize) {
         let [snow, mud] = self.content.cells.cell_bytes(cell, |province| self.provinces.get(province as usize).copied().flatten().map_or([0; 2], |province| province.display));
         let complete = self.complete;
-        let unknown = self.content.cells.cell_unknown(cell, |province| complete || self.provinces.get(province as usize).is_some_and(Option::is_some));
+        let unknown = if complete {
+            0
+        } else {
+            self.content.cells.cell_unknown(cell, |province| self.provinces.get(province as usize).is_some_and(Option::is_some))
+        };
         self.set_cell(cell, [mud, snow, snow, mud], unknown);
     }
 
@@ -464,10 +468,12 @@ impl Fold {
                 cells.push(cell);
                 Ok(())
             });
-            let workers = std::thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(2).clamp(2, 8);
+            let workers = std::thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(2).clamp(2, 4);
             let chunk = cells.len().div_ceil(workers);
             let content = &*self.content;
             let provinces = &self.provinces;
+            let display_by_prov: Vec<[u8; 2]> = provinces.iter().map(|p| p.map_or([0; 2], |p| p.display)).collect();
+            let display_ref = display_by_prov.as_slice();
             let complete = self.complete;
             let texels = &self.texels;
             let unknown_prev = &self.unknown;
@@ -479,8 +485,12 @@ impl Fold {
                             let mut changed = Vec::new();
                             for &cell in part {
                                 let idx = cell as usize;
-                                let [snow, mud] = content.cells.cell_bytes(idx, |province| provinces.get(province as usize).copied().flatten().map_or([0; 2], |province| province.display));
-                                let unknown = content.cells.cell_unknown(idx, |province| complete || provinces.get(province as usize).is_some_and(Option::is_some));
+                                let [snow, mud] = content.cells.cell_bytes(idx, |province| display_ref.get(province as usize).copied().unwrap_or([0; 2]));
+                                let unknown = if complete {
+                                    0
+                                } else {
+                                    content.cells.cell_unknown(idx, |province| provinces.get(province as usize).is_some_and(Option::is_some))
+                                };
                                 let texel = [mud, snow, snow, mud];
                                 if (texels[idx], unknown_prev[idx]) != (texel, unknown) {
                                     changed.push((cell, texel, unknown));

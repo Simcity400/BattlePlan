@@ -1865,7 +1865,7 @@ impl FormedRead {
                 raw_packed.push((form_key, rank, start, flat_bytes.len()));
                 Ok::<(), Refusal>(())
             })?;
-            if raw_packed.len() > 256 {
+            if raw_packed.len() > 4_096 {
                 let chunk_size = raw_packed.len().div_ceil(12).max(64);
                 let mut chunks: Vec<Vec<(Key, u64, usize, usize)>> = Vec::with_capacity(raw_packed.len().div_ceil(chunk_size));
                 let mut rest = raw_packed;

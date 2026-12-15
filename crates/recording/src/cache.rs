@@ -22,20 +22,132 @@ pub enum Held {
     Keys(Arc<KeyMap>),
 }
 
+#[derive(Debug)]
+enum CompactKeys {
+    U32(Vec<u32>),
+    U64(Vec<u64>),
+    U128(Vec<u128>),
+}
+
+impl Default for CompactKeys {
+    fn default() -> Self {
+        Self::U32(Vec::new())
+    }
+}
+
+impl CompactKeys {
+    fn from_keys(keys: Vec<Key>) -> Self {
+        let max = keys.iter().copied().fold(0u128, u128::max);
+        if max <= u128::from(u32::MAX) {
+            Self::U32(keys.into_iter().map(|k| k as u32).collect())
+        } else if max <= u128::from(u64::MAX) {
+            Self::U64(keys.into_iter().map(|k| k as u64).collect())
+        } else {
+            Self::U128(keys)
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::U32(v) => v.len(),
+            Self::U64(v) => v.len(),
+            Self::U128(v) => v.len(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, ordinal: usize) -> Option<Key> {
+        match self {
+            Self::U32(v) => v.get(ordinal).map(|&k| u128::from(k)),
+            Self::U64(v) => v.get(ordinal).map(|&k| u128::from(k)),
+            Self::U128(v) => v.get(ordinal).copied(),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::U32(v) => v.capacity() * std::mem::size_of::<u32>(),
+            Self::U64(v) => v.capacity() * std::mem::size_of::<u64>(),
+            Self::U128(v) => v.capacity() * std::mem::size_of::<u128>(),
+        }
+    }
+}
+
+impl replay_columnar::store::RowKeys for CompactKeys {
+    #[inline]
+    fn row_key(&self, slot: u32) -> u128 {
+        match self {
+            Self::U32(v) => u128::from(v[slot as usize]),
+            Self::U64(v) => u128::from(v[slot as usize]),
+            Self::U128(v) => v[slot as usize],
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct KeyMap {
-    pub keys: Vec<Key>,
+    keys: CompactKeys,
     index: OnceLock<KeyIndex>,
 }
 
+pub enum KeyMapIter<'a> {
+    U32(std::slice::Iter<'a, u32>),
+    U64(std::slice::Iter<'a, u64>),
+    U128(std::slice::Iter<'a, u128>),
+}
+
+impl Iterator for KeyMapIter<'_> {
+    type Item = Key;
+
+    #[inline]
+    fn next(&mut self) -> Option<Key> {
+        match self {
+            Self::U32(it) => it.next().map(|&k| u128::from(k)),
+            Self::U64(it) => it.next().map(|&k| u128::from(k)),
+            Self::U128(it) => it.next().copied(),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::U32(it) => it.size_hint(),
+            Self::U64(it) => it.size_hint(),
+            Self::U128(it) => it.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for KeyMapIter<'_> {}
+
 impl KeyMap {
     pub fn new(keys: Vec<Key>) -> Self {
-        Self { keys, index: OnceLock::new() }
+        Self { keys: CompactKeys::from_keys(keys), index: OnceLock::new() }
+    }
+
+    #[inline]
+    pub fn iter(&self) -> KeyMapIter<'_> {
+        match &self.keys {
+            CompactKeys::U32(v) => KeyMapIter::U32(v.iter()),
+            CompactKeys::U64(v) => KeyMapIter::U64(v.iter()),
+            CompactKeys::U128(v) => KeyMapIter::U128(v.iter()),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.keys.len() == 0
     }
 
     #[inline]
     pub fn key(&self, ordinal: usize) -> Option<Key> {
-        self.keys.get(ordinal).copied()
+        self.keys.get(ordinal)
     }
 
     pub fn ordinal(&self, key: Key) -> Option<u32> {
@@ -44,7 +156,7 @@ impl KeyMap {
 
     pub fn held(&self) -> usize {
         let index = self.index.get().map_or(0, KeyIndex::bytes);
-        self.keys.capacity() * std::mem::size_of::<Key>() + index
+        self.keys.bytes() + index
     }
 }
 

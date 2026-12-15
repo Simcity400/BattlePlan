@@ -39,6 +39,10 @@ pub trait Source: Send + Sync {
 
     fn year(&self, run: RunId, column: ColumnId, year: u32) -> io::Result<YearPage>;
 
+    fn latest_year_at(&self, _run: RunId, _column: ColumnId, max_year: u32) -> Option<u32> {
+        Some(max_year)
+    }
+
     fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch>;
 
     fn cells(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, wanted: &[u32]) -> io::Result<Vec<Cell<'static>>> {
