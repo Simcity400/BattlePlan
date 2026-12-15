@@ -9866,6 +9866,7 @@ impl Shell {
         };
         let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
         let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
+        self.games.limit_designers(self.app.settings().value().windows.designers_unlocked_only);
         let steps = self.games.follow(self.app.details(), &mut self.renderer, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
         for step in steps {
             match step {

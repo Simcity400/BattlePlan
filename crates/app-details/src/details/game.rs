@@ -280,11 +280,11 @@ pub enum Press {
 }
 
 impl Held {
-    fn new(subject: String, hour: i32) -> Self {
+    fn new(subject: String, hour: i32, unlocked_only: bool) -> Self {
         Self {
             subject,
             target_hour: hour,
-            view: View::default(),
+            view: View { unlocked_only, ..View::default() },
             epoch: 0,
             asked: None,
             answered: None,
@@ -583,6 +583,7 @@ pub struct Games {
     viewport: Option<Rect>,
     service: Option<Arc<Service>>,
     art: Arc<Mutex<Option<(ArtKey, Arc<Art>)>>>,
+    unlocked_only: bool,
 }
 
 impl Default for Games {
@@ -614,7 +615,7 @@ pub struct Pane<'a> {
 
 impl Games {
     pub fn with_kinds(kinds: &'static [Kind]) -> Self {
-        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, art: Arc::new(Mutex::new(None)) }
+        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, art: Arc::new(Mutex::new(None)), unlocked_only: false }
     }
 
     pub fn kind(&self, endpoint: &str) -> Option<&'static Kind> {
@@ -623,6 +624,17 @@ impl Games {
 
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
+    }
+
+    pub fn limit_designers(&mut self, unlocked_only: bool) {
+        if self.unlocked_only == unlocked_only {
+            return;
+        }
+        self.unlocked_only = unlocked_only;
+        for held in self.held.values_mut() {
+            held.view.unlocked_only = unlocked_only;
+            held.changed();
+        }
     }
 
     pub fn release_unused(&mut self) {
@@ -674,7 +686,8 @@ impl Games {
         let Some((recording, revision, branch)) = shown else { return steps };
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
-            let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
+            let unlocked_only = self.unlocked_only;
+            let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour, unlocked_only));
             if window.endpoint != EVENT && held.target_hour != window.hour {
                 held.target_hour = window.hour;
                 held.drawn = None;
@@ -1246,7 +1259,7 @@ mod tests {
         let facts = (kind(EVENT).unwrap().read)(&Reading { asked: &asked_row, frames: None, definitions: None }, &AtomicBool::new(false)).expect("an event window draws its row's own content without the reader");
         let shown = facts.get::<games::event_window::Shown>().expect("the event window's facts");
         assert_eq!((shown.offered, &shown.title, &shown.description, &shown.picture, &shown.options), (row.offered, &row.title, &row.description, &row.picture, &row.options), "the row's content, missing parts and chosen option arrive unchanged");
-        assert!(Held::new("design:7".to_owned(), 10).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
+        assert!(Held::new("design:7".to_owned(), 10, false).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
         assert_eq!(native_production::designs_view::SUBJECT, games::equipment_designer::SUBJECT, "a design row names the designer's subject");
         assert_eq!(native_production::organisations_view::SUBJECT, games::industrial_organisation::SUBJECT, "an organisation row names the organisation window's subject");
         assert_eq!(native_land::template_view::SUBJECT, games::division_designer::SUBJECT, "a template row names the division designer's subject");
@@ -1262,7 +1275,7 @@ mod tests {
     #[test]
     fn a_reply_for_a_replaced_view_is_rejected_and_the_newest_is_asked_for() {
         let id = DetailId(1);
-        let mut held = Held::new("design:1".to_owned(), 10);
+        let mut held = Held::new("design:1".to_owned(), 10, false);
         assert_eq!(held.wanted(1.0), Some((0, 10, 1.0)));
         held.asked = Some((0, 10, 1.0, Arc::new(AtomicBool::new(false))));
         assert_eq!(held.wanted(1.0), None, "one compose in flight per window");

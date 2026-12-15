@@ -590,6 +590,7 @@ pub struct BattleView {
 pub struct WindowViews {
     pub battle: BattleView,
     pub dossier_columns: DossierColumns,
+    pub designers_unlocked_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

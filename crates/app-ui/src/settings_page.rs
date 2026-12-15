@@ -63,6 +63,7 @@ pub const INTERFACE_NOTE: &str = "For map controls, use Map › Graphics › Map
 pub const NEEDS_LARGER_WINDOW: &str = "Needs a larger window";
 
 pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
+pub const DESIGNERS_UNLOCKED_ONLY: &str = "Limit Designers To The Country's Unlocks";
 pub const FRAME_LIMIT: &str = "Frame Rate Limit";
 pub const NO_LIMIT: &str = "No Limit";
 pub const FPS: &str = "FPS";
@@ -181,6 +182,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
     SettingEntry { id: "about.pages", section: Section::About, title: BUILT_IN_PAGES, keywords: "reset analytics pages layouts defaults restore data" },
     SettingEntry { id: "about.hidden", section: Section::About, title: SHOW_HIDDEN, keywords: "hidden ideas events regions keys game content debug data" },
+    SettingEntry { id: "about.designers", section: Section::About, title: DESIGNERS_UNLOCKED_ONLY, keywords: "designer equipment division template modules upgrades sub-units battalions technology research unlocked limit" },
     SettingEntry { id: "diagnostics.recording", section: Section::About, title: RECORDING, keywords: "campaign open branch diagnostics history" },
     SettingEntry { id: "diagnostics.report", section: Section::About, title: SUPPORT_REPORT, keywords: "copy log support cache diagnostics" },
 ];
@@ -1049,6 +1051,13 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
             if let Some(shown) = switch(m, "show hidden game content", settings.show_hidden, SHOW_HIDDEN) {
                 let mut next = settings.clone();
                 next.show_hidden = shown;
+                out.push(next);
+            }
+        });
+        row(m, "about.designers", true, DESIGNERS_UNLOCKED_ONLY, |m| {
+            if let Some(limited) = switch(m, "limit designers to unlocks", settings.windows.designers_unlocked_only, DESIGNERS_UNLOCKED_ONLY) {
+                let mut next = settings.clone();
+                next.windows.designers_unlocked_only = limited;
                 out.push(next);
             }
         });

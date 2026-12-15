@@ -102,6 +102,7 @@ pub struct View {
     pub scale: f32,
     pub sub_view: Option<String>,
     pub scroll: BTreeMap<String, f32>,
+    pub unlocked_only: bool,
 }
 
 pub struct Art {
