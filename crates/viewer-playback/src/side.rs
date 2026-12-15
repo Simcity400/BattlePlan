@@ -633,6 +633,10 @@ impl SideThread {
 
     pub fn export(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
         let mut held = lock(&self.shared.held);
+        // Clear any stale interactive ask so the background side thread cannot wake up
+        // between export's GPU upload (`frame_at`) and its readiness check and overwrite
+        // the exported hour with a previous live hour.
+        *lock(&self.shared.ask) = None;
         let result = held.side.export(ask);
         if matches!(
             result,

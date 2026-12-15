@@ -1519,11 +1519,15 @@ impl Maker {
             .filter(|&kind| left_out.has(kind) && !self.declared_left_out.has(kind))
             .fold(Kinds::default(), Kinds::with);
         if gained_left != Kinds::default() {
+            if gained_left.has(Kinds::LAND) && self.weather_tooltips {
+                self.weather_tooltips = false;
+                self.declared.clear();
+            }
             self.learned.retain(|&t| {
-                !(gained_left.has(Kinds::LAND) && LAND_UNIT_COUNTERS.contains(&t))
+                !(gained_left.has(Kinds::LAND) && (LAND_UNIT_COUNTERS.contains(&t) || ALWAYS_DEFERRED_BY_KEY.contains(&t)))
                     && !(gained_left.has(Kinds::GUNS) && GUN_COUNTERS.contains(&t))
                     && !(gained_left.has(Kinds::LAND_MARKERS) && LAND_COMBATS.contains(&t))
-                    && !(gained_left.has(Kinds::BASES) && (BASE_ICONS.contains(&t) || AIR_LOOKUPS.contains(&t)))
+                    && !(gained_left.has(Kinds::BASES) && (BASE_ICONS.contains(&t) || AIR_LOOKUPS.contains(&t) || AIR_DEFERRED_BY_KEY.contains(&t)))
                     && !(gained_left.has(Kinds::NAVAL_MARKERS) && NAVAL_MARKER_TABLES.contains(&t))
             });
         }

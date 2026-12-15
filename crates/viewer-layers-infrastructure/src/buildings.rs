@@ -351,6 +351,11 @@ pub struct Buildings {
     drawn_by: Option<(i64, i64)>,
     supply_read: HashMap<u32, (Option<u16>, Option<u8>)>,
     deployment_of: HashMap<u128, (u32, i32, u32)>,
+    row_snapshots: [HashMap<u128, (Option<Read>, Option<i64>)>; 2],
+    links_seen: HashMap<u32, Option<u32>>,
+    naval_bases_seen: HashSet<u32>,
+    target_detected_seen: HashMap<u32, Option<Vec<u8>>>,
+    reconciling: bool,
     causes: [u64; CAUSES.len()],
     uploads: [u64; 6],
     upload_ns: [u64; 3],
@@ -425,6 +430,11 @@ impl Buildings {
             drawn_by: None,
             supply_read: HashMap::new(),
             deployment_of: HashMap::new(),
+            row_snapshots: [HashMap::new(), HashMap::new()],
+            links_seen: HashMap::new(),
+            naval_bases_seen: HashSet::new(),
+            target_detected_seen: HashMap::new(),
+            reconciling: false,
             causes: [0; CAUSES.len()],
             uploads: [0; 6],
             upload_ns: [0; 3],
@@ -524,7 +534,18 @@ impl Buildings {
 
     fn compose_upper(&mut self, mirrors: &Mirrors, upper: Option<&dyn Upper>) -> io::Result<()> {
         let marked = self.marked;
-        (self.held, self.seen_state) = (None, None);
+        let held = READ.map(|table| class(mirrors.get(table)));
+        let can_reconcile = self.assets_seeded
+            && self.refused.is_none()
+            && self.held == Some(held)
+            && self.wired.is_some()
+            && self.slots.len() == self.assets().ordinary_slots() + self.assets().harbour_count()
+            && (!self.reads_layer || upper.is_some());
+        if can_reconcile {
+            self.reconciling = true;
+        } else {
+            (self.held, self.seen_state) = (None, None);
+        }
         self.settle_dirty(mirrors, upper)?;
         self.marked = marked;
         Ok(())
@@ -669,14 +690,31 @@ impl Buildings {
         }
     }
 
+    fn snapshot_row(mirror: &Mirror, columns: Rows, defines: &viewer_buildings::map_buildings::Defines, slot: u32) -> (Option<Read>, Option<i64>) {
+        let read = (|| {
+            let level = mirror.number(columns.level, slot).value()?;
+            let healthy = mirror.number(columns.healthy, slot).value()?;
+            let partial = mirror.number(columns.partial, slot).value()?;
+            let health = health_state(level, healthy, partial, defines);
+            let city_health = (level > 0).then(|| average_health(level, healthy, partial));
+            Some((
+                (level, health, mirror.number(columns.flags, slot).value()?, mirror.number(columns.country, slot).value()?),
+                city_health,
+            ))
+        })();
+        match read {
+            Some((r, ch)) => (Some(r), ch),
+            None => (None, None),
+        }
+    }
+
     fn reread(&mut self, mirror: &Mirror, at: usize, slot: u32) -> bool {
         let columns = self.columns().rows[at];
         let defines = self.content.assets().defines;
-        let read = (|| {
-            let level = mirror.number(columns.level, slot).value()?;
-            let health = health_state(level, mirror.number(columns.healthy, slot).value()?, mirror.number(columns.partial, slot).value()?, &defines);
-            Some((level, health, mirror.number(columns.flags, slot).value()?, mirror.number(columns.country, slot).value()?))
-        })();
+        let (read, city_health) = Self::snapshot_row(mirror, columns, &defines, slot);
+        if let Some(key) = mirror.key(slot) {
+            self.row_snapshots[at].insert(key, (read, city_health));
+        }
         let reads = &mut self.reads[at];
         if reads.len() <= slot as usize {
             reads.resize(slot as usize + 1, None);
@@ -753,6 +791,10 @@ impl Buildings {
         self.rows_dirty.clear();
         self.rows_seen.clear();
         self.reads.iter_mut().for_each(Vec::clear);
+        self.row_snapshots.iter_mut().for_each(HashMap::clear);
+        self.links_seen.clear();
+        self.naval_bases_seen.clear();
+        self.target_detected_seen.clear();
         self.tokens_dirty.clear();
         self.controllers_dirty.clear();
         self.links_dirty.clear();
@@ -813,6 +855,20 @@ impl Buildings {
                 self.read_target(mirror, columns, ordinal);
             }
         }
+        if let Some(mirror) = rows(mirrors.get(TableId::CountryLinks)) {
+            for slot in mirror.rows() {
+                if let Some(key) = mirror.key(slot) {
+                    self.links_seen.insert(key as u32, mirror.number(columns.link, slot).value());
+                }
+            }
+        }
+        if let Some(mirror) = rows(mirrors.get(TableId::NavalBases)) {
+            for slot in mirror.rows() {
+                if let Some(key) = mirror.key(slot) {
+                    self.naval_bases_seen.insert(key as u32);
+                }
+            }
+        }
         self.read_deployments(mirrors);
         self.first_unnamed = self.find_unnamed(mirrors);
         self.mark_all(mirrors);
@@ -826,6 +882,248 @@ impl Buildings {
             }
         }
         self.chunks_changed.clear();
+    }
+
+    fn reconcile(&mut self, mirrors: &Mirrors) {
+        let columns = self.columns();
+        let defines = self.content.assets().defines;
+        self.rows_dirty.clear();
+        self.rows_seen.clear();
+        self.reads.iter_mut().for_each(Vec::clear);
+        self.tokens_dirty.clear();
+        self.controllers_dirty.clear();
+        self.links_dirty.clear();
+        self.ports_dirty.clear();
+        self.targets_dirty.clear();
+        self.touched.clear();
+        self.rows_of.clear();
+        let mut city_only_marks: Vec<(bool, u32, u32)> = Vec::new();
+        for (at, table) in TABLES.into_iter().enumerate() {
+            let mut old_snap = std::mem::take(&mut self.row_snapshots[at]);
+            let mut new_snap = HashMap::with_capacity(old_snap.len());
+            if let Some(mirror) = rows(mirrors.get(table)) {
+                let cap = mirror.slots();
+                self.reads[at].resize(cap, None);
+                for slot in mirror.rows() {
+                    let Some(key) = mirror.key(slot) else { continue };
+                    let token = key as u32;
+                    if token != 0 {
+                        *self.rows_of.entry(token).or_default() += 1;
+                    }
+                    let snap = Self::snapshot_row(mirror, columns.rows[at], &defines, slot);
+                    if (slot as usize) >= self.reads[at].len() {
+                        self.reads[at].resize(slot as usize + 1, None);
+                    }
+                    self.reads[at][slot as usize] = snap.0;
+                    new_snap.insert(key, snap);
+                    match old_snap.remove(&key) {
+                        Some(prev) if prev == snap => {}
+                        Some(prev) if prev.0 == snap.0 => {
+                            city_only_marks.push((at == 1, (key >> 32) as u32, token));
+                        }
+                        _ => {
+                            self.mark_row(at == 1, key);
+                        }
+                    }
+                }
+            }
+            for (gone_key, _) in old_snap {
+                self.mark_row(at == 1, gone_key);
+            }
+            self.row_snapshots[at] = new_snap;
+        }
+        let tokens: Vec<u32> = self.rows_of.keys().copied().collect();
+        for token in tokens {
+            self.classify(mirrors, token);
+        }
+        for (provincial, location, token) in city_only_marks {
+            if let Some(&TokenClass::Type(index)) = self.classes.get(&token)
+                && self.templates.as_ref().is_ok_and(|templates| templates.contains(&index))
+            {
+                self.mark_city(provincial, location);
+            }
+        }
+        let mut by_controller_vec: Vec<(u32, u8, u32)> = Vec::with_capacity(16_384);
+        let mut state_provinces_vec: Vec<(u32, u32)> = Vec::with_capacity(16_384);
+        let mut state_changed_provinces: Vec<u32> = Vec::new();
+        for (at, table) in [TableId::Provinces, TableId::States].into_iter().enumerate() {
+            let mut old_ctrl = std::mem::take(&mut self.controller_of[at]);
+            let mut new_ctrl = HashMap::with_capacity(old_ctrl.len());
+            if let Some(mirror) = rows(mirrors.get(table)) {
+                for slot in mirror.rows() {
+                    let Some(location) = mirror.key(slot).map(|key| key as u32) else { continue };
+                    let raw = mirror.number(columns.controller[at], slot).value();
+                    if let Some(raw_val) = raw {
+                        new_ctrl.insert(location, raw_val);
+                        by_controller_vec.push((raw_val, at as u8, location));
+                    }
+                    if old_ctrl.remove(&location) != raw {
+                        self.mark_location(location);
+                    }
+                    if at == 0 {
+                        let state = mirror.number(columns.province_state, slot).value();
+                        self.unreadable += u64::from(state.is_none());
+                        let state_val = state.unwrap_or(NO_ROW);
+                        let idx = location as usize;
+                        if idx >= self.province_state.len() {
+                            self.province_state.resize(idx + 1, NO_ROW);
+                        }
+                        if self.province_state[idx] != state_val {
+                            self.province_state[idx] = state_val;
+                            state_changed_provinces.push(location);
+                        }
+                        if let Some(state_id) = state {
+                            state_provinces_vec.push((state_id, location));
+                        }
+                    }
+                }
+            }
+            for (gone_loc, _) in old_ctrl {
+                self.mark_location(gone_loc);
+            }
+            self.controller_of[at] = new_ctrl;
+        }
+        by_controller_vec.sort_unstable();
+        self.by_controller = by_controller_vec.into_iter().collect();
+        state_provinces_vec.sort_unstable();
+        self.state_provinces = state_provinces_vec.into_iter().collect();
+        for province in state_changed_provinces {
+            self.judge(province);
+        }
+        let mut old_links = std::mem::take(&mut self.links_seen);
+        let mut new_links = HashMap::with_capacity(old_links.len());
+        if let Some(mirror) = rows(mirrors.get(TableId::CountryLinks)) {
+            for slot in mirror.rows() {
+                let Some(key) = mirror.key(slot) else { continue };
+                let raw = key as u32;
+                let val = mirror.number(columns.link, slot).value();
+                new_links.insert(raw, val);
+                if old_links.remove(&raw) != Some(val) {
+                    self.links_dirty.insert(raw);
+                }
+            }
+        }
+        for (gone_raw, _) in old_links {
+            self.links_dirty.insert(gone_raw);
+        }
+        self.links_seen = new_links;
+
+        let mut old_bases = std::mem::take(&mut self.naval_bases_seen);
+        let mut new_bases = HashSet::with_capacity(old_bases.len());
+        if let Some(mirror) = rows(mirrors.get(TableId::NavalBases)) {
+            for slot in mirror.rows() {
+                let Some(key) = mirror.key(slot) else { continue };
+                let province = key as u32;
+                new_bases.insert(province);
+                if !old_bases.remove(&province) {
+                    self.ports_dirty.push(province);
+                }
+            }
+        }
+        for gone_province in old_bases {
+            self.ports_dirty.push(gone_province);
+        }
+        self.naval_bases_seen = new_bases;
+
+        let mut old_target_scope = std::mem::take(&mut self.target_scope);
+        let mut old_target_det = std::mem::take(&mut self.target_detected_seen);
+        self.targets.clear();
+        if let Some(mirror) = mirrors.get(TableId::RaidTargetStatuses).filter(|mirror| mirror.complete()) {
+            for slot in mirror.rows() {
+                let Some(key) = mirror.key(slot) else { continue };
+                let ordinal = key as u32;
+                let number = |column: Num<u32>| mirror.number(column, slot).value();
+                let (Some(kind), Some(location), Some(flags), Some(country)) = (
+                    number(columns.target_type),
+                    number(columns.target_location),
+                    number(columns.target_flags),
+                    mirror.number(columns.target_country, slot).value(),
+                ) else {
+                    self.unreadable += 1;
+                    if let Some(prev_scope) = old_target_scope.remove(&ordinal) {
+                        self.mark_location(prev_scope.1);
+                    }
+                    old_target_det.remove(&ordinal);
+                    continue;
+                };
+                if kind == 0 {
+                    if let Some(prev_scope) = old_target_scope.remove(&ordinal) {
+                        self.mark_location(prev_scope.1);
+                    }
+                    old_target_det.remove(&ordinal);
+                    continue;
+                }
+                let scope = (kind, location, flags, country as u32);
+                let det = mirror
+                    .text(columns.target_detected, slot)
+                    .value()
+                    .and_then(|id| mirror.string(id))
+                    .map(|s| s.to_vec());
+                self.targets.insert((scope, ordinal));
+                self.target_scope.insert(ordinal, scope);
+                let prev_scope = old_target_scope.remove(&ordinal);
+                let prev_det = old_target_det.remove(&ordinal);
+                if prev_scope != Some(scope) || prev_det != Some(det.clone()) {
+                    if let Some(ps) = prev_scope {
+                        self.mark_location(ps.1);
+                    }
+                    self.mark_location(location);
+                }
+                self.target_detected_seen.insert(ordinal, det);
+            }
+        }
+        for (_, gone_scope) in old_target_scope {
+            self.mark_location(gone_scope.1);
+        }
+
+        let old_deployments = std::mem::take(&mut self.deployments);
+        self.read_deployments(mirrors);
+        if self.deployments != old_deployments {
+            let mut changed_provs: HashSet<i32> = HashSet::new();
+            for (k, v) in &old_deployments {
+                if self.deployments.get(k) != Some(v) {
+                    changed_provs.insert(k.1);
+                }
+            }
+            for (k, v) in &self.deployments {
+                if old_deployments.get(k) != Some(v) {
+                    changed_provs.insert(k.1);
+                }
+            }
+            for province in changed_provs {
+                let seas: Vec<u32> = u32::try_from(province)
+                    .ok()
+                    .and_then(|province| self.seas.get(&province))
+                    .cloned()
+                    .unwrap_or_default();
+                for index in seas {
+                    if self.harbour_dirty.mark(index, self.frame) {
+                        self.causes[HARBOUR] += 1;
+                    }
+                }
+            }
+        }
+        if let Some(mirror) = rows(mirrors.get(TableId::ProvinceSupply)) {
+            let sea_provs: Vec<u32> = self.seas.keys().copied().collect();
+            for province in sea_provs {
+                let read = mirror.slot(u128::from(province)).map_or((None, None), |slot| {
+                    (
+                        mirror.number(columns.supply_controller, slot).value(),
+                        mirror.number(columns.supply_flags, slot).value().map(|flags| flags & 1),
+                    )
+                });
+                if self.supply_read.insert(province, read) != Some(read) {
+                    let seas = self.seas.get(&province).cloned().unwrap_or_default();
+                    for index in seas {
+                        if self.harbour_dirty.mark(index, self.frame) {
+                            self.causes[HARBOUR] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        self.first_unnamed = self.find_unnamed(mirrors);
+        self.warned = None;
     }
 
     fn classify(&mut self, mirrors: &Mirrors, token: u32) {
@@ -883,6 +1181,7 @@ impl Buildings {
             self.targets.remove(&(scope, ordinal));
             self.mark_location(scope.1);
         }
+        self.target_detected_seen.remove(&ordinal);
         let Some(slot) = mirror.slot(u128::from(ordinal)) else { return };
         let number = |column: Num<u32>| mirror.number(column, slot).value();
         let (Some(kind), Some(location), Some(flags), Some(country)) = (number(columns.target_type), number(columns.target_location), number(columns.target_flags), mirror.number(columns.target_country, slot).value()) else {
@@ -893,8 +1192,14 @@ impl Buildings {
             return;
         }
         let scope = (kind, location, flags, country as u32);
+        let det = mirror
+            .text(columns.target_detected, slot)
+            .value()
+            .and_then(|id| mirror.string(id))
+            .map(|s| s.to_vec());
         self.targets.insert((scope, ordinal));
         self.target_scope.insert(ordinal, scope);
+        self.target_detected_seen.insert(ordinal, det);
         self.mark_location(location);
     }
 
@@ -1191,11 +1496,14 @@ impl Buildings {
         {
             self.take_upstream(upper);
         }
+        let did_reconcile = std::mem::take(&mut self.reconciling);
         let held = READ.map(|table| class(mirrors.get(table)));
         let did_restart = self.held != Some(held);
         if did_restart {
             self.held = Some(held);
             self.restart(mirrors);
+        } else if did_reconcile {
+            self.reconcile(mirrors);
         }
         let bt1 = prof_b.then(Instant::now);
         self.take_touched(mirrors);
@@ -1255,7 +1563,7 @@ impl Buildings {
         let (slots, gate_reads, chunks, scoped) = (&mut self.slots, &mut self.gate_reads, &mut self.chunks_changed, &mut self.scoped);
         let bt2 = prof_b.then(Instant::now);
         let n_slots_dirty = self.slot_dirty.len();
-        if self.slot_dirty.len() >= 512 {
+        if self.slot_dirty.len() >= 4096 {
             let mut dirty_ids: Vec<u32> = Vec::with_capacity(self.slot_dirty.len());
             self.slot_dirty.settle(|id| {
                 dirty_ids.push(id);
@@ -1445,9 +1753,26 @@ impl Buildings {
             TableId::Provinces => self.controllers_dirty.push((0, key as u32)),
             TableId::States => self.controllers_dirty.push((1, key as u32)),
             TableId::CountryLinks => {
-                self.links_dirty.insert(key as u32);
+                let raw = key as u32;
+                match mirror.slot(key) {
+                    Some(slot) => {
+                        self.links_seen.insert(raw, mirror.number(columns.link, slot).value());
+                    }
+                    None => {
+                        self.links_seen.remove(&raw);
+                    }
+                }
+                self.links_dirty.insert(raw);
             }
-            TableId::NavalBases => self.ports_dirty.push(key as u32),
+            TableId::NavalBases => {
+                let province = key as u32;
+                if mirror.slot(key).is_some() {
+                    self.naval_bases_seen.insert(province);
+                } else {
+                    self.naval_bases_seen.remove(&province);
+                }
+                self.ports_dirty.push(province);
+            }
             TableId::ProvinceSupply => {
                 let province = key as u32;
                 if !self.seas.contains_key(&province) {
@@ -1473,8 +1798,13 @@ impl Buildings {
 
     fn touch_row(&mut self, mirror: &Mirror, provincial: bool, touch: Touch, key: u128) {
         match touch {
-            Touch::Gone | Touch::Came => {
-                self.count(key as u32, touch == Touch::Came);
+            Touch::Gone => {
+                self.row_snapshots[usize::from(provincial)].remove(&key);
+                self.count(key as u32, false);
+                self.mark_row(provincial, key);
+            }
+            Touch::Came => {
+                self.count(key as u32, true);
                 self.mark_row(provincial, key);
             }
             Touch::Written(_, slot) => {
