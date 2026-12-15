@@ -2461,7 +2461,7 @@ mod tests {
         let cell = |token, local| TemplateCell { token, local, occupied: true };
         let empty = TemplateCell::default();
         let layout = TemplateLayout {
-            regiments: TemplateGrid { columns: 1, rows: 2, cells: vec![cell(7, 1), empty] },
+            regiments: TemplateGrid { columns: 1, rows: 2, cells: vec![cell(7, 1), empty.clone()] },
             support: TemplateGrid { columns: 1, rows: 1, cells: vec![cell(9, 0)] },
             regimental_support: TemplateGrid { columns: 1, rows: 1, cells: vec![empty] },
         };
