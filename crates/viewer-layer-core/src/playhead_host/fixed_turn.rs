@@ -1311,6 +1311,11 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.export_check(ask)
     }
 
+    pub fn export_check_after_paint(&mut self, ask: ExportAsk) -> Exported {
+        self.update_shown();
+        self.export_check(ask)
+    }
+
     pub fn export_check(&self, ask: ExportAsk) -> Exported {
         let super::Feed::Reader(feed) = &self.feed else { return Exported::Failed(vec![NO_EXPORT.to_owned()]) };
         let expected = StampExpectation { frame: self.frame, branch: feed.branch(), generation: ask.generation, requested_hour: ask.hour, max_lag_hours: 0, allowance: 0, admitted: 0 };

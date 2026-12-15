@@ -842,6 +842,32 @@ impl Mirror {
         let _ = self.fill_cells(kinds, alive, columns, hour, NamesAccess::Mut(names));
     }
 
+    pub(crate) fn can_patch_readonly(&self, alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], prev_hour: Hour) -> bool {
+        if self.gap
+            || self.head != Some(prev_hour)
+            || !self.steps_from()
+            || !matches!(alive.standing, Standing::Complete)
+            || self.status.0 != Status::Complete
+            || self.reason.is_some()
+            || columns.len() != self.columns.len()
+            || columns.first().is_some_and(|c| c.values.has_read_mask())
+        {
+            return false;
+        }
+        let Some(alive_touched) = alive.keys.touched_since(prev_hour) else { return false };
+        let mut total_touched = alive_touched.len();
+        for column in columns {
+            let Some(touched) = column.values.touched_since(prev_hour) else { return false };
+            total_touched += touched.len();
+        }
+        let slots = alive.keys.ordinals();
+        slots > 0
+            && total_touched <= 4096
+            && total_touched * 4 < slots
+            && self.keys.as_ref().is_none_or(|keys| keys.len() <= slots)
+            && self.columns.iter().all(|c| c.cells.len() <= slots)
+    }
+
     pub(crate) fn try_patch_readonly(
         &mut self,
         kinds: &[Kind],

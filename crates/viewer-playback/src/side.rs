@@ -653,8 +653,8 @@ impl SideThread {
     }
 
     pub fn export_check(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
-        let held = lock(&self.shared.held);
-        let result = held.side.export_check(ask);
+        let mut held = lock(&self.shared.held);
+        let result = held.side.export_check_after_paint(ask);
         if matches!(
             result,
             viewer_layer_core::playhead_host::fixed_turn::Exported::Ready(_)

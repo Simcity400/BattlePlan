@@ -1036,9 +1036,12 @@ impl HourTables {
                 }
                 Ok(alive) => {
                     table.steps = true;
+                    let prev_hour = any_from.map(|prev| prev.hour);
                     if alive.keys.ordinals() > 0 {
-                        if let Some(owned) = filling.take_for_fill(table.table.index()) {
-                            parallel_fills.push((table.table, owned, alive, held_columns, any_from.map(|prev| prev.hour)));
+                        if let Some(owned) = filling.take_for_fill_with(table.table.index(), |shared| {
+                            prev_hour.is_some_and(|prev| shared.can_patch_readonly(&alive, &held_columns, prev))
+                        }) {
+                            parallel_fills.push((table.table, owned, alive, held_columns, prev_hour));
                         }
                     } else if let Some(mut owned) = filling.take_for_fill(table.table.index()) {
                         owned.fill(table_kinds, &alive, &held_columns, hour, names);

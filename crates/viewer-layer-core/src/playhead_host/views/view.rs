@@ -63,6 +63,134 @@ pub fn lexical_tokens_unchanged(mirror: &Mirror, previous: &[replay_data::rows::
     rows_iter.next().is_none()
 }
 
+pub fn sync_research_technologies(
+    mirror: &Mirror,
+    previous: &mut Vec<replay_data::rows::ResearchTechnologyRow>,
+    made: &mut Made,
+) -> io::Result<bool> {
+    use replay_data::rows::ResearchTechnologyRow;
+    const MAX_BUCKETS: usize = 8192;
+    let col0 = mirror.resolve(0);
+    let mut index = 0usize;
+    let mut prev_key: Option<u128> = None;
+    let mut in_order = true;
+    let mut max_country = 0usize;
+    let mut total = 0usize;
+    let mut prefix_ok = true;
+    for slot in mirror.rows() {
+        let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
+        let country = (key >> 32) as usize;
+        if country >= MAX_BUCKETS {
+            return Ok(false);
+        }
+        if country > max_country {
+            max_country = country;
+        }
+        if let Some(prev) = prev_key
+            && key <= prev
+        {
+            in_order = false;
+            prefix_ok = false;
+        }
+        prev_key = Some(key);
+        if prefix_ok {
+            let db_idx = key as u32 as i32;
+            let cls = match col0.bits(slot) {
+                Cell::Value(bits) => bits as u32,
+                _ => 0,
+            };
+            if index < previous.len() {
+                let row = &mut previous[index];
+                if row.country == country as u32 && row.database_index == db_idx {
+                    if row.classifier != cls {
+                        row.classifier = cls;
+                    }
+                } else {
+                    prefix_ok = false;
+                }
+            } else {
+                previous.push(ResearchTechnologyRow {
+                    country: country as u32,
+                    database_index: db_idx,
+                    classifier: cls,
+                    ..Default::default()
+                });
+            }
+            index += 1;
+        }
+        total += 1;
+    }
+    if prefix_ok {
+        if index < previous.len() {
+            previous.truncate(index);
+        }
+        made.rows = previous.len();
+        return Ok(true);
+    }
+    if in_order {
+        previous.clear();
+        if previous.capacity() < total {
+            previous.reserve(total - previous.len());
+        }
+        for slot in mirror.rows() {
+            let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
+            let cls = match col0.bits(slot) {
+                Cell::Value(bits) => bits as u32,
+                _ => 0,
+            };
+            previous.push(ResearchTechnologyRow {
+                country: (key >> 32) as u32,
+                database_index: key as u32 as i32,
+                classifier: cls,
+                ..Default::default()
+            });
+        }
+        made.rows = previous.len();
+        return Ok(true);
+    }
+    let num_buckets = max_country + 1;
+    let mut counts = vec![0u32; num_buckets];
+    for slot in mirror.rows() {
+        let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
+        counts[(key >> 32) as usize] += 1;
+    }
+    let mut offsets = vec![0usize; num_buckets + 1];
+    let mut acc = 0usize;
+    for c in 0..num_buckets {
+        offsets[c] = acc;
+        acc += counts[c] as usize;
+    }
+    offsets[num_buckets] = acc;
+    let mut cursor = offsets[..num_buckets].to_vec();
+    previous.clear();
+    previous.resize(total, ResearchTechnologyRow::default());
+    for slot in mirror.rows() {
+        let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
+        let country = (key >> 32) as usize;
+        let dst = cursor[country];
+        cursor[country] = dst + 1;
+        let out = &mut previous[dst];
+        out.country = country as u32;
+        out.database_index = key as u32 as i32;
+        out.classifier = match col0.bits(slot) {
+            Cell::Value(bits) => bits as u32,
+            _ => 0,
+        };
+    }
+    for c in 0..num_buckets {
+        let start = offsets[c];
+        let end = offsets[c + 1];
+        if end - start > 1 {
+            let slice = &mut previous[start..end];
+            if !slice.is_sorted_by_key(|r| r.database_index as u32) {
+                slice.sort_unstable_by_key(|r| r.database_index as u32);
+            }
+        }
+    }
+    made.rows = total;
+    Ok(true)
+}
+
 pub fn lexical_token_ids(mirror: &Mirror, rows: &[replay_data::rows::LexicalTokenRow]) -> Option<(usize, Vec<u32>)> {
     let pages_id = mirror.text_pages_id();
     if pages_id == 0 || mirror.live_count() != rows.len() {

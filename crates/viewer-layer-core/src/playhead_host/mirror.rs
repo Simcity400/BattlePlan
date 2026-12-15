@@ -502,6 +502,31 @@ pub struct Mirror {
 }
 
 impl Mirror {
+    pub(crate) fn clone_for_patch(&self) -> Self {
+        Self {
+            table: self.table,
+            columns: self.columns.clone(),
+            position: self.position.clone(),
+            watched: self.watched.clone(),
+            live: self.live.clone(),
+            keys: self.keys.clone(),
+            index: OnceLock::new(),
+            text: self.text,
+            texts: self.texts.clone(),
+            status: self.status,
+            reason: self.reason.clone(),
+            capture: self.capture,
+            format: self.format,
+            head: self.head,
+            gap: self.gap,
+            refused: self.refused,
+            #[cfg(any(test, feature = "test-support"))]
+            moved: self.moved,
+            listed: self.listed.clone(),
+            rows_from: self.rows_from,
+        }
+    }
+
     pub(crate) fn empty_like(&self) -> Self {
         Self {
             table: self.table,
@@ -1221,10 +1246,22 @@ impl Mirrors {
     }
 
     pub(crate) fn take_for_fill(&mut self, table: usize) -> Option<Box<Mirror>> {
+        self.take_for_fill_with(table, |_| false)
+    }
+
+    pub(crate) fn take_for_fill_with(&mut self, table: usize, can_patch: impl FnOnce(&Mirror) -> bool) -> Option<Box<Mirror>> {
         self.tables
             .get_mut(table)
             .and_then(Option::take)
-            .map(|prev| Box::new(Arc::try_unwrap(prev).unwrap_or_else(|shared| shared.empty_like())))
+            .map(|prev| {
+                Box::new(Arc::try_unwrap(prev).unwrap_or_else(|shared| {
+                    if can_patch(&shared) {
+                        shared.clone_for_patch()
+                    } else {
+                        shared.empty_like()
+                    }
+                }))
+            })
     }
 
     pub fn apply(&mut self, step: &Step) {
