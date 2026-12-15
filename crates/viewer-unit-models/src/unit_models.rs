@@ -34,6 +34,20 @@ use replay_data::{
 };
 use replay_frame::frame::{DecodedFrame, SharedView, ViewIdentity, view_reads};
 
+const VARIANT_MODEL_FIELDS: u64 = replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&[
+    "equipment_token",
+    "creator_link",
+    "origin_link",
+    "append_variant_name",
+    "obsolete",
+    "classifier_flags",
+    "mission_mask",
+    "display_name",
+    "variant_name",
+    "explicit_entity",
+    "archetype_token",
+]);
+
 mod ships;
 mod retained_bridge;
 use model_selection::profile::{Stage, Stages};
@@ -750,7 +764,7 @@ impl UnitModelAssets {
             return Err(reason.clone());
         }
         let definitions = frame
-            .complete::<tables::VariantDefinitions>()
+            .complete_fields::<tables::VariantDefinitions>(VARIANT_MODEL_FIELDS)
             .map_err(|error| error.to_string())?;
         let row = definitions
             .iter()
@@ -806,9 +820,9 @@ impl UnitModelAssets {
         if let Some(reason) = &self.disabled {
             return Err(reason.clone());
         }
-        kept::note_row(TableId::VariantDefinitions, u128::from(variant), u64::MAX);
+        kept::note_row(TableId::VariantDefinitions, u128::from(variant), VARIANT_MODEL_FIELDS);
         let definitions = frame
-            .complete::<tables::VariantDefinitions>()
+            .complete_fields::<tables::VariantDefinitions>(VARIANT_MODEL_FIELDS)
             .map_err(|error| error.to_string())?;
         let row = definitions
             .iter()
@@ -2020,7 +2034,11 @@ impl<'a> Hour<'a> {
             templates: rows::<tables::DivisionTemplateIcons>(frame)?.rows(),
             sources: model_selection::Sources::read(frame)?,
             variants: model_selection::Variants::new(
-                rows::<tables::VariantDefinitions>(frame)?.rows(),
+                viewer_foundation::tables::rows_fields::<tables::VariantDefinitions>(
+                    frame,
+                    VARIANT_MODEL_FIELDS,
+                )?
+                .rows(),
             ),
             tokens: TokenNames::new(frame)?,
             equipment,
@@ -2058,7 +2076,11 @@ impl<'a> Hour<'a> {
             templates: &[],
             sources: model_selection::Sources::read(frame)?,
             variants: model_selection::Variants::new(
-                rows::<tables::VariantDefinitions>(frame)?.rows(),
+                viewer_foundation::tables::rows_fields::<tables::VariantDefinitions>(
+                    frame,
+                    VARIANT_MODEL_FIELDS,
+                )?
+                .rows(),
             ),
             tokens: TokenNames::new(frame)?,
             equipment: Err("division equipment is not read for ships".into()),

@@ -221,7 +221,7 @@ pub struct LazyScriptedTriggers {
 
 impl LazyScriptedTriggers {
     pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
-        let listed = layers.listed_layer_paths(DIRECTORY.as_bytes())?;
+        let listed = layers.listed_layer_paths_with_suffix(DIRECTORY.as_bytes(), b".txt")?;
         let body_paths = content_reader_defines::defines::load_order_paths(
             DIRECTORY.as_bytes(),
             b".txt",

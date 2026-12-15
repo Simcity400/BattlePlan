@@ -149,7 +149,10 @@ impl UnitModelAssets {
         let models = rows::<tables::ShipModels>(frame)?;
         let ships = rows::<tables::Ships>(frame)?;
         let forces = rows::<tables::TaskForces>(frame)?;
-        let variants = rows::<tables::VariantDefinitions>(frame)?;
+        let variants = viewer_foundation::tables::rows_fields::<tables::VariantDefinitions>(
+            frame,
+            replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&["explicit_entity"]),
+        )?;
         if !members.is_complete()
             || !details.is_complete()
             || !models.is_complete()

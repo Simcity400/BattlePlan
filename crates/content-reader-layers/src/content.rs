@@ -3658,12 +3658,32 @@ impl ResolvedLayers {
     pub fn listed_layer_paths(&self, prefix: &[u8]) -> io::Result<BTreeSet<LayerPath>> {
         self.product("covered file listing", 1, prefix, |reader| {
             reader.watch_listing(prefix);
-            reader.listed_layer_paths_uncached(prefix)
+            reader.listed_layer_paths_uncached(prefix, b"")
         })
         .map(|paths| paths.as_ref().clone())
     }
 
-    fn listed_layer_paths_uncached(&self, prefix: &[u8]) -> io::Result<BTreeSet<LayerPath>> {
+    pub fn listed_layer_paths_with_suffix(
+        &self,
+        prefix: &[u8],
+        suffix: &[u8],
+    ) -> io::Result<BTreeSet<LayerPath>> {
+        let mut params = Vec::with_capacity(prefix.len() + suffix.len() + 1);
+        params.extend_from_slice(prefix);
+        params.push(0);
+        params.extend_from_slice(suffix);
+        self.product("covered file listing suffix", 1, &params, |reader| {
+            reader.watch_listing(prefix);
+            reader.listed_layer_paths_uncached(prefix, suffix)
+        })
+        .map(|paths| paths.as_ref().clone())
+    }
+
+    fn listed_layer_paths_uncached(
+        &self,
+        prefix: &[u8],
+        suffix: &[u8],
+    ) -> io::Result<BTreeSet<LayerPath>> {
         self.refuse_listing(prefix, &[])?;
         let prefix = prefix.to_ascii_lowercase();
         let mut listed = BTreeSet::new();
@@ -3671,6 +3691,12 @@ impl ResolvedLayers {
         for layer in self.layers.iter().rev() {
             for path in layer.listed_keys() {
                 if path.len() < prefix.len() || !path[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+                    continue;
+                }
+                if !suffix.is_empty()
+                    && (path.len() < suffix.len()
+                        || !path[path.len() - suffix.len()..].eq_ignore_ascii_case(suffix))
+                {
                     continue;
                 }
                 let lower = path.to_ascii_lowercase();
@@ -5752,11 +5778,6 @@ fn listed_files(
     }
     match &layer.source {
         LayerSource::Folder(root) => {
-            let directories: Vec<PathBuf> =
-                folded_paths(root, folder_text(prefix)?)?.into_iter().filter(|directory| directory.is_dir()).collect();
-            if directories.is_empty() {
-                return Ok(paths);
-            }
             let covered_inventory = COVERAGE_ROOTS
                 .iter()
                 .copied()
@@ -5765,12 +5786,18 @@ fn listed_files(
             if covered_inventory
                 && let Some(inventory_paths) = &layer.inventory_paths
             {
+                let _ = folder_text(prefix)?;
                 for relative in inventory_paths.iter() {
                     if matches_filter(relative) && !layer.fact_path(relative) {
                         admit(relative.to_vec())?;
                     }
                 }
             } else {
+                let directories: Vec<PathBuf> =
+                    folded_paths(root, folder_text(prefix)?)?.into_iter().filter(|directory| directory.is_dir()).collect();
+                if directories.is_empty() {
+                    return Ok(paths);
+                }
                 for directory in &directories {
                     walk_folder(
                         root,

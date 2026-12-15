@@ -1079,46 +1079,48 @@ impl HourTables {
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 let shared_names: &std::sync::Mutex<Names> = names_mutex;
                 let kinds_ref: &[Vec<Kind>] = kinds;
-                let stepped: Vec<Vec<(usize, Box<Mirror>, Option<(Changes, Visited, Vec<Changes>)>)>> = std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(workers);
-                    for _ in 0..workers {
-                        let slots = &slots;
-                        let next = &next;
-                        handles.push(job_priority::spawn_in(scope, move || {
-                            let mut local_marks = Marks::default();
-                            let mut done = Vec::new();
-                            loop {
-                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                let Some(slot) = slots.get(i) else { break };
-                                let Some(job) = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { continue };
-                                let table_kinds = kinds_ref.get(job.mirror.table().index()).map_or(&[][..], Vec::as_slice);
-                                let touched = match &job.walk {
-                                    Some(walk) => walk.touched(),
-                                    None => Touched::of(&job.alive, &job.held_columns, job.from_hour),
-                                };
-                                let res = job
-                                    .mirror
-                                    .step_shared(table_kinds, &job.alive, &job.held_columns, &touched, job.from_hour, hour, shared_names, &mut local_marks)
-                                    .ok()
-                                    .map(|(mut made, counted)| {
-                                        if job.fast_skip_hourly && job.hourly {
-                                            made.mark_undated(job.from_hour + 1);
-                                        }
-                                        let extra_hours = match (job.built_events, job.walk) {
-                                            (Some(built), _) => built,
-                                            (None, Some(walk)) => walk.hours,
-                                            (None, None) if job.one_hour && job.hourly && has_row_changes(&made) => vec![made.clone()],
-                                            (None, None) => Vec::new(),
-                                        };
-                                        (made, counted, extra_hours)
-                                    });
-                                done.push((job.index, job.mirror, res));
-                            }
-                            done
-                        }));
-                    }
-                    handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                static FILL_WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
+                let pool = FILL_WORKERS.get_or_init(|| {
+                    let n = job_priority::usable_processors().clamp(2, 12);
+                    let p = Arc::new(viewer_runtime::builder_pool::Pool::new(n).expect("at_hour fill pool"));
+                    viewer_runtime::parallel::Workers::new(p)
                 });
+                let worker_slots: Vec<std::sync::OnceLock<Vec<(usize, Box<Mirror>, Option<(Changes, Visited, Vec<Changes>)>)>>> =
+                    (0..workers).map(|_| std::sync::OnceLock::new()).collect();
+                pool.run(workers, &|worker_idx| {
+                    let mut local_marks = Marks::default();
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(slot) = slots.get(i) else { break };
+                        let Some(job) = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { continue };
+                        let table_kinds = kinds_ref.get(job.mirror.table().index()).map_or(&[][..], Vec::as_slice);
+                        let touched = match &job.walk {
+                            Some(walk) => walk.touched(),
+                            None => Touched::of(&job.alive, &job.held_columns, job.from_hour),
+                        };
+                        let res = job
+                            .mirror
+                            .step_shared(table_kinds, &job.alive, &job.held_columns, &touched, job.from_hour, hour, shared_names, &mut local_marks)
+                            .ok()
+                            .map(|(mut made, counted)| {
+                                if job.fast_skip_hourly && job.hourly {
+                                    made.mark_undated(job.from_hour + 1);
+                                }
+                                let extra_hours = match (job.built_events, job.walk) {
+                                    (Some(built), _) => built,
+                                    (None, Some(walk)) => walk.hours,
+                                    (None, None) if job.one_hour && job.hourly && has_row_changes(&made) => vec![made.clone()],
+                                    (None, None) => Vec::new(),
+                                };
+                                (made, counted, extra_hours)
+                            });
+                        done.push((job.index, job.mirror, res));
+                    }
+                    let _ = worker_slots[worker_idx].set(done);
+                });
+                let stepped: Vec<Vec<(usize, Box<Mirror>, Option<(Changes, Visited, Vec<Changes>)>)>> =
+                    worker_slots.into_iter().filter_map(std::sync::OnceLock::into_inner).collect();
                 let mut flat: Vec<_> = stepped.into_iter().flatten().collect();
                 flat.sort_unstable_by_key(|(idx, ..)| *idx);
                 for (_, mirror, res) in flat {
@@ -1154,33 +1156,46 @@ impl HourTables {
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 let shared_names: &std::sync::Mutex<Names> = names_mutex;
                 let kinds_ref: &[Vec<Kind>] = kinds;
-                let filled: Vec<Vec<Box<Mirror>>> = std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(workers);
-                    for _ in 0..workers {
-                        let slots = &slots;
-                        let next = &next;
-                        handles.push(job_priority::spawn_in(scope, move || {
-                            let mut done = Vec::new();
-                            loop {
-                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                let Some(slot) = slots.get(i) else { break };
-                                let Some((mut mirror, alive, held_columns)) =
-                                    slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
-                                else {
-                                    continue;
-                                };
-                                let table_kinds = kinds_ref.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
-                                mirror.fill_shared(table_kinds, &alive, &held_columns, hour, shared_names);
-                                done.push(mirror);
-                            }
-                            done
-                        }));
-                    }
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().unwrap_or_default())
-                        .collect()
+                static FILL_WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
+                let pool = FILL_WORKERS.get_or_init(|| {
+                    let n = job_priority::usable_processors().clamp(2, 12);
+                    let p = Arc::new(viewer_runtime::builder_pool::Pool::new(n).expect("at_hour fill pool"));
+                    viewer_runtime::parallel::Workers::new(p)
                 });
+                let worker_slots: Vec<std::sync::OnceLock<Vec<Box<Mirror>>>> =
+                    (0..workers).map(|_| std::sync::OnceLock::new()).collect();
+                let prof_fill = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+                pool.run(workers, &|worker_idx| {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(slot) = slots.get(i) else { break };
+                        let Some((mut mirror, alive, held_columns)) =
+                            slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+                        else {
+                            continue;
+                        };
+                        let t_m = prof_fill.then(Instant::now);
+                        let table_kinds = kinds_ref.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
+                        mirror.fill_shared(table_kinds, &alive, &held_columns, hour, shared_names);
+                        if let Some(t) = t_m {
+                            let ms = t.elapsed().as_secs_f64() * 1000.0;
+                            if ms >= 3.0 {
+                                eprintln!(
+                                    "[PROF fill-slow] {:.1}ms table={:?} slots={} cols={}",
+                                    ms,
+                                    mirror.table(),
+                                    alive.keys.ordinals(),
+                                    held_columns.len(),
+                                );
+                            }
+                        }
+                        done.push(mirror);
+                    }
+                    let _ = worker_slots[worker_idx].set(done);
+                });
+                let filled: Vec<Vec<Box<Mirror>>> =
+                    worker_slots.into_iter().filter_map(std::sync::OnceLock::into_inner).collect();
                 for chunk in filled {
                     for mirror in chunk {
                         filling.insert(mirror);

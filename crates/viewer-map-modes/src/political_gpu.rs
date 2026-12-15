@@ -688,7 +688,7 @@ impl View {
             let need_empty = (!channels.contains(&Source::Country) && held.contains(&Held::Country))
                 || (regions.mode.as_ref().and_then(|draw| draw.layer.as_ref()).is_none()
                     || !channels.contains(&Source::Mode))
-                    && (!fill.mode.initialized || held.contains(&Held::Mode));
+                    && held.contains(&Held::Mode);
             let empty = if need_empty { vec![0; fill.mode.mapping.len()] } else { Vec::new() };
             let empty_layer = Layer::new(gradient::LayerKind::Country, &empty, &blank, &field);
             let t_before_country = prof_show.then(std::time::Instant::now);
@@ -718,7 +718,7 @@ impl View {
                     Some(layer) if channels.contains(&Source::Mode) => {
                         fill.mode.update_mode(device, queue, layer)?
                     }
-                    _ if !fill.mode.initialized || held.contains(&Held::Mode) => {
+                    _ if held.contains(&Held::Mode) => {
                         fill.mode.update(device, queue, &empty_layer)?
                     }
                     _ => {}

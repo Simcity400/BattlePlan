@@ -1159,18 +1159,41 @@ impl Layer for Vision {
     }
 
     fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        let (marked, copying, epoch) = (self.marked, self.copying, self.sight_epoch);
-        let fold = std::mem::replace(&mut self.fold, worker::Folder::new(Arc::clone(&self.content)));
         let columns = self.columns();
-        *self = Self { columns: self.columns, choice: self.choice.clone(), copying, fold, sight_epoch: epoch + 1, ..Self::new(Arc::clone(&self.content)) };
+        self.global = Global::unread("not composed yet");
+        self.unit_rows.clear();
+        self.levels.clear();
+        self.units.list.clear();
+        self.units.marked.clear();
+        self.lanes_dirty = true;
+        self.lane_changes.clear();
+        self.intel.clear();
+        self.intel_all = false;
+        self.lane_slots.clear();
+        self.air_intel = None;
+        self.navy_intel = None;
+        self.truncated_country_intel = false;
+        self.province_controllers.clear();
+        self.statuses.clear();
+        self.gap = false;
+        self.frame = 0;
+        self.sight_key = None;
+        self.sight_epoch += 1;
+        self.rechoose = false;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.applied_reads = 0;
+        }
         self.fold.reset(mirrors, &columns, &self.choice);
-        self.statuses = mirrors.iter().map(|mirror| (mirror.table().index(), kind(mirror.status()))).collect();
+        self.statuses.extend(mirrors.iter().map(|mirror| (mirror.table().index(), kind(mirror.status()))));
         self.settle_dirty(mirrors);
         if let Some(rows) = mirrors.get(TableId::UnitIntel) {
             let read_levels = self.global.failed.is_none() && held(mirrors, TableId::UnitIntel).is_some();
             let ours = self.global.ours;
             let count = rows.slots();
-            self.unit_rows.reserve(count);
+            if self.unit_rows.capacity() < count {
+                self.unit_rows.reserve(count - self.unit_rows.len());
+            }
             let mut best: HashMap<u64, (u32, u32, Option<i8>), FastHash> = HashMap::with_capacity_and_hasher(if read_levels { count / 2 } else { 0 }, FastHash);
             for slot in rows.rows() {
                 let Some(key) = rows.key(slot) else { continue };
@@ -1197,7 +1220,6 @@ impl Layer for Vision {
                 self.levels = best.into_iter().filter_map(|(unit, (_, _, level))| Some((unit, level?))).collect();
             }
         }
-        self.marked = marked;
         Ok(())
     }
 

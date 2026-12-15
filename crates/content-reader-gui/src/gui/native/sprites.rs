@@ -470,7 +470,7 @@ pub fn gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
         b"interface/",
         b".gfx",
         layers
-            .listed_layer_paths(b"interface/")?
+            .listed_layer_paths_with_suffix(b"interface/", b".gfx")?
             .iter()
             .map(Vec::as_slice),
     );
