@@ -1488,9 +1488,10 @@ def prune(profile, live):
                 removed += 1
         if package.is_dir() and not any(package.iterdir()):
             package.rmdir()
-    for entry in profile.iterdir():
-        if entry.suffix in {"", ".exe", ".pdb"} and entry.name != ".cargo-lock" and entry.is_file():
-            entry.unlink()
+    for folder in (profile, profile / "examples"):
+        for entry in folder.glob("*"):
+            if entry.suffix in {"", ".exe", ".pdb"} and entry.name != ".cargo-lock" and entry.is_file():
+                entry.unlink()
     return removed
 
 
@@ -1501,9 +1502,41 @@ def rust_unchanged(source, pipeline, jobs):
     return not any(rust(path) for path in z(git("diff", "--name-only", "--no-renames", "-z", source, "HEAD")))
 
 
+def warm_packages(meta, names):
+    """Cover the test dependencies with as few throwaway test programs as possible.
+    Only a selected root builds its dev-dependencies. Cargo's graph includes the
+    third-party packages and feature pins absent from the planner's workspace graph."""
+    members = set(meta["workspace_members"])
+    roots = {p["name"]: p["id"] for p in meta["packages"] if p["id"] in members and p["name"] in names
+             and any(target["test"] for target in p["targets"])}
+    nodes = {node["id"]: node["deps"] for node in meta["resolve"]["nodes"]}
+
+    def dependencies(root):
+        reached, pending = set(), [root]
+        while pending:
+            package = pending.pop()
+            for dep in nodes[package]:
+                if dep["pkg"] in reached:
+                    continue
+                if package != root and all(kind["kind"] == "dev" for kind in dep["dep_kinds"]):
+                    continue
+                reached.add(dep["pkg"])
+                pending.append(dep["pkg"])
+        return reached
+
+    needs = {name: dependencies(root) for name, root in roots.items()}
+    uncovered = set().union(*needs.values())
+    picked = []
+    while uncovered:
+        name = min(needs, key=lambda name: (-len(needs[name] & uncovered), name))
+        uncovered -= needs[name]
+        picked.append(name)
+    return sorted(picked) or sorted(names)
+
+
 def warm(name, target, github_output=None):
     """Fills a target folder for the cache `name`: runs the `warm` command of each job that
-    restores it, one after another, which together build every unit its legs may reuse, and, when
+    restores it, one after another, to build reusable dependencies, and, when
     all succeed, prunes the units none of them used and names HEAD as the commit the folder was
     built from. A failed build saves nothing: its folder mixes units rebuilt at HEAD with the
     commit it named before. A folder that neither a Rust input nor a definition of those jobs
@@ -1524,6 +1557,12 @@ def warm(name, target, github_output=None):
         for job in jobs:
             names = sorted(platform_crates(crates, pipeline.platforms[job.platform], pipeline.platforms, os_specific)
                            if job.platform else crates)
+            if "nextest" in job.command and "{packages}" in job.warm:
+                host = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+                meta = subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1",
+                                                "--filter-platform", host], cwd=ROOT)
+                names = warm_packages(json.loads(meta), set(names))
+                print(f"warming {job.name} dependencies through {', '.join(names)}", flush=True)
             command = expand(job.warm, {"packages": [arg for name in names for arg in ("-p", name)]}) if "{packages}" in job.warm else job.warm
             if tuple(command[:2]) == ("cargo", "metadata"):
                 code = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=subprocess.DEVNULL,

@@ -768,7 +768,7 @@ fn spread(count: usize, wanted: usize) -> BTreeSet<usize> {
     (0..wanted).map(|at| at * (count - 1) / (wanted - 1)).collect()
 }
 
-fn stops_taken_up_finish(states: &States, unbroken: &[u8], what: &str, written: &dyn Fn(&Folder), taken_up: &dyn Fn(&Folder) -> LiveWriter, capture: u32) -> usize {
+fn stops_taken_up_finish(states: &States, unbroken: &[u8], what: &str, template: &Folder, taken_up: &dyn Fn(&Folder) -> LiveWriter, capture: u32) -> usize {
     let Writes { began, ops } = std::mem::take(&mut *states.lock().unwrap());
     assert!(!ops.is_empty(), "{what}: the stretch writes");
     let stops = spread(ops.len() + 1, STOPS);
@@ -792,7 +792,7 @@ fn stops_taken_up_finish(states: &States, unbroken: &[u8], what: &str, written: 
                 continue;
             }
             let folder = Folder::new(&format!("{what}-{lost}"));
-            written(&folder);
+            folder.copy_journal_from(template);
             fs::write(folder.recording(), survived).unwrap();
             let mut writer = taken_up(&folder);
             let mut journal = Journal::open(&folder.journal(), capture);
@@ -833,17 +833,18 @@ fn a_recorder_stopped_at_writes_spread_across_its_last_commit_and_its_end_takes_
     let mut records = vec![session(), branch(1, 100)];
     records.extend(hours(1, 100..=220, 19));
     records.push(detach(220));
-    let written = |folder: &Folder| fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+    let template = Folder::new("ending-template");
+    fixtures::write_journal(&template.journal(), 0, CAMPAIGN, &[records], true).unwrap();
     for timing in TIMINGS {
         let open = |folder: &Folder| LiveWriter::open_compacting(&folder.recording(), SOURCE, 0, recorder_derive::writers(), compacted_every(timing), super::Kept::Through(None)).unwrap();
         let whole = Folder::new(&format!("ending-unbroken-{timing:?}"));
-        written(&whole);
+        whole.copy_journal_from(&template);
         let before_finish = records_before_its_finish(&whole, 0, &open);
         let unbroken = fs::read(whole.recording()).unwrap();
         assert!(compacted_through_every_hour(&whole.recording()).unwrap(), "{timing:?}: the unbroken session's end compacts through every hour");
 
         let watched = Folder::new(&format!("ending-watched-{timing:?}"));
-        written(&watched);
+        watched.copy_journal_from(&template);
         let mut writer = open(&watched);
         let mut journal = Journal::open(&watched.journal(), 0);
         journal.start(writer.segments()).unwrap();
@@ -859,7 +860,7 @@ fn a_recorder_stopped_at_writes_spread_across_its_last_commit_and_its_end_takes_
         assert_eq!(writer.advance(&mut journal, &mut Deciding::everything(false), &|| false).unwrap(), Progress::Finished);
         drop(writer);
         assert!(fs::read(watched.recording()).unwrap() == unbroken, "{timing:?}: written again with a pause before its finish, the file is the same");
-        let taken = stops_taken_up_finish(&states, &unbroken, &format!("ending-{timing:?}"), &written, &open, 0);
+        let taken = stops_taken_up_finish(&states, &unbroken, &format!("ending-{timing:?}"), &template, &open, 0);
         assert!(taken > 2, "{timing:?}: the last commit and the end publish more than one revision ({taken} taken up)");
     }
 }
@@ -872,9 +873,13 @@ fn a_recorder_stopped_at_writes_spread_across_a_later_capture_takes_up_at_its_se
     let mut later = vec![session(), branch(2, 2_000)];
     later.extend(hours(2, 2_000..=2_130, 23));
     later.push(detach(2_130));
+    let start = Folder::new("floor-start");
+    fixtures::write_journal(&start.journal(), 0, CAMPAIGN, &[first], true).unwrap();
+    let template = Folder::new("floor-later");
+    fixtures::write_journal(&template.journal(), 1, CAMPAIGN, &[later], true).unwrap();
     for timing in TIMINGS {
         let begun = Folder::new(&format!("floor-begun-{timing:?}"));
-        fixtures::write_journal(&begun.journal(), 0, CAMPAIGN, &[first.clone()], true).unwrap();
+        begun.copy_journal_from(&start);
         let (writer, _, progress) = begun.write_cycled(0, &mut Deciding::everything(false), &|| false, compacted_every(timing));
         assert_eq!(progress, Progress::Finished);
         drop(writer);
@@ -883,10 +888,9 @@ fn a_recorder_stopped_at_writes_spread_across_a_later_capture_takes_up_at_its_se
         let settled = recording_format::writer::cycle::Settled::of(&opened(&begun.recording())).unwrap();
         assert!(settled.from(false) < floor.length, "{timing:?}: the session's floor stands above the settled part, so it bounds the later capture's compactions");
 
-        let written = |folder: &Folder| fixtures::write_journal(&folder.journal(), 1, CAMPAIGN, &[later.clone()], true).unwrap();
         let open = |folder: &Folder| LiveWriter::open_compacting(&folder.recording(), SOURCE, 1, recorder_derive::writers(), compacted_every(timing), super::Kept::Through(Some(floor))).unwrap();
         let whole = Folder::new(&format!("floor-unbroken-{timing:?}"));
-        written(&whole);
+        whole.copy_journal_from(&template);
         fs::write(whole.recording(), &before).unwrap();
         let mut writer = open(&whole);
         let states = keeping_every_state(&writer);
@@ -897,7 +901,7 @@ fn a_recorder_stopped_at_writes_spread_across_a_later_capture_takes_up_at_its_se
         assert!(installed > 2, "{timing:?}: the later capture is compacted while it is written ({installed} installs)");
         drop(writer);
         let unbroken = fs::read(whole.recording()).unwrap();
-        let taken = stops_taken_up_finish(&states, &unbroken, &format!("floor-{timing:?}"), &written, &open, 1);
+        let taken = stops_taken_up_finish(&states, &unbroken, &format!("floor-{timing:?}"), &template, &open, 1);
         assert!(taken > 4, "{timing:?}: the later capture publishes many revisions ({taken} taken up)");
     }
 }
@@ -1149,11 +1153,10 @@ fn a_note_added_mid_run_is_committed_once_and_survives_a_kill() {
     let whole = Folder::new("noted-unbroken");
     let folder = Folder::new("noted-killed");
     let mut records = vec![session(), branch(1, 100)];
-    records.extend(hours(1, 100..=2_269, 19));
-    records.push(detach(2_269));
-    for target in [&whole, &folder] {
-        fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
-    }
+    records.extend(hours(1, 100..=253, 19));
+    records.push(detach(253));
+    fixtures::write_journal_every(&whole.journal(), 0, CAMPAIGN, &[records], true, 48).unwrap();
+    folder.copy_journal_from(&whole);
     let taken = std::cell::Cell::new(0_u32);
     let taken = &taken;
     let after = |records: u32| {
@@ -1166,8 +1169,9 @@ fn a_note_added_mid_run_is_committed_once_and_survives_a_kill() {
     let note = |segment: u32| RecoveryNote { session: Some(SESSION), segment, valid_bytes: 0, reason: "the recorder restarted: recorder 1 stopped while the game ran".into() };
 
     let mut host = Deciding::everything(true);
-    let (mut writer, mut journal, progress) = whole.write_until(0, &mut host, &after(1_000));
+    let (mut writer, mut journal, progress) = whole.write_until(0, &mut host, &after(72));
     assert_eq!(progress, Progress::Paused);
+    assert_eq!(writer.segments(), 2, "the note lands inside the second segment of hours");
     let noted = note(writer.segments());
     writer.note(noted.clone()).unwrap();
     assert_eq!(writer.advance(&mut journal, &mut host, &|| false).unwrap(), Progress::Finished);
@@ -1176,13 +1180,15 @@ fn a_note_added_mid_run_is_committed_once_and_survives_a_kill() {
     let expected = fs::read(whole.recording()).unwrap();
 
     let mut host = Deciding::everything(true);
-    let (mut writer, mut journal, progress) = folder.write_until(0, &mut host, &after(1_000));
+    let (mut writer, mut journal, progress) = folder.write_until(0, &mut host, &after(72));
     assert_eq!(progress, Progress::Paused);
     assert_eq!(note(writer.segments()), noted);
     writer.note(noted.clone()).unwrap();
     let committed = host.committed.len();
     let mut kept = Kept { journal: &mut journal, fail_at: 1, retired: 0 };
     assert!(writer.advance(&mut kept, &mut host, &|| false).is_err());
+    assert_eq!(kept.retired, 1);
+    assert!(!writer.finished(), "the interrupted writer still has hours to resume");
     drop(writer);
     assert!(host.committed.len() > committed);
     assert_eq!(newest(&folder.recording()).records.notes, std::slice::from_ref(&noted));

@@ -324,7 +324,7 @@ command = ["cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "
 report = "target/nextest/hosted/junit.xml"
 shards = 6
 partition = { package = "app-shell", seconds = 1319, limit = 3 }
-warm = ["cargo", "test", "--no-run", "--no-fail-fast", "{packages}"]
+warm = ["cargo", "test", "--tests", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml"]
 
 [[job]]
@@ -337,7 +337,7 @@ platform = "linux"
 command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
 shards = 6
-warm = ["cargo", "test", "--no-run", "--no-fail-fast", "{packages}"]
+warm = ["cargo", "test", "--tests", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml", "tools/linux-setup.sh"]
 
 [[job]]

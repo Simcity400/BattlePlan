@@ -785,6 +785,24 @@ class Sharding(unittest.TestCase):
 
 
 class RestoredTarget(unittest.TestCase):
+    def test_warming_builds_shared_dependencies_and_each_roots_private_test_dependencies(self):
+        def package(name, tests=True):
+            return {"name": name, "id": name, "targets": [{"test": tests}]}
+
+        def node(name, normal=(), dev=()):
+            deps = [{"pkg": dep, "dep_kinds": [{"kind": kind}]}
+                    for kind, packages in ((None, normal), ("dev", dev)) for dep in packages]
+            return {"id": name, "deps": deps}
+
+        packages = [package("app"), package("core"), package("small"), package("disabled", False), package("other")]
+        nodes = [node("app", ["core", "small"]), node("core", ["serde"], ["proptest"]),
+                 node("small", ["serde"]), node("disabled", ["app", "proptest"]),
+                 node("other", ["app", "proptest"]), node("serde"), node("proptest")]
+        meta = {"packages": packages, "workspace_members": [p["id"] for p in packages], "resolve": {"nodes": nodes}}
+        self.assertEqual(ci.warm_packages(meta, {"app", "core", "small", "disabled"}), ["app", "core"])
+        self.assertEqual(ci.warm_packages(meta, {"app", "small"}), ["app"])
+        self.assertEqual(ci.warm_packages(meta, {"disabled"}), ["disabled"])
+
     TRACKED = ["crates/a/src/lib.rs", "crates/a/src/x.rs", "crates/b/src/lib.rs", "Cargo.lock"]
 
     def test_a_changed_path_and_every_folder_above_it_are_newer(self):
@@ -806,7 +824,7 @@ class RestoredTarget(unittest.TestCase):
             for path in (f"build/a/{used}/out/liba-{used}.rlib", f"build/a/{used}/fingerprint/lib-a", f"build/a/{unused}/out/liba-{unused}.rlib",
                          f"build/a/{script}/out/build_script_build.exe", f"build/a/{script}/out/build_script_build.pdb",
                          f"build/a/{script}/out/build_script_build", f"build/a/{ran}/out/generated", f"build/dy/{dylib}/out/libdy.so",
-                         f"build/a/{test}/out/a-{test}", f"build/a/{binary}/out/a", ".cargo-lock",
+                         f"build/a/{test}/out/a-{test}", f"build/a/{binary}/out/a", ".cargo-lock", "examples/demo", "examples/demo.exe", "examples/demo.pdb",
                          f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe", f"build/a/{test}/out/a-{test}.exe", f"build/a/{test}/out/a-{test}.pdb",
                          f"build/a/{binary}/out/a.exe", f"build/a/{binary}/fingerprint/bin-a", f"build/a/{copy}/out/a.exe", f"build/dy/{dylib}/out/dy.dll",
                          f"build/gone/{unused}/out/libgone-{unused}.rlib", f"build/old-{used}/out/x", f"deps/liba-{used}.rlib", f".fingerprint/a-{used}/lib-a"):
@@ -833,7 +851,7 @@ class RestoredTarget(unittest.TestCase):
             f"build/a/{script}/out/build_script_build", f"build/a/{ran}/out/generated", f"build/dy/{dylib}/out/libdy.so", ".cargo-lock",
             f"build/a/{script}/out/build_script_build.pdb", f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe",
             f"build/a/{binary}/fingerprint/bin-a", f"build/dy/{dylib}/out/dy.dll", "liba.rlib", "dy.dll"]))
-        self.assertEqual(packages, ([".cargo-lock", "build", "dy.dll", "liba.rlib"], ["a", "dy"]), "the folders of Cargo before 1.97 and emptied packages go")
+        self.assertEqual(packages, ([".cargo-lock", "build", "dy.dll", "examples", "liba.rlib"], ["a", "dy"]), "the folders of Cargo before 1.97 and emptied packages go")
 
     def test_a_changed_job_definition_warms_again_though_no_rust_input_changed(self):
         import tempfile
