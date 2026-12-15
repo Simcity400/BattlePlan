@@ -3859,12 +3859,12 @@ fn researched_technologies(frame: &DecodedFrame, definition: &VariantDefinitionR
     let links = country_links(frame, definition.creator_link)?;
     let researched: Vec<i32> = frame
         .complete::<tables::ResearchTechnologies>()
-        .map_err(|error| format!("Researched technologies are not recorded at this hour: {error}"))?
+        .map_err(|error| format!("Researched technologies are missing at this hour: {error}"))?
         .iter()
         .filter(|row| row.researched != 0 && links.contains(&row.country))
         .map(|row| row.database_index)
         .collect();
-    let definitions = frame.complete::<tables::TechnologyDefinitions>().map_err(|error| format!("Technology definitions are not recorded at this hour: {error}"))?;
+    let definitions = frame.complete::<tables::TechnologyDefinitions>().map_err(|error| format!("Technology definitions are missing at this hour: {error}"))?;
     Ok(definitions
         .iter()
         .filter(|row| researched.contains(&row.database_index))
@@ -3885,22 +3885,13 @@ fn unlocked_modules(inputs: &EditInputs<'_>) -> Result<Vec<String>, String> {
                     .collect();
             }
             replay_frame::equipment_modules::UnlockedModules::NotRecorded(replay_frame::equipment_modules::Missing::Unread(why)) => {
-                return Err(format!("The country's unlocked modules were not read at this hour: {why}"));
+                return Err(format!("The country's unlocked modules are missing at this hour: {why}"));
             }
             replay_frame::equipment_modules::UnlockedModules::NotRecorded(_) => {}
         }
     }
-    let researched: Vec<i32> = frame
-        .complete::<tables::ResearchTechnologies>()
-        .map_err(|error| format!("Researched technologies are not recorded at this hour: {error}"))?
-        .iter()
-        .filter(|row| row.researched != 0 && links.contains(&row.country))
-        .map(|row| row.database_index)
-        .collect();
-    let definitions = frame
-        .complete::<tables::TechnologyDefinitions>()
-        .map_err(|error| format!("Technology definitions are not recorded at this hour: {error}"))?;
-    let ids = researched.iter().filter_map(|index| definitions.iter().find(|row| row.database_index == *index)).map(|row| c_string(&row.id));
+    let researched = researched_technologies(frame, definition)?;
+    let ids = researched.iter().map(String::as_bytes);
     let catalog = cached_technologies(layers)?;
     let from_research = edit::unlocked_from_technologies(ids, &catalog)?;
     let designs: Vec<u64> = frame
@@ -3922,7 +3913,7 @@ fn unlocked_modules(inputs: &EditInputs<'_>) -> Result<Vec<String>, String> {
 
 fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditInputs<'_>) -> Result<(), String> {
     let EditInputs { frame, definition, design_state, lexical, equipment, equipment_db, layers, dlc_mask } = *inputs;
-    let state = design_state.ok_or("The design's state is not recorded, so a changed design cannot be worked out")?;
+    let state = design_state.ok_or("The design's state is missing, so a changed design cannot be worked out")?;
     let modules: Vec<(String, String)> = data
         .module_slots
         .iter()
@@ -3931,16 +3922,16 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditIn
     let upgrades: Vec<(String, u8)> = match &data.upgrades {
         RecordedUpgrades::Available { entries, unresolved_reason: None } => entries
             .iter()
-            .map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level)).ok_or("An upgrade level is not recorded"))
+            .map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level)).ok_or("An upgrade level is missing"))
             .collect::<Result<_, _>>()?,
         RecordedUpgrades::Available { unresolved_reason: Some(why), .. } => return Err(why.clone()),
         RecordedUpgrades::Unavailable { reason, .. } => return Err(reason.clone()),
     };
     let mut bonuses = Vec::new();
     if !state.bonus_sources.is_empty() || !state.named_sources.is_empty() {
-        let snapshots = frame.complete::<tables::VariantBonusSnapshots>().map_err(|error| format!("The design's bonuses are not recorded at this hour: {error}"))?;
+        let snapshots = frame.complete::<tables::VariantBonusSnapshots>().map_err(|error| format!("The design's bonuses are missing at this hour: {error}"))?;
         for id in state.bonus_sources.iter().chain(&state.named_sources) {
-            let source = snapshots.iter().find(|row| row.id == *id).ok_or_else(|| format!("The design's bonus {id} is not recorded"))?;
+            let source = snapshots.iter().find(|row| row.id == *id).ok_or_else(|| format!("The design's bonus {id} is missing"))?;
             bonuses.extend(source.source.stats.iter().map(|entry| (entry.index as usize, entry.value)));
         }
     }
