@@ -326,6 +326,7 @@ pub struct Decoded {
     ideologies: Loaded<Ideologies>,
     occupation_laws: Loaded<content_reader_politics::occupation_laws::Laws>,
     power_balances: Loaded<PowerBalances>,
+    autonomy_tiers: Loaded<Arc<[String]>>,
     air_orders: Loaded<BTreeMap<String, u32>>,
     guis: Loaded<Arc<Guis>>,
     medals: Loaded<Medals>,
@@ -378,6 +379,7 @@ impl Decoded {
             || self.ideologies.get().is_some()
             || self.occupation_laws.get().is_some()
             || self.power_balances.get().is_some()
+            || self.autonomy_tiers.get().is_some()
             || self.air_orders.get().is_some()
             || self.guis.get().is_some()
             || self.medals.get().is_some()
@@ -1350,6 +1352,15 @@ impl Decoded {
         Ok(Some(Ideology { name_key: group.token.clone(), color, order }))
     }
 
+    pub fn autonomy_tiers(&self, from: &dyn Holder) -> Result<Arc<[String]>, String> {
+        let tiers = self.read(from, &self.autonomy_tiers, "autonomy level definitions", |layers| {
+            let (states, _) = content_reader_politics::autonomy::read(layers)?;
+            let order = states.ordered();
+            Ok(order.placed.iter().chain(&order.unplaced).map(|state| state.id.clone()).collect())
+        })?;
+        Ok(Arc::clone(tiers))
+    }
+
     pub fn power_balance(&self, from: &dyn Holder, token: &str) -> Result<Option<PowerBalance>, String> {
         let balances = self.read(from, &self.power_balances, "power balance definitions", content_reader_politics::power_balance::read_descriptions)?;
         let Some(def) = balances.definition(token.as_bytes()) else { return Ok(None) };
@@ -1921,6 +1932,10 @@ mod source {
 
         fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
             self.decoded().power_balance(&*self.content, token)
+        }
+
+        fn autonomy_tiers(&self) -> Result<std::sync::Arc<[String]>, String> {
+            self.decoded().autonomy_tiers(&*self.content)
         }
 
         fn sub_unit(&self, token: &str) -> Result<Option<SubUnit>, String> {
