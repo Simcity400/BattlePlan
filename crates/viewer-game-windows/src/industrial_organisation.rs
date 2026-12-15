@@ -481,7 +481,7 @@ fn cached_organisation_database(
         .clone()
 }
 
-fn cached_scripted_content(
+pub(crate) fn cached_scripted_content(
     layers: &ResolvedLayers,
     content: &Arc<ResolvedContent>,
     language: &str,

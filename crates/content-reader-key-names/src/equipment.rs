@@ -6,7 +6,7 @@ mod families;
 mod rework;
 mod validity;
 pub use families::{CategoryFamilies, ModularDesigner, category_families, modular_categories};
-pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleValidity};
+pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleProblem, ModuleValidity};
 mod groups;
 pub use design::{
     Amount, ComposedStats, DesignParts, MissionGroup, MissionTerm, ModularPlane, ModuleConversion, ModuleDesign,

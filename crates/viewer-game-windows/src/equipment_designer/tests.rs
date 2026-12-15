@@ -506,7 +506,7 @@ fn compose_module_slots_refuses_when_mod_slots_exceed_window_markers() {
         slot_root,
         &resources,
         &Localisation::default(),
-        (&data, &db, &picker::Picking { data: &data, equipment: None, database: &db, xp: None, role_icons: None }),
+        (&data, &db, &picker::Picking { data: &data, equipment: None, database: &db, xp: None, role_icons: None, admission: None }),
         &mut plan,
     )
     .unwrap_err();
@@ -566,7 +566,7 @@ fn a_picker_entry_acts_from_one_region_and_previews_its_module_while_hovered() {
     let definition = VariantDefinitionRow::default();
     let mut data = extract_design_data(inputs(DesignerKind::Tank, equipment, &db, &definition));
     data.editing = Editing { edit: edit::Edit::default().opening("main_armament_slot"), unlocked_only: false, ..Editing::default() };
-    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &db, xp: None, role_icons: None };
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &db, xp: None, role_icons: None, admission: None };
     let mut plan = ComposedPlan::default();
     picking.compose(&mut plan, &layout, root, &guis, &resources, &Localisation::default()).unwrap();
     assert_eq!(plan.sub_windows.len(), 2, "free choice lists both modules though the country unlocked neither");
@@ -583,6 +583,40 @@ fn a_picker_entry_acts_from_one_region_and_previews_its_module_while_hovered() {
         let (base, _) = hovered.without_hover();
         assert_eq!(base, data.editing.edit, "the preview keeps the edit and the open picker, adding only the hovered module");
     }
+    assert_eq!(picking.shown_module("main_armament_slot"), None, "unhovered, the picker's slot shows what the edit fits");
+    let mut hovered = data.clone();
+    hovered.editing.hover = Some(edit::Hover { slot: "main_armament_slot".to_owned(), module: Some("heavy_cannon".to_owned()) });
+    let previewing = picker::Picking { data: &hovered, equipment: Some(equipment), database: &db, xp: None, role_icons: None, admission: None };
+    assert_eq!(previewing.shown_module("main_armament_slot"), Some("heavy_cannon"), "while an entry is hovered the picker's slot art is the hovered module, as the game's hover sets icon_module_slot");
+    assert_eq!(previewing.shown_module("turret_type_slot"), None, "and only for the picker's own slot");
+}
+
+#[test]
+fn a_module_the_country_may_not_fit_is_blocked_by_its_block_limit_or_allowed_trigger_as_the_game_checks() {
+    let (db, _) = content_reader_key_names::equipment::fixture::load(&[(
+        "common/units/equipment/modules/m.txt",
+        "equipment_modules = {
+            limit = { has_dlc = \"By Blood Alone\" }
+            dlc_engine = { category = engine }
+        }
+        equipment_modules = {
+            limit = { has_tech = jet_engines }
+            jet_engine = { category = engine }
+        }
+        equipment_modules = {
+            plain_engine = { category = engine }
+        }",
+    )]);
+    let modules = ["dlc_engine", "jet_engine", "plain_engine"];
+    let never = |_: &[content_reader_parser::parser::Item]| -> Result<String, String> { Err("no allowed trigger to describe".to_owned()) };
+    let limited = picker::admit(&db, true, &modules, |_| Ok(false), never);
+    assert_eq!(limited.blocked.keys().map(String::as_str).collect::<Vec<_>>(), ["dlc_engine", "jet_engine"], "limited to its unlocks, every failing limit blocks its modules, and a module with none is never asked about");
+    assert_eq!(limited.blocked.get("dlc_engine"), Some(&None), "a module with no allowed trigger of its own gets no trigger text, as the game writes none");
+    let free = picker::admit(&db, false, &modules, |_| Ok(false), never);
+    assert_eq!(free.blocked.keys().map(String::as_str).collect::<Vec<_>>(), ["dlc_engine"], "free choice still applies a limit on content (has_dlc), a rule of the design, but not one on the country's technology");
+    let unknown = picker::admit(&db, true, &modules, |_| Err("has_tech is not recorded".to_owned()), never);
+    assert!(unknown.blocked.is_empty(), "an undecided trigger never blocks by guess");
+    assert!(unknown.warnings.iter().any(|warning| warning.contains("jet_engine") && warning.contains("has_tech is not recorded")), "and names the module and the reason: {:?}", unknown.warnings);
 }
 
 #[test]
@@ -1048,7 +1082,7 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_only_
                 instance,
                 MainWindowContext {
                     dropdown: &roles::Dropdown { data, roles: Vec::new() },
-                    picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, role_icons: None },
+                    picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, role_icons: None, admission: None },
                     data,
                     resource_db: &resource_db,
                     equipment_icon: &ResolvedEquipmentIcon::NoneExpected,
@@ -1129,7 +1163,7 @@ fn the_upgrade_designer_shows_an_assigned_design_company_and_no_empty_slot_witho
                 &resources,
                 &loc,
                 instance,
-                MainWindowContext { dropdown: &roles::Dropdown { data, roles: Vec::new() }, picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, role_icons: None }, data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
+                MainWindowContext { dropdown: &roles::Dropdown { data, roles: Vec::new() }, picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, role_icons: None, admission: None }, data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
                 &mut tooltips,
             );
         })

@@ -1167,16 +1167,15 @@ fn made(
         None => edited(data, edit),
         Some(hover) => {
             let recorded = recorded_fit(&data.fitted_modules);
-            let previewed = edited(data.clone(), edit.previewed(&hover, recorded.get(&hover.slot).map(String::as_str)));
-            let mut shown = edited(data, edit);
-            shown.compared = Some(Compared {
-                stats: std::mem::replace(&mut shown.stats, previewed.stats),
-                figures: std::mem::replace(&mut shown.figures, previewed.figures),
-                manpower: std::mem::replace(&mut shown.manpower, previewed.manpower),
-            });
-            shown.build_cost = previewed.build_cost;
-            shown.build_resources = previewed.build_resources;
-            shown
+            let previewing = edit.previewed(&hover, recorded.get(&hover.slot).map(String::as_str));
+            let shown = edited(data.clone(), edit);
+            let mut previewed = edited(data, previewing);
+            previewed.compared = Some(Compared { stats: shown.stats, figures: shown.figures, manpower: shown.manpower });
+            previewed.editing.edit = shown.editing.edit;
+            previewed.editing.steps = shown.editing.steps;
+            previewed.editing.unlocked = shown.editing.unlocked;
+            previewed.editing.hover = Some(hover);
+            previewed
         }
     };
     if let Some(group_key) = data.naming_group.as_deref() {
@@ -1210,12 +1209,22 @@ fn made(
         };
         edit::RoleIcons {
             weapons: roles::special_mask(),
-            base: category_names(equipment_db.primary_category(equipment)).ok().and_then(|names| names.into_iter().next()),
+            base: edit::family_archetype(&equipment_db, equipment).map(str::to_owned),
             show_base_forbids: shown("EQUIPMENT_DESIGNER_SHOW_MODULE_FORBIDS_BASE_ROLE_ICON"),
             show_specialised_forbids: shown("EQUIPMENT_DESIGNER_SHOW_MODULE_FORBIDS_SPECIALIZED_ROLE_ICON"),
         }
     });
-    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref(), role_icons };
+    let admission = data.editing.edit.pick.is_some().then(|| picker::Admission {
+        frame: &frame,
+        layers,
+        content,
+        language,
+        country: frame
+            .complete::<tables::CountryLinks>()
+            .map_err(|error| error.to_string())
+            .and_then(|links| link_slot(links, definition.creator_link).ok_or_else(|| format!("The design's country (link {}) is not in CountryLinks at this hour", definition.creator_link))),
+    });
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref(), role_icons, admission };
     let fitted_names: Vec<(String, String)> = recorded_fit(&data.fitted_modules).into_iter().collect();
     let base_chassis = equipment_db.equipment.get(equipment.family).and_then(|base| base.archetype).and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.name_str().ok()).unwrap_or(&archetype_key);
     let dropdown = roles::Dropdown {
@@ -3735,6 +3744,7 @@ struct Editing {
     unlocked_only: bool,
     unlocked: Option<Result<Vec<String>, String>>,
     refused: Option<String>,
+    hover: Option<edit::Hover>,
 }
 
 #[derive(Clone, Debug, Hash)]

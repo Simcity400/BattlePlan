@@ -5,8 +5,14 @@ use crate::{ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, 
 use content_reader_gui::gui::native::{self, Element, Fields};
 use content_reader_key_names::equipment::{Database, Equipment, ModuleSlot, ModuleXpRules};
 use content_reader_localisation::localisation::Localisation;
+use content_reader_parser::parser::Item;
+use content_reader_layers::{ResolvedLayers, content::ResolvedContent};
+use dashboard_text::scripted_text::ScriptedText;
+use dashboard_text::triggers::Evaluator;
+use replay_frame::frame::DecodedFrame;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use viewer_native_gui::native_gui::{Assets, Layout, Resources};
 
 pub(super) const SELECTOR: &str = "module_selector_window";
@@ -15,7 +21,17 @@ const BACK: &str = "module_selector_window/btn_back";
 const MODULE_ENTRY: &str = "equipment_module_entry";
 const CATEGORY_ENTRY: &str = "equipment_module_category_entry";
 const REMOVE_SPRITE: &str = "GFX_remove_icon";
-const SHIP_STAT_ICONS: [(&str, usize); 5] = [("stat_icon_torpedo", 0x1d), ("stat_icon_light_gun", 0x19), ("stat_icon_heavy_gun", 0x1b), ("stat_icon_anti_air", 0x1f), ("stat_icon_anti_sub", 0x1e)];
+const SHIP_STAT_ICONS: [(&str, usize, &str); 5] = [
+    ("stat_icon_torpedo", 0x1d, "EQUIPMENT_DESIGNER_TORPEDO_ATTACK_ICON_TOOLTIP"),
+    ("stat_icon_light_gun", 0x19, "EQUIPMENT_DESIGNER_LG_ATTACK_ICON_TOOLTIP"),
+    ("stat_icon_heavy_gun", 0x1b, "EQUIPMENT_DESIGNER_HG_ATTACK_ICON_TOOLTIP"),
+    ("stat_icon_anti_air", 0x1f, "EQUIPMENT_DESIGNER_ANTI_AIR_ATTACK_ICON_TOOLTIP"),
+    ("stat_icon_anti_sub", 0x1e, "EQUIPMENT_DESIGNER_ANTI_SUB_ATTACK_ICON_TOOLTIP"),
+];
+
+fn adds(database: &Database, module: &str, index: usize) -> bool {
+    database.module_stats(module).is_some_and(|group| group.add.iter().any(|term| term.index == index && term.value > 0))
+}
 
 pub(super) fn slot_rule<'a>(equipment: Option<&'a Equipment>, slot: &str) -> Option<&'a ModuleSlot> {
     let equipment = equipment?;
@@ -28,11 +44,101 @@ pub(super) struct Picking<'a> {
     pub database: &'a Database,
     pub xp: Option<&'a ModuleXpRules>,
     pub role_icons: Option<edit::RoleIcons>,
+    pub admission: Option<Admission<'a>>,
+}
+
+pub(super) struct Admission<'a> {
+    pub frame: &'a DecodedFrame,
+    pub layers: &'a ResolvedLayers,
+    pub content: &'a Arc<ResolvedContent>,
+    pub language: &'a str,
+    pub country: Result<u32, String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Admitted {
+    pub blocked: BTreeMap<String, Option<String>>,
+    pub warnings: Vec<String>,
+}
+
+pub(super) fn admit(
+    database: &Database,
+    unlocked_only: bool,
+    modules: &[&str],
+    mut decide: impl FnMut(&[Item]) -> Result<bool, String>,
+    mut describe: impl FnMut(&[Item]) -> Result<String, String>,
+) -> Admitted {
+    let mut admitted = Admitted::default();
+    let applies = |items: &[Item]| !items.is_empty() && (unlocked_only || edit::design_rule(items));
+    for &module in modules {
+        let Some(conditions) = database.module_conditions(module) else { continue };
+        let mut allowed = true;
+        for items in [conditions.limit.as_deref().unwrap_or_default(), conditions.allowed.as_slice()] {
+            if !allowed || !applies(items) {
+                continue;
+            }
+            match decide(items) {
+                Ok(passed) => allowed = passed,
+                Err(why) => admitted.warnings.push(format!("Module {module}: whether the country may fit it is not known: {why}")),
+            }
+        }
+        if allowed {
+            continue;
+        }
+        let described = match (!conditions.allowed.is_empty()).then(|| describe(&conditions.allowed)) {
+            Some(Ok(written)) => Some(crate::strip_markup(&written)),
+            Some(Err(why)) => {
+                admitted.warnings.push(format!("Module {module}: the game's text for its allowed trigger cannot be written: {why}"));
+                None
+            }
+            None => None,
+        };
+        admitted.blocked.insert(module.to_owned(), described);
+    }
+    admitted
 }
 
 struct RoleText {
     allowed: String,
     forbidden: String,
+}
+
+impl Admission<'_> {
+    fn decide(&self, localisation: &Localisation, database: &Database, unlocked_only: bool, modules: &[&str]) -> Admitted {
+        let conditioned = modules.iter().any(|&module| database.module_conditions(module).is_some_and(|conditions| conditions.limit.as_deref().is_some_and(|limit| !limit.is_empty()) || !conditions.allowed.is_empty()));
+        if !conditioned {
+            return Admitted::default();
+        }
+        let prepared = (|| {
+            let content = crate::industrial_organisation::cached_scripted_content(self.layers, self.content, self.language)?;
+            let country = self.country.clone()?;
+            Ok::<_, String>((content, country))
+        })();
+        let (content, country) = match prepared {
+            Ok(prepared) => prepared,
+            Err(why) => return Admitted { blocked: BTreeMap::new(), warnings: vec![format!("Whether the country may fit its modules is not known: {why}")] },
+        };
+        let text = ScriptedText::new(self.frame, localisation, &content, 0);
+        let evaluator = match text.trigger_world() {
+            Ok(world) => Evaluator::new(world, None),
+            Err(why) => return Admitted { blocked: BTreeMap::new(), warnings: vec![format!("Whether the country may fit its modules is not known: {why}")] },
+        };
+        let scopes = match evaluator.fresh_country_scope(Some(country), None) {
+            Ok(scopes) => scopes,
+            Err(why) => return Admitted { blocked: BTreeMap::new(), warnings: vec![format!("Whether the country may fit its modules is not known: {why}")] },
+        };
+        let tactics = |_: &[u8]| -> Result<Vec<u8>, String> { Err("a module trigger names no tactic".to_owned()) };
+        admit(
+            database,
+            unlocked_only,
+            modules,
+            |items| evaluator.evaluate(items, scopes).decided(),
+            |items| {
+                let mut refusals = BTreeMap::new();
+                dashboard_text::triggers::description::describe(items, &evaluator, &text, localisation, scopes, &[], &tactics, &mut refusals)
+            },
+        )
+    }
 }
 
 impl Picking<'_> {
@@ -52,6 +158,23 @@ impl Picking<'_> {
 
     fn fitting(&self) -> Option<edit::Fitting<'_>> {
         Some(edit::Fitting { database: self.database, equipment: self.equipment?, slots: self.current() })
+    }
+
+    fn admitted(&self, localisation: &Localisation, listing: &edit::Listing) -> Admitted {
+        let Some(admission) = &self.admission else { return Admitted::default() };
+        let modules: Vec<&str> = listing.entries.iter().filter_map(|entry| match entry {
+            Entry::Module(module) => Some(module.as_str()),
+            Entry::Remove | Entry::Category(_) => None,
+        }).collect();
+        admission.decide(localisation, self.database, self.data.editing.unlocked_only, &modules)
+    }
+
+    pub(super) fn shown_module<'s>(&'s self, slot: &str) -> Option<&'s str> {
+        let editing = &self.data.editing;
+        match &editing.hover {
+            Some(hover) if hover.slot == slot => hover.module.as_deref(),
+            _ => editing.edit.module(slot, editing.recorded.get(slot).map(String::as_str)),
+        }
     }
 
     fn role_text(&self, module: &str) -> Option<RoleText> {
@@ -92,8 +215,7 @@ impl Picking<'_> {
             }
         }
         if let Some(pick) = &self.data.editing.edit.pick {
-            let current = self.data.editing.edit.module(&pick.slot, self.data.editing.recorded.get(&pick.slot).map(String::as_str));
-            match current {
+            match self.shown_module(&pick.slot) {
                 Some(module) => add_sprite(extra, &self.module_sprite(module, has)),
                 None => {
                     let gfx = slot_rule(self.equipment, &pick.slot).map(|rule| String::from_utf8_lossy(&rule.gfx).into_owned()).unwrap_or_default();
@@ -114,8 +236,7 @@ impl Picking<'_> {
         if let Ok(title) = title {
             set_text_by_name(instance, root, &format!("{SELECTOR}/slot_name"), crate::strip_markup(&title));
         }
-        let current = self.data.editing.edit.module(&pick.slot, self.data.editing.recorded.get(&pick.slot).map(String::as_str));
-        let sprite = match current {
+        let sprite = match self.shown_module(&pick.slot) {
             Some(module) => self.module_sprite(module, has),
             None => {
                 let gfx = slot_rule(self.equipment, &pick.slot).map(|rule| String::from_utf8_lossy(&rule.gfx).into_owned()).unwrap_or_default();
@@ -148,8 +269,19 @@ impl Picking<'_> {
             .unwrap_or_default()
     }
 
-    pub fn tooltip(&self, localisation: &Localisation, slot: &str, module: &str) -> GameWindowTooltip {
-        let tip = edit::module_tip(localisation, self.database, &self.data.tag, module, self.experience(slot, Some(module)), &self.resources(localisation, module));
+    pub fn tooltip(&self, localisation: &Localisation, slot: &str, module: &str, blocked: Option<String>) -> GameWindowTooltip {
+        let fitting = self.fitting();
+        let archetype = self.equipment.and_then(|equipment| edit::family_archetype(self.database, equipment)).unwrap_or_default();
+        let context = fitting.as_ref().map(|fitting| edit::TipContext {
+            fitting,
+            slot,
+            category: self.data.category_mask,
+            archetype,
+            weapons: super::roles::special_mask(),
+            ship: self.data.kind == super::DesignerKind::Ship,
+            blocked,
+        });
+        let tip = edit::module_tip(localisation, self.database, &self.data.tag, module, self.experience(slot, Some(module)), &self.resources(localisation, module), context.as_ref());
         GameWindowTooltip { title: tip.title, body: (!tip.body.is_empty()).then(|| tip.body.join("\n")), detail: None, missing: Vec::new() }
     }
 
@@ -165,7 +297,7 @@ impl Picking<'_> {
             Some(module) => {
                 let name = edit::full_name(localisation, &self.data.tag, module);
                 body.extend(text("EQUIPMENT_DESIGNER_SLOT_MODULE_TOOLTIP", &[("NAME", content_reader_localisation::localisation::Argument::Text(&name))]));
-                let tip = edit::module_tip(localisation, self.database, &self.data.tag, module, None, &self.resources(localisation, module));
+                let tip = edit::module_tip(localisation, self.database, &self.data.tag, module, None, &self.resources(localisation, module), None);
                 body.extend(tip.body);
             }
             None => body.extend(text("EQUIPMENT_DESIGNER_SLOT_EMPTY_TOOLTIP", &[])),
@@ -220,6 +352,8 @@ impl Picking<'_> {
         let recorded = editing.recorded.get(&slot).map(String::as_str);
         let current = editing.edit.module(&slot, recorded);
         let fitting = self.fitting();
+        let admitted = self.admitted(localisation, &listing);
+        plan.warnings.extend(admitted.warnings.iter().cloned());
         let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);
         for (index, entry) in listing.entries.iter().enumerate() {
             let row = index / columns;
@@ -227,10 +361,14 @@ impl Picking<'_> {
                 continue;
             }
             let place = [offset[0] + (index % columns) as i32 * slot_w, offset[1] + (row - first) as i32 * slot_h];
+            let blocked = match entry {
+                Entry::Module(module) => admitted.blocked.get(module),
+                Entry::Remove | Entry::Category(_) => None,
+            };
             let (template, view, tooltip, label) = match entry {
                 Entry::Remove => (module_root, editing.edit.fitting(&slot, None, recorded), None, super::loc_or(localisation, "DESIGNER_REMOVE")),
                 Entry::Category(category) => (category_root, editing.edit.browsing(Some(category)), None, edit::category_name(localisation, category)),
-                Entry::Module(module) => (module_root, editing.edit.fitting(&slot, Some(module), recorded), Some(self.tooltip(localisation, &slot, module)), edit::short_name(localisation, &self.data.tag, module)),
+                Entry::Module(module) => (module_root, editing.edit.fitting(&slot, Some(module), recorded), Some(self.tooltip(localisation, &slot, module, blocked.cloned().flatten())), edit::short_name(localisation, &self.data.tag, module)),
             };
             let preview = match entry {
                 Entry::Remove => Some(None),
@@ -273,23 +411,24 @@ impl Picking<'_> {
                     Entry::Module(module) => {
                         set_sprite_by_name(instance, template, "equipment_icon", &self.module_sprite(module, has));
                         set_text_by_name(instance, template, "name", edit::short_name(localisation, &self.data.tag, module));
-                        let cost = (recorded != Some(module.as_str())).then(|| self.experience(&slot, Some(module))).flatten().and_then(|cost| edit::cost_text(localisation, false, cost));
+                        let cost = match blocked {
+                            Some(_) => Some(super::loc_or(localisation, "EQUIPMENT_MODULE_NOT_ALLOWED")),
+                            None => (recorded != Some(module.as_str())).then(|| self.experience(&slot, Some(module))).flatten().and_then(|cost| edit::cost_text(localisation, false, cost)),
+                        };
                         match cost {
                             Some(cost) => set_text_by_name(instance, template, "cost", cost),
                             None => hide_by_name(instance, template, "cost"),
                         }
-                        let stats = self.database.module_stats(module);
-                        let positive = |index: usize| stats.is_some_and(|group| group.add.iter().any(|term| term.index == index && term.value > 0));
                         let mut x = 0;
                         let mut previous: Option<i32> = None;
                         if let Some(icons) = find_direct(template, "stat_icons") {
-                            for (name, index) in SHIP_STAT_ICONS {
+                            for (name, index, _) in SHIP_STAT_ICONS {
                                 let Some(icon) = icons.children.iter().find(|child| element_name(child) == name) else { continue };
                                 let own = match &icon.fields {
                                     Fields::Icon(fields) => fields.position[0] as i32,
                                     _ => 0,
                                 };
-                                if positive(index) {
+                                if adds(self.database, module, index) {
                                     if let Ok(bound) = instance.control(template, icon) {
                                         bound.position = Some([x, 0]);
                                     }
@@ -308,14 +447,28 @@ impl Picking<'_> {
             })?;
             let background = template.path_named("background").map(|background| background.path.as_str());
             let target = [background, Some(template.path.as_str())].into_iter().flatten().find(|path| layout.regions.iter().any(|region| region.path == *path)).or(background).unwrap_or(template.path.as_str()).to_owned();
-            let views = BTreeMap::from([(target.clone(), view.view())]);
+            let views: BTreeMap<String, String> = blocked.is_none().then(|| (target.clone(), view.view())).into_iter().collect();
             let labels = BTreeMap::from([(target.clone(), label)]);
-            let overrides: BTreeMap<String, GameWindowTooltip> = tooltip.map(|tooltip| (target.clone(), tooltip)).into_iter().collect();
+            let mut overrides: BTreeMap<String, GameWindowTooltip> = tooltip.map(|tooltip| (target.clone(), tooltip)).into_iter().collect();
+            if let Entry::Module(module) = entry
+                && let Some(icons) = find_direct(template, "stat_icons")
+            {
+                for (name, index, key) in SHIP_STAT_ICONS {
+                    if let Some(icon) = icons.children.iter().find(|child| element_name(child) == name).filter(|_| adds(self.database, module, index)) {
+                        overrides.insert(icon.path.clone(), GameWindowTooltip { title: super::loc_or(localisation, key), body: None, detail: None, missing: Vec::new() });
+                    }
+                }
+            }
             let path_prefix = format!("module:{index}/");
             if let Some(preview) = preview {
                 plan.previews.insert(format!("{path_prefix}{target}"), preview);
             }
             let mut regions = holder.place_regions(place, &layout.regions);
+            if blocked.is_some() {
+                for region in regions.iter_mut() {
+                    region.disabled = true;
+                }
+            }
             if !regions.iter().any(|region| region.path == target) {
                 regions.push(viewer_native_gui::native_gui::Region {
                     path: target.clone(),
@@ -326,7 +479,7 @@ impl Picking<'_> {
                     rect: [holder.origin[0] + place[0] as f32, holder.origin[1] + place[1] as f32, slot_w as f32, slot_h as f32],
                     clip: holder.clip,
                     hit: None,
-                    disabled: false,
+                    disabled: blocked.is_some(),
                 });
             }
             plan.sub_windows.push(ComposedSubWindow {

@@ -1239,6 +1239,34 @@ fn saved_validation_requires_explicit_dependency_but_allows_required_default_mod
     };
     let failed = database.validate_modules(hull, &[gun]).unwrap();
     assert!(failed.failures[0].contains("no installed dependency"));
+    assert_eq!(
+        failed.problems,
+        [ModuleProblem::MissingDependency {
+            slot: b"gun_slot".to_vec(),
+            category: b"heavy".to_vec(),
+            providers: vec![(b"turret_slot".to_vec(), b"advanced".to_vec())],
+        }],
+        "a missing dependency names the module and slot that would admit it"
+    );
+    let misplaced = Assignment {
+        slot: b"gun_slot",
+        module: b"basic",
+        active: true,
+    };
+    assert_eq!(
+        database.validate_modules(hull, &[misplaced]).unwrap().problems,
+        [ModuleProblem::NotAllowedInSlot {
+            slot: b"gun_slot".to_vec(),
+            category: b"turret".to_vec(),
+        }],
+        "a category no module opens for the slot is not allowed there"
+    );
+    assert_eq!(
+        database.validate_modules(hull, &empty).unwrap().problems,
+        [ModuleProblem::RequiredEmpty {
+            slot: b"gun_slot".to_vec(),
+        }]
+    );
     let rows = [
         Assignment {
             slot: b"turret_slot",
