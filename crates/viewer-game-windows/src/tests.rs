@@ -2185,6 +2185,8 @@ fn the_event_window_draws_the_recorded_mod_stacks_own_layout_and_refuses_a_stack
     fs::create_dir_all(mods.join("gfx/fonts")).unwrap();
     fs::write(mods.join("interface/mod_fonts.gfx"), br#"bitmapfonts = { bitmapfont = { name = "fixture_font" path = "gfx/fonts/fixture" } }"#).unwrap();
     fs::write(mods.join("gfx/fonts/fixture.tga"), make_tga_rgba8(2, 2, &[255; 16])).unwrap();
+    fs::create_dir_all(mods.join("localisation/english")).unwrap();
+    fs::write(mods.join("localisation/english/mod_event_l_english.yml"), "\u{feff}l_english:\n BUTTON_OK:0 \"Understood\"\n".as_bytes()).unwrap();
     fs::write(mods.join("gfx/fonts/fixture.fnt"), b"info face=\"fixture\" size=4
 common lineHeight=4 base=3 scaleW=2 scaleH=2 pages=1
 page id=0 file=\"fixture.tga\"
@@ -2205,7 +2207,7 @@ char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=1
         seen: Vec::new(),
     };
     let service = Service::default();
-    let compose = |layers: &ResolvedLayers| {
+    let compose = |layers: &ResolvedLayers, shown: &event_window::Shown| {
         let content = Arc::new(content_reader_layers::content::ResolvedContent { layers: layers.clone(), stats: Default::default(), changed: Vec::new(), notes: Vec::new() });
         let resolve = content_reader_layers::ResolveOptions { game_dir: base.clone(), user_dir: fixture.root_dir.join("user"), cache_dir: fixture.root_dir.join("cache") };
         let art = facts::Art::resolve(facts::Recorded { source_id: "a campaign", revision: "one", content, resolve, mods: &[], language: "english".to_owned() }, &[], &AtomicBool::new(false)).unwrap();
@@ -2213,13 +2215,38 @@ char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=1
         let facts = facts::Facts::new(asked, None, shown.clone(), Vec::new());
         facts::Window::compose(&event_window::EVENT, &service, &art, &facts, &facts::View { scale: 1.0, ..facts::View::default() }, &AtomicBool::new(false))
     };
-    let drawn = compose(&modded).expect("the mod's own event window composes");
+    let drawn = compose(&modded, &shown).expect("the mod's own event window composes");
     let said = |path: &str| drawn.text.iter().find(|text| text.path == path).map(|text| (text.value.clone(), text.missing.clone()));
     assert_eq!(said("top_Window/Title"), Some((Some("Front of Steel".to_owned()), None)));
     assert_eq!(said("midsection/Description"), Some((None, Some("The window's description was not recorded".to_owned()))), "a part the recording lacks is named, never guessed");
     assert_eq!(drawn.text.iter().filter(|text| text.path.starts_with("option:")).count(), 2, "every recorded option is laid into the mod's option grid");
     assert!(drawn.text.iter().any(|text| text.label == "Chosen option" && text.value.as_deref() == Some("Fall back")), "the chosen option is marked");
     assert_eq!(drawn.regions.iter().filter(|region| region.close && region.path.starts_with("option:")).count(), 2, "every option closes the window, as choosing one does in the game");
-    let refused = compose(&vanilla).err().expect("a stack without an event window is refused");
+    let refused = compose(&vanilla, &shown).err().expect("a stack without an event window is refused");
     assert!(matches!(&refused, GameWindowError::Refused(_)) && refused.to_string().contains(event_window::COUNTRY_WINDOW), "{refused}");
+    let unrecorded = event_window::Shown { options: Vec::new(), options_note: None, ..shown.clone() };
+    let fallback = compose(&modded, &unrecorded).expect("an event with no recorded option composes");
+    let closes: Vec<_> = fallback.regions.iter().filter(|region| region.close && region.path.starts_with("option:")).collect();
+    assert_eq!(closes.len(), 1, "the game gives an event with no option its one fallback option button, which closes the window");
+    assert!(fallback.text.iter().any(|text| text.path == "option:0" && text.value.as_deref() == Some("Understood")), "the fallback option reads BUTTON_OK through the recorded stack: {:?}", fallback.text);
+    assert!(
+        fallback.text.iter().any(|text| text.label == "Options" && text.missing.as_deref() == Some(event_window::NO_OPTIONS)),
+        "that no option is recorded is still named"
+    );
+    assert!(
+        fallback.regions.iter().any(|region| region.path.starts_with("option:0/") && region.tooltip.as_ref().is_some_and(|tip| tip.missing == [event_window::NO_OPTIONS])),
+        "hovering the fallback option names why it stands in"
+    );
+}
+
+#[test]
+fn a_game_window_tooltip_keeps_the_games_screen_margins_on_the_whole_screen_not_its_window() {
+    let tip = Tip { batch: Batch::default(), size: [100, 40] };
+    let screen = [1000.0, 800.0];
+    let margins = [10, 20, 30, 40];
+    assert_eq!(tip.placed(screen, Some([200.0, 100.0]), [0.0; 4], margins), [221.0, 124.0], "a hovered tooltip sits at the game's pointer offset");
+    assert_eq!(tip.placed(screen, Some([860.0, 100.0]), [0.0; 4], margins), [740.0, 124.0], "past the right margin it flips by its width and the game's gap");
+    assert_eq!(tip.placed(screen, Some([-50.0, -30.0]), [0.0; 4], margins), [10.0, 20.0], "it never starts inside the left and top margins");
+    assert_eq!(tip.placed(screen, None, [300.0, 710.0, 50.0, 20.0], margins), [300.0, 670.0], "a focused tooltip under its region lifts above it past the bottom margin");
+    assert_eq!(tip.placed([2000.0, 1600.0], Some([860.0, 100.0]), [0.0; 4], margins), [881.0, 124.0], "on a larger screen the same pointer keeps the pointer offset");
 }

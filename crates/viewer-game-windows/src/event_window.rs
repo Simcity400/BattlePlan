@@ -5,6 +5,7 @@ use super::{
     layout_window, missing_window_refusal,
 };
 use content_reader_gui::gui::native::{self, Element};
+use content_reader_localisation::localisation::Localisation;
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 use viewer_native_gui::{
     native_gui::{self, Assets, Layout, Resources, lifecycle::Instance},
@@ -18,7 +19,8 @@ const OPTION_TEXT: &str = "Name";
 const NOT_CHOSEN: [f32; 4] = [1.0, 1.0, 1.0, 0.45];
 const OPTIONS_GAP: i32 = 12;
 const OPTION_SLOT: i32 = 47;
-const NO_OPTIONS: &str = "No option offered or chosen is recorded for this event.";
+pub const NO_OPTIONS: &str = "No option offered or chosen is recorded for this event.";
+pub const FALLBACK_OPTION: &str = "BUTTON_OK";
 const NOT_OFFERED: &str = "The options offered are recorded only for the player's own event windows; this shows the option chosen.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -41,6 +43,10 @@ impl Shown {
 
     fn picture_path(&self) -> &'static str {
         if self.news { "top_Window/event_picture" } else { "bottom_Window/event_picture" }
+    }
+
+    fn drawn_options(&self) -> usize {
+        self.options.len().max(1)
     }
 }
 
@@ -83,7 +89,7 @@ fn fit_to_description(root: &Element, resources: &dyn Resources, instance: &mut 
         top + height
     };
     let _ = instance.set_position(root, bottom, [bottom_box.position.x.value, below]);
-    let options = i32::try_from(shown.options.len()).unwrap_or(i32::MAX).saturating_mul(OPTION_SLOT);
+    let options = i32::try_from(shown.drawn_options()).unwrap_or(i32::MAX).saturating_mul(OPTION_SLOT);
     let needed = below.saturating_add(if shown.news { options } else { bottom_box.size.size[1].value.max(options) });
     if needed > root_box.size.size[1].value {
         let _ = instance.set_size(root, root, [root_box.size.size[0].value, needed], resources);
@@ -126,7 +132,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             configure(root, instance, tooltips, shown, drawn, missing.as_deref());
             fit_to_description(root, resources, instance, shown);
         },
-        |plan, layout, root, guis, resources, _, (_, missing)| {
+        |plan, layout, root, guis, resources, localisation, (_, missing)| {
             plan.title = Some(printed(&shown.title));
             plan.text("top_Window/Title", "Title", shown.title.clone());
             plan.text("midsection/Description", "Description", shown.description.as_ref().map(|_| printed(&shown.description)).map_err(Clone::clone));
@@ -136,7 +142,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             if shown.news {
                 plan.text("seen", "Seen By", Ok(format!("{} \u{b7} {}", countries(shown.seen.len()), shown.seen.join(", "))));
             }
-            options(plan, layout, root, guis, resources, shown)
+            options(plan, layout, root, guis, resources, localisation, shown)
         },
     )
 }
@@ -173,11 +179,20 @@ fn text_tip(value: &Result<String, String>) -> Option<GameWindowTooltip> {
     }
 }
 
-fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, shown: &Shown) -> Result<(), GameWindowError> {
-    if shown.options.is_empty() {
-        plan.text("bottom_Window/options_grid", "Options", shown.options_note.clone().ok_or_else(|| NO_OPTIONS.to_owned()));
-        return Ok(());
+fn fallback(localisation: &Localisation, shown: &Shown) -> ((Result<String, String>, bool), Result<String, String>) {
+    let label = localisation.get(FALLBACK_OPTION).map_or_else(|| FALLBACK_OPTION.to_owned(), super::strip_markup);
+    ((Ok(label), false), shown.options_note.clone().ok_or_else(|| NO_OPTIONS.to_owned()))
+}
+
+fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, localisation: &Localisation, shown: &Shown) -> Result<(), GameWindowError> {
+    let unrecorded = shown.options.is_empty().then(|| fallback(localisation, shown));
+    if let Some((_, why)) = &unrecorded {
+        plan.text("bottom_Window/options_grid", "Options", why.clone());
     }
+    let drawn: Vec<(Result<String, String>, bool)> = match &unrecorded {
+        Some((option, _)) => vec![option.clone()],
+        None => shown.options.clone(),
+    };
     let window = shown.window();
     let grid = find_direct(root, "bottom_Window/options_grid").ok_or_else(|| GameWindowError::refused(format!("Window '{window}' has no 'bottom_Window/options_grid'.")))?;
     let Some(holder) = layout.holders.iter().find(|holder| holder.path == grid.path) else {
@@ -186,14 +201,14 @@ fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
     };
     let entry = guis.template(OPTION_TEMPLATE.as_bytes()).ok_or_else(|| GameWindowError::refused(missing_window_refusal(OPTION_TEMPLATE)))?;
     let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);
-    let places = native_gui::finalize_grid(grid, holder.content, viewport, &vec![entry; shown.options.len()], holder.position)
+    let places = native_gui::finalize_grid(grid, holder.content, viewport, &vec![entry; drawn.len()], holder.position)
         .map(|laid| laid.places())
         .map_err(|refusal| GameWindowError::failed(refusal.to_string()))?;
-    if !shown.offered {
+    if !shown.offered && unrecorded.is_none() {
         plan.text("bottom_Window/options_grid", "Options offered", Err(NOT_OFFERED.to_owned()));
     }
-    let any_chosen = shown.options.iter().any(|(_, chosen)| *chosen);
-    for (index, ((option, chosen), place)) in shown.options.iter().zip(places).enumerate() {
+    let any_chosen = drawn.iter().any(|(_, chosen)| *chosen);
+    for (index, ((option, chosen), place)) in drawn.iter().zip(places).enumerate() {
         let path = format!("option:{index}");
         plan.text(&path, if *chosen { "Chosen option" } else { "Option" }, option.clone());
         let layout = layout_window(entry, resources, viewport, |instance| {
@@ -207,7 +222,12 @@ fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             }
         })?;
         let mut overrides = BTreeMap::new();
-        if let (Some(tip), Some(text)) = (text_tip(option), find_direct(entry, OPTION_TEXT)) {
+        let tip = match &unrecorded {
+            Some((_, Ok(note))) => Some(GameWindowTooltip { title: note.clone(), body: None, detail: None, missing: Vec::new() }),
+            Some((_, missing)) => text_tip(missing),
+            None => text_tip(option),
+        };
+        if let (Some(tip), Some(text)) = (tip, find_direct(entry, OPTION_TEXT)) {
             overrides.insert(text.path.clone(), tip);
         }
         plan.sub_windows.push(ComposedSubWindow {

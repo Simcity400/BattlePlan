@@ -79,13 +79,13 @@ impl TooltipArt {
 }
 
 impl Tip {
-    pub fn placed(&self, extent: [u32; 2], pointer: Option<[f32; 2]>, region: [f32; 4]) -> [f32; 2] {
+    pub fn placed(&self, screen: [f32; 2], pointer: Option<[f32; 2]>, region: [f32; 4], margins: [i32; 4]) -> [f32; 2] {
         let [x, y, _, height] = region;
         let position = match pointer {
             Some(point) => TooltipPosition { point, anchor: None },
             None => TooltipPosition { point: [x, y], anchor: Some(Explicit::At { at: [x, y + height], below: true }) },
         };
-        position.placed(self.size.map(|side| side as f32), extent.map(|side| side as f32), [0; 4], 0.0)
+        position.placed(self.size.map(|side| side as f32), screen, margins, 0.0)
     }
 }
 
