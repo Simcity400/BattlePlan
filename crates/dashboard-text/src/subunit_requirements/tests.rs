@@ -474,6 +474,7 @@ fn a_mod_sub_unit_reads_its_stat_sheet() {
                 group = support
                 categories = { category_synthetic category_line }
                 essential = { rifles }
+                allowed_battalion_groups = { infantry Mobile }
                 combat_width = 1.5
                 manpower = 750
                 training_time = 120
@@ -497,6 +498,7 @@ fn a_mod_sub_unit_reads_its_stat_sheet() {
     assert_eq!(sheet.group.as_deref(), Some("support"));
     assert_eq!(sheet.categories, ["category_synthetic", "category_line"]);
     assert_eq!(sheet.essential, ["rifles"]);
+    assert_eq!(sheet.battalion_groups, ["infantry", "Mobile"], "the battalion groups a regimental support company may stand beside");
     let words: Vec<(&str, &str)> = sheet
         .words
         .iter()
@@ -555,6 +557,7 @@ fn a_redefinition_keeps_what_the_reset_leaves() {
                 division_3d_model_priority = 7
                 categories = { category_line }
                 essential = { rifles }
+                allowed_battalion_groups = { infantry }
                 soft_attack = 0.5
                 need = { rifles = 10 }
             }
@@ -563,6 +566,7 @@ fn a_redefinition_keeps_what_the_reset_leaves() {
             ranger = {
                 categories = { category_extra CATEGORY_LINE "category_quoted" }
                 essential = { Rifles tanks }
+                allowed_battalion_groups = { mobile }
                 need = { tanks = 5 }
             }
         }"#,
@@ -572,6 +576,7 @@ fn a_redefinition_keeps_what_the_reset_leaves() {
     assert_eq!(ranger.model_priority, Some(7));
     assert_eq!(ranger.sheet.categories, ["category_line", "category_extra"]);
     assert_eq!(ranger.sheet.essential, ["rifles", "tanks"]);
+    assert_eq!(ranger.sheet.battalion_groups, ["infantry", "mobile"]);
     assert_eq!(ranger.category, 0);
     assert!(ranger.sheet.words.is_empty());
     assert_eq!(ranger.requirements, [("tanks".to_owned(), 500_000)]);

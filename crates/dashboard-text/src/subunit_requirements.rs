@@ -61,6 +61,7 @@ pub struct Sheet {
     pub group: Option<String>,
     pub categories: Vec<String>,
     pub essential: Vec<String>,
+    pub battalion_groups: Vec<String>,
     pub grants: Vec<Grant>,
     pub transport: Option<String>,
     pub own_fuel_consumption: Option<i64>,
@@ -357,6 +358,7 @@ fn read_subunit(key: &str, previous: Option<&SubUnit>, fields: &[Item]) -> io::R
         subunit.model_priority = previous.model_priority;
         subunit.sheet.categories.clone_from(&previous.sheet.categories);
         subunit.sheet.essential.clone_from(&previous.sheet.essential);
+        subunit.sheet.battalion_groups.clone_from(&previous.sheet.battalion_groups);
         subunit.sheet.grants.clone_from(&previous.sheet.grants);
         subunit.sheet.transport.clone_from(&previous.sheet.transport);
         subunit.sheet.own_fuel_consumption = previous.sheet.own_fuel_consumption;
@@ -428,6 +430,13 @@ fn read_subunit(key: &str, previous: Option<&SubUnit>, fields: &[Item]) -> io::R
                 "essential",
                 field,
                 &mut subunit.sheet.essential,
+                &mut subunit.sheet.refused,
+            ),
+            b"allowed_battalion_groups" => extend_tokens(
+                key,
+                "allowed_battalion_groups",
+                field,
+                &mut subunit.sheet.battalion_groups,
                 &mut subunit.sheet.refused,
             ),
             b"battalion_mult" => {

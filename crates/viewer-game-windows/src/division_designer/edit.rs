@@ -114,11 +114,12 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Limits {
     pub editable: bool,
     pub hq: bool,
     pub brigade_rows: [u32; 2],
+    pub regimental: Option<Vec<u32>>,
 }
 
 fn state_at(grid: &TemplateGrid, line: bool, column: u32, row: u32, limit: u32, limits: &Limits) -> State {
@@ -162,7 +163,45 @@ pub fn state(layout: &TemplateLayout, kind: u8, column: u32, row: u32, limits: &
         }
         LINE => state_at(grid, true, column, row, grid.rows, limits),
         SUPPORT => state_at(grid, false, column, row, grid.rows, limits),
+        REGIMENTAL => match &limits.regimental {
+            Some(required) => state_at(grid, false, column, row, regimental_rows(required, count(&layout.regiments, column)), limits),
+            None => State::Unknown,
+        },
         _ => State::Unknown,
+    }
+}
+
+pub fn regimental_rows(required: &[u32], battalions: u32) -> u32 {
+    required.iter().filter(|&&needed| needed <= battalions).count() as u32
+}
+
+pub fn settle(layout: &mut TemplateLayout, required: Option<&[u32]>, keeps: impl Fn(&TemplateLayout, &TemplateCell, u32) -> bool) {
+    let grid = &layout.regimental_support;
+    let mut dropped = Vec::new();
+    for column in (0..grid.columns).rev() {
+        for row in (0..grid.rows).rev() {
+            if let Some(cell) = cell(grid, column, row)
+                && !keeps(layout, cell, column)
+            {
+                dropped.push((column, row));
+            }
+        }
+    }
+    for (column, row) in dropped {
+        change(&mut layout.regimental_support, column, row, None);
+    }
+    let Some(required) = required else { return };
+    for column in 0..layout.regimental_support.columns {
+        let battalions = count(&layout.regiments, column);
+        if battalions == 0 {
+            continue;
+        }
+        let grid = &mut layout.regimental_support;
+        for row in regimental_rows(required, battalions)..grid.rows {
+            if let Some(at) = index(grid, column, row).filter(|&at| at < grid.cells.len()) {
+                grid.cells[at] = TemplateCell::default();
+            }
+        }
     }
 }
 
@@ -208,7 +247,7 @@ mod tests {
     #[test]
     fn slots_take_the_game_s_edit_states_and_a_row_limit_the_recording_lacks_is_not_guessed() {
         let recorded = layout();
-        let limits = Limits { editable: true, hq: false, brigade_rows: brigade_rows(&recorded, 4, 5) };
+        let limits = Limits { editable: true, hq: false, brigade_rows: brigade_rows(&recorded, 4, 5), regimental: Some(vec![3]) };
         assert_eq!(limits.brigade_rows, [4, 5], "the deepest recorded column proves only the define's least");
         let at = |kind, column, row| state(&recorded, kind, column, row, &limits);
         assert_eq!(at(LINE, 0, 0), State::Filled);
@@ -221,11 +260,38 @@ mod tests {
         assert_eq!(at(LINE, 0, 4), State::Unknown, "a fifth row depends on a country modifier the recording does not hold");
         assert_eq!(at(SUPPORT, 0, 1), State::Addable);
         assert_eq!(at(SUPPORT, 0, 2), State::Locked);
-        assert_eq!(at(REGIMENTAL, 0, 0), State::Unknown, "regimental support is not edited");
+        assert_eq!(at(REGIMENTAL, 0, 0), State::Addable, "a column of three battalions takes a regimental support company");
+        assert_eq!(at(REGIMENTAL, 1, 0), State::Blocked, "a column short of REGIMENTAL_SUPPORT_REQUIRED_BATTALIONS takes none");
+        assert_eq!(regimental_rows(&[3, 5], 4), 1, "each row needs its own count of battalions");
+        let unknown = Limits { regimental: None, ..limits.clone() };
+        assert_eq!(state(&recorded, REGIMENTAL, 0, 0, &unknown), State::Unknown, "without the define the regimental rows are not guessed");
         let deep = Edit::default().picked((LINE, 1, 1), Some((9, 0))).picked((LINE, 1, 2), Some((9, 0))).picked((LINE, 1, 3), Some((9, 0))).picked((LINE, 1, 4), Some((9, 0))).layout(&recorded);
         assert_eq!(brigade_rows(&deep, 4, 5), [5, 5], "a recorded column of five proves the fifth row");
-        let locked = Limits { editable: false, ..limits };
+        let locked = Limits { editable: false, ..limits.clone() };
         assert_eq!(state(&recorded, LINE, 0, 3, &locked), State::Locked, "a locked template takes no new battalion");
+        let headquarters = TemplateLayout { regiments: grid(1, 4, &[(0, 0, 7), (0, 1, 7)]), support: grid(1, 4, &[(0, 0, 3)]), regimental_support: grid(0, 0, &[]) };
+        let hq = Limits { hq: true, ..limits };
+        assert_eq!(state(&headquarters, LINE, 0, 1, &hq), State::Filled);
+        assert_eq!(state(&headquarters, LINE, 0, 2, &hq), State::Addable, "an army headquarters takes battalions down its one column");
+        assert_eq!(state(&headquarters, LINE, 0, 3, &hq), State::Locked);
+        assert_eq!(state(&headquarters, SUPPORT, 0, 1, &hq), State::Addable, "and support companies below its first");
         assert!(!State::Locked.opens() && State::Addable.opens() && State::Filled.opens());
+    }
+
+    #[test]
+    fn regimental_support_follows_its_column_as_the_game_rebuilds_the_template() {
+        let mut recorded = layout();
+        recorded.regimental_support = grid(5, 1, &[(0, 0, 50), (2, 0, 51)]);
+        let removed = Edit::default().picked((LINE, 0, 2), None).layout(&recorded);
+        let mut settled = removed.clone();
+        settle(&mut settled, Some(&[3][..]), |_, _, _| true);
+        assert_eq!(cell(&settled.regimental_support, 0, 0), None, "a column that falls below three battalions loses its regimental support company");
+        assert_eq!(cell(&settled.regimental_support, 2, 0).map(|cell| cell.token), Some(51), "a column with no battalions is left as the game leaves it");
+        let mut grouped = recorded.clone();
+        settle(&mut grouped, Some(&[3][..]), |_, cell, column| !(cell.token == 50 && column == 0));
+        assert_eq!(cell(&grouped.regimental_support, 0, 0), None, "a company whose battalion groups the column no longer holds is dropped");
+        let mut unknown = removed;
+        settle(&mut unknown, None, |_, _, _| true);
+        assert_eq!(cell(&unknown.regimental_support, 0, 0).map(|cell| cell.token), Some(50), "without the define nothing is truncated");
     }
 }
