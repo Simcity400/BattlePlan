@@ -9,7 +9,7 @@ use super::{
     layout_window, missing_window_refusal,
 };
 use content_reader_gui::gui::native::{self, Element};
-use content_reader_localisation::localisation::Localisation;
+use content_reader_localisation::localisation::{Argument, Localisation};
 use dashboard_text::{
     catalogue::CachedResult,
     subunit_requirements::{Content as SubUnitSheets, Sheet},
@@ -51,18 +51,25 @@ const TABLES: &[TableId] = &[
     TableId::SimulationFeatures,
     TableId::CountryLinks,
     TableId::Countries,
+    TableId::LogisticsEquipment,
+    TableId::LendLeaseAgreements,
 ];
 const NEW_SLOT: &str = "GFX_new_regiment_slot";
 const LOCKED_SLOT: &str = "GFX_locked_icon";
 const BLOCKED_SLOT: &str = "GFX_blocked_icon";
 const REMOVE_ICON: &str = "GFX_remove_icon";
 const CHANGE: &str = "DESIGNER_CHANGE";
+const CHANGE_REMOVE: &str = "DESIGNER_CHANGE_REMOVE";
+const HQ_REMOVE: &str = "DESIGNER_HQ_REMOVE";
+const DEPLOY_DAYS: &str = "HQ_TEMPLATE_DEPLOY_DAYS_SHORT";
+const EDITED_COMMAND_POWER: &str = "An edited army headquarters' command power cost is the game's cached template figure, which it recalculates from the edit; the recording holds only the recorded template's";
+const NO_DEPLOY_DEFINES: &str = "The deployment time is set by NMilitary UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY, _MIN, _REFERENCE_MANPOWER and _MANPOWER_EXPONENT, which the recording's definitions do not give";
 const NO_DEFINITIONS: &str = "The recording's definitions are not open, so the template cannot be edited";
 const NO_RULES: &str = "Which sub-units a slot takes is read from the recorded mod stack's sub-unit definitions, which are not readable";
 const NO_REGIMENTAL: &str = "How many regimental support rows a column opens is set by NMilitary REGIMENTAL_SUPPORT_REQUIRED_BATTALIONS, which the recording's definitions do not give";
-const ROW_LIMIT: &str = "Whether this country may field a fifth battalion row depends on a country modifier the recording does not hold";
+const ROW_LIMIT: &str = "Whether this country may field a fifth battalion row depends on the country's division brigade height modifier (modifier 0x264 of its modifier accumulator), which the recording does not hold";
 const NOT_GROUPED: &str = "The template's recorded sub-units do not follow from its recorded layout, so an edit of it is not calculated";
-const EDIT_COST: &str = "The army experience an edit costs depends on country modifiers the recording does not hold";
+const EDIT_COST: &str = "The army experience an edit costs scales each sub-unit's change by the country's design cost modifier named by that sub-unit, which the recording does not hold";
 const CONTENT_MANPOWER: &str = "The recorded mod stack's sub-units do not add up to this template's recorded manpower, so an edited template's manpower is left blank";
 const CONTENT_TRAINING: &str = "The recorded mod stack's sub-units do not give this template's recorded training time, so an edited template's training time is left blank";
 const PRIORITY_ICON: &str = "GFX_division_priority_icon_strip";
@@ -97,7 +104,9 @@ const HIDDEN: [&str; 24] = [
     "non_hq_view/special_forces_icon",
     "non_hq_view/divisions/expand_button",
 ];
-const HQ_HIDDEN: [&str; 10] = ["division_title", "division_composition_label", "combat_width_view", "hq_view/division_equipment_btn", "hq_view/equipment_warning", "hq_view/can_paradrop_icon", "hq_view/special_forces_icon", "hq_view/divisions/expand_button", "hq_view/deploy_cost_container", "hq_view/deploy_time_container"];
+const HQ_HIDDEN: [&str; 8] = ["division_title", "division_composition_label", "combat_width_view", "hq_view/division_equipment_btn", "hq_view/equipment_warning", "hq_view/can_paradrop_icon", "hq_view/special_forces_icon", "hq_view/divisions/expand_button"];
+const DEPLOY_COST: &str = "hq_view/deploy_cost_container/hq_deploy_cost";
+const DEPLOY_TIME: &str = "hq_view/deploy_time_container/hq_deploy_time";
 const PRIORITY_BUTTONS: [&str; 4] = ["division_priority_bg", "priority_button_1", "priority_button_2", "priority_button_3"];
 const HEADLINE: [(&str, &str); 4] = [("hardness_stat/stat_text", "hardness"), ("org_stat/stat_text", "organisation"), ("strength_stat/stat_text", "hp"), ("speed_stat/stat_text", "speed")];
 
@@ -158,6 +167,7 @@ struct Template {
     width: Result<String, String>,
     manpower: Result<String, String>,
     training: Result<String, String>,
+    command_power: Result<i64, String>,
 }
 
 struct Raw {
@@ -232,6 +242,7 @@ fn read_template(frame: &DecodedFrame, id: u64) -> Result<(Template, Raw), GameW
         width,
         manpower: settings.as_ref().map(|settings| settings.total_manpower.to_string()).map_err(Clone::clone),
         training: settings.as_ref().map(|settings| settings.training_time.to_string()).map_err(Clone::clone),
+        command_power: settings.as_ref().map(|settings| settings.command_power_cost).map_err(Clone::clone),
     };
     let raw = Raw {
         layout: recorded,
@@ -269,6 +280,8 @@ struct Stats {
     width: Result<String, String>,
     manpower: Result<String, String>,
     training: Result<String, String>,
+    command_power: Result<String, String>,
+    deploy_days: Result<i32, String>,
 }
 
 impl Stats {
@@ -278,7 +291,14 @@ impl Stats {
             width: template.width.clone(),
             manpower: template.manpower.clone(),
             training: template.training.clone(),
+            command_power: template.command_power.clone().map(|raw| game_base::fixed5::format_fixed5(raw, true, 5)),
+            deploy_days: Err(NO_DEPLOY_DEFINES.to_owned()),
         }
+    }
+
+    fn deploy(&mut self, definitions: Option<&Definitions>) {
+        let manpower = self.manpower.clone().and_then(|text| text.parse::<i32>().map_err(|_| format!("The template's manpower {text} is not a whole number")));
+        self.deploy_days = manpower.and_then(|manpower| deploy_days(definitions.ok_or_else(|| NO_DEPLOY_DEFINES.to_owned())?, manpower));
     }
 
     fn get(&self, key: &str) -> Result<String, String> {
@@ -288,6 +308,34 @@ impl Stats {
             None => Err(format!("The table holds no {key} for this template")),
         }
     }
+}
+
+fn deploy_days(definitions: &Definitions, manpower: i32) -> Result<i32, String> {
+    let whole = |name: &str| definitions.define_i32("NMilitary", name).map_err(|why| format!("{NO_DEPLOY_DEFINES}: {name}: {why}"));
+    let fixed = |name: &str| definitions.define_fixed5("NMilitary", name).map_err(|why| format!("{NO_DEPLOY_DEFINES}: {name}: {why}"));
+    let cooldown = whole("UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY")?;
+    let least = whole("UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY_MIN")?;
+    let reference = fixed("UNIT_LEADER_MODIFIER_COOLDOWN_REFERENCE_MANPOWER")?;
+    let exponent = fixed("UNIT_LEADER_MODIFIER_COOLDOWN_MANPOWER_EXPONENT")?;
+    native_deploy_days(cooldown, least, reference, exponent, manpower).map_err(|why| format!("The deployment time does not compute: {why}"))
+}
+
+fn native_deploy_days(cooldown: i32, least: i32, reference: i64, exponent: i64, manpower: i32) -> Result<i32, &'static str> {
+    if cooldown < 1 {
+        return Ok(0);
+    }
+    if manpower <= 0 || reference <= 0 {
+        return Ok(cooldown);
+    }
+    let ratio = i64::from(manpower).wrapping_mul(10_000_000_000) / reference;
+    let scaled = i64::from(cooldown).wrapping_mul(game_base::fixed5::power(ratio, exponent)?);
+    let (whole, part) = (scaled / 100_000, scaled % 100_000);
+    let rounded = match part {
+        50_000.. => whole + 1,
+        ..=-50_000 => whole - 1,
+        _ => whole,
+    };
+    Ok((rounded as i32).max(least))
 }
 
 fn value(line: &DivisionStat, stats: &Stats) -> Result<String, String> {
@@ -391,7 +439,8 @@ impl Editing<'_> {
     }
 
     fn layout(&self, edit: &Edit) -> TemplateLayout {
-        let mut layout = edit.layout(self.recorded);
+        let hq = self.limits.hq;
+        let mut layout = edit.layout_with(self.recorded, |grid| edit::normalize(grid, hq, |cell| self.group_of(cell.token, cell.local)));
         edit::settle(&mut layout, self.limits.regimental.as_deref(), |layout, cell: &TemplateCell, column| {
             self.framed.literal(cell.token).ok().and_then(|key| self.rules(&key)).is_none_or(|rules| picker::fits_column(&rules, layout, column, self))
         });
@@ -434,6 +483,7 @@ struct Choice {
     totals: [Option<(i64, i64)>; 3],
     clashes: Vec<String>,
     current: bool,
+    unknown: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -444,13 +494,24 @@ struct Opened {
     refused: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Hint {
+    Nothing,
+    Change,
+    HqRemove,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct SlotPlan {
     state: State,
     view: Option<String>,
+    shift: Option<String>,
+    hint: Hint,
 }
 
 fn slot_plans(edit: &Edit, editing: Option<&Editing<'_>>, layout: &TemplateLayout) -> BTreeMap<(u8, u8, u8), SlotPlan> {
+    let acts = editing.is_some_and(|editing| editing.limits.editable) && edit.open.is_none();
+    let hq = editing.is_some_and(|editing| editing.limits.hq);
     let mut plans = BTreeMap::new();
     for kind in [LINE, SUPPORT, edit::REGIMENTAL] {
         let Some(grid) = edit::grid(layout, kind) else { continue };
@@ -462,8 +523,19 @@ fn slot_plans(edit: &Edit, editing: Option<&Editing<'_>>, layout: &TemplateLayou
                     None if edit::cell(grid, column, row).is_some() => State::Filled,
                     None => State::Empty,
                 };
-                let view = (editing.is_some() && edit.open.is_none() && state.opens()).then(|| edit.opened(at, None).view());
-                plans.insert(at, SlotPlan { state, view });
+                let remove = || Some(edit.picked(at, None).view());
+                let copy = || edit::copy_source(layout, at).map(|unit| edit.picked(at, Some(unit)).view());
+                let open = || Some(edit.opened(at, None).view());
+                let headquarters_row = hq && kind == LINE && row > 0;
+                let (view, shift, hint) = match state {
+                    _ if !acts => (None, None, Hint::Nothing),
+                    State::Filled if headquarters_row => (remove(), None, Hint::HqRemove),
+                    State::Addable if headquarters_row => (copy(), None, Hint::Nothing),
+                    State::Filled => (open(), remove(), Hint::Change),
+                    State::Addable => (open(), copy(), Hint::Nothing),
+                    _ => (None, None, Hint::Nothing),
+                };
+                plans.insert(at, SlotPlan { state, view, shift, hint });
             }
         }
     }
@@ -509,7 +581,14 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
             (after, [pair(base_totals.width, totals.width), pair(base_totals.manpower, totals.manpower), pair(base_totals.training, totals.training)])
         };
         let next = (!current).then(|| next.view());
-        choices.push(Choice { entry, next, after, totals, clashes, current });
+        let unknown = match entry {
+            Entry::Unit(at) => match &listed[at].fielding {
+                picker::Fielding::Unknown(why) => Some(why.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        choices.push(Choice { entry, next, after, totals, clashes, current, unknown });
     }
     Some(Opened { picker, choices, listed, refused: None })
 }
@@ -524,6 +603,8 @@ fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout,
         width: figures.as_ref().map(|figures| fixed5(figures.width)).map_err(Clone::clone),
         manpower: manpower.and_then(|()| totals.manpower.map(|value| value.to_string()).ok_or_else(|| CONTENT_MANPOWER.to_owned())),
         training: training.and_then(|()| totals.training.map(|value| value.to_string()).ok_or_else(|| CONTENT_TRAINING.to_owned())),
+        command_power: Err(EDITED_COMMAND_POWER.to_owned()),
+        deploy_days: Err(NO_DEPLOY_DEFINES.to_owned()),
     };
     (stats, figures.ok())
 }
@@ -543,7 +624,13 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         (Some(definitions), Some(recorded), Ok(rows)) => {
             let framed = Framed::new(Arc::clone(definitions), rows);
             let support = framed.support_category();
-            let listed = support.and_then(|support| picker::listing(framed.rows(), raw.scope, support, view.unlocked_only, |token| framed.literal(token)));
+            let mut listed = support.and_then(|support| picker::listing(framed.rows(), raw.scope, support, view.unlocked_only, |token| framed.literal(token)));
+            if let Ok(listed) = listed.as_mut() {
+                let stock = frame.complete::<tables::LogisticsEquipment>().map_err(|why| why.to_string());
+                let agreements = frame.complete::<tables::LendLeaseAgreements>().map_err(|why| why.to_string());
+                let supply = view.unlocked_only.then(|| picker::Supply::of(framed.rows(), raw.owner, stock, agreements));
+                picker::field(listed, supply.as_ref());
+            }
             let define = |name: &str| definitions.define_i32("NMilitary", name).ok().and_then(|value| u32::try_from(value).ok());
             let least = define("MIN_DIVISION_BRIGADE_HEIGHT").unwrap_or(recorded.regiments.rows);
             let most = define("MAX_DIVISION_BRIGADE_HEIGHT").unwrap_or(recorded.regiments.rows).min(recorded.regiments.rows);
@@ -588,6 +675,11 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         }
         _ => (Stats::recorded(shown, hour, &template), None),
     };
+    let mut stats = stats;
+    if edit.edited() {
+        stats.command_power = Err(EDITED_COMMAND_POWER.to_owned());
+    }
+    stats.deploy(read.definitions.0.as_deref());
     let plans = layout.as_ref().map(|layout| slot_plans(&edit, editing.as_ref().filter(|_| refused.is_none()), layout)).unwrap_or_default();
     let opened = match (editing.as_mut(), &layout) {
         (Some(editing), Some(layout)) if refused.is_none() => opened(&edit, editing, layout, base.as_ref()),
@@ -763,6 +855,18 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
             tooltips.insert(element.path.clone(), missing(&why));
         }
     }
+    if template.hq {
+        let days = stats.deploy_days.as_ref().map(|&days| {
+            let (text, _) = localisation.localise_with_fallbacks(DEPLOY_DAYS.as_bytes(), &[("DAYS", Argument::Int32(days))]);
+            text.ok().map(|text| super::strip_markup(&text)).filter(|text| !text.is_empty()).unwrap_or_else(|| days.to_string())
+        });
+        for (path, shown_value) in [(DEPLOY_COST, stats.command_power.clone()), (DEPLOY_TIME, days.map_err(Clone::clone))] {
+            set_text_by_name(instance, root, path, shown_value.clone().unwrap_or_else(|_| no_stat.clone()));
+            if let (Err(why), Some(element)) = (shown_value, find_direct(root, path)) {
+                tooltips.insert(element.path.clone(), missing(&why));
+            }
+        }
+    }
     let width_path = if template.hq { "hq_overlay_images/combat_width_view_hq/combat_width_text" } else { "combat_width_view/combat_width_text" };
     set_text_by_name(instance, root, width_path, stats.width.clone().unwrap_or_else(|_| no_stat.clone()));
     let cost = stats.get(COST);
@@ -778,6 +882,14 @@ struct Slots<'a> {
     plans: &'a BTreeMap<(u8, u8, u8), SlotPlan>,
     state: &'a Drawn,
     localisation: &'a Localisation,
+}
+
+fn hint_text(localisation: &Localisation, hint: Hint) -> Option<String> {
+    match hint {
+        Hint::Nothing => None,
+        Hint::Change => Some(format!("{}\n{}", loc_or(localisation, CHANGE), loc_or(localisation, CHANGE_REMOVE))),
+        Hint::HqRemove => Some(loc_or(localisation, HQ_REMOVE)),
+    }
 }
 
 fn icon_paths<'e>(entry: &'e Element, names: &[&str]) -> Vec<&'e str> {
@@ -803,7 +915,7 @@ fn slots(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
     let has = |sprite: &str| state.declared.iter().any(|declared| declared == sprite);
     for (index, ((_, cell, at), place)) in cells.iter().zip(places).enumerate() {
         let unit = cell.as_ref().map(|cell| cell.as_ref().map(|key| state.units.get(key)));
-        let slot = ctx.plans.get(at).cloned().unwrap_or(SlotPlan { state: if cell.is_some() { State::Filled } else { State::Empty }, view: None });
+        let slot = ctx.plans.get(at).cloned().unwrap_or(SlotPlan { state: if cell.is_some() { State::Filled } else { State::Empty }, view: None, shift: None, hint: Hint::Nothing });
         let item = format!("{path}:{index}");
         let layout = layout_window(entry, resources, viewport, |instance| {
             hide_by_name(instance, entry, "unit_icon_hq_remove");
@@ -843,7 +955,7 @@ fn slots(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
         })?;
         let mut overrides = BTreeMap::new();
         let mut views = BTreeMap::new();
-        let change = slot.view.is_some().then(|| loc_or(ctx.localisation, CHANGE));
+        let change = hint_text(ctx.localisation, slot.hint);
         if let (Some(Ok(Some(Unit { name: Ok(name), sprite: Some(_) }))), Some(icon)) = (&unit, find_direct(entry, "unit_icon")) {
             overrides.insert(icon.path.clone(), GameWindowTooltip { title: name.clone(), body: change, detail: None, missing: Vec::new() });
         }
@@ -855,6 +967,9 @@ fn slots(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
         if let Some(next) = &slot.view {
             for clicked in icon_paths(entry, &["unit_icon", "invisible_icon", "Background"]) {
                 views.insert(clicked.to_owned(), next.clone());
+                if let Some(shift) = &slot.shift {
+                    plan.shift_views.insert(format!("{item}/{clicked}"), shift.clone());
+                }
             }
         }
         match &unit {
@@ -919,7 +1034,7 @@ fn choice_tooltip(choice: &Choice, title: String, choose: &Choose<'_>) -> GameWi
             lines.push(format!("{}: {}", label(localisation, key), signed(before, after, whole)));
         }
     }
-    let mut missing = Vec::new();
+    let mut missing: Vec<String> = choice.unknown.iter().cloned().chain([EDIT_COST.to_owned()]).collect();
     match &choice.after {
         Ok(changed) => {
             for (key, shown, difference) in changed {
@@ -967,6 +1082,7 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
     let places = native_gui::finalize_grid_positions(grid, holder.content, viewport, slots, holder.position).map(|laid| laid.places()).map_err(|refusal| GameWindowError::failed(refusal.to_string()))?;
     let (localisation, state) = (choose.localisation, choose.state);
     let has = |sprite: &str| state.declared.iter().any(|declared| declared == sprite);
+    let no_stat = loc_or(localisation, NO_STAT);
     for ((at, choice), place) in shown.into_iter().zip(places) {
         let (entry, entry_name) = entry_of(choice);
         let (name, sprite) = match choice.entry {
@@ -991,7 +1107,7 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
         let special = flag("special_forces");
         let layout = layout_window(entry, resources, viewport, |instance| {
             set_text_by_name(instance, entry, "name", name.clone());
-            set_text_by_name(instance, entry, "cost", String::new());
+            set_text_by_name(instance, entry, "cost", if matches!(choice.entry, Entry::Group(_)) { String::new() } else { no_stat.clone() });
             match &sprite {
                 Some(sprite) => set_sprite_by_name(instance, entry, "subunit_icon", sprite),
                 None => hide_by_name(instance, entry, "subunit_icon"),
@@ -1285,10 +1401,23 @@ mod tests {
         let plans = slot_plans(&Edit::default(), Some(&editing), &recorded);
         assert!(plans[&(edit::REGIMENTAL, 0, 0)].view.is_some(), "a column of three battalions opens a regimental support slot");
         assert_eq!((plans[&(edit::REGIMENTAL, 1, 0)].state, plans[&(edit::REGIMENTAL, 1, 0)].view.as_deref()), (State::Blocked, None), "an empty column's regimental support slot is blocked");
+        let changes = |view: Option<&str>| Edit::of(view).unwrap().changes;
+        let first = &plans[&(LINE, 0, 0)];
+        assert_eq!((changes(first.shift.as_deref()), first.hint), (vec![((LINE, 0, 0), None)], Hint::Change), "Shift+Click on a filled slot removes it, and its hover says so");
+        assert_eq!(Edit::of(first.view.as_deref()).unwrap().open, Some(((LINE, 0, 0), None)), "a click opens its picker");
+        assert_eq!(changes(plans[&(LINE, 0, 3)].shift.as_deref()), vec![((LINE, 0, 3), Some((7, 1)))], "Shift+Click on the slot below a column copies the battalion above it");
+        assert_eq!(changes(plans[&(LINE, 1, 0)].shift.as_deref()), vec![((LINE, 1, 0), Some((7, 1)))], "and on a new column the first battalion of the column to its left");
         editing.limits.hq = true;
         let headquarters = slot_plans(&Edit::default(), Some(&editing), &recorded);
         assert!(headquarters[&(LINE, 0, 0)].view.is_some() && headquarters[&(LINE, 0, 3)].view.is_some(), "an army headquarters template is edited as the game edits it");
+        let below_lead = &headquarters[&(LINE, 0, 1)];
+        assert_eq!((changes(below_lead.view.as_deref()), below_lead.shift.clone(), below_lead.hint), (vec![((LINE, 0, 1), None)], None, Hint::HqRemove), "a click on an army headquarters' battalion after its first removes it");
+        assert_eq!(changes(headquarters[&(LINE, 0, 3)].view.as_deref()), vec![((LINE, 0, 3), Some((7, 1)))], "and a click on its next empty slot copies the battalion before it");
         editing.limits.hq = false;
+        editing.limits.editable = false;
+        let locked = slot_plans(&Edit::default(), Some(&editing), &recorded);
+        assert!(locked.values().all(|plan| plan.view.is_none() && plan.shift.is_none()), "a locked template's slots do nothing, as the game ignores a click on them");
+        editing.limits.editable = true;
         let unrecorded = Edit::default().opened((LINE, 0, 3), None);
         editing.listed = Err(picker::NO_LIST.to_owned());
         let refused = opened(&unrecorded, &mut editing, &unrecorded.layout(&recorded), Some(&base)).unwrap();
@@ -1296,14 +1425,24 @@ mod tests {
     }
 
     #[test]
+    fn an_army_headquarters_deploys_in_the_days_its_manpower_sets() {
+        let days = |manpower| native_deploy_days(30, 5, 1_000_000_000, 100_000, manpower);
+        assert_eq!(days(20_000), Ok(60), "UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY scaled by manpower over the reference manpower to the exponent, rounded");
+        assert_eq!(days(1_000), Ok(5), "never below UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY_MIN");
+        assert_eq!(days(0), Ok(30), "a template without manpower takes the plain cooldown");
+        assert_eq!(native_deploy_days(0, 5, 1_000_000_000, 100_000, 20_000), Ok(0), "no cooldown, no deployment time");
+    }
+
+    #[test]
     fn stats_from_the_table_are_shown_only_at_the_hour_the_table_read_them() {
         let shown = Shown { template: 7, hour: 10, stats: vec![("soft-attack".to_owned(), Ok("13.8".to_owned())), ("hp".to_owned(), Err("not recorded".to_owned()))] };
-        let template = Template { name: Ok(String::new()), hq: false, priority: None, custom_icon: -1, unit: String::new(), grids: Err(String::new()), width: Ok("18.5".to_owned()), manpower: Ok("10000".to_owned()), training: Err("not read".to_owned()) };
+        let template = Template { name: Ok(String::new()), hq: false, priority: None, custom_icon: -1, unit: String::new(), grids: Err(String::new()), width: Ok("18.5".to_owned()), manpower: Ok("10000".to_owned()), training: Err("not read".to_owned()), command_power: Ok(5_000_000) };
         let at = Stats::recorded(&shown, 10, &template);
         assert_eq!(at.get("soft-attack"), Ok("13.8".to_owned()));
         assert_eq!(at.get("hp"), Err("not recorded".to_owned()), "a stat the table could not read keeps its reason");
         assert!(Stats::recorded(&shown, 11, &template).get("soft-attack").is_err(), "a window following playback never shows another hour's stats as its own");
         assert!(at.get("armor").is_err(), "a stat the table did not send is not recorded, never zero");
         assert_eq!((at.width, at.manpower), (Ok("18.5".to_owned()), Ok("10000".to_owned())), "the template's own recorded figures");
+        assert_eq!(at.command_power, Ok("50".to_owned()), "an army headquarters' recorded command power cost, trimmed as the game prints it");
     }
 }

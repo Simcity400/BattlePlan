@@ -3389,7 +3389,7 @@ impl Shell {
                     } else if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
                     } else if let Some(hit) = self.games.hit_of(id, key) {
-                        self.press_game(id, hit, None);
+                        self.press_game(id, hit, None, false);
                     }
                 }
                 Act::Aircraft(action) => {
@@ -9927,13 +9927,13 @@ impl Shell {
         );
     }
 
-    fn press_game(&mut self, id: app_state::details::DetailId, hit: crate::details::game::Hit, at: Option<[f32; 2]>) {
+    fn press_game(&mut self, id: app_state::details::DetailId, hit: crate::details::game::Hit, at: Option<[f32; 2]>, shift: bool) {
         use crate::details::game::{Hit, Press};
         let pressed = self.games.get_mut(id).map_or(Press::Nothing, |held| {
             if hit != Hit::Body {
                 held.focus = Some(hit);
             }
-            held.press(hit, at)
+            held.press(hit, at, shift)
         });
         match pressed {
             Press::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -9956,7 +9956,7 @@ impl Shell {
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
         match event {
-            egui::Event::PointerButton { pos, button, pressed: true, .. } => {
+            egui::Event::PointerButton { pos, button, pressed: true, modifiers } => {
                 for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
                     self.act(AppEvent::Details(DetailsEvent::Close(popup)));
                 }
@@ -9967,12 +9967,12 @@ impl Shell {
                 let thumb = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.thumb_at(hit)));
                 let drags = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.drags(hit)));
                 match hit {
-                    Some(hit) if thumb && *button == egui::PointerButton::Primary => self.press_game(id, hit, at),
+                    Some(hit) if thumb && *button == egui::PointerButton::Primary => self.press_game(id, hit, at, modifiers.shift),
                     Some(_) if drags && *button == egui::PointerButton::Primary => self.routing.drag = Some((id, *pos)),
                     _ => {}
                 }
             }
-            egui::Event::PointerButton { pos, button, pressed: false, .. } => {
+            egui::Event::PointerButton { pos, button, pressed: false, modifiers } => {
                 self.routing.drag = None;
                 if let Some(held) = self.games.get_mut(id) {
                     held.release();
@@ -9987,7 +9987,7 @@ impl Shell {
                     && !thumb
                     && matches!(down, Hit::Close | Hit::Region(_))
                 {
-                    self.press_game(id, down, at);
+                    self.press_game(id, down, at, modifiers.shift);
                 }
             }
             egui::Event::PointerMoved(at) => {
@@ -10054,7 +10054,7 @@ impl Shell {
             Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
             Key::Enter | Key::Space if pressable => {
                 if let Some(hit) = focus {
-                    self.press_game(id, hit, None);
+                    self.press_game(id, hit, None, modifiers.shift);
                 }
             }
             _ => {

@@ -189,6 +189,8 @@ pub struct GameWindowRegion {
     pub view: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift_view: Option<String>,
     pub tooltip: Option<GameWindowTooltip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_mask: Option<RegionAlphaMask>,
@@ -1062,6 +1064,7 @@ pub struct ComposedPlan {
     pub view_links: BTreeMap<String, String>,
     pub view_labels: BTreeMap<String, String>,
     pub previews: BTreeMap<String, String>,
+    pub shift_views: BTreeMap<String, String>,
     pub covers: Vec<(usize, [f32; 4])>,
     scroll: BTreeMap<String, f32>,
     scrollbars: Vec<ComposedSubWindow>,
@@ -1143,6 +1146,7 @@ impl ComposedPlan {
                 passthrough: false,
                 view: None,
                 preview: None,
+                shift_view: None,
                 tooltip: Some(tooltip),
                 alpha_mask: None,
                 scroll: None,
@@ -1201,6 +1205,7 @@ impl ComposedPlan {
                 passthrough: true,
                 view: None,
                 preview: None,
+                shift_view: None,
                 tooltip: None,
                 alpha_mask: None,
                 scroll: scroll(GameWindowScrollControl::List),
@@ -1234,6 +1239,7 @@ impl ComposedPlan {
                     passthrough: false,
                     view: None,
                     preview: None,
+                    shift_view: None,
                     tooltip: None,
                     alpha_mask: None,
                     scroll: scroll(control),
@@ -1269,6 +1275,7 @@ impl ComposedPlan {
                 passthrough: true,
                 view: None,
                 preview: None,
+                shift_view: None,
                 tooltip: None,
                 alpha_mask: None,
                 scroll: Some(GameWindowScroll { list: path.to_owned(), vertical: true, position, range: top, step: 1.0, page: page.max(1) as f32, control: GameWindowScrollControl::List }),
@@ -1943,6 +1950,7 @@ pub fn regions_from_layout(
                 passthrough: through,
                 view,
                 preview: None,
+                shift_view: None,
                 tooltip,
                 alpha_mask,
                 scroll: None,
@@ -3091,6 +3099,7 @@ impl Service {
         let mut regions = paint_ordered_regions(&part_paths, main_regions, sub_region_groups, &covers);
         for region in regions.iter_mut().filter(|region| region.view.is_some()) {
             region.preview = plan.previews.get(&region.path).cloned();
+            region.shift_view = plan.shift_views.get(&region.path).cloned();
         }
         for mut region in std::mem::take(&mut plan.extra_regions) {
             shift_region(&mut region, extent_origin);
