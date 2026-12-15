@@ -313,7 +313,7 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
     s.over = s.over.take().filter(|t| drawn(l, t));
     let years = game_base::calendar::month_year(game_base::calendar::month_index(first)).0..=game_base::calendar::month_year(game_base::calendar::month_index(last)).0;
     s.drill = s.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years.contains(year)).or(s.root);
-    s.labels = l.labels.iter().flat_map(|e| std::iter::once(&e.key).chain(&e.with)).cloned().collect();
+    s.labels.clone_from(&l.label_order);
     s
 }
 
