@@ -1,6 +1,6 @@
 """Build the Linux amd64 Debian package of BattlePlan and check it against its manifest.
 
-usage: python tools/release_pack_deb.py --version SEMVER --app ELF (--dxc-archive TAR | --dxc-library SO)
+usage: python tools/release_pack_deb.py --version SEMVER --app ELF --prebuilt-dir DIR (--dxc-archive TAR | --dxc-library SO)
            --maintainer "NAME <EMAIL>" --homepage URL --out NEW_DIR
            [--depends TEXT] [--commit SHA --source-date EPOCH] [--manifest JSON]
 
@@ -44,7 +44,7 @@ def sources(manifest, inputs):
         source = inputs.get(spec["from"])
         if source is None:
             raise rl.PackError(f"{spec['path']} ({spec['id']}) needs input {spec['from']!r}, which this pack has no rule for")
-        origin = {"app": "build", "dxc": "pin", "icon": "repository"}.get(spec["from"], "generated")
+        origin = rl.input_origin(spec["from"])
         placed.append((rl.file_entry(spec["path"], source, spec["mode"], origin), source))
     return placed
 
@@ -205,6 +205,7 @@ def pack(args):
         dxc = rl.dxc_library(Path(work) / "libdxcompiler.so", args.dxc_archive, args.dxc_library)
         licence = rl.text_input(rl.ROOT / "LICENSE")
         inputs = {
+            **rl.proton_files(args.prebuilt_dir),
             "app": Path(args.app),
             "dxc": dxc,
             "icon": rl.PACKAGING / "battleplan.png",
@@ -239,6 +240,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--version", required=True)
     parser.add_argument("--app", required=True, type=Path, help="the release battleplan executable for x86_64-unknown-linux-gnu")
+    parser.add_argument("--prebuilt-dir", required=True, type=Path, help="Windows binaries from this build for Proton")
     parser.add_argument("--dxc-archive", type=Path, help="the pinned Linux DXC release archive")
     parser.add_argument("--dxc-library", type=Path, help="libdxcompiler.so already extracted from that archive")
     parser.add_argument("--maintainer", required=True)

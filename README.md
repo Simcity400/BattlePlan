@@ -25,13 +25,41 @@ BattlePlan is in early alpha, so expect bugs.
 | Platform | Download | Included |
 | --- | --- | --- |
 | Windows x64 | Run the setup `.exe`, choose your shortcuts, then select **Finish** to open BattlePlan | BattlePlan and BattlePlan Recorder |
-| Linux x86-64 | Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay and analysis, plus the command-line tool |
+| Linux x86-64 | Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay, analysis, recorder and command-line tool |
 
 On first launch, check the detected game and Paradox user folders and the destination for recordings. Choose **Continue** to use them. You can change them later in **Settings → Folders**.
 
 You need your own copy of HOI4 to record and to see the map and game artwork. You can explore a shared recording in Analytics before setting up the game folders.
 
 ## Record a campaign
+
+### On Linux
+
+Choose your game, user folder and recordings folder in BattlePlan. Recordings default to `$XDG_DATA_HOME/battleplan/captures`, usually `~/.local/share/battleplan/captures`. Choose **Open BattlePlan Recorder** in the desktop shortcut menu or run `battleplan --recorder`. For the AppImage, use its filename in place of `battleplan` or `battleplan-cli`. Open **Archive** in the Linux app to watch the result.
+
+#### Native Linux game preview
+
+1. Start the native game once from Steam. Set the language and mod playset, then exit the game and keep Steam running.
+2. Open BattlePlan Recorder and confirm the launch. Load a campaign in the game it opens. The recorder reads this child process with your ordinary Linux permissions.
+3. Use `battleplan-cli record status` to check that the recorder has captured the first hour. Open the recorder again to stop and save, or exit the game.
+
+The preview targets the x86-64 Linux build of Operation Postern 1.20.2. It records players, country identities, politics, national focuses, experience, command power, fuel stocks and consumers, research slots and progress, technology, factions, wars, world tension, buildings, resources, factory totals, production lines, stockpiles, territory, cores and claims, weather and game scores. It also captures special project programs, scientist assignments, facility map flags and breakthrough points.
+
+At country level, BattlePlan records the ordered lists of owned, controlled and core states, the first division and the pride of the fleet reference. It reads the game's recruitment, movement, attack, air combat, naval detection and mine effect modifiers when available.
+
+Military coverage includes division templates and garrison selections, equipment and manpower, division movement and panel stats, province unit order, land battles, army orders, fleets, ships, naval bases, naval battle participants, supply hub motorization and floating harbor deployments. The recorder also reads air bases, carrier ownership, wings and transfers, theatres, aces, regional missions, regional air power, spotting, combat records and air statistics. It tracks which countries contribute to each side through their diplomatic relations.
+
+Some research entries show a technology ID when the name is unavailable. Completion estimates depend on which modifiers were recorded. BattlePlan samples pause and speed changes between updates. The clock shows partial coverage. Player orders, eAPM, detailed naval results, production modifiers and some other game tables are unavailable. If the game advances during capture, the recorder can miss hours. The recording marks those gaps. Use Steam Proton for the full Windows collector.
+
+#### Steam Proton
+
+1. In Steam, open **Hearts of Iron IV → Properties → Compatibility**, enable the compatibility tool and select Proton. Steam downloads the Windows build of the game.
+2. Choose the language and mod playset in the Paradox launcher, then load a campaign. BattlePlan looks for the game's Proton prefix in the same Steam library.
+3. Open BattlePlan Recorder. Its **Open BattlePlan** button launches the Windows app through Proton.
+
+The first recording checks the game, DLC and mod files. Wait for the recorder to show that it's recording before advancing the game clock. If your desktop hides tray icons, run `battleplan --recorder` again to reopen the panel.
+
+### On Windows
 
 1. On Windows, choose **Record my campaign** in BattlePlan or open **BattlePlan Recorder** directly.
 2. Load a campaign in HOI4. **Auto Record** is on by default. Click the tray icon to check the campaign flag, in-game date and recording status. For a manual start, turn off **Auto Record** and press **Record** when ready.

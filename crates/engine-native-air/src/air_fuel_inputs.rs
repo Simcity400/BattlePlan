@@ -56,7 +56,7 @@ const P: i64 = defines::FIXED_SCALE;
 const SENTINEL: i64 = u32::MAX as i64;
 const FUEL_KEY: u32 = 0x19e;
 const ACE_KEY: u32 = engine_executable::modifier_keys::ACE_EFFECTIVENESS_FACTOR;
-const MAXIMUM_MISSIONS: usize = 18;
+pub const MAXIMUM_MISSIONS: usize = 18;
 const MISSION_PLANES: usize = 0x170;
 #[cfg(test)]
 const SHIP_CARRIER_CACHE: usize = cship::MODULE_PREDICATE;
@@ -854,7 +854,7 @@ impl<'a, M: Memory> Reader<'a, M> {
     }
 }
 
-fn modified_base(base: i64, ace: i64, country: i64) -> i64 {
+pub fn modified_base(base: i64, ace: i64, country: i64) -> i64 {
     P.wrapping_add(ace)
         .wrapping_add(country)
         .max(0)
@@ -874,10 +874,10 @@ fn ace_count_factor(count: i32, numerator: i64, cap: i64) -> i64 {
 fn ace_term(raw: i64, count: i64, owner: i64) -> i64 {
     (raw.wrapping_mul(count) / P).wrapping_mul(P.wrapping_add(owner)) / P
 }
-fn current_term(modified: i64, weight: i64, mission_cost: i64) -> i64 {
+pub fn current_term(modified: i64, weight: i64, mission_cost: i64) -> i64 {
     (modified.wrapping_mul(weight) / P).wrapping_mul(mission_cost) / P
 }
-fn maximum_term(planes: i32, modified: i64, weight: i64, cost: i64) -> i64 {
+pub fn maximum_term(planes: i32, modified: i64, weight: i64, cost: i64) -> i64 {
     let amount = i64::from(planes).wrapping_mul(modified).wrapping_mul(P) / P;
     (amount.wrapping_mul(weight) / P).wrapping_mul(cost) / P
 }

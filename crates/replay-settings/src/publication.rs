@@ -66,6 +66,28 @@ pub fn discard_recording(path: &Path, verify: impl FnOnce() -> io::Result<()>) -
     delete_with(path, FILE_SHARE_READ, verify)
 }
 
+#[cfg(target_os = "linux")]
+pub fn posix_delete(path: &Path) -> io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let directory = std::fs::File::open(parent)?;
+    std::fs::remove_file(path)?;
+    directory.sync_all()
+}
+
+#[cfg(target_os = "linux")]
+pub fn discard_recording(path: &Path, verify: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    file.try_lock()?;
+    let held = file.metadata()?;
+    verify()?;
+    let current = std::fs::symlink_metadata(path)?;
+    if !held.is_file() || (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+        return Err(io::Error::other("the recording changed; nothing discarded"));
+    }
+    posix_delete(path)
+}
+
 #[cfg(windows)]
 fn delete_with(path: &Path, share: u32, verify: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let directory = publication_directory(&std::path::absolute(path)?)?;
@@ -248,6 +270,11 @@ pub fn rename_new(source: &Path, target: &Path) -> io::Result<Option<io::Error>>
 #[cfg(target_os = "linux")]
 pub fn rename_replacing(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
     rename_in_folders(source, target, 0)
+}
+
+#[cfg(windows)]
+pub fn rename_replacing(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
+    classic_replace(source, target).map(|()| None)
 }
 
 #[cfg(target_os = "linux")]

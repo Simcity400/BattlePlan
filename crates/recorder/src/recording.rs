@@ -1046,7 +1046,7 @@ battleplan-cli dev record [--out <directory>] [--user-dir <Paradox directory>] [
 battleplan-cli dev detach [--out <directory>]
 battleplan-cli dev refresh [--out <directory>]
 battleplan-cli dev finalize <session-directory> [--out <directory>]
-battleplan-cli dev inspect <campaign.battleplan>
+battleplan-cli dev inspect <campaign.battleplan> [--coverage]
 battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]
 battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
 {}
@@ -1146,18 +1146,15 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
     } else {
         "record".into()
     };
-    if command == "inspect" && args.len() == 1 {
-        return replay_io::inspect(Path::new(&args[0]));
-    }
     if command == "commands" {
-        return crate::player_commands::command(args);
+        return recorder_replay::commands::player_commands(args);
     }
     if command == "features" {
         println!("features: {}", replay_journal::FEATURES.join(", "));
         return Ok(());
     }
     if command == "inspect" {
-        return inspect_characters(&args);
+        return recorder_replay::commands::inspect(&args, usage);
     }
     if command == "oracle" {
         let Some(oracle) = ORACLE.get() else { return Err("oracle requires the `recorder/oracle` feature".into()) };
@@ -1383,38 +1380,6 @@ fn complete_cli_finalization(
             .map_err(|error| failure_text(&session.join(WAITING_FILE), error))?;
     }
     Ok(())
-}
-
-fn inspect_characters(args: &[OsString]) -> Result<(), String> {
-    let (path, options) = args.split_first().ok_or_else(usage)?;
-    let (mut needle, mut hour, mut branch) = (None, None, None);
-    for pair in options.chunks(2) {
-        let [option, value] = pair else {
-            return Err(usage());
-        };
-        let value = value.to_str().ok_or_else(usage)?;
-        let slot = match option.to_str() {
-            Some("--characters") => &mut needle,
-            Some("--hour") => &mut hour,
-            Some("--branch") => &mut branch,
-            _ => return Err(usage()),
-        };
-        if slot.replace(value).is_some() {
-            return Err(usage());
-        }
-    }
-    let (Some(needle), Some(hour), Some(branch)) = (needle, hour, branch) else {
-        return Err(usage());
-    };
-    replay_io::inspect_characters(
-        Path::new(path),
-        needle,
-        hour.parse()
-            .map_err(|_| "--hour requires an engine i32 hour".to_string())?,
-        branch
-            .parse()
-            .map_err(|_| "--branch requires a u64 branch id".to_string())?,
-    )
 }
 
 pub(crate) const COLLECTOR_LOADED: &str =

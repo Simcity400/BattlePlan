@@ -27,7 +27,15 @@ fn cli_mode() -> bool {
 fn main() -> ExitCode {
     #[cfg(not(feature = "link"))]
     engine_heap::return_freed_memory_promptly();
-    if cli_mode() {
+    let cli = cli_mode();
+    #[cfg(target_os = "linux")]
+    if !cli && std::env::args_os().skip(1).eq([std::ffi::OsString::from("--recorder")]) {
+        return app_runtime::proton::panel().unwrap_or_else(|failure| {
+            app_base::console::show(app_base::console::Stream::Err, &failure.message);
+            ExitCode::FAILURE
+        });
+    }
+    if cli || cfg!(target_os = "linux") && std::env::args_os().nth(1).is_some_and(|arg| arg == "dev") {
         app_base::console::attach();
         let mut args = std::env::args_os().skip(1).peekable();
         if args.peek().is_some_and(|first| first == "dev") {

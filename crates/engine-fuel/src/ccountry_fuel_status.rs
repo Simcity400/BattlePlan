@@ -85,18 +85,39 @@ pub fn walk_buffer(
     rows: engine_native_memory::walk::Buffer<'_, Row>,
     consumers: engine_native_memory::walk::Buffer<'_, ConsumerRow>,
 ) -> Outcomes {
+    let countries = match ccountry::Reader::new(memory, base, game_state) {
+        Ok(countries) => countries,
+        Err(reason) => return Outcomes::unavailable(reason),
+    };
+    let Some(vtable) = engine_sites::at(base, VTABLE_RVA) else {
+        return Outcomes::unavailable("fuel module address overflow");
+    };
+    walk_countries(
+        memory,
+        vtable,
+        ccountry::FUEL_STATUS,
+        (1..countries.count()).filter_map(|slot| countries.at(slot).transpose()),
+        rows,
+        consumers,
+    )
+}
+
+pub fn walk_countries(
+    memory: &impl Memory,
+    vtable: usize,
+    status_offset: usize,
+    countries: impl Iterator<Item = Result<engine_native_memory::country_identity::Country, &'static str>>,
+    rows: engine_native_memory::walk::Buffer<'_, Row>,
+    consumers: engine_native_memory::walk::Buffer<'_, ConsumerRow>,
+) -> Outcomes {
     let mut rows = Sink::new(rows);
     let mut consumers = Sink::new(consumers);
     let result = (|| {
-        let countries = ccountry::Reader::new(memory, base, game_state)?;
-        let vtable = engine_sites::at(base, VTABLE_RVA).ok_or("fuel module address overflow")?;
         let mut found = false;
-        for slot in 1..countries.count() {
-            let Some(country) = countries.at(slot)? else {
-                continue;
-            };
+        for country in countries {
+            let country = country?;
             found = true;
-            let status = read_status(memory, vtable, country)?;
+            let status = read_status(memory, vtable, country, status_offset)?;
             let ring = rows.admit(status.ring.map(|_| 1)).and(status.ring.ok());
             let consumer_array = consumers
                 .admit(status.consumers.map(|array| array.count as usize))
@@ -168,10 +189,11 @@ fn read_status(
     memory: &impl Memory,
     vtable: usize,
     country: engine_native_memory::country_identity::Country,
+    status_offset: usize,
 ) -> Result<Status, &'static str> {
     let status = country
         .pointer
-        .checked_add(ccountry::FUEL_STATUS)
+        .checked_add(status_offset)
         .and_then(|p| read::<u64>(memory, p))
         .and_then(|p| usize::try_from(p).ok())
         .filter(|&p| p != 0)

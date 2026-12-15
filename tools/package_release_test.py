@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package_release as pr
 import release_linux as rl
 import release_pack_windows as rpw
+from release_pack_windows_test import create_synthetic_prebuilt
 
 VERSION = "0.2.0-nightly.20261202.5"
 COMMIT = "c" * 40
@@ -62,9 +63,8 @@ def appimage_package(folder, deb_listing, version=VERSION, commit=COMMIT, feed=F
     asset = folder / pr.asset_name(pr.load_index(), "linux-appimage-x86_64", version)
     asset.write_bytes(b"\x7fELF AppImage stand-in")
     manifest = rl.load_manifest(pr.ROOT / "packaging" / "linux" / "appimage" / "shipped.json")
-    shared = {"usr/lib/battleplan/battleplan": "usr/lib/battleplan/battleplan",
-              "usr/lib/battleplan/libdxcompiler.so": "usr/lib/battleplan/libdxcompiler.so",
-              "battleplan.png": "usr/share/icons/hicolor/512x512/apps/battleplan.png"}
+    shared = {pair["entries"]["linux-appimage-x86_64"]: pair["entries"]["linux-deb-amd64"]
+              for pair in pr.load_index()["shared"]}
     entries = []
     for spec in manifest["entries"]:
         if spec["type"] == "symlink":
@@ -97,6 +97,7 @@ class Fixture(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.app = stand_in_elf(self.root / "battleplan")
+        self.prebuilt = create_synthetic_prebuilt(self.root / "prebuilt", VERSION, "Nightly")
         library = stand_in_elf(self.root / "libdxcompiler.so", b"compiler")
         self.archive = self.root / "dxc.tar.gz"
         with tarfile.open(self.archive, "w:gz") as tar:
@@ -127,7 +128,7 @@ class Fixture(unittest.TestCase):
 
     def pack_args(self, **changes):
         values = dict(platform="linux-deb-amd64", version=VERSION, profile="release", feed=FEED, out=self.root / "deb",
-                      dxc_archive=self.archive, commit=COMMIT, source_date=1764633600, prebuilt_dir=None, build_cargo=False,
+                      dxc_archive=self.archive, commit=COMMIT, source_date=1764633600, prebuilt_dir=self.prebuilt, build_cargo=False,
                       makensis=None, seven_zip=None, allow_unpinned_fixtures=False, app=self.app, maintainer=MAINTAINER,
                       homepage="https://example.invalid/battleplan", depends="libc6 (>= 2.34)", runtime=None, mksquashfs=None)
         values.update(changes)

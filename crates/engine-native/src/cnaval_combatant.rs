@@ -39,6 +39,25 @@ pub struct Side {
     pub scalars: Result<(i64, i64), &'static str>,
 }
 
+#[derive(Clone, Copy)]
+pub struct SideLayout {
+    pub vtable: Option<usize>,
+    pub groups: usize,
+    pub positioning: usize,
+    pub anti_air: usize,
+}
+
+impl SideLayout {
+    pub fn windows(base: usize) -> Self {
+        Self {
+            vtable: engine_sites::at(base, VTABLE_RVA),
+            groups: GROUPS,
+            positioning: POSITIONING,
+            anti_air: ANTI_AIR,
+        }
+    }
+}
+
 pub fn side(
     memory: &impl Memory,
     base: usize,
@@ -46,10 +65,20 @@ pub fn side(
     combat: usize,
     read_scalars: bool,
 ) -> Result<Side, &'static str> {
+    read_side(memory, SideLayout::windows(base), pointer, combat, read_scalars)
+}
+
+pub(super) fn read_side(
+    memory: &impl Memory,
+    layout: SideLayout,
+    pointer: usize,
+    combat: usize,
+    read_scalars: bool,
+) -> Result<Side, &'static str> {
     let (mut vtable, mut parent, mut positioning, mut anti_air) = ([0; 8], [0; 8], [0; 8], [0; 8]);
     let copied = if read_scalars {
         memory.copy_scattered(
-            [0, COMBAT, POSITIONING, ANTI_AIR]
+            [0, COMBAT, layout.positioning, layout.anti_air]
                 .map(|offset| pointer.checked_add(offset).unwrap_or(0)),
             &mut [&mut vtable, &mut parent, &mut positioning, &mut anti_air],
         )
@@ -63,8 +92,7 @@ pub fn side(
         return Err("naval field unreadable");
     }
     if u64::from_le_bytes(vtable)
-        != engine_sites::at(base, VTABLE_RVA)
-            .ok_or("naval side vtable overflow")? as u64
+        != layout.vtable.ok_or("naval side vtable overflow")? as u64
     {
         return Err("naval side identity or combat back-reference mismatch");
     }
@@ -90,10 +118,14 @@ pub fn side(
 }
 
 pub fn groups(memory: &impl Memory, side: Side) -> Result<Array, &'static str> {
+    read_groups(memory, side, GROUPS)
+}
+
+pub(super) fn read_groups(memory: &impl Memory, side: Side, offset: usize) -> Result<Array, &'static str> {
     Array::read(
         memory,
         side.pointer
-            .checked_add(GROUPS)
+            .checked_add(offset)
             .ok_or("naval side address overflow")?,
         8,
     )
@@ -103,6 +135,17 @@ pub fn groups(memory: &impl Memory, side: Side) -> Result<Array, &'static str> {
 pub fn member(
     memory: &impl Memory,
     base: usize,
+    pointer: usize,
+    group: usize,
+    combat: u64,
+    side: u8,
+) -> Result<Row, &'static str> {
+    read_member(memory, engine_sites::at(base, cfex_member::VTABLE_RVA), pointer, group, combat, side)
+}
+
+pub(super) fn read_member(
+    memory: &impl Memory,
+    expected: Option<usize>,
     pointer: usize,
     group: usize,
     combat: u64,
@@ -135,8 +178,7 @@ pub fn member(
         return Err("naval field unreadable");
     }
     if u64::from_le_bytes(vtable)
-        != engine_sites::at(base, cfex_member::VTABLE_RVA)
-            .ok_or("naval member vtable overflow")? as u64
+        != expected.ok_or("naval member vtable overflow")? as u64
     {
         return Err("naval member identity or group back-reference mismatch");
     }

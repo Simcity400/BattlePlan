@@ -22,6 +22,9 @@
     {"id": "A6", "path": "battleplan.png", "type": "file", "mode": "0644", "from": "icon",
      "size": 258492, "sha256": "951699bea84897eba4b1f47df6495044a5fc4c03b3450c5b3c471fc6a15b1243"},
     {"id": "A7", "path": "usr/share/doc/battleplan/LICENSE", "type": "file", "mode": "0644", "from": "licence"},
-    {"id": "A8", "path": "usr/share/doc/battleplan/THIRD-PARTY-NOTICES.txt", "type": "file", "mode": "0644", "from": "notices"}
+    {"id": "A8", "path": "usr/share/doc/battleplan/THIRD-PARTY-NOTICES.txt", "type": "file", "mode": "0644", "from": "notices"},
+    {"id": "A9", "path": "usr/lib/battleplan/proton/battleplan.exe", "type": "file", "mode": "0644", "from": "battleplan.exe"},
+    {"id": "A10", "path": "usr/lib/battleplan/proton/battleplan-recorder.exe", "type": "file", "mode": "0644", "from": "battleplan-recorder.exe"},
+    {"id": "A11", "path": "usr/lib/battleplan/proton/collector.dll", "type": "file", "mode": "0644", "from": "collector.dll"}
   ]
 }
