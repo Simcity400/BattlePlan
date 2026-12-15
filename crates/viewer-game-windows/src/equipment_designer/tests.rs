@@ -1312,6 +1312,9 @@ fn a_missing_or_refused_icon_hides_the_template_art_and_gives_no_hover() {
 
 #[test]
 fn stat_rows_follow_the_declared_grid_show_a_missing_key_by_name_and_refuse_a_renamed_value() {
+    let db = test_database();
+    let definition = VariantDefinitionRow::default();
+    let data = extract_design_data(inputs(DesignerKind::Upgrade(UpgradeDomain::Land), db.named("light_tank_chassis_1").unwrap(), &db, &definition));
     content_reader_script::test_game::enter();
     let gui = native::read_at(
         br#"guiTypes = {
@@ -1362,6 +1365,7 @@ fn stat_rows_follow_the_declared_grid_show_a_missing_key_by_name_and_refuse_a_re
         grid,
         gui.template("stat_entry").unwrap(),
         StatGridSpec {
+            data: &data,
             stat_window_name: "stat_entry",
             value_child: "value",
             lines: &lines,
@@ -1401,6 +1405,7 @@ fn stat_rows_follow_the_declared_grid_show_a_missing_key_by_name_and_refuse_a_re
         grid,
         gui.template("renamed_entry").unwrap(),
         StatGridSpec {
+            data: &data,
             stat_window_name: "renamed_entry",
             value_child: "value",
             lines: &lines,

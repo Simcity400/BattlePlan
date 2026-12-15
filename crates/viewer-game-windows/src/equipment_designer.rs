@@ -1230,7 +1230,7 @@ fn made(
                     }
                 }
                 let plain = Editing { edit: edit::Edit::default(), ..base.editing.clone() };
-                if apply_edit(&mut base, &plain, &inputs).is_ok()
+                if design_inputs(&base, &plain, &inputs).and_then(|design| apply_edit(&mut base, &plain, &design, &inputs)).is_ok()
                     && let RecordedStats::Available { residuals, .. } = base.stats
                 {
                     data.editing.original = residuals;
