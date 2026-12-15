@@ -396,13 +396,14 @@ impl Builder<'_> {
         if entry.close.is_some() {
             trailing.push(action(Ctl::Close(at), Icon::Close));
         }
+        let actions_width = trailing.len() as f32 * c.lib_add_size;
         if !trailing.is_empty() {
             kids.push(el(Style { margin: push_right(), ..row(0.0) }, Kind::Box, trailing));
         }
         if let Some(upgrade) = entry.upgrade {
             let style = Style {
                 position: Position::Absolute,
-                inset: taffy::Rect { left: length(c.lib_row_pad_left), right: length(c.lib_row_pad_right), top: auto(), bottom: length(self.hairline()) },
+                inset: taffy::Rect { left: length(c.lib_row_pad_left), right: length(c.lib_row_pad_right + actions_width + c.lib_row_gap), top: auto(), bottom: length(self.hairline()) },
                 ..column(0.0)
             };
             let bar = el(Style { size: tall(c.slider_track_height), ..Default::default() }, Kind::Upgrade(upgrade.progress), vec![]);

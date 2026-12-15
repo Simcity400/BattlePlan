@@ -3053,8 +3053,11 @@ pub(crate) mod tests {
             assert_eq!(centre_of(&compact, &name).unwrap(), centre_of(&normal, &name).unwrap(), "progress must not displace {name}");
         }
         assert!(progress.y > centre_of(&compact, &show_campaign("bravo")).unwrap().y);
-        let actions = drive.click(&shown, progress);
-        assert!(actions.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::Show(role))), "clicking the progress bar selects its campaign");
+        let track = drive.frame.laid.as_ref().unwrap().rect_of(crate::frame::Ctl::Upgrade(1)).unwrap();
+        for point in [progress, egui::pos2(track.x1 - 1.0, progress.y)] {
+            let actions = drive.click(&shown, point);
+            assert!(actions.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::Show(role))), "clicking the progress bar selects its campaign: {actions:?}");
+        }
         assert!(!has(&compact, "Upgrading save format · alpha"));
         drive.click(&shown, centre_of(&compact, LIBRARY).unwrap());
         drive.search = "alpha".into();
