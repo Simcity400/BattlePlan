@@ -957,7 +957,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let whole_fits = |m: &TableModel, body: Rect| {
         let base = row_height(m, &state.choices, st);
         let rows: f32 = (0..m.len()).map(|r| if m.rows.info(r).parent.is_some() { st.child_row_height } else { base }).sum();
-        state.choices.opened && st.column_head_height.max(st.subject_head_height) + rows <= body.height()
+        let head = if m.spec().looks.iter().any(|look| look.subject.is_some()) { st.subject_head_height } else { st.column_head_height };
+        state.choices.opened && head + rows <= body.height()
     };
     let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>, every: bool| -> BTreeMap<RowKey, bool> {
         let adds = families.adding(m);

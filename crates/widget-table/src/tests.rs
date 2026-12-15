@@ -2081,8 +2081,9 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     let (s, _) = TableFamily::reduce(&same, &pane.layout, &s, &Input::Release { at, over: over(), button: Button::Primary }, &cx);
     assert_eq!(rows(&draw(&kit, &same, None, &s, body(700.0, 200.0))), 1, "one click on its chevron closes a group the pane opened");
     let st = &kit.styles.table;
-    let exact = st.column_head_height.max(st.subject_head_height) + st.row_height.get(scene_style::Density::Normal) + st.child_row_height;
-    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, exact - 1.0))), 1, "the fit counts the head and the child's own row height, so a pane a point short keeps the group shut");
+    let exact = st.column_head_height + st.row_height.get(scene_style::Density::Normal) + st.child_row_height;
+    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, exact))), 2, "the fit counts the head the table draws and the child's own row height, so a pane exactly that tall opens the group");
+    assert_eq!(rows(&draw(&kit, &same, None, &opened, body(700.0, exact - 1.0))), 1, "and a pane a point short keeps it shut");
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Equipment").id();
     let width = t.figure("width", "Needed", Format::Integer).id();
