@@ -35,6 +35,10 @@ impl Family for Flow {
         marks::marks(model, layout, state, cx, out);
     }
 
+    fn says_nothing(_: &FlowModel, layout: &FlowLayout) -> bool {
+        layout.fixed.none.is_some()
+    }
+
     fn natural(_: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<widget_core::natural::Natural> {
         layout.fixed.none.is_none().then_some(widget_core::natural::Natural::chart(layout.max_aspect))
     }

@@ -1066,6 +1066,10 @@ where
         self.panel.set_plate(plate);
     }
 
+    fn says_nothing(&self) -> bool {
+        self.panel.says_nothing()
+    }
+
     fn rows_in(&self) -> Option<u32> {
         self.panel.rows_in()
     }

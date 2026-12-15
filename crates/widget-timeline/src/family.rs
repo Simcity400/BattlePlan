@@ -118,6 +118,10 @@ impl Family for Timeline {
         TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref(), layout.room), flipped, legend_open: state.legend_open }
     }
 
+    fn says_nothing(_: &TimelineModel, layout: &TimelineLayout) -> bool {
+        layout.empty.is_some()
+    }
+
     fn natural(_: &TimelineModel, layout: &TimelineLayout, _: &TimelineState) -> Option<widget_core::natural::Natural> {
         layout.empty.is_none().then_some(layout.natural)
     }

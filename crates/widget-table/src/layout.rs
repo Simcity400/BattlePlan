@@ -191,11 +191,13 @@ impl TableState {
     }
 
     pub fn saved(&self) -> crate::choices::Saved {
-        crate::choices::Saved { choices: self.choices.clone(), sort: self.sort.clone() }
+        let choices = if self.choices.opened { Arc::new(crate::choices::Choices { opened: false, ..(*self.choices).clone() }) } else { self.choices.clone() };
+        crate::choices::Saved { choices, sort: self.sort.clone() }
     }
 
     pub fn with_saved(&self, saved: &crate::choices::Saved) -> TableState {
-        TableState { choices: saved.choices.clone(), sort: saved.sort.clone(), resizing: None, ..self.clone() }
+        let choices = if self.choices.opened == saved.choices.opened { saved.choices.clone() } else { Arc::new(crate::choices::Choices { opened: self.choices.opened, ..(*saved.choices).clone() }) };
+        TableState { choices, sort: saved.sort.clone(), resizing: None, ..self.clone() }
     }
 }
 
@@ -585,7 +587,7 @@ pub struct TableLayout {
     pub stacked: bool,
     pub top: Option<u32>,
     pub chosen: Option<u32>,
-    pub page: bool,
+    pub opened: Option<Arc<BTreeMap<RowKey, bool>>>,
 }
 
 impl Placed {
@@ -607,10 +609,9 @@ impl Placed {
 impl TableLayout {
     pub fn is_open(&self, model: &TableModel, row: usize, open: &BTreeMap<RowKey, bool>) -> bool {
         let info = model.rows.info(row);
-        match self.page {
-            true => info.branch && open.get(model.rows.key(row)).copied().unwrap_or(true),
-            false => order::is_open(&model.rows, row, open),
-        }
+        let key = model.rows.key(row);
+        let fallback = || self.opened.as_ref().map_or(info.open, |opened| opened.get(key).copied().unwrap_or(info.open));
+        info.branch && open.get(key).copied().unwrap_or_else(fallback)
     }
 
     pub fn titled(&self) -> f32 {
@@ -953,13 +954,20 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let page_of = |body: Rect| widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
     let page = page_of(body);
     let families = Families::of(model);
-    let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>| -> BTreeMap<RowKey, bool> {
+    let whole_fits = |m: &TableModel, body: Rect| {
+        let base = row_height(m, &state.choices, st);
+        let rows: f32 = (0..m.len()).map(|r| if m.rows.info(r).parent.is_some() { st.child_row_height } else { base }).sum();
+        let head = if m.spec().looks.iter().any(|look| look.subject.is_some()) { st.subject_head_height } else { st.column_head_height };
+        state.choices.opened && head + rows <= body.height()
+    };
+    let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>, every: bool| -> BTreeMap<RowKey, bool> {
         let adds = families.adding(m);
         let folds = (0..m.len()).filter(|&r| matches!(m.rows.info(r).fold, Some(widget_models::table::Fold::More(_)))).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(false)));
-        (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(adds[r]))).chain(folds).collect()
+        (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(every || adds[r]))).chain(folds).collect()
     };
-    let opened_now = page.then(|| opened(model, &families, &state.open));
-    let opened_before = before.as_ref().filter(|b| page_of(b.body)).map(|b| opened(b.model, &Families::of(b.model), &b.state.open));
+    let defaults = (page || state.choices.opened).then(|| Arc::new(opened(model, &families, &BTreeMap::new(), whole_fits(model, body))));
+    let opened_now = defaults.as_ref().map(|defaults| defaults.iter().map(|(key, &open)| (key.clone(), state.open.get(key).copied().unwrap_or(open))).collect::<BTreeMap<RowKey, bool>>());
+    let opened_before = before.as_ref().filter(|b| page_of(b.body) || b.state.choices.opened).map(|b| opened(b.model, &Families::of(b.model), &b.state.open, whole_fits(b.model, b.body)));
     let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { opened_now.as_ref().unwrap_or(&state.open) };
     let order = match (&before, old.as_mut()) {
         (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), expanded, b.model, if feed.is_some() { &shut } else { opened_before.as_ref().unwrap_or(&b.state.open) }, std::mem::take(&mut o.order)),
@@ -1096,7 +1104,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let every = (grows && panes.first().is_some_and(|p| p.ghost.is_some())).then(|| tall + ranked.saturating_sub(top_n.unwrap_or(0)) as f32 * base);
     let grows = every.is_some();
     let frame = &cx.styles.frame;
-    let rail = if fit.content > fit.room { (frame.rail_gap + frame.rail_width).ceil() } else { 0.0 };
+    let rail = if fit.content >= fit.room + 1.0 { (frame.rail_gap + frame.rail_width).ceil() } else { 0.0 };
     let viewport = (viewport - rail).max(1.0);
     let whole = |geo: &Geometry| geo.extent() <= viewport + geo.count as f32 * frame.row_tighten;
     if let (Some(n), [pane]) = (top_n, panes.as_slice())
@@ -1164,7 +1172,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
         None => Natural::size((fit.natural + cue_room(model, &fitted, cx)) * pane_count as f32 + gutter * (pane_count - 1) as f32, tall + rail).growing(grows).every(every.map(|every| every + rail)),
     };
-    let max_scroll_x = (fit.content - fit.room).max(0.0);
+    let max_scroll_x = Some(fit.content - fit.room).filter(|over| *over >= 1.0).unwrap_or(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
     let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == notice.as_ref().map(|n| &n.2));
@@ -1386,7 +1394,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         stacked,
         top: top_n,
         chosen,
-        page,
+        opened: defaults,
     }
 }
 

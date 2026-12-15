@@ -171,6 +171,10 @@ pub trait Hosted: Send {
 
     fn set_plate(&mut self, _plate: Option<widget_core::natural::Plate>) {}
 
+    fn says_nothing(&self) -> bool {
+        false
+    }
+
     fn rows_in(&self) -> Option<u32> {
         None
     }
