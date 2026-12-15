@@ -2341,7 +2341,7 @@ fn a_seam_an_hour_and_a_second_seam_keep_the_scene_a_full_rebuild_draws() {
 }
 
 #[test]
-fn a_kept_panel_comes_to_rest_at_its_end_labels() {
+fn a_kept_panel_comes_to_rest_in_one_settle() {
     let keys = |n: usize| (0..n).map(|i| format!("L{i}")).collect::<Vec<_>>();
     let script = Script { form: 0, step: false, days: None, keys: keys(3), born: 3, readings: vec![(H1936, "L1".into(), Value::Zero)], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 34, origin: H1936, legend: None, end_labels: true };
     let edits = [(Edit::Seam(vec![Some(G::V(2454)), None, Some(G::V(1103)), None]), Vec::new()), (Edit::Late(None), Vec::new()), (Edit::Theme, Vec::new()), (Edit::Step(1, vec![Some(G::Missing), Some(G::Missing), None, None]), Vec::new())];
@@ -2363,6 +2363,17 @@ fn a_kept_panel_comes_to_rest_at_its_end_labels() {
     ];
     let result = kept_case(script, &edits, false, (200.0, 159.000_34), 716_475_317_841_979_413);
     assert!(result.is_ok(), "after a resize, one settle brings the end labels to rest: {result:?}");
+    let script = Script { form: 1, step: false, days: None, keys: keys(1), born: 1, readings: vec![(H1936 + 1, "L0".into(), known(1))], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 194, origin: H1936, legend: None, end_labels: true };
+    let edits = [
+        (Edit::Seam(vec![None; 4]), Vec::new()),
+        (Edit::Late(Some(G::V(-2))), Vec::new()),
+        (none(), Vec::new()),
+        (none(), Vec::new()),
+        (none(), Vec::new()),
+        (Edit::Branch(1), vec![PokeSpec::Wheel(0.336_707_4, 0.674_269_3, true)]),
+    ];
+    let result = kept_case(script, &edits, false, (200.0, 163.709_5), 12_659_325_949_972_192_518);
+    assert!(result.is_ok(), "a branch that moves the zoom window settles once, though the window it lands on leaves room only for a readout: {result:?}");
 }
 
 #[test]
