@@ -101,7 +101,7 @@ pub fn session_target_at(
     recorded: bool,
 ) -> Result<(PathBuf, bool), String> {
     let settings = RecorderSettings::load_from(settings_path)
-        .map_err(|error| format!("Recorder settings couldn’t be read: {error}"))?;
+        .map_err(|error| format!("BattlePlan Recorder settings couldn’t be read: {error}"))?;
     let current = current_folder(&settings, root, campaign);
     if settings.campaigns.get(campaign).map(|choice| choice.next) != Some(NextLoad::NewFile)
         && !map_mode(&current, campaign)
@@ -126,7 +126,7 @@ pub fn session_target_at(
         (folder, new_file)
     })
     .map(|applied| applied.logged("The recording’s folder choice").result)
-    .map_err(|error| format!("Recorder settings couldn’t be saved: {error}"))
+    .map_err(|error| format!("BattlePlan Recorder settings couldn’t be saved: {error}"))
 }
 
 pub fn session_target(root: &Path, campaign: &str) -> Result<(PathBuf, bool), String> {

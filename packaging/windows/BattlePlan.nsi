@@ -32,12 +32,13 @@ SetCompressor zlib
 !include "x64.nsh"
 
 !define BP_PRODUCT_NAME "BattlePlan"
+!define BP_RECORDER_PRODUCT_NAME "BattlePlan Recorder"
 !define BP_PUBLISHER "BattlePlan"
 !define BP_DESCRIPTION "Campaign replays and analytics"
 !define BP_APP_NAME "BattlePlan (${BP_CHANNEL_LABEL})"
 !define BP_OTHER_APP_NAME "BattlePlan (${BP_OTHER_CHANNEL_LABEL})"
-!define BP_RECORDER_NAME "BattlePlan Recorder (${BP_CHANNEL_LABEL})"
-!define BP_OTHER_RECORDER_NAME "BattlePlan Recorder (${BP_OTHER_CHANNEL_LABEL})"
+!define BP_RECORDER_NAME "${BP_RECORDER_PRODUCT_NAME} (${BP_CHANNEL_LABEL})"
+!define BP_OTHER_RECORDER_NAME "${BP_RECORDER_PRODUCT_NAME} (${BP_OTHER_CHANNEL_LABEL})"
 !define BP_APP_EXE "battleplan.exe"
 !define BP_RECORDER_EXE "battleplan-recorder.exe"
 !define BP_CLI_EXE "battleplan-cli.exe"
@@ -393,19 +394,19 @@ Function BpWelcomeShow
   !insertmacro BP_SETUP_PAGE "Install BattlePlan"
 
   !insertmacro BP_LABEL 18 11 286 15 "Shortcuts" $BpSmallFont 626877 "${MUI_BGCOLOR}"
-  !insertmacro BP_LABEL 18 32 100 17 "BattlePlan" $BpLabelFont "${BP_INK}" "${MUI_BGCOLOR}"
-  !insertmacro BP_CHOICE 126 30 90 "Start menu" $BpMenuAppBox $BpMenuApp
-  !insertmacro BP_CHOICE 228 30 80 "Desktop" $BpDesktopAppBox $BpDesktopApp
-  !insertmacro BP_LABEL 18 58 100 17 "Recorder" $BpLabelFont "${BP_INK}" "${MUI_BGCOLOR}"
-  !insertmacro BP_CHOICE 126 56 90 "Start menu" $BpMenuRecorderBox $BpMenuRecorder
-  !insertmacro BP_CHOICE 228 56 80 "Desktop" $BpDesktopRecorderBox $BpDesktopRecorder
+  !insertmacro BP_LABEL 18 32 120 17 "${BP_PRODUCT_NAME}" $BpLabelFont "${BP_INK}" "${MUI_BGCOLOR}"
+  !insertmacro BP_CHOICE 146 30 78 "Start menu" $BpMenuAppBox $BpMenuApp
+  !insertmacro BP_CHOICE 236 30 72 "Desktop" $BpDesktopAppBox $BpDesktopApp
+  !insertmacro BP_LABEL 18 58 120 17 "${BP_RECORDER_PRODUCT_NAME}" $BpLabelFont "${BP_INK}" "${MUI_BGCOLOR}"
+  !insertmacro BP_CHOICE 146 56 78 "Start menu" $BpMenuRecorderBox $BpMenuRecorder
+  !insertmacro BP_CHOICE 236 56 72 "Desktop" $BpDesktopRecorderBox $BpDesktopRecorder
   !insertmacro BP_LABEL 18 87 290 1 "" $BpBodyFont E8EAF0 E8EAF0
   ReadRegStr $0 HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
   StrCpy $BpStartRecorder 0
   ${If} $0 != ""
     StrCpy $BpStartRecorder 1
   ${EndIf}
-  !insertmacro BP_CHOICE 18 103 292 "Start Recorder at Windows sign-in" $BpStartCheckbox $BpStartRecorder
+  !insertmacro BP_CHOICE 18 103 292 "Start ${BP_RECORDER_PRODUCT_NAME} at Windows sign-in" $BpStartCheckbox $BpStartRecorder
   nsDialogs::Show
 FunctionEnd
 
@@ -573,7 +574,7 @@ Section "Uninstall"
   !insertmacro BP_HOOK_PREUNINSTALL
 
   Call un.BpCleanData
-  DetailPrint "Removing BattlePlan and Recorder"
+  DetailPrint "Removing ${BP_PRODUCT_NAME} and ${BP_RECORDER_PRODUCT_NAME}"
   SetOutPath "$PLUGINSDIR"
   ClearErrors
   Delete "$INSTDIR\${BP_APP_EXE}"
