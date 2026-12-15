@@ -607,6 +607,7 @@ fn equipment_produced_lines_hover_gives_each_design_s_amount_under_its_country()
     let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
     let mut types = Table::new([TYPE_KEY_COLUMN, dataset::categories::CATEGORY_KEY.key].iter().map(|k| Column::new(*k, *k)).collect());
     types.push(RowKey::new("t#41"), vec![text("zeqq_carbine"), text("interface_category_land")]).unwrap();
+    types.push(RowKey::new("t#43"), vec![text("zeqq_hull"), text("interface_category_capital_ships")]).unwrap();
     let models = models_table(
         &[("KQA#0", 1 | 2)],
         &[
@@ -629,6 +630,11 @@ fn equipment_produced_lines_hover_gives_each_design_s_amount_under_its_country()
     let line = chart.keys().next().expect("KQA's carbine line").clone();
     let labels: Vec<String> = chart.fact_at(line.as_str(), 3).into_iter().map(|(spec, _)| spec.label.to_string()).collect();
     assert_eq!(labels, ["Zq-3", "Zq-5"], "choosing the type in the picker draws that type's lines with their designs, as drilling into it does");
+    for chosen in ["44", "43"] {
+        let stale = lines.options([("count".to_owned(), O::Choice(Arc::from("ic"))), ("type".to_owned(), O::Row(Some(Arc::from(chosen))))]).unwrap();
+        let drawn = (stepping.project)(&stale, &sl, &beside, 3);
+        assert!(matches!(drawn, Err(views::Blocked::Choose(_))), "a chosen type the recording has not produced yet (44), or a ship type in Equipment Produced (43), asks for a type again, never drawing the factory total in its place: {chosen}");
+    }
 
     let mut r = dataset::chart_read::read(&mut src, None, 0, 1, 0).unwrap();
     let gained = |gains: Vec<dataset::chart_read::Gain>| -> Vec<(i32, views::Gain)> {

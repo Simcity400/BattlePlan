@@ -605,11 +605,14 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>, hour: i32) -> Re
     };
     let path = options.drill().map(|d| d.path.as_slice()).unwrap_or_default();
     let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());
-    let picked = options
-        .row("type")
-        .filter(|_| !units && options.toggle_or(w.purpose.name, true))
-        .filter(|chosen| token_lookup(types_state(beside))(chosen).is_some_and(|(_, of)| of.is_none_or(|of| of.factory() == w.factory)))
-        .and_then(|chosen| chosen.parse().ok());
+    let typed = if w.factory == Factory::Dockyards { &SHIP_TYPE_CHOICES } else { &TYPE_CHOICES };
+    let picked: Option<u32> = match options.row("type").filter(|_| path.is_empty() && !units && options.toggle_or(w.purpose.name, true)) {
+        None => None,
+        Some(chosen) => match token_lookup(types_state(beside))(chosen).filter(|(_, of)| of.is_none_or(|of| of.factory() == w.factory)).and_then(|_| chosen.parse().ok()) {
+            Some(token) => Some(token),
+            None => return Err(Blocked::Choose(Ask::titled(w.one_type).offering(Action::Choose(typed.choose)))),
+        },
+    };
     let token = match path.last().map(|id| &**id) {
         None if picked.is_some() => picked,
         None if root_total(w, options).is_some() => root_total(w, options),
@@ -631,10 +634,7 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>, hour: i32) -> Re
         _ if units => return counted(w.one_type, Some(w.apart)),
         _ => match (category, options.row("type")) {
             (Some(category), Some(chosen)) if token_lookup(types_state(beside))(chosen).is_some_and(|(_, of)| of.is_none_or(|of| of == category)) => chosen.parse().ok(),
-            _ => {
-                let typed = if w.factory == Factory::Dockyards { &SHIP_TYPE_CHOICES } else { &TYPE_CHOICES };
-                return Err(Blocked::Choose(Ask::titled(w.one_type).offering(Action::Choose(typed.choose))));
-            }
+            _ => return Err(Blocked::Choose(Ask::titled(w.one_type).offering(Action::Choose(typed.choose)))),
         },
     };
     let label = options.drill().and_then(|d| d.label.clone()).map_or_else(String::new, |l| l.to_string());
