@@ -12,6 +12,7 @@ pub const DECIMALS: u8 = 5;
 pub const HOURS_A_DAY: i128 = 24;
 pub const REQUESTED: &str = "requested";
 pub const RECEIVED: &str = "received";
+pub const PRIORITY: &str = "priority";
 pub const BRANCH_LABELS: [&str; 3] = ["TOPBAR_ARMY", "TOPBAR_AIR", "TOPBAR_NAVY"];
 pub const BEYOND: &str = "The game's fuel panel names only three fuel consumers, and this is not one of them";
 pub const UNREAD: &str = "The fuel this branch requested or received was not recorded at this hour";
@@ -20,7 +21,7 @@ const UNHELD: &str = "Some fuel consumers are left out because their country is 
 
 pub static FUEL_CONSUMERS: Descriptor = Descriptor {
     name: "economy.fuel-consumers",
-    version: 1,
+    version: 2,
     title: "Fuel requested and received by branch",
     shape: Shape::Table,
     key: "branch#<index> for a branch's name row (the fuel panel's three and any further consumer index recorded), or <slot>/<index> for one country slot's consumer of that branch",
@@ -30,6 +31,7 @@ pub static FUEL_CONSUMERS: Descriptor = Descriptor {
         ColumnSpec::new(ART.key, CellKind::Art, "Empty: the branch insignia comes from an interface window the recording does not describe").label("Icon"),
         ColumnSpec::new(REQUESTED, CellKind::Value, "Fuel the branch requested a day, as the game's fuel panel shows it: the hourly request (recorded in hundred-thousandths) times 24; empty on a branch row").label("Requested").unit("Fuel Per Day").decimals(DECIMALS),
         ColumnSpec::new(RECEIVED, CellKind::Value, "Fuel the branch received a day, as the game's fuel panel shows it: the hourly receipt (recorded in hundred-thousandths) times 24; empty on a branch row").label("Received").unit("Fuel Per Day").decimals(DECIMALS),
+        ColumnSpec::new(PRIORITY, CellKind::Value, "The consumer's fuel priority as the game holds it (CountryFuelConsumers.priority); empty on a branch row").label("Priority"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -37,7 +39,8 @@ pub static FUEL_CONSUMERS: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while who holds each tag or CountryFuelConsumers is not complete; a branch the recording's localisation does not name keeps its reason; a consumer of a country no tag holds is left out and counted",
 };
 
-const INPUTS: [Input; 3] = [HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CountryFuelConsumers, columns: &["requested_raw", "received_raw"], keyed: false }];
+const FIELDS: [&str; 3] = ["requested_raw", "received_raw", "priority"];
+const INPUTS: [Input; 3] = [HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CountryFuelConsumers, columns: &FIELDS, keyed: false }];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &FUEL_CONSUMERS,
@@ -70,7 +73,7 @@ fn amount(raw: Option<i64>) -> Cell {
 pub struct FuelConsumers {
     shown: Shown<u64>,
     names: Arc<Names>,
-    columns: [usize; 2],
+    columns: [usize; 3],
     seen: u64,
     refused: Option<String>,
 }
@@ -78,11 +81,19 @@ pub struct FuelConsumers {
 impl FuelConsumers {
     pub fn new(facts: &Facts) -> Self {
         let figure = Format::Number(NumberFormat::new(2));
-        let columns = FUEL_CONSUMERS.columns.iter().map(|c| if c.kind == CellKind::Value { Column::new(c.key, c.label).format(figure.clone()) } else { Column::new(c.key, c.label) }).collect();
+        let columns = FUEL_CONSUMERS
+            .columns
+            .iter()
+            .map(|c| match c.key {
+                PRIORITY => Column::new(c.key, c.label).format(Format::Integer),
+                _ if c.kind == CellKind::Value => Column::new(c.key, c.label).format(figure.clone()),
+                _ => Column::new(c.key, c.label),
+            })
+            .collect();
         Self {
             shown: Shown::new(columns),
             names: Arc::clone(&facts.names),
-            columns: ["requested_raw", "received_raw"].map(|f| fold::column(TableId::CountryFuelConsumers, f)),
+            columns: FIELDS.map(|f| fold::column(TableId::CountryFuelConsumers, f)),
             seen: u64::MAX,
             refused: None,
         }
@@ -138,17 +149,18 @@ impl Fold for FuelConsumers {
                 continue;
             }
             indices.insert(index);
-            let [requested, received] = self.columns.map(|column| consumers.number(column, row));
+            let [requested, received, priority] = self.columns.map(|column| consumers.number(column, row));
+            let priority = priority.map_or(Cell::Empty, |p| Cell::Value(Value::known(Fixed::integer(i128::from(p)))));
             for slot in slots {
                 let id = (u64::from(slot) << 32) | u64::from(index);
                 keys.insert(id, consumer_key(u64::from(slot), index));
-                rows.insert(id, vec![Cell::Empty, Cell::Empty, Cell::Empty, amount(requested), amount(received)]);
+                rows.insert(id, vec![Cell::Empty, Cell::Empty, Cell::Empty, amount(requested), amount(received), priority.clone()]);
             }
         }
         for index in indices {
             let id = branch_id(index);
             keys.insert(id, branch_key(index));
-            rows.insert(id, vec![Cell::Text(self.branch_name(index)), Cell::Paint(Paint::Series(u8::try_from(index % 256).unwrap_or(0))), Cell::Empty, Cell::Empty, Cell::Empty]);
+            rows.insert(id, vec![Cell::Text(self.branch_name(index)), Cell::Paint(Paint::Series(u8::try_from(index % 256).unwrap_or(0))), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty]);
         }
         let gone: Vec<u64> = self.shown.ids().filter(|id| !rows.contains_key(id)).collect();
         for id in gone {

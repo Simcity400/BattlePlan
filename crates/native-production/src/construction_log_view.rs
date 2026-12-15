@@ -4,18 +4,25 @@ use dataset::rows::reason;
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
-use views::{Beside, Family, Options, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Format, TextValue, Value};
-use widget_models::table::{Figure, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::construction_log::{self as log, LOG};
 
 const READS: &[Read] = &[Read { dataset: &LOG, params: &[] }, LABELS];
+pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
+const FACTORIES: &str = "Factories";
+const STARTED: &str = "Started";
+const FINISHED: &str = "Finished";
+const REMOVED: &str = "Removed";
+const LEFT: &str = "Left The Queue";
+const COST_PER_LEVEL: &str = "Cost Per Level";
+const ROUTE_COST: &str = "Route Cost";
 
 pub const EMPTY: &str = "No Matching Construction Projects";
 const NOT_A_FIGURE: &str = "The log holds no figure here";
-const TOO_LARGE: &str = "The recorded count is too large to show";
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::country(&LOG, "country", options, CHOSEN.name)
@@ -25,15 +32,6 @@ fn text(cell: &Cell) -> TextValue {
     match cell {
         Cell::Text(text) => text.clone(),
         _ => TextValue::NotRecorded(reason(NOT_A_FIGURE)),
-    }
-}
-
-fn value(cell: &Cell) -> Value {
-    match cell {
-        Cell::Int(n) => widget_data::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
-        Cell::Value(value) => value.clone(),
-        Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
-        _ => Value::NotApplicable(reason(NOT_A_FIGURE)),
     }
 }
 
@@ -57,6 +55,55 @@ fn owner(labels: &Labels, cell: &Cell) -> Vec<Who> {
     }
 }
 
+fn factories(cells: &[Cell]) -> TextValue {
+    match (&cells[log::FACTORIES], &cells[log::MOST_FACTORIES]) {
+        (Cell::Int(count), Cell::Int(most)) => TextValue::from_option(Some(&format!("{count} / {most}")), reason(NOT_A_FIGURE)),
+        (Cell::Int(count), _) => TextValue::from_option(Some(&count.to_string()), reason(NOT_A_FIGURE)),
+        (Cell::Value(Value::NotApplicable(why)), _) => TextValue::NotApplicable(why.clone()),
+        (Cell::Value(Value::NotRecorded(why)), _) => TextValue::NotRecorded(why.clone()),
+        _ => TextValue::NotRecorded(reason(NOT_A_FIGURE)),
+    }
+}
+
+fn hour_value(cell: &Cell) -> Option<Value> {
+    match cell {
+        Cell::Int(hour) => widget_data::Fixed::from_i64(*hour, 0).ok().map(Value::known),
+        _ => None,
+    }
+}
+
+fn tips(cells: &[Cell]) -> Vec<TipLine> {
+    let mut tips = Vec::new();
+    if let Cell::Int(_) = cells[log::FACTORIES] {
+        tips.push(TipLine::text(FACTORIES, factories(cells)));
+    }
+    if let Some(started) = hour_value(&cells[log::DATE]) {
+        tips.push(TipLine::value(STARTED, started, Format::Date));
+    }
+    if let Some(ended) = hour_value(&cells[log::ENDED]) {
+        let label = match text(&cells[log::STATUS]).text().map(|t| t.as_str()) {
+            Some(log::REMOVED) => REMOVED,
+            Some(log::LEFT) => LEFT,
+            _ => FINISHED,
+        };
+        tips.push(TipLine::value(label, ended, Format::Date));
+    }
+    let railway = matches!(cells[log::RAILWAY], Cell::Int(1));
+    let amounts = [(if railway { ROUTE_COST } else { COST_PER_LEVEL }, log::COST), (log::LOG.columns[log::CONSTRUCTION_OUTPUT].label, log::CONSTRUCTION_OUTPUT), (log::LOG.columns[log::REPAIR_OUTPUT].label, log::REPAIR_OUTPUT)];
+    for (label, at) in amounts {
+        if let Cell::Value(amount @ (Value::Known(_) | Value::Zero | Value::Partial { .. })) = &cells[at] {
+            tips.push(TipLine::value(label, amount.clone(), Format::Integer));
+        }
+    }
+    if let Cell::Text(levels @ TextValue::Known(_)) = &cells[log::RAILWAY_LEVELS] {
+        tips.push(TipLine::text(log::LOG.columns[log::RAILWAY_LEVELS].label, levels.clone()));
+    }
+    if let Some(provinces) = hour_value(&cells[log::ROUTE_PROVINCES]) {
+        tips.push(TipLine::value(log::LOG.columns[log::ROUTE_PROVINCES].label, provinces, Format::Integer));
+    }
+    tips
+}
+
 fn status(cell: &Cell) -> (Status, bool) {
     let word = text(cell);
     let (mark, tone, muted) = match word.text().map(|t| t.as_str()) {
@@ -71,6 +118,7 @@ fn status(cell: &Cell) -> (Status, bool) {
 
 pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
+    let artwork = options.toggle(ARTWORK.name);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").keep().id();
     let building = t.who("building", "Building").keep().id();
@@ -79,7 +127,7 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     let state = t.status("status", "Status").keep().id();
     let place = t.text("place", "Place").id();
     let levels = t.text("levels", "Levels").id();
-    let factories = t.figure("factories", "Factories", Format::Integer).id();
+    let factory_col = t.text("factories", FACTORIES).inapplicable("").id();
     t.title(LOG.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
@@ -90,7 +138,7 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
             _ => o.born,
         };
         let item = match &cells[log::ART] {
-            Cell::Art(art) => Who::new(text(&cells[log::BUILDING])).art(art.clone()),
+            Cell::Art(art) if artwork => Who::new(text(&cells[log::BUILDING])).art(art.clone()),
             _ => Who::new(text(&cells[log::BUILDING])),
         };
         let (word, muted) = status(&cells[log::STATUS]);
@@ -102,8 +150,9 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
             .flags(country, owner(&labels, &cells[log::COUNTRY]))
             .text(place, text(&cells[log::PLACE]))
             .text(levels, text(&cells[log::LEVELS]))
-            .figure(factories, Figure::of(value(&cells[log::FACTORIES])))
-            .status(state, word);
+            .text(factory_col, factories(cells))
+            .status(state, word)
+            .tips(tips(cells));
         if muted {
             r.muted();
         }
@@ -125,7 +174,7 @@ pub static CONSTRUCTION_LOG: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN],
+    options: &[CHOSEN, ARTWORK],
     choose: None,
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: construction_table, filter })),
 };

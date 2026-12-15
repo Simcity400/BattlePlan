@@ -6,7 +6,7 @@ use crate::{
     crailway_production_line,
 };
 use engine_native::{cprovince::buildings as cbuilding_status, cgame_state};
-use engine_native_parts::cproduction_line;
+use engine_native_parts::{cbuilding, cproduction_line};
 use engine_sites::Rva;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,7 +130,7 @@ pub fn events_per_pass(
             let vtable = read::<u64>(memory, pointer)
                 .ok_or("construction output sizing line vtable unreadable")?;
             let demand = if vtable == building {
-                3
+                5
             } else if vtable == railway {
                 let edges = (crailway_production_line::route(memory, pointer)?.count as usize)
                     .saturating_sub(1);
@@ -271,6 +271,90 @@ pub fn completion(
         hour,
         cancelled: railway && bytes[crailway_production_line::COMPLETION_FLAG] != 0,
     })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdvanceLevels {
+    pub line: u64,
+    pub amount: i32,
+    pub repair_levels: i32,
+    pub level: i16,
+    pub healthy_level: i16,
+}
+
+fn line_building(memory: &impl Memory, base: usize, line: usize) -> Result<([u8; REPAIR_LEVELS + 4], usize), &'static str> {
+    let mut bytes = [0; REPAIR_LEVELS + 4];
+    if line == 0 || !memory.copy(line, &mut bytes) {
+        return Err("construction advance line unreadable");
+    }
+    let word = |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+    if engine_sites::at(base, LINE_VTABLES[0]) != Some(word(0) as usize) {
+        return Err("construction advance line vtable unsupported");
+    }
+    let building = usize::try_from(word(cbuilding_production_line::BUILDING))
+        .ok()
+        .filter(|&building| building != 0)
+        .ok_or("construction advance building is null")?;
+    Ok((bytes, building))
+}
+
+pub fn advance_levels(
+    memory: &impl Memory,
+    base: usize,
+    line: usize,
+) -> Result<AdvanceLevels, &'static str> {
+    let (bytes, building) = line_building(memory, base, line)?;
+    let mut held = [0; cbuilding::HEALTHY_LEVEL + 2];
+    if !memory.copy(building, &mut held) {
+        return Err("construction advance building unreadable");
+    }
+    if engine_sites::at(base, cbuilding::VTABLE_RVA)
+        != Some(u64::from_le_bytes(held[..8].try_into().unwrap()) as usize)
+    {
+        return Err("construction advance building vtable unsupported");
+    }
+    let int = |offset: usize| i32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    let short = |offset: usize| i16::from_le_bytes([held[offset], held[offset + 1]]);
+    Ok(AdvanceLevels {
+        line: u64::from_le_bytes(bytes[LINE_HANDLE..LINE_HANDLE + 8].try_into().unwrap()),
+        amount: int(cproduction_line::AMOUNT),
+        repair_levels: int(REPAIR_LEVELS),
+        level: short(cbuilding::LEVEL),
+        healthy_level: short(cbuilding::HEALTHY_LEVEL),
+    })
+}
+
+pub fn linked_partner_amount(
+    memory: &impl Memory,
+    base: usize,
+    line: usize,
+    partner: u64,
+) -> Result<Option<i32>, &'static str> {
+    let (_, building) = line_building(memory, base, line)?;
+    for list in [cbuilding::PRIMARY_CONSTRUCTION_LINES, cbuilding::SECONDARY_CONSTRUCTION_LINES] {
+        let lines = building
+            .checked_add(list)
+            .and_then(|address| Array::read(memory, address, 8))
+            .ok_or("construction advance building line list unreadable")?;
+        for index in 0..lines.count {
+            let held = lines
+                .element(index, 8)
+                .and_then(|address| read::<u64>(memory, address))
+                .and_then(|pointer| usize::try_from(pointer).ok())
+                .filter(|&pointer| pointer != 0)
+                .ok_or("construction advance building line unreadable")?;
+            let mut bytes = [0; cproduction_line::AMOUNT + 4];
+            if !memory.copy(held, &mut bytes) {
+                return Err("construction advance building line unreadable");
+            }
+            if u64::from_le_bytes(bytes[LINE_HANDLE..LINE_HANDLE + 8].try_into().unwrap()) == partner {
+                return Ok(Some(i32::from_le_bytes(
+                    bytes[cproduction_line::AMOUNT..].try_into().unwrap(),
+                )));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub fn linked_completion(

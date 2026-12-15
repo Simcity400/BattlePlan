@@ -12,7 +12,7 @@ use widget_data::{Drillable, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::time_chart::TimeChartModel;
 
 use crate::fuel_branches::{ABSENT, FUEL_BRANCHES, SHARE};
-use crate::fuel_consumers::{FUEL_CONSUMERS, RECEIVED, REQUESTED, consumer_key};
+use crate::fuel_consumers::{FUEL_CONSUMERS, PRIORITY, RECEIVED, REQUESTED, consumer_key};
 use views::common::chosen_slot;
 
 pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
@@ -20,6 +20,7 @@ pub const NONE_REQUESTED: &str = "No fuel requested";
 pub const NO_FUEL_REQUESTED: &str = "No Fuel Requested";
 const EVERY_BRANCH: &str = "Every Branch";
 pub const NEED: &str = "Need";
+const PRIORITY_LABEL: &str = "Priority";
 const NO_NAME: &str = "Branch name not recorded";
 const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
 pub const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel Decimals", kind: OptionKind::decimals(0) };
@@ -43,6 +44,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.fuel-consumers holds no {key} column"));
     let (name, paint, requested, received) = (col(dataset::NAME.key).map_err(views::not_recorded)?, col(dataset::PAINT.key).map_err(views::not_recorded)?, col(REQUESTED).map_err(views::not_recorded)?, col(RECEIVED).map_err(views::not_recorded)?);
+    let priority = t.column(PRIORITY);
     let format = fuel_format(options);
     let mut b = BarsBuilder::race(hour, "Received", format.clone());
     b.unit("Fuel Per Day").axis(AxisChoice::Off).tracks();
@@ -61,19 +63,23 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
             over_time.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&every), title: every, view: Some(Sibling::new(TIME_VIEW.view, &[(COUNTRY.name, tag)])) }));
         }
         let who = Who::new(named, t.cell(at, paint).paint().unwrap_or(Paint::Series(u8::try_from(index % 256).unwrap_or(0))));
-        branches.push((consumer_key(slot, index), who, figure(state, consumer, requested), figure(state, consumer, received)));
+        let ranked = priority.and_then(|at| t.cell(consumer, at).value()).filter(|value| value.measured().is_some()).cloned();
+        branches.push((consumer_key(slot, index), who, figure(state, consumer, requested), figure(state, consumer, received), ranked));
     }
     let zero = |v: &Value| v.exact().is_some_and(|n| n.is_zero());
-    if !branches.is_empty() && branches.iter().all(|(_, _, need, used)| zero(need) && zero(used)) {
+    if !branches.is_empty() && branches.iter().all(|(_, _, need, used, _)| zero(need) && zero(used)) {
         let scope = country.text().map_or_else(|| EVERY_BRANCH.to_owned(), |name| format!("{} \u{b7} {EVERY_BRANCH}", name.as_str()));
         b.empty_because(NO_FUEL_REQUESTED, &scope);
         branches.clear();
         over_time.clear();
     }
     let shown = branches.len();
-    for (key, who, need, used) in branches {
+    for (key, who, need, used, ranked) in branches {
         let readout = Readout { note: Some(need_words(&need, &format)), ..Readout::of(words(&used, &format)) };
-        let bar = b.row(key.as_str(), who, used).readout(readout);
+        let mut bar = b.row(key.as_str(), who, used).readout(readout);
+        if let Some(value) = ranked {
+            bar = bar.fact_value(PRIORITY_LABEL, value, Format::Integer);
+        }
         if need.measured().is_none_or(|need| !need.is_zero()) {
             bar.target(need);
         }
