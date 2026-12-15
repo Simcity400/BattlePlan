@@ -16,6 +16,8 @@ pub struct Edit {
     pub role: Option<u64>,
     #[serde(default, rename = "o", skip_serializing_if = "std::ops::Not::not")]
     pub roles_open: bool,
+    #[serde(default, rename = "h", skip_serializing_if = "Option::is_none")]
+    pub hover: Option<Hover>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -24,6 +26,14 @@ pub struct Pick {
     pub slot: String,
     #[serde(default, rename = "c", skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Hover {
+    #[serde(rename = "s")]
+    pub slot: String,
+    #[serde(default, rename = "m", skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
 }
 
 impl Edit {
@@ -89,6 +99,19 @@ impl Edit {
         }
         Self { fit, pick: None, roles_open: false, ..self.clone() }
     }
+
+    pub fn hovering(&self, slot: &str, module: Option<&str>) -> Self {
+        Self { hover: Some(Hover { slot: slot.to_owned(), module: module.map(str::to_owned) }), ..self.clone() }
+    }
+
+    pub fn without_hover(mut self) -> (Self, Option<Hover>) {
+        let hover = self.hover.take();
+        (self, hover)
+    }
+
+    pub fn previewed(&self, hover: &Hover, recorded: Option<&str>) -> Self {
+        self.fitting(&hover.slot, hover.module.as_deref(), recorded)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,7 +139,7 @@ fn chain_root<'a>(database: &'a Database, module: &'a str) -> &'a str {
 
 pub struct Listing {
     pub entries: Vec<Entry>,
-    pub categories: usize,
+    pub groups: Vec<(String, Vec<String>)>,
 }
 
 pub fn listing(database: &Database, rule: &ModuleSlot, unlocked: &[String], current: Option<&str>, category: Option<&str>) -> Listing {
@@ -152,14 +175,23 @@ pub fn listing(database: &Database, rule: &ModuleSlot, unlocked: &[String], curr
         Some(at) => entries.extend(groups[at].1.iter().map(|module| Entry::Module((*module).to_owned()))),
         None => entries.extend(groups.iter().map(|(name, _)| Entry::Category(name.clone()))),
     }
-    Listing { entries, categories: groups.len() }
+    let groups = groups.into_iter().map(|(name, members)| (name, members.into_iter().map(str::to_owned).collect())).collect();
+    Listing { entries, groups }
 }
 
-pub fn reachable(design: Option<&content_reader_key_names::equipment::UpgradeDesign>, level: u8, researched: &Result<BTreeSet<String>, String>) -> Result<(), String> {
+pub fn every_module(database: &Database, rule: &ModuleSlot) -> Vec<String> {
+    rule.categories
+        .iter()
+        .flat_map(|category| database.all_module_designs().filter(move |(_, design, _)| design.category.eq_ignore_ascii_case(category)).map(|(name, _, _)| String::from_utf8_lossy(name).to_ascii_lowercase()))
+        .collect()
+}
+
+pub fn reachable(design: Option<&content_reader_key_names::equipment::UpgradeDesign>, level: u8, researched: Option<&Result<BTreeSet<String>, String>>) -> Result<(), String> {
     let design = design.ok_or("The upgrade is not in the recorded content")?;
     if design.max_level.is_some_and(|max| level > max) || design.max_level.is_none() {
         return Err(format!("The upgrade goes no higher than level {}", design.max_level.unwrap_or(0)));
     }
+    let Some(researched) = researched else { return Ok(()) };
     for (needed_from, techs) in &design.level_requirements {
         if *needed_from > level {
             continue;
@@ -171,6 +203,100 @@ pub fn reachable(design: Option<&content_reader_key_names::equipment::UpgradeDes
         }
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Validity {
+    Breaks,
+    Fixes,
+}
+
+impl Validity {
+    pub fn frame(self) -> i32 {
+        match self {
+            Self::Breaks => 1,
+            Self::Fixes => 2,
+        }
+    }
+}
+
+pub struct Fitting<'a> {
+    pub database: &'a Database,
+    pub equipment: &'a Equipment,
+    pub slots: Vec<(&'a str, Option<&'a str>)>,
+}
+
+impl Fitting<'_> {
+    fn valid(&self, change: Option<(&str, Option<&str>)>) -> Option<bool> {
+        let defaults = self.database.default_modules(self.equipment).ok()?;
+        let assignments: Vec<content_reader_key_names::equipment::Assignment<'_>> = self
+            .slots
+            .iter()
+            .filter_map(|&(slot, module)| {
+                let module = match change {
+                    Some((changed, to)) if changed == slot => to,
+                    _ => module,
+                };
+                match module {
+                    Some(module) => Some(content_reader_key_names::equipment::Assignment { slot: slot.as_bytes(), module: module.as_bytes(), active: true }),
+                    None => defaults.iter().any(|(held, _)| held.eq_ignore_ascii_case(slot.as_bytes())).then_some(content_reader_key_names::equipment::Assignment { slot: slot.as_bytes(), module: b"", active: false }),
+                }
+            })
+            .collect();
+        self.database.validate_modules(self.equipment, &assignments).ok().map(|validity| validity.failures.is_empty())
+    }
+
+    pub fn validity(&self, slot: &str, module: Option<&str>) -> Option<Validity> {
+        match (self.valid(None)?, self.valid(Some((slot, module)))?) {
+            (true, false) => Some(Validity::Breaks),
+            (false, true) => Some(Validity::Fixes),
+            _ => None,
+        }
+    }
+
+    pub fn fixed_by_any<'m>(&self, slot: &str, mut modules: impl Iterator<Item = &'m str>) -> bool {
+        self.valid(None) == Some(false) && modules.any(|module| self.valid(Some((slot, Some(module)))) == Some(true))
+    }
+}
+
+pub struct RoleIcons {
+    pub weapons: u64,
+    pub base: Option<&'static str>,
+    pub show_base_forbids: bool,
+    pub show_specialised_forbids: bool,
+}
+
+impl RoleIcons {
+    fn icon(&self, mask: u64) -> Option<String> {
+        let name = if mask & self.weapons != 0 {
+            let names = content_reader_script::equipment_stats::category_names(mask).ok()?;
+            names.iter().copied().find(|name| content_reader_script::equipment_stats::category_mask(name) == Some(mask)).or_else(|| names.first().copied())?
+        } else {
+            self.base?
+        };
+        Some(format!("{}{name}_texticon ", viewer_native_gui::native_text::ICON))
+    }
+
+    fn each(&self, mask: u64) -> String {
+        (0..u64::BITS).map(|bit| 1u64 << bit).filter(|bit| mask & bit != 0 && bit & self.weapons != 0).filter_map(|bit| self.icon(bit)).collect()
+    }
+
+    pub fn allowed(&self, module: &content_reader_key_names::equipment::ModuleDesign) -> String {
+        self.each(module.allow_types)
+    }
+
+    pub fn forbidden<'a>(&self, module: &content_reader_key_names::equipment::ModuleDesign, fitted: impl Iterator<Item = &'a content_reader_key_names::equipment::ModuleDesign>) -> String {
+        let mut text = String::new();
+        if self.show_base_forbids {
+            let exact = (module.forbid_exact_types != 0).then_some(module.forbid_exact_types);
+            let by_category = fitted.map(|held| held.forbid_exact_for_category.iter().find(|(category, _)| category.eq_ignore_ascii_case(&module.category)).map_or(0, |(_, mask)| *mask));
+            text.extend(exact.into_iter().chain(by_category).filter(|mask| *mask != 0).filter_map(|mask| self.icon(mask)));
+        }
+        if self.show_specialised_forbids {
+            text.push_str(&self.each(module.forbid_types));
+        }
+        text
+    }
 }
 
 pub fn role_equipment<'a>(database: &'a Database, equipment: &'a Equipment, mask: u64, added: u64) -> Option<&'a Equipment> {
@@ -455,8 +581,72 @@ mod tests {
         assert_eq!(shown.entries, vec![Entry::Remove, Entry::Category("tank_flamethrower".into()), Entry::Category("tank_small_main_armament".into())], "categories in the order the country unlocked them, a module from another slot left out");
         let inside = listing(&database, &rule, &unlocked, None, Some("tank_small_main_armament"));
         assert_eq!(inside.entries, vec![Entry::Module("tank_heavy_machine_gun".into()), Entry::Module("tank_small_cannon".into())], "a chain sorts under its root, and an empty slot has no remove entry");
-        let required = ModuleSlot { required: true, ..rule };
+        let required = ModuleSlot { required: true, ..rule.clone() };
         assert!(!listing(&database, &required, &unlocked, Some("tank_flamethrower"), None).entries.contains(&Entry::Remove), "a required slot cannot be emptied");
+        let every = every_module(&database, &rule);
+        assert_eq!(every, ["tank_heavy_machine_gun", "tank_small_cannon", "tank_flamethrower"], "free choice offers every module the slot's categories admit, in the slot's category order, and none from another slot");
+        let few: Vec<String> = ["tank_flamethrower", "tank_heavy_machine_gun"].map(str::to_owned).to_vec();
+        let armament = |offered: &[String]| listing(&database, &rule, offered, None, Some("tank_small_main_armament")).entries;
+        assert_eq!(armament(few.as_slice()), vec![Entry::Module("tank_heavy_machine_gun".into())], "limited to its unlocks, the country is offered only what it unlocked");
+        assert_eq!(armament(every.as_slice()), vec![Entry::Module("tank_heavy_machine_gun".into()), Entry::Module("tank_small_cannon".into())], "free choice also offers what it has not unlocked, sorted as the game sorts");
+        assert_eq!(listing(&database, &rule, &every, None, None).entries, vec![Entry::Category("tank_small_main_armament".into()), Entry::Category("tank_flamethrower".into())]);
+    }
+
+    #[test]
+    fn an_upgrade_steps_to_its_highest_level_and_only_a_limited_designer_asks_for_its_technologies() {
+        let design = content_reader_key_names::equipment::UpgradeDesign { max_level: Some(3), level_requirements: vec![(2, Ok(vec![b"tank_tech_2".to_vec()])), (3, Err("level 3 needs has_dlc".to_owned()))], ..Default::default() };
+        let researched: Result<BTreeSet<String>, String> = Ok(BTreeSet::from(["tank_tech_1".to_owned()]));
+        assert_eq!(reachable(Some(&design), 1, Some(&researched)), Ok(()));
+        assert_eq!(reachable(Some(&design), 2, Some(&researched)), Err("Level 2 needs the technology tank_tech_2".to_owned()), "limited, a level needs its technology");
+        assert_eq!(reachable(Some(&design), 3, None), Ok(()), "free choice reaches the highest level whatever it needs");
+        assert!(reachable(Some(&design), 4, None).is_err(), "but never past it");
+    }
+
+    #[test]
+    fn a_module_shows_whether_it_breaks_or_fixes_the_design_as_the_games_validation_does() {
+        let (database, _) = content_reader_key_names::equipment::fixture::load(&[
+            ("common/units/equipment/modules/m.txt", "equipment_modules = {
+                basic = { category = turret }
+                advanced = { category = turret allowed_module_categories = { gun_slot = { heavy } } }
+                light = { category = light }
+                heavy = { category = heavy }
+            }"),
+            ("common/units/equipment/h.txt", "equipments = {
+                hull = { is_archetype = yes type = armor module_slots = { turret_slot = { required = yes allowed_module_categories = { turret } } gun_slot = { required = yes allowed_module_categories = { light } } } }
+            }"),
+        ]);
+        let hull = database.named("hull").unwrap();
+        let fitted = |gun: Option<&'static str>| Fitting { database: &database, equipment: hull, slots: vec![("turret_slot", Some("basic")), ("gun_slot", gun)] };
+        let whole = fitted(Some("light"));
+        assert_eq!(whole.validity("gun_slot", Some("heavy")), Some(Validity::Breaks), "a module whose category needs another module breaks a valid design");
+        assert_eq!(whole.validity("gun_slot", None), Some(Validity::Breaks), "so does emptying a required slot");
+        assert_eq!(whole.validity("gun_slot", Some("light")), None);
+        let empty = fitted(None);
+        assert_eq!(empty.validity("gun_slot", Some("light")), Some(Validity::Fixes), "filling the empty required slot fixes the design");
+        assert_eq!(empty.validity("turret_slot", Some("advanced")), None, "a change that leaves it broken shows nothing");
+        assert!(empty.fixed_by_any("gun_slot", ["heavy", "light"].into_iter()), "a category fixes the design when one of its modules does");
+        assert!(!whole.fixed_by_any("gun_slot", ["light"].into_iter()), "and never on a design that is not broken");
+        assert_eq!((Validity::Breaks.frame(), Validity::Fixes.frame()), (1, 2), "the game's frames");
+    }
+
+    #[test]
+    fn a_module_shows_the_roles_it_allows_and_forbids_with_the_games_text_icons() {
+        let (database, _) = content_reader_key_names::equipment::fixture::load(&[(
+            "common/units/equipment/modules/m.txt",
+            "equipment_modules = {
+                cannon = { category = tank_small_main_armament allow_equipment_type = { anti_tank } forbid_equipment_type = { artillery } }
+                flame = { category = tank_flamethrower forbid_equipment_type_exact_match = { armor } }
+                radio = { category = tank_special forbid_equipment_type_exact_match_for_category = { tank_small_main_armament = { anti_tank } } }
+            }",
+        )]);
+        let module = |name: &str| database.module_design(name).unwrap();
+        let icons = RoleIcons { weapons: crate::equipment_designer::roles::special_mask(), base: Some("armor"), show_base_forbids: true, show_specialised_forbids: true };
+        let icon = |name: &str| format!("{}{name}_texticon ", viewer_native_gui::native_text::ICON);
+        assert_eq!(icons.allowed(module("cannon")), icon("anti_tank"));
+        assert_eq!(icons.forbidden(module("cannon"), [module("radio")].into_iter()), format!("{}{}", icon("anti_tank"), icon("artillery")), "a fitted module's exact forbid for the category, then the module's own forbids");
+        assert_eq!(icons.forbidden(module("flame"), std::iter::empty()), icon("armor"), "an exact forbid of the base role shows the base role's icon");
+        let quiet = RoleIcons { show_base_forbids: false, show_specialised_forbids: false, ..icons };
+        assert_eq!(quiet.forbidden(module("cannon"), [module("radio")].into_iter()), "", "the interface defines switch the forbid icons off");
     }
 
     #[test]

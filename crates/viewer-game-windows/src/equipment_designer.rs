@@ -129,6 +129,8 @@ impl DesignerKind {
 #[serde(rename_all = "camelCase")]
 struct Target {
     variant: String,
+    #[serde(default)]
+    unlocked_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,6 +258,8 @@ pub struct SubunitFigures {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatLine {
     pub label_key: &'static str,
+    pub stat: Option<usize>,
+    pub raw: Option<i64>,
     pub value: Option<String>,
     pub detail: Option<String>,
 }
@@ -327,6 +331,7 @@ struct EquipmentDesignData {
     extra_warnings: Vec<String>,
     licensed: bool,
     editing: Editing,
+    compared: Option<Compared>,
 }
 
 fn named_categories(mask: u64) -> String {
@@ -450,57 +455,45 @@ pub fn format_percent_fixed5(raw: i64, decimals: usize) -> String {
     game_model::fixed5::fixed5_percent(raw, i32::try_from(decimals).unwrap_or(i32::MAX), true)
 }
 
-fn recorded_stat(
-    stats: &RecordedStats,
-    lane: usize,
-    format_value: impl FnOnce(i64) -> String,
-) -> (Option<String>, Option<String>) {
-    match stats.lane(lane) {
-        Some(raw) => (Some(format_value(raw)), None),
-        None => (None, Some(stats.missing_reason())),
-    }
+fn lane_line(label_key: &'static str, stats: &RecordedStats, composed: Option<&BTreeMap<usize, i64>>, lane: usize, format_value: impl FnOnce(i64) -> String) -> StatLine {
+    let stat = VariantStatsRow::LANE_STATS.get(lane).map(|&index| index as usize);
+    let raw = stat.and_then(|index| composed?.get(&index).copied()).or_else(|| stats.lane(lane));
+    StatLine { label_key, stat, raw, value: raw.map(format_value), detail: raw.is_none().then(|| stats.missing_reason()) }
 }
 
-fn lane_stat(
-    stats: &RecordedStats,
-    composed: Option<&BTreeMap<usize, i64>>,
-    lane: usize,
-    format_value: impl FnOnce(i64) -> String,
-) -> (Option<String>, Option<String>) {
-    match VariantStatsRow::LANE_STATS.get(lane).and_then(|&index| composed?.get(&(index as usize)).copied()) {
-        Some(raw) => (Some(format_value(raw)), None),
-        None => recorded_stat(stats, lane, format_value),
-    }
+fn residual_stat(stats: &RecordedStats, composed: Option<&BTreeMap<usize, i64>>, label_key: &'static str, keyword: Option<&'static str>, format_value: impl FnOnce(i64) -> String) -> StatLine {
+    let stat = keyword.and_then(|keyword| stat_index(keyword.as_bytes()));
+    let raw = keyword.and_then(|keyword| stat.and_then(|index| composed?.get(&index).copied()).or_else(|| stats.residual(keyword)));
+    StatLine { label_key, stat, raw, value: raw.map(format_value), detail: None }
 }
 
-fn residual_stat(
-    stats: &RecordedStats,
-    composed: Option<&BTreeMap<usize, i64>>,
-    label_key: &'static str,
-    keyword: Option<&'static str>,
-    format_value: impl FnOnce(i64) -> String,
-) -> StatLine {
-    if let Some(kw) = keyword
-        && let Some(raw) = stat_index(kw.as_bytes()).and_then(|index| composed?.get(&index).copied()).or_else(|| stats.residual(kw))
-    {
-        return StatLine {
-            label_key,
-            value: Some(format_value(raw)),
-            detail: None,
-        };
-    }
-    StatLine {
-        label_key,
-        value: None,
-        detail: None,
-    }
+fn figure(label_key: &'static str, keyword: &str, figure: Option<i64>, format_value: impl FnOnce(i64) -> String) -> StatLine {
+    StatLine { label_key, stat: stat_index(keyword.as_bytes()), raw: figure, value: figure.map(format_value), detail: None }
 }
 
-fn figure(label_key: &'static str, figure: Option<i64>, format_value: impl FnOnce(i64) -> String) -> StatLine {
-    StatLine {
-        label_key,
-        value: figure.map(format_value),
-        detail: None,
+const CHANGE_ICONS: [&str; 4] = ["increase_texticon", "decrease_texticon", "increase_reversed_texticon", "decrease_reversed_texticon"];
+
+fn change_icon(positive: bool, change: i64) -> Option<&'static str> {
+    const STILL: u64 = 100;
+    if change.unsigned_abs() <= STILL {
+        return None;
+    }
+    Some(match (positive, change > 0) {
+        (true, true) => CHANGE_ICONS[0],
+        (true, false) => CHANGE_ICONS[1],
+        (false, false) => CHANGE_ICONS[2],
+        (false, true) => CHANGE_ICONS[3],
+    })
+}
+
+fn mark_changes(lines: &mut [StatLine], before: &[StatLine]) {
+    let metadata = stat_metadata();
+    for (line, was) in lines.iter_mut().zip(before) {
+        let (Some(stat), Some(now), Some(then)) = (line.stat, line.raw, was.raw) else { continue };
+        let positive = metadata.get(stat).is_none_or(|&(_, _, positive)| positive);
+        if let (Some(icon), Some(value)) = (change_icon(positive, now.wrapping_sub(then)), line.value.as_mut()) {
+            value.push_str(&format!("{ICON}{icon} "));
+        }
     }
 }
 
@@ -520,275 +513,119 @@ pub fn build_stat_columns(
     let km = |raw: i64| format!("{} km", format_fixed5(raw, 0));
     let kmh = |raw: i64| format!("{} km/h", format_fixed5(raw, 1));
     let kn = |raw: i64| format!("{} kn", format_fixed5(raw, 1));
+    let lane = |label_key: &'static str, at: usize, format_value: &dyn Fn(i64) -> String| lane_line(label_key, stats, composed, at, format_value);
+    let recorded = |label_key: &'static str, at: usize, format_value: &dyn Fn(i64) -> String| lane_line(label_key, stats, None, at, format_value);
     match kind {
-        DesignerKind::Ship => {
-            let (reliability, reliability_detail) =
-                recorded_stat(stats, VariantStatsRow::RELIABILITY, pct1);
-            let (fuel, fuel_detail) =
-                recorded_stat(stats, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
-            StatColumns {
-                base: vec![
-                    residual_stat(stats, composed, "STAT_NAVY_MAXIMUM_SPEED", Some("naval_speed"), kn),
-                    residual_stat(stats, composed, "STAT_NAVY_RANGE", Some("naval_range"), km),
-                    residual_stat(stats, composed, "STAT_COMMON_MAX_ORG", Some("max_organisation"), fixed1),
-                    residual_stat(stats, composed, "STAT_COMMON_MAX_STRENGTH", Some("max_strength"), fixed1),
-                    StatLine {
-                        label_key: "STAT_COMMON_RELIABILITY",
-                        value: reliability,
-                        detail: reliability_detail,
-                    },
-                    residual_stat(stats, composed, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
-                    StatLine {
-                        label_key: "MANPOWER",
-                        value: manpower.map(|value| value.to_string()),
-                        detail: manpower.is_none().then(|| {
-                            design_state_reason
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned())
-                        }),
-                    },
-                ],
-                combat: vec![
-                    residual_stat(stats, composed, "STAT_NAVY_LG_ATTACK", Some("lg_attack"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_LG_ARMOR_PIERCING", Some("lg_armor_piercing"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_HG_ATTACK", Some("hg_attack"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_HG_ARMOR_PIERCING", Some("hg_armor_piercing"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_TORPEDO_ATTACK", Some("torpedo_attack"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_SUB_ATTACK", Some("sub_attack"), fixed1),
-                    residual_stat(stats, composed, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_ANTI_AIR_ATTACK", Some("anti_air_attack"), fixed1),
-                ],
-                misc: vec![
-                    StatLine {
-                        label_key: "STAT_COMMON_FUEL_CONSUMPTION",
-                        value: fuel,
-                        detail: fuel_detail,
-                    },
-                    residual_stat(stats, composed, "STAT_NAVY_SURFACE_VISIBILITY", Some("surface_visibility"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_SUB_VISIBILITY", Some("sub_visibility"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
-                    residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
-                    residual_stat(stats, composed, "STAT_NAVY_WEATHER_PENALTY", Some("weather_penalty"), pct1),
-                    residual_stat(stats, composed, "STAT_NAVY_HIT_PROFILE", None, fixed1),
-                ],
-            }
-        }
-        DesignerKind::Tank => {
-            let (speed, speed_detail) =
-                lane_stat(stats, composed, VariantStatsRow::MAXIMUM_SPEED, kmh);
-            let (reliability, reliability_detail) =
-                lane_stat(stats, composed, VariantStatsRow::RELIABILITY, pct1);
-            let (air_attack, air_attack_detail) =
-                lane_stat(stats, composed, VariantStatsRow::AIR_ATTACK, fixed1);
-            let (fuel, fuel_detail) =
-                lane_stat(stats, composed, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
-            StatColumns {
-                base: vec![
-                    StatLine {
-                        label_key: "STAT_COMMON_MAXIMUM_SPEED",
-                        value: speed,
-                        detail: speed_detail,
-                    },
-                    StatLine {
-                        label_key: "STAT_COMMON_RELIABILITY",
-                        value: reliability,
-                        detail: reliability_detail,
-                    },
-                    figure("STAT_COMMON_MAX_STRENGTH", max_strength, fixed1),
-                    figure("STAT_ARMY_SUPPLY_CONSUMPTION", supply_consumption, fixed2),
-                ],
-                combat: vec![
-                    residual_stat(stats, composed, "STAT_ARMY_SOFT_ATTACK", Some("soft_attack"), fixed1),
-                    residual_stat(stats, composed, "STAT_ARMY_HARD_ATTACK", Some("hard_attack"), fixed1),
-                    residual_stat(stats, composed, "STAT_COMMON_PIERCING", Some("ap_attack"), fixed1),
-                    residual_stat(stats, composed, "STAT_ARMY_HARDNESS", Some("hardness"), pct1),
-                    residual_stat(stats, composed, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
-                    residual_stat(stats, composed, "STAT_ARMY_BREAKTHROUGH", Some("breakthrough"), fixed1),
-                    residual_stat(stats, composed, "STAT_ARMY_DEFENSE", Some("defense"), fixed1),
-                    StatLine {
-                        label_key: "STAT_AIR_ATTACK",
-                        value: air_attack,
-                        detail: air_attack_detail,
-                    },
-                ],
-                misc: vec![
-                    residual_stat(stats, composed, "STAT_ARMY_FUEL_CAPACITY", Some("fuel_capacity"), fixed1),
-                    StatLine {
-                        label_key: "STAT_COMMON_FUEL_CONSUMPTION",
-                        value: fuel,
-                        detail: fuel_detail,
-                    },
-                    residual_stat(stats, composed, "STAT_ARMY_SUPRESSION", Some("suppression"), fixed1),
-                    residual_stat(stats, composed, "STAT_ARMY_RECON", Some("recon"), fixed1),
-                    residual_stat(stats, composed, "STAT_ARMY_ENTRENCHMENT", Some("entrenchment"), fixed1),
-                ],
-            }
-        }
-        DesignerKind::Plane => {
-            let (speed, speed_detail) =
-                lane_stat(stats, composed, VariantStatsRow::MAXIMUM_SPEED, kmh);
-            let (range, range_detail) = lane_stat(stats, composed, VariantStatsRow::AIR_RANGE, km);
-            let (weight, weight_detail) =
-                lane_stat(stats, composed, VariantStatsRow::WEIGHT, fixed1);
-            let (thrust, thrust_detail) =
-                lane_stat(stats, composed, VariantStatsRow::THRUST, fixed1);
-            let (air_def, air_def_detail) =
-                lane_stat(stats, composed, VariantStatsRow::AIR_DEFENCE, fixed1);
-            let (air_atk, air_atk_detail) =
-                lane_stat(stats, composed, VariantStatsRow::AIR_ATTACK, fixed1);
-            let (agility, agility_detail) =
-                lane_stat(stats, composed, VariantStatsRow::AIR_AGILITY, fixed1);
-            let (reliability, reliability_detail) =
-                lane_stat(stats, composed, VariantStatsRow::RELIABILITY, pct1);
-            let (fuel, fuel_detail) =
-                lane_stat(stats, composed, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
-            StatColumns {
-                base: vec![
-                    StatLine {
-                        label_key: "STAT_COMMON_MAXIMUM_SPEED",
-                        value: speed,
-                        detail: speed_detail,
-                    },
-                    StatLine {
-                        label_key: "STAT_AIR_RANGE",
-                        value: range,
-                        detail: range_detail,
-                    },
-                    figure("STAT_ARMY_SUPPLY_CONSUMPTION", supply_consumption, fixed2),
-                    StatLine {
-                        label_key: "STAT_COMMON_WEIGHT",
-                        value: weight,
-                        detail: weight_detail,
-                    },
-                    StatLine {
-                        label_key: "STAT_COMMON_THRUST",
-                        value: thrust,
-                        detail: thrust_detail,
-                    },
-                ],
-                combat: vec![
-                    StatLine {
-                        label_key: "STAT_AIR_DEFENCE",
-                        value: air_def,
-                        detail: air_def_detail,
-                    },
-                    StatLine {
-                        label_key: "STAT_AIR_ATTACK",
-                        value: air_atk,
-                        detail: air_atk_detail,
-                    },
-                    StatLine {
-                        label_key: "STAT_AIR_AGILITY",
-                        value: agility,
-                        detail: agility_detail,
-                    },
-                    residual_stat(stats, composed, "STAT_AIR_SUPERIORITY", Some("air_superiority"), fixed2),
-                    residual_stat(stats, composed, "STAT_AIR_NAVAL_STRIKE_ATTACK", Some("naval_strike_attack"), fixed2),
-                    residual_stat(stats, composed, "STAT_AIR_NAVAL_STRIKE_TARGETTING", Some("naval_strike_targetting"), fixed2),
-                    residual_stat(stats, composed, "STAT_AIR_GROUND_ATTACK", Some("air_ground_attack"), fixed1),
-                    residual_stat(stats, composed, "STAT_AIR_BOMBING", Some("air_bombing"), fixed1),
-                ],
-                misc: vec![
-                    StatLine {
-                        label_key: "STAT_COMMON_RELIABILITY",
-                        value: reliability,
-                        detail: reliability_detail,
-                    },
-                    StatLine {
-                        label_key: "STAT_COMMON_FUEL_CONSUMPTION",
-                        value: fuel,
-                        detail: fuel_detail,
-                    },
-                    residual_stat(stats, composed, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
-                    residual_stat(stats, composed, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
-                    residual_stat(stats, composed, "STAT_COMMON_NIGHT_PENALTY", Some("night_penalty"), pct1),
-                    residual_stat(stats, composed, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
-                    residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
-                ],
-            }
-        }
+        DesignerKind::Ship => StatColumns {
+            base: vec![
+                residual_stat(stats, composed, "STAT_NAVY_MAXIMUM_SPEED", Some("naval_speed"), kn),
+                residual_stat(stats, composed, "STAT_NAVY_RANGE", Some("naval_range"), km),
+                residual_stat(stats, composed, "STAT_COMMON_MAX_ORG", Some("max_organisation"), fixed1),
+                residual_stat(stats, composed, "STAT_COMMON_MAX_STRENGTH", Some("max_strength"), fixed1),
+                recorded("STAT_COMMON_RELIABILITY", VariantStatsRow::RELIABILITY, &pct1),
+                residual_stat(stats, composed, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
+                StatLine {
+                    label_key: "MANPOWER",
+                    stat: None,
+                    raw: manpower.map(i64::from),
+                    value: manpower.map(|value| value.to_string()),
+                    detail: manpower.is_none().then(|| design_state_reason.map(str::to_owned).unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned())),
+                },
+            ],
+            combat: vec![
+                residual_stat(stats, composed, "STAT_NAVY_LG_ATTACK", Some("lg_attack"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_LG_ARMOR_PIERCING", Some("lg_armor_piercing"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_HG_ATTACK", Some("hg_attack"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_HG_ARMOR_PIERCING", Some("hg_armor_piercing"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_TORPEDO_ATTACK", Some("torpedo_attack"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_SUB_ATTACK", Some("sub_attack"), fixed1),
+                residual_stat(stats, composed, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_ANTI_AIR_ATTACK", Some("anti_air_attack"), fixed1),
+            ],
+            misc: vec![
+                recorded("STAT_COMMON_FUEL_CONSUMPTION", VariantStatsRow::FUEL_CONSUMPTION, &fixed2),
+                residual_stat(stats, composed, "STAT_NAVY_SURFACE_VISIBILITY", Some("surface_visibility"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_SUB_VISIBILITY", Some("sub_visibility"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
+                residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
+                residual_stat(stats, composed, "STAT_NAVY_WEATHER_PENALTY", Some("weather_penalty"), pct1),
+                residual_stat(stats, composed, "STAT_NAVY_HIT_PROFILE", None, fixed1),
+            ],
+        },
+        DesignerKind::Tank => StatColumns {
+            base: vec![
+                lane("STAT_COMMON_MAXIMUM_SPEED", VariantStatsRow::MAXIMUM_SPEED, &kmh),
+                lane("STAT_COMMON_RELIABILITY", VariantStatsRow::RELIABILITY, &pct1),
+                figure("STAT_COMMON_MAX_STRENGTH", "max_strength", max_strength, fixed1),
+                figure("STAT_ARMY_SUPPLY_CONSUMPTION", "supply_consumption", supply_consumption, fixed2),
+            ],
+            combat: vec![
+                residual_stat(stats, composed, "STAT_ARMY_SOFT_ATTACK", Some("soft_attack"), fixed1),
+                residual_stat(stats, composed, "STAT_ARMY_HARD_ATTACK", Some("hard_attack"), fixed1),
+                residual_stat(stats, composed, "STAT_COMMON_PIERCING", Some("ap_attack"), fixed1),
+                residual_stat(stats, composed, "STAT_ARMY_HARDNESS", Some("hardness"), pct1),
+                residual_stat(stats, composed, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
+                residual_stat(stats, composed, "STAT_ARMY_BREAKTHROUGH", Some("breakthrough"), fixed1),
+                residual_stat(stats, composed, "STAT_ARMY_DEFENSE", Some("defense"), fixed1),
+                lane("STAT_AIR_ATTACK", VariantStatsRow::AIR_ATTACK, &fixed1),
+            ],
+            misc: vec![
+                residual_stat(stats, composed, "STAT_ARMY_FUEL_CAPACITY", Some("fuel_capacity"), fixed1),
+                lane("STAT_COMMON_FUEL_CONSUMPTION", VariantStatsRow::FUEL_CONSUMPTION, &fixed2),
+                residual_stat(stats, composed, "STAT_ARMY_SUPRESSION", Some("suppression"), fixed1),
+                residual_stat(stats, composed, "STAT_ARMY_RECON", Some("recon"), fixed1),
+                residual_stat(stats, composed, "STAT_ARMY_ENTRENCHMENT", Some("entrenchment"), fixed1),
+            ],
+        },
+        DesignerKind::Plane => StatColumns {
+            base: vec![
+                lane("STAT_COMMON_MAXIMUM_SPEED", VariantStatsRow::MAXIMUM_SPEED, &kmh),
+                lane("STAT_AIR_RANGE", VariantStatsRow::AIR_RANGE, &km),
+                figure("STAT_ARMY_SUPPLY_CONSUMPTION", "supply_consumption", supply_consumption, fixed2),
+                lane("STAT_COMMON_WEIGHT", VariantStatsRow::WEIGHT, &fixed1),
+                lane("STAT_COMMON_THRUST", VariantStatsRow::THRUST, &fixed1),
+            ],
+            combat: vec![
+                lane("STAT_AIR_DEFENCE", VariantStatsRow::AIR_DEFENCE, &fixed1),
+                lane("STAT_AIR_ATTACK", VariantStatsRow::AIR_ATTACK, &fixed1),
+                lane("STAT_AIR_AGILITY", VariantStatsRow::AIR_AGILITY, &fixed1),
+                residual_stat(stats, composed, "STAT_AIR_SUPERIORITY", Some("air_superiority"), fixed2),
+                residual_stat(stats, composed, "STAT_AIR_NAVAL_STRIKE_ATTACK", Some("naval_strike_attack"), fixed2),
+                residual_stat(stats, composed, "STAT_AIR_NAVAL_STRIKE_TARGETTING", Some("naval_strike_targetting"), fixed2),
+                residual_stat(stats, composed, "STAT_AIR_GROUND_ATTACK", Some("air_ground_attack"), fixed1),
+                residual_stat(stats, composed, "STAT_AIR_BOMBING", Some("air_bombing"), fixed1),
+            ],
+            misc: vec![
+                lane("STAT_COMMON_RELIABILITY", VariantStatsRow::RELIABILITY, &pct1),
+                lane("STAT_COMMON_FUEL_CONSUMPTION", VariantStatsRow::FUEL_CONSUMPTION, &fixed2),
+                residual_stat(stats, composed, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
+                residual_stat(stats, composed, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
+                residual_stat(stats, composed, "STAT_COMMON_NIGHT_PENALTY", Some("night_penalty"), pct1),
+                residual_stat(stats, composed, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
+                residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
+            ],
+        },
         DesignerKind::Upgrade(domain) => {
-            let mut rows = Vec::new();
-            match domain {
-                UpgradeDomain::Naval => {
-                    rows.push(residual_stat(
-                        stats,
-                        composed,
-                        "STAT_NAVY_MAXIMUM_SPEED",
-                        Some("naval_speed"),
-                        kn,
-                    ));
-                }
-                UpgradeDomain::Land | UpgradeDomain::Air => {
-                    let (speed, speed_detail) =
-                        recorded_stat(stats, VariantStatsRow::MAXIMUM_SPEED, kmh);
-                    rows.push(StatLine {
-                        label_key: "STAT_COMMON_MAXIMUM_SPEED",
-                        value: speed,
-                        detail: speed_detail,
-                    });
-                }
-            }
-            let (reliability, reliability_detail) =
-                recorded_stat(stats, VariantStatsRow::RELIABILITY, pct1);
-            rows.push(StatLine {
-                label_key: "STAT_COMMON_RELIABILITY",
-                value: reliability,
-                detail: reliability_detail,
-            });
-            let (fuel, fuel_detail) =
-                recorded_stat(stats, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
-            rows.push(StatLine {
-                label_key: "STAT_COMMON_FUEL_CONSUMPTION",
-                value: fuel,
-                detail: fuel_detail,
-            });
-            let (cost, cost_detail) =
-                recorded_stat(stats, VariantStatsRow::BUILD_COST_IC, |raw| match domain {
-                    UpgradeDomain::Naval => format_fixed5(raw, 0),
-                    UpgradeDomain::Land | UpgradeDomain::Air => format_fixed5(raw, 2),
-                });
-            rows.push(StatLine {
-                label_key: "STAT_COMMON_BUILD_COST_IC",
-                value: cost,
-                detail: cost_detail,
-            });
+            let mut rows = vec![match domain {
+                UpgradeDomain::Naval => residual_stat(stats, composed, "STAT_NAVY_MAXIMUM_SPEED", Some("naval_speed"), kn),
+                UpgradeDomain::Land | UpgradeDomain::Air => recorded("STAT_COMMON_MAXIMUM_SPEED", VariantStatsRow::MAXIMUM_SPEED, &kmh),
+            }];
+            rows.push(recorded("STAT_COMMON_RELIABILITY", VariantStatsRow::RELIABILITY, &pct1));
+            rows.push(recorded("STAT_COMMON_FUEL_CONSUMPTION", VariantStatsRow::FUEL_CONSUMPTION, &fixed2));
+            let cost = move |raw: i64| match domain {
+                UpgradeDomain::Naval => format_fixed5(raw, 0),
+                UpgradeDomain::Land | UpgradeDomain::Air => format_fixed5(raw, 2),
+            };
+            rows.push(recorded("STAT_COMMON_BUILD_COST_IC", VariantStatsRow::BUILD_COST_IC, &cost));
             if matches!(domain, UpgradeDomain::Air) {
-                let (range, range_detail) = recorded_stat(stats, VariantStatsRow::AIR_RANGE, km);
-                let (air_atk, air_atk_detail) =
-                    recorded_stat(stats, VariantStatsRow::AIR_ATTACK, fixed1);
-                let (air_def, air_def_detail) =
-                    recorded_stat(stats, VariantStatsRow::AIR_DEFENCE, fixed1);
-                let (agility, agility_detail) =
-                    recorded_stat(stats, VariantStatsRow::AIR_AGILITY, fixed1);
-                rows.push(StatLine {
-                    label_key: "STAT_AIR_RANGE",
-                    value: range,
-                    detail: range_detail,
-                });
-                rows.push(StatLine {
-                    label_key: "STAT_AIR_ATTACK",
-                    value: air_atk,
-                    detail: air_atk_detail,
-                });
-                rows.push(StatLine {
-                    label_key: "STAT_AIR_DEFENCE",
-                    value: air_def,
-                    detail: air_def_detail,
-                });
-                rows.push(StatLine {
-                    label_key: "STAT_AIR_AGILITY",
-                    value: agility,
-                    detail: agility_detail,
-                });
+                rows.push(recorded("STAT_AIR_RANGE", VariantStatsRow::AIR_RANGE, &km));
+                rows.push(recorded("STAT_AIR_ATTACK", VariantStatsRow::AIR_ATTACK, &fixed1));
+                rows.push(recorded("STAT_AIR_DEFENCE", VariantStatsRow::AIR_DEFENCE, &fixed1));
+                rows.push(recorded("STAT_AIR_AGILITY", VariantStatsRow::AIR_AGILITY, &fixed1));
             }
-            StatColumns {
-                base: rows,
-                combat: Vec::new(),
-                misc: Vec::new(),
-            }
+            StatColumns { base: rows, combat: Vec::new(), misc: Vec::new() }
         }
     }
 }
@@ -1055,7 +892,7 @@ pub const DESIGNER: Designer = Designer;
 impl Window for Designer {
     fn compose(&self, service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
         let variant = subject_of(facts, SUBJECT, "equipment design")?;
-        compose(service, context_of(service, art, facts)?, request_of(facts, view, serde_json::json!({ "variant": variant })), cancel)
+        compose(service, context_of(service, art, facts)?, request_of(facts, view, serde_json::json!({ "variant": variant, "unlockedOnly": view.unlocked_only })), cancel)
     }
 }
 
@@ -1209,7 +1046,7 @@ fn made(
         witnessed_single_key::<tables::IndustrialOrganisations, _>(&frame, id, |row| row.organisation)
     });
 
-    let mut data = extract_design_data(ExtractInputs {
+    let data = extract_design_data(ExtractInputs {
         kind,
         tag: &tag,
         equipment_key: &equipment_key,
@@ -1227,8 +1064,9 @@ fn made(
         lexical,
         mio_lookup,
     });
-    let edit = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?;
-    {
+    let (edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
+    let researched = target.unlocked_only.then(|| researched_technologies(&frame, definition));
+    let edited = |mut data: EquipmentDesignData, edit: edit::Edit| -> EquipmentDesignData {
         let recorded_levels: BTreeMap<String, u8> = match &data.upgrades {
             RecordedUpgrades::Available { entries, .. } => entries.iter().filter_map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level))).collect(),
             RecordedUpgrades::Unavailable { .. } => BTreeMap::new(),
@@ -1240,7 +1078,7 @@ fn made(
                 }
             }
         }
-        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), recorded_levels, recorded_flags: data.category_mask, edit, ..Editing::default() };
+        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), recorded_levels, recorded_flags: data.category_mask, edit, unlocked_only: target.unlocked_only, ..Editing::default() };
         if let Some(role) = data.editing.edit.role.filter(|_| kind == DesignerKind::Tank && !data.licensed) {
             data.category_mask = role;
         }
@@ -1304,26 +1142,43 @@ fn made(
                 data.editing.refused = Some(why);
             }
         }
-        if data.editing.edit.pick.is_some() {
+        if data.editing.edit.pick.is_some() && data.editing.unlocked_only {
             data.editing.unlocked = Some(unlocked_modules(&inputs));
         }
         if let RecordedUpgrades::Available { entries, .. } = &data.upgrades
             && !entries.is_empty()
         {
-            let researched = researched_technologies(&frame, definition);
+            let researched = researched.as_ref();
             for (key, level) in entries {
                 let Some(level) = *level else { continue };
                 let lower = key.to_ascii_lowercase();
                 let recorded = data.editing.recorded_levels.get(&lower).copied();
                 let down = (level > 0).then(|| data.editing.edit.leveled(&lower, level - 1, recorded).view());
-                let up = match level.checked_add(1).ok_or_else(|| "The upgrade is at its highest level".to_owned()).and_then(|next| edit::reachable(equipment_db.upgrade_design(key), next, &researched).map(|()| next)) {
+                let up = match level.checked_add(1).ok_or_else(|| "The upgrade is at its highest level".to_owned()).and_then(|next| edit::reachable(equipment_db.upgrade_design(key), next, researched).map(|()| next)) {
                     Ok(next) => Ok(data.editing.edit.leveled(&lower, next, recorded).view()),
                     Err(why) => Err(why),
                 };
                 data.editing.steps.insert(lower, (down, up));
             }
         }
-    }
+        data
+    };
+    let mut data = match hover {
+        None => edited(data, edit),
+        Some(hover) => {
+            let recorded = recorded_fit(&data.fitted_modules);
+            let previewed = edited(data.clone(), edit.previewed(&hover, recorded.get(&hover.slot).map(String::as_str)));
+            let mut shown = edited(data, edit);
+            shown.compared = Some(Compared {
+                stats: std::mem::replace(&mut shown.stats, previewed.stats),
+                figures: std::mem::replace(&mut shown.figures, previewed.figures),
+                manpower: std::mem::replace(&mut shown.manpower, previewed.manpower),
+            });
+            shown.build_cost = previewed.build_cost;
+            shown.build_resources = previewed.build_resources;
+            shown
+        }
+    };
     if let Some(group_key) = data.naming_group.as_deref() {
         let groups = cached_ship_naming_groups(layers);
         if let Some(loc_key) = groups.get(&group_key.to_ascii_lowercase()) {
@@ -1344,7 +1199,23 @@ fn made(
     }
 
     let xp_rules = defines::for_layers(layers).ok().and_then(|defines| content_reader_key_names::equipment::ModuleXpRules::load(&defines).ok());
-    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref() };
+    let role_icons = data.editing.edit.pick.is_some().then(|| {
+        let defines = defines::for_layers(layers).map_err(|error| error.to_string());
+        let mut shown = |name: &str| match defines.as_ref().map_err(Clone::clone).and_then(|defines| defines.int32("NInterface", name).map_err(|error| error.to_string())) {
+            Ok(value) => value != 0,
+            Err(why) => {
+                extra_warnings.push(format!("The module role icons that NInterface {name} switches on are not shown: {why}"));
+                false
+            }
+        };
+        edit::RoleIcons {
+            weapons: roles::special_mask(),
+            base: category_names(equipment_db.primary_category(equipment)).ok().and_then(|names| names.into_iter().next()),
+            show_base_forbids: shown("EQUIPMENT_DESIGNER_SHOW_MODULE_FORBIDS_BASE_ROLE_ICON"),
+            show_specialised_forbids: shown("EQUIPMENT_DESIGNER_SHOW_MODULE_FORBIDS_SPECIALIZED_ROLE_ICON"),
+        }
+    });
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref(), role_icons };
     let fitted_names: Vec<(String, String)> = recorded_fit(&data.fitted_modules).into_iter().collect();
     let base_chassis = equipment_db.equipment.get(equipment.family).and_then(|base| base.archetype).and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.name_str().ok()).unwrap_or(&archetype_key);
     let dropdown = roles::Dropdown {
@@ -1407,6 +1278,9 @@ fn made(
             add_sprite(&mut extra, "GFX_EMSI_empty");
             add_sprite(&mut extra, "GFX_EMI_unknown");
             add_sprite(&mut extra, "GFX_idea_unknown");
+            if data.compared.is_some() {
+                extra.add_text(&CHANGE_ICONS.map(|icon| format!("{ICON}{icon} ")).concat());
+            }
 
             if reads_upgrades(kind, guis.template(window_name.as_bytes())) {
                 if let RecordedUpgrades::Unavailable { reason, .. } = &data.upgrades {
@@ -2103,6 +1977,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         extra_warnings,
         licensed: definition.origin_link != 0,
         editing: Editing::default(),
+        compared: None,
     }
 }
 
@@ -3063,13 +2938,19 @@ fn compose_sub_windows(
                 "Required template 'stat_entry' is missing from the loaded interface files.",
             )
         })?;
-        let columns = build_stat_columns(
+        let mut columns = build_stat_columns(
             data.kind,
             &data.stats,
             data.figures.clone(),
             data.manpower,
             data.design_state_reason.as_deref(),
         );
+        if let Some(compared) = &data.compared {
+            let before = build_stat_columns(data.kind, &compared.stats, compared.figures.clone(), compared.manpower, data.design_state_reason.as_deref());
+            mark_changes(&mut columns.base, &before.base);
+            mark_changes(&mut columns.combat, &before.combat);
+            mark_changes(&mut columns.misc, &before.misc);
+        }
         for (rel_grid, lines) in [
             ("info/base_stats/stats_grid", &columns.base),
             ("info/combat_stats/stats_grid", &columns.combat),
@@ -3257,6 +3138,7 @@ fn compose_unknown_auto_upgrade(
         close: false,
         passthrough: false,
         view: None,
+        preview: None,
         tooltip: Some(tip),
         alpha_mask: None,
         scroll: None,
@@ -3850,8 +3732,16 @@ struct Editing {
     recorded_levels: BTreeMap<String, u8>,
     recorded_flags: u64,
     steps: BTreeMap<String, (Option<String>, Result<String, String>)>,
+    unlocked_only: bool,
     unlocked: Option<Result<Vec<String>, String>>,
     refused: Option<String>,
+}
+
+#[derive(Clone, Debug, Hash)]
+struct Compared {
+    stats: RecordedStats,
+    figures: Option<SubunitFigures>,
+    manpower: Option<i32>,
 }
 
 fn recorded_fit(modules: &RecordedModules) -> BTreeMap<String, String> {
