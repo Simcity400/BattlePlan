@@ -547,6 +547,8 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     let fresh = State::new(fresh_table);
     let b_fresh = butterfly(&top(&crate::casualties::BUTTERFLY), &fresh, &dataset::rows::population(&fresh), &empty_beside, 10).unwrap();
     assert_eq!(keys(&b_fresh.rows), ["KAA#0", "KBB#1"], "when every country's recorded total is zero, as just after a load, the top list shows those zeros instead of nothing");
+    let r_fresh = race(&top(&crate::casualties::RACE), &fresh, &dataset::rows::population(&fresh), &empty_beside, 10).unwrap();
+    assert!(r_fresh.spec.0.empty.is_none() && keys(&r_fresh.rows).len() == 2 && r_fresh.spec.0.top == Some(3), "and so does the race, its Top kept for the widget to draw: {:?}", keys(&r_fresh.rows));
     assert_eq!(keys(&r_rank.rows), ["KBB#1", "KCC#2", "KAA#0"], "race ranks by taken (500 > 300 > 100)");
     let unknown = |view: &'static View| view.options([("includeUnknown".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let b_unknown = butterfly(&unknown(&crate::casualties::BUTTERFLY), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();

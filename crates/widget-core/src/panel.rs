@@ -318,6 +318,8 @@ pub struct Panel<F: Family> {
     grow: f32,
     grow_type: f32,
     base: Option<crate::natural::Natural>,
+    measured: Option<crate::natural::Natural>,
+    regrown: bool,
     grow_held: Option<(Rect, f32)>,
     relaying: u32,
     names: bool,
@@ -397,6 +399,8 @@ impl<F: Family> Panel<F> {
             grow: 1.0,
             grow_type: 1.0,
             base: None,
+            measured: None,
+            regrown: false,
             grow_held: None,
             relaying: 0,
             names: true,
@@ -677,7 +681,7 @@ impl<F: Family> Panel<F> {
             None => return false,
             Some(natural) => {
                 let measured = natural.at(1.0 / self.grow);
-                let tall = |h: f32| !natural.grows && h > content.height() + 1.0 && measured.height.is_some_and(|b| b <= content.height());
+                let tall = |h: f32| !natural.grows && !natural.scrolls && h > content.height() + 1.0 && measured.height.is_some_and(|b| b <= content.height());
                 let over = natural.width.is_some_and(|w| w > content.width() + 1.0) || natural.height.is_some_and(tall);
                 let base = if over { measured } else { self.base.unwrap_or(measured) };
                 let grow = crate::natural::Grow::of(&cx.styles.frame);
@@ -699,6 +703,7 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.natural = self.natural.map(|n| n.at(grow / self.grow));
+        self.regrown = true;
         self.grow = grow;
         self.grow_type = grow.min(cx.styles.frame.grow_type_ratio.max(1.0));
         self.relaid();
@@ -1118,8 +1123,11 @@ impl<F: Family> Panel<F> {
         self.ensure_zoom(cx);
         let laid = self.lay(shows, body, cx, origin.as_mut());
         self.natural = self.natural_of(laid.as_ref());
+        let was = std::mem::replace(&mut self.measured, self.natural);
         if self.grow == 1.0 {
             self.base = self.natural;
+        } else if !std::mem::take(&mut self.regrown) && was.is_some() && was != self.natural {
+            self.base = self.natural.map(|n| n.at(1.0 / self.grow));
         }
         if let Some(origin) = origin {
             self.retire(origin.inputs);

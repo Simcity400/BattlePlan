@@ -8,10 +8,11 @@ pub struct Natural {
     pub aspect: Option<f32>,
     pub every: Option<f32>,
     pub stretches: bool,
+    pub scrolls: bool,
 }
 
 impl Natural {
-    pub const FILLS: Natural = Natural { width: None, height: None, grows: false, aspect: None, every: None, stretches: false };
+    pub const FILLS: Natural = Natural { width: None, height: None, grows: false, aspect: None, every: None, stretches: false, scrolls: false };
 
     pub fn size(width: f32, height: f32) -> Self {
         Self { width: Some(width), height: Some(height), ..Self::FILLS }
@@ -31,6 +32,10 @@ impl Natural {
 
     pub fn growing(self, grows: bool) -> Self {
         Self { grows, ..self }
+    }
+
+    pub fn scrolling(self, scrolls: bool) -> Self {
+        Self { scrolls, ..self }
     }
 
     pub fn stretching(self, stretches: bool) -> Self {
@@ -165,7 +170,8 @@ impl Grow {
             let down = fit(if natural.grows { natural.every } else { natural.height }, height);
             let cut = natural.grows && !(natural.every.is_some() && down >= 1.0);
             let most = if cut { self.list } else { self.most };
-            if down >= 1.0 { across.min(down).min(most) } else { across.min(self.list) }
+            let fitted = if down >= 1.0 { across.min(down).min(most) } else { across.min(self.list) };
+            if natural.scrolls { fitted.max(across.min(self.list)) } else { fitted }
         };
         let step = if self.step > 0.0 { self.step } else { 1.0 };
         if grown.is_finite() { ((grown / step + f32::EPSILON.sqrt()).floor() * step).max(1.0) } else { 1.0 }
@@ -281,6 +287,8 @@ mod tests {
         assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(3000.0))), 1.3, "a Top that cannot show every row grows only to the list ceiling");
         assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(700.0))), 1.1, "a Top whose every row fits grows until they meet the room");
         assert_eq!(by(Natural::size(600.0, 200.0).growing(true).every(Some(300.0))), 1.5, "a list that shows every row has no more rows to trade for size, so it grows like any short block; a plate shared with a pane holds it to the shared ceiling instead");
+        assert_eq!(by(Natural::size(600.0, 790.0).scrolling(true)), 1.3, "a list that already fills the height grows to the list ceiling and scrolls, rather than staying tile-sized beside its siblings");
+        assert_eq!(by(Natural::size(600.0, 790.0)), 1.0, "content that cannot scroll keeps to the room it fits");
         assert_eq!(by(Natural::chart(0.66)), 1.2, "a chart that fills is lifted by the chart ratio");
         assert_eq!(Grow::NONE.by(Natural::size(100.0, 100.0), room), 1.0, "no grow leaves everything at its size");
     }

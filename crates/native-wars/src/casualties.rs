@@ -259,9 +259,6 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
             b.sorted(Direction::Descending);
         }
         b.ranked();
-        if let Some(n) = options.count(TOP.name).filter(|&n| n > 0 && chosen.is_empty()) {
-            b.top(n);
-        }
     }
     if let Some(key) = &followed_key {
         b.follow(key.as_str());
@@ -288,7 +285,11 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         let country_tag = entry.tag.as_deref().unwrap_or_else(|| entry.key.as_str());
         row.country(country_tag.split_once('#').map_or(country_tag, |(base, _)| base));
     }
-    b.build().map_err(views::not_built)
+    let mut model = b.finish().map_err(views::not_built)?;
+    if !butterfly {
+        model.spec.0.top = options.count(TOP.name).filter(|&n| n > 0 && chosen.is_empty());
+    }
+    widget_data::model::Valid::new(model).map_err(|refused| views::not_built(widget_models::bars::BuildError::Refused(refused)))
 }
 
 fn project_butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {

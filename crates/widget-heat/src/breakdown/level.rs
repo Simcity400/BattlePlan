@@ -568,7 +568,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     });
     let open_cut = dominant.map(|d| {
         let kids = &tree.kids[d];
-        split(t, kids, named_past_other(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts)))
+        split(t, kids, if rules.whole { kids.len() } else { named_past_other(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts)) })
     });
 
     let mut parts: Vec<Shown> = Vec::with_capacity(level_parts);

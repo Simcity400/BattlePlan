@@ -26,6 +26,7 @@ pub struct Col {
     pub form: Shared,
     pub slot: f32,
     pub reach: f32,
+    pub notes: f32,
     pub least: std::sync::Arc<std::collections::HashMap<usize, usize>>,
 }
 
@@ -287,11 +288,11 @@ fn flags_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     most as f32 * (st.flag_w + st.flags_gap) - st.flags_gap + arrow
 }
 
-fn flag_names_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+fn flag_names_width(model: &TableModel, column: usize, several: bool, cx: &Ctx<'_>) -> f32 {
     let led = model.look(column).led;
     (0..model.rows.len())
         .filter_map(|i| match model.rows.cell(i, column) {
-            TableCell::Flags(FlagList::Listed(items, _)) => Some(named_flags_width(items.iter().map(|w| w.name.text().map_or("", |t| t.as_str())), led, cx)),
+            TableCell::Flags(FlagList::Listed(items, _)) if several || items.len() == 1 => Some(named_flags_width(items.iter().map(|w| w.name.text().map_or("", |t| t.as_str())), led, cx)),
             _ => None,
         })
         .fold(0.0, f32::max)
@@ -423,6 +424,18 @@ fn figure_slot(model: &TableModel, column: usize, placed: &[usize], form: &Share
     placed
         .iter()
         .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&drawn(model, (row, column), item.text(), item.value(), form), &figure)))
+        .fold(0.0, f32::max)
+        .ceil()
+}
+
+fn widest_note(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
+    let note = cx.ty(cx.styles.table.note_font);
+    placed
+        .iter()
+        .filter_map(|&row| match model.rows.cell(row, column) {
+            TableCell::Figure(f) => f.note.as_ref().map(|n| cx.text.width(&format!(" {}", n.as_str()), &note)),
+            _ => None,
+        })
         .fold(0.0, f32::max)
         .ceil()
 }
@@ -578,7 +591,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
         },
         Kind::Flags => {
             let flags = flags_width(model, column, cx);
-            let w = if named { flag_names_width(model, column, cx).max(flags) } else { flags };
+            let w = if named { flag_names_width(model, column, false, cx).max(flags) } else { flags };
             w.clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2)
         }
         Kind::Icons => icons_width(model, column, cx).min(st.text_width - pad2),
@@ -835,7 +848,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         if l.grow && l.kind.text_like() && set(c).is_none() {
             w.max((desired_content(model, c, cx) + pad2).ceil())
         } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
-            w.max((flag_names_width(model, c, cx) + pad2).ceil())
+            w.max((flag_names_width(model, c, choices.opened, cx) + pad2).ceil())
         } else if l.subject.is_some() && set(c).is_none() {
             w.max(subject_want(model, c, cx))
         } else {
@@ -1022,7 +1035,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
                     let want = desired_content(model, c, cx);
                     if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
                 } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
-                    let want = flag_names_width(model, c, cx);
+                    let want = flag_names_width(model, c, choices.opened, cx);
                     if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
                 } else if l.kind == Kind::Who && names(c) && set(c).is_none() && !flags_only.contains(&c) {
                     (whole_names_width(model, c, placed, true, lane(c), cx).ceil() - w).max(0.0)
@@ -1052,7 +1065,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             spare -= give;
         }
     }
-    let barred = |c: usize| draws_bar(model, choices, c, sorted) && model.look(c).kind == Kind::Figure;
+    let barred = |c: usize| draws_bar(model, choices, c, sorted) && model.look(c).kind == Kind::Figure && set(c).is_none() && !progress(model, c);
     if spare > 0.0 && !sized.is_empty() && choices.opened && sized.iter().any(|&(c, _)| barred(c)) {
         let bars: Vec<usize> = (0..sized.len()).filter(|&i| barred(sized[i].0)).collect();
         let even = ((bars.iter().map(|&i| sized[i].1).sum::<f32>() + spare) / bars.len() as f32).floor();
@@ -1118,7 +1131,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let bars = draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure;
         let slot = if bars { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
         let reach = if choices.opened { f32::INFINITY } else { st.behind_bar_max_width };
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, reach, least: Default::default() });
+        let notes = if bars && choices.opened { widest_note(model, c, placed, cx) } else { 0.0 };
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, reach, notes, least: Default::default() });
         x += width;
     }
     one_form_per_comparison(model, placed, sorted, &mut cols, cx);

@@ -5752,6 +5752,18 @@ fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_a
     let (bar, figure) = (marks.iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.from) } else { None }).expect("a bar"), marks.iter().find_map(|m| if let Mark::Text { origin, .. } = m { Some(origin.x) } else { None }).expect("a figure"));
     let name = col(name.index());
     assert!(bar.x0 < name.x + name.width + kit.styles.table.cell_pad_x + kit.styles.table.cell_pad_x && figure >= bar.x1 && figure - bar.x1 < 3.0 * kit.styles.table.bar_gap, "the bar starts by the name and its figure sits just past its tip, never over it: bar {bar:?}, figure at {figure}");
+    let mut t = TableBuilder::new(2);
+    let later_name = t.text("name", "Name").id();
+    let later_factories = t.figure("factories", "Factories", Format::Integer).bars().id();
+    t.sort(later_factories, Direction::Descending);
+    t.row("a").label(later_name, "Vessin").value(later_factories, known(912));
+    t.row("b").label(later_name, "Korrland").value(later_factories, known(600));
+    let later = t.build().unwrap().into_model();
+    let moving = draw(&kit, &barred, Some(&later), &expanded, body(1400.0, 300.0)).layout;
+    let marks = marks_of(moving.placed(&RowKey::from("b")).unwrap(), factories.index());
+    let tip = marks.iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.to.x1 - rect.from.x1) } else { None }).expect("a bar");
+    let slid = marks.iter().find_map(|m| if let Mark::Sliding { origin, .. } = m { Some(origin.to.x - origin.from.x) } else { None });
+    assert!(tip > 1.0 && slid.is_some_and(|s| (s - tip).abs() <= 1.0), "a figure at its bar's tip eases with the tip, never left behind as the bar grows under it: tip moves {tip}, figure {slid:?}");
     assert!(l.natural.stretches && l.natural.width.is_some(), "and the table takes the plate's whole width while still saying how wide its words are, so it never grows them past it");
 }
 
