@@ -16,7 +16,7 @@ use native_land::losses_months_view;
 use native_land::supply::{self, IN_SUPPLY_PART, NO_SUPPLY_PART, STRAINED_PART, SUPPLY};
 use native_land::supply_view;
 use replay_data::rows::{
-    ArmyMixRow, ArmyTotalRow, COMBAT_LOG_VARIANT_TYPE, CombatLogDroppedRow, CombatLogStateRow, PlayerRow, DivisionEquipmentCountRow, DivisionEquipmentDesignRow, VariantStatsRow, CombatLogEnemyEquipmentRow, CombatLogEquipmentRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, CountryLinkRow,
+    ArmyMixRow, ArmyTotalRow, COMBAT_LOG_VARIANT_TYPE, CampaignRow, CombatLogDroppedRow, CombatLogStateRow, PlayerRow, DivisionEquipmentCountRow, DivisionEquipmentDesignRow, VariantStatsRow, CombatLogEnemyEquipmentRow, CombatLogEquipmentRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, CountryLinkRow,
     LexicalTokenRow, OrdersGroupRow, Recorded, SliceReadRow, SupplyHealthRow, TableId, TagNameRow, VariantDefinitionRow,
 };
 use timeline::Span;
@@ -734,45 +734,84 @@ fn variant(id: u64) -> u64 {
 }
 
 fn equipment_campaign() -> Campaign {
-    let recording = recording(2, move |synthetic, _| {
-        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
-        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
-        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
-        played(synthetic, 100, &[100, 101]);
-        snapshot(
-            synthetic,
-            TableId::OrdersGroups,
-            &[
-                OrdersGroupRow { handle: 1u64 << 32 | 1, country: 100, is_army_group: 0, parent: 3u64 << 32 | 1, ..OrdersGroupRow::default() },
-                OrdersGroupRow { handle: 2u64 << 32 | 1, country: 100, is_army_group: 0, parent: 9u64 << 32 | 1, ..OrdersGroupRow::default() },
-                OrdersGroupRow { handle: 3u64 << 32 | 1, country: 100, is_army_group: 1, name: Recorded::Value(Some(b"Northern Group".to_vec())), ..OrdersGroupRow::default() },
-            ],
-        );
-        snapshot(synthetic, TableId::CombatLogGroups, &[CombatLogGroupRow { country: 100, group: 1u64 << 32 | 1, ordinal: 0 }, CombatLogGroupRow { country: 100, group: 2u64 << 32 | 1, ordinal: 1 }]);
-        let header = |group: u32, kind: u8, ordinal: u32, date: i32| CombatLogMonthRow { country: 100, group, kind, ordinal, reason: 0, date, allow_zero: false };
-        snapshot(synthetic, TableId::CombatLogMonths, &[header(1, 0, 0, JAN_DATE), header(1, 0, 1, LOSSES_FEB_START), header(1, 5, 2, JAN_DATE), header(2, 0, 0, JAN_DATE), header(2, 0, 1, LATE_FEB)]);
-        let jan = game_model::calendar::month_index(JAN_DATE).rem_euclid(12) as u16;
-        let listed = |variant: u32, amount_raw: i64| CombatLogEquipmentRow { country: 100, group: 1, kind: 0, month: jan, variant, date: JAN_DATE, amount_raw };
-        snapshot(synthetic, TableId::CombatLogEquipment, &[listed(7, 150_000), listed(8, 250_000)]);
-        snapshot(synthetic, TableId::CombatLogDropped, &[CombatLogDroppedRow { country: 100, group: 2, kind: 0, month: jan, variant: 7, date: Recorded::Value(JAN_DATE), amount: Recorded::Value(100_000) }]);
-        snapshot(synthetic, TableId::CombatLogEnemyEquipment, &[CombatLogEnemyEquipmentRow { country: 100, group: 1, month: 2, ordinal: 0, variant: variant(9), amount_raw: 300_000 }]);
-        snapshot(synthetic, TableId::SliceReads, &[SliceReadRow { table: TableId::CombatLogEquipment.index() as u32, owner: 100, sample_hour: LOSSES_FEB_START }]);
-        let design = |id: u64, token: u32| VariantDefinitionRow { id: variant(id), equipment_token: token, ..VariantDefinitionRow::default() };
-        snapshot(synthetic, TableId::VariantDefinitions, &[design(7, 70), design(8, 80), design(9, 90)]);
-        snapshot(
-            synthetic,
-            TableId::LexicalTokens,
-            &[
-                LexicalTokenRow { token: 70, literal: b"zq_rifle_1".to_vec() },
-                LexicalTokenRow { token: 80, literal: b"zq_truck_1".to_vec() },
-                LexicalTokenRow { token: 90, literal: b"zq_tank_1".to_vec() },
-            ],
-        );
-    });
+    let recording = recording(2, move |synthetic, _| equipment_tables(synthetic));
+    Campaign { facts: equipment_facts(), recording, stretches: vec![(0, JAN_FIRST_DAY, LOSSES_FEB_START + 7)], span: Span::new(JAN_FIRST_DAY, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn equipment_facts() -> Facts {
     let mut names = dataset::Names::default();
     names.insert("zq_rifle", "Rifles");
-    let facts = Facts { names: Arc::new(names), definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() };
-    Campaign { facts, recording, stretches: vec![(0, JAN_FIRST_DAY, LOSSES_FEB_START + 7)], span: Span::new(JAN_FIRST_DAY, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() }
+    Facts { names: Arc::new(names), definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() }
+}
+
+fn equipment_tables(synthetic: &mut replay_journal::synthetic::Synthetic) {
+    snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+    snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+    snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+    played(synthetic, 100, &[100, 101]);
+    snapshot(
+        synthetic,
+        TableId::OrdersGroups,
+        &[
+            OrdersGroupRow { handle: 1u64 << 32 | 1, country: 100, is_army_group: 0, parent: 3u64 << 32 | 1, ..OrdersGroupRow::default() },
+            OrdersGroupRow { handle: 2u64 << 32 | 1, country: 100, is_army_group: 0, parent: 9u64 << 32 | 1, ..OrdersGroupRow::default() },
+            OrdersGroupRow { handle: 3u64 << 32 | 1, country: 100, is_army_group: 1, name: Recorded::Value(Some(b"Northern Group".to_vec())), ..OrdersGroupRow::default() },
+        ],
+    );
+    snapshot(synthetic, TableId::CombatLogGroups, &[CombatLogGroupRow { country: 100, group: 1u64 << 32 | 1, ordinal: 0 }, CombatLogGroupRow { country: 100, group: 2u64 << 32 | 1, ordinal: 1 }]);
+    let header = |group: u32, kind: u8, ordinal: u32, date: i32| CombatLogMonthRow { country: 100, group, kind, ordinal, reason: 0, date, allow_zero: false };
+    snapshot(synthetic, TableId::CombatLogMonths, &[header(1, 0, 0, JAN_DATE), header(1, 0, 1, LOSSES_FEB_START), header(1, 5, 2, JAN_DATE), header(2, 0, 0, JAN_DATE), header(2, 0, 1, LATE_FEB)]);
+    let jan = game_model::calendar::month_index(JAN_DATE).rem_euclid(12) as u16;
+    let listed = |variant: u32, amount_raw: i64| CombatLogEquipmentRow { country: 100, group: 1, kind: 0, month: jan, variant, date: JAN_DATE, amount_raw };
+    snapshot(synthetic, TableId::CombatLogEquipment, &[listed(7, 150_000), listed(8, 250_000)]);
+    snapshot(synthetic, TableId::CombatLogDropped, &[CombatLogDroppedRow { country: 100, group: 2, kind: 0, month: jan, variant: 7, date: Recorded::Value(JAN_DATE), amount: Recorded::Value(100_000) }]);
+    snapshot(synthetic, TableId::CombatLogEnemyEquipment, &[CombatLogEnemyEquipmentRow { country: 100, group: 1, month: 2, ordinal: 0, variant: variant(9), amount_raw: 300_000 }]);
+    snapshot(synthetic, TableId::SliceReads, &[SliceReadRow { table: TableId::CombatLogEquipment.index() as u32, owner: 100, sample_hour: LOSSES_FEB_START }]);
+    let design = |id: u64, token: u32| VariantDefinitionRow { id: variant(id), equipment_token: token, ..VariantDefinitionRow::default() };
+    snapshot(synthetic, TableId::VariantDefinitions, &[design(7, 70), design(8, 80), design(9, 90)]);
+    snapshot(
+        synthetic,
+        TableId::LexicalTokens,
+        &[
+            LexicalTokenRow { token: 70, literal: b"zq_rifle_1".to_vec() },
+            LexicalTokenRow { token: 80, literal: b"zq_truck_1".to_vec() },
+            LexicalTokenRow { token: 90, literal: b"zq_tank_1".to_vec() },
+        ],
+    );
+}
+
+#[test]
+fn a_campaign_start_read_before_a_handover_still_judges_its_months_after_it_once_the_campaign_row_is_gone() {
+    let (first, gone, last) = (LOSSES_JAN_END, LOSSES_JAN_END + 2, LOSSES_FEB_START + 3);
+    let recording = recording(2, move |synthetic, hour| {
+        equipment_tables(synthetic);
+        snapshot(synthetic, TableId::CombatLogManpower, &[CombatLogManpowerRow { country: 100, group: 1, ordinal: 0, reason: 0, date: JAN_DATE, losses_0: 420, losses_1: 80, losses_2: 15 }]);
+        if (hour as i32) < gone {
+            snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: Some(first).into() }]);
+        } else {
+            snapshot::<CampaignRow>(synthetic, TableId::Campaign, &[]);
+        }
+    });
+    let campaign = Campaign { facts: equipment_facts(), recording, stretches: vec![(0, first, last)], span: Span::new(first, last).unwrap(), witnessed: BTreeMap::new() };
+    let jan = month_bucket(JAN_DATE);
+    let totals = dataset_fixtures::states(&campaign, Registration::Chain(&losses_month_totals::DATASET), &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
+    assert_eq!(
+        whole_at(&totals[&(LOSSES_FEB_START + 1)], &format!("s0/m{jan}/ground"), "amount"),
+        Some(420),
+        "the recording began at the campaign's own start, read before the Campaign row was gone, so January was read whole: {:?}",
+        amount_at(&totals[&(LOSSES_FEB_START + 1)], &format!("s0/m{jan}/ground"))
+    );
+    for stack in losses_month_totals::STACK.choices {
+        let instance = LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.params([("stack", *stack)]).unwrap());
+        dataset_fixtures::hands_over(&campaign, Registration::Chain(&losses_month_totals::DATASET), &instance).unwrap_or_else(|why| panic!("{instance}: {why}"));
+    }
+    for ledger in equipment_losses_months::LEDGER.choices {
+        for stack in equipment_losses_months::STACK.choices {
+            let instance = EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.params([("ledger", *ledger), ("stack", *stack)]).unwrap());
+            dataset_fixtures::hands_over(&campaign, Registration::Chain(&equipment_losses_months::DATASET), &instance).unwrap_or_else(|why| panic!("{instance}: {why}"));
+        }
+    }
+    dataset_fixtures::hands_over(&campaign, Registration::Stream(&losses_months::DATASET), &LOSSES_MONTHS.instance(LOSSES_MONTHS.defaults())).unwrap_or_else(|why| panic!("land.losses-months: {why}"));
 }
 
 fn played(synthetic: &mut replay_journal::synthetic::Synthetic, viewing: i32, countries: &[u32]) {

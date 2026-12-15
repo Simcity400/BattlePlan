@@ -69,6 +69,13 @@ impl Folding {
         }
     }
 
+    pub(crate) fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.changed(out),
+            Folding::Stream(stream) => stream.changed(out),
+        }
+    }
+
     pub(crate) fn joined(&mut self, seam: dataset::fold::Seam) {
         match self {
             Folding::Chain(fold) => fold.joined(seam),

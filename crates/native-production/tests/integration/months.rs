@@ -257,9 +257,15 @@ fn totals_campaign_counting_from(since: i32) -> Campaign {
 }
 
 fn totals_campaign_started(since: i32, start: Option<i32>) -> Campaign {
+    totals_campaign_read(since, start, i32::MAX)
+}
+
+fn totals_campaign_read(since: i32, start: Option<i32>, start_gone_from: i32) -> Campaign {
     let recording = recording(4, |s, ordinal| {
         let h = ordinal as i32;
-        if start.is_some() {
+        if start.is_some() && h >= start_gone_from {
+            snapshot::<CampaignRow>(s, TableId::Campaign, &[]);
+        } else if start.is_some() {
             snapshot(s, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]);
         }
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
@@ -382,6 +388,12 @@ fn production_spending_month_totals_holds_the_bakes_property_its_handover_and_it
     for scope in ["dockyards", "air"] {
         let instance = totals_instance(scope);
         dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
+    }
+    let started = Campaign { stretches: vec![(0, 735, 750)], span: Span::new(735, 750).unwrap(), ..totals_campaign_read(735, Some(735), 737) };
+    let jan = month_index(0);
+    assert_eq!(ic(&dataset_fixtures::states(&started, registration, &totals_instance("dockyards"))[&FEB], &format!("s0/m{jan}/")), Some(0), "a recording that began at the campaign's own start, read before the Campaign row was gone, missed no hour of its first month");
+    for scope in ["dockyards", "air"] {
+        dataset_fixtures::hands_over(&started, registration, &totals_instance(scope)).unwrap_or_else(|why| panic!("{scope}: {why}"));
     }
 }
 
