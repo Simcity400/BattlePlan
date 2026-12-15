@@ -1949,7 +1949,7 @@ fn every_cell_kind_draws_and_speaks() {
     assert_eq!(s(out_of.index()), "3/20");
     assert_eq!(s(two.index()), "\u{2212}7");
     assert_eq!(s(shade.index()), "+3");
-    assert_eq!(s(win.index()), "5\u{2013}2");
+    assert_eq!(s(win.index()), "71%", "a win rate reads as the share of decided battles won, not the counts again");
     assert_eq!(s(pair.index()), "Won 3, Lost 1");
     let narrow = draw(&kit, &m, None, &TableState::default(), body(600.0, 200.0));
     assert!(narrow.layout.max_scroll_x > 0.0, "scroll mode keeps every column");
@@ -2905,6 +2905,8 @@ fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_re
     let d = draw(&Kit::new(), &read, None, &TableState::default(), body(700.0, 400.0));
     let ranks: Vec<(&str, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str(), p.rank)).collect();
     assert_eq!(ranks, [("once", 1), ("busy", 2), ("idle", 0)], "a rate with no decided battles does not apply and earns no rank");
+    let printed = |key: &str| d.layout.placed.iter().find(|p| p.key.as_str() == key).and_then(|p| p.cells().find(|c| c.column == rate.index())).map(|c| c.printed.clone());
+    assert_eq!((printed("busy").as_deref(), printed("idle").as_deref()), (Some("50%"), Some("")), "the cell reads as the rate, and a commander with no decided battles leaves it empty");
     let up = TableState { sort: Some(("rate".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["busy", "once", "idle", "open", "part"], "missing rates stay last ascending too");
 }

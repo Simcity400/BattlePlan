@@ -361,13 +361,13 @@ fn said_at(m: &LanesModel, runs: &[&Run], census: &Census, cx: &Ctx<'_>) -> Said
                 return Said2 { text: widget_core::legend_toggle::HIDDEN.to_owned(), spoken: widget_core::legend_toggle::HIDDEN.to_owned(), shown: Shown::Exact, quiet: true };
             }
             if matches!(&t.said, Said::Figure(f) if facts::idle(f.value())) {
-                return Said2 { text: facts::IDLE.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true };
+                return Said2 { text: String::new(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true };
             }
             let (text, shown) = t.printed(&m.spec.0.hidden);
             Said2 { text, spoken: t.spoken(), shown, quiet: shown == Shown::Missing }
         }
         None if let Some(g) = facts::gap_at(m, m.hour) => Said2 { text: g.kind.label().to_owned(), spoken: facts::gap_said(g, g.kind.label().to_owned()), shown: Shown::Missing, quiet: true },
-        None => Said2 { text: facts::IDLE.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },
+        None => Said2 { text: String::new(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },
     }
 }
 

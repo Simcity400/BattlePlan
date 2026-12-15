@@ -317,24 +317,29 @@ pub const CODES: &[Code] = &[
     Code { value: BLIZZARD, key: "blizzard", label: "Blizzard", swatch: Swatch::Series(7) },
 ];
 
-pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Category(CODES), decimals: 0, names: &WEATHER };
+pub(crate) fn region_lane(region: u64) -> String {
+    format!("#{region}")
+}
+
+pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Category(CODES), decimals: 0, names: &WEATHER, lane: region_lane };
 
 const READS: &[Read] = &[Read { dataset: &WEATHER, params: &[] }, Read { dataset: &WEATHER, params: &[] }, Read { dataset: &TERRITORY_REGIONS, params: &[] }];
+pub(crate) const ORDER: OptionSpec = lanes::order(&REGION_CHOICES);
 
 pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose Regions", find: "Find A Region", every: None, unset: Unset::Every };
 pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
 pub const LAST_MONTH: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: views::chart::WINDOWS, default: views::chart::MONTH }, ..views::chart::WINDOW };
-const OPTIONS: &[OptionSpec] = &[COUNTRY, REGIONS, lanes::order(&REGION_CHOICES), views::chart::HIDDEN, LAST_MONTH, views::chart::LEGEND];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, REGIONS, ORDER, views::chart::HIDDEN, LAST_MONTH, views::chart::LEGEND];
 pub const CHOOSE_PROMPT: &str = "Choose A Country";
 const NO_TERRITORY: &str = "This view reads no territory by strategic region (world.territory-regions), so it cannot find a country's home regions.";
 const UNKNOWN_REGION: u64 = 0;
 const STATE_THOUSANDTHS: f64 = 1_000.0;
 
-fn picked(options: &Options) -> Vec<String> {
+pub(crate) fn picked(options: &Options) -> Vec<String> {
     options.rows(REGIONS.name).iter().map(|key| key.strip_prefix('#').unwrap_or(key).to_owned()).collect()
 }
 
-fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, views::Blocked> {
+pub(crate) fn home(options: &Options, beside: &Beside<'_>) -> Result<Vec<lanes::Seen>, views::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else { return Err(views::common::choose_country()) };
     let state = match beside.of(&TERRITORY_REGIONS) {
         Some(Side::Read(state)) if state.missing.is_none() => state,
@@ -382,7 +387,7 @@ pub static DEFAULT: View = View {
     view: "default",
     title: "Weather By Region",
     group: "Air",
-    label: "Heat Lanes",
+    label: "Conditions",
     family: Family::HeatLanes,
     reads: READS,
     options: OPTIONS,
@@ -599,7 +604,7 @@ mod tests {
 
     #[test]
     fn weather_by_region_view_projects_named_category_lanes_and_steps_identically() {
-        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group, DEFAULT.family), ("weather-by-region", "default", "Weather By Region", "Heat Lanes", "Air", Family::HeatLanes));
+        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group, DEFAULT.family), ("weather-by-region", "default", "Weather By Region", "Conditions", "Air", Family::HeatLanes));
         assert_eq!(DEFAULT.hosted(), Ok(()));
 
         let camp = campaign(true);
@@ -624,12 +629,12 @@ mod tests {
         let mut model = project(&options, &slice, &beside, 7).unwrap();
         assert_eq!(model.lanes.len(), 2);
         let name_col = model.lanes.column(dataset::NAME.key).unwrap();
-        let l10 = model.lanes.position(&RowKey::from("10")).unwrap();
-        let l20 = model.lanes.position(&RowKey::from("20")).unwrap();
+        let l10 = model.lanes.position(&RowKey::from("#10")).unwrap();
+        let l20 = model.lanes.position(&RowKey::from("#20")).unwrap();
         assert_eq!(model.lanes.cell(l10, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"));
         assert_eq!(model.lanes.cell(l20, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Mirell Drift Sea"));
-        assert!(model.runs.rows().any(|r| r.cells[0].lane == RowKey::from("10") && r.cells[0].tile == Tile::Category(Arc::from("heavy_rain"))));
-        assert!(model.runs.rows().any(|r| r.cells[0].lane == RowKey::from("20") && r.cells[0].tile == Tile::Category(Arc::from("blizzard"))));
+        assert!(model.runs.rows().any(|r| r.cells[0].lane == RowKey::from("#10") && r.cells[0].tile == Tile::Category(Arc::from("heavy_rain"))));
+        assert!(model.runs.rows().any(|r| r.cells[0].lane == RowKey::from("#20") && r.cells[0].tile == Tile::Category(Arc::from("blizzard"))));
 
         step(&options, &slice, &beside, &mut model, &[(8, gain_at_8.clone())], 8).unwrap();
         let direct = project(&options, &slice, &beside, 8).unwrap();
@@ -640,8 +645,8 @@ mod tests {
         let picked = DEFAULT.options([country(), ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("#20"), Arc::from("#30")]))]).unwrap();
         let mut chosen = project(&picked, &slice, &beside, 7).unwrap();
         let lanes: Vec<&str> = chosen.lanes.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(lanes, ["20", "30"], "only the chosen regions, in the order chosen; a chosen region without a reading keeps its lane");
-        assert!(chosen.runs.rows().all(|r| r.cells[0].lane == RowKey::from("20")), "the region without a reading holds no run");
+        assert_eq!(lanes, ["#20", "#30"], "only the chosen regions, in the order chosen; a chosen region without a reading keeps its lane");
+        assert!(chosen.runs.rows().all(|r| r.cells[0].lane == RowKey::from("#20")), "the region without a reading holds no run");
         step(&picked, &slice, &beside, &mut chosen, &[(8, gain_at_8)], 8).unwrap();
         assert_eq!(*chosen, *project(&picked, &slice, &beside, 8).unwrap(), "a change in a region not chosen steps nothing");
     }
@@ -706,6 +711,66 @@ mod tests {
         assert!(matches!(name_of("1"), Some(Cell::Text(TextValue::NotRecorded(_)))), "a modifier the definitions do not hold is not named");
         assert!(named[&8].missing.is_some());
 
+        let view = &wm::MODIFIERS_VIEW;
+        assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("weather-by-region", "modifiers", "Weather By Region", "Modifiers", "Air"));
+        assert_eq!(view.hosted(), Ok(()));
+        let weather = dataset_fixtures::states(&camp, Registration::Chain(&DATASET), &instance());
+        let modifiers = dataset_fixtures::states(&camp, reg, &inst);
+        let mut out = SeriesOut::new(wm::ABSENT);
+        let hours: Vec<(i32, Vec<u8>)> = (0..=8)
+            .map(|h| {
+                out.begin(h);
+                out.lit();
+                out.set(key(0, 10), Reading::Value(if h < 5 { -20_000 } else { -40_000 }));
+                out.set(key(0, 20), Reading::Value(-15_000));
+                out.set(key(1, 10), Reading::Value(-5_000));
+                let mut bytes = Vec::new();
+                if h == 0 {
+                    out.take(&mut Vec::new());
+                    out.seed(&mut bytes);
+                } else {
+                    out.take(&mut bytes);
+                }
+                (h, bytes)
+            })
+            .collect();
+        let chunk = Span::new(0, 8).unwrap();
+        let levels = dataset::level::build(chunk, &hours).unwrap();
+        let mut source = Hours { chunks: vec![chunk], hours, levels };
+        let read = dataset::chart_read::read(&mut source, None, 0, 7, 0).unwrap();
+        let gain = Gain::Series(dataset::chart_read::Gain::Hour { hour: 8, changes: vec![(key(0, 10), Held::Value(-30_000)), (key(1, 10), Held::Value(-6_000))] });
+        let window = Window::new(Base::Series(Box::new(read)), 0, 7, Vec::new());
+        assert!(window.extend(8, vec![(8, gain.clone())]));
+        let slice = Slice { window, through: 8 };
+        let mut territory = widget_data::model::Table::new(vec![widget_data::model::Column::new(dataset::parts::VALUE, "States")]);
+        for (key, states) in [("world/ZQA#1/10", 3), ("world/ZQA#1/20", 5)] {
+            territory.push(RowKey::from(key), vec![Cell::Value(Value::known(Fixed::from(states)))]).unwrap();
+        }
+        let sides = [Side::Read(Arc::new(modifiers[&0].clone())), Side::Read(Arc::new(weather[&0].clone())), Side::Read(Arc::new(dataset::State::new(territory))), Side::Read(Arc::new(named[&0].clone()))];
+        let beside = Beside::new(view.beside(), &sides);
+        let country = || ("country".to_owned(), OptionValue::Country(Some(Arc::from("ZQA"))));
+        let opened = view.options([country()]).unwrap();
+        let mut model = wm::project(&opened, &slice, &beside, 7).unwrap();
+        let lanes: Vec<String> = model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
+        assert_eq!(lanes, ["#20", "#10"], "it opens on the first modifier over the country's home regions, most states first, each lane keyed by its region as the shared region picker keys it, so removing a lane saves a region the picker knows");
+        assert!(model.lanes.rows().iter().all(|lane| weather[&0].table.position(&lane.key).is_some()), "every lane key is a row the region picker lists");
+        let name_col = model.lanes.column(dataset::NAME.key).unwrap();
+        let l10 = model.lanes.position(&RowKey::from("#10")).unwrap();
+        assert_eq!(model.lanes.cell(l10, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"), "a lane is named for its region");
+        assert_eq!(model.spec.0.scale.unit.as_deref(), Some("Air detection"), "the scale's key names the modifier drawn");
+        let tile_at = |model: &LanesModel, lane: &str, hour: i32| model.runs.rows().filter_map(|r| r.cells.first()).find(|run| run.lane == RowKey::from(lane) && run.start <= hour && run.end.is_none_or(|e| e >= hour)).map(|run| run.tile.clone());
+        assert_eq!(tile_at(&model, "#10", 3), Some(Tile::Level(Value::known(Fixed::from_i64(-20_000, 3).unwrap()))), "each hour's modifier in percent");
+        assert_eq!(tile_at(&model, "#10", 3), Some(Tile::Level(Value::known(Fixed::from_i64(-20_000, 3).unwrap()))), "another modifier's readings for the region are not drawn");
+        wm::step(&opened, &slice, &beside, &mut model, &[(8, gain)], 8).unwrap();
+        assert_eq!(*model, *wm::project(&opened, &slice, &beside, 8).unwrap(), "a step equals a fresh projection");
+        let naval = view.options([country(), ("modifier".to_owned(), OptionValue::Row(Some(Arc::from("1")))), ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("#10")]))]).unwrap();
+        let naval_model = wm::project(&naval, &slice, &beside, 7).unwrap();
+        assert_eq!(naval_model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>(), ["#10"], "only the chosen region, for the chosen modifier");
+        assert_eq!(tile_at(&naval_model, "#10", 3), Some(Tile::Level(Value::known(Fixed::from_i64(-5_000, 3).unwrap()))));
+        let dragged = view.options([country(), ("laneOrder".to_owned(), OptionValue::Rows(vec![Arc::from("10")]))]).unwrap();
+        assert_eq!(wm::project(&dragged, &slice, &beside, 7).unwrap().lanes.rows().first().map(|r| r.key.as_str().to_owned()), Some("#10".to_owned()), "a lane dragged to the top stays there");
+        let other = view.options([country(), ("modifier".to_owned(), OptionValue::Row(Some(Arc::from("1")))), ("laneOrder".to_owned(), OptionValue::Rows(vec![Arc::from("10")]))]).unwrap();
+        assert_eq!(wm::project(&other, &slice, &beside, 7).unwrap().lanes.rows().first().map(|r| r.key.as_str().to_owned()), Some("#10".to_owned()), "and keeps its place under another modifier");
     }
 
 }

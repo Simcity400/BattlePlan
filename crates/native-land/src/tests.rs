@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Instance, Names, Registration, State};
-use replay_data::rows::{CharacterRow, LeaderBattleTotalRow, LeaderTraitDateRow, Recorded, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
+use replay_data::rows::{CharacterRow, LandCombatDetailsRow, LandCombatSideDetails, LeaderBattleTotalRow, LeaderTraitDateRow, NavalCombatDetailsRow, NavalCombatSideDetails, Recorded, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_data::model::{Cell, RowKey};
@@ -115,6 +115,39 @@ fn battle_counts_carry_across_a_load() {
     let day = widget_data::date::format_day;
     let missed_words = format!("An hour on {} was not recorded, so anything in it is not counted. An hour on {} was only partly recorded, so anything in it may not be counted", day(9), day(10));
     assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == missed_words), "hours missed at the load make the carried count a lower bound naming them: {fought:?}");
+}
+
+fn under_way(synthetic: &mut replay_journal::synthetic::Synthetic, land: [u64; 2], naval: [u64; 2]) {
+    let land_side = |commander| LandCombatSideDetails { commander, ..Default::default() };
+    let naval_side = |commander| NavalCombatSideDetails { commander, ..Default::default() };
+    snapshot(synthetic, TableId::LandCombatDetails, &[LandCombatDetailsRow { combat: 40, province: 7, sides: land.map(land_side), ..Default::default() }]);
+    snapshot(synthetic, TableId::NavalCombatDetails, &[NavalCombatDetailsRow { combat: 41, province: 8, sides: naval.map(naval_side), custom_sea: Some(Vec::new()), ..Default::default() }]);
+}
+
+#[test]
+fn a_battle_under_way_when_the_branch_began_is_fought_once_even_across_a_load() {
+    let recording = dataset::testing::recording_runs(&[(0, 10), (10, 10)], |synthetic, run, ordinal| {
+        let won = u32::from(run == 0 && ordinal >= 5);
+        write_leaders(synthetic, 30 + ordinal, LeaderBattleTotalRow { leader: handle(1), fought: 0, won, lost: 0 });
+        if run == 0 && ordinal < 5 || run == 1 && ordinal == 0 {
+            under_way(synthetic, [handle(1), handle(2)], [handle(3), 0]);
+        } else {
+            under_way(synthetic, [0, 0], [0, 0]);
+        }
+    });
+    let facts = Facts { names: Arc::new(names()), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 9), (1, 10, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() };
+    let (one, two, three) = (handle(1).to_string(), handle(2).to_string(), handle(3).to_string());
+    let career = dataset_fixtures::states(&campaign, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
+    let counts = |at: &State, key: &str| ["fought", "won", "lost"].map(|c| number(cell(at, key, c)));
+    assert_eq!(counts(&career[&0], &one), [1, 0, 0].map(whole), "a commander leading a battle when the branch began has fought it, though the recorder held it as the run's baseline");
+    assert_eq!(cell(&career[&0], &one, "fought").value().cloned(), Some(Value::known(Fixed::integer(1))), "and that count is whole");
+    assert_eq!(counts(&career[&9], &one), [1, 1, 0].map(whole), "so its won battle is one it fought");
+    assert_eq!(counts(&career[&19], &one), [1, 1, 0].map(whole), "a run after a load does not count again a battle the branch already counted");
+    assert_eq!(counts(&career[&0], &three)[0], whole(1), "naval battles too");
+    let choices = dataset_fixtures::states(&campaign, Registration::Chain(&crate::leader_choices::DATASET), &crate::leader_choices::LEADER_CHOICES.instance(crate::leader_choices::LEADER_CHOICES.defaults()));
+    assert_eq!(number(cell(&choices[&19], &one, "fought")), whole(1), "the commander chooser counts the same");
+    assert_eq!(number(cell(&choices[&0], &two, "fought")), whole(1));
 }
 
 #[test]

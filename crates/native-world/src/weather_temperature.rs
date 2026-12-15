@@ -312,7 +312,7 @@ fn scale() -> Scale {
     Scale::diverging(Format::Number(NumberFormat::new(1).signed())).around(Fixed::ZERO).unit(UNIT).reversed()
 }
 
-pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Level(scale), decimals: DECIMALS, names: &WEATHER_TEMPERATURE };
+pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Level(scale), decimals: DECIMALS, names: &WEATHER_TEMPERATURE, lane: crate::weather::region_lane };
 
 const READS: &[Read] = &[Read { dataset: &WEATHER_TEMPERATURE, params: &[] }, Read { dataset: &WEATHER_TEMPERATURE, params: &[] }, Read { dataset: &crate::territory_breakdown::TERRITORY_REGIONS, params: &[] }];
 

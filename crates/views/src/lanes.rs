@@ -51,6 +51,15 @@ pub struct LanesLook {
     pub tiles: Tiles,
     pub decimals: u8,
     pub names: &'static Descriptor,
+    pub lane: fn(u64) -> String,
+}
+
+pub fn as_keyed(key: u64) -> String {
+    lane_key(key)
+}
+
+fn lane_of(look: &LanesLook, key: u64) -> String {
+    (look.lane)(key)
 }
 
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
@@ -251,7 +260,7 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
         lane.end(hour);
         let (name, _, art) = names.who(key);
         let head = LaneHead::new(name);
-        b.lane(&lane_key(key), match art {
+        b.lane(&lane_of(look, key), match art {
             Some(art) => head.art(art),
             None => head,
         });
@@ -259,7 +268,7 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
     }
     runs.sort_by_key(|(start, key, _, _)| (*start, *key));
     for (start, key, end, tile) in runs {
-        b.run(&lane_key(key), start, end, tile);
+        b.run(&lane_of(look, key), start, end, tile);
     }
     b.build().map_err(crate::not_built)
 }
@@ -412,7 +421,7 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
             if only.is_some_and(|only| !only.contains(key)) {
                 continue;
             }
-            let lane = RowKey::new(lane_key(*key));
+            let lane = RowKey::new(lane_of(look, *key));
             if model.lanes.position(&lane).is_none() {
                 return Err(crate::not_recorded(NEW_LANE));
             }

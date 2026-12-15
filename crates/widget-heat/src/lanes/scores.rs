@@ -32,6 +32,23 @@ pub fn pair(score: &Score) -> String {
     format!("{}{VERSUS}{}", figure(&score.friendly).drawn, figure(&score.enemy).drawn)
 }
 
+pub const SHARE: &str = "Share";
+
+pub fn leading(score: &Score) -> Option<(&'static str, String)> {
+    let (friendly, enemy) = (score.friendly.measured()?, score.enemy.measured()?);
+    if friendly.is_negative() || enemy.is_negative() {
+        return None;
+    }
+    let (side, held) = if friendly >= enemy { (FRIENDLY, friendly) } else { (ENEMY, enemy) };
+    let share = widget_core::fixed::Ratio::of(held, friendly.checked_add(enemy).ok()?).ok().flatten()?;
+    Some((side, widget_core::format::format_share_ratio(share.numerator(), share.denominator()).ok()?))
+}
+
+pub fn state_and_share(state: &str, score: &Score) -> Option<String> {
+    let (side, share) = leading(score)?;
+    Some(if state == side { format!("{state}{SEPARATOR}{SHARE} {share}") } else { format!("{state}{SEPARATOR}{side} {share}") })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Column {
     pub friendly: Tween<Rect>,

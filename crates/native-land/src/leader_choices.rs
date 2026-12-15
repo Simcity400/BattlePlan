@@ -14,14 +14,14 @@ use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Format, TextValue, Value};
 
-use crate::leaders::{BattleBank, LEADER_FIELDS, Leader, Person, Standing, read_leader, battle_columns, battle_counts, battles_joined, hold_battles, person, person_of, portrait_key, portrait_of};
+use crate::leaders::{BattleBank, COMBAT_SIDES, LEADER_FIELDS, Leader, Person, Standing, read_leader, battle_columns, battle_counts, battles_joined, hold_battles, person, person_of, portrait_key, portrait_of, side_columns};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
 pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while serving and shown by the game: its role has no visible trigger, or an empty one, or it commands a formation; 2 while present in UnitLeaders but withheld because its role's visible trigger decides whether the game shows it, its visibility was not recorded, or no slot holds its country, 0 when no longer serving").label("Serving");
 pub const SKILL: ColumnSpec = ColumnSpec::new("skill", CellKind::Value, "The commander's skill level at this hour").label("Skill");
 pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Won");
-pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
+pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, and to the land and naval combats the commander led when the branch began, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
 pub const COMPONENTS_SUM: ColumnSpec = ColumnSpec::new("components-sum", CellKind::Value, "Sum of the commander's four skill components").label("Components");
 
 pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "The commander's character id (UnitLeaders.character_id), as Characters, AdvisorRoles and politics.advisor-modifiers key the character");
@@ -50,6 +50,8 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Characters, columns: &crate::leaders::CHARACTER_FIELDS, keyed: true },
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
         Input { table: TableId::LeaderBattleTotals, columns: &["fought", "won", "lost"], keyed: true },
+        COMBAT_SIDES[0],
+        COMBAT_SIDES[1],
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -225,6 +227,7 @@ pub struct LeaderChoices {
     character: [usize; 2],
     portraits: usize,
     battles: [usize; 3],
+    sides: [usize; 2],
     bank: BattleBank,
     uncounted: Uncounted,
     refused: bool,
@@ -299,6 +302,7 @@ impl LeaderChoices {
             character: crate::leaders::character_columns(),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
             battles: battle_columns(),
+            sides: side_columns(),
             bank: BattleBank::default(),
             uncounted: Uncounted::new(),
             refused: false,
@@ -453,7 +457,7 @@ impl Fold for LeaderChoices {
         let holding = held.holding();
         let (holders, leaders, characters, portraits, battles) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5));
         self.unread_look = !characters.complete() || !portraits.complete();
-        hold_battles(&mut self.bank, &battles, self.battles);
+        hold_battles(&mut self.bank, &battles, self.battles, (&at.input(6), &at.input(7), self.sides));
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
         if leaders.whole {
             self.active.clear();

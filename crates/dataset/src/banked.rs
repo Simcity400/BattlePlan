@@ -9,6 +9,7 @@ use crate::handover::{Kept, StateKey};
 const MISSED: u8 = 0;
 const STALE: u8 = 1;
 const UNREAD: u8 = 2;
+const BEGUN: u8 = 3;
 
 pub struct Banked<K, const N: usize> {
     held: Kept<K, [i64; N]>,
@@ -97,6 +98,18 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
         }
         self.flags.insert(MISSED, ());
         true
+    }
+
+    pub fn begun(&self) -> bool {
+        self.flags.contains_key(&BEGUN)
+    }
+
+    pub fn begin(&mut self, before: impl IntoIterator<Item = (K, [i64; N])>) {
+        for (key, counts) in before {
+            let held = self.banked.get(&key).copied().unwrap_or([0; N]);
+            self.banked.insert(key, std::array::from_fn(|at| held[at].saturating_add(counts[at])));
+        }
+        self.flags.insert(BEGUN, ());
     }
 
     pub fn joined(&mut self, missed: bool) {
@@ -269,6 +282,16 @@ mod tests {
         let mut back: Banked<u64, 2> = Banked::default();
         back.import(8, &records).unwrap();
         assert_eq!((back.total(&1, [1, 1]), back.missed()), ([14, 6], true), "the bank is handed over whole");
+        let mut first: Banked<u64, 2> = Banked::default();
+        assert!(!first.begun());
+        first.begin([(1, [1, 0])]);
+        assert_eq!((first.total(&1, [2, 1]), first.begun(), first.missed()), ([3, 1], true, false), "what was under way when the branch began is banked whole");
+        first.settle();
+        let mut records = Vec::new();
+        assert!(first.export(8, &mut |key, bytes| records.push((key, bytes.to_vec()))));
+        let mut back: Banked<u64, 2> = Banked::default();
+        back.import(8, &records).unwrap();
+        assert!(back.begun(), "and a bank handed over says its branch has begun");
         let kept = |bank: &Banked<u64, 2>| {
             let mut records = Vec::new();
             assert!(bank.export_kept(8, &mut |key, bytes| records.push((key, bytes.to_vec()))));
