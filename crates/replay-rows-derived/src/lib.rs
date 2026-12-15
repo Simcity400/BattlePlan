@@ -167,6 +167,17 @@ pub struct ArmyMixRow {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct ArmyGroupTotalRow {
+    pub slot: u32,
+    pub attribution: u8,
+    pub group: u64,
+    pub divisions: Recorded<i64>,
+    pub strength_raw: Recorded<i64>,
+    pub manpower: Recorded<i64>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AirForceTotalRow {
     pub slot: u32,
     pub roster_planes: Recorded<i64>,
@@ -2059,6 +2070,7 @@ row_codec!(TerritoryTotalRow, 32, |row| row.slot as u128, |key| { slot: key as u
 row_codec!(CountryStabilityRow, 32, |row| row.country as u128, |key| { country: key as u32 }, {0 => stability: I64, 1 => war_support: I64, 2 => max_command_power: I64}, |_row| Ok(()));
 row_codec!(ArmyTotalRow, 32, |row| row.slot as u128, |key| { slot: key as u32 }, {0 => owner_divisions: I64, 1 => owner_strength_raw: I64, 2 => host_divisions: I64, 3 => host_strength_raw: I64, 4 => owner_battalions: I64, 5 => host_battalions: I64, 6 => owner_manpower: I64, 7 => host_manpower: I64}, |_row| Ok(()));
 row_codec!(ArmyMixRow, 72, |row| ((row.slot as u128) << 40) | ((row.attribution as u128) << 32) | row.token as u128, |key| { slot: (key >> 40) as u32, attribution: (key >> 32) as u8, token: key as u32 }, {0 => battalions: I64}, |_row| Ok(()));
+row_codec!(ArmyGroupTotalRow, 104, |row| ((row.slot as u128) << 72) | ((row.attribution as u128) << 64) | row.group as u128, |key| { slot: (key >> 72) as u32, attribution: (key >> 64) as u8, group: key as u64 }, {0 => divisions: I64, 1 => strength_raw: I64, 2 => manpower: I64}, |_row| Ok(()));
 row_codec!(AirForceTotalRow, 32, |row| row.slot as u128, |key| { slot: key as u32 }, {0 => roster_planes: I64, 1 => roster_wings: I64, 2 => effective_planes: I64, 3 => effective_wings: I64}, |_row| Ok(()));
 row_codec!(AirForcePartRow, 105, |row| ((row.slot as u128) << 73) | ((row.ownership as u128) << 65) | match row.variant { Some(variant) => (1 << 64) | variant as u128, None => 0 }, |key| { slot: (key >> 73) as u32, ownership: (key >> 65) as u8, variant: if (key >> 64) & 1 == 1 { Some(key as u64) } else { None } }, {0 => planes: I64}, |_row| Ok(()));
 row_codec!(AirForceWingKindRow, 72, |row| ((row.slot as u128) << 40) | ((row.ownership as u128) << 32) | row.signature as u128, |key| { slot: (key >> 40) as u32, ownership: (key >> 32) as u8, signature: key as u32 }, {0 => wings: I64}, |_row| Ok(()));

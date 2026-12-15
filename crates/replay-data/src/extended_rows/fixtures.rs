@@ -1087,6 +1087,16 @@ sample_struct!(UnitBonusTarget {
     grants: Vec<UnitBonusGrant>
 });
 fixture!(CountryUnitBonusRow, |key| {country: (key >> 32) as u32, ordinal: key as u32}, {source_kind: u8, source_id: u32, source_number: i32, label: Vec<u8>, targets: Vec<UnitBonusTarget>});
+sample_struct!(SubunitModuleNeed {
+    group: u32,
+    token: u32,
+    amount: i32
+});
+sample_struct!(SubunitListing {
+    ordinal: u32,
+    unlocked: bool,
+    module_needs: Vec<SubunitModuleNeed>
+});
 impl Fixture for SubunitDesignRow {
     fn fixture(key: u128, tick: usize) -> Self {
         let stats = engine_reference_values::native_values::equipment_variant::STAT_COUNT;
@@ -1111,6 +1121,7 @@ impl Fixture for SubunitDesignRow {
                 battalion_mults,
                 fill_weights: Vec::sample(tick + 1),
             },
+            listing: Recorded::Value(SubunitListing::sample(tick)),
         }
     }
 }

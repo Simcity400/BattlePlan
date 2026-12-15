@@ -70,6 +70,7 @@ content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
 content-reader-wargoals = { workspace = true, features = ["test-support"] }
+content-reader-weather = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
@@ -99,6 +100,7 @@ content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
 content-reader-wargoals = { workspace = true, features = ["test-support"] }
+content-reader-weather = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }

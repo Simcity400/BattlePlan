@@ -415,6 +415,10 @@ impl<'a> In<'a> {
         }
     }
 
+    pub fn sampled(&self) -> Option<i32> {
+        self.src.sampled()
+    }
+
     pub fn rewitnessed(&self) -> bool {
         !self.src.witnessed().is_empty()
     }

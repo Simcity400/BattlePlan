@@ -30,6 +30,16 @@ pub struct Row {
     pub categories: Span,
     pub battalion_mults: Span,
     pub weights: Span,
+    pub ordinal: u32,
+    pub unlocked: u8,
+    pub module_needs: Span,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ModuleNeed {
+    pub group: u32,
+    pub token: u32,
+    pub amount: i32,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +50,7 @@ pub struct Counts {
     pub tokens: usize,
     pub grants: usize,
     pub grant_stats: usize,
+    pub module_needs: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +67,7 @@ pub struct Buffers<'a> {
     pub tokens: Buffer<'a, u32>,
     pub grants: Buffer<'a, Grant>,
     pub grant_stats: Buffer<'a, Stat>,
+    pub module_needs: Buffer<'a, ModuleNeed>,
 }
 
 impl<'a> Buffers<'a> {
@@ -66,6 +78,7 @@ impl<'a> Buffers<'a> {
         tokens: &'a mut Vec<u32>,
         grants: &'a mut Vec<Grant>,
         grant_stats: &'a mut Vec<Stat>,
+        module_needs: &'a mut Vec<ModuleNeed>,
     ) -> Self {
         Self {
             rows: Buffer::Growing(rows),
@@ -74,6 +87,7 @@ impl<'a> Buffers<'a> {
             tokens: Buffer::Growing(tokens),
             grants: Buffer::Growing(grants),
             grant_stats: Buffer::Growing(grant_stats),
+            module_needs: Buffer::Growing(module_needs),
         }
     }
 
@@ -85,6 +99,7 @@ impl<'a> Buffers<'a> {
             tokens: Buffer::Count,
             grants: Buffer::Count,
             grant_stats: Buffer::Count,
+            module_needs: Buffer::Count,
         }
     }
 }
@@ -243,16 +258,17 @@ struct Output<'a> {
     tokens: Sink<'a, u32>,
     grants: Sink<'a, Grant>,
     grant_stats: Sink<'a, Stat>,
+    module_needs: Sink<'a, ModuleNeed>,
     missing: u32,
 }
 
 impl Output<'_> {
-    fn marks(&self) -> [usize; 6] {
-        [self.rows.len, self.values.len, self.requirements.len, self.tokens.len, self.grants.len, self.grant_stats.len]
+    fn marks(&self) -> [usize; 7] {
+        [self.rows.len, self.values.len, self.requirements.len, self.tokens.len, self.grants.len, self.grant_stats.len, self.module_needs.len]
     }
 
-    fn withdraw(&mut self, marks: [usize; 6]) -> Result<(), &'static str> {
-        [self.rows.len, self.values.len, self.requirements.len, self.tokens.len, self.grants.len, self.grant_stats.len] = marks;
+    fn withdraw(&mut self, marks: [usize; 7]) -> Result<(), &'static str> {
+        [self.rows.len, self.values.len, self.requirements.len, self.tokens.len, self.grants.len, self.grant_stats.len, self.module_needs.len] = marks;
         self.missing = self.missing.checked_add(1).ok_or(OVERFLOW)?;
         Ok(())
     }
@@ -265,6 +281,7 @@ impl Output<'_> {
             tokens: count(self.tokens.len, self.tokens.required),
             grants: count(self.grants.len, self.grants.required),
             grant_stats: count(self.grant_stats.len, self.grant_stats.required),
+            module_needs: count(self.module_needs.len, self.module_needs.required),
         }
     }
 }
@@ -293,6 +310,7 @@ pub struct HeldDesigns<'a> {
     pub tokens: &'a [u32],
     pub grants: &'a [Grant],
     pub grant_stats: &'a [Stat],
+    pub module_needs: &'a [ModuleNeed],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -381,6 +399,14 @@ fn copy_held(held: HeldDesigns<'_>, output: &mut Output<'_>) -> Result<(), &'sta
         fits &= output.requirements.push_slice(src_weights)?;
         let weights = output.requirements.span(first_weight);
 
+        let first_need = output.module_needs.len;
+        let src_needs = held
+            .module_needs
+            .get(row.module_needs.start..row.module_needs.start + row.module_needs.len)
+            .ok_or("held sub-unit module needs outside arena")?;
+        fits &= output.module_needs.push_slice(src_needs)?;
+        let module_needs = output.module_needs.span(first_need);
+
         fits &= output.rows.push(Row {
             scope: row.scope,
             token: row.token,
@@ -396,6 +422,9 @@ fn copy_held(held: HeldDesigns<'_>, output: &mut Output<'_>) -> Result<(), &'sta
             categories,
             battalion_mults,
             weights,
+            ordinal: row.ordinal,
+            unlocked: row.unlocked,
+            module_needs,
         })?;
         if !fits {
             output.withdraw(marks)?;
@@ -451,6 +480,7 @@ pub fn walk_selected<'a>(
         tokens: Sink::new(buffers.tokens),
         grants: Sink::new(buffers.grants),
         grant_stats: Sink::new(buffers.grant_stats),
+        module_needs: Sink::new(buffers.module_needs),
         missing: 0,
     };
     let captured = (|| {
@@ -471,9 +501,9 @@ pub fn walk_selected<'a>(
                 if !read_ptrs(memory, globals, index, chunk, &mut ptr_raw, &mut ptrs) {
                     return Err("sub-unit database entry unreadable or null");
                 }
-                for &raw_ptr in &ptrs[..chunk] {
+                for (offset, &raw_ptr) in ptrs[..chunk].iter().enumerate() {
                     let global = pointer(raw_ptr).ok_or("sub-unit database entry unreadable or null")?;
-                    read_definition(memory, base, vtable, GLOBAL, global, &mut output, &mut cache)?;
+                    read_definition(memory, base, vtable, (GLOBAL, index + offset as u32), global, &mut output, &mut cache)?;
                 }
                 index += chunk as u32;
             }
@@ -516,9 +546,9 @@ pub fn walk_selected<'a>(
                     if !read_ptrs(memory, clones, cidx, chunk, &mut ptr_raw, &mut ptrs) {
                         return Err("local sub-unit pointer unreadable or null");
                     }
-                    for &raw_ptr in &ptrs[..chunk] {
+                    for (offset, &raw_ptr) in ptrs[..chunk].iter().enumerate() {
                         let clone = pointer(raw_ptr).ok_or("local sub-unit pointer unreadable or null")?;
-                        read_definition(memory, base, vtable, country.id, clone, &mut output, &mut cache)?;
+                        read_definition(memory, base, vtable, (country.id, cidx + offset as u32), clone, &mut output, &mut cache)?;
                     }
                     cidx += chunk as u32;
                 }
@@ -547,7 +577,7 @@ fn read_definition(
     memory: &impl Memory,
     base: usize,
     vtable: u64,
-    scope: u32,
+    (scope, ordinal): (u32, u32),
     at: usize,
     output: &mut Output<'_>,
     cache: &mut LookupCache,
@@ -757,6 +787,36 @@ fn read_definition(
         }
     }
     let weights = output.requirements.span(first_weight);
+    let first_need = output.module_needs.len;
+    let groups = header(&bytes, after_strength(definition::MODULE_NEEDS), definition::MODULE_NEED_GROUP_STRIDE)
+        .ok_or("sub-unit module need vector invalid")?;
+    for group in 0..groups.count {
+        let at = groups
+            .element(group, definition::MODULE_NEED_GROUP_STRIDE)
+            .ok_or("sub-unit module need group unreadable")?;
+        let mut group_header = [0u8; 16];
+        if !read_slice(memory, at, &mut group_header) {
+            return Err("sub-unit module need group unreadable");
+        }
+        let entries = Array::from_header(group_header, definition::MODULE_NEED_STRIDE)
+            .ok_or("sub-unit module need group vector invalid")?;
+        for entry in 0..entries.count {
+            let need = entries
+                .element(entry, definition::MODULE_NEED_STRIDE)
+                .and_then(|at| read::<[u8; definition::MODULE_NEED_STRIDE]>(memory, at))
+                .ok_or("sub-unit module need unreadable")?;
+            let token = dword(&need, 0);
+            if token == 0 {
+                return Err("sub-unit module need token null");
+            }
+            fits &= output.module_needs.push(ModuleNeed {
+                group,
+                token,
+                amount: i32::from_le_bytes(need[4..8].try_into().unwrap()),
+            })?;
+        }
+    }
+    let module_needs = output.module_needs.span(first_need);
     fits &= output.rows.push(Row {
         scope,
         token,
@@ -772,6 +832,9 @@ fn read_definition(
         categories,
         battalion_mults,
         weights,
+        ordinal,
+        unlocked: bytes[after_strength(definition::UNLOCKED)],
+        module_needs,
     })?;
     if !fits {
         output.withdraw(marks)?;

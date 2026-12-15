@@ -5,6 +5,7 @@ use super::{
     facts::{Art, Facts, View, Window, context_of, request_of, subject_of},
 };
 use super::compose::{disable_by_name, find_direct, hide_by_name, hide_every, set_text_by_name, spell};
+use content_reader_defines::defines;
 use content_reader_equipment_graphics::equipment_graphics::countries as graphics_countries;
 use content_reader_gui::gui::native::{self, Element, Fields, Kind};
 use content_reader_image::native::Decode;
@@ -23,8 +24,9 @@ use dashboard_base::{
     },
 };
 use dashboard_text::metadata::link_slot;
+use game_model::equipment_designer::{self as designer_rules, Candidate, Design};
 use replay_data::rows::{
-    IndustrialOrganisationRow, LexicalTokenRow, Recorded, TableId, TableSchema,
+    IndustrialOrganisationRow, LexicalTokenRow, Recorded, SubunitDesignRow, TableId, TableSchema,
     VariantDefinitionRow, VariantDesignState, VariantModuleRow, VariantStatsRow, VariantUpgradeRow,
     tables,
 };
@@ -64,6 +66,7 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::FactionMembers,
     TableId::States,
     TableId::IndustrialOrganisations,
+    TableId::SubunitDesigns,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -236,6 +239,12 @@ pub enum RecordedMio {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SubunitFigures {
+    pub max_strength: Option<i64>,
+    pub supply_consumption: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatLine {
     pub label_key: &'static str,
@@ -303,6 +312,7 @@ struct EquipmentDesignData {
     fitted_modules: RecordedModules,
     upgrades: RecordedUpgrades,
     stats: RecordedStats,
+    figures: Option<SubunitFigures>,
     manpower: Option<i32>,
     build_cost: Option<i64>,
     build_resources: Option<Vec<RecordedResource>>,
@@ -423,11 +433,11 @@ pub fn locked_slot_sprite() -> &'static str {
 }
 
 pub fn format_fixed5(raw: i64, decimals: usize) -> String {
-    format!("{:.decimals$}", raw as f64 / FIXED5_SCALE)
+    game_model::fixed5::fixed5_to_string(raw, i32::try_from(decimals).unwrap_or(i32::MAX))
 }
 
 pub fn format_percent_fixed5(raw: i64, decimals: usize) -> String {
-    format!("{:.decimals$}%", raw as f64 / (FIXED5_SCALE / 100.0))
+    game_model::fixed5::fixed5_percent(raw, i32::try_from(decimals).unwrap_or(i32::MAX), true)
 }
 
 fn recorded_stat(
@@ -463,12 +473,23 @@ fn residual_stat(
     }
 }
 
+fn figure(label_key: &'static str, figure: Option<i64>, format_value: impl FnOnce(i64) -> String) -> StatLine {
+    StatLine {
+        label_key,
+        value: figure.map(format_value),
+        detail: None,
+    }
+}
+
 pub fn build_stat_columns(
     kind: DesignerKind,
     stats: &RecordedStats,
+    figures: Option<SubunitFigures>,
     manpower: Option<i32>,
     design_state_reason: Option<&str>,
 ) -> StatColumns {
+    let max_strength = figures.and_then(|figures| figures.max_strength);
+    let supply_consumption = figures.map(|figures| figures.supply_consumption);
     let fixed1 = |raw: i64| format_fixed5(raw, 1);
     let fixed2 = |raw: i64| format_fixed5(raw, 2);
     let pct1 = |raw: i64| format_percent_fixed5(raw, 1);
@@ -551,8 +572,8 @@ pub fn build_stat_columns(
                         value: reliability,
                         detail: reliability_detail,
                     },
-                    residual_stat(stats, "STAT_COMMON_MAX_STRENGTH", Some("max_strength"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
+                    figure("STAT_COMMON_MAX_STRENGTH", max_strength, fixed1),
+                    figure("STAT_ARMY_SUPPLY_CONSUMPTION", supply_consumption, fixed2),
                 ],
                 combat: vec![
                     residual_stat(stats, "STAT_ARMY_SOFT_ATTACK", Some("soft_attack"), fixed1),
@@ -611,7 +632,7 @@ pub fn build_stat_columns(
                         value: range,
                         detail: range_detail,
                     },
-                    residual_stat(stats, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
+                    figure("STAT_ARMY_SUPPLY_CONSUMPTION", supply_consumption, fixed2),
                     StatLine {
                         label_key: "STAT_COMMON_WEIGHT",
                         value: weight,
@@ -1101,6 +1122,21 @@ fn made(
         Ok(rows) => Ok(slice_by_variant(rows, variant_id, |row| row.variant)),
         Err(error) => Err(error.to_string()),
     };
+    let figures = match (kind, &module_rows, frame.complete::<tables::SubunitDesigns>()) {
+        (DesignerKind::Tank | DesignerKind::Plane, Ok(modules), Ok(designs)) => subunit_figures(
+            kind,
+            SubunitInputs {
+                definition,
+                design_state,
+                designs,
+                modules,
+                lexical,
+                equipment_db: &equipment_db,
+            },
+            layers,
+        ),
+        _ => None,
+    };
     let upgrades_table = frame.complete::<tables::VariantUpgrades>();
     let upgrade_rows = match &upgrades_table {
         Ok(rows) => Ok(slice_by_variant(rows, variant_id, |row| row.variant)),
@@ -1127,6 +1163,7 @@ fn made(
         design_state_reason,
         stats_row,
         stats: recorded_stats,
+        figures,
         module_rows,
         upgrade_rows,
         lexical,
@@ -1465,6 +1502,95 @@ fn made(
     )
 }
 
+struct SubunitInputs<'a> {
+    definition: &'a VariantDefinitionRow,
+    design_state: Option<&'a VariantDesignState>,
+    designs: &'a [SubunitDesignRow],
+    modules: &'a [VariantModuleRow],
+    lexical: &'a [LexicalTokenRow],
+    equipment_db: &'a Database,
+}
+
+fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &ResolvedLayers) -> Option<SubunitFigures> {
+    let chosen = designer_subunit(&inputs)?;
+    let SubunitInputs { design_state, lexical, equipment_db, .. } = inputs;
+    if kind == DesignerKind::Plane {
+        let need_factor = defines::for_layers(layers).ok()?.fixed5("NAir", "SUPPLY_NEED_FACTOR").ok()?;
+        let wing_size = match chosen {
+            None => 0,
+            Some(row) => {
+                let name = spell(lexical, row.token)?;
+                use content_reader_key_names::unit_leader::AirWings as _;
+                let units = content_reader_key_names::unit_leader::sub_units(layers).ok()?;
+                let carrier = units.air_carrier_capable(name.as_bytes(), equipment_db).ok()?;
+                units.air_wing_sizes(name.as_bytes(), equipment_db).ok()?[usize::from(carrier)]
+            }
+        };
+        return Some(SubunitFigures { max_strength: None, supply_consumption: designer_rules::plane_supply_use(wing_size, need_factor) });
+    }
+    let state = design_state.filter(|state| !state.stat_cache.is_empty())?;
+    let own = chosen.map_or(&[][..], |row| row.design.stats.as_slice());
+    let equipment = |index: usize| {
+        state
+            .mission_stats
+            .iter()
+            .find(|mission| mission.mask == 0)
+            .and_then(|mission| mission.stats.iter().find(|entry| entry.index as usize == index))
+            .or_else(|| state.stat_cache.iter().find(|entry| entry.index as usize == index))
+            .map_or(0, |entry| entry.value)
+    };
+    Some(SubunitFigures {
+        max_strength: Some(designer_rules::shown_stat(own, designer_rules::MAX_STRENGTH, equipment(designer_rules::MAX_STRENGTH))),
+        supply_consumption: designer_rules::shown_stat(own, designer_rules::SUPPLY_CONSUMPTION, equipment(designer_rules::SUPPLY_CONSUMPTION)),
+    })
+}
+
+fn designer_subunit<'a>(inputs: &SubunitInputs<'a>) -> Option<Option<&'a SubunitDesignRow>> {
+    let SubunitInputs { definition, designs, modules, lexical, equipment_db, .. } = *inputs;
+    let scope = definition.creator_link;
+    let start = designs.partition_point(|row| row.scope < scope);
+    let end = designs.partition_point(|row| row.scope <= scope);
+    let listed = &designs[start..end];
+    let mut owned = Vec::with_capacity(listed.len());
+    for row in listed {
+        let Recorded::Value(listing) = &row.listing else {
+            return None;
+        };
+        let requirements: Vec<(u32, i64)> = row.design.requirements.iter().map(|need| (need.archetype_token, need.amount_raw)).collect();
+        let module_needs: Vec<designer_rules::ModuleNeed> = listing
+            .module_needs
+            .iter()
+            .map(|need| designer_rules::ModuleNeed { group: need.group, token: need.token, amount: need.amount })
+            .collect();
+        owned.push((row, listing, requirements, module_needs));
+    }
+    let candidates: Vec<Candidate<'_>> = owned
+        .iter()
+        .map(|(row, listing, requirements, module_needs)| Candidate {
+            ordinal: listing.ordinal,
+            unlocked: listing.unlocked,
+            needs: requirements,
+            types: row.design.types,
+            module_needs,
+        })
+        .collect();
+    let category = |token: u32| spell(lexical, token).and_then(|name| equipment_db.module_design(name.as_bytes()).map(|module| module.category.clone()));
+    let fitted_categories: Vec<(u32, Option<Vec<u8>>)> = modules
+        .iter()
+        .filter(|module| module.definition_token != 0)
+        .map(|module| (module.definition_token, category(module.definition_token)))
+        .collect();
+    let fitted = |token: u32| {
+        let spelled = spell(lexical, token);
+        fitted_categories
+            .iter()
+            .filter(|(module, category)| *module == token || spelled.as_deref().zip(category.as_deref()).is_some_and(|(name, category)| name.as_bytes() == category))
+            .count() as i32
+    };
+    let design = Design { archetype: definition.archetype_token, categories: definition.classifier_flags, fitted: &fitted };
+    Some(designer_rules::designer_subunit(&candidates, &design).map(|at| owned[at].0))
+}
+
 fn slice_by_variant<T>(rows: &[T], variant_id: u64, key: impl Fn(&T) -> u64) -> &[T] {
     let start = rows.partition_point(|row| key(row) < variant_id);
     let end = rows.partition_point(|row| key(row) <= variant_id);
@@ -1516,6 +1642,7 @@ struct ExtractInputs<'a> {
     design_state_reason: Option<String>,
     stats_row: Option<&'a VariantStatsRow>,
     stats: RecordedStats,
+    figures: Option<SubunitFigures>,
     module_rows: Result<&'a [VariantModuleRow], String>,
     upgrade_rows: Result<&'a [VariantUpgradeRow], String>,
     lexical: &'a [LexicalTokenRow],
@@ -1535,6 +1662,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         design_state_reason,
         stats_row,
         stats,
+        figures,
         module_rows,
         upgrade_rows,
         lexical,
@@ -1776,6 +1904,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         fitted_modules,
         upgrades,
         stats,
+        figures,
         manpower: design_state.map(|state| state.manpower),
         build_cost,
         build_resources,
@@ -2736,6 +2865,7 @@ fn compose_sub_windows(
         let columns = build_stat_columns(
             data.kind,
             &data.stats,
+            data.figures,
             data.manpower,
             data.design_state_reason.as_deref(),
         );
@@ -2831,6 +2961,7 @@ fn compose_sub_windows(
         let columns = build_stat_columns(
             data.kind,
             &data.stats,
+            data.figures,
             data.manpower,
             data.design_state_reason.as_deref(),
         );

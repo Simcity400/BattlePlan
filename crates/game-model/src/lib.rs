@@ -16,6 +16,7 @@ pub mod diplomacy;
 pub mod elections;
 pub use game_base::equipment;
 pub use game_base::equipment_destruction;
+pub mod equipment_designer;
 pub use game_base::equipment_names;
 pub mod factories;
 pub use game_base::fixed5;

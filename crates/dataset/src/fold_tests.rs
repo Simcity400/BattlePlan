@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TableId, TagHolderRow};
+use replay_data::rows::{ArmyGroupTotalRow, ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, OrdersGroupRow, Recorded, TableId, TagHolderRow};
 use crate::testing::Recording;
 use widget_data::model::{Cell, Column, RowKey, Table};
-use widget_data::{Fixed, Reason, TextValue, Value};
+use widget_data::{Fixed, Format, Reason, TextValue, Value};
 
 use crate::fold::{self, Facts};
 use crate::testing::{holder, recording, snapshot};
@@ -295,7 +295,61 @@ fn why_a_breakdown_is_incomplete_is_kept_per_row_even_with_no_part_column() {
     assert!(matches!(cell(state, "AAA#7", "composition"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not recorded")), "{:?}", cell(state, "AAA#7", "composition"));
     assert!(crate::rows::population(state).breakdown.is_some_and(|why| why.as_str().contains("not recorded")), "the view is handed why the breakdown is missing");
     let partless = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("parts", "none")], 2)[1];
-    assert!(matches!(cell(partless, "AAA#7", "composition"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == crate::army::NO_PARTS), "a measure the game keeps per division has no parts: that is not applicable, never missing: {:?}", cell(partless, "AAA#7", "composition"));
+    assert!(matches!(cell(partless, "AAA#7", "composition"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == crate::army::NO_PARTS), "no split asked for is not applicable, never missing: {:?}", cell(partless, "AAA#7", "composition"));
+}
+
+#[test]
+fn divisions_manpower_and_strength_split_by_army_group_on_the_chosen_side() {
+    let at = |slot: u32, attribution: u8, group: u64, divisions: i64, manpower: Recorded<i64>| ArmyGroupTotalRow { slot, attribution, group, divisions: Recorded::Value(divisions), strength_raw: Recorded::Value(divisions * 900_000 + 12_345), manpower };
+    let group = |attribution: u8, group: u64, divisions: i64, manpower: Recorded<i64>| at(7, attribution, group, divisions, manpower);
+    let named = |handle: u64, name: &[u8]| OrdersGroupRow { handle, is_army_group: 1, name: Recorded::Value(Some(name.to_vec())), ..Default::default() };
+    let held = recording(2, |synthetic, _| {
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70), holder("BBB", 2, 8, 80)]);
+        snapshot(synthetic, TableId::ArmyTotals, &[
+            ArmyTotalRow { slot: 7, owner_divisions: Recorded::Value(5), host_divisions: Recorded::Value(5), owner_manpower: Recorded::Value(5_000), ..Default::default() },
+            ArmyTotalRow { slot: 8, owner_divisions: Recorded::Value(9), owner_manpower: Recorded::Value(9_000), ..Default::default() },
+        ]);
+        snapshot(synthetic, TableId::ArmyGroupTotals, &[group(0, 0, 1, Recorded::NotRecorded), group(0, 90, 4, Recorded::Value(4_000)), group(1, 91, 5, Recorded::Value(5_000)), at(8, 0, 95, 6, Recorded::Value(6_000)), at(8, 0, 96, 3, Recorded::Value(3_000)), at(8, 0, 97, 1, Recorded::Value(1_000)), at(8, 0, 98, 1, Recorded::Value(1_000))]);
+        snapshot(synthetic, TableId::OrdersGroups, &[named(90, b"First Army Group"), named(95, b"First Army Group"), named(96, b"Northern Front"), named(97, b"Army Group 12"), named(98, b"Army Group 2")]);
+    });
+    let parts = |state: &State| state.table.columns().iter().filter(|c| c.key.starts_with(crate::army::PART)).map(|c| (c.key.to_string(), c.label.to_string())).collect::<Vec<_>>();
+    let owner = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("count", "owner"), ("parts", "group-manpower")], 2)[1];
+    assert_eq!(
+        parts(owner),
+        vec![
+            ("part::outside".to_owned(), "Outside Any Army Group".to_owned()),
+            ("part:n:Army Group 2".to_owned(), "Army Group 2".to_owned()),
+            ("part:n:Army Group 12".to_owned(), "Army Group 12".to_owned()),
+            ("part:n:First Army Group".to_owned(), "First Army Group".to_owned()),
+            ("part:n:Northern Front".to_owned(), "Northern Front".to_owned()),
+        ],
+        "a group name two countries share is one part, so it has one legend entry and colour; numbered names list in number order"
+    );
+    let measured = |state: &State, column: &str| match cell(state, "AAA#7", column) {
+        Cell::Value(value) => value.measured(),
+        _ => None,
+    };
+    assert_eq!(measured(owner, "part:n:First Army Group"), Some(Fixed::integer(4_000)));
+    let other = match cell(owner, "BBB#8", "part:n:First Army Group") {
+        Cell::Value(value) => value.measured(),
+        _ => None,
+    };
+    assert_eq!(other, Some(Fixed::integer(6_000)), "each country's bar reads its own group of that name");
+    assert!(matches!(cell(owner, "AAA#7", "part::outside"), Cell::Value(Value::NotRecorded(_))), "an unknown manpower stays unknown");
+    let strength = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("count", "owner"), ("parts", "group-strength")], 2)[1];
+    assert_eq!(measured(strength, "part:n:First Army Group"), Fixed::new(3_612_345, 5).ok(), "strength from hundred-thousandths, fractions kept");
+    let column = strength.table.columns().iter().find(|c| &*c.key == "part:n:First Army Group").unwrap();
+    assert_eq!(column.format, Format::Number(widget_data::NumberFormat::new(2)), "group strength reads with the strength total's decimals, never as a whole number");
+    let host = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("count", "host"), ("parts", "group-divisions")], 2)[1];
+    assert_eq!(parts(host), vec![("part::unnamed".to_owned(), "Unnamed Army Group".to_owned())], "the hosting side's own groups");
+
+    let older = recording(2, |synthetic, _| {
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
+        snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 7, owner_manpower: Recorded::Value(5_000), ..Default::default() }]);
+    });
+    let state = &drive(&older, &crate::army::DATASET, &Facts::default(), &[("parts", "group-manpower")], 2)[1];
+    assert!(parts(state).is_empty(), "a recording made before army groups were totalled holds no parts");
+    assert!(matches!(cell(state, "AAA#7", "manpower"), Cell::Value(Value::Known(_))), "and still its totals");
 }
 
 #[test]
@@ -1001,8 +1055,8 @@ fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_
     assert_eq!(cell(&support_states[0], "AAA#7", "part:group:zq_support"), &known(4));
     assert!(support_states[0].table.column("part:group:zq_foot").is_none(), "support companies split into their own groups");
     let manpower_states = drive(&held, &crate::army::DATASET, &army_facts(), &[], 1);
-    assert!(manpower_states[0].table.columns().iter().all(|c| !c.key.starts_with(crate::army::PART)), "manpower, divisions and strength have no parts");
-    assert!(crate::rows::population(&manpower_states[0]).breakdown.is_some_and(|why| why.as_str().contains("per division")), "and the view is told why by name");
+    assert!(manpower_states[0].table.columns().iter().all(|c| !c.key.starts_with(crate::army::PART)), "no part is made when no split is asked for");
+    assert!(crate::rows::population(&manpower_states[0]).breakdown.is_some_and(|why| why.as_str() == crate::army::NO_PARTS), "and the view is told why by name");
     assert_eq!(cell(&owner_states[0], "AAA#7", "divisions"), &known(3));
     assert_eq!(cell(&owner_states[0], "AAA#7", "manpower"), &known(25_000));
     assert_eq!(cell(&owner_states[0], "AAA#7", "strength"), &Cell::Value(Value::known(Fixed::new(1_250_000, 5).unwrap())));

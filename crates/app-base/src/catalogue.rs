@@ -1357,8 +1357,8 @@ mod tests {
         let by_type = |measure: &str| Catalogue::shown(army, &std::collections::BTreeMap::from([("measure".to_owned(), OptionValue::Choice(measure.to_owned()))])).iter().any(|option| option.name == "byType");
         assert_eq!(
             ["manpower", "divisions", "battalions", "support", "strength", "equipment"].map(by_type),
-            [false, false, true, true, false, true],
-            "Split Bars Into Parts is offered only while the measure has parts"
+            [true; 6],
+            "Split Bars Into Parts is offered for every measure: manpower, divisions and strength split by army group"
         );
         assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
     }

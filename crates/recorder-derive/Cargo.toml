@@ -14,6 +14,7 @@ test-support = ["recorder-derive-framework/test-support"]
 memory-labels = ["recorder-derive-equipment/memory-labels", "recorder-derive-framework/memory-labels"]
 
 [dependencies]
+content-reader-weather.workspace = true
 recorder-derive-air.workspace = true
 recorder-derive-economy.workspace = true
 recorder-derive-equipment.workspace = true
@@ -22,12 +23,12 @@ recorder-derive-land.workspace = true
 recorder-derive-naval.workspace = true
 recorder-derive-politics.workspace = true
 recorder-derive-world.workspace = true
+replay-data.workspace = true
 
 [dev-dependencies]
 content-reader-key-names.workspace = true
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay-columnar.workspace = true
-replay-data.workspace = true
 
 [lints]
 workspace = true
@@ -39,7 +40,10 @@ workspace = true
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
+content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
+content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
+content-reader-weather = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
@@ -53,7 +57,10 @@ unify-smallvec = { workspace = true }
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
+content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
+content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
+content-reader-weather = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
