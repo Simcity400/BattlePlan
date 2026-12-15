@@ -1103,7 +1103,7 @@ def downloads(channel, commit, urls):
     title = f"**{channel.capitalize()}**"
     if version:
         title += f" · HOI4 {version[1]}"
-    labels = {WINDOWS: "Windows x64 · App and Recorder",
+    labels = {WINDOWS: "Windows x64 · BattlePlan and BattlePlan Recorder",
               "linux-appimage-x86_64": "Linux AppImage · Replay only",
               "linux-deb-amd64": "Linux Debian · Replay only"}
     links = [f"- [{label}]({urls[platform]})" for platform, label in labels.items() if platform in urls]
