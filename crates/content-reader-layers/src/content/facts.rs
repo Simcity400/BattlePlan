@@ -57,12 +57,16 @@ pub fn is_art(path: &[u8]) -> bool {
     is_art_under(ART_POLICY, path)
 }
 
-fn is_art_under(_policy: u32, path: &[u8]) -> bool {
+fn is_art_under(policy: u32, path: &[u8]) -> bool {
     let lower = path.to_ascii_lowercase();
-    if below(&lower, b"gfx") {
+    is_art_under_lower(policy, &lower)
+}
+
+pub(super) fn is_art_under_lower(_policy: u32, lower: &[u8]) -> bool {
+    if below(lower, b"gfx") {
         return !(lower.ends_with(b".gfx") || lower.ends_with(b".asset") || lower.ends_with(b".txt"));
     }
-    if below(&lower, b"map/terrain") || lower.starts_with(b"map/world_normal.") {
+    if below(lower, b"map/terrain") || lower.starts_with(b"map/world_normal.") {
         return true;
     }
     let extension = lower
@@ -754,6 +758,10 @@ impl Pack {
         is_art_under(self.art_policy, path)
     }
 
+    pub(super) fn is_art_lower(&self, lower: &[u8]) -> bool {
+        is_art_under_lower(self.art_policy, lower)
+    }
+
     pub fn language_name(&self) -> &str {
         self.language.strip_prefix("l_").unwrap_or(&self.language)
     }
@@ -847,19 +855,30 @@ impl Pack {
         Ok(())
     }
 
-    pub(super) fn single_chunk(&self, file: u32) -> Option<(usize, usize, usize, u64, [u8; 32])> {
+    pub(super) fn chunk_span(&self, file: u32) -> Option<(usize, usize, u64, u64, [u8; 32])> {
         let entry = *self.files.get(file as usize)?;
-        let index = self
+        let first = self
             .chunks
             .partition_point(|chunk| chunk.start + u64::from(chunk.raw) <= entry.offset);
-        let chunk = *self.chunks.get(index)?;
+        let chunk = *self.chunks.get(first)?;
         let end = entry.offset + entry.length;
-        if end > chunk.start + u64::from(chunk.raw) {
+        if end <= chunk.start + u64::from(chunk.raw) {
+            return Some((first, first, entry.offset - chunk.start, entry.length, entry.digest));
+        }
+        let mut last = first;
+        while last < self.chunks.len()
+            && self.chunks[last].start + u64::from(self.chunks[last].raw) < end
+        {
+            last += 1;
+        }
+        if last >= self.chunks.len() {
             return None;
         }
-        let from = (entry.offset - chunk.start) as usize;
-        let to = from + entry.length as usize;
-        Some((index, from, to, entry.length, entry.digest))
+        Some((first, last, entry.offset, entry.length, entry.digest))
+    }
+
+    pub(super) fn chunk_start_raw(&self, index: usize) -> Option<(u64, u32)> {
+        self.chunks.get(index).map(|c| (c.start, c.raw))
     }
 
     pub(super) fn decompress_chunk_uncached(&self, index: usize) -> io::Result<Arc<Vec<u8>>> {

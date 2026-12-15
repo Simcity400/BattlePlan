@@ -15,7 +15,7 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT};
-use crate::organisations::{OrgColumns, lookup_organisation, no_org_key, org_of_key, stirred};
+use crate::organisations::{OrgColumns, lookup_organisation, no_org_key, org_of_key, stirred, warm_org_name};
 
 pub const ACTIVE: ColumnSpec = ColumnSpec::new("active", CellKind::Value, "Factories assigned to this production line (ProductionLines.active_factories)").label("Factories");
 pub const MAX: ColumnSpec = ColumnSpec::new("max", CellKind::Value, "Maximum factories assignable to this production line (ProductionLines.max_factories)").label("Max Factories");
@@ -169,18 +169,10 @@ pub fn warm_mio_keys(facts: &Facts, keys: &[NameKey], hour: i32) {
     if keys.is_empty() {
         return;
     }
-    let _ = org_of_key(&facts.names, &facts.definitions, (&facts.scripted, hour), &keys[0]);
-    if keys.len() > 1 {
-        std::thread::scope(|scope| {
-            let chunk = keys[1..].len().div_ceil(4).max(4);
-            for part in keys[1..].chunks(chunk) {
-                scope.spawn(move || {
-                    for key in part {
-                        let _ = org_of_key(&facts.names, &facts.definitions, (&facts.scripted, hour), key);
-                    }
-                });
-            }
-        });
+    // Warm only localisation/scripted names here so we never block on SpriteSet::read_lazy
+    // while RecordedIcons::full() is initializing in parallel.
+    for key in keys {
+        warm_org_name(&facts.names, (&facts.scripted, hour), key);
     }
 }
 

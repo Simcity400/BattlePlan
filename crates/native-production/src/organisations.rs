@@ -185,6 +185,15 @@ fn single(list: &[NameKey]) -> Option<Option<&str>> {
     }
 }
 
+pub(crate) fn warm_org_name(names: &Names, held: (&Scripted, i32), key: &NameKey) {
+    if let [NameKey::Code(ORG_NAMED), name, _, _] = key.list()
+        && let [NameKey::Code(NAME_KEYED), key, NameKey::List(owner)] = name.list()
+        && let (Some(owner), Some(key_str)) = (single(owner), key.text())
+    {
+        let _ = localise_for(names, held, owner, key_str);
+    }
+}
+
 pub(crate) fn org_of_key(names: &Names, definitions: &Definitions, held: (&Scripted, i32), key: &NameKey) -> Option<OrgOfKey> {
     if *key == NameKey::Code(NO_ORG) {
         return Some(OrgOfKey { name: None, art: None, scripted: false });

@@ -68,7 +68,11 @@ impl CoveragePolicy {
 
     fn covered_path(self, path: &[u8]) -> bool {
         let lower = path.to_ascii_lowercase();
-        (is_descriptor(&lower) || COVERAGE_ROOTS.iter().any(|root| below(&lower, root.as_bytes())))
+        self.covered_path_lower(&lower)
+    }
+
+    fn covered_path_lower(self, lower: &[u8]) -> bool {
+        (is_descriptor(lower) || COVERAGE_ROOTS.iter().any(|root| below(lower, root.as_bytes())))
             && !lower.split(|byte| *byte == b'/').any(|part| {
                 matches!(
                     part,
@@ -1918,16 +1922,26 @@ impl ResolvedLayer {
     }
 
     fn fact_path(&self, path: &[u8]) -> bool {
+        let lower = path.to_ascii_lowercase();
+        self.fact_path_lower(&lower)
+    }
+
+    fn fact_path_lower(&self, lower: &[u8]) -> bool {
         self.facts
             .as_ref()
-            .is_some_and(|facts| fact_class(path) && !facts.pack.is_art(path))
+            .is_some_and(|facts| fact_class_lower(lower) && !facts.pack.is_art_lower(lower))
     }
 
     fn fact_lookup(&self, path: &[u8]) -> io::Result<Option<(LayerPath, u32)>> {
-        let Some(facts) = self.facts.as_ref().filter(|_| self.fact_path(path)) else {
+        let lower = path.to_ascii_lowercase();
+        self.fact_lookup_lower(path, &lower)
+    }
+
+    fn fact_lookup_lower(&self, path: &[u8], lower: &[u8]) -> io::Result<Option<(LayerPath, u32)>> {
+        let Some(facts) = self.facts.as_ref().filter(|_| self.fact_path_lower(lower)) else {
             return Ok(None);
         };
-        if !self.coverage.covered_path(path) {
+        if !self.coverage.covered_path_lower(lower) {
             return Err(unproven(path, self.coverage));
         }
         Ok(facts
@@ -2736,6 +2750,10 @@ impl ResolvedLayer {
 
 fn fact_class(path: &[u8]) -> bool {
     CoveragePolicy::default().covered_path(path)
+}
+
+fn fact_class_lower(lower: &[u8]) -> bool {
+    CoveragePolicy::default().covered_path_lower(lower)
 }
 
 fn lists_facts(prefix: &[u8], suffixes: &[String]) -> bool {
@@ -4225,88 +4243,263 @@ impl ResolvedLayers {
             digest: [u8; 32],
             real: Vec<u8>,
         }
-        let mut by_chunk: std::collections::BTreeMap<(usize, usize), Vec<ChunkItem>> =
-            std::collections::BTreeMap::new();
-        let mut fallback: Vec<usize> = Vec::new();
-        for (out_idx, raw_path) in paths.iter().enumerate() {
-            let raw_bytes = raw_path.as_ref();
+        struct MultiChunkItem {
+            out_idx: usize,
+            layer: usize,
+            fact: u32,
+            first_chunk: usize,
+            last_chunk: usize,
+            offset: u64,
+            length: u64,
+            digest: [u8; 32],
+            real: Vec<u8>,
+        }
+        enum ResolvedItem {
+            Single(usize, ChunkItem),
+            Multi(MultiChunkItem),
+            Fallback(usize),
+        }
+        let prof_sp = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let sp_t0 = prof_sp.then(std::time::Instant::now);
+        let trace_on = self.read_trace.is_some();
+        let resolve_one = |out_idx: usize, raw_bytes: &[u8]| -> io::Result<ResolvedItem> {
             let Some(sanitized) = sanitize(raw_bytes) else {
                 return Err(not_found(raw_bytes));
             };
-            if self.covered_path(&sanitized)
-                && let Some(hit) = self.lookup_path(&sanitized)?
+            let lower = sanitized.to_ascii_lowercase();
+            if self.coverage.covered_path_lower(&lower)
+                && let Some(hit) = self.lookup_path_lower(&sanitized, &lower)?
                 && let (Some(fact), Some(facts)) = (hit.fact, self.layers[hit.layer].facts.as_ref())
                 && self.layers[hit.layer].overlay.is_none()
-                && let Some((chunk_idx, from, to, length, digest)) = facts.pack.single_chunk(fact)
+                && let Some((first_chunk, last_chunk, off, length, digest)) = facts.pack.chunk_span(fact)
             {
-                let real = if self.read_trace.is_some() {
+                let real = if trace_on {
                     self.layers[hit.layer].record_name(&hit.path).to_vec()
                 } else {
                     Vec::new()
                 };
-                by_chunk
-                    .entry((hit.layer, chunk_idx))
-                    .or_default()
-                    .push(ChunkItem {
+                if first_chunk == last_chunk {
+                    let from = off as usize;
+                    let to = from + length as usize;
+                    Ok(ResolvedItem::Single(
+                        first_chunk,
+                        ChunkItem {
+                            out_idx,
+                            layer: hit.layer,
+                            fact,
+                            from,
+                            to,
+                            length,
+                            digest,
+                            real,
+                        },
+                    ))
+                } else {
+                    Ok(ResolvedItem::Multi(MultiChunkItem {
                         out_idx,
                         layer: hit.layer,
                         fact,
-                        from,
-                        to,
+                        first_chunk,
+                        last_chunk,
+                        offset: off,
                         length,
                         digest,
                         real,
-                    });
-            } else {
-                fallback.push(out_idx);
-            }
-        }
-        let groups: Vec<((usize, usize), Vec<ChunkItem>)> = by_chunk.into_iter().collect();
-        let raw_chunks: Vec<io::Result<Arc<Vec<u8>>>> =
-            crate::parallel::map(&groups, |((layer_idx, chunk_idx), _)| {
-                let facts = self.layers[*layer_idx]
-                    .facts
-                    .as_ref()
-                    .expect("carried fact layer");
-                facts.pack.decompress_chunk_uncached(*chunk_idx)
-            });
-        let raw_chunks: Vec<Arc<Vec<u8>>> = raw_chunks.into_iter().collect::<io::Result<Vec<_>>>()?;
-        let mut flat: Vec<(usize, &ChunkItem)> = Vec::with_capacity(paths.len());
-        for (group_idx, (_, items)) in groups.iter().enumerate() {
-            for item in items {
-                flat.push((group_idx, item));
-            }
-        }
-        let item_results: Vec<io::Result<(usize, T)>> =
-            crate::parallel::map(&flat, |&(group_idx, item)| {
-                let facts = self.layers[item.layer]
-                    .facts
-                    .as_ref()
-                    .expect("carried fact layer");
-                let raw = &raw_chunks[group_idx];
-                let slice = &raw[item.from..item.to];
-                facts.pack.verify_slice(item.fact, slice, item.digest)?;
-                if self.read_trace.is_some() {
-                    self.trace_read(
-                        &item.real,
-                        Some(item.layer),
-                        ReadOutcome::Bytes {
-                            length: item.length,
-                            digest: item.digest,
-                        },
-                    );
+                    }))
                 }
-                Ok((item.out_idx, f(slice)))
-            });
+            } else {
+                Ok(ResolvedItem::Fallback(out_idx))
+            }
+        };
+        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 64 {
+            let indexed: Vec<(usize, &P)> = paths.iter().enumerate().collect();
+            crate::parallel::map(&indexed, |&(out_idx, raw_path)| {
+                resolve_one(out_idx, raw_path.as_ref())
+            })
+        } else {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(out_idx, raw_path)| resolve_one(out_idx, raw_path.as_ref()))
+                .collect()
+        };
+        let mut by_chunk: std::collections::BTreeMap<(usize, usize), Vec<ChunkItem>> =
+            std::collections::BTreeMap::new();
+        let mut multi_items: Vec<MultiChunkItem> = Vec::new();
+        let mut multi_chunks: std::collections::HashSet<(usize, usize)> =
+            std::collections::HashSet::new();
+        let mut fallback: Vec<usize> = Vec::new();
+        for item in resolved {
+            match item? {
+                ResolvedItem::Single(chunk_idx, ci) => {
+                    by_chunk.entry((ci.layer, chunk_idx)).or_default().push(ci);
+                }
+                ResolvedItem::Multi(mi) => {
+                    for c in mi.first_chunk..=mi.last_chunk {
+                        by_chunk.entry((mi.layer, c)).or_default();
+                        multi_chunks.insert((mi.layer, c));
+                    }
+                    multi_items.push(mi);
+                }
+                ResolvedItem::Fallback(out_idx) => {
+                    fallback.push(out_idx);
+                }
+            }
+        }
+        let sp_t1 = prof_sp.then(std::time::Instant::now);
+        let mut groups: Vec<((usize, usize), Vec<ChunkItem>)> = by_chunk.into_iter().collect();
+        let n_chunks = groups.len();
+        let n_fallback = fallback.len();
+        let mut slots: Vec<Option<T>> = (0..paths.len()).map(|_| None).collect();
+        let mut kept_multi: std::collections::HashMap<(usize, usize), Arc<Vec<u8>>> =
+            std::collections::HashMap::with_capacity(multi_chunks.len());
+        if n_chunks >= 8 {
+            // LPT ordering: start chunks with the most files first to avoid tail stragglers.
+            groups.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
+            let group_results: Vec<io::Result<(Vec<(usize, T)>, Option<((usize, usize), Arc<Vec<u8>>)>)>> =
+                crate::parallel::map(&groups, |((layer_idx, chunk_idx), items)| {
+                    let facts = self.layers[*layer_idx]
+                        .facts
+                        .as_ref()
+                        .expect("carried fact layer");
+                    let raw = facts.pack.decompress_chunk_uncached(*chunk_idx)?;
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let slice = &raw[item.from..item.to];
+                        facts.pack.verify_slice(item.fact, slice, item.digest)?;
+                        if trace_on {
+                            self.trace_read(
+                                &item.real,
+                                Some(item.layer),
+                                ReadOutcome::Bytes {
+                                    length: item.length,
+                                    digest: item.digest,
+                                },
+                            );
+                        }
+                        out.push((item.out_idx, f(slice)));
+                    }
+                    let keep = multi_chunks
+                        .contains(&(*layer_idx, *chunk_idx))
+                        .then(|| ((*layer_idx, *chunk_idx), raw));
+                    Ok((out, keep))
+                });
+            for part in group_results {
+                let (vals, keep) = part?;
+                for (out_idx, val) in vals {
+                    slots[out_idx] = Some(val);
+                }
+                if let Some((k, raw)) = keep {
+                    kept_multi.insert(k, raw);
+                }
+            }
+        } else {
+            let raw_chunks: Vec<io::Result<Arc<Vec<u8>>>> =
+                crate::parallel::map(&groups, |((layer_idx, chunk_idx), _)| {
+                    let facts = self.layers[*layer_idx]
+                        .facts
+                        .as_ref()
+                        .expect("carried fact layer");
+                    facts.pack.decompress_chunk_uncached(*chunk_idx)
+                });
+            let raw_chunks: Vec<Arc<Vec<u8>>> = raw_chunks.into_iter().collect::<io::Result<Vec<_>>>()?;
+            for (group_idx, &(key, _)) in groups.iter().enumerate() {
+                if multi_chunks.contains(&key) {
+                    kept_multi.insert(key, Arc::clone(&raw_chunks[group_idx]));
+                }
+            }
+            let mut flat: Vec<(usize, &ChunkItem)> = Vec::with_capacity(paths.len());
+            for (group_idx, (_, items)) in groups.iter().enumerate() {
+                for item in items {
+                    flat.push((group_idx, item));
+                }
+            }
+            let item_results: Vec<io::Result<(usize, T)>> =
+                crate::parallel::map(&flat, |&(group_idx, item)| {
+                    let facts = self.layers[item.layer]
+                        .facts
+                        .as_ref()
+                        .expect("carried fact layer");
+                    let raw = &raw_chunks[group_idx];
+                    let slice = &raw[item.from..item.to];
+                    facts.pack.verify_slice(item.fact, slice, item.digest)?;
+                    if trace_on {
+                        self.trace_read(
+                            &item.real,
+                            Some(item.layer),
+                            ReadOutcome::Bytes {
+                                length: item.length,
+                                digest: item.digest,
+                            },
+                        );
+                    }
+                    Ok((item.out_idx, f(slice)))
+                });
+            for item in item_results {
+                let (out_idx, val) = item?;
+                slots[out_idx] = Some(val);
+            }
+        }
+        if !multi_items.is_empty() {
+            let multi_results: Vec<io::Result<(usize, T)>> =
+                crate::parallel::map(&multi_items, |item| {
+                    let facts = self.layers[item.layer]
+                        .facts
+                        .as_ref()
+                        .expect("carried fact layer");
+                    let end = item.offset + item.length;
+                    let mut buf = Vec::with_capacity(item.length as usize);
+                    for c in item.first_chunk..=item.last_chunk {
+                        let (start, raw_len) = facts
+                            .pack
+                            .chunk_start_raw(c)
+                            .ok_or_else(|| invalid("fact pack chunk index is out of range"))?;
+                        let raw = &kept_multi[&(item.layer, c)];
+                        let from = (item.offset + buf.len() as u64 - start) as usize;
+                        let to = (end.min(start + u64::from(raw_len)) - start) as usize;
+                        buf.extend_from_slice(&raw[from..to]);
+                    }
+                    facts.pack.verify_slice(item.fact, &buf, item.digest)?;
+                    if trace_on {
+                        self.trace_read(
+                            &item.real,
+                            Some(item.layer),
+                            ReadOutcome::Bytes {
+                                length: item.length,
+                                digest: item.digest,
+                            },
+                        );
+                    }
+                    Ok((item.out_idx, f(&buf)))
+                });
+            for item in multi_results {
+                let (out_idx, val) = item?;
+                slots[out_idx] = Some(val);
+            }
+        }
+        drop(kept_multi);
+        let sp_t2 = prof_sp.then(std::time::Instant::now);
         let fallback_results: Vec<io::Result<(usize, T)>> =
             crate::parallel::map(&fallback, |&out_idx| {
                 let bytes = self.read_path(paths[out_idx].as_ref())?;
                 Ok((out_idx, f(&bytes)))
             });
-        let mut slots: Vec<Option<T>> = (0..paths.len()).map(|_| None).collect();
-        for item in item_results {
-            let (out_idx, val) = item?;
-            slots[out_idx] = Some(val);
+        if let (Some(t0), Some(t1), Some(t2)) = (sp_t0, sp_t1, sp_t2) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 8.0 {
+                eprintln!(
+                    "[PROF scan-paths] {:.1}ms (lookup={:.1} chunks+fn={:.1} fb={:.1}) files={} chunks={} multi={} fb={} trace={}",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                    paths.len(),
+                    n_chunks,
+                    multi_items.len(),
+                    n_fallback,
+                    trace_on,
+                );
+            }
         }
         for item in fallback_results {
             let (out_idx, val) = item?;
@@ -4953,12 +5146,16 @@ impl ResolvedLayers {
 
     fn lookup_path(&self, relative: &[u8]) -> io::Result<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
+        self.lookup_path_lower(relative, &lower)
+    }
+
+    fn lookup_path_lower(&self, relative: &[u8], lower: &[u8]) -> io::Result<Option<RecordedHit>> {
         for (index, layer) in self.layers.iter().enumerate().rev() {
-            if self.hides(layer, &lower) {
+            if self.hides(layer, lower) {
                 continue;
             }
-            if layer.fact_path(relative) {
-                if let Some((path, file)) = layer.fact_lookup(relative)? {
+            if layer.fact_path_lower(lower) {
+                if let Some((path, file)) = layer.fact_lookup_lower(relative, lower)? {
                     return Ok(Some(RecordedHit {
                         layer: index,
                         path,
@@ -4970,7 +5167,7 @@ impl ResolvedLayers {
                 if layer
                     .replace_paths
                     .iter()
-                    .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                    .any(|path| below(lower, &path.to_ascii_lowercase()))
                 {
                     break;
                 }
@@ -5008,7 +5205,7 @@ impl ResolvedLayers {
             if layer
                 .replace_paths
                 .iter()
-                .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                .any(|path| below(lower, &path.to_ascii_lowercase()))
             {
                 break;
             }

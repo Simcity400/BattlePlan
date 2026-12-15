@@ -741,13 +741,26 @@ impl OnReader {
             });
             if warm_land {
                 let defs = Arc::clone(&self.facts.definitions);
+                let has_leaders = at.iter().any(|&i| asks[i].instance.descriptor.name == "land.leaders");
                 let _ = std::thread::Builder::new().name("dash-warm-defs".into()).spawn(move || {
                     std::thread::scope(|s| {
-                        let t = s.spawn(|| {
+                        let t1 = s.spawn(|| {
                             let _ = defs.leader_trait(0);
                         });
+                        let t2 = has_leaders.then(|| {
+                            s.spawn(|| {
+                                let _ = defs.gui_icon_sprite("unitleader_trait_tree_window", "skill_bg");
+                            })
+                        });
+                        let t3 = has_leaders.then(|| {
+                            s.spawn(|| {
+                                let _ = defs.gui_icon_sprite("armyleaderentry", "leader_stat_attack_bg");
+                            })
+                        });
                         let _ = defs.sub_unit("");
-                        let _ = t.join();
+                        let _ = t1.join();
+                        if let Some(t) = t2 { let _ = t.join(); }
+                        if let Some(t) = t3 { let _ = t.join(); }
                     });
                 });
             }

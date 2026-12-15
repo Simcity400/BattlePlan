@@ -558,6 +558,8 @@ impl<'s, 'f> Sweep<'s, 'f> {
         rows: &[usize],
         parts: usize,
     ) -> Vec<Evaluated> {
+        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let t0 = prof.then(std::time::Instant::now);
         let discovery = replay_frame::frame::Discovery::current();
         let mut asked = hour.asked();
         let chunks: Vec<&[usize]> = rows.chunks(rows.len().div_ceil(parts)).collect();
@@ -580,6 +582,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 items
             })
             .collect();
+        let t1 = prof.then(std::time::Instant::now);
         let kinds: BTreeSet<usize> = shown
             .iter()
             .flatten()
@@ -598,6 +601,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
         #[cfg(test)]
         self.prefetched
             .fetch_add(_tasks, std::sync::atomic::Ordering::Relaxed);
+        let t2 = prof.then(std::time::Instant::now);
         let done: Vec<OnceLock<(Vec<Evaluated>, AskedPairs, _)>> =
             chunks.iter().map(|_| OnceLock::new()).collect();
         {
@@ -611,12 +615,15 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 let _ = done[part].set((evaluated, pairs, found));
             });
         }
+        let t3 = prof.then(std::time::Instant::now);
         let mut out = Vec::with_capacity(rows.len());
         let mut changed = AskedPairs::default();
+        let mut rerun_parts = 0usize;
         for ((chunk, shown), done) in chunks.iter().zip(&shown).zip(done) {
             let (mut evaluated, mut pairs, found) = done.into_inner().expect("every part ran");
             replay_frame::frame::Discovery::credit(found);
             if pairs.share_a_pair(&changed) {
+                rerun_parts += 1;
                 #[cfg(test)]
                 self.again
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -627,6 +634,24 @@ impl<'s, 'f> Sweep<'s, 'f> {
             changed.absorb(pairs.clone());
             asked.absorb(pairs);
             out.extend(evaluated);
+        }
+        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (t0, t1, t2, t3) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 5.0 {
+                eprintln!(
+                    "[PROF raids-split] {:.1}ms (shown={:.1} pref={:.1}[tasks={}] part={:.1} merge={:.1}[rerun={}]) rows={} parts={} kinds={}",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    _tasks,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t3.elapsed().as_secs_f64() * 1000.0,
+                    rerun_parts,
+                    rows.len(),
+                    parts,
+                    kinds.len(),
+                );
+            }
         }
         out
     }

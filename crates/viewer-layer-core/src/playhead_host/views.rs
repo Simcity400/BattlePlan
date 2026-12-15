@@ -679,7 +679,6 @@ impl Kept {
             _ => {
                 let mut reused: Option<(SharedView, usize, bool)> = None;
                 if self.exact.is_none()
-                    && !held.told
                     && !self.gap
                     && !mirror.in_gap()
                 {
@@ -707,6 +706,10 @@ impl Kept {
                     }
                 }
                 if let Some((projected, rows_count, untold)) = reused {
+                    let since = held.since((mirror, self.kinds.as_slice(), false));
+                    if held.told {
+                        made.told.push((table, set.columns, since.ok()));
+                    }
                     held.spares.clear();
                     held.touched = Ok(Touched::default());
                     held.rows = rows_count;
@@ -1348,7 +1351,7 @@ impl Store {
         let mut primary_wanted: Vec<(usize, usize, u64, u64)> = Vec::with_capacity(wanted.len());
         let mut deferred_subsets: Vec<(usize, u64)> = Vec::new();
         for &(order, table, columns, cost) in &wanted {
-            let can_reuse = kept[table].as_ref().is_some_and(|k| k.exact.is_none() && !k.tells(columns));
+            let can_reuse = kept[table].as_ref().is_some_and(|k| k.exact.is_none());
             let has_superset = can_reuse
                 && wanted
                     .iter()
