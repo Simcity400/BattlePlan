@@ -10,13 +10,16 @@ use super::{
 };
 use content_reader_gui::gui::native::{self, Element};
 use content_reader_localisation::localisation::Localisation;
-use dashboard_text::{catalogue::CachedResult, subunit_requirements::Content as SubUnitSheets};
+use dashboard_text::{
+    catalogue::CachedResult,
+    subunit_requirements::{Content as SubUnitSheets, Sheet},
+};
 use dataset::definitions::Definitions;
 use edit::{Edit, LINE, Limits, SUPPORT, State};
 use game_base::designer_panels::{DIVISION, DivisionSource, DivisionStat, Panel};
 use native_land::template_stats::{self, Figures, Framed, Rows};
-use picker::{Entry, Listed, Picker};
-use replay_data::rows::{LexicalTokenRow, Recorded, TableId, TemplateGrid, TemplateLayout, TemplateSettings, TemplateSubunit, tables};
+use picker::{Entry, Know, Listed, Picker, Rules};
+use replay_data::rows::{LexicalTokenRow, Recorded, TableId, TemplateCell, TemplateGrid, TemplateLayout, TemplateSettings, TemplateSubunit, tables};
 use replay_frame::frame::DecodedFrame;
 use std::{
     collections::BTreeMap,
@@ -55,7 +58,8 @@ const BLOCKED_SLOT: &str = "GFX_blocked_icon";
 const REMOVE_ICON: &str = "GFX_remove_icon";
 const CHANGE: &str = "DESIGNER_CHANGE";
 const NO_DEFINITIONS: &str = "The recording's definitions are not open, so the template cannot be edited";
-const HQ_EDIT: &str = "Which sub-units an army headquarters takes is not proved for every sub-unit, so an army headquarters template is not edited";
+const NO_RULES: &str = "Which sub-units a slot takes is read from the recorded mod stack's sub-unit definitions, which are not readable";
+const NO_REGIMENTAL: &str = "How many regimental support rows a column opens is set by NMilitary REGIMENTAL_SUPPORT_REQUIRED_BATTALIONS, which the recording's definitions do not give";
 const ROW_LIMIT: &str = "Whether this country may field a fifth battalion row depends on a country modifier the recording does not hold";
 const NOT_GROUPED: &str = "The template's recorded sub-units do not follow from its recorded layout, so an edit of it is not calculated";
 const EDIT_COST: &str = "The army experience an edit costs depends on country modifiers the recording does not hold";
@@ -184,7 +188,13 @@ fn fixed5(raw: i64) -> String {
     if tenths == 0 { whole.to_string() } else { format!("{whole}.{tenths}") }
 }
 
-fn read_template(frame: &DecodedFrame, id: u64, edit: &Edit) -> Result<(Template, Raw), GameWindowError> {
+fn drawn(frame: &DecodedFrame, layout: &TemplateLayout) -> Result<[Grid; 3], String> {
+    let lexical = witnessed_rows::<tables::LexicalTokens>(frame).map(|(rows, _)| rows).map_err(|why| format!("Sub-unit names are not recorded at this hour: {why}"))?;
+    let TemplateLayout { regiments, support, regimental_support } = layout;
+    Ok([grid(regiments, lexical), grid(support, lexical), grid(regimental_support, lexical)])
+}
+
+fn read_template(frame: &DecodedFrame, id: u64) -> Result<(Template, Raw), GameWindowError> {
     let roster = witnessed_single_key::<tables::DivisionTemplates, _>(frame, id, |row| row.template)
         .map_err(|why| GameWindowError::refused(format!("Division templates are not recorded at this hour: {why}")))?
         .ok_or_else(|| GameWindowError::refused(format!("Division template {id} is not recorded at this hour.")))?;
@@ -194,7 +204,6 @@ fn read_template(frame: &DecodedFrame, id: u64, edit: &Edit) -> Result<(Template
         _ => Err(String::new()),
     };
     let icons = witnessed_single_key::<tables::DivisionTemplateIcons, _>(frame, id, |row| row.template).map_err(|why| format!("{NOT_READ}: {why}"));
-    let lexical = witnessed_rows::<tables::LexicalTokens>(frame).map(|(rows, _)| rows);
     let row = match icons {
         Ok(Some(row)) => Ok(row),
         Ok(None) => Err(NOT_READ.to_owned()),
@@ -204,13 +213,7 @@ fn read_template(frame: &DecodedFrame, id: u64, edit: &Edit) -> Result<(Template
         Recorded::Value(Some(layout)) => Ok(layout.as_ref().clone()),
         _ => Err(NOT_READ.to_owned()),
     });
-    let grids = recorded.clone().and_then(|layout| match &lexical {
-        Err(why) => Err(format!("Sub-unit names are not recorded at this hour: {why}")),
-        Ok(lexical) => {
-            let TemplateLayout { regiments, support, regimental_support } = edit.layout(&layout);
-            Ok([grid(&regiments, lexical), grid(&support, lexical), grid(&regimental_support, lexical)])
-        }
-    });
+    let grids = recorded.as_ref().map_err(Clone::clone).and_then(|layout| drawn(frame, layout));
     let settings: Result<&TemplateSettings, String> = row.clone().and_then(|row| match &row.settings {
         Recorded::Value(Some(settings)) => Ok(settings.as_ref()),
         _ => Err(NO_SETTINGS.to_owned()),
@@ -387,8 +390,39 @@ impl Editing<'_> {
         self.framed.rows().design_row(scope, token).map(|row| row.design.group)
     }
 
-    fn allowed(&self, unit: &Listed) -> bool {
-        self.sheets.is_none_or(|sheets| word(sheets, &unit.key, "allow_in_non_army_hq").is_none_or(|allowed| !allowed.eq_ignore_ascii_case("no")))
+    fn layout(&self, edit: &Edit) -> TemplateLayout {
+        let mut layout = edit.layout(self.recorded);
+        edit::settle(&mut layout, self.limits.regimental.as_deref(), |layout, cell: &TemplateCell, column| {
+            self.framed.literal(cell.token).ok().and_then(|key| self.rules(&key)).is_none_or(|rules| picker::fits_column(&rules, layout, column, self))
+        });
+        layout
+    }
+}
+
+impl Know for Editing<'_> {
+    fn group(&self, token: u32, local: u8) -> Option<u32> {
+        self.group_of(token, local)
+    }
+
+    fn key(&self, token: u32) -> Option<String> {
+        self.framed.literal(token).ok()
+    }
+
+    fn rules(&self, key: &str) -> Option<Rules> {
+        self.sheets.and_then(|sheets| sheets.subunit(key)).map(|unit| rules_of(&unit.sheet))
+    }
+}
+
+fn rules_of(sheet: &Sheet) -> Rules {
+    let said = |name: &str| sheet.words.iter().rev().find(|(word, _)| word.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str());
+    let yes = |name: &str, unsaid: bool| said(name).map_or(unsaid, |value| value.eq_ignore_ascii_case("yes"));
+    Rules {
+        army_hq: yes("allow_in_army_hq", false),
+        non_army_hq: yes("allow_in_non_army_hq", true),
+        divisional: yes("divisional", true),
+        regimental: yes("regimental", true),
+        battalion_groups: sheet.battalion_groups.clone(),
+        support_types: sheet.words.iter().filter(|(word, _)| word.eq_ignore_ascii_case("same_support_type")).map(|(_, value)| value.clone()).collect(),
     }
 }
 
@@ -416,7 +450,7 @@ struct SlotPlan {
     view: Option<String>,
 }
 
-fn slot_plans(template: &Template, edit: &Edit, editing: Option<&Editing<'_>>, layout: &TemplateLayout) -> BTreeMap<(u8, u8, u8), SlotPlan> {
+fn slot_plans(edit: &Edit, editing: Option<&Editing<'_>>, layout: &TemplateLayout) -> BTreeMap<(u8, u8, u8), SlotPlan> {
     let mut plans = BTreeMap::new();
     for kind in [LINE, SUPPORT, edit::REGIMENTAL] {
         let Some(grid) = edit::grid(layout, kind) else { continue };
@@ -424,11 +458,11 @@ fn slot_plans(template: &Template, edit: &Edit, editing: Option<&Editing<'_>>, l
             for row in 0..grid.rows {
                 let at = (kind, column as u8, row as u8);
                 let state = match editing {
-                    Some(editing) if !template.hq => edit::state(layout, kind, column, row, &editing.limits),
-                    _ if edit::cell(grid, column, row).is_some() => State::Filled,
-                    _ => State::Empty,
+                    Some(editing) => edit::state(layout, kind, column, row, &editing.limits),
+                    None if edit::cell(grid, column, row).is_some() => State::Filled,
+                    None => State::Empty,
                 };
-                let view = (editing.is_some() && !template.hq && edit.open.is_none() && state.opens()).then(|| edit.opened(at, None).view());
+                let view = (editing.is_some() && edit.open.is_none() && state.opens()).then(|| edit.opened(at, None).view());
                 plans.insert(at, SlotPlan { state, view });
             }
         }
@@ -442,23 +476,27 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
         Ok(listed) => listed.clone(),
         Err(why) => return Some(Opened { picker: Picker { slot, current: None, entries: Vec::new() }, choices: Vec::new(), listed: Vec::new(), refused: Some(why.clone()) }),
     };
-    let picker = picker::picker(slot, group, layout, &listed, |token, local| editing.group_of(token, local), |unit| editing.allowed(unit));
+    let rules = picker::rules_for(&listed, &*editing);
+    let picker = picker::picker(slot, group, layout, &listed, &rules, editing.limits.hq, &*editing);
     let base_totals = editing.totals(layout, base);
     let mut choices = Vec::with_capacity(picker.entries.len());
     for &entry in &picker.entries {
         let (next, extra, current) = match entry {
             Entry::Remove => (edit.picked(slot, None), None, false),
             Entry::Group(at) => (edit.opened(slot, Some(listed[at].group)), None, false),
-            Entry::Unit(at) => (edit.picked(slot, Some((listed[at].token, 1))), Some(listed[at].token), picker.current == Some((listed[at].token, 1))),
+            Entry::Unit(at) => {
+                let unit = &listed[at];
+                (edit.picked(slot, Some((unit.token, unit.local))), (unit.local != 0).then_some(unit.token), picker.current.is_some_and(|(token, _)| token == unit.token))
+            }
         };
-        let clashes = match (entry, editing.sheets) {
-            (Entry::Unit(at), Some(sheets)) if slot.0 == SUPPORT => clashes(sheets, &listed[at].key, layout, slot, |token| editing.framed.literal(token).ok()),
+        let clashes = match entry {
+            Entry::Unit(at) if slot.0 != LINE => picker::exclusive(&listed, &rules, at).into_iter().map(|other| listed[other].key.clone()).collect(),
             _ => Vec::new(),
         };
         let (after, totals) = if matches!(entry, Entry::Group(_)) {
             (Ok(Vec::new()), [None; 3])
         } else {
-            let changed = next.layout(editing.recorded);
+            let changed = editing.layout(&next);
             let own = editing.picked(&next, extra);
             let figures = editing.figures(&changed, &own);
             let totals = editing.totals(&changed, figures.as_ref().ok());
@@ -470,30 +508,10 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
             };
             (after, [pair(base_totals.width, totals.width), pair(base_totals.manpower, totals.manpower), pair(base_totals.training, totals.training)])
         };
-        let next = (clashes.is_empty() && !current).then(|| next.view());
+        let next = (!current).then(|| next.view());
         choices.push(Choice { entry, next, after, totals, clashes, current });
     }
     Some(Opened { picker, choices, listed, refused: None })
-}
-
-fn clashes(sheets: &SubUnitSheets, key: &str, layout: &TemplateLayout, slot: (u8, u8, u8), spell: impl Fn(u32) -> Option<String>) -> Vec<String> {
-    let kinds = |key: &str| sheets.subunit(key).map(|unit| unit.sheet.words.iter().filter(|(word, _)| word.eq_ignore_ascii_case("same_support_type")).map(|(_, value)| value.to_ascii_lowercase()).collect::<Vec<_>>()).unwrap_or_default();
-    let own = kinds(key);
-    if own.is_empty() {
-        return Vec::new();
-    }
-    let grid = &layout.support;
-    let mut out = Vec::new();
-    for row in 0..grid.rows {
-        if row == u32::from(slot.2) {
-            continue;
-        }
-        let Some(other) = edit::cell(grid, 0, row).and_then(|cell| spell(cell.token)) else { continue };
-        if kinds(&other).iter().any(|theirs| own.contains(theirs)) && !out.contains(&other) {
-            out.push(other);
-        }
-    }
-    out
 }
 
 fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout, grouped: &Result<(), String>) -> (Stats, Option<Figures>) {
@@ -516,21 +534,24 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
     let edit = Edit::of(view.sub_view.as_deref()).map_err(GameWindowError::refused)?;
     let request = request_of(facts, view, serde_json::json!({ "template": read.shown.template }));
     let frame = service.frame_through(&read.frames.0, &request, service.capture_generation(&asked.recording), asked.branch, TABLES)?;
-    let (template, raw) = read_template(&frame, read.shown.template, &edit)?;
+    let (mut template, raw) = read_template(&frame, read.shown.template)?;
     let sheets = art.layers.derived::<CachedResult<SubUnitSheets>>().get_or_init(|| SubUnitSheets::load(&art.layers)).map_err(|why| GameWindowError::refused(format!("Sub-unit definitions are not readable from the recorded mod stack: {why}")));
     let shown = &read.shown;
     let hour = asked.hour;
     let recorded = raw.layout.as_ref().ok();
-    let layout = recorded.map(|recorded| edit.layout(recorded));
     let mut editing = match (&read.definitions.0, recorded, rows(&frame)) {
         (Some(definitions), Some(recorded), Ok(rows)) => {
             let framed = Framed::new(Arc::clone(definitions), rows);
             let support = framed.support_category();
-            let listed = support.and_then(|support| picker::listing(framed.rows(), raw.scope, support, |token| framed.literal(token)));
+            let listed = support.and_then(|support| picker::listing(framed.rows(), raw.scope, support, view.unlocked_only, |token| framed.literal(token)));
             let define = |name: &str| definitions.define_i32("NMilitary", name).ok().and_then(|value| u32::try_from(value).ok());
             let least = define("MIN_DIVISION_BRIGADE_HEIGHT").unwrap_or(recorded.regiments.rows);
             let most = define("MAX_DIVISION_BRIGADE_HEIGHT").unwrap_or(recorded.regiments.rows).min(recorded.regiments.rows);
-            let limits = Limits { editable: !raw.locked, hq: template.hq, brigade_rows: edit::brigade_rows(recorded, least.min(most), most) };
+            let regimental = definitions
+                .define_fixed5_array("NMilitary", "REGIMENTAL_SUPPORT_REQUIRED_BATTALIONS")
+                .ok()
+                .and_then(|needs| needs.into_iter().map(|need| (need % 100_000 == 0).then_some(need / 100_000).and_then(|whole| u32::try_from(whole).ok())).collect::<Option<Vec<u32>>>());
+            let limits = Limits { editable: !raw.locked, hq: template.hq, brigade_rows: edit::brigade_rows(recorded, least.min(most), most), regimental };
             let recorded_local = raw.subunits.iter().filter(|unit| unit.local != 0).map(|unit| unit.token).collect();
             let mut editing = Editing { framed, raw: &raw, recorded, recorded_local, listed, limits, tag: country_tag(&frame, raw.owner), sheets: sheets.as_ref().ok().map(|sheets| &**sheets), content: [Ok(()), Ok(())] };
             let content = editing.content_totals(recorded);
@@ -542,11 +563,19 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         }
         _ => None,
     };
-    let refused = match (&read.definitions.0, &raw.layout, rows(&frame)) {
-        (None, _, _) => Some(NO_DEFINITIONS.to_owned()),
-        (_, Err(why), _) => Some(why.clone()),
-        (_, _, Err(why)) => Some(why),
-        _ if template.hq => Some(HQ_EDIT.to_owned()),
+    let layout = match (&editing, recorded) {
+        (Some(editing), _) => Some(editing.layout(&edit)),
+        (None, Some(recorded)) => Some(edit.layout(recorded)),
+        (None, None) => None,
+    };
+    if let Some(layout) = &layout {
+        template.grids = drawn(&frame, layout);
+    }
+    let refused = match (&read.definitions.0, &raw.layout, rows(&frame), &sheets) {
+        (None, _, _, _) => Some(NO_DEFINITIONS.to_owned()),
+        (_, Err(why), _, _) => Some(why.clone()),
+        (_, _, Err(why), _) => Some(why),
+        (_, _, _, Err(why)) => Some(format!("{NO_RULES}: {why}")),
         _ => None,
     };
     let grouped = if template_stats::grouped(recorded.unwrap_or(&TemplateLayout::default())) == raw.subunits { Ok(()) } else { Err(NOT_GROUPED.to_owned()) };
@@ -559,7 +588,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         }
         _ => (Stats::recorded(shown, hour, &template), None),
     };
-    let plans = layout.as_ref().map(|layout| slot_plans(&template, &edit, editing.as_ref().filter(|_| refused.is_none()), layout)).unwrap_or_default();
+    let plans = layout.as_ref().map(|layout| slot_plans(&edit, editing.as_ref().filter(|_| refused.is_none()), layout)).unwrap_or_default();
     let opened = match (editing.as_mut(), &layout) {
         (Some(editing), Some(layout)) if refused.is_none() => opened(&edit, editing, layout, base.as_ref()),
         _ => None,
@@ -603,7 +632,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 }
             }
             let mut digest = std::collections::hash_map::DefaultHasher::new();
-            (&template, &stats, hour, &units.values().collect::<Vec<_>>(), &template_sprite, &edit, &plans, &opened).hash(&mut digest);
+            (&template, &stats, hour, &units.values().collect::<Vec<_>>(), &template_sprite, &edit, &plans, &opened, view.unlocked_only).hash(&mut digest);
             let mut fingerprint = facts.fingerprint();
             fingerprint[..8].copy_from_slice(&digest.finish().to_le_bytes());
             Ok(Prepared { assets, state: Drawn { units, template_sprite, declared: kept }, fingerprint: Some(fingerprint) })
@@ -819,10 +848,9 @@ fn slots(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
             overrides.insert(icon.path.clone(), GameWindowTooltip { title: name.clone(), body: change, detail: None, missing: Vec::new() });
         }
         if slot.state == State::Unknown
-            && at.0 != edit::REGIMENTAL
             && let Some(background) = entry.path_named("Background")
         {
-            overrides.insert(background.path.clone(), missing(ROW_LIMIT));
+            overrides.insert(background.path.clone(), missing(if at.0 == edit::REGIMENTAL { NO_REGIMENTAL } else { ROW_LIMIT }));
         }
         if let Some(next) = &slot.view {
             for clicked in icon_paths(entry, &["unit_icon", "invisible_icon", "Background"]) {
@@ -974,25 +1002,17 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             if !paradrop {
                 hide_by_name(instance, entry, "can_paradrop_icon");
             }
-            if choice.next.is_none() && !choice.current
-                && let Some(background) = entry.path_named("Background")
-                && let Ok(bound) = instance.control(entry, background)
-            {
-                bound.enabled = Some(false);
-            }
         })?;
         let item = format!("{PICKER}:{at}");
         plan.text(&item, "Option", Ok(name.clone()));
         let mut views = BTreeMap::new();
         let mut overrides = BTreeMap::new();
-        let targets = [Some(entry), entry.path_named("Background")];
-        for target in targets.into_iter().flatten() {
-            if let Some(next) = &choice.next {
-                views.insert(target.path.clone(), next.clone());
-            }
-            if !matches!(choice.entry, Entry::Group(_)) {
-                overrides.insert(target.path.clone(), choice_tooltip(choice, name.clone(), choose));
-            }
+        let target = entry.path_named("Background").unwrap_or(entry);
+        if let Some(next) = &choice.next {
+            views.insert(target.path.clone(), next.clone());
+        }
+        if !matches!(choice.entry, Entry::Group(_)) {
+            overrides.insert(target.path.clone(), choice_tooltip(choice, name.clone(), choose));
         }
         plan.sub_windows.push(ComposedSubWindow {
             labels: Default::default(),
@@ -1132,6 +1152,55 @@ mod tests {
         fn digest(&self, _: &mut dataset::definitions::Hasher) {}
     }
 
+    fn composed_entries(open: &Opened) -> Vec<(BTreeMap<String, String>, BTreeMap<String, GameWindowTooltip>)> {
+        content_reader_script::test_game::enter();
+        let guis = crate::load_native_guis_from_bytes(
+            "interface/synthetic_designer.gui",
+            br#"guiTypes = {
+                containerWindowType = {
+                    name = "countrydivisiondesignerview"
+                    size = { width = 600 height = 400 }
+                    containerWindowType = {
+                        name = "designerregimentswindow"
+                        size = { width = 260 height = 300 }
+                        gridBoxType = {
+                            name = "designer_regiments_grid"
+                            position = { x = 0 y = 0 }
+                            size = { width = 250 height = 264 }
+                            slotsize = { width = 250 height = 66 }
+                            max_slots_horizontal = 1
+                        }
+                    }
+                }
+                containerWindowType = {
+                    name = "designer_subunit_category_entry"
+                    size = { width = 250 height = 66 }
+                    background = { name = "Background" spriteType = "GFX_even" }
+                    instantTextBoxType = { name = "name" font = "Main_14" maxWidth = 160 maxHeight = 20 }
+                }
+                containerWindowType = {
+                    name = "designer_subunit_entry"
+                    size = { width = 250 height = 66 }
+                    background = { name = "Background" spriteType = "GFX_even" }
+                    iconType = { name = "subunit_icon" spriteType = "GFX_even" alwaystransparent = yes }
+                    instantTextBoxType = { name = "name" font = "Main_14" maxWidth = 160 maxHeight = 20 }
+                    instantTextBoxType = { name = "cost" position = { x = 0 y = 40 } font = "Main_14" maxWidth = 160 maxHeight = 20 }
+                }
+            }"#,
+        )
+        .unwrap();
+        let root = guis.template(WINDOW).unwrap();
+        let resources = viewer_native_gui::test_support::gui::fixture();
+        let laid = layout_window(root, &resources, DEFAULT_VIEWPORT.map(|value| value as i32), |_| {}).unwrap();
+        let localisation: Localisation = [("DESIGNER_REMOVE".to_owned(), "Remove".to_owned())].into_iter().collect();
+        let drawn = Drawn { units: BTreeMap::new(), template_sprite: String::new(), declared: Vec::new() };
+        let choose = Choose { opened: open, localisation: &localisation, state: &drawn, tag: "", sheets: None };
+        let mut plan = ComposedPlan::default();
+        choices(&mut plan, &laid, root, &guis, &resources, &choose).unwrap();
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        plan.sub_windows.into_iter().filter(|sub| sub.root_window == SUBUNIT_ENTRY).map(|sub| (sub.views, sub.tooltip_overrides)).collect()
+    }
+
     #[test]
     fn a_slot_opens_the_country_s_own_battalions_of_its_column_and_a_pick_changes_the_composed_stats() {
         use replay_data::rows::{
@@ -1175,11 +1244,15 @@ mod tests {
         for cell in &mut cells[..3] {
             *cell = TemplateCell { token: 7, local: 1, occupied: true };
         }
-        let recorded = TemplateLayout { regiments: TemplateGrid { columns: 5, rows: 5, cells }, support: TemplateGrid { columns: 1, rows: 5, cells: vec![TemplateCell::default(); 5] }, regimental_support: TemplateGrid::default() };
+        let recorded = TemplateLayout {
+            regiments: TemplateGrid { columns: 5, rows: 5, cells },
+            support: TemplateGrid { columns: 1, rows: 5, cells: vec![TemplateCell::default(); 5] },
+            regimental_support: TemplateGrid { columns: 5, rows: 1, cells: vec![TemplateCell::default(); 5] },
+        };
         let raw = Raw { layout: Ok(recorded.clone()), subunits: template_stats::grouped(&recorded), scope: OWN, owner: OWN, excluded: Vec::new(), locked: false, manpower: None, training: None };
         let framed = Framed::new(Arc::new(Definitions::with_source(Arc::new(Defs))), rows);
-        let listed = picker::listing(framed.rows(), OWN, 4, |token| framed.literal(token));
-        let limits = Limits { editable: true, hq: false, brigade_rows: edit::brigade_rows(&recorded, 4, 5) };
+        let listed = picker::listing(framed.rows(), OWN, 4, true, |token| framed.literal(token));
+        let limits = Limits { editable: true, hq: false, brigade_rows: edit::brigade_rows(&recorded, 4, 5), regimental: Some(vec![3]) };
         let mut editing = Editing { framed, raw: &raw, recorded: &recorded, recorded_local: vec![7], listed, limits, tag: String::new(), sheets: None, content: [Err(CONTENT_MANPOWER.to_owned()), Err(CONTENT_TRAINING.to_owned())] };
         let base = editing.figures(&recorded, &[]).expect("the recorded template computes");
         let edit = Edit::default().opened((LINE, 0, 3), None);
@@ -1203,6 +1276,19 @@ mod tests {
         assert_eq!(stats.width, Ok("8".to_owned()));
         assert_eq!(stats.manpower, Err(CONTENT_MANPOWER.to_owned()), "a figure the recording cannot give an edited template stays not recorded, with the reason");
         assert!(figures.is_some());
+        let shown = composed_entries(&open);
+        assert_eq!(shown.len(), 2, "one entry per choice");
+        for (views, tooltips) in shown {
+            assert_eq!((views.len(), tooltips.len()), (1, 1), "each entry acts through one region, so keyboard focus stops on it once");
+            assert_eq!(views.keys().next(), tooltips.keys().next(), "the region that acts carries the entry's hover");
+        }
+        let plans = slot_plans(&Edit::default(), Some(&editing), &recorded);
+        assert!(plans[&(edit::REGIMENTAL, 0, 0)].view.is_some(), "a column of three battalions opens a regimental support slot");
+        assert_eq!((plans[&(edit::REGIMENTAL, 1, 0)].state, plans[&(edit::REGIMENTAL, 1, 0)].view.as_deref()), (State::Blocked, None), "an empty column's regimental support slot is blocked");
+        editing.limits.hq = true;
+        let headquarters = slot_plans(&Edit::default(), Some(&editing), &recorded);
+        assert!(headquarters[&(LINE, 0, 0)].view.is_some() && headquarters[&(LINE, 0, 3)].view.is_some(), "an army headquarters template is edited as the game edits it");
+        editing.limits.hq = false;
         let unrecorded = Edit::default().opened((LINE, 0, 3), None);
         editing.listed = Err(picker::NO_LIST.to_owned());
         let refused = opened(&unrecorded, &mut editing, &unrecorded.layout(&recorded), Some(&base)).unwrap();
