@@ -671,7 +671,7 @@ impl IconContent {
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
         let mut warnings = Vec::new();
         let tables = engine_executable::executable_tables::current();
-        let (pools_res, enablers_res, ()) = std::thread::scope(|scope| {
+        let (pools_res, enablers_res, geo_res, ()) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_sprites = spawn(scope, || {
                 let _ = base_definitions.sprite_declared("GFX_equipment_unknown");
@@ -679,20 +679,33 @@ impl IconContent {
             let t_enablers = spawn(scope, || {
                 engine_executable::executable_tables::scope(tables, || load_enablers(&content, &language))
             });
+            let t_geo = spawn(scope, || {
+                let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+                hasher.update_str("equipment_graphics_context/v1");
+                hasher.update_fixed(&layers.context_digest());
+                let key = hasher.finish();
+                layers
+                    .cached_serde("equipment-graphics", "context", 1, key, |layers| {
+                        equipment_graphics::context::Content::load_fast(layers, &default_map)
+                    })
+                    .map_err(|e| e.to_string())
+            });
             let pools = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)
                 .and_then(|names| equipment_graphics::Content::load(&layers, &names));
-            (pools, join(t_enablers), join(t_sprites))
+            (pools, join(t_enablers), join(t_geo), join(t_sprites))
         });
         let pools = pools_res?;
         if let Some(t0) = prof_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             if ms >= 15.0 {
-                eprintln!("[PROF equip-icon] {:.1}ms (pools+sprites+enablers parallel)", ms);
+                eprintln!("[PROF equip-icon] {:.1}ms (pools+sprites+enablers+geo parallel)", ms);
             }
         }
         let dlc = layers.dlc_names()?;
+        let geo_cell = std::sync::OnceLock::new();
+        let _ = geo_cell.set(geo_res);
         let geography = LazyGeography::Deferred {
-            cell: std::sync::OnceLock::new(),
+            cell: geo_cell,
             layers: Arc::clone(&layers),
             default_map: Box::new(default_map),
         };

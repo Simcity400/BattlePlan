@@ -631,8 +631,42 @@ impl Fold {
     }
 
     fn start_over(&mut self, reads: &Reads<'_>, _frame: u64) {
-        let (kept_marked, changed, spent) = (self.marked, std::mem::take(&mut self.changed), self.spent);
-        *self = Self { marked: kept_marked, changed, spent, ..Self::default() };
+        for t in &mut self.terms {
+            t.clear();
+        }
+        self.bytes.fill(0);
+        self.present.clear();
+        self.held.fill(false);
+        self.sources.clear();
+        self.source_dirty.clear();
+        self.source_marked.clear();
+        self.province_dirty.clear();
+        self.controller_of.fill(None);
+        self.state_of.fill(0);
+        for s in self.controlled.values_mut() {
+            s.clear();
+        }
+        for s in self.states.values_mut() {
+            s.clear();
+        }
+        for s in self.fleet_tasks.values_mut() {
+            s.clear();
+        }
+        self.task_fleet.clear();
+        self.host_slots.clear();
+        self.stationed_units.clear();
+        self.cutoffs.clear();
+        self.pairs.clear();
+        self.cutoffs_stale = false;
+        self.zero_stale = false;
+        self.intel_changed.clear();
+        self.zero_rows.clear();
+        self.sea.clear();
+        self.sea_dirty.clear();
+        self.errors.clear();
+        self.owned.clear();
+        self.rebuild = false;
+        self.since = None;
         self.touch_all();
         if !reads.global.fog || reads.global.failed.is_some() {
             return;
@@ -640,19 +674,38 @@ impl Fold {
         let mirrors = reads.mirrors;
         let keys = |table: TableId| -> Vec<u128> { mirrors.get(table).map_or_else(Vec::new, |rows| rows.rows().filter_map(|slot| rows.key(slot)).collect()) };
         if let Some(rows) = reads.provinces {
-            let mut present: Vec<u32> = rows.rows().filter_map(|slot| rows.key(slot)).map(|key| key as u32).collect();
-            present.sort_unstable();
-            present.dedup();
-            let cap = present.last().map_or(0, |&id| id as usize + 1);
-            self.held = vec![false; cap];
-            for &id in &present {
+            self.present.extend(rows.rows().filter_map(|slot| rows.key(slot)).map(|key| key as u32));
+            self.present.sort_unstable();
+            self.present.dedup();
+            let cap = self.present.last().map_or(0, |&id| id as usize + 1);
+            if self.held.len() < cap {
+                self.held.resize(cap, false);
+            } else {
+                self.held.truncate(cap);
+            }
+            for &id in &self.present {
                 self.held[id as usize] = true;
             }
-            self.terms = vec![Vec::new(); cap];
-            self.bytes = vec![0; cap];
-            self.controller_of = vec![None; cap];
-            self.state_of = vec![0; cap];
-            self.present = present;
+            if self.terms.len() < cap {
+                self.terms.resize_with(cap, Vec::new);
+            } else {
+                self.terms.truncate(cap);
+            }
+            if self.bytes.len() < cap {
+                self.bytes.resize(cap, 0);
+            } else {
+                self.bytes.truncate(cap);
+            }
+            if self.controller_of.len() < cap {
+                self.controller_of.resize(cap, None);
+            } else {
+                self.controller_of.truncate(cap);
+            }
+            if self.state_of.len() < cap {
+                self.state_of.resize(cap, 0);
+            } else {
+                self.state_of.truncate(cap);
+            }
         }
         let present = self.present.clone();
         self.source_dirty.reserve(4096);
@@ -662,6 +715,14 @@ impl Fold {
         let content = reads.content;
         let fog_relations = global.fog_relations.as_ref().ok();
         let mut allied_cache: FastMap<u32, bool> = FastMap::default();
+        let mut is_allied = |s: u32| -> bool {
+            *allied_cache.entry(s).or_insert_with(|| {
+                fog_relations.is_some_and(|rel| {
+                    (s == global.ours && global.viewer.is_some())
+                        || (s != global.ours && rel.allied_for_fog(s, global.ours) && global.natives.get(&s).is_some_and(|n| !n.is_empty()))
+                })
+            })
+        };
         for &id in &present {
             let row = reads.province_row(id);
             let (raw, state) = row.unwrap_or((0, 0));
@@ -677,14 +738,7 @@ impl Fold {
             if next_state != 0 {
                 self.states.entry(next_state).or_default().insert(id);
             }
-            let allied = slot.is_some_and(|s| {
-                *allied_cache.entry(s).or_insert_with(|| {
-                    fog_relations.is_some_and(|rel| {
-                        (s == global.ours && global.viewer.is_some())
-                            || (s != global.ours && rel.allied_for_fog(s, global.ours) && global.natives.get(&s).is_some_and(|n| !n.is_empty()))
-                    })
-                })
-            });
+            let allied = slot.is_some_and(&mut is_allied);
             if allied {
                 self.mark_source(Source::Controlled(id));
             } else {
@@ -700,18 +754,50 @@ impl Fold {
                 }
             }
         }
-        for key in keys(TableId::States) {
-            self.mark_source(Source::Occupied(key as u32));
+        if let Some(states_rows) = complete(mirrors, TableId::States) {
+            let cols = reads.columns;
+            for slot in states_rows.rows() {
+                if let Some(key) = states_rows.key(slot) {
+                    let owner = states_rows.number(cols.state_owner, slot).value().unwrap_or(0);
+                    let controller = states_rows.number(cols.state_controller, slot).value().unwrap_or(0);
+                    if owner != controller {
+                        match reads.owned(owner) {
+                            Ok(Some(c)) if !is_allied(c) => {}
+                            Ok(None) => {}
+                            _ => {
+                                self.mark_source(Source::Occupied(key as u32));
+                            }
+                        }
+                    } else if reads.slot(owner).is_err() || reads.owned(owner).is_err() {
+                        self.mark_source(Source::Occupied(key as u32));
+                    }
+                }
+            }
         }
         if let Some(divisions) = mirrors.get(TableId::Divisions) {
             let cols = reads.columns;
+            let div_complete = complete(mirrors, TableId::Divisions).is_some();
             for slot in divisions.rows() {
                 if let Some(key) = divisions.key(slot) {
                     let div = key as u64;
-                    self.mark_source(Source::Division(div));
                     let prov = divisions.number(cols.division_province, slot).value().unwrap_or(0);
                     if reads.content.sea(prov) {
                         self.sea_dirty.insert(div);
+                    }
+                    if div_complete {
+                        let roster = divisions.number(cols.roster_owner, slot).value().unwrap_or(0);
+                        match reads.owned(roster) {
+                            Ok(Some(c)) if is_allied(c) => {
+                                let skip = divisions.number(cols.reveal_skip, slot).value().unwrap_or(0);
+                                if skip == 0 && prov != 0 {
+                                    self.mark_source(Source::Division(div));
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(_) => {
+                                self.mark_source(Source::Division(div));
+                            }
+                        }
                     }
                 }
             }
@@ -722,8 +808,21 @@ impl Fold {
         for key in keys(TableId::TaskForces) {
             self.mark_source(Source::Task(key as u64));
         }
-        for key in keys(TableId::RadarCoverage) {
-            self.mark_source(Source::Radar(key));
+        if let Some(radars) = complete(mirrors, TableId::RadarCoverage) {
+            for slot in radars.rows() {
+                if let Some(key) = radars.key(slot) {
+                    let raw = (key >> 32) as u32;
+                    match reads.owned(raw) {
+                        Ok(Some(c)) if is_allied(c) => {
+                            self.mark_source(Source::Radar(key));
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            self.mark_source(Source::Radar(key));
+                        }
+                    }
+                }
+            }
         }
         for source in [Source::Areas, Source::Hosts, Source::Stationed] {
             self.mark_source(source);

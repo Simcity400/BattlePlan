@@ -1963,8 +1963,18 @@ impl Installs for Installer {
         let mut phases = [0, 0, picked.built_ns, 0];
         let digest_of = self.write(&mut Scene(gpu), picked, through, &mut phases)?;
         let written = |count: shader_pipeline::gpu::stats::Count| shader_pipeline::gpu::stats::peek()[count as usize].saturating_sub(counted[count as usize]);
+        let elapsed_ns = started.elapsed().as_nanos() as u64;
+        if elapsed_ns >= 1_500_000 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+            eprintln!(
+                "[PROF pol-install] {:.1}ms (whole={:.1} upd={:.1} borders={:.1})",
+                elapsed_ns as f64 / 1e6,
+                phases[0] as f64 / 1e6,
+                phases[1] as f64 / 1e6,
+                phases[3] as f64 / 1e6,
+            );
+        }
         self.wrote = Wrote {
-            ns: started.elapsed().as_nanos() as u64,
+            ns: elapsed_ns,
             bytes: written(shader_pipeline::gpu::stats::Count::UploadBytes),
             writes: self.uploads,
             phases,

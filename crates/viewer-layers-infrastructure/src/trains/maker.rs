@@ -454,20 +454,26 @@ impl Maker {
                     let started = Instant::now();
                     let count = paths.len();
                     let built: Vec<(Vec<u32>, Curve)> = if count > 8 {
-                        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(12).min(count);
+                        static CURVE_WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
+                        let workers = CURVE_WORKERS.get_or_init(|| {
+                            let n = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 6);
+                            let pool = Arc::new(viewer_runtime::builder_pool::Pool::new(n).expect("trains curve pool"));
+                            viewer_runtime::parallel::Workers::new(pool)
+                        });
+                        let threads = workers.threads().min(count).max(1);
                         let chunk = count.div_ceil(threads);
+                        let slices: Vec<&[Vec<u32>]> = paths.chunks(chunk).collect();
+                        let slots: Vec<std::sync::OnceLock<Vec<(Vec<u32>, Curve)>>> =
+                            (0..slices.len()).map(|_| std::sync::OnceLock::new()).collect();
                         let content = &self.content;
-                        std::thread::scope(|scope| {
-                            let handles: Vec<_> = paths
-                                .chunks(chunk)
-                                .map(|slice| {
-                                    scope.spawn(move || {
-                                        slice.iter().map(|path| (path.clone(), content.curve(path, network))).collect::<Vec<_>>()
-                                    })
-                                })
+                        workers.run(slices.len(), &|i| {
+                            let part: Vec<(Vec<u32>, Curve)> = slices[i]
+                                .iter()
+                                .map(|path| (path.clone(), content.curve(path, network)))
                                 .collect();
-                            handles.into_iter().flat_map(|h| h.join().expect("curve worker panicked")).collect()
-                        })
+                            let _ = slots[i].set(part);
+                        });
+                        slots.into_iter().filter_map(std::sync::OnceLock::into_inner).flatten().collect()
                     } else {
                         paths
                             .into_iter()

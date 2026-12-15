@@ -2154,14 +2154,18 @@ impl Movements {
                 .binary_search_by_key(&division, |row| row.id)
                 .ok()
                 .map(|at| &census[at]);
-            let terms = terms
-                .get_or_insert_with(|| viewer_foundation::movement_timing::HourTerms::new(frame));
-            let eta = viewer_foundation::movement_timing::estimate_one(
-                row,
-                census_row,
-                terms,
-                movement_content,
-            );
+            let eta = if row.path_total == 0 {
+                None
+            } else {
+                let terms = terms
+                    .get_or_insert_with(|| viewer_foundation::movement_timing::HourTerms::new(frame));
+                viewer_foundation::movement_timing::estimate_one(
+                    row,
+                    census_row,
+                    terms,
+                    movement_content,
+                )
+            };
             let route = counter_move::DivisionRoutes::route_of(
                 row,
                 census_row.map_or(0, |row| row.province),

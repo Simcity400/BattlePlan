@@ -68,28 +68,28 @@ pub const TABLES: [TableId; 24] = [
 
 pub struct FrameTerms<'a> {
     frame: &'a DecodedFrame,
-    provinces: Result<&'a [ProvinceRow], String>,
-    states: Result<&'a [StateRow], String>,
-    status: Result<&'a [DivisionStatusRow], String>,
-    panels: Result<&'a [DivisionPanelStatsRow], String>,
-    links: Result<&'a [CountryLinkRow], String>,
-    countries: Result<&'a [CountryRow], String>,
-    counters: Result<&'a [CountryCounterInputRow], String>,
-    groups: Result<&'a [OrdersGroupCounterInputRow], String>,
-    weather_provinces: Result<&'a [WeatherProvinceRow], String>,
-    weather_regions: Result<&'a [WeatherRegionRow], String>,
-    definitions: Result<&'a [ModifierDefinitionRow], String>,
+    provinces: std::cell::OnceCell<Result<&'a [ProvinceRow], String>>,
+    states: std::cell::OnceCell<Result<&'a [StateRow], String>>,
+    status: std::cell::OnceCell<Result<&'a [DivisionStatusRow], String>>,
+    panels: std::cell::OnceCell<Result<&'a [DivisionPanelStatsRow], String>>,
+    links: std::cell::OnceCell<Result<&'a [CountryLinkRow], String>>,
+    countries: std::cell::OnceCell<Result<&'a [CountryRow], String>>,
+    counters: std::cell::OnceCell<Result<&'a [CountryCounterInputRow], String>>,
+    groups: std::cell::OnceCell<Result<&'a [OrdersGroupCounterInputRow], String>>,
+    weather_provinces: std::cell::OnceCell<Result<&'a [WeatherProvinceRow], String>>,
+    weather_regions: std::cell::OnceCell<Result<&'a [WeatherRegionRow], String>>,
+    definitions: std::cell::OnceCell<Result<&'a [ModifierDefinitionRow], String>>,
     wars: RefCell<BTreeMap<u32, Result<ReceiverWars, String>>>,
-    air_scores: Result<&'a [RaidAirScoreRow], String>,
-    rail_cooldowns: Result<&'a [RailCooldownRow], String>,
-    templates: Result<&'a [DivisionTemplateIconRow], String>,
-    tokens: Result<&'a [LexicalTokenRow], String>,
-    rail_edges: Result<&'a [RailEdgeRow], String>,
-    state_terms: Result<&'a [MovementStateTermRow], String>,
-    core_access: Result<&'a [CoreSupplyAccessRow], String>,
-    unit_entries: Result<&'a [CountryUnitSpeedEntryRow], String>,
-    river_relations: Result<&'a [RiverRelationRow], String>,
-    transport_speeds: Result<&'a [OwnerTransportSpeedRow], String>,
+    air_scores: std::cell::OnceCell<Result<&'a [RaidAirScoreRow], String>>,
+    rail_cooldowns: std::cell::OnceCell<Result<&'a [RailCooldownRow], String>>,
+    templates: std::cell::OnceCell<Result<&'a [DivisionTemplateIconRow], String>>,
+    tokens: std::cell::OnceCell<Result<&'a [LexicalTokenRow], String>>,
+    rail_edges: std::cell::OnceCell<Result<&'a [RailEdgeRow], String>>,
+    state_terms: std::cell::OnceCell<Result<&'a [MovementStateTermRow], String>>,
+    core_access: std::cell::OnceCell<Result<&'a [CoreSupplyAccessRow], String>>,
+    unit_entries: std::cell::OnceCell<Result<&'a [CountryUnitSpeedEntryRow], String>>,
+    river_relations: std::cell::OnceCell<Result<&'a [RiverRelationRow], String>>,
+    transport_speeds: std::cell::OnceCell<Result<&'a [OwnerTransportSpeedRow], String>>,
     air_index: std::cell::OnceCell<Result<AirIndex, String>>,
     country_ids: std::cell::OnceCell<Result<BTreeMap<u32, u32>, String>>,
     layout: std::cell::OnceCell<Result<(), String>>,
@@ -108,48 +108,146 @@ fn complete<T: TableSchema>(frame: &DecodedFrame) -> Result<&[T::Row], String> {
     frame.complete::<T>().map_err(|error| error.to_string())
 }
 
+fn complete_fields<T: TableSchema>(frame: &DecodedFrame, fields: u64) -> Result<&[T::Row], String> {
+    frame.complete_fields::<T>(fields).map_err(|error| error.to_string())
+}
+
+const PROVINCE_FIELDS: u64 = replay_data::rows::mask::<ProvinceRow>(&["state", "controller", "fort_positive"]);
+const STATE_FIELDS: u64 = replay_data::rows::mask::<StateRow>(&["movement_infrastructure", "railway_infrastructure"]);
+const STATUS_FIELDS: u64 = replay_data::rows::mask::<DivisionStatusRow>(&[
+    "supply_ratio",
+    "move_flags",
+    "supply_grace_maximum",
+    "supply_grace_remaining",
+    "weather_factor",
+    "movement_stats",
+    "out_of_supply_days",
+    "commander_modifiers",
+    "supply_ratio_exact",
+    "supply_grace_exact",
+    "combat_movement",
+    "organisation_exact",
+    "maximum_organisation_exact",
+    "commander_width_factor",
+]);
+const PANEL_FIELDS: u64 = (1u64 << 1) | (1u64 << 21);
+const LINK_FIELDS: u64 = replay_data::rows::mask::<CountryLinkRow>(&["canonical_slot"]);
+const COUNTRY_FIELDS: u64 = replay_data::rows::mask::<CountryRow>(&["canonical_slot"]);
+const COUNTER_FIELDS: u64 = replay_data::rows::mask::<CountryCounterInputRow>(&["movement_modifiers", "combat_width_factor"]);
+const GROUP_FIELDS: u64 = replay_data::rows::mask::<OrdersGroupCounterInputRow>(&["commander_movement"]);
+const WEATHER_PROVINCE_FIELDS: u64 = replay_data::rows::mask::<WeatherProvinceRow>(&["snow", "permanent_snow", "modifiers"]);
+const WEATHER_REGION_FIELDS: u64 = replay_data::rows::mask::<WeatherRegionRow>(&["max_snow", "combat"]);
+const TEMPLATE_FIELDS: u64 = replay_data::rows::mask::<DivisionTemplateIconRow>(&[
+    "priority_unit_name",
+    "subunits",
+    "model_unreadable",
+    "base_width",
+    "speed_keys",
+]);
+const TOKEN_FIELDS: u64 = replay_data::rows::mask::<LexicalTokenRow>(&["literal"]);
+const RAIL_EDGE_FIELDS: u64 = replay_data::rows::mask::<RailEdgeRow>(&["level"]);
+
 impl<'a> FrameTerms<'a> {
     pub fn new(frame: &'a DecodedFrame) -> Self {
         Self {
             frame,
-            provinces: complete::<tables::Provinces>(frame),
-            states: complete::<tables::States>(frame),
-            status: complete::<tables::DivisionStatus>(frame),
-            panels: complete::<tables::DivisionPanelStats>(frame),
-            links: complete::<tables::CountryLinks>(frame),
-            countries: complete::<tables::Countries>(frame),
-            counters: complete::<tables::CountryCounterInputs>(frame),
-            groups: complete::<tables::OrdersGroupCounterInputs>(frame),
-            weather_provinces: frame
-                .complete_fields::<tables::WeatherProvinces>(
-                    replay_data::rows::mask::<WeatherProvinceRow>(&[
-                        "snow",
-                        "permanent_snow",
-                        "modifiers",
-                    ]),
-                )
-                .map_err(|error| error.to_string()),
-            weather_regions: complete::<tables::WeatherRegions>(frame),
-            definitions: complete::<tables::ModifierDefinitions>(frame),
+            provinces: std::cell::OnceCell::new(),
+            states: std::cell::OnceCell::new(),
+            status: std::cell::OnceCell::new(),
+            panels: std::cell::OnceCell::new(),
+            links: std::cell::OnceCell::new(),
+            countries: std::cell::OnceCell::new(),
+            counters: std::cell::OnceCell::new(),
+            groups: std::cell::OnceCell::new(),
+            weather_provinces: std::cell::OnceCell::new(),
+            weather_regions: std::cell::OnceCell::new(),
+            definitions: std::cell::OnceCell::new(),
             wars: RefCell::default(),
-            air_scores: complete::<tables::RaidAirScores>(frame),
-            rail_cooldowns: complete::<tables::RailCooldowns>(frame),
-            templates: complete::<tables::DivisionTemplateIcons>(frame),
-            tokens: complete::<tables::LexicalTokens>(frame),
-            rail_edges: complete::<tables::RailEdges>(frame),
-            state_terms: complete::<tables::MovementStateTerms>(frame),
-            core_access: complete::<tables::CoreSupplyAccess>(frame),
-            unit_entries: complete::<tables::CountryUnitSpeedEntries>(frame),
-            river_relations: complete::<tables::RiverRelations>(frame),
-            transport_speeds: complete::<tables::DivisionTransportSpeeds>(frame),
+            air_scores: std::cell::OnceCell::new(),
+            rail_cooldowns: std::cell::OnceCell::new(),
+            templates: std::cell::OnceCell::new(),
+            tokens: std::cell::OnceCell::new(),
+            rail_edges: std::cell::OnceCell::new(),
+            state_terms: std::cell::OnceCell::new(),
+            core_access: std::cell::OnceCell::new(),
+            unit_entries: std::cell::OnceCell::new(),
+            river_relations: std::cell::OnceCell::new(),
+            transport_speeds: std::cell::OnceCell::new(),
             air_index: std::cell::OnceCell::new(),
             country_ids: std::cell::OnceCell::new(),
             layout: std::cell::OnceCell::new(),
         }
     }
 
+    fn provinces(&self) -> Result<&'a [ProvinceRow], String> {
+        self.provinces.get_or_init(|| complete_fields::<tables::Provinces>(self.frame, PROVINCE_FIELDS)).clone()
+    }
+    fn states(&self) -> Result<&'a [StateRow], String> {
+        self.states.get_or_init(|| complete_fields::<tables::States>(self.frame, STATE_FIELDS)).clone()
+    }
+    fn status(&self) -> Result<&'a [DivisionStatusRow], String> {
+        self.status.get_or_init(|| complete_fields::<tables::DivisionStatus>(self.frame, STATUS_FIELDS)).clone()
+    }
+    fn panels(&self) -> Result<&'a [DivisionPanelStatsRow], String> {
+        self.panels.get_or_init(|| complete_fields::<tables::DivisionPanelStats>(self.frame, PANEL_FIELDS)).clone()
+    }
+    fn links(&self) -> Result<&'a [CountryLinkRow], String> {
+        self.links.get_or_init(|| complete_fields::<tables::CountryLinks>(self.frame, LINK_FIELDS)).clone()
+    }
+    fn countries(&self) -> Result<&'a [CountryRow], String> {
+        self.countries.get_or_init(|| complete_fields::<tables::Countries>(self.frame, COUNTRY_FIELDS)).clone()
+    }
+    fn counters(&self) -> Result<&'a [CountryCounterInputRow], String> {
+        self.counters.get_or_init(|| complete_fields::<tables::CountryCounterInputs>(self.frame, COUNTER_FIELDS)).clone()
+    }
+    fn groups(&self) -> Result<&'a [OrdersGroupCounterInputRow], String> {
+        self.groups.get_or_init(|| complete_fields::<tables::OrdersGroupCounterInputs>(self.frame, GROUP_FIELDS)).clone()
+    }
+    fn weather_provinces(&self) -> Result<&'a [WeatherProvinceRow], String> {
+        self.weather_provinces.get_or_init(|| complete_fields::<tables::WeatherProvinces>(self.frame, WEATHER_PROVINCE_FIELDS)).clone()
+    }
+    fn weather_regions(&self) -> Result<&'a [WeatherRegionRow], String> {
+        self.weather_regions.get_or_init(|| complete_fields::<tables::WeatherRegions>(self.frame, WEATHER_REGION_FIELDS)).clone()
+    }
+    fn definitions(&self) -> Result<&'a [ModifierDefinitionRow], String> {
+        self.definitions.get_or_init(|| complete::<tables::ModifierDefinitions>(self.frame)).clone()
+    }
+    fn air_scores(&self) -> Result<&'a [RaidAirScoreRow], String> {
+        self.air_scores.get_or_init(|| complete::<tables::RaidAirScores>(self.frame)).clone()
+    }
+    fn rail_cooldowns(&self) -> Result<&'a [RailCooldownRow], String> {
+        self.rail_cooldowns.get_or_init(|| complete::<tables::RailCooldowns>(self.frame)).clone()
+    }
+    fn templates(&self) -> Result<&'a [DivisionTemplateIconRow], String> {
+        self.templates.get_or_init(|| complete_fields::<tables::DivisionTemplateIcons>(self.frame, TEMPLATE_FIELDS)).clone()
+    }
+    fn tokens(&self) -> Result<&'a [LexicalTokenRow], String> {
+        self.tokens.get_or_init(|| complete_fields::<tables::LexicalTokens>(self.frame, TOKEN_FIELDS)).clone()
+    }
+    fn rail_edges(&self) -> Result<&'a [RailEdgeRow], String> {
+        self.rail_edges.get_or_init(|| complete_fields::<tables::RailEdges>(self.frame, RAIL_EDGE_FIELDS)).clone()
+    }
+    fn state_terms_rows(&self) -> Result<&'a [MovementStateTermRow], String> {
+        self.state_terms.get_or_init(|| complete::<tables::MovementStateTerms>(self.frame)).clone()
+    }
+    fn core_access_rows(&self) -> Result<&'a [CoreSupplyAccessRow], String> {
+        self.core_access.get_or_init(|| complete::<tables::CoreSupplyAccess>(self.frame)).clone()
+    }
+    fn unit_entries(&self) -> Result<&'a [CountryUnitSpeedEntryRow], String> {
+        self.unit_entries.get_or_init(|| complete::<tables::CountryUnitSpeedEntries>(self.frame)).clone()
+    }
+    fn river_relations(&self) -> Result<&'a [RiverRelationRow], String> {
+        self.river_relations.get_or_init(|| complete::<tables::RiverRelations>(self.frame)).clone()
+    }
+    fn transport_speeds(&self) -> Result<&'a [OwnerTransportSpeedRow], String> {
+        self.transport_speeds.get_or_init(|| complete::<tables::DivisionTransportSpeeds>(self.frame)).clone()
+    }
+
     fn base_speed(&self, movement: &DivisionMovementRow) -> Option<i64> {
-        let panel = self.panels.as_ref().ok().and_then(|rows| {
+        if let Some(own) = movement.own_base_speed {
+            return own;
+        }
+        let panel = self.panels().ok().and_then(|rows| {
             rows.binary_search_by_key(&movement.division, |row| row.division)
                 .ok()
                 .map(|at| &rows[at])
@@ -158,7 +256,7 @@ impl<'a> FrameTerms<'a> {
     }
 
     fn province(&self, id: u32) -> Result<&'a ProvinceRow, String> {
-        let rows = self.provinces.as_ref().map_err(Clone::clone)?;
+        let rows = self.provinces()?;
         rows.binary_search_by_key(&id, |row| row.id)
             .map(|at| &rows[at])
             .map_err(|_| format!("Provinces has no row for province {id}"))
@@ -169,14 +267,14 @@ impl<'a> FrameTerms<'a> {
         if state == 0 {
             return Ok(0);
         }
-        let rows = self.states.as_ref().map_err(Clone::clone)?;
+        let rows = self.states()?;
         rows.binary_search_by_key(&state, |row| row.id)
             .map(|at| rows[at].movement_infrastructure)
             .map_err(|_| format!("States has no row for state {state}"))
     }
 
     fn template(&self, division: &DivisionRow) -> Result<&'a DivisionTemplateIconRow, String> {
-        let rows = self.templates.as_ref().map_err(Clone::clone)?;
+        let rows = self.templates()?;
         rows.binary_search_by_key(&division.template, |row| row.template)
             .map(|at| &rows[at])
             .map_err(|_| {
@@ -196,7 +294,7 @@ impl<'a> FrameTerms<'a> {
         if template.model_unreadable != 0 {
             return Err(UNREADABLE_COMPOSITION.into());
         }
-        let tokens = self.tokens.as_ref().map_err(Clone::clone)?;
+        let tokens = self.tokens()?;
         let (mut total, mut special) = (0_i32, 0_i32);
         for unit in &template.subunits {
             total = total.wrapping_add(unit.count);
@@ -232,7 +330,7 @@ impl<'a> FrameTerms<'a> {
     }
 
     fn transport_speed(&self, owner: u32, region: u32) -> Result<i64, String> {
-        let rows = self.transport_speeds.as_ref().map_err(Clone::clone)?;
+        let rows = self.transport_speeds()?;
         let at = rows
             .binary_search_by_key(&(owner, region), |row| (row.owner, row.region))
             .map_err(|_| TRANSPORT_NOT_RECORDED.to_owned())?;
@@ -246,7 +344,7 @@ impl<'a> FrameTerms<'a> {
         state: u32,
         division: &DivisionRow,
     ) -> Result<&'a StateMovementTerms, String> {
-        let rows = self.state_terms.as_ref().map_err(Clone::clone)?;
+        let rows = self.state_terms_rows()?;
         let key = (state, division.roster_owner, Self::owner(division));
         let at = rows
             .binary_search_by_key(&key, |row| (row.state, row.roster, row.owner))
@@ -306,7 +404,7 @@ impl<'a> FrameTerms<'a> {
         let owner = Self::owner(division);
         let mut sum = 0_i64;
         for &key in keys {
-            let rows = self.unit_entries.as_ref().map_err(Clone::clone)?;
+            let rows = self.unit_entries()?;
             let at = rows
                 .binary_search_by_key(&(owner, key), |row| (row.country, row.key))
                 .map_err(|_| {
@@ -322,7 +420,7 @@ impl<'a> FrameTerms<'a> {
     }
 
     fn core_access(&self, division: &DivisionRow) -> Result<bool, String> {
-        let rows = self.core_access.as_ref().map_err(Clone::clone)?;
+        let rows = self.core_access_rows()?;
         let key = (Self::owner(division), division.province);
         let at = rows
             .binary_search_by_key(&key, |row| (row.owner, row.province))
@@ -362,7 +460,7 @@ impl<'a> FrameTerms<'a> {
     }
 
     fn river_relation(&self, owner: u32, controller: u32) -> Result<Option<i64>, String> {
-        let rows = self.river_relations.as_ref().map_err(Clone::clone)?;
+        let rows = self.river_relations()?;
         let at = rows
             .binary_search_by_key(&(owner, controller), |row| (row.owner, row.controller))
             .map_err(|_| {
@@ -393,7 +491,7 @@ impl<'a> FrameTerms<'a> {
         let infrastructure = if state == 0 {
             0
         } else {
-            let rows = self.states.as_ref().map_err(Clone::clone)?;
+            let rows = self.states()?;
             let row = rows
                 .binary_search_by_key(&state, |row| row.id)
                 .map(|at| &rows[at])
@@ -404,13 +502,13 @@ impl<'a> FrameTerms<'a> {
                     format!("state {state}'s railway infrastructure was refused when recorded")
                 })?
         };
-        let cooldowns = self.rail_cooldowns.as_ref().map_err(Clone::clone)?;
+        let cooldowns = self.rail_cooldowns()?;
         let percentage = match cooldowns.binary_search_by_key(&from, |row| row.province) {
             Err(_) => 0,
             Ok(at) => {
                 let row = &cooldowns[at];
                 let edge = if row.cooldown_ticks <= 0 {
-                    let edges = self.rail_edges.as_ref().map_err(Clone::clone)?;
+                    let edges = self.rail_edges()?;
                     edges
                         .binary_search_by_key(&(from, to), |edge| (edge.from, edge.to))
                         .ok()
@@ -458,7 +556,7 @@ impl<'a> FrameTerms<'a> {
     }
 
     fn slot(&self, raw: u32) -> Result<u32, String> {
-        let links = self.links.as_ref().map_err(Clone::clone)?;
+        let links = self.links()?;
         links
             .binary_search_by_key(&raw, |row| row.id)
             .map(|at| links[at].canonical_slot)
@@ -528,7 +626,7 @@ impl<'a> FrameTerms<'a> {
     }
 
     fn status_row(&self, division: u64) -> Result<&'a DivisionStatusRow, String> {
-        let rows = self.status.as_ref().map_err(Clone::clone)?;
+        let rows = self.status()?;
         rows.binary_search_by_key(&division, |row| row.division)
             .map(|at| &rows[at])
             .map_err(|_| format!("DivisionStatus has no row for division {division:#x}"))
@@ -539,7 +637,7 @@ impl<'a> FrameTerms<'a> {
         let ids = self
             .country_ids
             .get_or_init(|| {
-                let countries = self.countries.as_ref().map_err(Clone::clone)?;
+                let countries = self.countries()?;
                 let mut ids = BTreeMap::new();
                 for row in countries.iter().rev() {
                     ids.insert(row.canonical_slot, row.id);
@@ -551,7 +649,7 @@ impl<'a> FrameTerms<'a> {
         let id = *ids
             .get(&slot)
             .ok_or_else(|| format!("Countries lacks canonical slot {slot}"))?;
-        let rows = self.counters.as_ref().map_err(Clone::clone)?;
+        let rows = self.counters()?;
         let row = rows
             .binary_search_by_key(&id, |row| row.country)
             .map(|at| &rows[at])
@@ -579,7 +677,7 @@ impl<'a> FrameTerms<'a> {
         if group == 0 {
             return Ok(None);
         }
-        let rows = self.groups.as_ref().map_err(Clone::clone)?;
+        let rows = self.groups()?;
         let row = rows
             .binary_search_by_key(&group, |row| row.group)
             .map(|at| &rows[at])
@@ -595,7 +693,7 @@ impl<'a> FrameTerms<'a> {
         if raw.is_none() {
             return Ok(0);
         }
-        let definitions = self.definitions.as_ref().map_err(Clone::clone)?;
+        let definitions = self.definitions()?;
         let definition = definitions
             .binary_search_by_key(&key, |row| row.index)
             .map(|at| &definitions[at])
@@ -618,7 +716,7 @@ impl<'a> FrameTerms<'a> {
     }
 
     fn weather_province(&self, id: u32) -> Result<Option<&'a WeatherProvinceRow>, String> {
-        let rows = self.weather_provinces.as_ref().map_err(Clone::clone)?;
+        let rows = self.weather_provinces()?;
         Ok(rows
             .binary_search_by_key(&id, |row| row.id)
             .ok()
@@ -630,9 +728,7 @@ impl<'a> FrameTerms<'a> {
             return Ok(false);
         };
         let ceiling = self
-            .weather_regions
-            .as_ref()
-            .map_err(Clone::clone)?
+            .weather_regions()?
             .first()
             .ok_or("WeatherRegions holds no snow ceiling")?
             .max_snow;
@@ -661,7 +757,7 @@ impl<'a> FrameTerms<'a> {
             )?;
         }
         if let Some(region) = geography.region(location) {
-            let rows = self.weather_regions.as_ref().map_err(Clone::clone)?;
+            let rows = self.weather_regions()?;
             if let Ok(at) = rows.binary_search_by_key(&region, |row| row.id) {
                 let combat = rows[at]
                     .combat
@@ -728,9 +824,9 @@ impl<'a> FrameTerms<'a> {
         let index = self
             .air_index
             .get_or_init(|| {
-                let rows = self.air_scores.as_ref().map_err(Clone::clone)?;
+                let rows = self.air_scores()?;
                 let mut index = BTreeMap::new();
-                for row in *rows {
+                for row in rows {
                     let impact = *row.impact.require("RaidAirScores.impact")?;
                     index.insert(
                         (self.slot(row.country)?, row.region),
@@ -911,7 +1007,7 @@ impl<'a> FrameTerms<'a> {
     }
 
     fn panel_stat(&self, division: u64, index: usize) -> Option<i64> {
-        let rows = self.frame.complete::<tables::DivisionPanelStats>().ok()?;
+        let rows = self.panels().ok()?;
         rows.binary_search_by_key(&division, |row| row.division)
             .ok()
             .and_then(|at| rows[at].panel_stats[index])

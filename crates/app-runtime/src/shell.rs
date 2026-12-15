@@ -1050,6 +1050,7 @@ pub struct Shell {
     watcher: Option<crate::watch::Watcher>,
     shared_known: SharedKnown,
     header_reads: Vec<Option<usize>>,
+    header_measures: Vec<Option<String>>,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_theme: Option<app_state::settings::Theme>,
     dev_theme_rev: u64,
@@ -1864,6 +1865,7 @@ impl Shell {
             watch_failed: None,
             countries_requests: 0,
             header_reads: Vec::new(),
+            header_measures: Vec::new(),
             chrome_art: BTreeMap::new(),
             header_shield: crate::shield_flag::HeaderShield::default(),
             releases: Vec::new(),
@@ -4925,7 +4927,44 @@ impl Shell {
         };
         let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").3);
         let header_reads = self.header_reads(&placements);
-        if self.dashboard.holds(&shown) && header_reads == self.header_reads {
+        let held_layout = self.dashboard.holds(&shown);
+        let mut same_headers = header_reads == self.header_reads;
+        if held_layout && !same_headers {
+            let measures: Vec<Option<String>> = placements
+                .iter()
+                .map(|placement| {
+                    let (spec, _) = crate::catalogue::header_rows(&placement.view)?;
+                    let choices = spec.kind.choices()?;
+                    let read = match self.dashboard.side(placement.id, choices.dataset) {
+                        Some(views::Side::Read(state)) if state.missing.is_none() => Some(state),
+                        _ => None,
+                    };
+                    let listed = read.as_ref().map(|state| views::choices::listed(choices, state)).unwrap_or_default();
+                    let name_of = |key: &str| listed.iter().find(|row| row.key == key).map(|row| row.label.clone());
+                    let unset = matches!(spec.kind, views::OptionKind::Row(_)) && !matches!(placement.options.get(spec.name), Some(app_state::layout::OptionValue::Row(Some(_))));
+                    let country = self.dashboard.shown().and_then(|held| held.effective_options.get(&placement.id)).and_then(|options| {
+                        options.values().find_map(|value| match value {
+                            app_state::layout::OptionValue::Country(Some(tag)) => Some(tag.clone()),
+                            _ => None,
+                        })
+                    });
+                    let followed = match (unset, choices.unset, country, read.as_ref()) {
+                        (true, views::Unset::Follow(follow), Some(tag), Some(state)) => match follow(&tag, state) {
+                            Ok(views::Followed::Row(key)) => name_of(&key),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let shown = self.dashboard.lanes_shown(placement.id);
+                    followed.or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, name_of, shown))
+                })
+                .collect();
+            if measures == self.header_measures {
+                self.header_reads = header_reads.clone();
+                same_headers = true;
+            }
+        }
+        if held_layout && same_headers {
             self.dashboard.show_held(rects, area, arrangement.height * ppp, &mut self.renderer);
         } else {
             let source = |placement: &app_state::layout::Placement| sources.get(&self.app.role_for(placement.reads));
@@ -4955,9 +4994,16 @@ impl Shell {
                 presentation.expand_key = None;
                 presentation.views = None;
             }
+            let mut header_measures: Vec<Option<String>> = Vec::with_capacity(placements.len());
             for placement in placements.iter() {
-                let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
-                let Some(choices) = spec.kind.choices() else { continue };
+                let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else {
+                    header_measures.push(None);
+                    continue;
+                };
+                let Some(choices) = spec.kind.choices() else {
+                    header_measures.push(None);
+                    continue;
+                };
                 let read = match self.dashboard.side(placement.id, choices.dataset) {
                     Some(views::Side::Read(state)) if state.missing.is_none() => Some(state),
                     _ => None,
@@ -4978,11 +5024,13 @@ impl Shell {
                 };
                 let shown = self.dashboard.lanes_shown(placement.id);
                 let label = followed.or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, name_of, shown));
+                header_measures.push(label.clone());
                 if let Some(presentation) = presentations.get_mut(&placement.id) {
                     presentation.measure = label;
                 }
             }
             self.header_reads = header_reads;
+            self.header_measures = header_measures;
             for placement in placements.iter() {
                 let app_state::layout::Reads::Role(other) = placement.reads else { continue };
                 let Some(track) = compared.iter().find(|track| track.role == other && other != role) else { continue };

@@ -1022,7 +1022,7 @@ impl Page {
                     eprintln!("[PROF dash-upd] wall={:.1}ms sum={:.1}ms n={} heavy={} top(idx,wall,cpu,mod,bld,hvy)={:?}", ms, sum_ms, n_tasks, heavy, top);
                 }
             }
-            if heavy > 0 {
+            if restoring {
                 engine_allocation::collect();
             }
             done

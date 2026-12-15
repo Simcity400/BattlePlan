@@ -805,6 +805,8 @@ impl Rails {
     }
 
     fn push_budgeted(&mut self, target: &mut dyn Target, budget: Option<Duration>) -> io::Result<()> {
+        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let pt0 = prof.then(Instant::now);
         let started = budget.map(|_| Instant::now());
         if self.bridges_stale {
             target.bridges(&self.bridges)?;
@@ -816,40 +818,90 @@ impl Rails {
                 return Ok(());
             }
         }
+        let pt1 = prof.then(Instant::now);
         let mut moved = std::mem::take(&mut self.unpublished);
-        let mut processed = 0usize;
-        while !self.unsent.is_empty() {
-            let Some(province) = self.unsent.pop_first() else { break };
-            moved = true;
-            match self.runs.get(&province).filter(|run| !run.vertices.is_empty()) {
-                Some(run) => {
-                    let runs = &self.runs;
-                    let (at, grow) = self.placed.place(province, run.vertices.len() as u32, || runs.values().map(|run| run.vertices.len() as u32).sum());
-                    if let Some(vertices) = grow {
-                        target.reserve(vertices, at)?;
+        let n_unsent = self.unsent.len();
+        if budget.is_none() && n_unsent > 1 {
+            let mut writes: Vec<(u32, u32)> = Vec::with_capacity(n_unsent);
+            let mut max_grow: Option<(u32, u32)> = None;
+            let total_live = || self.runs.values().map(|run| run.vertices.len() as u32).sum();
+            let unsent = std::mem::take(&mut self.unsent);
+            for province in unsent {
+                moved = true;
+                match self.runs.get(&province).filter(|run| !run.vertices.is_empty()) {
+                    Some(run) => {
+                        let (at, grow) = self.placed.place(province, run.vertices.len() as u32, total_live);
+                        if let Some(vertices) = grow {
+                            max_grow = Some(match max_grow {
+                                Some((_, prev_kept)) => (vertices, prev_kept),
+                                None => (vertices, at),
+                            });
+                        }
+                        writes.push((at, province));
                     }
+                    None => {
+                        self.placed.remove(province);
+                    }
+                }
+            }
+            if let Some((vertices, kept)) = max_grow {
+                target.reserve(vertices, kept)?;
+            }
+            writes.sort_unstable_by_key(|&(at, _)| at);
+            for (at, province) in writes {
+                if let Some(run) = self.runs.get(&province) {
                     target.write(at, &run.vertices);
                 }
-                None => {
-                    self.placed.remove(province);
+            }
+        } else {
+            let mut processed = 0usize;
+            while !self.unsent.is_empty() {
+                let Some(province) = self.unsent.pop_first() else { break };
+                moved = true;
+                match self.runs.get(&province).filter(|run| !run.vertices.is_empty()) {
+                    Some(run) => {
+                        let runs = &self.runs;
+                        let (at, grow) = self.placed.place(province, run.vertices.len() as u32, || runs.values().map(|run| run.vertices.len() as u32).sum());
+                        if let Some(vertices) = grow {
+                            target.reserve(vertices, at)?;
+                        }
+                        target.write(at, &run.vertices);
+                    }
+                    None => {
+                        self.placed.remove(province);
+                    }
+                }
+                processed += 1;
+                if let (Some(limit), Some(began)) = (budget, started)
+                    && processed % 8 == 0
+                    && !self.unsent.is_empty()
+                    && began.elapsed() >= limit
+                {
+                    target.flush();
+                    self.unpublished = moved;
+                    return Ok(());
                 }
             }
-            processed += 1;
-            if let (Some(limit), Some(began)) = (budget, started)
-                && processed % 8 == 0
-                && !self.unsent.is_empty()
-                && began.elapsed() >= limit
-            {
-                target.flush();
-                self.unpublished = moved;
-                return Ok(());
-            }
         }
+        let pt2 = prof.then(Instant::now);
         if self.placed.provinces.is_empty() && self.placed.end > 0 {
             self.placed = Placed::default();
         }
         if moved {
             target.publish(&self.placed.runs)?;
+        }
+        if let (Some(t0), Some(t1), Some(t2)) = (pt0, pt1, pt2) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 2.0 {
+                eprintln!(
+                    "[PROF rails-upload] {:.1}ms (bridges={:.1} writes={:.1} pub={:.1}) unsent={}",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                    n_unsent,
+                );
+            }
         }
         Ok(())
     }

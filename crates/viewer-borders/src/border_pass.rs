@@ -633,7 +633,7 @@ impl ClassPlan {
         } else {
             chunks.iter().map(|&chunk| build_chunk(chunk)).collect()
         };
-        for (chunk, fines, coarses) in built {
+        for (chunk, mut fines, coarses) in built {
             for (slot, target) in targets.iter().enumerate() {
                 let runs = &mut self.runs[target.bucket()];
                 let fine_len = fines[slot].len() as u32;
@@ -654,8 +654,7 @@ impl ClassPlan {
                     {
                         continue;
                     }
-                    let mut combined = Vec::with_capacity(total_len);
-                    combined.extend_from_slice(&fines[slot]);
+                    let mut combined = std::mem::take(&mut fines[slot]);
                     combined.extend_from_slice(&coarses[slot]);
                     runs[idx] = PlannedRun {
                         source: BorderClass::Province.bucket(),
@@ -664,8 +663,7 @@ impl ClassPlan {
                         indices: Arc::from(combined),
                     };
                 } else if let Err(place) = pos {
-                    let mut combined = Vec::with_capacity(total_len);
-                    combined.extend_from_slice(&fines[slot]);
+                    let mut combined = std::mem::take(&mut fines[slot]);
                     combined.extend_from_slice(&coarses[slot]);
                     runs.insert(
                         place,

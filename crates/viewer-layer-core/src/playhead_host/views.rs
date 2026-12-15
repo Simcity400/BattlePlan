@@ -2441,30 +2441,33 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
         });
         let workers = job_priority::usable_processors().min(12).min(primary.len());
         if primary.len() >= 4 && workers > 1 {
+            static VIEW_WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
+            let pool = VIEW_WORKERS.get_or_init(|| {
+                let n = job_priority::usable_processors().clamp(2, 12);
+                let p = Arc::new(viewer_runtime::builder_pool::Pool::new(n).expect("views publish pool"));
+                viewer_runtime::parallel::Workers::new(p)
+            });
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work_ref = &primary;
             let origin = made.origin;
-            let merged: Vec<Made> = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                for _ in 0..workers {
-                    let next = &next;
-                    handles.push(job_priority::spawn_in(scope, move || {
-                        let mut local_order = Vec::new();
-                        let mut local_made = Made::since(origin);
-                        loop {
-                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&(table, columns)) = work_ref.get(i) else { break };
-                            if let Some(kept_table) = kept[table].as_ref() {
-                                let _ = kept_table.view_with_failure(table, columns, mirrors.get(TableId::ALL[table]), &mut local_order, &mut local_made);
-                            }
-                        }
-                        local_made
-                    }));
+            let slots: Vec<std::sync::OnceLock<Made>> = (0..workers).map(|_| std::sync::OnceLock::new()).collect();
+            pool.run(workers, &|worker_idx| {
+                let _par_guard = view::ParallelViewsGuard::enter();
+                let mut local_order = Vec::new();
+                let mut local_made = Made::since(origin);
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&(table, columns)) = work_ref.get(i) else { break };
+                    if let Some(kept_table) = kept[table].as_ref() {
+                        let _ = kept_table.view_with_failure(table, columns, mirrors.get(TableId::ALL[table]), &mut local_order, &mut local_made);
+                    }
                 }
-                handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                let _ = slots[worker_idx].set(local_made);
             });
-            for local in merged {
-                made.merge(local);
+            for slot in slots {
+                if let Some(local) = slot.into_inner() {
+                    made.merge(local);
+                }
             }
         } else if !subsets.is_empty() {
             for &(table, columns) in &primary {

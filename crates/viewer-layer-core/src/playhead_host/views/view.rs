@@ -470,6 +470,35 @@ fn direct_fast_rows(
     }
 }
 
+std::thread_local! {
+    static IN_PARALLEL_VIEWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub struct ParallelViewsGuard(bool);
+
+impl ParallelViewsGuard {
+    pub fn enter() -> Self {
+        Self(IN_PARALLEL_VIEWS.with(|c| c.replace(true)))
+    }
+}
+
+impl Drop for ParallelViewsGuard {
+    fn drop(&mut self) {
+        IN_PARALLEL_VIEWS.with(|c| c.set(self.0));
+    }
+}
+
+fn in_parallel_views() -> bool {
+    IN_PARALLEL_VIEWS.with(std::cell::Cell::get)
+}
+
+fn allow_nested_parallel(table: TableId) -> bool {
+    matches!(
+        table,
+        TableId::VariantDefinitions | TableId::Characters | TableId::LexicalTokens
+    )
+}
+
 fn rows(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), keep: &impl Fn(u128) -> bool, order: &mut Vec<(u128, u32)>, made: &mut Made) -> io::Result<replay_data::rows::TableRows> {
     if let Some(fast) = direct_unsorted_fast_rows(table, mirror, declared, keep, made)? {
         return Ok(fast);
@@ -491,7 +520,11 @@ fn rows(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), keep
     if let Some(fast) = direct_fast_rows(table, mirror, declared, order, made) {
         return Ok(fast);
     }
-    if order.len() >= 2_048 && can_merge_parallel(table) && viewer_runtime::parallel::usable_processors() > 1 {
+    if order.len() >= 2_048
+        && can_merge_parallel(table)
+        && (!in_parallel_views() || allow_nested_parallel(table))
+        && viewer_runtime::parallel::usable_processors() > 1
+    {
         let workers = viewer_runtime::parallel::usable_processors().min(4).min((order.len() / 1_024).max(1));
         if workers > 1 {
             let chunk_size = order.len().div_ceil(workers);
