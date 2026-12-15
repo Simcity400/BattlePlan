@@ -1612,9 +1612,9 @@ fn a_ship_over_its_countrys_production_cost_cap_says_so_in_the_production_cost_h
     assert_eq!(production_cost_cap(&frame(Some(Some(2_450_000))), &lexical, &definition), Some(Ok(ProductionCostCap { modifier: modifier.clone(), value: 2_450_000 })), "the country's production_cost_max_ modifier for the design's archetype");
     assert!(matches!(production_cost_cap(&frame(None), &lexical, &definition), Some(Err(why)) if why.contains("does not hold")), "a recording made before the value was recorded says so");
     assert!(matches!(production_cost_cap(&frame(Some(None)), &lexical, &definition), Some(Err(why)) if why.contains("not readable")));
-    let tank = VariantDefinitionRow { archetype_token: 42, ..definition.clone() };
+    let tank = VariantDefinitionRow { archetype_token: 42, ..definition };
     assert_eq!(production_cost_cap(&frame(None), &lexical, &tank), None, "an archetype the game registers no cap for has no line");
-    let unnamed = VariantDefinitionRow { classifier_flags: engine_executable::native_values::equipment_type::SHIP_MASK, ..tank.clone() };
+    let unnamed = VariantDefinitionRow { classifier_flags: engine_executable::native_values::equipment_type::SHIP_MASK, ..tank };
     assert!(matches!(production_cost_cap(&frame(None), &lexical, &unnamed), Some(Err(why)) if why.contains("do not name")), "a ship's archetype always has a cap, so a missing definition is named");
 
     let db = test_database();
@@ -1625,7 +1625,7 @@ fn a_ship_over_its_countrys_production_cost_cap_says_so_in_the_production_cost_h
     let tooltip = production_cost_tooltip(&data, &loc);
     assert_eq!(tooltip.body.as_deref(), Some("\nDesigns costing over 25 cannot be produced\n\n"), "a blank line, then the line with the cap rounded to a whole as the game rounds it");
     assert!(tooltip.missing.iter().any(|why| why.contains(&modifier) && why.contains("sources")), "the modifier's breakdown by source, which the recording lacks, is named: {:?}", tooltip.missing);
-    data.restricted = Some(Ok(ProductionCostCap { modifier: modifier.clone(), value: 49_999 }));
+    data.restricted = Some(Ok(ProductionCostCap { modifier, value: 49_999 }));
     assert_eq!(production_cost_tooltip(&data, &loc).body, None, "a cap that rounds to zero adds nothing");
     data.restricted = Some(Err("the country's production_cost_max_ship_hull_heavy, which this recording does not hold".to_owned()));
     assert!(production_cost_tooltip(&data, &loc).missing.iter().any(|why| why.contains("does not hold")));

@@ -371,7 +371,7 @@ impl SubunitPart {
             designer_rules::Limits { max_casualty_trickleback: i64::MAX }
         };
         let mut stats = self.stats.clone();
-        for bonus in bonus {
+        if let Some(bonus) = bonus {
             for step in &bonus.steps {
                 designer_rules::add_scaled(&mut stats, step, bonus.scale, limits);
             }
