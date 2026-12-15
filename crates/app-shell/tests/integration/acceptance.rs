@@ -3292,11 +3292,11 @@ const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "
 
 fn appearance_controls(tree: &[Value]) -> Vec<String> {
     use app_shell::settings_page::{CLOSE_SETTINGS, IMPORT_THEME, NEW_THEME, RESET_PAGES};
-    use app_shell::theme_library::{DELETE, DUPLICATE, EDIT, EXPORT};
+    use app_shell::theme_library::{COPY_JSON, DELETE, DUPLICATE, EDIT, EXPORT};
     let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
-    let action = |label: &str| [NEW_THEME, IMPORT_THEME, RESET_PAGES].contains(&label) || [DUPLICATE, EDIT, EXPORT, DELETE].iter().any(|verb| label.starts_with(&format!("{verb}: ")));
+    let action = |label: &str| [NEW_THEME, IMPORT_THEME, RESET_PAGES].contains(&label) || [DUPLICATE, EDIT, COPY_JSON, EXPORT, DELETE].iter().any(|verb| label.starts_with(&format!("{verb}: ")));
     let close = tree.iter().position(|node| node["label"].as_str() == Some(CLOSE_SETTINGS)).expect("the settings dialog has its close button before the page");
     let mut offered: Vec<String> = Vec::new();
     let mut offer = |control: String| {
