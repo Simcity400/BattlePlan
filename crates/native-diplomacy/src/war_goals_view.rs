@@ -9,7 +9,7 @@ use widget_data::date::{format_day, format_game_day};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
-use crate::war_goals::{AT_WAR, AVAILABLE, COMPLETION, COST, EXPIRES, HELD, NAME, PAUSED, PLACE, PROGRESS, REMOVED_COUNTRY, REMOVED_DATE, REMOVED_NAME, REMOVED_PLACE, REMOVED_TARGET, REMOVED_TARGET_ART, TARGET, TARGET_ART, WAR_GOAL_REMOVALS, WAR_GOALS};
+use crate::war_goals::{AT_WAR, AVAILABLE, COMPLETION, COST, EXPIRES, HELD, NAME, PAUSED, PLACE, PROGRESS, REMOVED_COUNTRY, REMOVED_DATE, REMOVED_KIND, REMOVED_PLACE, REMOVED_TARGET, TARGET, TARGET_ART, WAR_GOAL_REMOVALS, WAR_GOALS};
 
 pub const CHOOSE: &str = "Choose a country to see its war goals.";
 pub const NONE: &str = "No War Goals";
@@ -206,9 +206,17 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
             builder.section(REMOVED_SECTION, known("Removed")).tally(missing(why));
         }
     }
+    let labels = Labels::of(beside);
     for (key, at, cells) in removed.as_ref().map(|(listed, _)| listed.as_slice()).unwrap_or_default() {
-        let name = text(&cells[REMOVED_NAME]).unwrap_or_else(|| missing(crate::war_goals::KIND_NOT_RECORDED));
-        let item = decorate(builder.item(key, name), [&cells[REMOVED_TARGET], &cells[REMOVED_TARGET_ART], &cells[REMOVED_PLACE]]);
+        let name = text(&cells[REMOVED_KIND]).unwrap_or_else(|| missing(crate::war_goals::KIND_NOT_RECORDED));
+        let (target, art) = match views::series::int_cell(&cells[REMOVED_TARGET]).and_then(|slot| u64::try_from(slot).ok()) {
+            Some(slot) => {
+                let (name, _, art) = labels.who_at(slot, at.saturating_sub(1));
+                (Cell::Text(name), art.map_or(Cell::Empty, Cell::Art))
+            }
+            None => (Cell::Text(missing(cells[REMOVED_TARGET].value().and_then(Value::reason).map_or(crate::war_goals::TARGET_UNHELD, |why| why.as_str()))), Cell::Empty),
+        };
+        let item = decorate(builder.item(key, name), [&target, &art, &cells[REMOVED_PLACE]]);
         item.figure("Removed", known(&format_day(*at))).state(StateMark::Ended, known("Removed"));
     }
     if rows.is_empty() && removed.as_ref().is_ok_and(|(listed, _)| listed.is_empty()) {

@@ -129,7 +129,7 @@ pub const STREAMS: &[Decl] = &[
     decl("research.history", Shape::Spans, Carry::Local, &[]),
     decl("research.project-history", Shape::Spans, Carry::Local, &[]),
     decl("diplomacy.peace-log", Shape::Log, Carry::Concatenate, &["winner", "loser", "terms"]),
-    decl("diplomacy.war-goal-removals", Shape::Log, Carry::Concatenate, &["name", "target", "place"]),
+    decl("diplomacy.war-goal-removals", Shape::Log, Carry::Concatenate, &[]),
     decl("land.division-log", Shape::Counts, Carry::Local, &[]),
 ];
 
