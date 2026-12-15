@@ -552,6 +552,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn autonomy_tiers(&self) -> Result<Arc<[String]>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn occupation_law(&self, _token: &str) -> Result<Option<OccupationLaw>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -972,6 +976,10 @@ impl Definitions {
 
     pub fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
         self.source()?.ideology(token)
+    }
+
+    pub fn autonomy_tiers(&self) -> Result<Arc<[String]>, String> {
+        self.source()?.autonomy_tiers()
     }
 
     pub fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {
