@@ -20,18 +20,17 @@ implementation = ["tools/ci.py", "tools/ci.toml", ".github/workflows/ci.yml"]
 
 [group.linux]
 setup = ["python"]
+lint-setup = ["rust", "apt-build"]
 
 [group.windows]
 setup = ["python"]
+lint-setup = ["rust"]
 
 [group.rust]
 setup = ["rust"]
 
 [group.rust-linux]
 setup = ["rust", "apt"]
-
-[group.rust-linux-build]
-setup = ["rust", "apt-build"]
 
 [platform.linux]
 roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "dataset-fixtures", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update"]
@@ -279,7 +278,7 @@ command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "t
 
 [[job]]
 name = "rust-clippy"
-group = "rust"
+group = "windows"
 tier = "check"
 kind = "crates"
 toolchain = "rust"
@@ -289,7 +288,7 @@ dependents = false
 shared = ["tools/check-clippy.py"]
 command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 ci-only = true
-shards = 2
+shards = 1
 warm = ["cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 
 [[job]]
@@ -324,6 +323,7 @@ platform = "windows"
 command = ["cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
 shards = 6
+partition = { package = "app-shell", seconds = 1319, limit = 3 }
 warm = ["cargo", "test", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml"]
 
@@ -342,7 +342,7 @@ widen = [".config/nextest.toml", "tools/linux-setup.sh"]
 
 [[job]]
 name = "rust-linux-clippy"
-group = "rust-linux-build"
+group = "linux"
 tier = "check"
 kind = "crates"
 toolchain = "rust"
@@ -352,6 +352,6 @@ dependents = false
 shared = ["tools/check-clippy.py"]
 command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 ci-only = true
-shards = 2
+shards = 1
 warm = ["cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 widen = ["tools/linux-setup.sh"]

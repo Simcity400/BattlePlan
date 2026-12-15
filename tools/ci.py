@@ -52,7 +52,7 @@ SETTLED = 946684800
 UNIFIED = frozenset({"cfg(all(windows))", 'cfg(all(target_os = "linux"))'})
 UNIFY = "test-unify"
 WEIGHTS = ROOT / "tools" / "ci-weights.json"
-LEG_SLACK = 90
+LEG_SLACK = 180
 GROUP_CACHE = "group-"
 DRAFT_SKIPS = {"rust-test", "rust-linux"}
 WINDOWS_SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll")
@@ -217,6 +217,13 @@ def stage_shader_compiler(folders, log, root=ROOT, env=None):
 
 
 @dataclass(frozen=True)
+class Partition:
+    package: str
+    seconds: int
+    limit: int
+
+
+@dataclass(frozen=True)
 class Job:
     name: str
     tier: str
@@ -238,6 +245,7 @@ class Job:
     package: str
     definition: str
     platform: str = ""
+    partition: Partition | None = None
 
 
 @dataclass
@@ -266,6 +274,12 @@ def load_pipeline(text):
             raise SystemExit(f"tools/ci.toml: platform {name}: skip-portable-of {other!r} must name another [platform]")
     jobs = []
     for table in data["job"]:
+        partition = table.get("partition")
+        if partition is not None:
+            if (not isinstance(partition, dict) or not isinstance(partition.get("package"), str) or not partition["package"]
+                    or any(type(partition.get(key)) is not int or partition[key] < 1 for key in ("seconds", "limit"))):
+                raise SystemExit(f"tools/ci.toml: job {table['name']}: partition needs a package, positive seconds and limit")
+            partition = Partition(partition["package"], partition["seconds"], partition["limit"])
         plat_name = table.get("platform", "")
         plat_table = platforms.get(plat_name)
         skipped_plat = platforms.get(plat_table["skip_portable_of"]) if plat_table and plat_table.get("skip_portable_of") else None
@@ -279,7 +293,7 @@ def load_pipeline(text):
             report=table.get("report", ""),
             shards=table.get("shards", 0), warm=tuple(table.get("warm", ())), dependents=table.get("dependents", True),
             manifest=table.get("manifest", ""), package=table.get("package", ""),
-            platform=plat_name,
+            platform=plat_name, partition=partition,
             definition=json.dumps([table, data["toolchain"].get(table["toolchain"]), groups.get(table.get("group")),
                                    plat_table, skipped_plat], sort_keys=True))
         problems = [f"tier {job.tier!r}"] if job.tier not in tiers else []
@@ -292,6 +306,8 @@ def load_pipeline(text):
             job.kind == "files" or type(job.shards) is not int or job.shards < 1) else []
         if job.kind == "command" and bool(job.shards) != ("{shard}" in job.command):
             problems.append("command, use {shard} with a shard count")
+        if job.partition and (job.kind != "crates" or "nextest" not in job.command or not job.shards or "{packages}" not in job.command):
+            problems.append("partition, use a sharded nextest crates job")
         problems += ["warm, a command for a crates job with shards or a command job"] if job.warm and (
             job.kind == "files" or job.kind == "crates" and not job.shards) else []
         problems += ["manifest or package, one of them and for a command job"] if (job.manifest or job.package) and (
@@ -614,16 +630,6 @@ def crate_owner(crates):
     return owner
 
 
-def closure(crates, name):
-    seen, pending = set(), [name]
-    while pending:
-        for dep in crates[pending.pop()].deps:
-            if dep not in seen and dep != name:
-                seen.add(dep)
-                pending.append(dep)
-    return seen
-
-
 def dependents_closure(crates, names):
     """`names` and every crate whose library builds on one of them, directly or through others:
     the libraries a change makes a restored cache rebuild."""
@@ -665,28 +671,51 @@ def shard_crates(crates, names, weights, dirty, count):
     """`names` split into `count` sorted lists, and the busiest list's cost: each crate's test
     builds and runs, and the library build of each crate it or its workspace dependencies need
     that is `dirty` (changed, or above a changed crate, so not fresh in the restored cache), once
-    per runner. Greedy, the costliest crate first, each to the runner it adds least to the
-    busiest of, so a crate joins the runner already building its dependencies. Pure and ordered,
-    so `changes` and each runner agree without being told."""
-    needs = {name: ({name} | closure(crates, name)) & dirty for name in names}
+    per runner. Below the busiest runner's load, prefer reusing library builds."""
+    needs = {name: test_reach(crates, {name}) & dirty for name in names}
     own = {name: weights[name][1] + sum(weights[dep][0] for dep in needs[name]) for name in names}
-    loads, built, shards = [0.0] * count, [set() for _ in range(count)], [[] for _ in range(count)]
+    loads, built, shards = [0] * count, [set() for _ in range(count)], [[] for _ in range(count)]
     for name in sorted(names, key=lambda name: (-own[name], name)):
         added = [weights[name][1] + sum(weights[dep][0] for dep in needs[name] - built[at]) for at in range(count)]
-        at = min(range(count), key=lambda at: (loads[at] + added[at], at))
+        busiest = max(loads)
+        at = min(range(count), key=lambda at: (max(busiest, loads[at] + added[at]), added[at], loads[at], at))
         loads[at] += added[at]
         built[at] |= needs[name]
         shards[at].append(name)
-    return [sorted(shard) for shard in shards], max(loads)
+    return [sorted(shard) for shard in shards if shard], max(loads)
 
 
-def split_crates(crates, names, weights, dirty, most):
-    """The fewest runners, of at most `most`, whose busiest is within LEG_SLACK of the least busy
-    any count achieves, split by shard_crates: a runner that saves less than that is not worth
-    its setup and its place in the queue."""
-    splits = [shard_crates(crates, names, weights, dirty, count) for count in range(1, max(1, min(most, len(names))) + 1)]
-    best = min(load for _, load in splits)
-    return next(split for split, load in splits if load <= best + LEG_SLACK)
+def split_crates(crates, names, weights, dirty, most, partition=None):
+    """Choose the fewest runners within LEG_SLACK of the shortest plan. Nextest can split
+    a long test run, paying its build cost on each runner. Keep other packages out of
+    that build so their binaries only link once."""
+    if not names:
+        return []
+
+    def plans(packages, budget):
+        if not packages:
+            yield 0, []
+        for count in range(1, min(budget, len(packages)) + 1):
+            groups, load = shard_crates(crates, packages, weights, dirty, count)
+            yield load, [(group, "") for group in groups]
+
+    if partition and partition.package in names:
+        package = partition.package
+        build, test = weights[package]
+        weights = {**weights, package: (build, max(test, partition.seconds))}
+        _, full = shard_crates(crates, [package], weights, dirty, 1)
+        remaining = [name for name in names if name != package]
+        candidates = list(plans(names, most))
+        for load, split in plans(remaining, most - 2):
+            for count in range(2, min(partition.limit, most - len(split)) + 1):
+                runtime = (partition.seconds + count - 1) // count
+                pieces = [([package], f"count:{i}/{count}") for i in range(1, count + 1)]
+                candidates.append((max(load, full - partition.seconds + runtime), pieces + split))
+    else:
+        candidates = list(plans(names, most))
+    best = min(load for load, _ in candidates)
+    viable = [(load, split) for load, split in candidates if load <= best + LEG_SLACK]
+    return min(viable, key=lambda item: (len(item[1]), item[0]))[1]
 
 
 @dataclass
@@ -893,7 +922,8 @@ def failure_report(report, beyond=()):
                 *((part.text or "") for part in (case.find("system-out"), case.find("system-err")) if part is not None)]))
             binary = suite.get("name") or case.get("classname") or ""
             failures.append((f"{binary} {case.get('name')}", output))
-    lines = [f"{passed} passed, {len(failures)} failed"]
+    elapsed = f" in {root.get('time')}s" if root.get("time") else ""
+    lines = [f"{passed} passed, {len(failures)} failed{elapsed}"]
     outside = [test for test, _ in failures if test.split(" ", 1)[0].split("::", 1)[0] in beyond]
     if outside:
         lines.append(f"{len(outside)} of the failures are in crates beyond a pull request's scope (the changed crates and their"
@@ -1207,9 +1237,9 @@ def shards(decision, crates, table):
     if not decision.crates:
         return {}
     weights = load_weights(crates, table)
-    split = split_crates(crates, decision.crates, weights, decision.dirty, count)
+    split = split_crates(crates, decision.crates, weights, decision.dirty, count, decision.job.partition)
     digest = split_digest(split)
-    return {f"{at}/{len(split)}/{digest}": names for at, names in enumerate(split, 1) if names}
+    return {f"{at}/{len(split)}/{digest}": part for at, part in enumerate(split, 1)}
 
 
 def leg_cache(job):
@@ -1224,12 +1254,12 @@ def caches(pipeline):
 
 
 def matrix_legs(pipeline, decisions, crates, table):
-    """The workflow's matrix: one leg per group for its unsharded jobs, and one per runner of each
-    sharded job, numbered within the job's shards."""
-    needs = lambda group: {f"needs_{need.replace('-', '_')}": True for need in pipeline.groups[group].get("setup", [])}
+    """One leg per shard. A group's ordinary checks can share its Clippy runner."""
+    def needs(group, key="setup"):
+        return {f"needs_{need.replace('-', '_')}": True for need in pipeline.groups[group].get(key, [])}
     jobs_by_name = {job.name: job for job in pipeline.jobs}
     has_nextest = lambda names: any("nextest" in jobs_by_name[n].command for n in names if n in jobs_by_name)
-    groups, legs = {}, []
+    groups, legs, lint = {}, [], {}
     for decision in decisions:
         if decision.state != "run":
             continue
@@ -1237,20 +1267,33 @@ def matrix_legs(pipeline, decisions, crates, table):
         if not split:
             groups.setdefault(decision.job.group, []).append(decision.job.name)
             continue
+        job = decision.job
+        share = "clippy" in job.command and "lint-setup" in pipeline.groups[job.group]
         for shard in split:
-            label = shard.rsplit("/", 1)[0] if decision.job.kind == "crates" else shard
-            setup = needs(decision.job.group) if decision.job.kind == "crates" else {f"needs_{decision.job.toolchain.replace('-', '_')}": True}
-            if has_nextest([decision.job.name]):
+            label = shard.rsplit("/", 1)[0] if job.kind == "crates" else shard
+            if job.kind == "crates":
+                setup = needs(job.group, "lint-setup" if share else "setup")
+            else:
+                setup = {f"needs_{job.toolchain.replace('-', '_')}": True}
+            if has_nextest([job.name]):
                 setup["needs_nextest"] = True
-            legs.append(dict(group=decision.job.group, name=f"{decision.job.name} {label}", jobs=decision.job.name,
-                             shard=shard, cache=leg_cache(decision.job), **setup))
+            leg = dict(group=job.group, name=f"{job.name} {label}", jobs=job.name,
+                       shard=shard, cache=leg_cache(job), **setup)
+            if share:
+                lint.setdefault(job.group, leg)
+            legs.append(leg)
     out = []
     for group, names in groups.items():
+        if group in lint:
+            lint[group].update(needs(group))
+            lint[group]["jobs"] += " " + " ".join(names)
+            lint[group]["name"] = f"{group} checks and Clippy"
+            continue
         setup = needs(group)
         if has_nextest(names):
             setup["needs_nextest"] = True
         out.append(dict(group=group, name=group, jobs=" ".join(names), shard="", cache=GROUP_CACHE + group, **setup))
-    return out + legs
+    return sorted(legs + out, key=lambda leg: not leg.get("needs_nextest"))
 
 
 def changes(args):
@@ -1294,8 +1337,13 @@ def take_shard(pipeline, decisions, shard, crates, table):
     if mine is None:
         cut = replace(decision, shard=shard, detail=f"shard {shard}")
     else:
-        cut = replace(decision, detail=f"shard {shard}: {len(mine)} of {decision.detail}",
-                      arguments=[arg for name in mine for arg in ("-p", name)], crates=mine)
+        names, partition = mine
+        arguments = [arg for name in names for arg in ("-p", name)]
+        detail = f"shard {shard}: {len(names)} of {decision.detail}"
+        if partition:
+            arguments.extend(["--partition", partition])
+            detail += f", partition {partition}"
+        cut = replace(decision, detail=detail, arguments=arguments, crates=names)
     return [cut if d is decision else d for d in decisions], []
 
 
@@ -1397,8 +1445,8 @@ def set_times(target):
 def prune(profile, live):
     """Removes from a profile folder (such as `target/debug`) every unit the last build did not
     use, so a unit that comes back later (a feature or profile setting changed and changed back)
-    is built again rather than found fresh against files it never saw; then the executables,
-    which no runner reuses and which would fill the cache. The `.fingerprint` and `deps` folders
+    is built again rather than found fresh against files it never saw. Drop linked programs,
+    including extensionless Linux test binaries. The `.fingerprint` and `deps` folders
     of Cargo before 1.97 hold nothing it reads now and go whole."""
     profile, removed = Path(profile), 0
     for legacy in (".fingerprint", "deps"):
@@ -1409,15 +1457,15 @@ def prune(profile, live):
         for unit in package.glob("*"):
             if UNIT_NAME.fullmatch(unit.name) and unit.name in live:
                 for entry in compiled_outputs(unit):
-                    if entry.suffix in {".exe", ".pdb"}:
+                    if entry.suffix in {"", ".exe", ".pdb"}:
                         entry.unlink()
             else:
                 shutil.rmtree(unit) if unit.is_dir() else unit.unlink()
                 removed += 1
         if package.is_dir() and not any(package.iterdir()):
             package.rmdir()
-    for pattern in ("*.exe", "*.pdb"):
-        for entry in profile.glob(pattern):
+    for entry in profile.iterdir():
+        if entry.suffix in {"", ".exe", ".pdb"} and entry.name != ".cargo-lock" and entry.is_file():
             entry.unlink()
     return removed
 

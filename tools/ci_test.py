@@ -426,6 +426,8 @@ BATTLEPLAN_GAME_DIR</system-err></testcase></testsuite>
             </testsuite></testsuites>"""
         lines = ci.failure_report(report, {"consumer"})
         self.assertEqual(lines[0], "1 passed, 2 failed")
+        timed = report.replace("<testsuites>", '<testsuites time="21.5">')
+        self.assertEqual(ci.failure_report(timed)[0], "1 passed, 2 failed in 21.5s")
         self.assertIn("--- FAIL dashboard-base needs_tables", lines)
         self.assertIn("BATTLEPLAN_GAME_DIR", lines)
         self.assertIn("--- FAIL consumer::integration lost (beyond a pull request's scope)", lines)
@@ -572,14 +574,62 @@ class Sharding(unittest.TestCase):
         self.assertEqual(next(d for d in decisions if d.job.name == "test").dirty, set(self.WORKSPACE))
         tested_only = dict(self.WORKSPACE, app=ci.Crate("app", "crates/app", frozenset({"mid", "hub"}), frozenset({"hub"})))
         self.assertEqual(ci.dependents_closure(tested_only, {"mid"}), {"mid"})
+        _, load = ci.shard_crates(tested_only, ["app", "tool"], self.COSTS, frozenset(tested_only), 1)
+        self.assertEqual(load, 1200 + 900 + 300 + 300 + 100 + 600)
+        tested_only["mid"] = ci.Crate("mid", "crates/mid", frozenset({"leaf"}), frozenset())
+        _, load = ci.shard_crates(tested_only, ["app"], self.COSTS, frozenset(tested_only), 1)
+        self.assertEqual(load, 1200 + 300 + 300 + 600, "a dependency's own dev-dependencies never build")
+
+    def test_duplicate_builds_fit_beside_a_longer_unrelated_test(self):
+        graph = crates(large=[], shared=[], a=["shared"], b=["shared"], c=[])
+        costs = {"large": (0, 1000), "shared": (500, 0), "a": (0, 200), "b": (0, 200), "c": (0, 600)}
+        split, load = ci.shard_crates(graph, ["large", "a", "b", "c"], costs, frozenset(graph), 3)
+        self.assertEqual((sorted(split), load), ([["a", "b"], ["c"], ["large"]], 1000))
+
+    def test_slow_nextest_package_uses_complete_disjoint_partitions_inside_the_runner_budget(self):
+        pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
+        job = next(j for j in pipeline.jobs if j.name == "rust-test")
+        workspace = crates(**{"app-shell": [], "a": [], "b": [], "c": []})
+        table = self.table({"app-shell": (10, 200), "a": (10, 10), "b": (10, 600), "c": (10, 900)})
+
+        def commands(names):
+            decision = ci.Decision(job, "run", crates=names)
+            legs = ci.matrix_legs(pipeline, [decision], workspace, table)
+            self.assertLessEqual(len(legs), job.shards)
+            result = []
+            for leg in legs:
+                cut, refused = ci.take_shard(pipeline, [decision], leg["shard"], workspace, table)
+                self.assertFalse(refused)
+                result.append(cut[0].arguments)
+            return result
+
+        self.assertEqual(commands(["app-shell"]), [["-p", "app-shell", "--partition", f"count:{i}/3"] for i in range(1, 4)])
+        self.assertEqual(commands(["a"]), [["-p", "a"]])
+        self.assertIn(["-p", "a"], commands(["app-shell", "a"]), "a small neighbour builds only once")
+        mixed = commands(sorted(workspace))
+        self.assertEqual(mixed, commands(sorted(workspace, reverse=True)))
+        whole = []
+        partitions = {}
+        for args in mixed:
+            if "--partition" in args:
+                self.assertEqual(args[-2], "--partition")
+                partitions.setdefault(tuple(args[:-2]), []).append(args[-1])
+            else:
+                whole.extend(args[1::2])
+        self.assertEqual(len(partitions), 1)
+        for packages, pieces in partitions.items():
+            self.assertEqual(packages, ("-p", "app-shell"))
+            self.assertEqual(pieces, [f"count:{i}/{len(pieces)}" for i in range(1, len(pieces) + 1)])
+            whole.extend(packages[1::2])
+        self.assertEqual(sorted(whole), sorted(workspace))
 
     def test_a_runner_is_added_only_while_it_saves_more_than_the_slack(self):
         pair = crates(a=[], b=[])
         small = {"a": (0, ci.LEG_SLACK / 2), "b": (0, ci.LEG_SLACK / 2)}
-        self.assertEqual(ci.split_crates(pair, ["a", "b"], small, frozenset(pair), 4), [["a", "b"]])
+        self.assertEqual(ci.split_crates(pair, ["a", "b"], small, frozenset(pair), 4), [(["a", "b"], "")])
         large = {"a": (0, 4 * ci.LEG_SLACK), "b": (0, 4 * ci.LEG_SLACK)}
-        self.assertEqual(ci.split_crates(pair, ["a", "b"], large, frozenset(pair), 4), [["a"], ["b"]])
-        self.assertEqual(ci.split_crates(pair, ["a"], large, frozenset(pair), 4), [["a"]])
+        self.assertEqual(ci.split_crates(pair, ["a", "b"], large, frozenset(pair), 4), [(["a"], ""), (["b"], "")])
+        self.assertEqual(ci.split_crates(pair, ["a"], large, frozenset(pair), 4), [(["a"], "")])
 
     def test_a_crate_the_table_lacks_takes_the_median_and_no_table_weighs_all_alike(self):
         weights = ci.load_weights(crates(a=[], b=[], c=[], new=[]), self.table({"a": (1, 10), "b": (2, 20), "c": (3, 30), "gone": (9, 90)}))
@@ -723,12 +773,14 @@ class RestoredTarget(unittest.TestCase):
             profile = Path(folder)
             for path in (f"build/a/{used}/out/liba-{used}.rlib", f"build/a/{used}/fingerprint/lib-a", f"build/a/{unused}/out/liba-{unused}.rlib",
                          f"build/a/{script}/out/build_script_build.exe", f"build/a/{script}/out/build_script_build.pdb",
+                         f"build/a/{script}/out/build_script_build", f"build/a/{ran}/out/generated", f"build/dy/{dylib}/out/libdy.so",
+                         f"build/a/{test}/out/a-{test}", f"build/a/{binary}/out/a", ".cargo-lock",
                          f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe", f"build/a/{test}/out/a-{test}.exe", f"build/a/{test}/out/a-{test}.pdb",
                          f"build/a/{binary}/out/a.exe", f"build/a/{binary}/fingerprint/bin-a", f"build/a/{copy}/out/a.exe", f"build/dy/{dylib}/out/dy.dll",
                          f"build/gone/{unused}/out/libgone-{unused}.rlib", f"build/old-{used}/out/x", f"deps/liba-{used}.rlib", f".fingerprint/a-{used}/lib-a"):
                 Path(profile, path).parent.mkdir(parents=True, exist_ok=True)
                 Path(profile, path).write_text("x", encoding="utf-8")
-            for unit, uplifted in ((f"build/a/{used}/out/liba-{used}.rlib", "liba.rlib"), (f"build/a/{binary}/out/a.exe", "a.exe"),
+            for unit, uplifted in ((f"build/a/{used}/out/liba-{used}.rlib", "liba.rlib"), (f"build/a/{binary}/out/a.exe", "a.exe"), (f"build/a/{binary}/out/a", "a"),
                                    (f"build/dy/{dylib}/out/dy.dll", "dy.dll")):
                 os.link(profile / unit, profile / uplifted)
             messages = "\n".join([
@@ -746,9 +798,10 @@ class RestoredTarget(unittest.TestCase):
             packages = sorted(path.name for path in profile.iterdir()), sorted(path.name for path in (profile / "build").iterdir())
         self.assertEqual(left, sorted([
             f"build/a/{used}/out/liba-{used}.rlib", f"build/a/{used}/fingerprint/lib-a", f"build/a/{script}/out/build_script_build.exe",
+            f"build/a/{script}/out/build_script_build", f"build/a/{ran}/out/generated", f"build/dy/{dylib}/out/libdy.so", ".cargo-lock",
             f"build/a/{script}/out/build_script_build.pdb", f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe",
             f"build/a/{binary}/fingerprint/bin-a", f"build/dy/{dylib}/out/dy.dll", "liba.rlib", "dy.dll"]))
-        self.assertEqual(packages, (["build", "dy.dll", "liba.rlib"], ["a", "dy"]), "the folders of Cargo before 1.97 and emptied packages go")
+        self.assertEqual(packages, ([".cargo-lock", "build", "dy.dll", "liba.rlib"], ["a", "dy"]), "the folders of Cargo before 1.97 and emptied packages go")
 
     def test_a_changed_job_definition_warms_again_though_no_rust_input_changed(self):
         import tempfile
@@ -935,7 +988,7 @@ class Pipeline(unittest.TestCase):
         ci_workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
         warm = cache["jobs"]["warm"]
         self.assertEqual(sorted(warm["strategy"]["matrix"]["cache"]), ci.caches(pipeline))
-        builds = [job for job in pipeline.jobs if "rust" in pipeline.groups[job.group].get("setup", [])]
+        builds = [job for job in pipeline.jobs if job.toolchain == "rust"]
         self.assertEqual([job.name for job in builds if not job.warm], [])
         labels = lambda text: re.search(r"fromJSON\('(\{.*?\})'\)\[matrix\.(?:group|cache)\](?: \|\| '([\w.-]+)')?", text).groups()
         legs, legs_default = labels(ci_workflow["jobs"]["run"]["runs-on"])
@@ -1076,6 +1129,24 @@ class Pipeline(unittest.TestCase):
             jobs = leg["jobs"].split()
             wants = any(name in ("rust-test", "rust-linux") for name in jobs)
             self.assertEqual(bool(leg.get("needs_nextest")), wants, leg["name"])
+
+    def test_checks_share_their_platforms_lint_runner_only_when_both_are_needed(self):
+        pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
+        workspace = crates(**{"app-shell": []})
+        for group, check, lint in [("linux", "docs", "rust-linux-clippy"), ("windows", "tool-tests", "rust-clippy")]:
+            with self.subTest(group=group):
+                checks = [ci.Decision(job, "run") for job in pipeline.jobs if job.name == check]
+                linting = [ci.Decision(job, "run", crates=["app-shell"]) for job in pipeline.jobs if job.name == lint]
+                alone, = ci.matrix_legs(pipeline, checks, workspace, "")
+                self.assertEqual(alone["group"], group)
+                self.assertNotIn("needs_rust", alone)
+                shared, = ci.matrix_legs(pipeline, checks + linting, workspace, "")
+                self.assertEqual(sorted(shared["jobs"].split()), sorted([check, lint]))
+                self.assertTrue(shared["needs_rust"] and shared["needs_python"])
+                self.assertEqual(shared["cache"], lint)
+                cut, refused = ci.take_shard(pipeline, checks + linting, shared["shard"], workspace, "")
+                self.assertFalse(refused)
+                self.assertEqual([d.job.name for d in cut], [check, lint])
 
 
 if __name__ == "__main__":

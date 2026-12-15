@@ -1057,23 +1057,30 @@ fn localised_text(name: &str, decl: &crate::decl::Decl, registration: Registrati
 fn a_stored_text_column_holds_no_name_the_reader_does_not_name_again() {
     let mut apart: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let forms = RecordedForms::new(Facts::default());
-    let live = live_forms(&forms);
+    let live: Vec<_> = live_forms(&forms).into_iter().filter(|dataset| {
+        dataset.decl.shape != crate::decl::Shape::Counts
+            && dataset.registration.descriptor().columns.iter().any(|spec| spec.kind == dataset::CellKind::Text && !named_again(dataset.decl, spec))
+    }).collect();
+    let wants: Vec<_> = live.iter().map(|dataset| Want {
+        registration: dataset.registration,
+        instance: &dataset.instance,
+        series: charted_over_time(&dataset.registration),
+        joins: None,
+    }).collect();
+    let folds = |campaign: &Campaign| {
+        campaign.stretches.iter().map(|stretch @ &(_, first, last)| {
+            dataset_fixtures::shapes::folds(campaign, &wants, std::slice::from_ref(stretch), first..=last)
+        }).collect::<Vec<_>>()
+    };
     for (_, (plan, seed)) in cases((plans(), any::<u64>())) {
-        let covering = covering(seed);
-        let plain = record(&plan, &covering, None, None);
-        let mut campaign = plan.write_seen_covering(&covering, &mut |_, _, _, _| {});
+        let mut campaign = plan.write_seen_covering(&covering(seed), &mut |_, _, _, _| {});
+        let plain = folds(&campaign);
         campaign.facts.names = Arc::new(dataset::Names::with_source(Arc::new(EveryKeyLocalised)));
-        let stretches = plain.stretches.iter().map(|held| Stretch { run: held.run, campaign: held.campaign, first: held.first, last: held.last }).collect();
-        let localised = Recorded { campaign: Arc::new(campaign), bytes: Vec::new(), stretches, carried: plain.carried };
-        let (plain, localised) = (todays_folds(&plain, &live, |_| true), todays_folds(&localised, &live, |_| true));
-        for (plain, localised) in plain.into_iter().zip(localised) {
+        for (plain, localised) in plain.into_iter().zip(folds(&campaign)) {
             for ((dataset, plain), localised) in live.iter().zip(plain).zip(localised) {
                 let (decl, registration) = (dataset.decl, dataset.registration);
-                if decl.shape == crate::decl::Shape::Counts {
-                    continue;
-                }
                 match (plain, localised) {
-                    (Some(Hours::Chain(plain)), Some(Hours::Chain(localised))) => {
+                    (Hours::Chain(plain), Hours::Chain(localised)) => {
                         for (plain, localised) in plain.iter().zip(&localised) {
                             let columns: Vec<&str> = plain.table.columns().iter().map(|column| &*column.key).collect();
                             let localised: HashMap<&str, &[Cell]> = localised.table.rows().iter().map(|row| (row.key.as_str(), row.cells.as_slice())).collect();
@@ -1084,7 +1091,7 @@ fn a_stored_text_column_holds_no_name_the_reader_does_not_name_again() {
                             }
                         }
                     }
-                    (Some(Hours::Log(plain, _)), Some(Hours::Log(localised, _))) => {
+                    (Hours::Log(plain, _), Hours::Log(localised, _)) => {
                         let columns: Vec<&str> = registration.descriptor().columns.iter().map(|spec| spec.key).collect();
                         let born = |entries: &[dataset::log::Entry]| -> HashMap<u64, Vec<Cell>> {
                             entries.iter().filter_map(|entry| if let dataset::log::Entry::Born(birth) = entry { Some((birth.id, birth.cells.clone())) } else { None }).collect()
