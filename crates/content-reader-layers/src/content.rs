@@ -4144,6 +4144,115 @@ impl ResolvedLayers {
         crate::parallel::map(paths, |path| self.read_path(path.as_ref()))
     }
 
+    /// Scans many paths in parallel without pinning their raw bytes in the generation cache or
+    /// thrashing the fact-pack chunk LRU. When backed by carried fact packs, files sharing a
+    /// compressed chunk are grouped so each chunk is decompressed once and scanned in place.
+    pub fn scan_paths<P, T, F>(&self, paths: &[P], f: F) -> io::Result<Vec<T>>
+    where
+        P: AsRef<[u8]> + Sync,
+        T: Send,
+        F: Fn(&[u8]) -> T + Sync,
+    {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !self.all_carried() {
+            let results: Vec<io::Result<T>> = crate::parallel::map(paths, |path| {
+                let bytes = self.read_path(path.as_ref())?;
+                Ok(f(&bytes))
+            });
+            return results.into_iter().collect();
+        }
+        struct ChunkItem {
+            out_idx: usize,
+            layer: usize,
+            fact: u32,
+            from: usize,
+            to: usize,
+            length: u64,
+            digest: [u8; 32],
+            real: Vec<u8>,
+        }
+        let mut by_chunk: std::collections::BTreeMap<(usize, usize), Vec<ChunkItem>> =
+            std::collections::BTreeMap::new();
+        let mut fallback: Vec<usize> = Vec::new();
+        for (out_idx, raw_path) in paths.iter().enumerate() {
+            let raw_bytes = raw_path.as_ref();
+            let Some(sanitized) = sanitize(raw_bytes) else {
+                return Err(not_found(raw_bytes));
+            };
+            if self.covered_path(&sanitized)
+                && let Some(hit) = self.lookup_path(&sanitized)?
+                && let (Some(fact), Some(facts)) = (hit.fact, self.layers[hit.layer].facts.as_ref())
+                && self.layers[hit.layer].overlay.is_none()
+                && let Some((chunk_idx, from, to, length, digest)) = facts.pack.single_chunk(fact)
+            {
+                let real = if self.read_trace.is_some() {
+                    self.layers[hit.layer].record_name(&hit.path).to_vec()
+                } else {
+                    Vec::new()
+                };
+                by_chunk
+                    .entry((hit.layer, chunk_idx))
+                    .or_default()
+                    .push(ChunkItem {
+                        out_idx,
+                        layer: hit.layer,
+                        fact,
+                        from,
+                        to,
+                        length,
+                        digest,
+                        real,
+                    });
+            } else {
+                fallback.push(out_idx);
+            }
+        }
+        let groups: Vec<((usize, usize), Vec<ChunkItem>)> = by_chunk.into_iter().collect();
+        let chunk_results: Vec<io::Result<Vec<(usize, T)>>> =
+            crate::parallel::map(&groups, |((layer_idx, chunk_idx), items)| {
+                let facts = self.layers[*layer_idx]
+                    .facts
+                    .as_ref()
+                    .expect("carried fact layer");
+                let raw = facts.pack.decompress_chunk_uncached(*chunk_idx)?;
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let slice = &raw[item.from..item.to];
+                    facts.pack.verify_slice(item.fact, slice, item.digest)?;
+                    if self.read_trace.is_some() {
+                        self.trace_read(
+                            &item.real,
+                            Some(item.layer),
+                            ReadOutcome::Bytes {
+                                length: item.length,
+                                digest: item.digest,
+                            },
+                        );
+                    }
+                    out.push((item.out_idx, f(slice)));
+                }
+                Ok(out)
+            });
+        let fallback_results: Vec<io::Result<(usize, T)>> =
+            crate::parallel::map(&fallback, |&out_idx| {
+                let bytes = self.read_path(paths[out_idx].as_ref())?;
+                Ok((out_idx, f(&bytes)))
+            });
+        let mut slots: Vec<Option<T>> = (0..paths.len()).map(|_| None).collect();
+        for batch in chunk_results {
+            for (out_idx, val) in batch? {
+                slots[out_idx] = Some(val);
+            }
+        }
+        for item in fallback_results {
+            let (out_idx, val) = item?;
+            slots[out_idx] = Some(val);
+        }
+        Ok(slots.into_iter().map(|v| v.expect("every path scanned")).collect())
+    }
+
     fn resolved_file(
         &self,
         relative: &[u8],

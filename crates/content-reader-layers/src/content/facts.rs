@@ -847,6 +847,40 @@ impl Pack {
         Ok(())
     }
 
+    pub(super) fn single_chunk(&self, file: u32) -> Option<(usize, usize, usize, u64, [u8; 32])> {
+        let entry = *self.files.get(file as usize)?;
+        let index = self
+            .chunks
+            .partition_point(|chunk| chunk.start + u64::from(chunk.raw) <= entry.offset);
+        let chunk = *self.chunks.get(index)?;
+        let end = entry.offset + entry.length;
+        if end > chunk.start + u64::from(chunk.raw) {
+            return None;
+        }
+        let from = (entry.offset - chunk.start) as usize;
+        let to = from + entry.length as usize;
+        Some((index, from, to, entry.length, entry.digest))
+    }
+
+    pub(super) fn decompress_chunk_uncached(&self, index: usize) -> io::Result<Arc<Vec<u8>>> {
+        let chunk = *self
+            .chunks
+            .get(index)
+            .ok_or_else(|| invalid("fact pack chunk index is out of range"))?;
+        self.decompressed(index, chunk, false)
+    }
+
+    pub(super) fn verify_slice(&self, file: u32, slice: &[u8], expected: [u8; 32]) -> io::Result<()> {
+        if !self.file_verified(file) {
+            let computed: [u8; 32] = Sha256::digest(slice).into();
+            if computed != expected {
+                return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
+            }
+            self.mark_file_verified(file);
+        }
+        Ok(())
+    }
+
     fn chunk(&self, index: usize, chunk: Chunk) -> io::Result<Arc<Vec<u8>>> {
         self.decompressed(index, chunk, true)
     }
@@ -1547,6 +1581,7 @@ mod tests {
             equipment: Err("none".into()),
             bytes: bytes.len() as u64,
             art_policy: ART_POLICY,
+            verified_files: Box::new([AtomicU64::new(0)]),
             files: vec![FileEntry { digest: digest.unwrap_or(own), offset: from, length: to - from }],
             chunk_locks: (0..chunks.len()).map(|_| Mutex::new(())).collect(),
             chunks,

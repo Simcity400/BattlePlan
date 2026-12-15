@@ -1086,7 +1086,7 @@ impl Store {
             }
         }
         let exact = lock(&self.shared.exact_columns);
-        wanted
+        let result: Vec<(playhead::Declared, bool)> = wanted
             .into_iter()
             .filter(|&(table, _)| table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(table), Some(playhead::pages::TableWritten::Written)))
             .filter_map(|(table, mask)| {
@@ -1094,7 +1094,28 @@ impl Store {
                 let columns = (0..width).filter(|&column| column >= 64 || mask & (1 << column) != 0).collect();
                 Some((playhead::Declared { table, columns, keyed: true, passing: false, hourly: false }, exact.contains_key(&table)))
             })
-            .collect()
+            .collect();
+        if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+            let total_cols: usize = result.iter().map(|(d, _)| d.columns.len()).sum();
+            if total_cols >= 400 {
+                let readers = lock(&self.shared.readers);
+                let mut by_reader: Vec<(&'static str, bool, usize, usize)> = readers
+                    .iter()
+                    .filter(|r| r.open)
+                    .map(|r| {
+                        let cols: usize = r.tables.iter().map(|&(t, mask)| {
+                            let w = self.shared.kinds.get(t).map_or(0, Vec::len);
+                            (0..w).filter(|&c| c >= 64 || mask & (1 << c) != 0).count()
+                        }).sum();
+                        (r.name, r.lagging, r.tables.len(), cols)
+                    })
+                    .filter(|&(_, _, _, cols)| cols > 0)
+                    .collect();
+                by_reader.sort_unstable_by(|a, b| b.3.cmp(&a.3));
+                eprintln!("[PROF views-decl] total_cols={} readers={:?}", total_cols, by_reader);
+            }
+        }
+        result
     }
 
     pub fn reader(&self, name: &'static str, needs: &[Need]) -> Reader {

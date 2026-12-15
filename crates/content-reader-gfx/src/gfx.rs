@@ -1311,12 +1311,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             });
         }
         let (scanned_res, witnesses) = layers.witnessed(|layers| {
-            let per_file: Vec<std::io::Result<(Vec<u8>, Vec<(u32, u32)>)>> =
-                content_reader_layers::parallel::map(&order, |path| {
-                    let bytes = layers.read_path(path)?;
-                    Ok(scan_gfx_candidate_names_flat(&bytes))
-                });
-            per_file.into_iter().collect::<std::io::Result<Vec<_>>>()
+            layers.scan_paths(&order, scan_gfx_candidate_names_flat)
         });
         let per_file = scanned_res?;
         let total_slab: usize = per_file.iter().map(|(s, _)| s.len()).sum();

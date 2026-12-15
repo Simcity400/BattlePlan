@@ -2028,12 +2028,15 @@ impl Political {
             self.pending_chunks.clear();
             self.prepared_plans = true;
         } else if !self.pending_chunks.is_empty() || self.zone_plan_stale {
+            let prof_p = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+            let pt0 = prof_p.then(std::time::Instant::now);
             if std::mem::take(&mut self.zone_plan_stale) {
                 self.zone_plan = Some(self.zone_plan_of_its_borders(&self.content.meshes));
             }
             if self.classes.is_none() || self.zone_plan.is_none() {
                 return;
             }
+            let pt1 = prof_p.then(std::time::Instant::now);
             let chunks: Vec<usize> = self.pending_chunks.take().into_iter().map(|chunk| chunk as usize).collect();
             let (content, class) = (&self.content, &self.class);
             let meshes = &content.meshes;
@@ -2044,9 +2047,24 @@ impl Political {
                     bucket => BorderClass::ALL.get(bucket as usize).copied(),
                 }
             };
+            let mut pt2 = None;
             if let Some(classes) = &mut self.classes {
                 classes.patch_chunks(meshes, &content.draws, &chunks, patch);
+                pt2 = prof_p.then(std::time::Instant::now);
                 classes.warm_background();
+            }
+            if let (Some(t0), Some(t1), Some(t2)) = (pt0, pt1, pt2) {
+                let tot = t0.elapsed().as_secs_f64() * 1000.0;
+                if tot >= 5.0 {
+                    eprintln!(
+                        "[PROF pol-prepare] {:.1}ms (zone={:.1} patch={:.1} warm_bg={:.1}) chunks={}",
+                        tot,
+                        t1.duration_since(t0).as_secs_f64() * 1000.0,
+                        t2.duration_since(t1).as_secs_f64() * 1000.0,
+                        t2.elapsed().as_secs_f64() * 1000.0,
+                        chunks.len(),
+                    );
+                }
             }
             self.prepared_plans = true;
         }

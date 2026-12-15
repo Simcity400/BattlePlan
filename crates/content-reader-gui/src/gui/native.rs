@@ -1929,12 +1929,7 @@ fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWin
         .into_iter()
         .filter(|path| path != LOAD_SCREEN.as_bytes())
         .collect();
-        let texts: Vec<content_reader_layers::content::Bytes> = layers
-            .read_paths(&paths)
-            .into_iter()
-            .collect::<io::Result<Vec<_>>>()?;
-        let per_file: Vec<Vec<Vec<u8>>> =
-            content_reader_layers::parallel::map(&texts, |bytes| collect_gui_window_names(bytes));
+        let per_file: Vec<Vec<Vec<u8>>> = layers.scan_paths(&paths, collect_gui_window_names)?;
         let mut by_name: std::collections::HashMap<Vec<u8>, Vec<u32>> =
             std::collections::HashMap::with_capacity(512);
         for (idx, names) in per_file.into_iter().enumerate() {

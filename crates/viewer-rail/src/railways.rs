@@ -12,10 +12,10 @@ use replay_data::{rows::NavalBaseRow, rows::ProvinceSupplyRow, rows::RailEdgeRow
 use replay_frame::frame::DecodedFrame;
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 use viewer_gpu::province_geometry::sort_edge_pixels;
 use viewer_foundation::tables::rows;
@@ -216,6 +216,7 @@ pub struct RailGeometry {
     ports: BTreeMap<u32, [f32; 3]>,
     boundaries: BTreeMap<(u32, u32), Boundary>,
     river_points: BTreeMap<u32, Vec<RiverPoint>>,
+    crossings_cache: RwLock<HashMap<(u32, u32, u8), Crossing>>,
     last: Mutex<Option<Arc<RailBase>>>,
 }
 
@@ -677,6 +678,7 @@ impl RailGeometry {
             ports,
             boundaries,
             river_points,
+            crossings_cache: RwLock::new(HashMap::new()),
             last: Mutex::new(None),
         })
     }
@@ -687,11 +689,23 @@ impl RailGeometry {
         key: (u32, u32),
         heights: &HeightField<'_>,
     ) -> Option<Crossing> {
+        let port_mask = u8::from(network.ports.contains(&key.0))
+            | (u8::from(network.ports.contains(&key.1)) << 1);
+        let cache_key = (key.0, key.1, port_mask);
+        if let Ok(guard) = self.crossings_cache.read()
+            && let Some(&cached) = guard.get(&cache_key)
+        {
+            return Some(cached);
+        }
         let (Some(&a), Some(&b)) = (self.anchor(network, key.0), self.anchor(network, key.1))
         else {
             return None;
         };
-        Some(self.crossing(key, a, b, heights))
+        let computed = self.crossing(key, a, b, heights);
+        if let Ok(mut guard) = self.crossings_cache.write() {
+            guard.insert(cache_key, computed);
+        }
+        Some(computed)
     }
 
     fn bridge_at(&self, key: (u32, u32), c: &Crossing) -> Option<Bridge> {

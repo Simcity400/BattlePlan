@@ -1920,9 +1920,7 @@ impl FormedRead {
         };
         let finish = crate::named::finish_of(name);
         let has_finish = finish.is_some();
-        let par_resolve = ordered.len() >= 1_024
-            || (ordered.len() >= 128 && matches!(name, "production.lines" | "production.produced-models"));
-        let (rows_out_plain, rows_out_arc, varying) = if par_resolve {
+        let (rows_out_plain, rows_out_arc, varying) = if ordered.len() >= 1_024 {
             // When resolving a large cold form backed by a raw cache shard (e.g. land.leader-career
             // with 19k rows sharing ~100-500 distinct trait/leader keys), pre-warm the unique
             // raw_name_key entries once in parallel so the 12 worker threads don't redundantly

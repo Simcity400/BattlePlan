@@ -613,23 +613,65 @@ impl ClassPlan {
 
     pub fn patch_chunks(&mut self, meshes: &BorderMeshes, draws: &[Vec<u32>], chunks: &[usize], class: impl Fn(usize) -> Option<BorderClass>) {
         let Some(mesh) = meshes.meshes.get(BorderClass::Province.bucket()) else { return };
-        for (at, target) in BorderClass::ALL.iter().enumerate() {
-            if !matches!(target, BorderClass::Province | BorderClass::State | BorderClass::Country) {
-                continue;
+        let targets = [BorderClass::Province, BorderClass::State, BorderClass::Country];
+        let mut fines: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut coarses: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for &chunk in chunks {
+            for i in 0..3 {
+                fines[i].clear();
+                coarses[i].clear();
             }
-            let runs = &mut self.runs[at];
-            for &chunk in chunks {
-                let (mut fine, mut coarse) = (Vec::new(), Vec::new());
-                for &at in draws.get(chunk).map_or(&[][..], Vec::as_slice) {
-                    if class(at as usize) == Some(*target) {
-                        draw_indices(&mesh.draws[at as usize], &mut fine, &mut coarse);
+            for &draw_idx in draws.get(chunk).map_or(&[][..], Vec::as_slice) {
+                let slot = match class(draw_idx as usize) {
+                    Some(BorderClass::Province) => 0,
+                    Some(BorderClass::State) => 1,
+                    Some(BorderClass::Country) => 2,
+                    _ => continue,
+                };
+                draw_indices(&mesh.draws[draw_idx as usize], &mut fines[slot], &mut coarses[slot]);
+            }
+            for (slot, target) in targets.iter().enumerate() {
+                let runs = &mut self.runs[target.bucket()];
+                let fine_len = fines[slot].len() as u32;
+                let total_len = fines[slot].len() + coarses[slot].len();
+                let pos = runs.binary_search_by_key(&chunk, |run| run.chunk);
+                if fines[slot].is_empty() {
+                    if let Ok(idx) = pos {
+                        runs.remove(idx);
                     }
+                    continue;
                 }
-                runs.retain(|run| run.chunk != chunk);
-                if !fine.is_empty() {
-                    let place = runs.partition_point(|run| run.chunk < chunk);
-                    let (fine, indices) = joined(fine, coarse);
-                    runs.insert(place, PlannedRun { source: BorderClass::Province.bucket(), chunk, fine, indices });
+                if let Ok(idx) = pos {
+                    let existing = &runs[idx];
+                    if existing.fine == fine_len
+                        && existing.indices.len() == total_len
+                        && existing.indices[..fines[slot].len()] == fines[slot][..]
+                        && existing.indices[fines[slot].len()..] == coarses[slot][..]
+                    {
+                        continue;
+                    }
+                    let mut combined = Vec::with_capacity(total_len);
+                    combined.extend_from_slice(&fines[slot]);
+                    combined.extend_from_slice(&coarses[slot]);
+                    runs[idx] = PlannedRun {
+                        source: BorderClass::Province.bucket(),
+                        chunk,
+                        fine: fine_len,
+                        indices: Arc::from(combined),
+                    };
+                } else if let Err(place) = pos {
+                    let mut combined = Vec::with_capacity(total_len);
+                    combined.extend_from_slice(&fines[slot]);
+                    combined.extend_from_slice(&coarses[slot]);
+                    runs.insert(
+                        place,
+                        PlannedRun {
+                            source: BorderClass::Province.bucket(),
+                            chunk,
+                            fine: fine_len,
+                            indices: Arc::from(combined),
+                        },
+                    );
                 }
             }
         }
