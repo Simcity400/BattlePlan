@@ -69,7 +69,8 @@ fn span_text(first: &Run, last: &Run) -> String {
     let until = last.end.map(|_| ended(last).printed().0).unwrap_or_default();
     match (from.is_empty(), until.is_empty(), last.end.is_some()) {
         (false, true, false) => format!("Since {from}"),
-        (false, false, _) => format!("{from} – {until}"),
+        (false, true, true) => format!("From {from}"),
+        (false, false, _) => format!("{from} \u{2013} {until}"),
         (true, false, _) => format!("Until {until}"),
         _ => String::new(),
     }

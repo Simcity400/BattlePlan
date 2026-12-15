@@ -544,7 +544,9 @@ impl CellFacts<'_> {
                         Some(both) => rows.push(tone(TipRow::new(f.value.label.to_string(), both))),
                         None => {
                             rows.extend(row(&f.value).map(tone));
-                            rows.extend(row(of).map(under));
+                            if !f.value.text().look.is_missing() {
+                                rows.extend(row(of).map(under));
+                            }
                         }
                     },
                     None => rows.extend(row(&f.value).map(tone)),

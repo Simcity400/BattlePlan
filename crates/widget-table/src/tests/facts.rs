@@ -290,8 +290,8 @@ fn a_card_reads_a_note_and_a_whole_in_plain_words_and_leaves_out_columns_never_r
     let note = tip.rows.iter().find(|r| r.value == TipValue::Figure(planes.to_owned())).expect("the cut note is listed");
     assert!(note.label.is_empty() && note.indent, "a note continues its name's line: {said}");
     assert!(has_row(&tip, |r| r.label == "Manpower" && r.value == TipValue::Figure("34,719 of 40,644".to_owned())), "a part and its whole read as one line: {said}");
-    assert!(has_row(&tip, |r| r.label == "Operatives" && matches!(r.value, TipValue::NotRecorded(_))), "a missing part keeps its own line: {said}");
-    assert!(has_row(&tip, |r| r.label.is_empty() && r.indent && r.value == TipValue::Figure("of 6".to_owned())), "and its whole continues it: {said}");
+    assert!(!tip.lines().iter().any(|r| r.label == "Operatives"), "a missing part leaves the card: {said}");
+    assert!(!tip.lines().iter().any(|r| r.value == TipValue::Figure("of 6".to_owned())), "and its whole is never left on a line of its own: {said}");
     assert!(!has_row(&tip, |r| r.label == "Cost"), "a column no row recorded is left to the foot: {said}");
     assert!(!has_row(&tip, |r| r.value.printed().0.contains("No deliveries yet")), "a part that does not apply never says the view's word: {said}");
     assert!(has_row(&tip, |r| r.label == "Paid" && r.value == TipValue::Figure("12+ of 40".to_owned())), "a lower-bound part keeps its plus and its whole on its line: {said}");
