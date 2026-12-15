@@ -211,6 +211,7 @@ fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             overrides.insert(text.path.clone(), tip);
         }
         plan.sub_windows.push(ComposedSubWindow {
+            views: Default::default(),
             before_part: holder.before,
             parts: holder.place(place, &layout),
             regions: holder.place_regions(place, &layout.regions),

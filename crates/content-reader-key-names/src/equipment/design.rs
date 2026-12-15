@@ -484,6 +484,24 @@ pub struct StatContribution {
     pub multiplier: i64,
 }
 
+const ORGANISATION_ADDITIVE: std::ops::RangeInclusive<usize> = 0x25..=0x27;
+const AIR_DEFENCE_STAT: usize = 0x2f;
+const AGILITY_STAT: usize = 0x31;
+const MAXIMUM_SPEED_STAT: usize = 0x3e;
+const WEIGHT_STAT: usize = 0x43;
+const THRUST_STAT: usize = 0x44;
+
+pub struct DesignParts<'a> {
+    pub equipment: &'a super::Equipment,
+    pub bonuses: &'a [(usize, i64)],
+    pub organisation: &'a [(usize, i64)],
+    pub upgrades: &'a [(&'a StatGroup, u8)],
+    pub modules: &'a [&'a StatGroup],
+    pub plane: bool,
+    pub thrust_agility: Option<i64>,
+    pub committed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatComponents {
     pub values: [StatContribution; STAT_COUNT],
@@ -637,6 +655,36 @@ impl StatComponents {
         let mut combined = self.clone();
         combined.apply_reliability_scaling(equipment)?;
         Ok(combined.finish())
+    }
+    pub fn compose(parts: &DesignParts<'_>) -> Result<[i64; STAT_COUNT], &'static str> {
+        let mut components = Self::base(&parts.equipment.stats);
+        for &(index, value) in parts.bonuses {
+            components.applied(false, index, value)?;
+        }
+        for &(index, value) in parts.organisation {
+            components.applied(ORGANISATION_ADDITIVE.contains(&index), index, value)?;
+        }
+        for &(group, level) in parts.upgrades {
+            components.apply(group, i64::from(level).wrapping_mul(100_000))?;
+        }
+        for group in parts.modules {
+            components.apply_module(group, parts.equipment)?;
+        }
+        let mut stats = components.finish_for(parts.equipment)?;
+        if let Some(factor) = parts.thrust_agility {
+            let surplus = stats[THRUST_STAT].wrapping_sub(stats[WEIGHT_STAT]);
+            if surplus > 0 {
+                stats[AGILITY_STAT] = stats[AGILITY_STAT].wrapping_add(surplus.wrapping_mul(factor) / 100_000);
+            }
+        }
+        if parts.plane {
+            for index in [AIR_DEFENCE_STAT, AGILITY_STAT] {
+                stats[index] = stats[index].max(100_000);
+            }
+        }
+        stats[MAXIMUM_SPEED_STAT] = stats[MAXIMUM_SPEED_STAT].max(0);
+        stats[RELIABILITY_STAT] = if parts.committed { stats[RELIABILITY_STAT].clamp(0, 100_000) } else { stats[RELIABILITY_STAT].max(0) };
+        Ok(stats)
     }
     pub fn finish(&self) -> [i64; STAT_COUNT] {
         std::array::from_fn(|index| {

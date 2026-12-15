@@ -2080,6 +2080,7 @@ fn compose_funds_progressbar(
         overrides.insert(bar.path.clone(), tooltip);
     }
     plan.sub_windows.push(ComposedSubWindow {
+        views: Default::default(),
         before_part: holder.before,
         parts: holder.place(pos, &pb_layout),
         regions: holder.place_regions(pos, &pb_layout.regions),
@@ -2196,6 +2197,7 @@ impl<'a> BonusRows<'a> {
                 overrides.insert(template.path.clone(), tip);
             }
             plan.sub_windows.push(ComposedSubWindow {
+                views: Default::default(),
                 before_part: holder.before,
                 parts: holder.place(place, &layout),
                 regions: holder.place_regions(place, &layout.regions),
@@ -2387,6 +2389,7 @@ fn push_line_segment(
         set_frame_by_name(instance, ctx.icon_tpl, "icon", frame);
     })?;
     plan.sub_windows.push(ComposedSubWindow {
+        views: Default::default(),
         before_part: ctx.holder.before,
         parts: ctx.holder.place(pos, &layout),
         regions: Vec::new(),
@@ -2932,6 +2935,7 @@ fn compose_trait_tree(
     }
 
     plan.sub_windows.push(ComposedSubWindow {
+        views: Default::default(),
         before_part: tree_before,
         parts: tree_parts,
         regions: tree_regions,
@@ -2989,6 +2993,7 @@ fn compose_trait_tree(
                 plan.text(&format!("mio_header:{idx}"), "Tree header", Ok(label));
             }
             plan.sub_windows.push(ComposedSubWindow {
+                views: Default::default(),
                 before_part: tree_before,
                 parts,
                 regions: Vec::new(),
@@ -3279,6 +3284,7 @@ fn compose_trait_tree(
         }
 
         plan.sub_windows.push(ComposedSubWindow {
+            views: Default::default(),
             before_part: tree_before,
             parts: traits_box.place(px, &trait_layout),
             regions: traits_box.place_regions(px, &trait_layout.regions),
@@ -3315,6 +3321,7 @@ fn compose_trait_tree(
                     set_sprite_by_name(instance, icon_tpl, "icon", badge_sprite);
                 })?;
                 plan.sub_windows.push(ComposedSubWindow {
+                    views: Default::default(),
                     before_part: tree_before,
                     parts: traits_box.place([start_x + b_idx as i32 * 22, badge_y], &b_layout),
                     regions: Vec::new(),
@@ -3454,6 +3461,7 @@ fn compose_history_list(
                 GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![reason.clone()] },
             );
             plan.sub_windows.push(ComposedSubWindow {
+                views: Default::default(),
                 before_part: holder.before,
                 parts: holder.place(place, &layout),
                 regions: holder.place_regions(place, &layout.regions),
@@ -3597,6 +3605,7 @@ fn compose_history_list(
                     overrides.insert(item_tpl.path.clone(), tooltip);
                 }
                 plan.sub_windows.push(ComposedSubWindow {
+                    views: Default::default(),
                     before_part: holder.before,
                     parts: holder.place(place, &layout),
                     regions: holder.place_regions(place, &layout.regions),
@@ -3760,6 +3769,7 @@ fn compose_policy_list(
                 return Ok(());
             };
             plan.sub_windows.push(ComposedSubWindow {
+                views: Default::default(),
                 before_part: holder.before,
                 parts: holder.place(place, &layout),
                 regions: holder.place_regions(place, &layout.regions),
@@ -3848,6 +3858,7 @@ fn compose_policy_list(
                         );
                     }
                     plan.sub_windows.push(ComposedSubWindow {
+                        views: Default::default(),
                         before_part: holder.before,
                         parts: holder.place(place, &layout),
                         regions: holder.place_regions(place, &layout.regions),
@@ -3969,6 +3980,7 @@ fn compose_policy_list(
                     );
                 }
                 plan.sub_windows.push(ComposedSubWindow {
+                    views: Default::default(),
                     before_part: holder.before,
                     parts: holder.place(place, &layout),
                     regions: holder.place_regions(place, &layout.regions),

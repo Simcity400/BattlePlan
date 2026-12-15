@@ -29,7 +29,7 @@ pub struct Spec {
 }
 
 pub fn keeps_its_hour(endpoint: &str) -> bool {
-    [battle::LAND, battle::NAVAL, battle::SINKING, game::EVENT, game::DIVISION].contains(&endpoint)
+    [battle::LAND, battle::NAVAL, battle::SINKING, game::EVENT, game::DIVISION, game::DESIGNER].contains(&endpoint)
 }
 
 pub const SPECS: &[Spec] = &[battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, reader::SPEC, drill::SPEC];

@@ -9,7 +9,7 @@ pub use families::{CategoryFamilies, ModularDesigner, category_families, modular
 pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleValidity};
 mod groups;
 pub use design::{
-    Amount, ModuleConversion, ModuleDesign, ModuleXpRules, ResourcePool, StatComponents,
+    Amount, DesignParts, ModuleConversion, ModuleDesign, ModuleXpRules, ResourcePool, StatComponents,
     StatContribution, StatGroup, StatValue, UpgradeCurrency, UpgradeDesign, UpgradeXpRules,
     module_save_xp,
 };

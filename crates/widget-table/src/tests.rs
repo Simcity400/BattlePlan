@@ -1053,7 +1053,7 @@ fn hit_testing_returns_the_cell_and_the_header_under_the_point() {
 }
 
 #[test]
-fn the_eye_opens_details_and_the_plus_compares_on_a_row_that_also_opens_its_children() {
+fn a_rows_click_opens_its_details_its_chevron_its_children_and_its_plus_compares() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut t = TableBuilder::new(1);
@@ -1077,12 +1077,18 @@ fn the_eye_opens_details_and_the_plus_compares_on_a_row_that_also_opens_its_chil
         let (s, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: hit(), button: Button::Primary }, &cx);
         (s, intents)
     };
-    let eye = p.view.expect("the row offers its details");
-    let tip = tooltip(&m, &d.layout, &TableTarget::View(RowKey::from("a"))).expect("the eye names where it leads");
-    assert_eq!(tip.title, "Division Designer", "by the detail's own name, which the card's click line follows with Open Details");
-    let (s, intents) = click(eye);
-    assert_eq!(intents, vec![Intent::OpenDetail(widget_core::family::Open::new("template", "a"))], "the eye opens the details, never the children");
+    let area = |target: TableTarget| p.areas.iter().find(|(t, _)| *t == target).map(|(_, r)| *r);
+    let band = area(TableTarget::Row(RowKey::from("a"))).expect("the row is a target");
+    let (s, intents) = click(Rect::new(band.x1 - 12.0, band.y0, band.x1 - 4.0, band.y1));
+    assert_eq!(intents, vec![Intent::OpenDetail(widget_core::family::Open::new("template", "a"))], "a click on the row opens its details, never its children");
     assert!(s.open.is_empty(), "and leaves the children as they were");
+    let toggle = |input: fn(Point, Option<widget_core::Hit<TableTarget>>) -> Input<TableTarget>, s: &TableState| {
+        let hit = Some(widget_core::Hit { target: TableTarget::Toggle(RowKey::from("a")), rect: Rect::default(), local: Point::default() });
+        TableFamily::reduce(&m, &d.layout, s, &input(Point::new(1.0, 1.0), hit), &cx)
+    };
+    let (s, _) = toggle(|at, over| Input::Press { at, over, button: Button::Primary }, &state);
+    let (s, intents) = toggle(|at, over| Input::Release { at, over, button: Button::Primary }, &s);
+    assert!(intents.is_empty() && !s.open.is_empty(), "the chevron opens or closes the children and opens nothing else");
     let (rect, _) = p.collect.expect("the row offers to compare");
     let (s, intents) = click(rect);
     assert_eq!(intents, vec![Intent::Collect { into: "compare".into(), option: "templates".into(), key: "a".into() }], "the plus adds the row to the comparison, never opens the designer");
@@ -2681,19 +2687,19 @@ fn a_rows_buttons_show_on_hover_in_room_kept_at_rest_and_a_row_whose_click_acts_
         assert_eq!(words(&at_rest), words(&hot), "log {log}: the name keeps its place and words when the row is hovered");
         let icons = |d: &Drawn, key: &str| placed_row(d, key).all_marks().filter_map(|(_, m)| if let Mark::Icon { rect, .. } = m { Some(rect.x0) } else { None }).collect::<Vec<_>>();
         assert!(icons(&at_rest, "a").is_empty(), "log {log}: a row's buttons wait for hover or focus");
-        assert_eq!(icons(&hot, "a").len(), 2, "log {log}: and both show then");
+        assert_eq!(icons(&hot, "a").len(), 1, "log {log}: and its compare button shows then");
         assert!(icons(&hot, "a").iter().all(|&x| words(&hot).iter().all(|(x0, _)| *x0 < x)), "log {log}: after the name, in room the name kept at rest");
         let cued = |d: &Drawn, key: &str| texts(placed_row(d, key)).iter().any(|t| t == widget_core::paint::DRILL_CUE);
         assert_eq!((cued(&at_rest, "a"), cued(&at_rest, "b"), cued(&at_rest, "c")), (true, false, true), "log {log}: a row whose click opens its details shows the cue at rest, and one whose click does nothing shows none");
         let mut over_c = TableState::default();
         over_c.list.hover = Some(TableTarget::Row(RowKey::from("c")));
-        assert!(icons(&draw(&kit, &m, None, &over_c, body(480.0, 200.0)), "c").is_empty(), "log {log}: a row with one action needs no eye: its click opens the details");
+        assert!(icons(&draw(&kit, &m, None, &over_c, body(480.0, 200.0)), "c").is_empty(), "log {log}: a row's click opens its details, with no button for it");
         assert!(!placed_row(&at_rest, "b").all_marks().any(|(_, m)| matches!(m, Mark::Icon { .. })), "log {log}: a row without actions draws none");
     }
 }
 
 #[test]
-fn a_rows_cue_sits_in_its_name_columns_action_room_and_costs_no_more_than_the_eye_it_replaced() {
+fn a_rows_cue_sits_in_its_name_columns_action_room_and_costs_no_more_than_a_button() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut t = TableBuilder::new(1);
@@ -2705,10 +2711,10 @@ fn a_rows_cue_sits_in_its_name_columns_action_room_and_costs_no_more_than_the_ey
     t.row("plain").who(who, Who::named("Cavalry")).value(n, known(0));
     let m = t.build().unwrap().into_model();
     let room = |key: &str| crate::layout::actions_width(&m, m.rows.position(&RowKey::from(key)).unwrap(), &cx);
-    let (eye, gap, cue) = (crate::layout::view_width(&cx), kit.styles.table.action_gap, widget_core::paint::drill_cue_width(&cx));
-    assert_eq!(room("both"), eye + gap + eye, "a row with two buttons keeps their room, and its cue rests inside it");
-    assert!(room("opens") == cue && cue < eye, "a row whose click is its only action keeps only the cue's room, less than the eye it replaced: {cue} against {eye}");
-    assert_eq!((room("compares"), room("plain")), (eye, 0.0));
+    let (button, cue) = (crate::layout::action_width(&cx), widget_core::paint::drill_cue_width(&cx));
+    assert_eq!(room("both"), button.max(cue), "a row that opens and compares keeps its compare button's room, and its cue rests inside it");
+    assert!(room("opens") == cue && cue < button, "a row whose click is its only action keeps only the cue's room, less than a button: {cue} against {button}");
+    assert_eq!((room("compares"), room("plain")), (button, 0.0));
     let d = draw(&kit, &m, None, &TableState::default(), body(480.0, 220.0));
     assert!((d.layout.fit.room - d.layout.panes[0].width).abs() < 0.5, "with a name column to hold it, the row end keeps no room for the cue");
     let cued = |key: &str| texts(placed_row(&d, key)).iter().any(|t| t == widget_core::paint::DRILL_CUE);
@@ -2813,7 +2819,7 @@ fn at_compact_width_a_row_s_buttons_take_no_room_at_rest_and_cover_no_name_on_ho
     let battle = t.text("b", "Battle").keep().id();
     let result = t.status("r", "Result").keep().id();
     for (k, (key, name, word)) in [("a", "17th Battle of Cataluña", "Won"), ("b", "16th Battle of Aragón", "Lost")].into_iter().enumerate() {
-        t.row(key).date(date, known(60_759_360 - k as i64 * 24)).label(battle, name).status(result, Status { word: TextValue::Known(Text::new(word).unwrap()), mark: StatusMark::Won, tone: Tone::Positive }).detail("battle", "Land Battle", key).branch();
+        t.row(key).date(date, known(60_759_360 - k as i64 * 24)).label(battle, name).status(result, Status { word: TextValue::Known(Text::new(word).unwrap()), mark: StatusMark::Won, tone: Tone::Positive }).detail("battle", "Land Battle", key).collect("compare", "battles").branch();
         t.row(&format!("{key}/0")).parent(key).date(date, known(60_759_400)).label(battle, "Reinforced").status(result, Status { word: TextValue::Known(Text::new("Changed").unwrap()), mark: StatusMark::Dot, tone: Tone::Plain });
     }
     let m = t.build().unwrap().into_model();
@@ -2821,9 +2827,9 @@ fn at_compact_width_a_row_s_buttons_take_no_room_at_rest_and_cover_no_name_on_ho
     hovered.list.hover = Some(TableTarget::Row(RowKey::from("a")));
     let compact = draw(&kit, &m, None, &hovered, body(300.0, 200.0));
     assert!(compact.layout.fit.buttons_over, "below the compact width the buttons keep no room at rest: {} {:?}", kit.styles.frame.compact_width, compact.layout.fit.cols.iter().map(|c| (c.column, c.width)).collect::<Vec<_>>());
-    let eye = placed_row(&compact, "a").view.expect("the hovered row shows its eye");
+    let (button, _) = placed_row(&compact, "a").collect.expect("the hovered row shows its compare button");
     let name_end = marks_of(placed_row(&compact, "a"), battle.index()).into_iter().filter_map(|m| if let Mark::Text { origin, text, .. } = m { Some(origin.x + text.width) } else { None }).fold(0.0, f32::max);
-    assert!(name_end <= eye.x0 + 0.5, "on hover the name ends before the eye, which covers no word of it: {name_end} against {eye:?}");
+    assert!(name_end <= button.x0 + 0.5, "on hover the name ends before the button, which covers no word of it: {name_end} against {button:?}");
     assert!(!draw(&kit, &m, None, &hovered, body(600.0, 200.0)).layout.fit.buttons_over, "from the compact width up the buttons keep their room");
 }
 

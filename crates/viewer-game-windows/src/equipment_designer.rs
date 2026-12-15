@@ -2860,6 +2860,7 @@ fn compose_sub_windows(
                     configure_blueprint(bp_root, instance, &data.fitted_modules);
                 })?;
                 plan.sub_windows.push(ComposedSubWindow {
+                    views: Default::default(),
                     before_part: holder.before,
                     parts: holder.place([0, 0], &bp_layout),
                     regions: Vec::new(),
@@ -2968,6 +2969,7 @@ fn compose_sub_windows(
             );
         })?;
         plan.sub_windows.push(ComposedSubWindow {
+            views: Default::default(),
             before_part: holder.before,
             parts: holder.place([0, 0], &sub_layout),
             regions: holder.place_regions([0, 0], &sub_layout.regions),
@@ -3054,6 +3056,7 @@ fn compose_unknown_auto_upgrade(
             .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),
         ] };
     plan.sub_windows.push(ComposedSubWindow {
+        views: Default::default(),
         before_part: root_holder.before,
         parts: root_holder.place(pos, &na_layout),
         regions: Vec::new(),
@@ -3317,6 +3320,7 @@ fn compose_module_slots(
             overrides.insert(button.path.clone(), tooltip);
         }
         plan.sub_windows.push(ComposedSubWindow {
+            views: Default::default(),
             before_part: holder.before,
             parts: holder.place(position, &slot_layout),
             regions: holder.place_regions(position, &slot_layout.regions),
@@ -3649,6 +3653,7 @@ fn compose_stat_grid(
         overrides.insert(label_el.path.clone(), tooltip.clone());
         overrides.insert(val_el.path.clone(), tooltip);
         plan.sub_windows.push(ComposedSubWindow {
+            views: Default::default(),
             before_part: holder.before,
             parts: holder.place(place, &row_layout),
             regions: placed_regions,

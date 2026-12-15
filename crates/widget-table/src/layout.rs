@@ -26,7 +26,6 @@ pub enum TableTarget {
     Cell(RowKey, Arc<str>),
     Toggle(RowKey),
     Collect(RowKey),
-    View(RowKey),
     Head(Arc<str>),
     HeadTool(Arc<str>, HeadTool),
     Edge(Arc<str>),
@@ -47,13 +46,13 @@ impl TableTarget {
 
     pub fn row(&self) -> Option<&RowKey> {
         match self {
-            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) | TableTarget::View(k) => Some(k),
+            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) => Some(k),
             _ => None,
         }
     }
 
     pub fn is_action(&self) -> bool {
-        matches!(self, TableTarget::Collect(_) | TableTarget::View(_))
+        matches!(self, TableTarget::Collect(_))
     }
 
     pub fn column(&self) -> Option<&Arc<str>> {
@@ -286,7 +285,6 @@ pub struct Placed {
     pub cx: Option<RowCx>,
     pub stamp: Stamp,
     pub selected: Option<Rect>,
-    pub view: Option<Rect>,
     pub collect: Option<(Rect, bool)>,
     pub said: widget_core::tooltip::Seen,
 }
@@ -690,7 +688,7 @@ impl Rows<TableTarget> for TableRows<'_> {
             TableTarget::Fresh => return l.fresh.is_some().then_some(0),
             TableTarget::Columns => return l.more.is_some().then_some(0),
             TableTarget::Cell(_, c) if !l.fit.cols.iter().any(|col| l.head_keys.get(col.column) == Some(c)) => return None,
-            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) | TableTarget::View(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
+            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
             TableTarget::Group { pane, group } => l.special(&LineId::Group { pane: *pane, group: group.clone() })?,
             TableTarget::Gap { pane, first } => l.special(&LineId::Gap { pane: *pane, first: *first })?,
         };
@@ -1469,21 +1467,12 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
 
 pub const FRESH: &str = "New Events";
 
-pub fn opens_label(detail: &crate::model::Detail) -> String {
-    format!("Open {}", detail.name)
-}
-
 pub fn opens(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
     model.rows.info(row).detail.as_ref().is_some_and(|d| cx.offers(&d.detail))
 }
 
 pub fn row_acts(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
-    opens(model, row, cx) && !model.rows.info(row).branch
-}
-
-fn eyed(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
-    let info = model.rows.info(row);
-    opens(model, row, cx) && (info.branch || info.collect.is_some())
+    opens(model, row, cx)
 }
 
 fn any_acts(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> bool {
@@ -1495,7 +1484,7 @@ pub(crate) fn cue_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 
     if !slotted && any_acts(model, rows, cx) { widget_core::paint::drill_cue_width(cx) } else { 0.0 }
 }
 
-pub fn view_width(cx: &Ctx<'_>) -> f32 {
+pub fn action_width(cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     st.glyph_size + st.cell_pad_x + st.cell_pad_x
 }
@@ -1585,9 +1574,7 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
 }
 
 pub fn actions_width(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.table;
-    let count = usize::from(eyed(model, row, cx)) + usize::from(model.rows.info(row).collect.is_some());
-    let buttons = if count == 0 { 0.0 } else { view_width(cx) * count as f32 + st.action_gap * (count - 1) as f32 };
+    let buttons = if model.rows.info(row).collect.is_some() { action_width(cx) } else { 0.0 };
     if row_acts(model, row, cx) { buttons.max(widget_core::paint::drill_cue_width(cx)) } else { buttons }
 }
 
@@ -1618,38 +1605,26 @@ fn actions_end(g: &Step<'_, '_>, x0: f32) -> Option<(f32, bool)> {
     Some((x0 + c.inner(st.cell_pad_x).1 + st.cell_pad_x - shift, c.pinned))
 }
 
-fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Option<bool>), (hot, pointed): (bool, Option<&TableTarget>), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> (Option<Rect>, Option<Rect>) {
+fn collect_marks(key: &RowKey, end: f32, height: f32, collect: bool, (hot, pointed): (bool, Option<&TableTarget>), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> Rect {
     let st = &cx.styles.table;
-    let w = view_width(cx);
+    let w = action_width(cx);
     let s = st.glyph_size;
-    let count = usize::from(view) + usize::from(collect.is_some());
-    let span = w * count as f32 + st.action_gap * count.saturating_sub(1) as f32;
-    let quiet = cx.ink(if hot { st.primary_ink } else { st.tertiary_ink });
-    let x0 = end - span;
-    let mut x = x0;
-    let mut button = |icon: widget_core::icons::Icon, ink: Color, target: TableTarget, shown: bool, marks: &mut Vec<(u16, Mark)>| {
-        let room = Rect::new(x, 0.0, x + w, height);
-        let glyph = Rect::from_size((room.x0 + f32::midpoint(w, -s)).round(), f32::midpoint(height, -s).round(), s, s);
-        if shown {
-            let ink = if pointed == Some(&target) {
-                let plate = st.action_height.min(height);
-                marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::from_size(room.x0, f32::midpoint(height, -plate).round(), w, plate)), colour: cx.ink(st.control_hover_band), radius: cx.radius(scene_style::RadiusRole::Control), is_bar: false }));
-                cx.ink(st.primary_ink)
-            } else {
-                ink
-            };
-            marks.push((ROW, Mark::Icon { rect: glyph, icon, ink }));
-        }
-        areas.push((target, room));
-        x += w + st.action_gap;
-        room
-    };
-    let collect_rect = collect.map(|on| {
-        let (icon, ink) = if on { (widget_core::icons::Icon::Check, cx.ink(st.accent_ink)) } else { (widget_core::icons::Icon::Plus, quiet) };
-        button(icon, ink, TableTarget::Collect(key.clone()), hot || on, marks)
-    });
-    let view_rect = view.then(|| button(widget_core::icons::Icon::Eye, quiet, TableTarget::View(key.clone()), hot, marks));
-    (view_rect, collect_rect)
+    let target = TableTarget::Collect(key.clone());
+    let room = Rect::new(end - w, 0.0, end, height);
+    let glyph = Rect::from_size((room.x0 + f32::midpoint(w, -s)).round(), f32::midpoint(height, -s).round(), s, s);
+    if hot || collect {
+        let (icon, ink) = if collect { (widget_core::icons::Icon::Check, cx.ink(st.accent_ink)) } else { (widget_core::icons::Icon::Plus, cx.ink(if hot { st.primary_ink } else { st.tertiary_ink })) };
+        let ink = if pointed == Some(&target) {
+            let plate = st.action_height.min(height);
+            marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::from_size(room.x0, f32::midpoint(height, -plate).round(), w, plate)), colour: cx.ink(st.control_hover_band), radius: cx.radius(scene_style::RadiusRole::Control), is_bar: false }));
+            cx.ink(st.primary_ink)
+        } else {
+            ink
+        };
+        marks.push((ROW, Mark::Icon { rect: glyph, icon, ink }));
+    }
+    areas.push((target, room));
+    room
 }
 
 fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &[Arc<str>], p: &mut Placed) {
@@ -1671,18 +1646,6 @@ fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &[Arc<str>], p: &mu
     let k = if fits(listed.len()) { listed.len() } else { (0..listed.len()).collect::<Vec<_>>().partition_point(|&k| fits(k)).saturating_sub(1) };
     let text = cx.fit_entire(&said(k), st.missing_font, room).unwrap_or_else(|| cx.fit_whole(widget_core::missing::BLANK_VALUE, st.missing_font, room));
     p.scrolled.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
-}
-
-pub(crate) fn view_marks(key: &RowKey, x1: f32, band: (f32, f32), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> Rect {
-    let st = &cx.styles.table;
-    let (top, height) = band;
-    let s = st.glyph_size;
-    let room = Rect::new(x1 - view_width(cx), top, x1, top + height);
-    marks.push((ROW, Mark::Band { rect: room, role: st.hover_band }));
-    let icon = Rect::from_size((x1 - st.cell_pad_x - s).round(), (top + f32::midpoint(height, -s)).round(), s, s);
-    marks.push((ROW, Mark::Icon { rect: icon, icon: widget_core::icons::Icon::Eye, ink: cx.ink(st.secondary_ink) }));
-    areas.push((TableTarget::View(key.clone()), room));
-    room
 }
 
 pub const ROW: u16 = u16::MAX;
@@ -1769,7 +1732,6 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         cx: None,
         stamp: Stamp::fresh(),
         selected: None,
-        view: None,
         collect: None,
         said: widget_core::tooltip::Seen::new(),
     };
@@ -1903,7 +1865,6 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
             crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, pane.x, pane.width, g.scroll_y - p.top, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
-            p.view = p.areas.iter().find_map(|(t, r)| matches!(t, TableTarget::View(_)).then_some(*r));
         }
         LineKind::Group(_) => {}
     }
@@ -2064,27 +2025,20 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     }
     let hot = r.hovered || r.focused;
     let collect = info.collect.as_ref().map(|c| cx.collects(&c.into, &c.option, l.key.as_str()));
-    let view = eyed(model, row, cx);
     let cue = row_acts(model, row, cx).then(|| widget_core::paint::drill_cue(cx));
-    let buttons = view || collect.is_some();
+    let buttons = collect.is_some();
     let cue_at = |end: f32, text: &ShapedText| Point::new((end - cx.space(scene_style::SpaceRole::Xs) - text.width).round(), baseline(0.0, height, text));
     match actions_end(g, x0) {
         Some((end, pinned)) if buttons || cue.is_some() => {
             let own = if pinned { &mut p.marks } else { &mut p.scrolled };
-            if buttons {
-                let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), (hot, r.pointed.as_ref()), cx, own, &mut p.areas);
-                p.view = view_rect;
-                p.collect = collect_rect.zip(collect);
+            if let Some(on) = collect {
+                p.collect = Some((collect_marks(&l.key, end, height, on, (hot, r.pointed.as_ref()), cx, own, &mut p.areas), on));
             }
             if let Some((text, ink)) = cue.filter(|_| !(hot && buttons)) {
                 own.push((ROW, Mark::Text { origin: cue_at(end, &text), text, ink }));
             }
         }
         _ => {
-            let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
-            if view && hot {
-                p.view = Some(view_marks(&l.key, x1 - cue_w, (0.0, height), cx, &mut p.marks, &mut p.areas));
-            }
             if let Some((text, ink)) = cue {
                 p.marks.push((ROW, Mark::Text { origin: cue_at(x1, &text), text, ink }));
             }

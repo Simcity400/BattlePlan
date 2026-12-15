@@ -1022,6 +1022,7 @@ pub struct ComposedSubWindow {
     pub path_prefix: String,
     pub close_paths: Vec<String>,
     pub tooltip_overrides: BTreeMap<String, GameWindowTooltip>,
+    pub views: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -1192,6 +1193,7 @@ impl ComposedPlan {
                 });
             }
             self.scrollbars.push(ComposedSubWindow {
+                views: Default::default(),
                 before_part: holder.before,
                 parts: holder.place_scrollbar(rows),
                 regions: Vec::new(),
@@ -2986,7 +2988,7 @@ impl Service {
                     extent_origin,
                     &assets,
                     cached.localisation.as_ref(),
-                    &RegionActions { close_paths: &sub_close, tooltips: &sub.tooltip_overrides, views: &BTreeMap::new() },
+                    &RegionActions { close_paths: &sub_close, tooltips: &sub.tooltip_overrides, views: &sub.views },
                 );
                 if !sub.path_prefix.is_empty() {
                     for region in &mut sub_regions {
