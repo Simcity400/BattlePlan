@@ -2,7 +2,7 @@
 mod turn_profile;
 
 pub fn name_shared_pool() {
-    let threads = usable_processors().saturating_sub(1).clamp(1, 4);
+    let threads = usable_processors().saturating_sub(1).clamp(1, 12);
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .thread_name(|at| format!("shared rayon {at}"))

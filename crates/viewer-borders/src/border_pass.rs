@@ -611,16 +611,12 @@ impl ClassPlan {
         chunks
     }
 
-    pub fn patch_chunks(&mut self, meshes: &BorderMeshes, draws: &[Vec<u32>], chunks: &[usize], class: impl Fn(usize) -> Option<BorderClass>) {
+    pub fn patch_chunks(&mut self, meshes: &BorderMeshes, draws: &[Vec<u32>], chunks: &[usize], class: impl Fn(usize) -> Option<BorderClass> + Sync) {
         let Some(mesh) = meshes.meshes.get(BorderClass::Province.bucket()) else { return };
         let targets = [BorderClass::Province, BorderClass::State, BorderClass::Country];
-        let mut fines: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-        let mut coarses: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-        for &chunk in chunks {
-            for i in 0..3 {
-                fines[i].clear();
-                coarses[i].clear();
-            }
+        let build_chunk = |chunk: usize| -> (usize, [Vec<u16>; 3], [Vec<u16>; 3]) {
+            let mut fines: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            let mut coarses: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
             for &draw_idx in draws.get(chunk).map_or(&[][..], Vec::as_slice) {
                 let slot = match class(draw_idx as usize) {
                     Some(BorderClass::Province) => 0,
@@ -630,6 +626,14 @@ impl ClassPlan {
                 };
                 draw_indices(&mesh.draws[draw_idx as usize], &mut fines[slot], &mut coarses[slot]);
             }
+            (chunk, fines, coarses)
+        };
+        let built: Vec<(usize, [Vec<u16>; 3], [Vec<u16>; 3])> = if chunks.len() >= 4 {
+            content_reader_layers::parallel::map(chunks, |&chunk| build_chunk(chunk))
+        } else {
+            chunks.iter().map(|&chunk| build_chunk(chunk)).collect()
+        };
+        for (chunk, fines, coarses) in built {
             for (slot, target) in targets.iter().enumerate() {
                 let runs = &mut self.runs[target.bucket()];
                 let fine_len = fines[slot].len() as u32;

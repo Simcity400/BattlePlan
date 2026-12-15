@@ -687,8 +687,21 @@ impl Rails {
         });
         self.strips = dirty;
         let n_provs = provinces.len();
-        for province in provinces {
-            self.settle_strip(province)?;
+        if n_provs >= 64 {
+            let content = &self.content;
+            let network = &self.network;
+            let built: Vec<io::Result<(u32, Option<viewer_rail::railways::RailRun>)>> =
+                viewer_runtime::parallel::map(&provinces, |&province| {
+                    content.run(network, province).map(|run| (province, run))
+                });
+            for item in built {
+                let (province, run) = item?;
+                self.apply_strip(province, run);
+            }
+        } else {
+            for province in provinces {
+                self.settle_strip(province)?;
+            }
         }
         let st3 = prof_s.then(Instant::now);
         let n_pairs = self.pairs.len();

@@ -349,7 +349,7 @@ impl Columns {
                 candidate = Some(self.spares.remove(at).0);
             }
             if let Some(prev) = hold_prev {
-                if self.spares.len() >= FRAMES_KEPT {
+                if self.spares.len() >= FRAMES_KEPT + 2 {
                     self.spares.remove(0);
                 }
                 self.spares.push((prev, Vec::new()));

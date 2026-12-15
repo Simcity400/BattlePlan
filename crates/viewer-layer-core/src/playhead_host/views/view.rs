@@ -325,26 +325,17 @@ fn direct_unsorted_fast_rows(
                 total += 1;
             }
             let col0 = mirror.resolve(0);
-            let mut rows = Vec::with_capacity(total);
             let mut untold = 0u64;
-            if in_order {
+            let pairs: Vec<(u32, u32)> = if in_order {
+                let mut pairs = Vec::with_capacity(total);
                 for slot in mirror.rows() {
                     let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
                     if !keep(key) {
                         continue;
                     }
-                    let literal = match col0.bits(slot) {
-                        Cell::Value(id) => match mirror.string(id as u32) {
-                            Some(text) => text.to_vec(),
-                            None => {
-                                untold += 1;
-                                Vec::new()
-                            }
-                        },
-                        _ => Vec::new(),
-                    };
-                    rows.push(LexicalTokenRow { token: key as u32, literal });
+                    pairs.push((key as u32, slot));
                 }
+                pairs
             } else {
                 let mut direct = vec![u32::MAX; max_key + 1];
                 for slot in mirror.rows() {
@@ -354,10 +345,45 @@ fn direct_unsorted_fast_rows(
                     }
                     direct[key as usize] = slot;
                 }
+                let mut pairs = Vec::with_capacity(total);
                 for (token, &slot) in direct.iter().enumerate() {
-                    if slot == u32::MAX {
-                        continue;
+                    if slot != u32::MAX {
+                        pairs.push((token as u32, slot));
                     }
+                }
+                pairs
+            };
+            let rows = if pairs.len() >= 16_384 && viewer_runtime::parallel::usable_processors() > 1 {
+                let workers = viewer_runtime::parallel::usable_processors().min(4);
+                let chunk_size = pairs.len().div_ceil(workers);
+                let chunks: Vec<&[(u32, u32)]> = pairs.chunks(chunk_size).collect();
+                let parts: Vec<(Vec<LexicalTokenRow>, u64)> = viewer_runtime::parallel::map(&chunks, |slice| {
+                    let mut local = Vec::with_capacity(slice.len());
+                    let mut local_untold = 0u64;
+                    for &(token, slot) in *slice {
+                        let literal = match col0.bits(slot) {
+                            Cell::Value(id) => match mirror.string(id as u32) {
+                                Some(text) => text.to_vec(),
+                                None => {
+                                    local_untold += 1;
+                                    Vec::new()
+                                }
+                            },
+                            _ => Vec::new(),
+                        };
+                        local.push(LexicalTokenRow { token, literal });
+                    }
+                    (local, local_untold)
+                });
+                let mut rows = Vec::with_capacity(pairs.len());
+                for (part, u) in parts {
+                    untold += u;
+                    rows.extend(part);
+                }
+                rows
+            } else {
+                let mut rows = Vec::with_capacity(pairs.len());
+                for (token, slot) in pairs {
                     let literal = match col0.bits(slot) {
                         Cell::Value(id) => match mirror.string(id as u32) {
                             Some(text) => text.to_vec(),
@@ -368,9 +394,10 @@ fn direct_unsorted_fast_rows(
                         },
                         _ => Vec::new(),
                     };
-                    rows.push(LexicalTokenRow { token: token as u32, literal });
+                    rows.push(LexicalTokenRow { token, literal });
                 }
-            }
+                rows
+            };
             made.rows = total;
             made.untold += untold;
             Ok(Some(TableRows::LexicalTokens(rows)))
@@ -464,22 +491,17 @@ fn rows(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), keep
     if let Some(fast) = direct_fast_rows(table, mirror, declared, order, made) {
         return Ok(fast);
     }
-    if order.len() >= 100_000 && can_merge_parallel(table) {
-        let workers = job_priority::usable_processors().min(4).min((order.len() / 32_768).max(1));
+    if order.len() >= 2_048 && can_merge_parallel(table) && viewer_runtime::parallel::usable_processors() > 1 {
+        let workers = viewer_runtime::parallel::usable_processors().min(4).min((order.len() / 1_024).max(1));
         if workers > 1 {
             let chunk_size = order.len().div_ceil(workers);
-            let parts: Vec<io::Result<(TableRows, u64)>> = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                for slice in order.chunks(chunk_size) {
-                    handles.push(job_priority::spawn_in(scope, move || {
-                        let keys: Vec<u128> = slice.iter().map(|&(key, _)| key).collect();
-                        let held = resolve(mirror, kinds, declared);
-                        let mut local_untold = 0u64;
-                        let rows = table.rows_from_wire_fields(&keys, declared, &mut |row, column| wire(table, mirror, &held, slice[row].1, column, &mut local_untold))?;
-                        Ok((rows, local_untold))
-                    }));
-                }
-                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(io::Error::other("view worker panicked")))).collect()
+            let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
+            let parts: Vec<io::Result<(TableRows, u64)>> = viewer_runtime::parallel::map(&chunks, |slice| {
+                let keys: Vec<u128> = slice.iter().map(|&(key, _)| key).collect();
+                let held = resolve(mirror, kinds, declared);
+                let mut local_untold = 0u64;
+                let rows = table.rows_from_wire_fields(&keys, declared, &mut |row, column| wire(table, mirror, &held, slice[row].1, column, &mut local_untold))?;
+                Ok((rows, local_untold))
             });
             let mut decoded = Vec::with_capacity(parts.len());
             for part in parts {
