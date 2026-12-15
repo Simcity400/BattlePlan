@@ -1,4 +1,4 @@
-use content_reader_key_names::equipment::{Database, DesignParts, Equipment, ModuleSlot, ModuleXpRules, ResourcePool, StatComponents, StatGroup};
+use content_reader_key_names::equipment::{Database, DesignParts, Equipment, MissionGroup, MissionTerm, ModularPlane, ModuleSlot, ModuleXpRules, ResourcePool, StatComponents, StatGroup};
 use content_reader_localisation::localisation::{Argument, Localisation};
 use content_reader_script::equipment_stats::{STAT_COUNT, stat_metadata};
 use serde::{Deserialize, Serialize};
@@ -194,7 +194,14 @@ pub fn experience(rules: &ModuleXpRules, database: &Database, target: Option<&st
 
 pub struct Composed {
     pub stats: [i64; STAT_COUNT],
+    pub missions: Vec<MissionGroup>,
+    pub excluded: Vec<(String, u32)>,
     pub resources: Vec<(String, i64)>,
+}
+
+pub struct Plane {
+    pub thrust_agility: i64,
+    pub single_naval_armament: bool,
 }
 
 pub struct Parts<'a> {
@@ -205,8 +212,26 @@ pub struct Parts<'a> {
     pub upgrades: &'a [(String, u8)],
     pub modules: &'a [String],
     pub plane: bool,
-    pub thrust_agility: Option<i64>,
+    pub modular_plane: Option<Plane>,
     pub max_resources: usize,
+}
+
+fn mission_terms<'a>(database: &'a Database, modules: &'a [String]) -> Result<Vec<MissionTerm<'a>>, String> {
+    let mut terms = Vec::new();
+    for name in modules {
+        let Some(design) = database.module_design(name) else { continue };
+        for (limits, group) in &design.mission_terms {
+            if let Some((_, why)) = group.unread.first() {
+                return Err(format!("Module {name}: {why}"));
+            }
+            let mut mask = 0;
+            for limit in limits {
+                mask |= content_reader_key_names::equipment::mission_mask(limit).map_err(|why| format!("Module {name}: {why}"))?;
+            }
+            terms.push(MissionTerm { module: name.as_bytes(), category: &design.category, mask, group });
+        }
+    }
+    Ok(terms)
 }
 
 pub fn compose(parts: &Parts<'_>) -> Result<Composed, String> {
@@ -254,14 +279,18 @@ pub fn compose(parts: &Parts<'_>) -> Result<Composed, String> {
             add(&mut pool, &design.build_resources)?;
         }
     }
-    let stats = StatComponents::compose(&DesignParts {
+    let terms = match parts.modular_plane {
+        Some(_) => mission_terms(database, parts.modules)?,
+        None => Vec::new(),
+    };
+    let composed = StatComponents::compose(&DesignParts {
         equipment: parts.equipment,
         bonuses: parts.bonuses,
         organisation: parts.organisation,
         upgrades: &upgrades,
         modules: &modules,
         plane: parts.plane,
-        thrust_agility: parts.thrust_agility,
+        modular_plane: parts.modular_plane.as_ref().map(|plane| ModularPlane { thrust_agility: plane.thrust_agility, single_naval_armament: plane.single_naval_armament, missions: &terms }),
         committed: false,
     })
     .map_err(str::to_owned)?;
@@ -274,7 +303,8 @@ pub fn compose(parts: &Parts<'_>) -> Result<Composed, String> {
         *amount = *amount / 100_000 * 100_000;
     }
     pool.retain(|(_, amount)| *amount > 0);
-    Ok(Composed { stats, resources: pool })
+    let excluded = composed.excluded.into_iter().map(|(module, mask)| (String::from_utf8_lossy(&module).into_owned(), mask)).collect();
+    Ok(Composed { stats: composed.stats, missions: composed.missions, excluded, resources: pool })
 }
 
 fn text(localisation: &Localisation, key: &str, args: &[(&str, Argument<'_>)]) -> Option<String> {
@@ -475,7 +505,7 @@ mod tests {
         let compose_for = |name: &str, modules: &[&str]| {
             let equipment = database.named(name).unwrap();
             let modules: Vec<String> = modules.iter().map(|module| (*module).to_owned()).collect();
-            compose(&Parts { database: &database, equipment, bonuses: &[], organisation: &[], upgrades: &[], modules: &modules, plane: false, thrust_agility: None, max_resources: 3 }).unwrap()
+            compose(&Parts { database: &database, equipment, bonuses: &[], organisation: &[], upgrades: &[], modules: &modules, plane: false, modular_plane: None, max_resources: 3 }).unwrap()
         };
         let sorted = |mut resources: Vec<(String, i64)>| {
             resources.sort();

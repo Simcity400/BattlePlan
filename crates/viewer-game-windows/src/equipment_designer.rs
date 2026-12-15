@@ -4000,13 +4000,19 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditIn
     let plane = definition.classifier_flags & plane_mask != 0;
     let defines = defines::for_layers(layers).map_err(|error| error.to_string())?;
     let modular = dlc_mask.map(content_reader_key_names::equipment::modular_categories).transpose()?.unwrap_or(0);
-    let thrust_agility = if definition.classifier_flags & modular & plane_mask != 0 {
-        Some(defines.fixed5("NAir", "THRUST_WEIGHT_AGILITY_FACTOR").map_err(|error| error.to_string())?)
+    let modular_plane = if definition.classifier_flags & modular & plane_mask != 0 {
+        Some(edit::Plane {
+            thrust_agility: defines.fixed5("NAir", "THRUST_WEIGHT_AGILITY_FACTOR").map_err(|error| error.to_string())?,
+            single_naval_armament: defines.boolean("NAir", "USE_SINGLE_NAVAL_ARMAMENT_CATEGORY").map_err(|error| error.to_string())?,
+        })
     } else {
         None
     };
     let max_resources = defines.fixed5("NProduction", "MAX_EQUIPMENT_RESOURCES_NEED").map_err(|error| error.to_string())? / 100_000;
-    let names: Vec<String> = modules.iter().map(|(_, module)| module.clone()).collect();
+    let token = |name: &str| lexical.iter().find(|row| c_string(&row.literal).eq_ignore_ascii_case(name.as_bytes())).map(|row| row.token);
+    let mut assigned: Vec<&(String, String)> = modules.iter().collect();
+    assigned.sort_by_key(|(slot, _)| token(slot).unwrap_or(u32::MAX));
+    let names: Vec<String> = assigned.iter().map(|(_, module)| module.clone()).collect();
     let composed = edit::compose(&edit::Parts {
         database: equipment_db,
         equipment,
@@ -4015,7 +4021,7 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditIn
         upgrades: &upgrades,
         modules: &names,
         plane,
-        thrust_agility,
+        modular_plane,
         max_resources: usize::try_from(max_resources).unwrap_or(0),
     })?;
     let stats = composed.stats;
@@ -4025,7 +4031,6 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditIn
         residuals: if sub_unit { BTreeMap::new() } else { stats.iter().copied().enumerate().collect() },
     };
     data.build_cost = Some(stats[content_reader_script::equipment_stats::BUILD_COST_IC_STAT]);
-    let token = |name: &str| lexical.iter().find(|row| c_string(&row.literal).eq_ignore_ascii_case(name.as_bytes())).map(|row| row.token);
     data.build_resources = Some(
         composed
             .resources
@@ -4058,7 +4063,19 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditIn
         let definition = &VariantDefinitionRow { classifier_flags: data.category_mask, ..definition.clone() };
         let mut edited = state.clone();
         edited.stat_cache = stats.iter().enumerate().map(|(index, &value)| game_base::equipment::VariantStatEntry { index: index as u32, value }).collect();
-        edited.mission_stats.clear();
+        edited.mission_stats = composed
+            .missions
+            .iter()
+            .map(|group| game_base::equipment::VariantMissionStats {
+                mask: group.mask,
+                stats: group.stats.iter().map(|&(index, value)| game_base::equipment::VariantStatEntry { index: index as u32, value }).collect(),
+            })
+            .collect();
+        edited.module_mission_exclusions = composed
+            .excluded
+            .iter()
+            .map(|(module, mask)| game_base::equipment::VariantModuleMissionExclusion { module_token: token(module).unwrap_or(0), mask: *mask })
+            .collect();
         let rows: Vec<VariantModuleRow> = modules
             .iter()
             .enumerate()
