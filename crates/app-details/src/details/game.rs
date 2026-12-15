@@ -997,7 +997,7 @@ pub fn region_name(region: &GameWindowRegion, title: &str) -> String {
     match control(region) {
         Some(Control::Close) => format!("Close {title}"),
         Some(Control::Scroll(_)) if region.tooltip.is_none() => LIST.to_owned(),
-        Some(Control::View(view)) if region.tooltip.is_none() => view,
+        Some(Control::View(view)) if region.tooltip.is_none() => region.label.clone().unwrap_or(view),
         _ => region.tooltip.as_ref().map_or_else(|| region.path.clone(), |tip| tip.title.clone()),
     }
 }
@@ -1107,7 +1107,7 @@ mod tests {
     use viewer::game_windows::{GameWindowTooltip, RegionAlphaMask};
 
     fn region(path: &str, rect: [f32; 4]) -> GameWindowRegion {
-        GameWindowRegion { path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: None, alpha_mask: None, scroll: None }
+        GameWindowRegion { label: None, path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: None, alpha_mask: None, scroll: None }
     }
 
     fn list(path: &str, control: GameWindowScrollControl, position: f32) -> GameWindowScroll {

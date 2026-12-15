@@ -494,7 +494,7 @@ fn compose_module_slots_refuses_when_mod_slots_exceed_window_markers() {
         slot_root,
         &resources,
         &Localisation::default(),
-        (&data, &db),
+        (&data, &db, &picker::Picking { data: &data, equipment: None, database: &db, xp: None }),
         &mut plan,
     )
     .unwrap_err();
@@ -957,6 +957,7 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_ed
                 &loc,
                 instance,
                 MainWindowContext {
+                    picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None },
                     data,
                     resource_db: &resource_db,
                     equipment_icon: &ResolvedEquipmentIcon::NoneExpected,
@@ -1034,7 +1035,7 @@ fn the_upgrade_designer_shows_an_assigned_design_company_and_no_empty_slot_witho
                 &resources,
                 &loc,
                 instance,
-                MainWindowContext { data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
+                MainWindowContext { picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None }, data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
                 &mut tooltips,
             );
         })

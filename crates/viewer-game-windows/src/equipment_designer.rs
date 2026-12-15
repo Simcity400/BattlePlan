@@ -41,6 +41,8 @@ use viewer_native_gui::native_gui::{
 };
 use viewer_native_gui::native_text::{COLOR, ICON};
 
+pub mod edit;
+mod picker;
 #[cfg(test)]
 mod tests;
 
@@ -67,6 +69,9 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::States,
     TableId::IndustrialOrganisations,
     TableId::SubunitDesigns,
+    TableId::VariantBonusSnapshots,
+    TableId::ResearchTechnologies,
+    TableId::TechnologyDefinitions,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -318,6 +323,7 @@ struct EquipmentDesignData {
     build_cost: Option<i64>,
     build_resources: Option<Vec<RecordedResource>>,
     extra_warnings: Vec<String>,
+    editing: Editing,
 }
 
 fn named_categories(mask: u64) -> String {
@@ -1186,6 +1192,33 @@ fn made(
         lexical,
         mio_lookup,
     });
+    let edit = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?;
+    if kind.is_modular() {
+        data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), edit, ..Editing::default() };
+        let inputs = EditInputs {
+            frame: &frame,
+            definition,
+            design_state,
+            lexical,
+            equipment,
+            equipment_db: &equipment_db,
+            layers,
+            dlc_mask: dlc_mask.as_ref().ok().copied(),
+        };
+        if data.editing.edit.edited() {
+            let editing = data.editing.clone();
+            if let Err(why) = apply_edit(&mut data, &editing, &inputs) {
+                data.stats = RecordedStats::Unavailable { reason: why.clone(), residuals: BTreeMap::new() };
+                data.figures = None;
+                data.build_cost = None;
+                data.build_resources = None;
+                data.editing.refused = Some(why);
+            }
+        }
+        if data.editing.edit.pick.is_some() {
+            data.editing.unlocked = Some(unlocked_modules(&inputs));
+        }
+    }
     if let Some(group_key) = data.naming_group.as_deref() {
         let groups = cached_ship_naming_groups(layers);
         if let Some(loc_key) = groups.get(&group_key.to_ascii_lowercase()) {
@@ -1205,6 +1238,8 @@ fn made(
         ));
     }
 
+    let xp_rules = defines::for_layers(layers).ok().and_then(|defines| content_reader_key_names::equipment::ModuleXpRules::load(&defines).ok());
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref() };
     let window_name = kind.window_name();
     let cache_key = WindowCacheKey {
         source_id: request.source_id.clone(),
@@ -1447,6 +1482,7 @@ fn made(
                         }
                     }
                 }
+                picking.assets(guis, localisation, &|name| registry.sprite(name.as_bytes()).is_some(), &mut extra);
             } else if let DesignerKind::Upgrade(domain) = kind {
                 let sub_name = domain.sub_window();
                 let sub = guis.template(sub_name.as_bytes()).ok_or_else(|| {
@@ -1485,6 +1521,7 @@ fn made(
                 localisation,
                 instance,
                 MainWindowContext {
+                    picking: &picking,
                     data: &data,
                     resource_db: &resource_db,
                     equipment_icon: &visuals.equipment_icon,
@@ -1502,6 +1539,7 @@ fn made(
                 resources,
                 localisation,
                 SubWindowContext {
+                    picking: &picking,
                     data: &data,
                     equipment_db: &equipment_db,
                     resource_db: &resource_db,
@@ -1945,6 +1983,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         build_cost,
         build_resources,
         extra_warnings,
+        editing: Editing::default(),
     }
 }
 
@@ -2322,6 +2361,7 @@ fn element_name(element: &Element) -> &str {
 }
 
 struct MainWindowContext<'a> {
+    picking: &'a picker::Picking<'a>,
     data: &'a EquipmentDesignData,
     resource_db: &'a ResourceDatabase,
     equipment_icon: &'a ResolvedEquipmentIcon,
@@ -2337,6 +2377,7 @@ fn configure_main_window(
     tooltips: &mut BTreeMap<String, GameWindowTooltip>,
 ) {
     let MainWindowContext {
+        picking,
         data,
         resource_db,
         equipment_icon,
@@ -2356,8 +2397,8 @@ fn configure_main_window(
     let mio_role_body = loc_or(localisation, "INDUSTRIAL_ORG_LIST_WINDOW_TITLE");
 
     if data.kind.is_modular() {
+        picking.header(root, resources, localisation, instance);
         for modal in [
-            "module_selector_window",
             "equipment_select_model",
             "equipment_select_sprite",
             "historical_select_design",
@@ -2815,6 +2856,7 @@ fn configure_main_window(
 }
 
 struct SubWindowContext<'a> {
+    picking: &'a picker::Picking<'a>,
     data: &'a EquipmentDesignData,
     equipment_db: &'a Database,
     resource_db: &'a ResourceDatabase,
@@ -2838,6 +2880,7 @@ fn compose_sub_windows(
     ctx: SubWindowContext<'_>,
 ) -> Result<(), GameWindowError> {
     let SubWindowContext {
+        picking,
         data,
         equipment_db,
         resource_db,
@@ -2860,6 +2903,7 @@ fn compose_sub_windows(
                     configure_blueprint(bp_root, instance, &data.fitted_modules);
                 })?;
                 plan.sub_windows.push(ComposedSubWindow {
+                    labels: Default::default(),
                     views: Default::default(),
                     before_part: holder.before,
                     parts: holder.place([0, 0], &bp_layout),
@@ -2886,9 +2930,10 @@ fn compose_sub_windows(
             slot_root,
             resources,
             localisation,
-            (data, equipment_db),
+            (data, equipment_db, picking),
             plan,
         )?;
+        picking.compose(plan, main_layout, root, guis, resources, localisation)?;
 
         let stat_root = guis.template(b"stat_entry").ok_or_else(|| {
             GameWindowError::refused(
@@ -2969,6 +3014,7 @@ fn compose_sub_windows(
             );
         })?;
         plan.sub_windows.push(ComposedSubWindow {
+            labels: Default::default(),
             views: Default::default(),
             before_part: holder.before,
             parts: holder.place([0, 0], &sub_layout),
@@ -3056,6 +3102,7 @@ fn compose_unknown_auto_upgrade(
             .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),
         ] };
     plan.sub_windows.push(ComposedSubWindow {
+        labels: Default::default(),
         views: Default::default(),
         before_part: root_holder.before,
         parts: root_holder.place(pos, &na_layout),
@@ -3067,6 +3114,7 @@ fn compose_unknown_auto_upgrade(
         tooltip_overrides: BTreeMap::new(),
     });
     plan.extra_regions.push(GameWindowRegion {
+        label: None,
         path: check.path.clone(),
         rect: [
             root_holder.origin[0] + pos[0] as f32,
@@ -3163,7 +3211,7 @@ fn compose_module_slots(
     slot_root: &Element,
     resources: &dyn Resources,
     localisation: &Localisation,
-    (data, equipment_db): (&EquipmentDesignData, &Database),
+    (data, equipment_db, picking): (&EquipmentDesignData, &Database, &picker::Picking<'_>),
     plan: &mut ComposedPlan,
 ) -> Result<(), GameWindowError> {
     let modules_container = find_direct(root, "equipment_modules").ok_or_else(|| {
@@ -3268,7 +3316,6 @@ fn compose_module_slots(
         DesignerKind::Upgrade(_) => Vec::new(),
     };
 
-    let empty_slot_body = loc_or(localisation, "EQUIPMENT_DESIGNER_SLOT_EMPTY_TOOLTIP");
     let locked_slot_title = loc_or(localisation, "EQUIPMENT_DESIGNER_MODULE_SLOT_NOT_AVAILABLE");
 
     let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);
@@ -3285,14 +3332,8 @@ fn compose_module_slots(
                 slot,
                 module,
                 sprite,
-            } => (
-                sprite.as_str(),
-                GameWindowTooltip { title: loc_or(localisation, module), body: Some(loc_or(localisation, slot)), detail: None, missing: Vec::new() },
-            ),
-            SlotIcon::Empty { slot, sprite } => (
-                sprite.as_str(),
-                GameWindowTooltip { title: loc_or(localisation, slot), body: Some(empty_slot_body.clone()), detail: None, missing: Vec::new() },
-            ),
+            } => (sprite.as_str(), picking.slot_tooltip(localisation, slot, Some(module))),
+            SlotIcon::Empty { slot, sprite } => (sprite.as_str(), picking.slot_tooltip(localisation, slot, None)),
             SlotIcon::Unknown {
                 slot,
                 sprite,
@@ -3316,11 +3357,16 @@ fn compose_module_slots(
             }
         })?;
         let mut overrides = BTreeMap::new();
+        let mut views = BTreeMap::new();
         if let Some(button) = find_direct(slot_root, "btn_module_slot") {
             overrides.insert(button.path.clone(), tooltip);
+            if let SlotIcon::Fitted { slot, .. } | SlotIcon::Empty { slot, .. } = &icon {
+                views.insert(button.path.clone(), data.editing.edit.opening(slot).view());
+            }
         }
         plan.sub_windows.push(ComposedSubWindow {
-            views: Default::default(),
+            labels: Default::default(),
+            views,
             before_part: holder.before,
             parts: holder.place(position, &slot_layout),
             regions: holder.place_regions(position, &slot_layout.regions),
@@ -3653,6 +3699,7 @@ fn compose_stat_grid(
         overrides.insert(label_el.path.clone(), tooltip.clone());
         overrides.insert(val_el.path.clone(), tooltip);
         plan.sub_windows.push(ComposedSubWindow {
+            labels: Default::default(),
             views: Default::default(),
             before_part: holder.before,
             parts: holder.place(place, &row_layout),
@@ -3663,6 +3710,201 @@ fn compose_stat_grid(
             close_paths: Vec::new(),
             tooltip_overrides: overrides,
         });
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, Hash)]
+struct Editing {
+    edit: edit::Edit,
+    recorded: BTreeMap<String, String>,
+    unlocked: Option<Result<Vec<String>, String>>,
+    refused: Option<String>,
+}
+
+fn recorded_fit(modules: &RecordedModules) -> BTreeMap<String, String> {
+    match modules {
+        RecordedModules::Available { slots, .. } => slots
+            .iter()
+            .filter_map(|(slot, fitted)| match fitted {
+                FittedSlot::Resolved(module) => Some((slot.clone(), module.module.clone())),
+                FittedSlot::Unresolved { .. } => None,
+            })
+            .collect(),
+        RecordedModules::Unavailable(_) => BTreeMap::new(),
+    }
+}
+
+struct EditInputs<'a> {
+    frame: &'a DecodedFrame,
+    definition: &'a VariantDefinitionRow,
+    design_state: Option<&'a VariantDesignState>,
+    lexical: &'a [LexicalTokenRow],
+    equipment: &'a Equipment,
+    equipment_db: &'a Database,
+    layers: &'a ResolvedLayers,
+    dlc_mask: Option<u32>,
+}
+
+fn cached_technologies(layers: &ResolvedLayers) -> Result<Arc<content_reader_military::technology::Catalog>, String> {
+    #[derive(Default)]
+    struct Cached(
+        content_reader_layers::content::diagnostics::Once<Result<Arc<content_reader_military::technology::Catalog>, String>>,
+    );
+    layers
+        .derived::<Cached>()
+        .0
+        .get_or_init(|| {
+            let names = content_reader_key_names::key_name_products::KeyNamesExt::key_names(layers).map_err(|error| error.to_string())?;
+            content_reader_military::technology::Catalog::read(layers, &names)
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        })
+        .clone()
+}
+
+fn country_links(frame: &DecodedFrame, link: u32) -> Result<Vec<u32>, String> {
+    let links = frame.complete::<tables::CountryLinks>().map_err(|error| error.to_string())?;
+    let slot = link_slot(links, link).ok_or_else(|| format!("The design's country (link {link}) is not in CountryLinks at this hour"))?;
+    Ok(links.iter().filter(|row| row.canonical_slot == slot).map(|row| row.id).collect())
+}
+
+fn unlocked_modules(inputs: &EditInputs<'_>) -> Result<Vec<String>, String> {
+    let EditInputs { frame, definition, lexical, layers, .. } = *inputs;
+    let links = country_links(frame, definition.creator_link)?;
+    let researched: Vec<i32> = frame
+        .complete::<tables::ResearchTechnologies>()
+        .map_err(|error| format!("Researched technologies are not recorded at this hour: {error}"))?
+        .iter()
+        .filter(|row| row.researched != 0 && links.contains(&row.country))
+        .map(|row| row.database_index)
+        .collect();
+    let definitions = frame
+        .complete::<tables::TechnologyDefinitions>()
+        .map_err(|error| format!("Technology definitions are not recorded at this hour: {error}"))?;
+    let ids = researched.iter().filter_map(|index| definitions.iter().find(|row| row.database_index == *index)).map(|row| c_string(&row.id));
+    let catalog = cached_technologies(layers)?;
+    let from_research = edit::unlocked_from_technologies(ids, &catalog)?;
+    let designs: Vec<u64> = frame
+        .complete::<tables::VariantDefinitions>()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|row| links.contains(&row.creator_link))
+        .map(|row| row.id)
+        .collect();
+    let fitted = frame
+        .complete::<tables::VariantModules>()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|row| row.definition_active != 0 && designs.binary_search(&row.variant).is_ok())
+        .filter_map(|row| spell(lexical, row.definition_token))
+        .map(|name| name.to_ascii_lowercase());
+    Ok(edit::joined(from_research, fitted))
+}
+
+fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, inputs: &EditInputs<'_>) -> Result<(), String> {
+    let EditInputs { frame, definition, design_state, lexical, equipment, equipment_db, layers, dlc_mask } = *inputs;
+    let state = design_state.ok_or("The design's state is not recorded, so a changed design cannot be worked out")?;
+    let modules: Vec<(String, String)> = data
+        .module_slots
+        .iter()
+        .filter_map(|(slot, _)| editing.edit.module(slot, editing.recorded.get(slot).map(String::as_str)).map(|module| (slot.clone(), module.to_owned())))
+        .collect();
+    let upgrades: Vec<(String, u8)> = match &data.upgrades {
+        RecordedUpgrades::Available { entries, unresolved_reason: None } => entries
+            .iter()
+            .map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level)).ok_or("An upgrade level is not recorded"))
+            .collect::<Result<_, _>>()?,
+        RecordedUpgrades::Available { unresolved_reason: Some(why), .. } => return Err(why.clone()),
+        RecordedUpgrades::Unavailable { reason, .. } => return Err(reason.clone()),
+    };
+    let mut bonuses = Vec::new();
+    if !state.bonus_sources.is_empty() || !state.named_sources.is_empty() {
+        let snapshots = frame.complete::<tables::VariantBonusSnapshots>().map_err(|error| format!("The design's bonuses are not recorded at this hour: {error}"))?;
+        for id in state.bonus_sources.iter().chain(&state.named_sources) {
+            let source = snapshots.iter().find(|row| row.id == *id).ok_or_else(|| format!("The design's bonus {id} is not recorded"))?;
+            bonuses.extend(source.source.stats.iter().map(|entry| (entry.index as usize, entry.value)));
+        }
+    }
+    let mut organisation = Vec::new();
+    for entry in &state.design_team_bonus {
+        let name = spell(lexical, entry.index).ok_or_else(|| format!("The design team's bonus {} has no recorded spelling", entry.index))?;
+        let index = stat_index(name.to_ascii_lowercase().as_bytes()).ok_or_else(|| format!("The design team's bonus {name} is not an equipment stat"))?;
+        organisation.push((index, entry.value));
+    }
+    let plane_mask = engine_executable::native_values::equipment_type::PLANE_MASK;
+    let plane = definition.classifier_flags & plane_mask != 0;
+    let defines = defines::for_layers(layers).map_err(|error| error.to_string())?;
+    let modular = dlc_mask.map(content_reader_key_names::equipment::modular_categories).transpose()?.unwrap_or(0);
+    let thrust_agility = if definition.classifier_flags & modular & plane_mask != 0 {
+        Some(defines.fixed5("NAir", "THRUST_WEIGHT_AGILITY_FACTOR").map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let max_resources = defines.fixed5("NProduction", "MAX_EQUIPMENT_RESOURCES_NEED").map_err(|error| error.to_string())? / 100_000;
+    let names: Vec<String> = modules.iter().map(|(_, module)| module.clone()).collect();
+    let composed = edit::compose(&edit::Parts {
+        database: equipment_db,
+        equipment,
+        bonuses: &bonuses,
+        organisation: &organisation,
+        upgrades: &upgrades,
+        modules: &names,
+        plane,
+        thrust_agility,
+        max_resources: usize::try_from(max_resources).unwrap_or(0),
+    })?;
+    let stats = composed.stats;
+    data.stats = RecordedStats::Available {
+        values: VariantStatsRow::LANE_STATS.map(|index| Some(stats[index as usize])),
+        residuals: stats.iter().copied().enumerate().collect(),
+    };
+    data.build_cost = Some(stats[content_reader_script::equipment_stats::BUILD_COST_IC_STAT]);
+    let token = |name: &str| lexical.iter().find(|row| c_string(&row.literal).eq_ignore_ascii_case(name.as_bytes())).map(|row| row.token);
+    data.build_resources = Some(
+        composed
+            .resources
+            .iter()
+            .map(|(name, amount)| RecordedResource { key: Some(name.clone()), token: token(name).unwrap_or(0), amount: *amount })
+            .collect(),
+    );
+    let manpower = equipment.manpower.clone().unwrap_or(Ok(0))?
+        + modules.iter().filter_map(|(_, module)| equipment_db.module_design(module).and_then(|design| design.manpower.clone())).collect::<Result<Vec<i64>, String>>()?.iter().sum::<i64>();
+    data.manpower = i32::try_from(manpower / 100_000).ok();
+    if let RecordedModules::Available { slots, .. } = &mut data.fitted_modules {
+        for (slot, module) in &editing.edit.fit {
+            match module {
+                Some(module) => {
+                    let design = equipment_db.module_design(module);
+                    let lower = |bytes: Option<&[u8]>| bytes.map(|bytes| String::from_utf8_lossy(bytes).to_ascii_lowercase()).unwrap_or_default();
+                    slots.insert(
+                        slot.clone(),
+                        FittedSlot::Resolved(FittedModule { module: module.clone(), category: lower(design.map(|d| d.category.as_slice())), gui_category: lower(design.map(|d| d.gui_category.as_slice())) }),
+                    );
+                }
+                None => {
+                    slots.remove(slot);
+                }
+            }
+        }
+    }
+    if matches!(data.kind, DesignerKind::Tank | DesignerKind::Plane) {
+        let mut edited = state.clone();
+        edited.stat_cache = stats.iter().enumerate().map(|(index, &value)| game_base::equipment::VariantStatEntry { index: index as u32, value }).collect();
+        edited.mission_stats.clear();
+        let rows: Vec<VariantModuleRow> = modules
+            .iter()
+            .enumerate()
+            .map(|(at, (slot, module))| VariantModuleRow { variant: definition.id, source_ordinal: at as u32, slot: token(slot).unwrap_or(0), definition_token: token(module).unwrap_or(0), definition_active: 1 })
+            .collect();
+        data.figures = match frame.complete::<tables::SubunitDesigns>() {
+            Ok(designs) => subunit_figures(
+                data.kind,
+                SubunitInputs { definition, design_state: Some(&edited), designs, modules: &rows, lexical, equipment_db, lanes: Some(VariantStatsRow::LANE_STATS.map(|index| Some(stats[index as usize]))) },
+                layers,
+            ),
+            Err(_) => None,
+        };
     }
     Ok(())
 }

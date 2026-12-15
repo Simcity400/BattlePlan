@@ -437,6 +437,7 @@ fn slots(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
             None => {}
         }
         plan.sub_windows.push(ComposedSubWindow {
+            labels: Default::default(),
             views: Default::default(),
             before_part: holder.before,
             parts: holder.place(place, &layout),
@@ -480,6 +481,7 @@ fn stats(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
             overrides.insert(count.path.clone(), missing(why));
         }
         plan.sub_windows.push(ComposedSubWindow {
+            labels: Default::default(),
             views: Default::default(),
             before_part: holder.before,
             parts: holder.place(place, &layout),

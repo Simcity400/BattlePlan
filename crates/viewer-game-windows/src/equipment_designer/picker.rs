@@ -1,0 +1,310 @@
+use super::edit::{self, Entry};
+use super::{EquipmentDesignData, add_sprite, element_name, resolve_fitted_module_sprite, resolve_empty_slot_sprite};
+use crate::compose::{find_direct, hide_by_name, set_sprite_by_name, set_text_by_name};
+use crate::{ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, GameWindowTooltip, layout_window};
+use content_reader_gui::gui::native::{self, Element, Fields};
+use content_reader_key_names::equipment::{Database, Equipment, ModuleSlot, ModuleXpRules};
+use content_reader_localisation::localisation::Localisation;
+use std::collections::BTreeMap;
+use viewer_native_gui::native_gui::{Assets, Layout, Resources};
+
+pub(super) const SELECTOR: &str = "module_selector_window";
+const GRID: &str = "module_selector_window/gb_modules";
+const BACK: &str = "module_selector_window/btn_back";
+const MODULE_ENTRY: &str = "equipment_module_entry";
+const CATEGORY_ENTRY: &str = "equipment_module_category_entry";
+const REMOVE_SPRITE: &str = "GFX_remove_icon";
+const SHIP_STAT_ICONS: [(&str, usize); 5] = [("stat_icon_torpedo", 0x1d), ("stat_icon_light_gun", 0x19), ("stat_icon_heavy_gun", 0x1b), ("stat_icon_anti_air", 0x1f), ("stat_icon_anti_sub", 0x1e)];
+
+pub(super) fn slot_rule<'a>(equipment: Option<&'a Equipment>, slot: &str) -> Option<&'a ModuleSlot> {
+    let equipment = equipment?;
+    equipment.module_slots.iter().position(|name| name.eq_ignore_ascii_case(slot.as_bytes())).and_then(|at| equipment.module_slot_rules.get(at))
+}
+
+pub(super) struct Picking<'a> {
+    pub data: &'a EquipmentDesignData,
+    pub equipment: Option<&'a Equipment>,
+    pub database: &'a Database,
+    pub xp: Option<&'a ModuleXpRules>,
+}
+
+impl Picking<'_> {
+    fn listing(&self) -> Option<(String, edit::Listing)> {
+        let editing = &self.data.editing;
+        let pick = editing.edit.pick.as_ref()?;
+        let rule = slot_rule(self.equipment, &pick.slot)?;
+        let unlocked = editing.unlocked.as_ref()?.as_ref().ok()?;
+        let current = editing.edit.module(&pick.slot, editing.recorded.get(&pick.slot).map(String::as_str));
+        Some((pick.slot.clone(), edit::listing(self.database, rule, unlocked, current, pick.category.as_deref())))
+    }
+
+    pub fn module_sprite(&self, module: &str, has: impl Fn(&str) -> bool) -> String {
+        let gfx = self.database.module_design(module).and_then(|design| std::str::from_utf8(&design.gfx).ok()).unwrap_or("");
+        resolve_fitted_module_sprite(module, gfx, has)
+    }
+
+    fn category_sprite(category: &str, has: impl Fn(&str) -> bool) -> String {
+        ["GFX_SMI_", "GFX_EMI_"].iter().map(|prefix| format!("{prefix}{category}")).find(|name| has(name)).unwrap_or_else(|| "GFX_EMI_unknown".to_owned())
+    }
+
+    pub fn assets(&self, guis: &native::Guis, localisation: &Localisation, has: &dyn Fn(&str) -> bool, extra: &mut Assets) {
+        let Some((_, listing)) = self.listing() else { return };
+        for template in [MODULE_ENTRY, CATEGORY_ENTRY] {
+            if let Some(root) = guis.template(template.as_bytes()) {
+                super::merge_assets(extra, viewer_native_gui::native_gui::assets_in(root, &|name| guis.template(name), localisation));
+            }
+        }
+        add_sprite(extra, REMOVE_SPRITE);
+        for entry in &listing.entries {
+            match entry {
+                Entry::Remove => {}
+                Entry::Category(category) => add_sprite(extra, &Self::category_sprite(category, has)),
+                Entry::Module(module) => add_sprite(extra, &self.module_sprite(module, has)),
+            }
+        }
+        if let Some(pick) = &self.data.editing.edit.pick {
+            let current = self.data.editing.edit.module(&pick.slot, self.data.editing.recorded.get(&pick.slot).map(String::as_str));
+            match current {
+                Some(module) => add_sprite(extra, &self.module_sprite(module, has)),
+                None => {
+                    let gfx = slot_rule(self.equipment, &pick.slot).map(|rule| String::from_utf8_lossy(&rule.gfx).into_owned()).unwrap_or_default();
+                    add_sprite(extra, &resolve_empty_slot_sprite(&pick.slot, &gfx, has));
+                }
+            }
+        }
+    }
+
+    pub fn header(&self, root: &Element, resources: &dyn Resources, localisation: &Localisation, instance: &mut viewer_native_gui::native_gui::lifecycle::Instance) {
+        let Some(pick) = &self.data.editing.edit.pick else {
+            hide_by_name(instance, root, SELECTOR);
+            return;
+        };
+        let has = |name: &str| resources.sprite_info(name.as_bytes()).is_some();
+        let slot_name = edit::slot_name(localisation, &pick.slot);
+        let (title, _) = localisation.localise_with_fallbacks(b"SHIP_DESIGNER_MODULE_SELECTION", &[("NAME", content_reader_localisation::localisation::Argument::Text(&slot_name))]);
+        if let Ok(title) = title {
+            set_text_by_name(instance, root, &format!("{SELECTOR}/slot_name"), crate::strip_markup(&title));
+        }
+        let current = self.data.editing.edit.module(&pick.slot, self.data.editing.recorded.get(&pick.slot).map(String::as_str));
+        let sprite = match current {
+            Some(module) => self.module_sprite(module, has),
+            None => {
+                let gfx = slot_rule(self.equipment, &pick.slot).map(|rule| String::from_utf8_lossy(&rule.gfx).into_owned()).unwrap_or_default();
+                resolve_empty_slot_sprite(&pick.slot, &gfx, has)
+            }
+        };
+        set_sprite_by_name(instance, root, &format!("{SELECTOR}/icon_module_slot"), &sprite);
+    }
+
+    fn experience(&self, slot: &str, target: Option<&str>) -> Option<i64> {
+        let xp = self.xp?;
+        edit::experience(xp, self.database, target, self.data.editing.recorded.get(slot).map(String::as_str)).ok()
+    }
+
+    fn resources(&self, localisation: &Localisation, module: &str) -> Vec<(String, String)> {
+        self.database
+            .module_design(module)
+            .map(|design| {
+                design
+                    .build_resources
+                    .iter()
+                    .filter_map(|(name, amount)| {
+                        let amount = amount.clone().ok().filter(|amount| *amount != 0)?;
+                        let name = String::from_utf8_lossy(name);
+                        let label = localisation.get(&name).map(crate::strip_markup).filter(|text| !text.is_empty()).unwrap_or_else(|| name.clone().into_owned());
+                        Some((label, super::format_fixed5(amount, 0)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn tooltip(&self, localisation: &Localisation, slot: &str, module: &str) -> GameWindowTooltip {
+        let tip = edit::module_tip(localisation, self.database, &self.data.tag, module, self.experience(slot, Some(module)), &self.resources(localisation, module));
+        GameWindowTooltip { title: tip.title, body: (!tip.body.is_empty()).then(|| tip.body.join("\n")), detail: None, missing: Vec::new() }
+    }
+
+    pub fn slot_tooltip(&self, localisation: &Localisation, slot: &str, module: Option<&str>) -> GameWindowTooltip {
+        let text = |key: &str, args: &[(&str, content_reader_localisation::localisation::Argument<'_>)]| {
+            let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), args);
+            text.ok().map(|text| crate::strip_markup(&text)).filter(|text| !text.is_empty())
+        };
+        let slot_name = edit::slot_name(localisation, slot);
+        let title = text("EQUIPMENT_DESIGNER_SLOT_NAME_TOOLTIP", &[("NAME", content_reader_localisation::localisation::Argument::Text(&slot_name))]).unwrap_or(slot_name);
+        let mut body = Vec::new();
+        match module {
+            Some(module) => {
+                let name = edit::full_name(localisation, &self.data.tag, module);
+                body.extend(text("EQUIPMENT_DESIGNER_SLOT_MODULE_TOOLTIP", &[("NAME", content_reader_localisation::localisation::Argument::Text(&name))]));
+                let tip = edit::module_tip(localisation, self.database, &self.data.tag, module, None, &self.resources(localisation, module));
+                body.extend(tip.body);
+            }
+            None => body.extend(text("EQUIPMENT_DESIGNER_SLOT_EMPTY_TOOLTIP", &[])),
+        }
+        if let Some(rule) = slot_rule(self.equipment, slot) {
+            body.extend(text("EQUIPMENT_DESIGNER_SLOT_ALLOWED_CATEGORIES_TOOLTIP", &[]));
+            body.extend(rule.categories.iter().map(|category| edit::category_name(localisation, &String::from_utf8_lossy(category))));
+            if rule.required {
+                body.extend(text("EQUIPMENT_DESIGNER_SLOT_REQUIRED_TOOLTIP", &[]));
+            }
+        }
+        GameWindowTooltip { title, body: (!body.is_empty()).then(|| body.join("\n")), detail: None, missing: Vec::new() }
+    }
+
+    pub fn compose(&self, plan: &mut ComposedPlan, main_layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, localisation: &Localisation) -> Result<(), GameWindowError> {
+        let editing = &self.data.editing;
+        let Some(pick) = &editing.edit.pick else { return Ok(()) };
+        if let Some(back) = find_direct(root, BACK) {
+            let back_to = match (&pick.category, self.listing().map(|(_, listing)| listing.categories)) {
+                (Some(_), Some(categories)) if categories > 1 => editing.edit.browsing(None),
+                _ => editing.edit.closed(),
+            };
+            plan.view_links.insert(back.path.clone(), back_to.view());
+        }
+        let (slot, listing) = match (&editing.unlocked, self.listing()) {
+            (Some(Err(why)), _) => {
+                plan.warnings.push(format!("The modules this country has unlocked are not known: {why}"));
+                return Ok(());
+            }
+            (_, Some(found)) => found,
+            _ => return Ok(()),
+        };
+        let grid = find_direct(root, GRID).ok_or_else(|| GameWindowError::refused(format!("The designer's module picker is missing '{GRID}'.")))?;
+        let Fields::Grid(fields) = &grid.fields else {
+            return Err(GameWindowError::refused(format!("'{GRID}' is not a grid box.")));
+        };
+        let holder = main_layout.holders.iter().find(|holder| holder.path == grid.path).ok_or_else(|| GameWindowError::refused(format!("'{GRID}' produced no layout holder.")))?;
+        let module_root = guis.template(MODULE_ENTRY.as_bytes()).ok_or_else(|| GameWindowError::refused(format!("'{MODULE_ENTRY}' is missing from the interface files.")))?;
+        let category_root = guis.template(CATEGORY_ENTRY.as_bytes()).ok_or_else(|| GameWindowError::refused(format!("'{CATEGORY_ENTRY}' is missing from the interface files.")))?;
+        let columns = usize::try_from(fields.max_slots[0]).ok().filter(|&columns| columns > 0).unwrap_or(1);
+        let [slot_w, slot_h] = [fields.slot_size.size[0].value, fields.slot_size.size[1].value];
+        let offset = [fields.position.x.value, fields.position.y.value];
+        let selector = main_layout.regions.iter().find(|region| region.path.ends_with(SELECTOR) && !region.path.contains("/gb_")).map(|region| region.rect);
+        let visible_rows = selector.map_or(5, |rect| ((rect[3] as i32 - offset[1]) / slot_h.max(1)).max(1)) as usize;
+        let rows = listing.entries.len().div_ceil(columns);
+        let range = rows.saturating_sub(visible_rows);
+        let first = (plan.scroll_position(SELECTOR).round().max(0.0) as usize).min(range);
+        let has = |name: &str| resources.sprite_info(name.as_bytes()).is_some();
+        let recorded = editing.recorded.get(&slot).map(String::as_str);
+        let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);
+        for (index, entry) in listing.entries.iter().enumerate() {
+            let row = index / columns;
+            if row < first || row >= first + visible_rows {
+                continue;
+            }
+            let place = [offset[0] + (index % columns) as i32 * slot_w, offset[1] + (row - first) as i32 * slot_h];
+            let (template, view, tooltip, label) = match entry {
+                Entry::Remove => (module_root, editing.edit.fitting(&slot, None, recorded), None, super::loc_or(localisation, "DESIGNER_REMOVE")),
+                Entry::Category(category) => (category_root, editing.edit.browsing(Some(category)), None, edit::category_name(localisation, category)),
+                Entry::Module(module) => (module_root, editing.edit.fitting(&slot, Some(module), recorded), Some(self.tooltip(localisation, &slot, module)), edit::short_name(localisation, &self.data.tag, module)),
+            };
+            let layout = layout_window(template, resources, viewport, |instance| {
+                hide_by_name(instance, template, "validity_icon");
+                match entry {
+                    Entry::Remove => {
+                        set_sprite_by_name(instance, template, "equipment_icon", REMOVE_SPRITE);
+                        set_text_by_name(instance, template, "name", super::loc_or(localisation, "DESIGNER_REMOVE"));
+                        hide_by_name(instance, template, "stat_icons");
+                        match recorded.and_then(|_| self.experience(&slot, None)).and_then(|cost| edit::cost_text(localisation, true, cost)) {
+                            Some(cost) => set_text_by_name(instance, template, "cost", cost),
+                            None => hide_by_name(instance, template, "cost"),
+                        }
+                    }
+                    Entry::Category(category) => {
+                        set_sprite_by_name(instance, template, "equipment_icon", &Self::category_sprite(category, has));
+                        set_text_by_name(instance, template, "name", edit::category_name(localisation, category));
+                    }
+                    Entry::Module(module) => {
+                        set_sprite_by_name(instance, template, "equipment_icon", &self.module_sprite(module, has));
+                        set_text_by_name(instance, template, "name", edit::short_name(localisation, &self.data.tag, module));
+                        let cost = (recorded != Some(module.as_str())).then(|| self.experience(&slot, Some(module))).flatten().and_then(|cost| edit::cost_text(localisation, false, cost));
+                        match cost {
+                            Some(cost) => set_text_by_name(instance, template, "cost", cost),
+                            None => hide_by_name(instance, template, "cost"),
+                        }
+                        let stats = self.database.module_stats(module);
+                        let positive = |index: usize| stats.is_some_and(|group| group.add.iter().any(|term| term.index == index && term.value > 0));
+                        let mut x = 0;
+                        let mut previous: Option<i32> = None;
+                        if let Some(icons) = find_direct(template, "stat_icons") {
+                            for (name, index) in SHIP_STAT_ICONS {
+                                let Some(icon) = icons.children.iter().find(|child| element_name(child) == name) else { continue };
+                                let own = match &icon.fields {
+                                    Fields::Icon(fields) => fields.position[0] as i32,
+                                    _ => 0,
+                                };
+                                if positive(index) {
+                                    if let Ok(bound) = instance.control(template, icon) {
+                                        bound.position = Some([x, 0]);
+                                    }
+                                    x += previous.map_or(20, |before| own - before).max(0);
+                                } else {
+                                    let _ = instance.hide(template, icon);
+                                }
+                                previous = Some(own);
+                            }
+                        }
+                        set_text_by_name(instance, template, "allow_role_text", String::new());
+                        set_text_by_name(instance, template, "forbid_role_text", String::new());
+                    }
+                }
+            })?;
+            let mut overrides = BTreeMap::new();
+            let mut views = BTreeMap::new();
+            let mut labels = BTreeMap::new();
+            let target = find_direct(template, "background").map_or_else(|| template.path.clone(), |background| background.path.clone());
+            for path in [&target, &template.path] {
+                views.insert(path.clone(), view.view());
+                labels.insert(path.clone(), label.clone());
+            }
+            if let Some(tooltip) = tooltip {
+                overrides.insert(target, tooltip.clone());
+                overrides.insert(template.path.clone(), tooltip);
+            }
+            let mut regions = holder.place_regions(place, &layout.regions);
+            if regions.is_empty() {
+                regions.push(viewer_native_gui::native_gui::Region {
+                    path: template.path.clone(),
+                    owner: None,
+                    background_index: None,
+                    scroll: None,
+                    slide: None,
+                    rect: [holder.origin[0] + place[0] as f32, holder.origin[1] + place[1] as f32, slot_w as f32, slot_h as f32],
+                    clip: holder.clip,
+                    hit: None,
+                    disabled: false,
+                });
+            }
+            plan.sub_windows.push(ComposedSubWindow {
+                labels,
+                views,
+                before_part: holder.before,
+                parts: holder.place(place, &layout),
+                regions,
+                diagnostics: layout.diagnostics,
+                root_window: element_name(template).to_owned(),
+                path_prefix: format!("module:{index}/"),
+                close_paths: Vec::new(),
+                tooltip_overrides: overrides,
+            });
+        }
+        if range > 0
+            && let Some(rect) = selector
+        {
+            plan.extra_regions.push(GameWindowRegion {
+                label: None,
+                path: SELECTOR.to_owned(),
+                rect,
+                clip: None,
+                disabled: false,
+                close: false,
+                passthrough: true,
+                view: None,
+                tooltip: None,
+                alpha_mask: None,
+                scroll: Some(GameWindowScroll { list: SELECTOR.to_owned(), vertical: true, position: first as f32, range: range as f32, step: 1.0, page: visible_rows as f32, control: GameWindowScrollControl::List }),
+            });
+        }
+        Ok(())
+    }
+}

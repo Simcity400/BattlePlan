@@ -172,6 +172,8 @@ pub struct GameWindowText {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameWindowRegion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub path: String,
     pub rect: [f32; 4],
     pub clip: Option<[f32; 4]>,
@@ -1023,6 +1025,7 @@ pub struct ComposedSubWindow {
     pub close_paths: Vec<String>,
     pub tooltip_overrides: BTreeMap<String, GameWindowTooltip>,
     pub views: BTreeMap<String, String>,
+    pub labels: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -1034,6 +1037,7 @@ pub struct ComposedPlan {
     pub read_hour: Option<i32>,
     pub art_label: Option<String>,
     pub view_links: BTreeMap<String, String>,
+    pub view_labels: BTreeMap<String, String>,
     scroll: BTreeMap<String, f32>,
     scrollbars: Vec<ComposedSubWindow>,
     text: Vec<GameWindowText>,
@@ -1047,6 +1051,10 @@ impl ComposedPlan {
             scroll,
             ..Self::default()
         }
+    }
+
+    pub fn scroll_position(&self, list: &str) -> f32 {
+        self.scroll.get(list).copied().filter(|position| position.is_finite()).unwrap_or(0.0)
     }
 
     pub fn text(&mut self, path: &str, label: &str, value: Result<String, String>) {
@@ -1093,6 +1101,7 @@ impl ComposedPlan {
                 label: tooltip.title.clone(),
             });
             self.extra_regions.push(GameWindowRegion {
+                label: None,
                 path,
                 rect,
                 clip: None,
@@ -1144,6 +1153,7 @@ impl ComposedPlan {
                 })
             };
             self.extra_regions.push(GameWindowRegion {
+                label: None,
                 path: list.path.clone(),
                 rect: [
                     left as f32,
@@ -1173,6 +1183,7 @@ impl ComposedPlan {
                     },
                 };
                 self.extra_regions.push(GameWindowRegion {
+                    label: None,
                     path: format!("{}:scrollbar/{}", list.path, region.path),
                     rect: region.rect,
                     clip: region.clip.map(|[left, top, right, bottom]| {
@@ -1193,6 +1204,7 @@ impl ComposedPlan {
                 });
             }
             self.scrollbars.push(ComposedSubWindow {
+                labels: Default::default(),
                 views: Default::default(),
                 before_part: holder.before,
                 parts: holder.place_scrollbar(rows),
@@ -1764,6 +1776,14 @@ pub struct RegionActions<'a> {
     pub close_paths: &'a [&'a str],
     pub tooltips: &'a BTreeMap<String, GameWindowTooltip>,
     pub views: &'a BTreeMap<String, String>,
+    pub labels: &'a BTreeMap<String, String>,
+}
+
+fn button_label(element: &Element, localisation: &Localisation) -> Option<String> {
+    let native::Fields::Button(button) = &element.fields else { return None };
+    let key = std::str::from_utf8(content_reader_parser::parser::c_string(&button.text)).ok().filter(|key| !key.is_empty())?;
+    let text = localisation.get(key).map_or_else(|| key.to_owned(), strip_markup);
+    (!text.is_empty()).then_some(text)
 }
 
 pub fn regions_from_layout(
@@ -1774,7 +1794,7 @@ pub fn regions_from_layout(
     localisation: &Localisation,
     actions: &RegionActions<'_>,
 ) -> Vec<GameWindowRegion> {
-    let RegionActions { close_paths, tooltips: overrides, views } = *actions;
+    let RegionActions { close_paths, tooltips: overrides, views, labels } = *actions;
     let icons = RegistryIcons { resources };
     let mut out = Vec::new();
     for region in regions {
@@ -1853,8 +1873,10 @@ pub fn regions_from_layout(
                 })
         };
         let view = (!through && !close).then(|| views.get(&region.path).cloned()).flatten();
+        let label = labels.get(&region.path).cloned().or_else(|| element.and_then(|element| button_label(element, localisation)));
         if close || tooltip.is_some() || view.is_some() {
             out.push(GameWindowRegion {
+                label,
                 path: region.path.clone(),
                 rect: [x0, y0, width, height],
                 clip,
@@ -2969,7 +2991,7 @@ impl Service {
             extent_origin,
             &assets,
             cached.localisation.as_ref(),
-            &RegionActions { close_paths, tooltips: &main_tooltips, views: &plan.view_links },
+            &RegionActions { close_paths, tooltips: &main_tooltips, views: &plan.view_links, labels: &plan.view_labels },
         );
         let sub_region_groups: Vec<(usize, Vec<GameWindowRegion>)> = plan
             .sub_windows
@@ -2988,7 +3010,7 @@ impl Service {
                     extent_origin,
                     &assets,
                     cached.localisation.as_ref(),
-                    &RegionActions { close_paths: &sub_close, tooltips: &sub.tooltip_overrides, views: &sub.views },
+                    &RegionActions { close_paths: &sub_close, tooltips: &sub.tooltip_overrides, views: &sub.views, labels: &sub.labels },
                 );
                 if !sub.path_prefix.is_empty() {
                     for region in &mut sub_regions {

@@ -172,6 +172,7 @@ pub fn module_save_xp(
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleDesign {
     pub category: Vec<u8>,
+    pub parent: Vec<u8>,
     pub gui_category: Vec<u8>,
     pub gfx: Vec<u8>,
     pub xp_cost: Option<Amount>,
@@ -289,6 +290,8 @@ impl ModuleDesign {
                 result.category = token(field);
             } else if field.keyword_is("gui_category") {
                 result.gui_category = token(field);
+            } else if field.keyword_is("parent") {
+                result.parent = token(field);
             } else if field.keyword_is("gfx") {
                 if let Some(value) = field.value.scalar() {
                     result.gfx = content_reader_parser::parser::c_string(value).to_vec();
