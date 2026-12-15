@@ -27,6 +27,7 @@ pub enum Ctl {
     AddRecording,
     Search,
     Line(usize),
+    Upgrade(usize),
     Pin(usize),
     Close(usize),
     Settings,
@@ -115,6 +116,7 @@ pub enum Enter {
 pub struct Row {
     pub lead: Lead,
     pub title: String,
+    pub upgrade: Option<app_base::ui_types::SaveUpgrade>,
     pub spoken: String,
     pub hover: Option<String>,
     pub current: bool,
@@ -127,7 +129,6 @@ pub struct Row {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LibLine {
     Row(Box<Row>),
-    Upgrade { name: String, progress: Option<f32> },
     Note(String, Option<String>),
     Action(String, Enter),
 }

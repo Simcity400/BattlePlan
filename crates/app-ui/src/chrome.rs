@@ -1527,7 +1527,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
     let shown_role = app.campaigns().shown_role();
     for (role, slot) in found.open.iter().filter_map(|role| app.campaigns().slot(*role).map(|slot| (*role, slot))) {
         let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        let upgrade = shown.upgrades.get(&role);
+        let upgrade = shown.upgrades.get(&role).copied();
         let label = match slot.state() {
             Campaign::Opening { .. } if upgrade.is_none() => format!("{name} · opening…"),
             _ => campaign_name(app, slot),
@@ -1563,8 +1563,9 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
         };
         lines.push(LibLine::Row(Box::new(Row {
             lead,
-            title: label.clone(),
             spoken: if current { shown_campaign(&label) } else { show_campaign(&label) },
+            title: label,
+            upgrade,
             hover: slot.path().map(|path| path.display().to_string()),
             current,
             enter: crate::frame::Enter::Show(role),
@@ -1572,9 +1573,6 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
             renaming: slot.path().is_some_and(|path| renaming.as_ref() == Some(path)),
             edit,
         })));
-        if let Some(upgrade) = upgrade {
-            lines.push(LibLine::Upgrade { name: label, progress: upgrade.progress });
-        }
         if let Some((why, failure)) = failed {
             status_lines(&mut lines, &open_failure(why, failure), Enter::Recover(role, failure));
         }
@@ -1623,6 +1621,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
             lead: flag.map_or(Lead::Icon(crate::icons::Icon::File), Lead::Flag),
             title: label.clone(),
             spoken: label.clone(),
+            upgrade: None,
             hover: Some(entry.path.display().to_string()),
             current: false,
             enter: Enter::Open(entry.path.clone()),
@@ -3038,19 +3037,24 @@ pub(crate) mod tests {
 
     #[test]
     fn a_save_upgrade_follows_its_campaign_through_the_archive_filter() {
-        let mut app = listed_app(&["alpha", "bravo"], &["alpha", "bravo"]);
+        let mut app = listed_app(&["alpha", "bravo", "charlie"], &["alpha", "bravo", "charlie"]);
         let alpha = app.campaigns().holding(&std::path::PathBuf::from("/recordings/alpha.battleplan")).unwrap();
         app.step(AppEvent::Show(alpha));
         shown_for!(&app, shown);
         let mut shown = shown;
         let role = app.campaigns().holding(&std::path::PathBuf::from("/recordings/bravo.battleplan")).unwrap();
-        shown.upgrades.insert(role, app_base::ui_types::SaveUpgrade { progress: Some(0.53) });
         let mut drive = Drive::new((1200.0, 800.0));
+        let normal = drive.settle(&shown);
+        shown.upgrades.insert(role, app_base::ui_types::SaveUpgrade { progress: Some(0.53) });
         let compact = drive.settle(&shown);
         let status = "Upgrading save format · bravo";
         let progress = centre_of(&compact, status).expect("progress for the upgrading save");
+        for name in [shown_campaign("alpha"), show_campaign("bravo"), show_campaign("charlie")] {
+            assert_eq!(centre_of(&compact, &name).unwrap(), centre_of(&normal, &name).unwrap(), "progress must not displace {name}");
+        }
         assert!(progress.y > centre_of(&compact, &show_campaign("bravo")).unwrap().y);
-        assert!(has(&compact, &shown_campaign("alpha")));
+        let actions = drive.click(&shown, progress);
+        assert!(actions.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::Show(role))), "clicking the progress bar selects its campaign");
         assert!(!has(&compact, "Upgrading save format · alpha"));
         drive.click(&shown, centre_of(&compact, LIBRARY).unwrap());
         drive.search = "alpha".into();

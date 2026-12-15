@@ -399,36 +399,23 @@ impl Builder<'_> {
         if !trailing.is_empty() {
             kids.push(el(Style { margin: push_right(), ..row(0.0) }, Kind::Box, trailing));
         }
+        if let Some(upgrade) = entry.upgrade {
+            let style = Style {
+                position: Position::Absolute,
+                inset: taffy::Rect { left: length(c.lib_row_pad_left), right: length(c.lib_row_pad_right), top: auto(), bottom: length(self.hairline()) },
+                ..column(0.0)
+            };
+            let bar = el(Style { size: tall(c.slider_track_height), ..Default::default() }, Kind::Upgrade(upgrade.progress), vec![]);
+            kids.push(el(style, Kind::Control(Ctl::Upgrade(at), Skin::plain(Hover::None, 0.0)), vec![bar]));
+        }
         let skin = if entry.current { Skin::tinted(c.lib_row_radius) } else { Skin::plain(Hover::Glow, c.lib_row_radius) };
         el(Style { size: tall(c.lib_row_height), padding: pad(c.lib_row_pad_left, c.lib_row_pad_right, 0.0, 0.0), ..row(c.lib_row_gap) }, Kind::Control(Ctl::Line(at), skin), kids)
     }
 
-    fn library_line(&self, at: usize, line: &LibLine, width: f32) -> El {
+    fn library_line(&self, at: usize, line: &LibLine) -> El {
         let c = self.c;
         match line {
             LibLine::Row(row) => self.library_row(at, row),
-            LibLine::Upgrade { progress, .. } => {
-                let title = crate::chrome::UPGRADING_SAVE_FORMAT;
-                let font = c.side_caption_font;
-                let space = width - c.lib_row_pad_left - c.lib_row_pad_right;
-                let mut labels = vec![self.fill_text(title, font, Ink::Quiet)];
-                if let Some(fraction) = progress
-                    && self.width(title, font) + c.lib_row_gap + self.width("100%", c.side_tally_font) <= space
-                {
-                    let mut percent = self.text(&super::percentage(*fraction), c.side_tally_font, Ink::Quiet);
-                    percent.style.margin = push_right();
-                    labels.push(percent);
-                }
-                let caption = el(row(0.0), Kind::Box, labels);
-                let bar = el(Style { size: tall(c.slider_track_height), flex_shrink: 0.0, ..Default::default() }, Kind::Upgrade(*progress), vec![]);
-                let style = Style {
-                    size: tall(c.lib_row_height),
-                    padding: pad(c.lib_row_pad_left, c.lib_row_pad_right, 0.0, 0.0),
-                    justify_content: JustifyContent::CENTER,
-                    ..column(c.lib_list_gap)
-                };
-                el(style, Kind::Control(Ctl::Line(at), Skin::plain(Hover::None, c.lib_row_radius)), vec![caption, bar])
-            }
             LibLine::Note(text, _) => el(
                 Style { size: tall(c.lib_row_height), padding: pad(c.lib_row_pad_left, c.lib_row_pad_right, 0.0, 0.0), ..row(0.0) },
                 Kind::Control(Ctl::Line(at), Skin::plain(Hover::None, c.lib_row_radius)),
@@ -1075,8 +1062,8 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
             if y > region.y1 {
                 break;
             }
-            laid.loading_upgrade |= matches!(line, LibLine::Upgrade { progress: None, .. });
-            place(b.library_line(at, line, region.width()), (region.x0, y), (region.width(), c.lib_row_height), Zone::Side, Some(clip), items);
+            laid.loading_upgrade |= matches!(line, LibLine::Row(row) if row.upgrade.is_some_and(|upgrade| upgrade.progress.is_none()));
+            place(b.library_line(at, line), (region.x0, y), (region.width(), c.lib_row_height), Zone::Side, Some(clip), items);
         }
         rail_beside(region, (offset, contents.1), items);
     }
@@ -1107,6 +1094,7 @@ mod tests {
         LibLine::Row(Box::new(Row {
             lead: Lead::Icon(Icon::File),
             title: format!("Campaign {at}"),
+            upgrade: None,
             spoken: format!("Show Campaign {at}"),
             hover: None,
             current,

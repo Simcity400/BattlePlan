@@ -172,17 +172,21 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Search => Named::button(crate::chrome::SEARCH),
         Ctl::Line(at) => match side.and_then(|side| side.library.get(at)) {
             Some(LibLine::Row(row)) => Named::button(row.spoken.clone()).with(|n| n.selected = Some(row.current)),
-            Some(LibLine::Upgrade { name, progress }) => Named::button(format!("{} · {name}", crate::chrome::UPGRADING_SAVE_FORMAT)).with(|n| {
-                n.role = Role::ProgressIndicator;
-                n.value = progress.map(super::percentage);
-                n.numeric = progress.map(|fraction| (f64::from(fraction), 0.0, 1.0));
-            }),
             Some(LibLine::Action(label, _)) => Named::button(label.clone()),
             Some(LibLine::Note(text, reason)) => Named::button(text.clone()).with(|n| {
                 n.role = Role::Label;
                 n.description.clone_from(reason);
             }),
             None => Named::button(String::new()),
+        },
+        Ctl::Upgrade(at) => match side.and_then(|side| side.library.get(at)) {
+            Some(LibLine::Row(row)) => Named::button(format!("{} · {}", crate::chrome::UPGRADING_SAVE_FORMAT, row.title)).with(|n| {
+                let progress = row.upgrade.and_then(|upgrade| upgrade.progress);
+                n.role = Role::ProgressIndicator;
+                n.value = progress.map(super::percentage);
+                n.numeric = progress.map(|fraction| (f64::from(fraction), 0.0, 1.0));
+            }),
+            _ => Named::button(String::new()),
         },
         Ctl::Pin(at) => match side.and_then(|side| side.library.get(at)) {
             Some(LibLine::Row(row)) => {
@@ -352,7 +356,8 @@ fn sense(model: &Model, ctl: Ctl, page_stop: Option<usize>) -> egui::Sense {
         Ctl::Timeline => egui::Sense::drag(),
         Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
         Ctl::Search => egui::Sense::CLICK,
-        Ctl::Line(at) if matches!(model.side.as_ref().and_then(|side| side.library.get(at)), Some(LibLine::Note(_, None) | LibLine::Upgrade { .. })) => egui::Sense::hover(),
+        Ctl::Upgrade(_) => egui::Sense::hover(),
+        Ctl::Line(at) if matches!(model.side.as_ref().and_then(|side| side.library.get(at)), Some(LibLine::Note(_, None))) => egui::Sense::hover(),
         _ => egui::Sense::click(),
     }
 }
@@ -651,13 +656,13 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             Some(tip) if !tip.is_empty() => kit_ui::on_hover_tooltip(response, kit, &tip, true),
             _ => response,
         };
-        if matches!(ctl, Ctl::Close(_) | Ctl::Pin(_)) && response.hovered() {
+        if matches!(ctl, Ctl::Close(_) | Ctl::Pin(_) | Ctl::Upgrade(_)) && response.hovered() {
             hover_owner = Some(ctl);
         }
         act(ui, frame, &laid, model, shown, kit, ctl, &response, acts, &mut look);
         side_icon_asked(&ctx, ctl, &response);
     }
-    if let Some(Ctl::Close(at) | Ctl::Pin(at)) = hover_owner {
+    if let Some(Ctl::Close(at) | Ctl::Pin(at) | Ctl::Upgrade(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
     }
     if ctx.data_mut(|data| data.remove_temp::<bool>(crate::chrome::clear_search_id())).unwrap_or(false) {
@@ -1402,12 +1407,21 @@ fn library_line(ui: &mut egui::Ui, kit: &Kit, model: &Model, at: usize, response
             if let Some(edit) = &row.edit {
                 crate::library_controls::row_input(ui, response, edit, app_ref.edits().busy());
             }
-            if let Some(hover) = &row.hover {
+            if let Some(upgrade) = row.upgrade {
+                let mut tip = crate::chrome::UPGRADING_SAVE_FORMAT.to_owned();
+                if let Some(progress) = upgrade.progress {
+                    tip.push_str(&format!(" · {}", super::percentage(progress)));
+                }
+                if let Some(path) = &row.hover {
+                    tip.push('\n');
+                    tip.push_str(path);
+                }
+                let _ = kit_ui::on_hover_tooltip(response.clone(), kit, &tip, true);
+            } else if let Some(hover) = &row.hover {
                 let _ = kit_ui::on_hover_tooltip(response.clone(), kit, hover, true);
             }
             &row.enter
         }
-        LibLine::Upgrade { .. } => return,
         LibLine::Action(_, enter) => enter,
         LibLine::Note(text, reason) => {
             if let Some(reason) = reason.as_deref().and_then(|reason| chrome_controls::tip::adds(Some(text), reason)) {

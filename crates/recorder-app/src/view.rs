@@ -960,8 +960,10 @@ impl Draw<'_> {
 pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, Option<Act>)> {
     let mut rows: Vec<(&'static str, Notice, Option<Act>)> = Vec::new();
     if let Some(problem) = &snapshot.problem {
-        let files = problem.failure() && snapshot.session.is_some();
-        let fix = problem.fix.or(files.then_some(Fix::ShowFiles));
+        let fix = match problem.fix {
+            None | Some(Fix::ShowFiles) if problem.failure() => snapshot.session.as_ref().map(|_| Fix::ShowFiles),
+            other => other,
+        };
         let again = problem.is(crate::fault::Problem::NotConnected).then_some(Act::Record);
         let earlier = snapshot.phase == Phase::Waiting && problem.failure() && problem.quantity.is_none();
         let quantity = if earlier { Some(words::LAST_SESSION.to_owned()) } else { problem.quantity.clone() };
@@ -1044,5 +1046,9 @@ mod tests {
         assert_eq!(last.quantity.as_deref(), Some(words::LAST_SESSION), "while waiting, a failure belongs to the last session");
         let live = Snapshot { phase: Phase::Recording, ..waited };
         assert_eq!(rows(&live).into_iter().next().and_then(|(_, notice, _)| notice.quantity), None, "while recording it is this session's");
+        let mut partial = Snapshot { problem: Some(words::trouble(recorder::controller::Trouble::Unfinished, "spool retained")), ..Snapshot::default() };
+        assert_eq!(rows(&partial)[0].1.fix, None, "a timeout before attachment has no session directory to show");
+        partial.session = Some("attached".into());
+        assert_eq!(rows(&partial)[0].1.fix, Some(Fix::ShowFiles));
     }
 }
