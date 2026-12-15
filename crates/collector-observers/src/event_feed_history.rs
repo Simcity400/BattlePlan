@@ -389,7 +389,9 @@ pub struct Store {
     failure: Option<&'static str>,
     failure_revision: u64,
     retained: Option<&'static str>,
-    handoff: Option<(u64, EventFeedCoverage)>,
+    closing: Option<(&'static str, usize)>,
+    sealed_revision: u64,
+    world_revision: u64,
     registry_baseline: Option<u64>,
     registry_complete: bool,
     pub(crate) registry_state: Option<usize>,
@@ -442,7 +444,9 @@ impl Store {
             failure: None,
             failure_revision: 0,
             retained: None,
-            handoff: None,
+            closing: None,
+            sealed_revision: 0,
+            world_revision: 0,
             registry_baseline: None,
             registry_complete: false,
             registry_state: None,
@@ -1435,27 +1439,13 @@ impl Store {
     }
     fn accept_publication(&mut self, publication: u64) {
         self.accepted_revision = self.accepted_revision.max(publication);
-        if self
-            .handoff
-            .is_some_and(|(handoff, _)| handoff == publication)
-        {
-            self.first_interval |= self.handoff.unwrap().1 == EventFeedCoverage::Unavailable;
-            if self.retained.is_none() && self.failure_revision <= publication {
-                self.failure = None;
-            }
-            self.handoff = None;
-        }
     }
     fn discard_publication(&mut self, publication: u64) {
         self.failed_batches += 1;
-        self.unpublished_from = 0;
-        if self
-            .handoff
-            .is_some_and(|(handoff, _)| handoff == publication)
-        {
-            self.handoff = None;
+        if publication > self.world_revision {
+            self.unpublished_from = 0;
+            self.invalidate("Event feed hourly snapshot discarded before output");
         }
-        self.invalidate("Event feed hourly snapshot discarded before output");
     }
     pub fn receipt_room(&self) -> Option<usize> {
         let len = self.publications.len();
@@ -1526,6 +1516,9 @@ impl Store {
         registry: Option<(&M, usize)>,
     ) -> Result<(), &'static str> {
         self.prepared = None;
+        if let Some((reason, _)) = self.closing.take() {
+            self.failure.get_or_insert(reason);
+        }
         self.reset_staged();
         if self.outstanding() == 0 && self.retained.is_none() {
             self.entries.retain(|entry| entry.state != State::Published);
@@ -1557,9 +1550,6 @@ impl Store {
             if self.outstanding() != 0 || self.generation.is_some() && self.retained.is_some() {
                 return Err("Event feed prior world has unsettled native ownership");
             }
-            if self.unacknowledged() != 0 {
-                return Err("Event feed prior world awaits output acceptance");
-            }
             let discarded = self
                 .entries
                 .iter()
@@ -1583,7 +1573,18 @@ impl Store {
                     .get_or_insert("Event feed unsampled prior-world events discarded");
             }
             self.failure_revision = self.revision;
-            self.handoff = None;
+            self.world_revision = self.revision;
+        }
+        if boundary.failure.is_none()
+            && self.retained.is_none()
+            && let Some(reason) = self.failure.take()
+        {
+            if self.failure_revision > self.sealed_revision {
+                self.revoke_retained_baselines();
+                self.closing = Some((reason, self.entries.len()));
+            } else {
+                self.first_interval = true;
+            }
         }
         self.observing = self.retained.is_none();
         self.delayed.reset(boundary.generation);
@@ -1628,12 +1629,16 @@ impl Store {
             return Err("Event feed boundary seal differs from its prepared world");
         }
         let outstanding = self.outstanding();
-        boundary.failure = self
+        let (closing, end) = self
+            .closing
+            .map_or((None, self.entries.len()), |(reason, at)| (Some(reason), at));
+        let current = self
             .retained
             .or(self.failure)
             .or(boundary.failure)
             .or_else(|| (outstanding != 0).then_some("Event feed acquired events unsettled"))
             .or_else(|| (!self.counts_valid).then_some("Event feed accounting exhausted"));
+        boundary.failure = self.retained.or(closing).or(current);
         let unpublished = self.unpublished_from;
         let demand = self.seal_demand()?;
         output.required = demand.events;
@@ -1665,10 +1670,10 @@ impl Store {
             && !(fresh_registry(EventFeedScriptChange::PendingReady)
                 && fresh_registry(EventFeedScriptChange::FiredReady));
         let mut boundary_refusal = false;
-        if boundary.coverage == EventFeedCoverage::Unavailable || partial_without_baseline {
+        if current.is_some() || partial_without_baseline {
             self.revoke_retained_baselines();
             if self.failure.is_none() {
-                self.failure = boundary.failure.or(partial_without_baseline
+                self.failure = current.or(partial_without_baseline
                     .then_some("Event feed interval writer coverage incomplete"));
                 boundary_refusal = self.failure.is_some();
             }
@@ -1683,7 +1688,7 @@ impl Store {
         output.script_tokens.clear();
         output.script_scopes.clear();
         output.verdicts.clear();
-        for entry in &mut self.entries[unpublished..] {
+        for entry in &mut self.entries[unpublished..end] {
             if entry.publication.is_none() && entry.fact() {
                 if let Some(verdict) = entry.window.filter(|_| entry.window_frame == 0)
                     && output.verdicts.len() < output.verdicts.capacity()
@@ -1714,31 +1719,19 @@ impl Store {
                 entry.publication = Some(self.revision);
             }
         }
-        self.unpublished_from += self.entries[unpublished..]
+        self.unpublished_from += self.entries[unpublished..end]
             .iter()
             .position(|entry| entry.publication.is_none())
-            .unwrap_or(self.entries.len() - unpublished);
+            .unwrap_or(end - unpublished);
         output.boundary = boundary;
         output.counts = self.counts_valid.then_some(self.counts);
         output.outstanding = outstanding;
         output.publication = self.revision;
         output.windows = Some(crate::event_window_observer::take(boundary.generation));
-        self.track_handoff(self.revision, boundary.coverage);
-        self.first_interval = boundary.coverage == EventFeedCoverage::Unavailable;
+        self.sealed_revision = self.revision;
+        self.closing = None;
+        self.first_interval = false;
         Ok(())
-    }
-
-    fn track_handoff(&mut self, publication: u64, coverage: EventFeedCoverage) {
-        if publication >= self.failure_revision
-            && self.handoff.is_none_or(|(pending, previous)| {
-                pending < self.failure_revision
-                    || pending == publication
-                        && coverage == EventFeedCoverage::Unavailable
-                        && previous != EventFeedCoverage::Unavailable
-            })
-        {
-            self.handoff = Some((publication, coverage));
-        }
     }
 
     pub(crate) fn seal_declined(&mut self, sealed: u64, declined: u64) {
@@ -1752,7 +1745,6 @@ impl Store {
         self.failure
             .get_or_insert(crate::event_feed_observer::OBSERVATION_OVERLAP);
         self.failure_revision = self.failure_revision.max(sealed);
-        self.track_handoff(sealed, EventFeedCoverage::Unavailable);
     }
 }
 

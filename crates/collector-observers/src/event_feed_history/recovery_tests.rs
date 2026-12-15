@@ -709,6 +709,6 @@ fn prepared_recovery_after_a_loss_never_reuses_a_member_label() {
     });
     assert!(store.decisions.find(member).unwrap().id > first_id);
     let recovered = sealed_row(&mut store, 3);
-    assert_eq!(recovered.row().coverage, EventFeedCoverage::Partial);
+    assert_eq!(recovered.row().coverage, EventFeedCoverage::Complete);
     assert_eq!(certifying_markers(recovered.row()), (1, 1));
 }

@@ -353,31 +353,32 @@ fn script_delayed_baseline_reads_only_first_seen_census_owners_and_carries_empty
 }
 
 #[test]
-fn script_registry_bootstrap_waits_for_the_failed_interval_receipt_without_polling() {
+fn a_refused_interval_baselines_the_registry_at_its_own_boundary_for_the_next_row() {
     let _globals = crate::event_feed_observer::test_globals();
     let mut store = ready(8);
     store.reject("synthetic pre-observation refusal");
-    let mut snapshot = Snapshot::new(8);
-    store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 1), &NoReads, BASE)
-        .unwrap();
-    assert!(snapshot.events.is_empty());
-    assert_eq!(store.registry_baseline, None);
-    store.acknowledged(snapshot.publication());
-
     let mut image = WarImage::new();
     image.bytes(GAME + cgame_state::PENDING_EVENTS, &[0; 16]);
     image.bytes(GAME + cgame_state::FIRED_EVENTS, &[0; 16]);
-    image.d(GAME + cgame_state::CURRENT_HOUR, 2);
+    image.d(GAME + cgame_state::CURRENT_HOUR, 1);
+    let mut snapshot = Snapshot::new(8);
     store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 2), &image, BASE)
+        .snapshot_with_registry(&mut snapshot, boundary(7, 1), &image, BASE)
         .unwrap();
-    let pack = snapshot.prepare_pack().unwrap();
+    let refused = snapshot.prepare_pack().unwrap();
+    assert_eq!(refused.row().coverage, EventFeedCoverage::Unavailable);
+    assert!(refused.row().events.is_empty());
     let mut state = replay_data::event_feed_rows::ScriptEventState::default();
-    state.observe(pack.row()).unwrap();
+    state.observe(refused.row()).unwrap();
+
+    store
+        .snapshot_with_registry(&mut snapshot, boundary(7, 2), &NoReads, BASE)
+        .unwrap();
+    let next = snapshot.prepare_pack().unwrap();
+    assert_eq!(next.row().coverage, EventFeedCoverage::Complete);
+    state.observe(next.row()).unwrap();
     assert!(state.pending().unwrap().is_empty());
     assert!(state.fired().unwrap().is_empty());
-    store.acknowledged(pack.publication());
 
     store
         .snapshot_with_registry(&mut snapshot, boundary(7, 3), &NoReads, BASE)
@@ -431,7 +432,7 @@ fn retained_registry_image(hour: i32) -> WarImage {
 }
 
 #[test]
-fn retained_registry_writer_loss_requires_receipt_then_a_fresh_native_baseline() {
+fn retained_registry_writer_loss_rebaselines_at_its_own_boundary_for_the_next_row() {
     let _globals = crate::event_feed_observer::test_globals();
     let mut store = ready(8);
     let mut image = retained_registry_image(1);
@@ -459,8 +460,14 @@ fn retained_registry_writer_loss_requires_receipt_then_a_fresh_native_baseline()
         store.script_known(&image, BASE, 7, 2, script_fact(0, 0x80000, None))
     });
     missed.unwrap();
+    image.d(GAME + cgame_state::CURRENT_HOUR, 2);
+    image.d(0xa0000, 22);
+    image.d(
+        0xa0000 + engine_events::script_event_registry::PENDING_DUE,
+        80,
+    );
     store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 2), &NoReads, BASE)
+        .snapshot_with_registry(&mut snapshot, boundary(7, 2), &image, BASE)
         .unwrap();
     let lost = snapshot.prepare_pack().unwrap();
     assert_eq!(lost.row().coverage, EventFeedCoverage::Unavailable);
@@ -468,39 +475,93 @@ fn retained_registry_writer_loss_requires_receipt_then_a_fresh_native_baseline()
     state.observe(lost.row()).unwrap();
     assert!(state.pending().is_err());
     assert!(state.fired().is_err());
+
     store
         .snapshot_with_registry(&mut snapshot, boundary(7, 3), &NoReads, BASE)
         .unwrap();
-    let waiting = snapshot.prepare_pack().unwrap();
-    state.observe(waiting.row()).unwrap();
-    assert_eq!(waiting.row().coverage, EventFeedCoverage::Unavailable);
-    store.acknowledged(lost.publication());
-    store.acknowledged(waiting.publication());
-
-    image.d(GAME + cgame_state::CURRENT_HOUR, 4);
-    image.d(0xa0000, 22);
-    image.d(
-        0xa0000 + engine_events::script_event_registry::PENDING_DUE,
-        80,
-    );
-    store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 4), &image, BASE)
-        .unwrap();
     let recovered = snapshot.prepare_pack().unwrap();
+    assert_eq!(recovered.row().coverage, EventFeedCoverage::Complete);
     state.observe(recovered.row()).unwrap();
     assert_eq!(state.pending().unwrap()[0].instance, 22);
     assert_eq!(state.pending().unwrap()[0].due_hour, 80);
     assert_eq!(state.fired().unwrap().len(), 1);
     assert_eq!(recovered.row().counts.unwrap().rejected, 1);
-    store.acknowledged(recovered.publication());
     store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 5), &NoReads, BASE)
+        .snapshot_with_registry(&mut snapshot, boundary(7, 4), &NoReads, BASE)
         .unwrap();
     let quiet = snapshot.prepare_pack().unwrap();
     assert_eq!(quiet.row().coverage, EventFeedCoverage::Complete);
     assert!(quiet.row().events.is_empty());
     state.observe(quiet.row()).unwrap();
     assert_eq!(state.pending().unwrap()[0].instance, 22);
+}
+
+#[test]
+fn an_in_game_reload_is_complete_from_the_hour_after_its_join_without_waiting_for_receipts() {
+    let _globals = crate::event_feed_observer::test_globals();
+    let mut store = ready(8);
+    let mut snapshot = Snapshot::new(0);
+    store
+        .snapshot_with_registry(&mut snapshot, boundary(7, 1), &retained_registry_image(1), BASE)
+        .unwrap();
+    store.acknowledged(snapshot.publication());
+    let played = acquire(&mut store, 2, 3);
+    settle(&mut store, played);
+    store
+        .snapshot_with_registry(&mut snapshot, boundary(7, 2), &NoReads, BASE)
+        .unwrap();
+    let before_load = snapshot.prepare_pack().unwrap();
+    assert_eq!(before_load.row().coverage, EventFeedCoverage::Complete);
+    assert_eq!(before_load.row().events.len(), 1);
+    let abandoned = acquire(&mut store, 3, 4);
+    settle(&mut store, abandoned);
+    store.invalidate("Event feed world observation unavailable");
+    store.reject("Event feed world observation unavailable");
+
+    let mut loaded = retained_registry_image(40);
+    loaded.d(0xa0000, 55);
+    store
+        .prepare_boundary(boundary(8, 40), Some((&loaded, BASE)))
+        .unwrap();
+    let mut discontinuous = boundary(8, 40);
+    discontinuous.coverage = EventFeedCoverage::Partial;
+    store.seal(&mut snapshot, discontinuous).unwrap();
+    let join = snapshot.prepare_pack().unwrap();
+    assert_eq!(join.row().generation, 8);
+    assert_eq!(join.row().coverage, EventFeedCoverage::Unavailable);
+    assert!(join.row().events.is_empty());
+    let mut branch = replay_data::event_feed_rows::ScriptEventState::default();
+    branch.observe(join.row()).unwrap();
+
+    let after = store
+        .acquire(
+            8,
+            |sequence| event(sequence, 8, operands(41, 6), Default::default()),
+            Some(Proof::Annex),
+        )
+        .unwrap();
+    unsafe { store.normal_returned(after, 8, &NoReads, 0).unwrap() };
+    store
+        .snapshot_with_registry(&mut snapshot, boundary(8, 41), &NoReads, BASE)
+        .unwrap();
+    let next = snapshot.prepare_pack().unwrap();
+    assert_eq!(next.row().coverage, EventFeedCoverage::Complete);
+    assert_eq!(next.row().failure, None);
+    assert!(next.row().events.iter().all(|event| event.generation == 8));
+    assert_eq!(next.row().events.last().unwrap().actor.id, 6);
+    branch.observe(next.row()).unwrap();
+    assert_eq!(branch.pending().unwrap()[0].instance, 55);
+
+    for receipt in [before_load, join, next] {
+        store.acknowledged(receipt.publication());
+    }
+    store
+        .snapshot_with_registry(&mut snapshot, boundary(8, 42), &NoReads, BASE)
+        .unwrap();
+    assert_eq!(
+        snapshot.prepare_pack().unwrap().row().coverage,
+        EventFeedCoverage::Complete
+    );
 }
 
 #[test]
@@ -536,7 +597,7 @@ fn unsupported_registry_baseline_remains_refused_without_periodic_retries() {
 }
 
 #[test]
-fn unavailable_boundary_rebases_only_after_its_refusal_receipt() {
+fn a_boundary_refusal_rebaselines_at_the_next_boundary_in_a_partial_row() {
     let _globals = crate::event_feed_observer::test_globals();
     let mut store = ready(8);
     let mut image = retained_registry_image(1);
@@ -544,32 +605,34 @@ fn unavailable_boundary_rebases_only_after_its_refusal_receipt() {
     store
         .snapshot_with_registry(&mut snapshot, boundary(7, 1), &image, BASE)
         .unwrap();
-    store.acknowledged(snapshot.publication());
     let mut unavailable = boundary(7, 2);
     unavailable.failure = Some("synthetic boundary observation unavailable");
     store.snapshot(&mut snapshot, unavailable).unwrap();
     let refused = snapshot.prepare_pack().unwrap();
-    store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 3), &NoReads, BASE)
-        .unwrap();
-    let waiting = snapshot.prepare_pack().unwrap();
-    assert_eq!(waiting.row().coverage, EventFeedCoverage::Unavailable);
-    store.acknowledged(refused.publication());
-    store.acknowledged(waiting.publication());
-    image.d(GAME + cgame_state::CURRENT_HOUR, 4);
+    assert_eq!(refused.row().coverage, EventFeedCoverage::Unavailable);
+    let mut state = replay_data::event_feed_rows::ScriptEventState::default();
+    state.observe(refused.row()).unwrap();
+    image.d(GAME + cgame_state::CURRENT_HOUR, 3);
     image.d(0xa0000, 33);
     store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 4), &image, BASE)
+        .snapshot_with_registry(&mut snapshot, boundary(7, 3), &image, BASE)
         .unwrap();
-    let mut state = replay_data::event_feed_rows::ScriptEventState::default();
-    state
-        .observe(snapshot.prepare_pack().unwrap().row())
+    let recovered = snapshot.prepare_pack().unwrap();
+    assert_eq!(recovered.row().coverage, EventFeedCoverage::Partial);
+    assert!(recovered.row().failure.is_none());
+    state.observe(recovered.row()).unwrap();
+    assert_eq!(state.pending().unwrap()[0].instance, 33);
+    store
+        .snapshot_with_registry(&mut snapshot, boundary(7, 4), &NoReads, BASE)
         .unwrap();
+    let quiet = snapshot.prepare_pack().unwrap();
+    assert_eq!(quiet.row().coverage, EventFeedCoverage::Complete);
+    state.observe(quiet.row()).unwrap();
     assert_eq!(state.pending().unwrap()[0].instance, 33);
 }
 
 #[test]
-fn partial_boundary_reseeds_after_receipt_and_preserves_its_fresh_first_baseline() {
+fn partial_boundary_stays_partial_and_reseeds_at_the_next_complete_boundary() {
     let _globals = crate::event_feed_observer::test_globals();
     let mut store = Store::new(None).unwrap();
     let mut image = retained_registry_image(1);
@@ -583,7 +646,6 @@ fn partial_boundary_reseeds_after_receipt_and_preserves_its_fresh_first_baseline
     state.observe(first.row()).unwrap();
     assert_eq!(state.pending().unwrap()[0].instance, 11);
     assert_eq!(state.fired().unwrap().len(), 1);
-    store.acknowledged(first.publication());
     store
         .snapshot_with_registry(&mut snapshot, boundary(7, 2), &NoReads, BASE)
         .unwrap();
@@ -591,7 +653,6 @@ fn partial_boundary_reseeds_after_receipt_and_preserves_its_fresh_first_baseline
     assert_eq!(quiet.row().coverage, EventFeedCoverage::Complete);
     assert!(quiet.row().events.is_empty());
     state.observe(quiet.row()).unwrap();
-    store.acknowledged(quiet.publication());
 
     let mut partial = boundary(7, 3);
     partial.coverage = EventFeedCoverage::Partial;
@@ -605,16 +666,8 @@ fn partial_boundary_reseeds_after_receipt_and_preserves_its_fresh_first_baseline
     state.observe(refused.row()).unwrap();
     assert!(state.pending().is_err());
     assert!(state.fired().is_err());
-    store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 4), &NoReads, BASE)
-        .unwrap();
-    let waiting = snapshot.prepare_pack().unwrap();
-    assert_eq!(waiting.row().coverage, EventFeedCoverage::Unavailable);
-    state.observe(waiting.row()).unwrap();
-    store.acknowledged(refused.publication());
-    store.acknowledged(waiting.publication());
 
-    partial.read_hour = 5;
+    partial.read_hour = 4;
     store
         .snapshot_with_registry(&mut snapshot, partial, &NoReads, BASE)
         .unwrap();
@@ -622,16 +675,15 @@ fn partial_boundary_reseeds_after_receipt_and_preserves_its_fresh_first_baseline
     state.observe(still_partial.row()).unwrap();
     assert_eq!(still_partial.row().coverage, EventFeedCoverage::Partial);
     assert!(still_partial.row().events.is_empty());
-    store.acknowledged(still_partial.publication());
 
-    image.d(GAME + cgame_state::CURRENT_HOUR, 6);
+    image.d(GAME + cgame_state::CURRENT_HOUR, 5);
     image.d(0xa0000, 22);
     image.d(
         0xa0000 + engine_events::script_event_registry::PENDING_DUE,
         80,
     );
     store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 6), &image, BASE)
+        .snapshot_with_registry(&mut snapshot, boundary(7, 5), &image, BASE)
         .unwrap();
     let recovered = snapshot.prepare_pack().unwrap();
     state.observe(recovered.row()).unwrap();
@@ -639,57 +691,14 @@ fn partial_boundary_reseeds_after_receipt_and_preserves_its_fresh_first_baseline
     assert_eq!(state.pending().unwrap()[0].due_hour, 80);
     assert_eq!(state.fired().unwrap().len(), 1);
     assert_eq!(recovered.row().counts.unwrap().rejected, 0);
-    store.acknowledged(recovered.publication());
     store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 7), &NoReads, BASE)
+        .snapshot_with_registry(&mut snapshot, boundary(7, 6), &NoReads, BASE)
         .unwrap();
     let quiet = snapshot.prepare_pack().unwrap();
     state.observe(quiet.row()).unwrap();
     assert_eq!(quiet.row().coverage, EventFeedCoverage::Complete);
     assert!(quiet.row().events.is_empty());
     assert_eq!(state.pending().unwrap()[0].instance, 22);
-}
-
-#[test]
-fn older_publication_receipt_cannot_unlock_a_later_boundary_refusal() {
-    let _globals = crate::event_feed_observer::test_globals();
-    let mut store = ready(8);
-    let mut image = retained_registry_image(1);
-    let mut snapshot = Snapshot::new(0);
-    store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 1), &image, BASE)
-        .unwrap();
-    store.acknowledged(snapshot.publication());
-    store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 2), &NoReads, BASE)
-        .unwrap();
-    let older = snapshot.prepare_pack().unwrap();
-    let mut unavailable = boundary(7, 3);
-    unavailable.failure = Some("synthetic later boundary observation unavailable");
-    store.snapshot(&mut snapshot, unavailable).unwrap();
-    let refused = snapshot.prepare_pack().unwrap();
-    store.acknowledged(older.publication());
-    store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 4), &NoReads, BASE)
-        .unwrap();
-    let waiting = snapshot.prepare_pack().unwrap();
-    assert_eq!(waiting.row().coverage, EventFeedCoverage::Unavailable);
-    assert_eq!(
-        waiting.row().failure.as_deref(),
-        Some(b"synthetic later boundary observation unavailable".as_slice())
-    );
-    store.acknowledged(refused.publication());
-    store.acknowledged(waiting.publication());
-    image.d(GAME + cgame_state::CURRENT_HOUR, 5);
-    image.d(0xa0000, 44);
-    store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 5), &image, BASE)
-        .unwrap();
-    let mut state = replay_data::event_feed_rows::ScriptEventState::default();
-    state
-        .observe(snapshot.prepare_pack().unwrap().row())
-        .unwrap();
-    assert_eq!(state.pending().unwrap()[0].instance, 44);
 }
 
 #[test]
@@ -814,11 +823,13 @@ fn delayed_labels_never_alias_across_an_overlap_and_the_owner_waits_for_its_cens
 
     store.invalidate(crate::event_feed_observer::OBSERVATION_OVERLAP);
     store.reject_many(crate::event_feed_observer::OBSERVATION_OVERLAP, 1);
+    image.d(GAME + cgame_state::CURRENT_HOUR, 2);
     store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 2), &NoReads, BASE)
+        .snapshot_with_registry(&mut snapshot, boundary(7, 2), &image, BASE)
         .unwrap();
     let refused = snapshot.prepare_pack().unwrap();
     assert_eq!(refused.row().coverage, EventFeedCoverage::Unavailable);
+    assert!(refused.row().events.is_empty());
     state.observe(refused.row()).unwrap();
 
     image.d(GAME + cgame_state::CURRENT_HOUR, 3);
@@ -827,33 +838,22 @@ fn delayed_labels_never_alias_across_an_overlap_and_the_owner_waits_for_its_cens
     store
         .snapshot_with_registry(&mut snapshot, boundary(7, 3), &NoReads, BASE)
         .unwrap();
-    let waiting = snapshot.prepare_pack().unwrap();
-    assert_eq!(waiting.row().coverage, EventFeedCoverage::Unavailable);
+    let reseeded = snapshot.prepare_pack().unwrap();
+    assert_eq!(reseeded.row().coverage, EventFeedCoverage::Complete);
     assert_eq!(
-        delayed_labels(waiting.row()),
+        delayed_labels(reseeded.row()),
         [(DelayedStored { remaining: 1 }, Some(2))]
     );
-    state.observe(waiting.row()).unwrap();
-    store.recover_delayed(&NoReads, BASE, 7, GAME, 3, census);
-    store.acknowledged(refused.publication());
-    store.acknowledged(waiting.publication());
-
-    image.d(GAME + cgame_state::CURRENT_HOUR, 4);
-    store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 4), &image, BASE)
-        .unwrap();
-    let reseeded = snapshot.prepare_pack().unwrap();
-    assert_eq!(reseeded.row().coverage, EventFeedCoverage::Partial);
     state.observe(reseeded.row()).unwrap();
     assert!(state.pending().is_ok());
-    store.acknowledged(reseeded.publication());
+    assert!(state.delayed(owner).is_err());
 
-    image.d(GAME + cgame_state::CURRENT_HOUR, 5);
+    image.d(GAME + cgame_state::CURRENT_HOUR, 4);
     delayed_timer(&mut image, first, 24);
     delayed_queue(&mut image, &[second, first]);
-    schedule_delayed(&mut store, &image, 5);
+    schedule_delayed(&mut store, &image, 4);
     store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 5), &NoReads, BASE)
+        .snapshot_with_registry(&mut snapshot, boundary(7, 4), &NoReads, BASE)
         .unwrap();
     let rescheduled = snapshot.prepare_pack().unwrap();
     assert_eq!(rescheduled.row().coverage, EventFeedCoverage::Complete);
@@ -863,11 +863,10 @@ fn delayed_labels_never_alias_across_an_overlap_and_the_owner_waits_for_its_cens
     );
     state.observe(rescheduled.row()).unwrap();
     assert!(state.delayed(owner).is_err());
-    store.acknowledged(rescheduled.publication());
 
-    store.recover_delayed(&image, BASE, 7, GAME, 5, census);
+    store.recover_delayed(&image, BASE, 7, GAME, 4, census);
     store
-        .snapshot_with_registry(&mut snapshot, boundary(7, 6), &NoReads, BASE)
+        .snapshot_with_registry(&mut snapshot, boundary(7, 5), &NoReads, BASE)
         .unwrap();
     let recovered = snapshot.prepare_pack().unwrap();
     assert_eq!(recovered.row().coverage, EventFeedCoverage::Complete);
@@ -875,7 +874,7 @@ fn delayed_labels_never_alias_across_an_overlap_and_the_owner_waits_for_its_cens
         delayed_labels(recovered.row()),
         [
             (DelayedBaseline, None),
-            (DelayedStored { remaining: 1 }, Some(4)),
+            (DelayedStored { remaining: 1 }, Some(2)),
             (DelayedStored { remaining: 24 }, Some(3)),
             (DelayedReady, None),
         ]
@@ -888,7 +887,7 @@ fn delayed_labels_never_alias_across_an_overlap_and_the_owner_waits_for_its_cens
             .iter()
             .map(|timer| (timer.instance, timer.remaining))
             .collect::<Vec<_>>(),
-        [(4, 1), (3, 24)]
+        [(2, 1), (3, 24)]
     );
     assert_eq!(store.counts.rejected, 1);
 }
@@ -1033,7 +1032,7 @@ fn a_callback_burst_past_the_prepared_store_keeps_every_event() {
 }
 
 #[test]
-fn a_failed_callback_allocation_refuses_coverage_but_keeps_known_fact_and_requires_partial_recovery()
+fn a_failed_callback_allocation_refuses_coverage_but_keeps_known_fact_and_the_next_hour_is_complete()
  {
     let _globals = crate::event_feed_observer::test_globals();
     let mut store = ready(1);
@@ -1059,11 +1058,7 @@ fn a_failed_callback_allocation_refuses_coverage_but_keeps_known_fact_and_requir
     assert_eq!(packed.row().coverage, EventFeedCoverage::Unavailable);
     assert_eq!(packed.row().events.len(), capacity);
     assert_eq!(packed.row().counts.unwrap().rejected, 1);
-    store.acknowledged(packed.publication());
-    let recovery = pack(&mut store, boundary(7, 3));
-    assert_eq!(recovery.row().coverage, EventFeedCoverage::Partial);
-    store.acknowledged(recovery.publication());
-    let complete = pack(&mut store, boundary(7, 4));
+    let complete = pack(&mut store, boundary(7, 3));
     assert_eq!(complete.row().coverage, EventFeedCoverage::Complete);
     assert!(complete.row().events.is_empty());
 }
@@ -1255,14 +1250,13 @@ fn rejected_empty_interval_cannot_lose_old_refusal_on_generation_observation() {
         Some(b"observed identity read failed".as_slice())
     );
     assert_eq!(diagnostic.row().counts.unwrap().rejected, 1);
-    store.acknowledged(diagnostic.publication());
-    let next = pack(&mut store, boundary(8, 1));
-    assert_eq!(next.row().coverage, EventFeedCoverage::Partial);
+    let next = pack(&mut store, boundary(8, 2));
+    assert_eq!(next.row().coverage, EventFeedCoverage::Complete);
     assert_eq!(next.row().counts.unwrap().rejected, 1);
 }
 
 #[test]
-fn hourly_snapshot_requires_exact_receipts_and_keeps_later_callbacks() {
+fn a_world_change_drops_unacknowledged_prior_output_whose_discard_stays_in_its_world() {
     let _globals = crate::event_feed_observer::test_globals();
     let mut store = ready(4);
     let first = acquire(&mut store, 1, 3);
@@ -1279,16 +1273,20 @@ fn hourly_snapshot_requires_exact_receipts_and_keeps_later_callbacks() {
     assert_eq!(later_pack.row().events[0].sequence, 1);
     store.acknowledged(later_pack.publication());
     assert_eq!(store.unacknowledged(), 1);
-    assert_eq!(
-        store.snapshot(&mut later, boundary(8, 3)),
-        Err("Event feed prior world awaits output acceptance")
-    );
-    store.acknowledged(first_pack.publication());
     store.snapshot(&mut later, boundary(8, 3)).unwrap();
     let next = later.prepare_pack().unwrap();
     assert_eq!(next.row().coverage, EventFeedCoverage::Partial);
     assert!(next.row().events.is_empty());
     assert_eq!(next.row().counts.unwrap().settled, 2);
+    assert_eq!(store.unacknowledged(), 0);
+    store.discarded(first_pack.publication());
+    store.snapshot(&mut later, boundary(8, 4)).unwrap();
+    let after = later.prepare_pack().unwrap();
+    assert_eq!(after.row().coverage, EventFeedCoverage::Complete);
+    assert!(after.row().events.is_empty());
+    store.acknowledged(next.publication());
+    store.acknowledged(after.publication());
+    assert_eq!(store.detach_losses().unwrap().failed_batches, 1);
 }
 
 #[test]
@@ -1384,82 +1382,49 @@ fn old_snapshot_receipt_cannot_acknowledge_a_new_refusal() {
     store.snapshot(&mut snapshot, boundary(7, 3)).unwrap();
     assert_eq!(
         snapshot.prepare_pack().unwrap().row().coverage,
-        EventFeedCoverage::Partial
+        EventFeedCoverage::Complete
     );
 }
 
 #[test]
-fn a_refused_receipt_covers_its_loss_even_with_an_older_healthy_handoff() {
-    let _globals = crate::event_feed_observer::test_globals();
-    let mut store = ready(4);
-    let healthy = pack(&mut store, boundary(7, 1));
-    store.reject("synthetic storage refusal");
-    let refused = pack(&mut store, boundary(7, 2));
-    assert_eq!(refused.row().coverage, EventFeedCoverage::Unavailable);
-    store.acknowledged(healthy.publication());
-    assert_eq!(store.failure, Some("synthetic storage refusal"));
-    store.acknowledged(refused.publication());
-    assert_eq!(store.failure, None);
-    let recovered = pack(&mut store, boundary(7, 3));
-    assert_eq!(recovered.row().coverage, EventFeedCoverage::Partial);
-    assert!(recovered.row().failure.is_none());
-}
-
-#[test]
-fn a_later_loss_advances_the_required_refused_receipt_past_an_older_handoff() {
+fn a_loss_retires_at_the_seal_that_names_it_without_waiting_for_any_receipt() {
     let _globals = crate::event_feed_observer::test_globals();
     let mut store = ready(4);
     let healthy = pack(&mut store, boundary(7, 1));
     store.reject("synthetic first refusal");
     let first = pack(&mut store, boundary(7, 2));
+    assert_eq!(first.row().coverage, EventFeedCoverage::Unavailable);
+    assert_eq!(first.row().failure.as_deref(), Some(b"synthetic first refusal".as_slice()));
+    assert_eq!(store.failure, None);
     store.invalidate("synthetic newer overlap");
     store.reject("synthetic newer overlap");
     let newer = pack(&mut store, boundary(7, 3));
-    store.acknowledged(healthy.publication());
-    store.acknowledged(first.publication());
-    assert!(store.failure.is_some());
-    store.acknowledged(newer.publication());
-    assert_eq!(store.failure, None);
+    assert_eq!(newer.row().coverage, EventFeedCoverage::Unavailable);
+    assert_eq!(newer.row().failure.as_deref(), Some(b"synthetic newer overlap".as_slice()));
     let recovered = pack(&mut store, boundary(7, 4));
-    assert_eq!(recovered.row().coverage, EventFeedCoverage::Partial);
+    assert_eq!(recovered.row().coverage, EventFeedCoverage::Complete);
+    for receipt in [healthy, first, newer, recovered] {
+        store.acknowledged(receipt.publication());
+    }
+    assert_eq!(store.detach_losses().unwrap().failed_batches, 0);
 }
 
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
 
 #[test]
-fn the_first_refused_publication_covers_repeated_seals_without_a_new_loss() {
+fn a_post_release_seal_decline_refuses_its_own_row_and_the_next_recovers_partially() {
     let _globals = crate::event_feed_observer::test_globals();
     let mut store = ready(4);
-    let healthy = pack(&mut store, boundary(7, 1));
-    store.reject("synthetic refusal");
-    let first = pack(&mut store, boundary(7, 2));
-    let tail = pack(&mut store, boundary(7, 3));
-    store.acknowledged(healthy.publication());
-    assert!(store.failure.is_some());
-    store.acknowledged(first.publication());
-    assert_eq!(store.failure, None);
-    store.acknowledged(tail.publication());
-    assert_eq!(
-        pack(&mut store, boundary(7, 4)).row().coverage,
-        EventFeedCoverage::Partial
-    );
-}
-
-#[test]
-fn a_post_release_seal_decline_supersedes_an_older_healthy_handoff() {
-    let _globals = crate::event_feed_observer::test_globals();
-    let mut store = ready(4);
-    let healthy = pack(&mut store, boundary(7, 1));
+    pack(&mut store, boundary(7, 1));
     let sealed = pack(&mut store, boundary(7, 2));
     store.seal_declined(sealed.publication(), 1);
-    store.acknowledged(healthy.publication());
     assert!(store.failure.is_some());
-    store.acknowledged(sealed.publication());
-    assert_eq!(store.failure, None);
     let recovered = pack(&mut store, boundary(7, 3));
     assert_eq!(recovered.row().coverage, EventFeedCoverage::Partial);
     assert!(recovered.row().failure.is_none());
+    let complete = pack(&mut store, boundary(7, 4));
+    assert_eq!(complete.row().coverage, EventFeedCoverage::Complete);
 }
 
 #[test]
@@ -1600,7 +1565,7 @@ fn discarded_snapshot_can_be_retried_or_retired_at_a_world_change() {
         store.acknowledged(next.publication());
         assert_eq!(store.unacknowledged(), 0);
         let recovered = pack(&mut store, boundary(if world_changed { 8 } else { 7 }, 4));
-        assert_eq!(recovered.row().coverage, EventFeedCoverage::Partial);
+        assert_eq!(recovered.row().coverage, EventFeedCoverage::Complete);
     }
 }
 
@@ -1802,9 +1767,8 @@ fn guarded_war_failed_postproof_consumes_once_without_recording_a_fact() {
             "event feed candidate reciprocal attachment not proved"
         };
         assert_eq!(packed.row().failure.as_deref(), Some(expected.as_bytes()));
-        store.acknowledged(packed.publication());
         let recovery = pack(&mut store, boundary(7, 3));
-        assert_eq!(recovery.row().coverage, EventFeedCoverage::Partial);
+        assert_eq!(recovery.row().coverage, EventFeedCoverage::Complete);
         assert_eq!(recovery.row().counts.unwrap().settled, 1);
     }
 }
@@ -2065,7 +2029,7 @@ fn census_owner_markers_are_published_in_the_hour_they_are_read() {
 }
 
 #[test]
-fn an_overlap_loss_recovers_registry_and_owners_in_the_first_partial_row_after_its_receipt() {
+fn an_overlap_loss_recovers_registry_and_owners_at_its_own_boundary_for_the_next_row() {
     let _globals = crate::event_feed_observer::test_globals();
     let mut memory = QueueReads::new(owners_image(1));
     let actor = ACTOR + ccountry::DELAYED_EVENTS;
@@ -2083,61 +2047,48 @@ fn an_overlap_loss_recovers_registry_and_owners_in_the_first_partial_row_after_i
         store.reject_many(crate::event_feed_observer::OBSERVATION_OVERLAP, 1);
     };
     overlap(&mut store);
-    let mut receipts = Vec::new();
-    for hour in [2, 3] {
-        memory.hour(hour);
-        let lost = census_hour(&mut store, &memory, hour, &CENSUS);
-        assert_eq!(lost.row().coverage, EventFeedCoverage::Unavailable);
-        state.observe(lost.row()).unwrap();
-        assert!(state.pending().is_err());
-        assert!(state.decisions(ACTOR_OWNER).is_err());
-        receipts.push(lost.publication());
-    }
-    for receipt in receipts.drain(..) {
-        store.acknowledged(receipt);
-    }
-    assert_eq!((memory.count(actor), memory.count(target)), (1, 1));
-    memory.hour(4);
-    let recovered = census_hour(&mut store, &memory, 4, &CENSUS);
-    assert_eq!(recovered.row().coverage, EventFeedCoverage::Partial);
+    memory.hour(2);
+    let lost = census_hour(&mut store, &memory, 2, &CENSUS);
+    assert_eq!(lost.row().coverage, EventFeedCoverage::Unavailable);
+    assert!(lost.row().events.is_empty());
+    state.observe(lost.row()).unwrap();
+    assert!(state.pending().is_err());
+    assert!(state.decisions(ACTOR_OWNER).is_err());
+    assert_eq!((memory.count(actor), memory.count(target)), (2, 2));
+    memory.hour(3);
+    let recovered = census_hour(&mut store, &memory, 3, &CENSUS);
+    assert_eq!(recovered.row().coverage, EventFeedCoverage::Complete);
     state.observe(recovered.row()).unwrap();
     assert_certified(&state);
-    store.acknowledged(recovered.publication());
     assert_eq!((memory.count(actor), memory.count(target)), (2, 2));
-    memory.hour(5);
-    let quiet = census_hour(&mut store, &memory, 5, &CENSUS);
+    memory.hour(4);
+    let quiet = census_hour(&mut store, &memory, 4, &CENSUS);
     assert_eq!(quiet.row().coverage, EventFeedCoverage::Complete);
     assert!(quiet.row().events.is_empty());
     state.observe(quiet.row()).unwrap();
     assert_certified(&state);
-    store.acknowledged(quiet.publication());
     assert_eq!((memory.count(actor), memory.count(target)), (2, 2));
 
     overlap(&mut store);
-    memory.hour(6);
-    let lost = census_hour(&mut store, &memory, 6, &CENSUS);
-    state.observe(lost.row()).unwrap();
-    store.acknowledged(lost.publication());
-    memory.hour(7);
+    memory.hour(5);
     store
-        .prepare_boundary(boundary(7, 7), Some((&memory, BASE)))
+        .prepare_boundary(boundary(7, 5), Some((&memory, BASE)))
         .unwrap();
     let epoch = store.begin_recovery(7, GAME).unwrap();
-    store.recover_owner(&memory, BASE, 7, GAME, 7, CENSUS[0]);
+    store.recover_owner(&memory, BASE, 7, GAME, 5, CENSUS[0]);
     overlap(&mut store);
-    store.recover_owner(&memory, BASE, 7, GAME, 7, CENSUS[1]);
+    store.recover_owner(&memory, BASE, 7, GAME, 5, CENSUS[1]);
     store.finish_recovery(7, epoch, true);
     assert!(crate::event_feed_observer::recovery_pending());
     let mut snapshot = Snapshot::new(0);
-    store.seal(&mut snapshot, boundary(7, 7)).unwrap();
+    store.seal(&mut snapshot, boundary(7, 5)).unwrap();
     let interrupted = snapshot.prepare_pack().unwrap();
     assert_eq!(interrupted.row().coverage, EventFeedCoverage::Unavailable);
     state.observe(interrupted.row()).unwrap();
     assert!(state.decisions(ACTOR_OWNER).is_err());
-    store.acknowledged(interrupted.publication());
     assert_eq!((memory.count(actor), memory.count(target)), (3, 2));
-    memory.hour(8);
-    let recovered = census_hour(&mut store, &memory, 8, &CENSUS);
+    memory.hour(6);
+    let recovered = census_hour(&mut store, &memory, 6, &CENSUS);
     assert_eq!(recovered.row().coverage, EventFeedCoverage::Partial);
     state.observe(recovered.row()).unwrap();
     assert_certified(&state);
@@ -2507,21 +2458,20 @@ fn repeated_owner_refusals_keep_recovery_pending_without_duplicate_markers() {
     image.d(GAME + cgame_state::CURRENT_HOUR, 3);
     let lost = census_hour(&mut store, &image, 3, &CENSUS);
     assert_eq!(lost.row().coverage, EventFeedCoverage::Unavailable);
+    assert_eq!(refusal_markers(lost.row()), (0, 0));
     state.observe(lost.row()).unwrap();
-    store.acknowledged(lost.publication());
     image.d(GAME + cgame_state::CURRENT_HOUR, 4);
     let rearmed = census_hour(&mut store, &image, 4, &CENSUS);
-    assert_eq!(rearmed.row().coverage, EventFeedCoverage::Partial);
+    assert_eq!(rearmed.row().coverage, EventFeedCoverage::Complete);
     assert_eq!(refusal_markers(rearmed.row()), (1, 1));
     state.observe(rearmed.row()).unwrap();
     assert!(state.decisions(ACTOR_OWNER).is_ok());
-    store.acknowledged(rearmed.publication());
     let world = native::provenance::World::new(&image, BASE).unwrap();
     assert_eq!(
         store.delayed_removed(&world, &image, BASE, 7, 0xe3000, Some((TARGET, 7)), true),
         Ok(())
     );
-    assert_eq!(repeated(OwnerRegistry::Delayed), delayed_repeats + 5);
+    assert_eq!(repeated(OwnerRegistry::Delayed), delayed_repeats + 6);
     assert!(crate::event_feed_observer::recovery_pending());
 }
 

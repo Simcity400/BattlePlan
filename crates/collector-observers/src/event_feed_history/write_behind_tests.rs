@@ -95,9 +95,14 @@ fn a_write_behind_backlog_seals_every_hour_without_a_receipt_cap() {
     let next = seal_hour(&mut store, 41);
     assert_eq!(next.row().coverage, EventFeedCoverage::Unavailable);
     let hours: Vec<_> = next.row().events.iter().map(|event| event.hour).collect();
-    assert_eq!(hours, [8, 41]);
+    assert_eq!(hours, [8]);
+    let after = seal_hour(&mut store, 42);
+    assert_eq!(after.row().coverage, EventFeedCoverage::Complete);
+    let hours: Vec<_> = after.row().events.iter().map(|event| event.hour).collect();
+    assert_eq!(hours, [41, 42]);
     store.acknowledged(packs[30].publication());
     store.acknowledged(next.publication());
+    store.acknowledged(after.publication());
     let losses = store.detach_losses().unwrap();
     assert_eq!(losses.failed_batches, 1);
     assert_eq!(losses.unrecorded_tail_events, 0);

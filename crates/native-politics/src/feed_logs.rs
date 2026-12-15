@@ -159,7 +159,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 17,
+    version: 18,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -2100,6 +2100,17 @@ impl Stream for FeedLog {
             return;
         }
         self.light(at.hour);
+        if self.which == Which::Choices
+            && let Some(seam) = self.joined
+        {
+            let history = at.input(CHOICE_HISTORY);
+            if let Ok(pack) = self.history.decode_pack(&history)
+                && pack.coverage == EventFeedCoverage::Complete
+                && pack.script_refusals == 0
+            {
+                self.take_up(seam, self.history.tokens(&history), &pack);
+            }
+        }
         let first = self.first.unwrap_or(at.hour);
         let mut rows = if events.whole && !events.resumed {
             let rows = events.rows();
