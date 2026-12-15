@@ -188,7 +188,6 @@ impl Draw<'_> {
             Fix::ChooseFolder => Some(Act::SaveFolder),
             Fix::ShowFolder => Some(Act::Folder),
             Fix::BrowseUser => Some(Act::UserFolder),
-            Fix::Recover => Some(Act::Recover),
             Fix::Refresh => Some(Act::Relist),
             Fix::ShowFiles => Some(Act::ShowFiles),
             Fix::Dismiss => Some(Act::Dismiss),

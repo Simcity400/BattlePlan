@@ -36,7 +36,6 @@ pub enum Act {
     Record,
     Open(Option<String>),
     ShowFiles,
-    Recover,
     UserFolder,
     Folder,
     Settings(SettingsPatch),
@@ -113,7 +112,6 @@ impl Save {
 pub enum Plain {
     Open(Option<String>),
     ShowFiles,
-    Recover,
     Folder,
     Reveal(String),
 }
@@ -125,7 +123,6 @@ impl Plain {
             Plain::Open(Some(_)) => ("Recording Couldn’t Open", if lost { Fix::Refresh } else { Fix::Again }),
             Plain::Open(None) => ("BattlePlan Couldn’t Open", Fix::Again),
             Plain::ShowFiles => ("Session Files Unavailable", if lost { Fix::Dismiss } else { Fix::Again }),
-            Plain::Recover => ("Recovery Unavailable", Fix::Again),
             Plain::Folder => ("Recordings Folder Unavailable", if matches!(fault.cause, Cause::Missing | Cause::Denied) { Fix::ChooseFolder } else { Fix::Again }),
             Plain::Reveal(_) => ("Folder Couldn’t Open", if lost { Fix::Refresh } else { Fix::Again }),
         };
@@ -136,7 +133,6 @@ impl Plain {
         match self {
             Plain::Open(path) => Act::Open(path.clone()),
             Plain::ShowFiles => Act::ShowFiles,
-            Plain::Recover => Act::Recover,
             Plain::Folder => Act::Folder,
             Plain::Reveal(path) => Act::Reveal(path.clone()),
         }
@@ -205,7 +201,6 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
             let result = match &plain {
                 Plain::Open(path) => commands::open_replay(path.as_deref()),
                 Plain::ShowFiles => commands::show_session_files(host),
-                Plain::Recover => host.recorder().recover(host).map_err(Fault::from),
                 Plain::Folder => commands::open_recordings_folder(),
                 Plain::Reveal(path) => commands::reveal_recording(path),
             };
@@ -611,7 +606,6 @@ impl Model {
             }
             Act::Open(path) => self.plain(Plain::Open(path)),
             Act::ShowFiles => self.plain(Plain::ShowFiles),
-            Act::Recover => self.plain(Plain::Recover),
             Act::UserFolder => self.save(Save::UserFolder),
             Act::Folder => self.plain(Plain::Folder),
             Act::Reveal(path) => {

@@ -668,7 +668,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             webview / "IndexedDB/http_tauri.localhost_0.indexeddb.blob/1/00/2",
         ]
         caches = [
-            roaming / "settings.lock", roaming / "pages.json.71.0.tmp", local / "recorder/settings.json.lock",
+            roaming / "instance.lock", roaming / "settings.lock", roaming / "pages.json.71.0.tmp", local / "recorder/settings.json.lock",
             roaming / "export-stages/job-4-2.stage", local / "captures/recording-names.lock",
             local / "instance.lock", local / "library-index.json", local / "gpu-startup.json", local / "scene-pipeline-cache.bin",
             local / "update-stage/stage.lock", local / "update-stage/run-17-0/battleplan-0.1.0-setup.exe",
@@ -709,6 +709,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
         (local / "recorder/settings.json").touch()
         roaming.mkdir(parents=True)
         (roaming / "settings.json").touch()
+        (roaming / "instance.lock").touch()
         clean(True)
         self.assertFalse(local.exists())
         self.assertFalse(roaming.exists())

@@ -85,7 +85,7 @@ Clear-Folder (Join-Path $Local 'BattlePlan') @{
     }
 }
 Clear-Folder (Join-Path $Roaming 'BattlePlan') @{
-    Files = '(settings|pages|campaign-notes|content|export|video)\.lock'
+    Files = '(instance|settings|pages|campaign-notes|content|export|video)\.lock'
     Settings = 'settings|pages|campaign-notes|content|export|video'
     Children = @{ 'export-stages' = @{ Files = 'job-\d+-\d+\.stage' } }
 }

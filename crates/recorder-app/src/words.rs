@@ -134,7 +134,7 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
         match trouble {
             Trouble::UnknownBuild => Notice::failed(NOTHING_RECORDED).reason(UNRECOGNISED_BUILD).fix(Fix::CheckForUpdates),
             Trouble::AnotherRecorder => Notice::failed(ANOTHER_RECORDER).reason("Close the other recorder to record here."),
-            Trouble::Unfinished => Notice::failed(NOT_SAVED).fix(Fix::Recover),
+            Trouble::Unfinished => Notice::failed(NOT_SAVED).fix(Fix::ShowFiles),
             Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::BrowseUser),
             Trouble::Stopped => Notice::failed(STOPPED_EARLY).problem(Problem::StoppedEarly).fix(Fix::ShowFiles),
             Trouble::NotStarted => Notice::failed(NOT_CONNECTED).problem(Problem::NotConnected).fix(Fix::Again),
@@ -848,7 +848,7 @@ pub(crate) mod tests {
         assert_eq!(named(Trouble::NotStarted, "the collector did not attach"), (NOT_CONNECTED.to_owned(), Some(Fix::Again)));
         assert_eq!(named(Trouble::AnotherRecorder, "claimed").0, ANOTHER_RECORDER);
         assert_eq!(named(Trouble::UnknownBuild, "withheld").0, NOTHING_RECORDED);
-        assert_eq!(named(Trouble::Unfinished, "spool retained"), (NOT_SAVED.to_owned(), Some(Fix::Recover)));
+        assert_eq!(named(Trouble::Unfinished, "spool retained"), (NOT_SAVED.to_owned(), Some(Fix::ShowFiles)));
         assert_eq!(named(Trouble::UserFolder, "missing").1, Some(Fix::BrowseUser));
         assert_eq!(named(Trouble::Stopped, "collector crashed").0, STOPPED_EARLY);
         for title in [STOPPED_EARLY, NOT_SAVED, HOURS_NOT_RECORDED, LOADS_NOT_RECORDED, FOLDER_UNWRITABLE, DISK_FULL, NOT_CONNECTED, ANOTHER_RECORDER, NOTHING_RECORDED, NAME_NOT_APPLIED, FOLDERS_UNREADABLE] {

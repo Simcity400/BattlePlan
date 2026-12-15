@@ -1066,54 +1066,26 @@ impl Recorder {
         }
     }
 
-    fn abandoned_pass<T>(&self, pass: impl FnOnce() -> T) -> Option<T> {
+    fn abandoned_pass(&self, pass: impl FnOnce() -> bool) -> Option<bool> {
         let receipt = self.admit(What::Recovery).ok()?;
         Some(receipt.carry(pass))
     }
 
-    fn recover_sessions(&self, app: &Host, shelves: &Shelves) -> Option<(bool, Vec<String>)> {
-        let result = self.abandoned_pass(|| {
+    fn end_abandoned(&self, app: &Host, shelves: &Shelves) -> Option<bool> {
+        let retry = self.abandoned_pass(|| {
             let mut retry = false;
-            let mut errors = Vec::new();
             for root in shelves.folders.session_roots(&shelves.default) {
                 let root = root.canonicalize().unwrap_or(root);
                 let pass = controller::end_abandoned_sessions(&root);
-                errors.extend(pass.errors);
+                for error in pass.errors {
+                    eprintln!("An earlier session could not be ended: {error}");
+                }
                 retry |= pass.retry;
             }
-            (retry, errors)
+            retry
         })?;
         recordings_changed(app);
-        Some(result)
-    }
-
-    fn end_abandoned(&self, app: &Host, shelves: &Shelves) -> Option<bool> {
-        let (retry, errors) = self.recover_sessions(app, shelves)?;
-        for error in errors {
-            eprintln!("An earlier session could not be ended: {error}");
-        }
         Some(retry)
-    }
-
-    pub fn recover(&self, app: &Host) -> Result<(), String> {
-        let shelves = shelves();
-        if let Some(error) = shelves.unread {
-            return Err(error);
-        }
-        let (busy, errors) = self.recover_sessions(app, &shelves).ok_or_else(|| QUITTING.to_owned())?;
-        if !errors.is_empty() {
-            return Err(errors.join("\n"));
-        }
-        if busy {
-            return Err("The session is still in use.".into());
-        }
-        self.update(app, |inner| {
-            if inner.sticky.as_ref().and_then(|notice| notice.fix) == Some(Fix::Recover) {
-                inner.sticky = None;
-                inner.snapshot.problem = None;
-            }
-        });
-        Ok(())
     }
 
     fn idle(
@@ -1153,7 +1125,13 @@ impl Recorder {
                 }
                 return;
             }
+            let session = if inner.sticky.as_ref().and_then(|notice| notice.fix) == Some(Fix::ShowFiles) {
+                inner.snapshot.session.take()
+            } else {
+                None
+            };
             inner.snapshot = Snapshot {
+                session,
                 phase: if game_running {
                     Phase::NotRecording
                 } else {
@@ -2019,6 +1997,15 @@ mod tests {
         }).unwrap_err();
         assert_eq!(failed.code, "recorder.refused");
         assert_eq!(failed.details.unwrap()["problem"]["details"], "publication failed");
+        let partial = stop(false, |host| {
+            let recorder = host.recorder();
+            recorder.finish(host, Err("recording completion is partial: spool retained"), true);
+            recorder.idle(host, &Shelves::default(), false, None, None);
+            let snapshot = recorder.snapshot();
+            assert_eq!(snapshot.session.as_deref(), Some("attached"), "Show Files must still reach the failed session when the game exits");
+            assert_eq!(snapshot.problem.unwrap().fix, Some(Fix::ShowFiles));
+        }).unwrap_err();
+        assert_eq!(partial.code, "recorder.refused");
         let kept = stop(true, |host| {
             let outcome = CaptureOutcome { undiscarded: Some(Undiscarded::Another), ..CaptureOutcome::default() };
             host.recorder().finish(host, Ok(&outcome), true);
