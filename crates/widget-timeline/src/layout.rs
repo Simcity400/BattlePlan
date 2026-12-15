@@ -50,6 +50,7 @@ pub struct TimelineState {
 pub enum Mark {
     Band(Rect),
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
+    Outline { rect: Tween<Rect>, radius: f32, ink: Color },
     Hatch { rect: Tween<Rect>, radius: f32 },
     Stripes { rect: Tween<Rect>, radius: f32 },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
@@ -378,7 +379,7 @@ fn owned_boxes(marks: &[Mark]) -> Vec<(TimelineTarget, Rect)> {
                 out.push((target.clone(), *rect));
                 continue;
             }
-            Mark::Rect { rect, .. } | Mark::Hatch { rect, .. } | Mark::Stripes { rect, .. } => rect.from,
+            Mark::Rect { rect, .. } | Mark::Outline { rect, .. } | Mark::Hatch { rect, .. } | Mark::Stripes { rect, .. } => rect.from,
             Mark::Chip(_) => continue,
             Mark::Diamond { centre, half, .. } => Rect::new(centre.x - half, centre.y - half, centre.x + half, centre.y + half),
             Mark::Line { ends, width, .. } => {
@@ -1652,15 +1653,18 @@ fn faded(c: Color, by: f32) -> Color {
     Color::rgba(c.r(), c.g(), c.b(), (f32::from(c.a()) * by).round() as u8)
 }
 
+fn tone_of(it: &Item<'_>) -> Tone {
+    it.facts.last().and_then(|f| f.tone).unwrap_or(if it.open { Tone::Full } else { Tone::Light })
+}
+
 fn tone_ink(c: &Context<'_, '_>, kind: Kind, it: &Item<'_>, first: &RunFacts<'_>) -> Color {
     let st = &c.cx.styles.timeline;
     if kind == Kind::Group && first.paint.is_none() {
         return c.cx.ink(scene_style::ColourRole::DataTrack);
     }
     let base = ink_of(drawn(c.series, first.paint), c.cx);
-    let tone = it.facts.last().and_then(|f| f.tone).unwrap_or(if it.open { Tone::Full } else { Tone::Light });
-    match tone {
-        Tone::Full => base,
+    match tone_of(it) {
+        Tone::Full | Tone::Outline => base,
         Tone::Light => faded(base, st.ended_opacity),
         Tone::Lighter => faded(base, st.lighter_opacity),
     }
@@ -1686,6 +1690,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let last = it.facts.last().expect("an item holds a run");
     let subject: Arc<str> = Arc::from(lane.key.as_str());
     let ink = tone_ink(c, lane.kind, it, first);
+    let outlined = lane.kind != Kind::Group && tone_of(it) == Tone::Outline;
     let x0 = c.data(it.start);
     let end_now = if it.open { m_end(c) } else { it.end };
     let end_then = if it.open { next_end(c, first) } else { end_now };
@@ -1726,6 +1731,12 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             }
             (y0, y1)
         }
+        Shape::Bar if outlined => {
+            let radius = cx.radius(st.bar_radius).min(bar_h);
+            out.push(run(last));
+            out.push(Mark::Outline { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink });
+            (y0, y1)
+        }
         Shape::Bar => {
             let radius = cx.radius(st.bar_radius).min(bar_h);
             out.push(run(last));
@@ -1752,8 +1763,12 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         }
     };
     if let Some((said, lx, shown, _)) = label_in {
-        let ground = mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(ink.r(), ink.g(), ink.b(), u8::MAX), f32::from(ink.a()) / f32::from(u8::MAX));
-        let on = widget_core::ctx::readable_on(ground, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
+        let on = if outlined {
+            cx.ink(if said.look.is_missing() { st.sub_ink } else { st.run_label_ink })
+        } else {
+            let ground = mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(ink.r(), ink.g(), ink.b(), u8::MAX), f32::from(ink.a()) / f32::from(u8::MAX));
+            widget_core::ctx::readable_on(ground, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark))
+        };
         let y = baseline(0.0, h, &shown);
         out.push(Mark::Text { origin: Tween::from(Point::new(lx, y)), text: shown, ink: on });
         let id = last.id;

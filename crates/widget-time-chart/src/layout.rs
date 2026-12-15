@@ -1207,7 +1207,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let swatch_w = cx.styles.legend.swatch + cx.styles.legend.swatch_gap;
     let flag_of = |k: &RowKey| model.art(k).filter(|a| a.is_flag()).cloned();
     for label in &mut labels {
-        if keyed && (form != Form::Lines || flag_of(&label.key).is_none()) {
+        if keyed && form == Form::Lines && flag_of(&label.key).is_none() {
             label.value_only = true;
             continue;
         }
@@ -1217,7 +1217,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if label.sample.is_some() {
             label.width += st.end_label_sample + st.end_label_inner_gap;
         }
-        if label.art.is_none() || form == Form::Lines || !small {
+        if label.art.is_none() || form == Form::Lines || !(small || keyed) {
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| e.key == label.key));
             let font = if label.strong { st.end_label_focus_font } else { st.end_label_font };
             let name = named(before, &label.full_name, f32::INFINITY, label.strong).unwrap_or_else(|| cx.shape(&label.full_name, font, None));

@@ -620,6 +620,7 @@ pub struct Lines {
     keys: Keys,
     overlay: Option<Overlay>,
     facts: &'static [Fact],
+    world: Option<u64>,
     named: Option<&'static Named>,
     family: Option<Arc<Family>>,
     empty: Option<widget_data::body::Empty>,
@@ -721,12 +722,17 @@ impl Lines {
             keys: Keys::Countries,
             overlay: None,
             facts: &[],
+            world: None,
             named: None,
             family: None,
             empty: None,
             other: None,
             point: None,
         }
+    }
+
+    pub fn choosing(self, keys: &[Arc<str>]) -> Lines {
+        Lines { chosen: keys.to_vec(), ..self }
     }
 
     pub fn with_other(self, name: &'static str) -> Lines {
@@ -739,6 +745,10 @@ impl Lines {
 
     pub fn with_facts(self, facts: &'static [Fact]) -> Lines {
         Lines { facts, ..self }
+    }
+
+    pub fn with_world_facts(self, slot: u64, facts: &'static [Fact]) -> Lines {
+        Lines { facts, world: Some(slot), ..self }
     }
 
     pub fn opens(mut self, sibling: widget_data::drill::Sibling) -> Lines {
@@ -817,6 +827,9 @@ impl Lines {
     fn fact_of(&self, key: u64) -> Option<(&'static Fact, Option<u64>, bool)> {
         let (slot, part) = split(key);
         let fact = self.facts.iter().find(|f| f.part == part)?;
+        if let Some(world) = self.world {
+            return (slot == world).then_some((fact, None, true));
+        }
         match &self.keys {
             Keys::Part(drawn) if *drawn != part => Some((fact, Some(part_key(slot, *drawn)), false)),
             Keys::Paired { first, second, .. } if part != *first && part != *second => Some((fact, Some(part_key(slot, *first)), false)),
@@ -880,7 +893,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], named: None, family, empty: None, other: None, point: None }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None }
     }
 
     fn family_of(beside: &Beside<'_>, parts: &Parts) -> Option<Arc<Family>> {
@@ -904,7 +917,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], named: None, family, empty: None, other: None, point: None }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None }
     }
 
     fn check(&self) -> Result<(), crate::Blocked> {
@@ -2378,7 +2391,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
             joins
         });
         let mut hovered = false;
-        for line in &plan.lines {
+        for line in plan.lines.iter().filter(|_| lines.world.is_none()) {
             let Some(&(key, ..)) = line.segs.first() else { continue };
             for f in lines.facts {
                 let Some((_, drawn, hover)) = lines.fact_of(part_key(split(key).0, f.part)) else { continue };
@@ -2393,6 +2406,12 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
                 }
             }
             hovered = true;
+        }
+        if let Some(world) = lines.world {
+            let segs: Vec<(u64, i32, i32)> = spanned.iter().map(|&(_, a, z)| (part_key(world, 0), a, z)).collect();
+            for f in lines.facts {
+                b.fact(f.label, f.format.clone(), fact_readings(&segs, f.part, f.decimals));
+            }
         }
     }
     if let Some(named) = lines.named {
