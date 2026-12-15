@@ -34,6 +34,7 @@ pub struct Scale {
     pub midpoint: Fixed,
     pub format: Format,
     pub unit: Option<Arc<str>>,
+    pub reversed: bool,
 }
 
 pub const OUTSIDE_RANGE: &str = "a cell lies outside the range the view declares, so its colour would not show its figure";
@@ -46,7 +47,7 @@ pub const BLANK_CATEGORY: &str = "a category has a blank key or label";
 
 impl Scale {
     pub fn sequential(format: Format) -> Self {
-        Self { ramp: Ramp::Sequential, range: Range::Data, midpoint: Fixed::ZERO, format, unit: None }
+        Self { ramp: Ramp::Sequential, range: Range::Data, midpoint: Fixed::ZERO, format, unit: None, reversed: false }
     }
 
     pub fn diverging(format: Format) -> Self {
@@ -63,6 +64,10 @@ impl Scale {
 
     pub fn around(self, midpoint: Fixed) -> Self {
         Self { midpoint, ..self }
+    }
+
+    pub fn reversed(self) -> Self {
+        Self { reversed: true, ..self }
     }
 
     pub fn unit(self, unit: &str) -> Self {
@@ -165,6 +170,7 @@ impl Codec for Scale {
         self.midpoint.encode(w);
         self.format.encode(w);
         w.opt(&self.unit, |w, u| w.str(u));
+        w.bool(self.reversed);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -173,7 +179,7 @@ impl Codec for Scale {
             RangeTag::Data => Range::Data,
             RangeTag::Fixed => Range::Fixed { low: Fixed::decode(r)?, high: Fixed::decode(r)? },
         };
-        Ok(Scale { ramp, range, midpoint: Fixed::decode(r)?, format: Format::decode(r)?, unit: r.opt(Reader::str)? })
+        Ok(Scale { ramp, range, midpoint: Fixed::decode(r)?, format: Format::decode(r)?, unit: r.opt(Reader::str)?, reversed: r.bool()? })
     }
 }
 
