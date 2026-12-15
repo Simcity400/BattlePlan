@@ -78,7 +78,7 @@ pub static PRODUCED: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[COUNT, REFITS, MEASURE],
-    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least, naming the hours, when a join missed hours or the run's first hour; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete or who holds each tag is not known",
+    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least, naming the hours, when a join missed hours or the run's first hour; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete, or ProductionTotals, ProductionCoverage or ProductionCountryTotals is recorded but not complete, or who holds each tag is not known",
 };
 
 const FIELDS: [&str; 10] = [
@@ -688,11 +688,13 @@ impl Stream for Produced {
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(2);
         let lexical = at.input(3);
-        if !rows.complete() {
+        let tables = designs::Tables { totals: at.input(DESIGN_TABLES), coverage: at.input(DESIGN_TABLES + 1), rockets: at.input(DESIGN_TABLES + 2), countries: at.input(DESIGN_TABLES + 3) };
+        let refused = if rows.complete() { Designs::refusal(&tables) } else { Some(rows.refusal()) };
+        if let Some(why) = refused {
             self.bank.stale();
             self.designs.forget();
             self.prev_window = None;
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
+            self.out.dark(Dark::Blind(Arc::from(why)));
             self.settle();
             return;
         }
@@ -734,7 +736,6 @@ impl Stream for Produced {
                 }
             }
         }
-        let tables = designs::Tables { totals: at.input(DESIGN_TABLES), coverage: at.input(DESIGN_TABLES + 1), rockets: at.input(DESIGN_TABLES + 2), countries: at.input(DESIGN_TABLES + 3) };
         for (part, reading) in self.designs.hour(&tables, listing, at.hour) {
             match reading {
                 Some(reading) => {

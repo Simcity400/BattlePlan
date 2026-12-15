@@ -171,17 +171,12 @@ impl Designs {
         }
     }
 
+    pub fn refusal(t: &Tables<'_>) -> Option<String> {
+        [&t.totals, &t.coverage, &t.countries].into_iter().find(|input| !input.complete() && !input.never_recorded()).map(In::refusal)
+    }
+
     pub fn hour(&mut self, t: &Tables<'_>, listing: bool, hour: i32) -> Vec<((u32, u32), Option<Reading>)> {
         let mut out = Vec::new();
-        let refused = [&t.totals, &t.coverage, &t.countries].into_iter().find(|input| !input.complete()).map(In::refusal);
-        if let Some(why) = refused {
-            self.stale = true;
-            let why: Arc<str> = Arc::from(why);
-            for (&owner, parts) in &self.held {
-                out.extend(parts.iter().map(|&part| ((owner, part), Some(Reading::Missing(Arc::clone(&why))))));
-            }
-            return out;
-        }
         let rocket_world = t.rockets.complete() && t.rockets.find(0).is_some();
         let whole = listing || self.stale || self.rocket_world != Some(rocket_world);
         self.rocket_world = Some(rocket_world);
