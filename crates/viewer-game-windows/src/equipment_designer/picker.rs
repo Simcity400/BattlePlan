@@ -318,7 +318,7 @@ impl Picking<'_> {
             let mut regions = holder.place_regions(place, &layout.regions);
             if !regions.iter().any(|region| region.path == target) {
                 regions.push(viewer_native_gui::native_gui::Region {
-                    path: target.clone(),
+                    path: target,
                     owner: None,
                     background_index: None,
                     scroll: None,

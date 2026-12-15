@@ -1012,7 +1012,7 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             views.insert(target.path.clone(), next.clone());
         }
         if !matches!(choice.entry, Entry::Group(_)) {
-            overrides.insert(target.path.clone(), choice_tooltip(choice, name.clone(), choose));
+            overrides.insert(target.path.clone(), choice_tooltip(choice, name, choose));
         }
         plan.sub_windows.push(ComposedSubWindow {
             labels: Default::default(),

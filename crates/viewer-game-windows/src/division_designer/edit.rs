@@ -287,7 +287,7 @@ mod tests {
         settle(&mut settled, Some(&[3][..]), |_, _, _| true);
         assert_eq!(cell(&settled.regimental_support, 0, 0), None, "a column that falls below three battalions loses its regimental support company");
         assert_eq!(cell(&settled.regimental_support, 2, 0).map(|cell| cell.token), Some(51), "a column with no battalions is left as the game leaves it");
-        let mut grouped = recorded.clone();
+        let mut grouped = recorded;
         settle(&mut grouped, Some(&[3][..]), |_, cell, column| !(cell.token == 50 && column == 0));
         assert_eq!(cell(&grouped.regimental_support, 0, 0), None, "a company whose battalion groups the column no longer holds is dropped");
         let mut unknown = removed;
