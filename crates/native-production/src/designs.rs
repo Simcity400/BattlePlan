@@ -596,7 +596,6 @@ impl EquipmentDesigns {
 
         let stats_complete = stats.complete();
         let can_diff = !self.row_sigs.is_empty()
-            && !holders.renamed()
             && dirty_design_slots.is_some()
             && stats_complete == self.last_stats_complete
             && self.customised_err == self.last_customised_err
@@ -604,25 +603,12 @@ impl EquipmentDesigns {
             && extra.complete();
         let variant_fields = *self.designs.variant_fields();
 
-        // Compute per-country and per-token hashes once (only ~80 countries, ~100 tokens).
+        // Pre-populate per-country, per-token, and origin_slot maps once (~80 countries, ~100 tokens).
         let mut country_sigs: HashMap<u32, u128, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
         let mut token_sigs: HashMap<u32, u128, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
-        let compute_sig = |country_slot: u32,
-                           variant: u64,
-                           slot_row: u32,
-                           origin_slot: Option<u32>,
-                           country_sigs: &mut HashMap<u32, u128, KeyHash>,
-                           token_sigs: &mut HashMap<u32, u128, KeyHash>,
-                           module_keys: &CustomisableKeys,
-                           upgrade_keys: &CustomisableKeys,
-                           stat_cols: &[usize; 3],
-                           organisation_col: usize,
-                           obsolete_col: usize,
-                           design_col: usize,
-                           literal_col: usize,
-                           equipment_col: usize|
-         -> (u128, u64) {
-            let csig = *country_sigs.entry(country_slot).or_insert_with(|| {
+        let mut origin_slots_map: HashMap<u32, Option<u32>, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
+        for &(country_slot, _, slot_row) in &ordered {
+            country_sigs.entry(country_slot).or_insert_with(|| {
                 let (mut h1, mut h2) = (0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64);
                 hash_mix(&mut h1, &mut h2, u64::from(country_slot));
                 if let Some(c) = holders.country(country_slot) {
@@ -632,6 +618,39 @@ impl EquipmentDesigns {
                 }
                 (u128::from(h1) << 64) | u128::from(h2)
             });
+            let tok = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
+            token_sigs.entry(tok).or_insert_with(|| {
+                let (mut th1, mut th2) = (0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64);
+                hash_mix(&mut th1, &mut th2, u64::from(tok));
+                if let Some(slot) = lexical.find(u128::from(tok)) {
+                    if let Some(b) = lexical.text(self.literal_col, slot) {
+                        hash_bytes_128(&mut th1, &mut th2, b);
+                    }
+                }
+                (u128::from(th1) << 64) | u128::from(th2)
+            });
+            let origin_raw = definitions.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
+            if origin_raw != 0 {
+                origin_slots_map.entry(origin_raw).or_insert_with(|| {
+                    (*creator_slots.entry(origin_raw).or_insert_with(|| self.designs.slot(at, origin_raw).map_err(|_| ()))).ok()
+                });
+            }
+        }
+        let compute_sig = |country_slot: u32,
+                           variant: u64,
+                           slot_row: u32,
+                           origin_slot: Option<u32>,
+                           country_sigs: &HashMap<u32, u128, KeyHash>,
+                           token_sigs: &HashMap<u32, u128, KeyHash>,
+                           module_keys: &CustomisableKeys,
+                           upgrade_keys: &CustomisableKeys,
+                           stat_cols: &[usize; 3],
+                           organisation_col: usize,
+                           obsolete_col: usize,
+                           design_col: usize,
+                           equipment_col: usize|
+         -> (u128, u64) {
+            let csig = country_sigs.get(&country_slot).copied().unwrap_or(0);
             let (mut h1, mut h2) = ((csig >> 64) as u64, csig as u64);
             hash_mix(&mut h1, &mut h2, origin_slot.map_or(u64::MAX, u64::from));
             for &col in &variant_fields {
@@ -646,16 +665,7 @@ impl EquipmentDesigns {
                 }
             }
             let tok = definitions.number(equipment_col, slot_row).unwrap_or(0) as u32;
-            let tsig = *token_sigs.entry(tok).or_insert_with(|| {
-                let (mut th1, mut th2) = (0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64);
-                hash_mix(&mut th1, &mut th2, u64::from(tok));
-                if let Some(slot) = lexical.find(u128::from(tok)) {
-                    if let Some(b) = lexical.text(literal_col, slot) {
-                        hash_bytes_128(&mut th1, &mut th2, b);
-                    }
-                }
-                (u128::from(th1) << 64) | u128::from(th2)
-            });
+            let tsig = token_sigs.get(&tok).copied().unwrap_or(0);
             hash_mix(&mut h1, &mut h2, (tsig >> 64) as u64);
             hash_mix(&mut h1, &mut h2, tsig as u64);
             let key = u128::from(variant);
@@ -691,6 +701,7 @@ impl EquipmentDesigns {
             ((u128::from(h1) << 64) | u128::from(h2), org_id)
         };
 
+        let mut sigs_populated = false;
         if can_diff {
             let dirty_slots_set = dirty_design_slots.as_ref().expect("checked above");
             let unique_orgs: Vec<u64> = if stats_complete {
@@ -732,29 +743,91 @@ impl EquipmentDesigns {
             let mut old_sigs = std::mem::take(&mut self.row_sigs);
             let mut new_sigs: HashMap<u64, (u32, u128), KeyHash> = HashMap::with_capacity_and_hasher(ordered.len(), KeyHash);
             let mut dirty_items: Vec<(Option<u32>, u32, u64, u32)> = Vec::new();
-            for &(country_slot, variant, slot_row) in &ordered {
-                let origin_raw = definitions.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
-                let origin_slot = if origin_raw == 0 {
-                    None
-                } else {
-                    (*creator_slots.entry(origin_raw).or_insert_with(|| self.designs.slot(at, origin_raw).map_err(|_| ()))).ok()
-                };
-                let (sig, org_id) = compute_sig(
-                    country_slot,
-                    variant,
-                    slot_row,
-                    origin_slot,
-                    &mut country_sigs,
-                    &mut token_sigs,
-                    &self.module_keys,
-                    &self.upgrade_keys,
-                    &self.stat_cols,
-                    self.organisation_col,
-                    self.obsolete_col,
-                    self.design_col,
-                    self.literal_col,
-                    self.equipment_col,
-                );
+            let sig_entries: Vec<(u32, u64, u32, u128, u64, Option<u32>)> = if ordered.len() >= 256 {
+                let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(ordered.len());
+                let chunk = ordered.len().div_ceil(threads);
+                let country_sigs_ref = &country_sigs;
+                let token_sigs_ref = &token_sigs;
+                let origin_slots_ref = &origin_slots_map;
+                let module_keys = &self.module_keys;
+                let upgrade_keys = &self.upgrade_keys;
+                let stat_cols = self.stat_cols;
+                let organisation_col = self.organisation_col;
+                let obsolete_col = self.obsolete_col;
+                let design_col = self.design_col;
+                let equipment_col = self.equipment_col;
+                let definitions_ref = &definitions;
+                let compute_sig_ref = &compute_sig;
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = ordered
+                        .chunks(chunk)
+                        .map(|slice| {
+                            scope.spawn(move || {
+                                let mut out = Vec::with_capacity(slice.len());
+                                for &(country_slot, variant, slot_row) in slice {
+                                    let origin_raw = definitions_ref.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
+                                    let origin_slot = if origin_raw == 0 {
+                                        None
+                                    } else {
+                                        origin_slots_ref.get(&origin_raw).copied().flatten()
+                                    };
+                                    let (sig, org_id) = compute_sig_ref(
+                                        country_slot,
+                                        variant,
+                                        slot_row,
+                                        origin_slot,
+                                        country_sigs_ref,
+                                        token_sigs_ref,
+                                        module_keys,
+                                        upgrade_keys,
+                                        &stat_cols,
+                                        organisation_col,
+                                        obsolete_col,
+                                        design_col,
+                                        equipment_col,
+                                    );
+                                    out.push((country_slot, variant, slot_row, sig, org_id, origin_slot));
+                                }
+                                out
+                            })
+                        })
+                        .collect();
+                    let mut all = Vec::with_capacity(ordered.len());
+                    for h in handles {
+                        all.extend(h.join().expect("designs sig worker panicked"));
+                    }
+                    all
+                })
+            } else {
+                ordered
+                    .iter()
+                    .map(|&(country_slot, variant, slot_row)| {
+                        let origin_raw = definitions.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
+                        let origin_slot = if origin_raw == 0 {
+                            None
+                        } else {
+                            origin_slots_map.get(&origin_raw).copied().flatten()
+                        };
+                        let (sig, org_id) = compute_sig(
+                            country_slot,
+                            variant,
+                            slot_row,
+                            origin_slot,
+                            &country_sigs,
+                            &token_sigs,
+                            &self.module_keys,
+                            &self.upgrade_keys,
+                            &self.stat_cols,
+                            self.organisation_col,
+                            self.obsolete_col,
+                            self.design_col,
+                            self.equipment_col,
+                        );
+                        (country_slot, variant, slot_row, sig, org_id, origin_slot)
+                    })
+                    .collect()
+            };
+            for (country_slot, variant, slot_row, sig, org_id, origin_slot) in sig_entries {
                 new_sigs.insert(variant, (country_slot, sig));
                 let slot_dirty = dirty_slots_set.contains(&country_slot)
                     || origin_slot.is_some_and(|s| dirty_slots_set.contains(&s));
@@ -769,6 +842,17 @@ impl EquipmentDesigns {
                     Some((old_slot, _)) => dirty_items.push((Some(old_slot), country_slot, variant, slot_row)),
                     None => dirty_items.push((None, country_slot, variant, slot_row)),
                 }
+            }
+            if let Some(t0) = prof_t0 {
+                eprintln!(
+                    "[PROF designs-diff] can_diff=true dirty_slots={} dirty_orgs={} dirty_items={}/{} ms={:.1} h={}",
+                    dirty_slots_set.len(),
+                    dirty_orgs.len(),
+                    dirty_items.len(),
+                    ordered.len(),
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    at.hour,
+                );
             }
             if dirty_items.len().saturating_mul(2) < ordered.len().max(64) {
                 for (gone_variant, (old_slot, _)) in old_sigs {
@@ -851,36 +935,20 @@ impl EquipmentDesigns {
                 return;
             }
             self.row_sigs = new_sigs;
+            sigs_populated = true;
         } else {
-            self.row_sigs.clear();
-            if lexical.complete() && extra.complete() {
-                self.row_sigs.reserve(ordered.len());
-                for &(country_slot, variant, slot_row) in &ordered {
-                    let origin_raw = definitions.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
-                    let origin_slot = if origin_raw == 0 {
-                        None
-                    } else {
-                        (*creator_slots.entry(origin_raw).or_insert_with(|| self.designs.slot(at, origin_raw).map_err(|_| ()))).ok()
-                    };
-                    let (sig, _) = compute_sig(
-                        country_slot,
-                        variant,
-                        slot_row,
-                        origin_slot,
-                        &mut country_sigs,
-                        &mut token_sigs,
-                        &self.module_keys,
-                        &self.upgrade_keys,
-                        &self.stat_cols,
-                        self.organisation_col,
-                        self.obsolete_col,
-                        self.design_col,
-                        self.literal_col,
-                        self.equipment_col,
-                    );
-                    self.row_sigs.insert(variant, (country_slot, sig));
-                }
+            if prof_t0.is_some() {
+                eprintln!(
+                    "[PROF designs-diff] can_diff=false row_sigs={} renamed={} dirty_slots={} stats_same={} cust_same={} h={}",
+                    self.row_sigs.len(),
+                    holders.renamed(),
+                    dirty_design_slots.is_some(),
+                    stats_complete == self.last_stats_complete,
+                    self.customised_err == self.last_customised_err,
+                    at.hour,
+                );
             }
+            self.row_sigs.clear();
         }
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
         let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
@@ -999,9 +1067,14 @@ impl EquipmentDesigns {
             let cat_none_cells = dataset::categories::cells(names_ref, &Ok(None));
             let cat_cells_ref = &cat_cells_cache;
             let cat_none_ref = &cat_none_cells;
+            let want_sigs = !sigs_populated && lexical.complete() && extra.complete();
+            let country_sigs_ref = &country_sigs;
+            let token_sigs_ref = &token_sigs;
+            let origin_slots_ref = &origin_slots_map;
+            let compute_sig_ref = &compute_sig;
             let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(ordered.len());
             let chunk = ordered.len().div_ceil(threads);
-            let (rows, scripted_chunks): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
+            let (rows, scripted_chunks, sig_chunks): (Vec<_>, Vec<_>, Vec<_>) = std::thread::scope(|scope| {
                 let handles: Vec<_> = ordered
                     .chunks(chunk)
                     .zip(resolved_designs.chunks(chunk))
@@ -1015,8 +1088,33 @@ impl EquipmentDesigns {
                             use std::fmt::Write as _;
                             let mut out_rows = Vec::with_capacity(ord_slice.len());
                             let mut out_scripted = Vec::new();
+                            let mut out_sigs = if want_sigs { Vec::with_capacity(ord_slice.len()) } else { Vec::new() };
                             let mut key_buf = String::with_capacity(32);
                             for (&(country_slot, variant, slot_row), design) in ord_slice.iter().zip(des_slice) {
+                                if want_sigs {
+                                    let origin_raw = definitions_ref.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
+                                    let origin_slot = if origin_raw == 0 {
+                                        None
+                                    } else {
+                                        origin_slots_ref.get(&origin_raw).copied().flatten()
+                                    };
+                                    let (sig, _) = compute_sig_ref(
+                                        country_slot,
+                                        variant,
+                                        slot_row,
+                                        origin_slot,
+                                        country_sigs_ref,
+                                        token_sigs_ref,
+                                        module_keys,
+                                        upgrade_keys,
+                                        &stat_cols,
+                                        organisation_col,
+                                        obsolete_col,
+                                        design_col,
+                                        equip_col,
+                                    );
+                                    out_sigs.push((variant, (country_slot, sig)));
+                                }
                                 let Some(country) = holders.country(country_slot) else { continue };
                                 let key = u128::from(variant);
                                 let token_id = definitions_ref.number(equip_col, slot_row).unwrap_or(0) as u32;
@@ -1069,20 +1167,28 @@ impl EquipmentDesigns {
                                 cells.push(country.cells[COUNTRY_FLAG].clone());
                                 out_rows.push(((country_slot, variant), row_key, cells));
                             }
-                            (out_rows, out_scripted)
+                            (out_rows, out_scripted, out_sigs)
                         })
                     })
                     .collect();
                 let mut all_rows = Vec::with_capacity(ordered.len());
                 let mut all_scripted = Vec::new();
+                let mut all_sigs = if want_sigs { Vec::with_capacity(ordered.len()) } else { Vec::new() };
                 for handle in handles {
-                    let (r, s) = handle.join().expect("designs rebuild worker panicked");
+                    let (r, s, sigs) = handle.join().expect("designs rebuild worker panicked");
                     all_rows.extend(r);
                     all_scripted.extend(s);
+                    all_sigs.extend(sigs);
                 }
-                (all_rows, all_scripted)
+                (all_rows, all_scripted, all_sigs)
             });
             self.scripted_variants.extend(scripted_chunks);
+            if want_sigs {
+                self.row_sigs.reserve(sig_chunks.len());
+                for (variant, entry) in sig_chunks {
+                    self.row_sigs.insert(variant, entry);
+                }
+            }
             if let (Some(t1), Some(t_bat)) = (prof_t1, prof_after_batch) {
                 let build_ms = t1.elapsed().as_secs_f64() * 1000.0;
                 if build_ms >= 15.0 {

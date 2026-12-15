@@ -17,8 +17,33 @@ use scene_style::{TypeFamily, TypeStyle};
 use skrifa::instance::Size;
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{MetadataProvider, Tag};
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+
+thread_local! {
+    static SHAPE_BUF: RefCell<UnicodeBuffer> = RefCell::new(UnicodeBuffer::new());
+}
+
+#[inline]
+fn normalize_text(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        Cow::Borrowed(text)
+    } else {
+        ComposingNormalizerBorrowed::new_nfc().normalize(text)
+    }
+}
+
+#[inline]
+fn is_printable_ascii(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+#[inline]
+fn ascii_script(text: &str) -> Option<Script> {
+    text.bytes().any(|b| b.is_ascii_alphabetic()).then_some(Script::Latin)
+}
 
 pub type Families = [Option<String>; TypeFamily::COUNT];
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -297,9 +322,10 @@ impl TextSystem {
     }
 
     fn shape_style(&self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
-        let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
+        let text = normalize_text(text);
+        let text = &*text;
         self.stats.calls.fetch_add(1, Ordering::Relaxed);
-        {
+        let parallel = {
             let inner = self.read();
             if let Some(first) = inner.fonts.first_cached(style.family, style.weight) {
                 if first.is_none()
@@ -312,7 +338,18 @@ impl TextSystem {
                     self.stats.cached.fetch_add(1, Ordering::Relaxed);
                     return hit;
                 }
+                if !(first.is_none() && style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) {
+                    inner.try_shape_parallel(text, style, max_width, first).map(|shaped| (first, shaped))
+                } else {
+                    None
+                }
+            } else {
+                None
             }
+        };
+        if let Some((first, shaped)) = parallel {
+            let mut inner = self.write();
+            return inner.commit_parallel(text, style, max_width, first, shaped, &self.stats, ShapedText::clone);
         }
         let mut inner = self.write();
         let first = inner.fonts.first(style.family, style.weight);
@@ -326,9 +363,10 @@ impl TextSystem {
     }
 
     fn width_style(&self, text: &str, style: &Style) -> f32 {
-        let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
+        let text = normalize_text(text);
+        let text = &*text;
         self.stats.calls.fetch_add(1, Ordering::Relaxed);
-        {
+        let parallel = {
             let inner = self.read();
             if let Some(first) = inner.fonts.first_cached(style.family, style.weight) {
                 if first.is_none()
@@ -341,7 +379,18 @@ impl TextSystem {
                     self.stats.cached.fetch_add(1, Ordering::Relaxed);
                     return hit;
                 }
+                if !(first.is_none() && style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) {
+                    inner.try_shape_parallel(text, style, None, first).map(|shaped| (first, shaped))
+                } else {
+                    None
+                }
+            } else {
+                None
             }
+        };
+        if let Some((first, shaped)) = parallel {
+            let mut inner = self.write();
+            return inner.commit_parallel(text, style, None, first, shaped, &self.stats, |s| s.width);
         }
         let mut inner = self.write();
         let first = inner.fonts.first(style.family, style.weight);
@@ -416,6 +465,37 @@ struct Laid {
     advances: Vec<(usize, f32)>,
 }
 
+#[derive(Default)]
+struct RawLaid {
+    glyphs: Vec<(u16, u32, i32, i32, Option<GlyphId>)>,
+    pen: f32,
+    advances: Vec<(usize, f32)>,
+    #[cfg(test)]
+    laid_bytes: usize,
+}
+
+impl RawLaid {
+    fn last_cut(&mut self, max: f32, len: usize) -> usize {
+        self.advances.sort_unstable_by_key(|&(byte, _)| byte);
+        let mut pen = 0.0;
+        let mut after_boundary_cluster = 0;
+        for (i, &(_, advance)) in self.advances.iter().enumerate() {
+            if pen <= max {
+                after_boundary_cluster = i + 1;
+            }
+            pen += advance;
+        }
+        self.advances.get(after_boundary_cluster).map_or(len, |&(byte, _)| byte)
+    }
+}
+
+struct ParallelShaped {
+    laid: RawLaid,
+    truncated: bool,
+    ascent: f32,
+    descent: f32,
+}
+
 impl Laid {
     fn last_cut(&mut self, max: f32, len: usize) -> usize {
         self.advances.sort_unstable_by_key(|&(byte, _)| byte);
@@ -484,6 +564,315 @@ impl Inner {
         let key = CacheKey { text: text.to_owned(), size: bits[0], weight: bits[1], tracking: bits[2], tabular: style.tabular, max_width: bits[3], first: first_bits };
         self.cache.insert(hash, (key, shaped, AtomicU64::new(tick)));
         out
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "commits parallel-shaped text into cache under brief write lock")]
+    fn commit_parallel<R>(
+        &mut self,
+        text: &str,
+        style: &Style,
+        max_width: Option<f32>,
+        first: Option<u16>,
+        parallel: ParallelShaped,
+        stats: &AtomicStats,
+        read: impl FnOnce(&ShapedText) -> R,
+    ) -> R {
+        let (hash, bits, first_bits) = Self::cache_hash(text, style, max_width, first);
+        let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some((key, shaped, used)) = self.cache.get(&hash)
+            && key.text == text
+            && [key.size, key.weight, key.tracking, key.max_width] == bits
+            && key.tabular == style.tabular
+            && key.first == first_bits
+        {
+            used.store(tick, Ordering::Relaxed);
+            stats.cached.fetch_add(1, Ordering::Relaxed);
+            return read(shaped);
+        }
+        #[cfg(test)]
+        {
+            self.laid_bytes += parallel.laid.laid_bytes;
+        }
+        stats.shaped.fetch_add(1, Ordering::Relaxed);
+        let mut glyphs = Vec::with_capacity(parallel.laid.glyphs.len());
+        for (face, gid, x, y, existing) in parallel.laid.glyphs {
+            let id = existing.unwrap_or_else(|| self.intern(face, gid, style.size, style.weight));
+            glyphs.push(PlacedGlyph { id, x, y });
+        }
+        let shaped = ShapedText {
+            glyphs,
+            width: parallel.laid.pen,
+            ascent: parallel.ascent,
+            descent: parallel.descent,
+            truncated: parallel.truncated,
+            ..ShapedText::default()
+        };
+        let out = read(&shaped);
+        if self.cache.len() >= SHAPE_CACHE_ENTRIES {
+            let mut ages: Vec<u64> = self.cache.values().map(|(_, _, t)| t.load(Ordering::Relaxed)).collect();
+            ages.sort_unstable();
+            let cut = ages[ages.len() / 2];
+            self.cache.retain(|_, (_, _, t)| t.load(Ordering::Relaxed) > cut);
+        }
+        let key = CacheKey { text: text.to_owned(), size: bits[0], weight: bits[1], tracking: bits[2], tabular: style.tabular, max_width: bits[3], first: first_bits };
+        self.cache.insert(hash, (key, shaped, AtomicU64::new(tick)));
+        out
+    }
+
+    fn shape_run_read(
+        &self,
+        face: u16,
+        text: &str,
+        flags: BufferFlags,
+        segment: Segment,
+        style: &Style,
+        laid: &mut RawLaid,
+    ) -> Option<()> {
+        let size_dev = style.size;
+        let f = &self.fonts.faces[usize::from(face)];
+        let weight_q = style.weight.round() as u16;
+        let instance = if f.has_weight_axis {
+            Some(self.instances.get(&(face, weight_q))?)
+        } else {
+            None
+        };
+        let tnum = [Feature::new(Tag::new(b"tnum"), 1, ..)];
+        let features: &[Feature] = if style.tabular { &tnum } else { &[] };
+        let out = SHAPE_BUF.with(|cell| {
+            let mut buffer = cell.take();
+            buffer.set_flags(flags);
+            buffer.push_str(text);
+            buffer.guess_segment_properties();
+            buffer.set_direction(if segment.rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+            if let Some(script) = segment.script.and_then(shaper_script) {
+                buffer.set_script(script);
+            }
+            let font = f.font();
+            let shaper = f.shaper.shaper(&font).instance(instance).build();
+            shaper.shape(buffer, ShapeOptions::new().features(features))
+        });
+        let px = size_dev / f.upem;
+        let size_q = (size_dev * 64.0).round() as u32;
+        let tracking = style.tracking;
+        let mut last_cluster = None;
+        for (info, pos) in out.glyph_infos().iter().zip(out.glyph_positions()) {
+            let advance = pos.x_advance as f32 * px;
+            if last_cluster != Some(info.cluster) {
+                if last_cluster.is_some() || !laid.glyphs.is_empty() {
+                    laid.pen += tracking;
+                }
+                last_cluster = Some(info.cluster);
+                if let Some(start) = segment.measure_from {
+                    laid.advances.push((start + info.cluster as usize, tracking));
+                }
+            }
+            if let Some((_, width)) = laid.advances.last_mut() {
+                *width += advance;
+            }
+            let key = GlyphKey { face, glyph: info.glyph_id, size_q, weight_q };
+            let existing = self.glyphs.get(&key).copied();
+            laid.glyphs.push((
+                face,
+                info.glyph_id,
+                (laid.pen + pos.x_offset as f32 * px).round() as i32,
+                (-(pos.y_offset as f32) * px).round() as i32,
+                existing,
+            ));
+            laid.pen += advance;
+        }
+        SHAPE_BUF.with(|cell| {
+            *cell.borrow_mut() = out.clear();
+        });
+        Some(())
+    }
+
+    fn face_runs_read(&self, text: &str, (offset, rtl, chosen): (usize, bool, Option<u16>), runs: &mut Vec<FaceRun>) -> Option<()> {
+        let first = runs.len();
+        let scripts = CodePointMapData::<Script>::new();
+        let mirrors = CodePointMapData::<BidiMirroringGlyph>::new();
+        let clusters: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
+        let extensions = ScriptWithExtensions::new();
+        let own: Vec<Option<Script>> = clusters
+            .iter()
+            .map(|(_, g)| g.chars().map(|c| scripts.get(c)).find(|s| ![Script::Common, Script::Inherited, Script::Unknown].contains(s)))
+            .collect();
+        let mut following: Vec<Option<Script>> = vec![None; own.len()];
+        for k in (0..own.len().saturating_sub(1)).rev() {
+            following[k] = own[k + 1].or(following[k + 1]);
+        }
+        let mut resolved: Vec<Option<Script>> = Vec::with_capacity(own.len());
+        for (k, (_, g)) in clusters.iter().enumerate() {
+            let previous = resolved.last().copied().flatten();
+            let allows = |s: Script| g.chars().next().is_some_and(|c| extensions.has_script(c, s));
+            resolved.push(own[k].or(match (previous, following[k]) {
+                (Some(p), _) if allows(p) => Some(p),
+                (_, Some(n)) if allows(n) => Some(n),
+                (p, n) => p.or(n),
+            }));
+        }
+        let mut cluster: Vec<char> = Vec::new();
+        for (&(a, g), script) in clusters.iter().zip(resolved) {
+            let (a, b) = (offset + a, offset + a + g.len());
+            cluster.clear();
+            cluster.extend(g.chars());
+            if rtl {
+                cluster.extend(g.chars().filter_map(|c| mirrors.get(c).mirroring_glyph));
+            }
+            let current = runs[first..].last().map(|r| r.face);
+            let matched = if cluster.len() > 1 {
+                self.fonts.face_for_cluster_cached(&cluster, current, chosen)?
+            } else {
+                None
+            };
+            match matched {
+                Some(face) => extend_run(runs, first, FaceRun { face, script, start: a, end: b }),
+                None => {
+                    let chars: Vec<char> = g.chars().collect();
+                    let mut at = a;
+                    let mut k = 0;
+                    while k < chars.len() {
+                        let unit = if chars.get(k + 1).is_some_and(|&c| fonts::variation_selector(c)) { &chars[k..k + 2] } else { &chars[k..k + 1] };
+                        let current = runs[first..].last().map(|r| r.face);
+                        let paired = if unit.len() == 2 {
+                            self.fonts.face_for_cluster_cached(unit, current, chosen)?
+                        } else {
+                            None
+                        };
+                        let face = match paired {
+                            Some(face) => face,
+                            None => self.fonts.face_for_cached(unit[0], current, chosen)?.unwrap_or(0),
+                        };
+                        let len: usize = unit.iter().map(|c| c.len_utf8()).sum();
+                        extend_run(runs, first, FaceRun { face, script, start: at, end: at + len });
+                        at += len;
+                        k += unit.len();
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn lay_read(&self, text: &str, style: &Style, levels: Option<&[Level]>, first: Option<u16>, measure: bool) -> Option<RawLaid> {
+        let mut laid = RawLaid::default();
+        #[cfg(test)]
+        {
+            laid.laid_bytes = text.len();
+        }
+        let face_idx = first.unwrap_or(0);
+        if is_printable_ascii(text) && self.fonts.faces[usize::from(face_idx)].covers_ascii {
+            let segment = Segment { rtl: false, script: ascii_script(text), measure_from: measure.then_some(0) };
+            self.shape_run_read(face_idx, text, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, segment, style, &mut laid)?;
+            return Some(laid);
+        }
+        let levels_vec;
+        let levels = match levels {
+            Some(l) => l,
+            None => {
+                levels_vec = BidiInfo::new(text, None).paragraphs.iter().map(|p| p.level).collect::<Vec<_>>();
+                &levels_vec
+            }
+        };
+        let mut runs: Vec<(FaceRun, bool)> = Vec::new();
+        let mut faces: Vec<FaceRun> = Vec::new();
+        for (i, outer) in BidiInfo::new(text, None).paragraphs.iter().enumerate() {
+            let start = outer.range.start;
+            let part = &text[outer.range.clone()];
+            let bidi = BidiInfo::new(part, Some(levels.get(i).copied().unwrap_or(outer.level)));
+            for para in &bidi.paragraphs {
+                let (line, visual) = bidi.visual_runs(para, para.range.clone());
+                for r in visual {
+                    let rtl = line[r.start].is_rtl();
+                    faces.clear();
+                    self.face_runs_read(&part[r.clone()], (start + r.start, rtl, first), &mut faces)?;
+                    if rtl {
+                        faces.reverse();
+                    }
+                    runs.extend(faces.iter().map(|&f| (f, rtl)));
+                }
+            }
+        }
+        for (run, rtl) in runs {
+            let mut flags = BufferFlags::empty();
+            if run.start == 0 {
+                flags |= BufferFlags::BEGINNING_OF_TEXT;
+            }
+            if run.end == text.len() {
+                flags |= BufferFlags::END_OF_TEXT;
+            }
+            let segment = Segment { rtl, script: run.script, measure_from: measure.then_some(run.start) };
+            self.shape_run_read(run.face, &text[run.start..run.end], flags, segment, style, &mut laid)?;
+        }
+        Some(laid)
+    }
+
+    fn try_shape_parallel(&self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> Option<ParallelShaped> {
+        let face_idx = first.unwrap_or(0);
+        let ascii_fast = is_printable_ascii(text) && self.fonts.faces[usize::from(face_idx)].covers_ascii;
+        let levels: Option<Vec<Level>> = if ascii_fast {
+            None
+        } else {
+            Some(BidiInfo::new(text, None).paragraphs.iter().map(|p| p.level).collect())
+        };
+        let mut laid = self.lay_read(text, style, levels.as_deref(), first, max_width.is_some())?;
+        let truncated = max_width.is_some_and(|max| laid.pen > max + 0.01);
+        if let Some(max) = max_width.filter(|_| truncated) {
+            let last = laid.last_cut(max, text.len());
+            #[cfg(test)]
+            let mut total_bytes = laid.laid_bytes;
+            let mut kept = String::with_capacity(last + 3);
+            let mut result = None;
+            if ascii_fast && self.fonts.faces[usize::from(face_idx)].covers_ellipsis {
+                for end in (0..=last).rev() {
+                    kept.clear();
+                    kept.push_str(&text[..end]);
+                    kept.push('\u{2026}');
+                    let mut candidate = RawLaid::default();
+                    #[cfg(test)]
+                    {
+                        total_bytes += kept.len();
+                    }
+                    let segment = Segment { rtl: false, script: ascii_script(&kept), measure_from: None };
+                    self.shape_run_read(
+                        face_idx,
+                        &kept,
+                        BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT,
+                        segment,
+                        style,
+                        &mut candidate,
+                    )?;
+                    if candidate.pen <= max {
+                        result = Some(candidate);
+                        break;
+                    }
+                }
+            } else {
+                let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).take_while(|&i| i <= last).collect();
+                for &end in ends.iter().rev() {
+                    kept.clear();
+                    kept.push_str(&text[..end]);
+                    kept.push('\u{2026}');
+                    let candidate = self.lay_read(&kept, style, levels.as_deref(), first, false)?;
+                    #[cfg(test)]
+                    {
+                        total_bytes += candidate.laid_bytes;
+                    }
+                    if candidate.pen <= max {
+                        result = Some(candidate);
+                        break;
+                    }
+                }
+            }
+            laid = result.unwrap_or_default();
+            #[cfg(test)]
+            {
+                laid.laid_bytes = total_bytes;
+            }
+        }
+        let primary = self.fonts.face(first);
+        let ascent = primary.ascent * style.size / primary.upem;
+        let descent = primary.descent * style.size / primary.upem;
+        Some(ParallelShaped { laid, truncated, ascent, descent })
     }
 
     fn numeral_cached(&self, c: char, style: &Style) -> Option<Option<(GlyphId, f32)>> {
@@ -610,14 +999,15 @@ impl Inner {
         if let Some(script) = segment.script.and_then(shaper_script) {
             buffer.set_script(script);
         }
-        let features = if style.tabular { vec![Feature::new(Tag::new(b"tnum"), 1, ..)] } else { Vec::new() };
+        let tnum = [Feature::new(Tag::new(b"tnum"), 1, ..)];
+        let features: &[Feature] = if style.tabular { &tnum } else { &[] };
         let instance_key = self.ensure_instance(face, style.weight);
         let out = {
             let instance = instance_key.and_then(|k| self.instances.get(&k));
             let f = &self.fonts.faces[usize::from(face)];
             let font = f.font();
             let shaper = f.shaper.shaper(&font).instance(instance).build();
-            shaper.shape(buffer, ShapeOptions::new().features(&features))
+            shaper.shape(buffer, ShapeOptions::new().features(features))
         };
         let px = size_dev / self.fonts.faces[usize::from(face)].upem;
         let tracking = style.tracking;
@@ -754,6 +1144,12 @@ impl Inner {
             self.laid_bytes += text.len();
         }
         let mut laid = Laid::default();
+        let face_idx = first.unwrap_or(0);
+        if is_printable_ascii(text) && self.fonts.faces[usize::from(face_idx)].covers_ascii {
+            let segment = Segment { rtl: false, script: ascii_script(text), measure_from: measure.then_some(0) };
+            self.shape_run(face_idx, text, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, segment, style, &mut laid);
+            return laid;
+        }
         let mut runs: Vec<(FaceRun, bool)> = Vec::new();
         let mut faces: Vec<FaceRun> = Vec::new();
         for (i, outer) in BidiInfo::new(text, None).paragraphs.iter().enumerate() {

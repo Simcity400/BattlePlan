@@ -966,7 +966,7 @@ impl<'r> Rows<'r> {
                     _ => Way::Fresh,
                 };
                 let kept = match way {
-                    Way::Fresh => None,
+                    Way::Fresh => kept.filter(|kept| kept.revision == at.revision && kept.store.is_none() && !needs_before),
                     Way::Reuse | Way::Step { .. } => kept,
                 };
                 let tables = match &kept {
@@ -1190,6 +1190,8 @@ impl<'r> Rows<'r> {
                 }
             },
             (Way::Fresh, Some(mut kept)) => {
+                kept.run = run;
+                kept.built = hour;
                 kept.fill_hour(hour, read, false, work).map_err(assembled)?;
                 kept
             }

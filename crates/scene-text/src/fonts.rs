@@ -231,6 +231,8 @@ pub(crate) struct Face {
     pub ascent: f32,
     pub descent: f32,
     pub has_weight_axis: bool,
+    pub covers_ascii: bool,
+    pub covers_ellipsis: bool,
     pub name: String,
 }
 
@@ -240,12 +242,17 @@ impl Face {
         let m = font.metrics(Size::unscaled(), &Location::default());
         let shaper = harfrust::ShaperData::new(&font);
         let has_weight_axis = font.axes().iter().any(|a| a.tag() == Tag::new(b"wght"));
+        let charmap = font.charmap();
+        let covers_ascii = (0x20u8..0x7fu8).all(|b| charmap.map(b as char).is_some_and(|g| g.to_u32() != 0));
+        let covers_ellipsis = charmap.map('\u{2026}').is_some_and(|g| g.to_u32() != 0);
         Some(Face {
             upem: f32::from(m.units_per_em),
             ascent: m.ascent,
             descent: -m.descent,
             shaper,
             has_weight_axis,
+            covers_ascii,
+            covers_ellipsis,
             name,
             data,
             index,
@@ -292,7 +299,33 @@ pub struct Catalogue {
     fallbacks: Vec<fontdb::ID>,
 }
 
+#[cfg(windows)]
+const WINDOWS_FALLBACK_FILES: &[&str] = &[
+    "segoeui.ttf",
+    "seguisym.ttf",
+    "arial.ttf",
+    "seguihis.ttf",
+    "Nirmala.ttc",
+    "leelawui.ttf",
+    "ebrima.ttf",
+    "gadugi.ttf",
+    "msyh.ttc",
+    "YuGothR.ttc",
+    "malgun.ttf",
+    "msjh.ttc",
+];
+
 static SYSTEM: OnceLock<Arc<Catalogue>> = OnceLock::new();
+
+#[cfg(windows)]
+struct LazyWindowsFallback {
+    next: usize,
+    db: fontdb::Database,
+    ids: Vec<fontdb::ID>,
+}
+
+#[cfg(windows)]
+static WINDOWS_FALLBACK: OnceLock<Mutex<LazyWindowsFallback>> = OnceLock::new();
 
 impl Catalogue {
     pub fn system() -> Arc<Catalogue> {
@@ -306,6 +339,13 @@ impl Catalogue {
 
     pub fn system_ready() -> Option<Arc<Catalogue>> {
         SYSTEM.get().cloned()
+    }
+
+    #[cfg(windows)]
+    fn windows_fallback() -> &'static Mutex<LazyWindowsFallback> {
+        WINDOWS_FALLBACK.get_or_init(|| {
+            Mutex::new(LazyWindowsFallback { next: 0, db: fontdb::Database::new(), ids: Vec::new() })
+        })
     }
 
     pub fn bundled_shared() -> Arc<Catalogue> {
@@ -411,7 +451,7 @@ pub(crate) struct Fonts {
     bundled: usize,
     source: Source,
     catalogue: Option<Arc<Catalogue>>,
-    loaded: HashMap<(bool, fontdb::ID), u16>,
+    loaded: HashMap<(u8, fontdb::ID), u16>,
     coverage: HashMap<char, Option<u16>>,
     chosen: crate::Families,
     picked: HashMap<(usize, u16), Option<u16>>,
@@ -489,25 +529,57 @@ impl Fonts {
             let bundled = Catalogue::bundled_shared();
             let mut db = bundled.lock();
             if let Some(id) = Catalogue::best(&db, &name, weight) {
-                return self.load(true, &mut db, id);
+                return self.load(1, &mut db, id);
             }
         }
         let catalogue = self.catalogue()?;
         let mut db = catalogue.lock();
         let id = Catalogue::best(&db, &name, weight)?;
-        self.load(false, &mut db, id)
+        self.load(0, &mut db, id)
     }
 
-    fn load(&mut self, bundled: bool, db: &mut fontdb::Database, id: fontdb::ID) -> Option<u16> {
-        if let Some(&i) = self.loaded.get(&(bundled, id)) {
+    fn load(&mut self, space: u8, db: &mut fontdb::Database, id: fontdb::ID) -> Option<u16> {
+        if let Some(&i) = self.loaded.get(&(space, id)) {
             return Some(i);
         }
         let (data, index, name) = Catalogue::shared(db, id)?;
         let face = Face::load(data, index, name)?;
         self.faces.push(face);
         let idx = u16::try_from(self.faces.len() - 1).ok()?;
-        self.loaded.insert((bundled, id), idx);
+        self.loaded.insert((space, id), idx);
         Some(idx)
+    }
+
+    pub fn face_for_cached(&self, c: char, current: Option<u16>, first: Option<u16>) -> Option<Option<u16>> {
+        if let Some(first) = first
+            && self.faces[usize::from(first)].covers(c)
+        {
+            return Some(Some(first));
+        }
+        if let Some(cur) = current
+            && self.faces[usize::from(cur)].covers(c)
+        {
+            return Some(Some(cur));
+        }
+        if let Some(&hit) = self.coverage.get(&c) {
+            return Some(hit);
+        }
+        (0..self.bundled).find(|&i| self.faces[i].covers(c)).map(|i| Some(i as u16))
+    }
+
+    pub fn face_for_cluster_cached(&self, cluster: &[char], current: Option<u16>, first: Option<u16>) -> Option<Option<u16>> {
+        let all = |f: &Face| f.covers_cluster(cluster);
+        if let Some(first) = first
+            && all(&self.faces[usize::from(first)])
+        {
+            return Some(Some(first));
+        }
+        if let Some(cur) = current
+            && all(&self.faces[usize::from(cur)])
+        {
+            return Some(Some(cur));
+        }
+        (0..self.bundled).find(|&i| all(&self.faces[i])).map(|i| Some(i as u16))
     }
 
     pub fn face_for(&mut self, c: char, current: Option<u16>, first: Option<u16>) -> Option<u16> {
@@ -545,13 +617,57 @@ impl Fonts {
     }
 
     fn system_face_for(&mut self, cluster: &[char]) -> Option<u16> {
+        #[cfg(windows)]
+        if matches!(self.source, Source::System) && self.catalogue.is_none() && Catalogue::system_ready().is_none() {
+            let mut fast = Catalogue::windows_fallback().lock().unwrap_or_else(|e| e.into_inner());
+            let mut checked = 0usize;
+            loop {
+                while checked < fast.ids.len() {
+                    let id = fast.ids[checked];
+                    checked += 1;
+                    let covers = match self.loaded.get(&(2, id)) {
+                        Some(&i) => self.faces[usize::from(i)].covers_cluster(cluster),
+                        None => fast
+                            .db
+                            .with_face_data(id, |data, index| FontRef::from_index(data, index).is_ok_and(|f| charmap_covers(&f.charmap(), cluster)))
+                            .unwrap_or(false),
+                    };
+                    if covers {
+                        return self.load(2, &mut fast.db, id);
+                    }
+                }
+                if fast.next >= WINDOWS_FALLBACK_FILES.len() {
+                    break;
+                }
+                let file = WINDOWS_FALLBACK_FILES[fast.next];
+                fast.next += 1;
+                if let Some(windir) = std::env::var_os("WINDIR") {
+                    let path = std::path::PathBuf::from(windir).join("Fonts").join(file);
+                    if path.is_file() {
+                        let before = fast.db.len();
+                        if fast.db.load_font_file(&path).is_ok() && fast.db.len() > before {
+                            let new_ids: Vec<fontdb::ID> = fast
+                                .db
+                                .faces()
+                                .filter(|f| f.style == fontdb::Style::Normal && !fast.ids.contains(&f.id))
+                                .map(|f| (f.weight.0.abs_diff(400), f.id))
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .map(|(_, id)| id)
+                                .collect();
+                            fast.ids.extend(new_ids);
+                        }
+                    }
+                }
+            }
+        }
         let catalogue = self.catalogue()?;
         let mut db = catalogue.lock();
-        let id = catalogue.fallbacks.iter().copied().find(|id| match self.loaded.get(&(false, *id)) {
+        let id = catalogue.fallbacks.iter().copied().find(|id| match self.loaded.get(&(0, *id)) {
             Some(&i) => self.faces[usize::from(i)].covers_cluster(cluster),
             None => db.with_face_data(*id, |data, index| FontRef::from_index(data, index).is_ok_and(|f| charmap_covers(&f.charmap(), cluster))).unwrap_or(false),
         })?;
-        self.load(false, &mut db, id)
+        self.load(0, &mut db, id)
     }
 
     pub fn primary(&self) -> &Face {

@@ -1526,31 +1526,36 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                         }
                         if !to_refresh.is_empty() {
                             to_refresh.sort_unstable_by_key(|&(_, stretch_idx, row_id)| (stretch_idx, row_id));
-                            let mut coalesced: Vec<(usize, Range<u64>, Vec<(usize, u64)>)> = Vec::new();
+                            let mut by_stretch: Vec<(usize, Vec<u64>, Vec<usize>)> = Vec::new();
                             for &(pos, stretch_idx, row_id) in &to_refresh {
-                                match coalesced.last_mut() {
-                                    Some((last_s, last_r, items)) if *last_s == stretch_idx && last_r.end == row_id => {
-                                        last_r.end = row_id + 1;
-                                        items.push((pos, row_id));
+                                match by_stretch.last_mut() {
+                                    Some((last_s, ids, positions)) if *last_s == stretch_idx => {
+                                        ids.push(row_id);
+                                        positions.push(pos);
                                     }
-                                    _ => coalesced.push((stretch_idx, row_id..row_id + 1, vec![(pos, row_id)])),
+                                    _ => by_stretch.push((stretch_idx, vec![row_id], vec![pos])),
                                 }
                             }
                             let refreshed: Vec<LogAt> = {
                                 let at = at_of(reader, line, hour);
                                 let mut batch = reader.batch(generation);
-                                let slots: Vec<_> = coalesced
+                                let slots: Vec<_> = by_stretch
                                     .iter()
-                                    .map(|(stretch_idx, range, _)| batch.line_log(&at, index, *stretch_idx, range.clone()))
+                                    .map(|(stretch_idx, ids, _)| batch.line_log_rows(&at, index, *stretch_idx, ids.clone()))
                                     .collect();
                                 let mut answers = batch.run(None);
                                 slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
                             };
                             let mut refreshed_entries: Vec<(usize, (u64, RunId, u64, Occurrence))> = Vec::with_capacity(to_refresh.len());
                             let mut raw_cache = HashMap::with_hasher(crate::chain::FastHash);
-                            for ((_, _, items), held) in coalesced.iter().zip(&refreshed) {
-                                for (local_idx, &(pos, _)) in items.iter().enumerate() {
-                                    let Some((row, cells)) = held.row(local_idx) else { continue };
+                            for ((_, ids, positions), held) in by_stretch.iter().zip(&refreshed) {
+                                let mut row_idx = 0usize;
+                                for (&row_id, &pos) in ids.iter().zip(positions) {
+                                    while row_idx < held.rows.len() && held.rows[row_idx].row < row_id {
+                                        row_idx += 1;
+                                    }
+                                    let Some((row, cells)) = held.row(row_idx).filter(|(r, _)| r.row == row_id) else { continue };
+                                    row_idx += 1;
                                     let mut occurrence = form.occurrence_cached(row, cells, hour, include_children, &mut raw_cache)?;
                                     if let Some(numbering) = &form.numbering
                                         && let Some(prev_num) = found[pos].3.cells.get(numbering.at)

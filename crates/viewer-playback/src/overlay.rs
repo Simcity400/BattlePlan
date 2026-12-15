@@ -298,7 +298,13 @@ const WEATHER_PROVINCE_TOOLTIPS: u64 =
 const LEXICAL_TOKEN_LITERAL: u64 =
     replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
 
-fn overlay_need(table: TableId, weather_wide: bool, tooltips: bool) -> RowNeed {
+const RAILWAY_GUN_HOSTILITY: u64 =
+    replay_data::rows::mask::<replay_data::rows::RailwayGunCounterInputRow>(&[
+        "ordinary_path",
+        "logical_owner",
+    ]);
+
+fn overlay_need(table: TableId, weather_wide: bool, tooltips: bool, left_out: Kinds) -> RowNeed {
     if table == TableId::WeatherProvinces && !weather_wide {
         RowNeed::columns(
             table,
@@ -310,6 +316,8 @@ fn overlay_need(table: TableId, weather_wide: bool, tooltips: bool) -> RowNeed {
         )
     } else if table == TableId::LexicalTokens {
         RowNeed::columns(table, LEXICAL_TOKEN_LITERAL)
+    } else if table == TableId::RailwayGunCounterInputs && left_out.has(Kinds::GUNS) {
+        RowNeed::columns(table, RAILWAY_GUN_HOSTILITY)
     } else {
         RowNeed::every(table)
     }
@@ -1083,7 +1091,7 @@ impl Overlay {
         let initial_needs: Vec<RowNeed> = initial_declared
             .iter()
             .copied()
-            .map(|table| overlay_need(table, initial_wide, initial_tooltips))
+            .map(|table| overlay_need(table, initial_wide, initial_tooltips, Kinds::default()))
             .collect();
         let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
         rows.set_lagging(true);
@@ -1495,49 +1503,51 @@ impl Maker {
         if (now_wide != was_wide || now_tooltips != was_tooltips) && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
             eprintln!("[PROF overlay-weather-wide] missed={missed:?} tooltips={now_tooltips} wide={now_wide} shown={:?} by_key={}", self.shown, self.by_key);
         }
+        let already_declared_miss = missed.iter().any(|t| self.declared.contains(t));
         let before = self.learned.len();
         self.learned.extend(missed.iter().copied());
         self.learned.sort_unstable_by_key(|table| table.index());
         self.learned.dedup();
-        if self.learned.len() != before || now_wide != was_wide || now_tooltips != was_tooltips {
-            if now_wide != was_wide || now_tooltips != was_tooltips {
+        if self.learned.len() != before || now_wide != was_wide || now_tooltips != was_tooltips || already_declared_miss {
+            if now_wide != was_wide || now_tooltips != was_tooltips || already_declared_miss {
                 self.declared.clear();
             }
-            self.declare_now(self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out);
+            self.declare_now(self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out, false);
         }
     }
 
     fn declare(&mut self, shown: Shown, by_key: bool, left_radar: bool, operatives: bool, left_out: Kinds) {
         if (self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out) != (shown, by_key, left_radar, operatives, left_out) {
-            self.declare_now(shown, by_key, left_radar, operatives, left_out);
+            let prune = left_out != self.declared_left_out;
+            self.declare_now(shown, by_key, left_radar, operatives, left_out, prune);
         }
     }
 
-    fn declare_now(&mut self, shown: Shown, by_key: bool, left_radar: bool, operatives: bool, left_out: Kinds) {
-        let gained_left = Kinds::ALL
-            .into_iter()
-            .filter(|&kind| left_out.has(kind) && !self.declared_left_out.has(kind))
-            .fold(Kinds::default(), Kinds::with);
-        if gained_left != Kinds::default() {
-            if gained_left.has(Kinds::LAND) && self.weather_tooltips {
+    fn declare_now(&mut self, shown: Shown, by_key: bool, left_radar: bool, operatives: bool, left_out: Kinds, prune: bool) {
+        if prune && left_out != Kinds::default() {
+            if left_out.has(Kinds::LAND) && self.weather_tooltips {
                 self.weather_tooltips = false;
                 self.declared.clear();
             }
             self.learned.retain(|&t| {
-                !(gained_left.has(Kinds::LAND) && (LAND_UNIT_COUNTERS.contains(&t) || ALWAYS_DEFERRED_BY_KEY.contains(&t)))
-                    && !(gained_left.has(Kinds::GUNS) && GUN_COUNTERS.contains(&t))
-                    && !(gained_left.has(Kinds::LAND_MARKERS) && LAND_COMBATS.contains(&t))
-                    && !(gained_left.has(Kinds::BASES) && (BASE_ICONS.contains(&t) || AIR_LOOKUPS.contains(&t) || AIR_DEFERRED_BY_KEY.contains(&t)))
-                    && !(gained_left.has(Kinds::NAVAL_MARKERS) && NAVAL_MARKER_TABLES.contains(&t))
+                !(left_out.has(Kinds::LAND) && (LAND_UNIT_COUNTERS.contains(&t) || ALWAYS_DEFERRED_BY_KEY.contains(&t)))
+                    && !(left_out.has(Kinds::GUNS) && GUN_COUNTERS.contains(&t))
+                    && !(left_out.has(Kinds::LAND_MARKERS) && LAND_COMBATS.contains(&t))
+                    && !(left_out.has(Kinds::BASES) && (BASE_ICONS.contains(&t) || AIR_LOOKUPS.contains(&t) || AIR_DEFERRED_BY_KEY.contains(&t)))
+                    && !(left_out.has(Kinds::NAVAL_MARKERS) && NAVAL_MARKER_TABLES.contains(&t))
             });
         }
         let mut tables = declared_for(shown, by_key, left_radar, operatives, left_out);
+        if left_out.has(Kinds::GUNS) && shown.units && !tables.contains(&TableId::RailwayGunCounterInputs) {
+            tables.push(TableId::RailwayGunCounterInputs);
+        }
         tables.extend(self.learned.iter().copied());
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
+        let prev_left_out = self.declared_left_out;
         (self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out) = (shown, by_key, left_radar, operatives, left_out);
         let tooltips = self.weather_tooltips;
-        if self.declared != tables {
+        if self.declared != tables || prev_left_out != left_out {
             if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && tables.len() > 60 {
                 eprintln!(
                     "[PROF overlay-decl] n={} shown={:?} by_key={} left_out={:?} learned={} ({:?})",
@@ -1545,10 +1555,18 @@ impl Maker {
                 );
             }
             let weather_wide = self.weather_wide;
+            let effective_left_for_guns = if self.learned.contains(&TableId::RailwayGunCounterInputs) {
+                Kinds::ALL
+                    .into_iter()
+                    .filter(|&k| k != Kinds::GUNS && left_out.has(k))
+                    .fold(Kinds::default(), Kinds::with)
+            } else {
+                left_out
+            };
             let needs: Vec<RowNeed> = tables
                 .iter()
                 .copied()
-                .map(|table| overlay_need(table, weather_wide, tooltips))
+                .map(|table| overlay_need(table, weather_wide, tooltips, effective_left_for_guns))
                 .collect();
             let held = lock(&self.shared.held);
             self.rows.declare_only_needs(&needs);
