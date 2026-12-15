@@ -321,7 +321,7 @@ mod tests {
 
     fn row(scope: u32, token: u32, group: u32, support: bool, ordinal: u32, unlocked: bool) -> SubunitDesignRow {
         let design = SubunitDesign { group, types: if support { SUPPORT_TYPE } else { 1 }, ..SubunitDesign::default() };
-        SubunitDesignRow { scope, token, design, listing: Recorded::Value(SubunitListing { ordinal, unlocked, module_needs: Vec::new() }), cost_modifier: Recorded::NotRecorded }
+        SubunitDesignRow { scope, token, design, listing: Recorded::Value(SubunitListing { ordinal, unlocked, module_needs: Vec::new() }), cost_modifier: Recorded::NotRecorded, adjusters: Recorded::NotRecorded }
     }
 
     fn spelled(token: u32) -> Result<String, String> {

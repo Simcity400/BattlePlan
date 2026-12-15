@@ -1,6 +1,6 @@
 use super::*;
 use content_reader_save::DivisionTemplate;
-use replay_data::rows::{DesignCountryModifierRow, Recorded, SubunitDesign, TableRows};
+use replay_data::rows::{DesignCountryModifierRow, Recorded, SubunitAdjuster, SubunitAdjusters, SubunitDesign, TableRows};
 use replay_frame::frame::TableView;
 
 const INFANTRY: u32 = 41;
@@ -12,7 +12,11 @@ fn tokens() -> TokenNames<'static> {
 }
 
 fn design(scope: u32, token: u32) -> SubunitDesignRow {
-    SubunitDesignRow { scope, token, design: SubunitDesign { stats: vec![0; 78], ..SubunitDesign::default() }, listing: Default::default(), cost_modifier: Default::default() }
+    SubunitDesignRow { scope, token, design: SubunitDesign { stats: vec![0; 78], ..SubunitDesign::default() }, listing: Default::default(), cost_modifier: Default::default(), adjusters: adjusters(2) }
+}
+
+fn adjusters(terrain: usize) -> Recorded<SubunitAdjusters> {
+    Recorded::Value(SubunitAdjusters { fixed: vec![SubunitAdjuster::default(); SubunitAdjusters::FIXED], terrain: vec![SubunitAdjuster::default(); terrain] })
 }
 
 fn run(rows: Vec<SubunitDesignRow>, hour: i32) -> Report {
@@ -84,4 +88,21 @@ fn every_saved_template_sub_unit_has_an_edit_cost_key_and_its_country_readable_d
     let report = run_with(older, None, SLOT);
     assert_eq!(report.differences.len(), 2, "a sub-unit without its edit cost key: {:?}", report.differences);
     assert!(report.differences.iter().all(|difference| difference.contains("edit_cost_modifier")), "{:?}", report.differences);
+}
+
+#[test]
+fn every_saved_template_sub_unit_has_its_own_adjusters_for_every_terrain() {
+    let adjusted = |scope, token, adjusters| SubunitDesignRow { adjusters, ..design(scope, token) };
+    let rows = vec![adjusted(SubunitDesignRow::GLOBAL, INFANTRY, adjusters(3)), adjusted(SubunitDesignRow::GLOBAL, ENGINEER, adjusters(3)), adjusted(102, INFANTRY, adjusters(3))];
+    let report = run(rows.clone(), SLOT);
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    let mut unread = rows.clone();
+    unread[2].adjusters = Recorded::NotRecorded;
+    let report = run(unread, SLOT);
+    assert_eq!(report.differences.len(), 2, "each saved battalion whose country's adjusters were not read: {:?}", report.differences);
+    assert!(report.differences.iter().all(|difference| difference.contains("adjusters")), "{:?}", report.differences);
+    let mut short = rows;
+    short[2].adjusters = adjusters(2);
+    let report = run(short, SLOT);
+    assert_eq!(report.differences.len(), 2, "a country's sub-unit missing a terrain the global definition has: {:?}", report.differences);
 }

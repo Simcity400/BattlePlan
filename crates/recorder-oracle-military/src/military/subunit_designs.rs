@@ -42,6 +42,13 @@ pub fn compare(frame: &DecodedFrame, save: &Save, countries: &CountryContext<'_>
                 report.difference(label, "no recorded stat block", "the country's own stat block or the global definition");
                 continue;
             };
+            match (&row.adjusters, global.map(|global| &global.adjusters)) {
+                (Recorded::NotRecorded, _) => report.difference(format!("{label}.adjusters"), "not recorded", "the sub-unit's own night, fort, river, amphibious, snow and terrain adjusters"),
+                (Recorded::Value(own), Some(Recorded::Value(global))) if own.terrain.len() != global.terrain.len() => {
+                    report.difference(format!("{label}.adjusters"), format!("{} terrain adjusters", own.terrain.len()), format!("{}, the global definition's", global.terrain.len()));
+                }
+                _ => {}
+            }
             let Recorded::Value(key) = row.cost_modifier else {
                 report.difference(format!("{label}.edit_cost_modifier"), "not recorded", "the sub-unit's edit cost key");
                 continue;
@@ -63,7 +70,7 @@ pub fn compare(frame: &DecodedFrame, save: &Save, countries: &CountryContext<'_>
         }
     }
     report.compared(TABLE, compared);
-    report.limitation("the save holds no sub-unit stats or country modifiers, so every saved template's sub-unit is checked for a recorded stat block, edit cost key and its country's readable designer modifiers, not for their values", TABLE);
+    report.limitation("the save holds no sub-unit stats, adjusters or country modifiers, so every saved template's sub-unit is checked for a recorded stat block, adjusters for every terrain the global definition has, an edit cost key and its country's readable designer modifiers, not for their values", TABLE);
     Ok(())
 }
 

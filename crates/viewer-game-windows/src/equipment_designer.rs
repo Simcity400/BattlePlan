@@ -665,7 +665,7 @@ pub(super) fn designer_database(
     })
 }
 
-fn cached_resource_db(layers: &ResolvedLayers) -> Result<Arc<ResourceDatabase>, String> {
+pub(crate) fn cached_resource_db(layers: &ResolvedLayers) -> Result<Arc<ResourceDatabase>, String> {
     #[derive(Default)]
     struct Cached(
         content_reader_layers::content::diagnostics::Once<Result<Arc<ResourceDatabase>, String>>,

@@ -221,15 +221,47 @@ pub struct SubunitDesignRow {
     pub design: SubunitDesign,
     pub listing: Recorded<SubunitListing>,
     pub cost_modifier: Recorded<u32>,
+    pub adjusters: Recorded<SubunitAdjusters>,
 }
 impl SubunitDesignRow {
     pub const GLOBAL: u32 = 0;
 }
 typed_codec!(SubunitDesignRow, 64, |row| (row.scope as u128) << 32 | row.token as u128,
  |key| Self { scope: (key >> 32) as u32, token: key as u32, ..Default::default() },
- { 0 => (design): Opaque, 1 => (listing): Opaque, 2 => (cost_modifier): U32 }, |row| {
+ { 0 => (design): Opaque, 1 => (listing): Opaque, 2 => (cost_modifier): U32, 3 => (adjusters): Opaque }, |row| {
+    if let Recorded::Value(adjusters) = &row.adjusters && adjusters.fixed.len() != SubunitAdjusters::FIXED {
+        return Err(invalid("a sub-unit's adjusters hold the night, fort, river, amphibious and snow adjusters"));
+    }
     row.design.check_stats()
  });
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitAdjuster {
+    pub attack: i64,
+    pub defence: i64,
+    pub movement: i64,
+}
+value_struct!(SubunitAdjuster {
+    attack: i64,
+    defence: i64,
+    movement: i64
+});
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitAdjusters {
+    pub fixed: Vec<SubunitAdjuster>,
+    pub terrain: Vec<SubunitAdjuster>,
+}
+impl SubunitAdjusters {
+    pub const FIXED: usize = 5;
+}
+value_struct!(SubunitAdjusters {
+    fixed: Vec<SubunitAdjuster>,
+    terrain: Vec<SubunitAdjuster>
+});
+opaque_value!(SubunitAdjusters);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
