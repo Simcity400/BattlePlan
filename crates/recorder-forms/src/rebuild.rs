@@ -830,37 +830,17 @@ fn rebuild_into_writer<S: Sink + Send>(
     let n_threads = threads.min(bucket_count).max(1);
 
     writer.with_shared_sink(|shared_sink| -> io::Result<()> {
+        let run = |task: &BucketTask| run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, &handoff_template, &cfg, shared_sink, &run_shards);
         if n_threads == 1 {
-            while let Some(task) = queue.take_next(cancel) {
-                let cost = task.mem_mb;
-                let res = run_bucket_all_runs(src, &ordered_runs, &run_lexicons, &task, &handoff_template, &cfg, shared_sink, &run_shards);
-                recording_format::codec::release_thread_scratch();
-                queue.release(cost, res.err());
-            }
+            drain(&queue, cancel, run);
         } else {
             std::thread::scope(|scope| {
                 for idx in 0..n_threads {
                     let queue = &queue;
-                    let ordered_runs = &ordered_runs;
-                    let run_lexicons = &run_lexicons;
-                    let handoff_template = &handoff_template;
-                    let cfg = &cfg;
-                    let run_shards = &run_shards;
-                    let spawned = std::thread::Builder::new().name(format!("bp-rebuild-{idx}")).spawn_scoped(scope, move || {
-                        while let Some(task) = queue.take_next(cancel) {
-                            let cost = task.mem_mb;
-                            let res = run_bucket_all_runs(src, ordered_runs, run_lexicons, &task, handoff_template, cfg, shared_sink, run_shards);
-                            recording_format::codec::release_thread_scratch();
-                            queue.release(cost, res.err());
-                        }
-                    });
+                    let run = &run;
+                    let spawned = std::thread::Builder::new().name(format!("bp-rebuild-{idx}")).spawn_scoped(scope, move || drain(queue, cancel, run));
                     if spawned.is_err() {
-                        while let Some(task) = queue.take_next(cancel) {
-                            let cost = task.mem_mb;
-                            let res = run_bucket_all_runs(src, ordered_runs, run_lexicons, &task, handoff_template, cfg, shared_sink, run_shards);
-                            recording_format::codec::release_thread_scratch();
-                            queue.release(cost, res.err());
-                        }
+                        drain(queue, cancel, run);
                     }
                 }
             });
@@ -2028,6 +2008,20 @@ impl BudgetQueue {
     }
 }
 
+fn drain(queue: &BudgetQueue, cancel: Option<&AtomicBool>, run: impl Fn(&BucketTask) -> io::Result<()>) {
+    while let Some(task) = queue.take_next(cancel) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&task))).unwrap_or_else(|payload| Err(stopped(&task, payload.as_ref())));
+        recording_format::codec::release_thread_scratch();
+        queue.release(task.mem_mb, result.err());
+    }
+}
+
+fn stopped(task: &BucketTask, payload: &(dyn std::any::Any + Send)) -> io::Error {
+    let why = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("it gave no reason");
+    let forms: Vec<&str> = task.forms.iter().map(|spec| spec.name.as_str()).collect();
+    io::Error::other(format!("Rebuilding {} stopped: {why}", forms.join(", ")))
+}
+
 fn reads_lexical(spec: &FormSpec) -> bool {
     spec.registration.inputs().iter().any(|i| i.table == RecordedTable::LexicalTokens)
 }
@@ -2706,6 +2700,28 @@ mod tests {
             store.settle();
         }
         assert_eq!(store.log().tables[table.index()].witnessed, [3, 4]);
+    }
+
+    #[test]
+    fn a_worker_that_panics_releases_its_budget_and_fails_the_rebuild_instead_of_stalling_the_others() {
+        let task = |id| BucketTask { id, mem_mb: 200, cpu: 1, engaged: false, forms: Vec::new() };
+        let queue = BudgetQueue::new((0..4).map(task).collect(), 500);
+        let (finished, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        drain(&queue, None, |task| {
+                            assert_ne!(task.id, 0, "the first task's form panics");
+                            Ok(())
+                        });
+                    });
+                }
+            });
+            finished.send(queue.take_error()).unwrap();
+        });
+        let error = done.recv_timeout(Duration::from_secs(30)).expect("the other worker stops instead of waiting for budget the panicked task never gave back").unwrap_err();
+        assert!(error.to_string().contains("the first task's form panics"), "{error}");
     }
 
     #[test]
