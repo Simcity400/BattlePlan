@@ -1,5 +1,5 @@
 use crate::key_name_products::KeyNamesExt as _;
-use content_reader_script::equipment_stats::{category_mask, STAT_COUNT, stat_index, stat_metadata, FORBIDDEN_RELIABILITY_SCALED_STATS};
+use content_reader_script::equipment_stats::{category_mask, BUILD_COST_IC_STAT, STAT_COUNT, stat_index, stat_metadata, FORBIDDEN_RELIABILITY_SCALED_STATS};
 
 mod design;
 mod families;
@@ -27,6 +27,7 @@ use content_reader_parser::{crt::{Scanned, scan_i32}, fixed5::script_fixed5, par
 use content_reader_script::{key_names::KeyNames, native::{self, Field, Kind, Shape}};
 
 pub const DIRECTORY: &str = "common/units/equipment/";
+const MINIMUM_BUILD_COST: i64 = 10_000;
 
 pub fn files(layers: &ResolvedLayers) -> io::Result<Vec<content_reader_layers::script_files::ScriptPath>> {
     let mut files = Vec::new();
@@ -571,6 +572,11 @@ impl Equipment {
                 Multiplier::Multiply => group.multiply.iter().any(|term| term.index == *index),
             })
             .map(|(_, index, why)| (*index, why.as_str()))
+    }
+
+    fn floor_build_cost(&mut self) {
+        let cost = &mut self.stats[BUILD_COST_IC_STAT];
+        *cost = (*cost).max(MINIMUM_BUILD_COST);
     }
 
     fn new(name: Vec<u8>, at: usize) -> Self {
@@ -1293,6 +1299,7 @@ impl Database {
                 entry.value = 0;
             }
         }
+        self.equipment[at].floor_build_cost();
         for alias in &self.equipment[at].aliases {
             self.by_name.insert(alias.clone(), at);
         }
@@ -1528,6 +1535,7 @@ impl Database {
                     Operation::Multiply => current.wrapping_mul(value) / 100_000,
                 };
             }
+            copy.floor_build_cost();
             self.equipment[clone] = copy;
             clones.insert(original, clone);
         }
