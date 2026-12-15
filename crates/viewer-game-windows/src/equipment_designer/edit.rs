@@ -939,7 +939,7 @@ mod tests {
                 light_tank_chassis = { is_archetype = yes type = armor }
                 light_tank_chassis_1 = { archetype = light_tank_chassis }
             }"),
-            ("common/units/equipment/d.txt", "duplicate_archetypes = { light_tank_destroyer_chassis = { archetype = light_tank_chassis type = { armor anti_tank } } }"),
+            ("common/units/equipment/u.txt", "duplicate_archetypes = { light_tank_destroyer_chassis = { archetype = light_tank_chassis type = { armor anti_tank } } }"),
         ]);
         let module = |name: &str| database.module_design(name).unwrap();
         let chassis = database.named("light_tank_chassis_1").unwrap();
