@@ -327,6 +327,17 @@ typed_codec!(AvailableEquipmentVariantRow, 66, |row| (row.country as u128) << 34
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct CountryEquipmentModuleRow {
+    pub country: u32,
+    pub unlocked: Vec<u32>,
+    pub newest: Vec<u32>,
+}
+typed_codec!(CountryEquipmentModuleRow, 32, |row| row.country as u128,
+ |key| Self { country: key as u32, ..Default::default() },
+ { 0 => (unlocked): U32List, 1 => (newest): U32List }, |_row| Ok(()));
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryUnitBonusRow {
     pub country: u32,
     pub ordinal: u32,

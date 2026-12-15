@@ -126,6 +126,25 @@ pub struct LocalStore {
     requirements: Vec<LocalRequirement>,
     next: Vec<HeldCountry>,
     designs: DesignStore,
+    modules: EquipmentModules,
+}
+
+#[derive(Default)]
+pub(super) struct EquipmentModules {
+    pub(super) memo: engine_native::cproduction_status::equipment_modules::Memo,
+    pub(super) published: Option<std::sync::Arc<replay_data::rows::TableRows>>,
+}
+
+impl EquipmentModules {
+    pub(super) fn forget(&mut self) {
+        self.memo.forget();
+        self.published = None;
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        self.memo.allocated_bytes()
+            + self.published.as_ref().map_or(0, |rows| rows.allocated_bytes() + rows.heap_bytes())
+    }
 }
 
 impl LocalStore {
@@ -136,6 +155,11 @@ impl LocalStore {
         self.requirements.clear();
         self.next.clear();
         self.forget_designs();
+        self.modules.forget();
+    }
+
+    pub(super) fn equipment_modules(&mut self) -> &mut EquipmentModules {
+        &mut self.modules
     }
 
     pub(super) fn forget_designs(&mut self) {
@@ -147,6 +171,7 @@ impl LocalStore {
             + self.rows.capacity() * size_of::<LocalSubunitRow>()
             + self.requirements.capacity() * size_of::<LocalRequirement>()
             + self.designs.allocated_bytes()
+            + self.modules.allocated_bytes()
     }
 
     fn hold(

@@ -1038,6 +1038,9 @@ derived {
 ArmyGroupTotals = 531 => ArmyGroupTotal(ArmyGroupTotalRow),
 TemperatureContent = 532 => TemperatureContent(TemperatureContentRow),
 }
+recorded {
+CountryEquipmentModules = 533 => CountryEquipmentModule(CountryEquipmentModuleRow),
+}
 }
 
 impl TableId {

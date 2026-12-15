@@ -9,19 +9,21 @@ use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::{cproduction_status, creferenced_division_template::Span};
 use replay_data::scope::{self, CaptureMode};
 use replay_data::{
-    cadence::SKIPPED_REASON, cadence::should_walk, rows::AvailableEquipmentVariantRow,
+    cadence::SKIPPED_REASON, cadence::should_walk, rows::AvailableEquipmentVariantRow, rows::CountryEquipmentModuleRow, rows::TableRows,
     rows::CountryLocalSubunitRow, rows::CountryUnitBonusRow, rows::LocalSubunitRequirement,
     rows::ArchetypeWeight, rows::Recorded, rows::SubunitDesign, rows::SubunitDesignRow, rows::SubunitListing, rows::SubunitModuleNeed, rows::TableId, rows::UnitBonusGrant,
     rows::UnitBonusStat, rows::UnitBonusTarget, rows::tables,
 };
-use replay_frame::frame::TableView;
+use replay_frame::frame::{TableInput, TableView};
+use std::sync::Arc;
 
-pub const N: usize = 4;
+pub const N: usize = 5;
 pub const TABLES: [TableId; N] = [
     TableId::CountryLocalSubunits,
     TableId::AvailableEquipmentVariants,
     TableId::CountryUnitBonuses,
     TableId::SubunitDesigns,
+    TableId::CountryEquipmentModules,
 ];
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +111,8 @@ pub struct Captured {
     design_grant_stats: Arena<unit_bonuses::Stat>,
     design_module_needs: Arena<subunit_designs::ModuleNeed>,
     required_design_rows: usize,
+    modules: Option<Arc<TableRows>>,
+    modules_outcome: Outcome,
 }
 
 impl Captured {
@@ -121,6 +125,8 @@ impl Captured {
             .fail(super::failed_capture(TABLES[2], hour, force_full, reason));
         self.designs
             .fail(super::failed_capture(TABLES[3], hour, force_full, reason));
+        self.modules = None;
+        self.modules_outcome = super::failed_capture(TABLES[4], hour, force_full, reason);
     }
     pub fn vacant() -> Self {
         Self::with_capacities(&Capacities::default())
@@ -146,6 +152,8 @@ impl Captured {
             design_grant_stats: Arena::new(capacity.designs.grant_stats),
             design_module_needs: Arena::new(capacity.designs.module_needs),
             required_design_rows: 0,
+            modules: None,
+            modules_outcome: Outcome::Unavailable { reason: MODULES_NOT_CAPTURED },
         }
     }
     pub fn reset(&mut self) {
@@ -168,6 +176,8 @@ impl Captured {
         self.design_grant_stats.reset();
         self.design_module_needs.reset();
         self.required_design_rows = 0;
+        self.modules = None;
+        self.modules_outcome = Outcome::Unavailable { reason: MODULES_NOT_CAPTURED };
     }
     pub fn allocated_bytes(&self) -> usize {
         self.local.allocated_bytes()
@@ -284,6 +294,28 @@ impl Captured {
         let excluded = Outcome::Unavailable {
             reason: collector_extended_support::outcomes::NOT_RECORDED,
         };
+        if !scope::records(mode, TABLES[4]) {
+            self.modules_outcome = excluded;
+            if let Some(store) = store.as_deref_mut() {
+                store.equipment_modules().forget();
+            }
+        } else {
+            let _reads = crate::read_accounting::table(TABLES[4]);
+            let started = qpc();
+            let mut scratch = local_store::EquipmentModules::default();
+            let held = store.as_deref_mut().map_or(&mut scratch, LocalStore::equipment_modules);
+            if force_full {
+                held.forget();
+            }
+            match publish_modules(memory, base, game_state, held) {
+                Ok((rows, len)) => {
+                    self.modules = Some(rows);
+                    self.modules_outcome = Outcome::Rows { len };
+                }
+                Err(reason) => self.modules_outcome = Outcome::Unavailable { reason },
+            }
+            ticks[4] = qpc().saturating_sub(started).max(0) as u64;
+        }
         if !scope::records(mode, TABLES[2]) {
             self.bonuses.outcome = excluded;
         } else if should_walk(TABLES[2], hour, force_full) {
@@ -358,10 +390,24 @@ impl Captured {
             self.rosters.outcome,
             self.bonuses.outcome,
             self.designs.outcome,
+            self.modules_outcome,
         ]
     }
-    pub fn tables(&self) -> [TableView; N] {
-        [self.local_table(), self.roster_table(), self.bonus_table(), self.design_table()]
+    pub fn table_inputs(&self) -> [TableInput; N] {
+        [
+            TableInput::Sampled(self.local_table()),
+            TableInput::Sampled(self.roster_table()),
+            TableInput::Sampled(self.bonus_table()),
+            TableInput::Sampled(self.design_table()),
+            self.module_input(),
+        ]
+    }
+    fn module_input(&self) -> TableInput {
+        match (&self.modules, self.modules_outcome) {
+            (Some(rows), Outcome::Rows { .. }) => TableInput::SharedComplete(Arc::clone(rows)),
+            (_, Outcome::Unavailable { reason }) => TableInput::Sampled(unavailable(reason)),
+            _ => TableInput::Sampled(unavailable(MODULES_NOT_CAPTURED)),
+        }
     }
     fn design_buffers(&mut self) -> subunit_designs::Buffers<'_> {
         subunit_designs::Buffers::growing(
@@ -562,6 +608,39 @@ impl Captured {
             }
         })
     }
+}
+
+const MODULES_NOT_CAPTURED: &str = "unlocked equipment modules not captured";
+
+fn publish_modules(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    held: &mut local_store::EquipmentModules,
+) -> Result<(Arc<TableRows>, usize), &'static str> {
+    let changed = held.memo.refresh(memory, base, game_state).inspect_err(|_| held.published = None)?;
+    if !changed && let Some(rows) = &held.published {
+        return Ok((Arc::clone(rows), held.memo.countries().len()));
+    }
+    held.published = None;
+    let allocation = "unlocked equipment module publication allocation failed";
+    let mut rows = engine_allocation::vec(held.memo.countries().len()).map_err(|_| allocation)?;
+    for unlocks in held.memo.countries() {
+        rows.push(CountryEquipmentModuleRow {
+            country: unlocks.country,
+            unlocked: copy_vec(&unlocks.unlocked).map_err(|_| allocation)?,
+            newest: copy_vec(&unlocks.newest).map_err(|_| allocation)?,
+        });
+    }
+    rows.sort_unstable_by_key(|row| row.country);
+    if rows.windows(2).any(|pair| pair[0].country == pair[1].country) {
+        held.forget();
+        return Err("two countries share a native country id");
+    }
+    let len = rows.len();
+    let rows = Arc::new(TableRows::CountryEquipmentModules(rows));
+    held.published = Some(Arc::clone(&rows));
+    Ok((rows, len))
 }
 
 fn span<T>(values: &[T], range: Span) -> Option<&[T]> {
@@ -833,5 +912,35 @@ mod tests {
             }
         );
         assert_eq!(captured.rosters.rows[13 + 9 + 63].ordinal, 63);
+    }
+
+    #[test]
+    fn quiet_hours_republish_the_held_module_rows_and_a_forgotten_memo_rebuilds_them() {
+        use engine_native::cgame_state;
+        const STATE: usize = 0x1000;
+        let mut bytes = vec![0; 0x3000];
+        for (offset, data) in [(cgame_state::COUNTRIES, 0x2000_u64), (cgame_state::COUNTRY_LINKS, 0x2800)] {
+            bytes[STATE + offset..STATE + offset + 8].copy_from_slice(&data.to_le_bytes());
+            bytes[STATE + offset + 8..STATE + offset + 12].copy_from_slice(&2_u32.to_le_bytes());
+            bytes[STATE + offset + 12..STATE + offset + 16].copy_from_slice(&2_u32.to_le_bytes());
+        }
+        let memory = engine_native_memory::memory::SliceMemory { base: 0, bytes: &bytes };
+        let mut held = local_store::EquipmentModules::default();
+        let (first, len) = publish_modules(&memory, 0, STATE, &mut held).unwrap();
+        assert_eq!(len, 0);
+        let (quiet, _) = publish_modules(&memory, 0, STATE, &mut held).unwrap();
+        assert!(Arc::ptr_eq(&first, &quiet), "an unchanged hour shares the held rows");
+        held.forget();
+        let (rebuilt, _) = publish_modules(&memory, 0, STATE, &mut held).unwrap();
+        assert!(!Arc::ptr_eq(&first, &rebuilt));
+        let mut captured = Captured::vacant();
+        captured.modules = Some(rebuilt);
+        captured.modules_outcome = Outcome::Rows { len: 0 };
+        assert!(matches!(captured.table_inputs()[4], TableInput::SharedComplete(_)));
+        captured.fail_capture(5, true, "worker stopped");
+        assert!(matches!(
+            &captured.table_inputs()[4],
+            TableInput::Sampled(TableView::Unavailable { reason }) if reason == "worker stopped"
+        ));
     }
 }

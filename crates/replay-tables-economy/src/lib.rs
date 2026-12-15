@@ -46,6 +46,7 @@ replay_rows::row_ops! {
     CountryLocalSubunits => CountryLocalSubunitRow,
     SubunitDesigns => SubunitDesignRow,
     AvailableEquipmentVariants => AvailableEquipmentVariantRow,
+    CountryEquipmentModules => CountryEquipmentModuleRow,
     NewDivisionEquipment => DivisionEquipmentRow,
     CountryFuelConsumers => CountryFuelConsumerRow,
     StockpileArchetypes => StockpileArchetypeRow,

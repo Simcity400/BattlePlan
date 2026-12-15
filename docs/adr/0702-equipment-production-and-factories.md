@@ -36,6 +36,16 @@ Civilian factory consumers occupy a fixed layout order, but recalculation applie
 
 Sources include the [production-line reader](../../crates/engine-native/src/cproduction_status/equipment_line.rs), [licence reader](../../crates/engine-native/src/cproduction_status/equipment_license.rs), [type layout](../../crates/engine-native-parts/src/cequipment_type.rs), [variant reader](../../crates/engine-native/src/cequipment_variant.rs), [design sources](../../crates/engine-native/src/cequipment_variant/design.rs), and [pool reader](../../crates/engine-native/src/cequipment_variant/pool.rs).
 
+## Record each country's unlocked equipment modules
+
+The production status holds two module arrays: every unlocked module, without repeats, and the newest unlocked module of each parent chain. One writer adds to both. Research completion reaches it through a technology's enabled modules, adding an equipment design through its type's default modules, and special projects through the grants they also save by name. Within a session it only adds, so every write grows the unlocked list and every chain head is in it. `CountryEquipmentModules` keeps both lists per country as module script tokens in native order. It is the token `VariantModules` keeps for a fitted module, so the designer resolves both through the recorded lexer alike.
+
+Read the two array headers of every country each hour from the authenticated production status, in batched copies. Re-read a country's modules only when its status or either header moved, and republish the held rows otherwise. A full hour, a refused read or a failed acquisition forgets them. Each module must carry the module vtable, the unlocked list must not repeat a module, and every chain head must be in it. Any failure withholds the table for that hour by name. The arrays are layout fields of the production status, so a build reads them only where that vtable's layout witnesses hold. A recording made before the table shows unlocked modules as not recorded.
+
+The save keeps only the project grants, and the game rebuilds the rest on load. The oracle certifies that each saved grant is unlocked and that the chain heads are unlocked, and reports the rest as a limitation.
+
+[Unlocked modules](../../crates/engine-native/src/cproduction_status/equipment_modules.rs) · [Frame accessor](../../crates/replay-frame/src/equipment_modules.rs)
+
 ## Preserve production roster order and stored factory totals
 
 Production lines share an authenticated base. Keep full signed fixed-point cost, speed and produced amounts. Factory-efficiency reads follow active factory demand. The equipment type's limit wins over its archetype's, then the native define supplies an absent optional. A type-specific limit does not authorize reading beyond the efficiency array. A zero active count does not demand even the efficiency header. Preserve the prior field reads when that final span fails.
