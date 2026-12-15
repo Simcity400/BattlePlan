@@ -760,12 +760,63 @@ fn fast_scan_state_names(bytes: &[u8]) -> Option<Vec<(u32, Result<String, String
     (depth == 0 && state_count <= 1).then_some(out)
 }
 
+fn encode_state_names(map: &BTreeMap<u32, Result<String, String>>) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(4 + map.len() * 24);
+    out.extend_from_slice(&(u32::try_from(map.len()).ok()?).to_le_bytes());
+    for (&id, val) in map {
+        out.extend_from_slice(&id.to_le_bytes());
+        match val {
+            Ok(s) => {
+                out.push(0);
+                out.extend_from_slice(&(u32::try_from(s.len()).ok()?).to_le_bytes());
+                out.extend_from_slice(s.as_bytes());
+            }
+            Err(s) => {
+                out.push(1);
+                out.extend_from_slice(&(u32::try_from(s.len()).ok()?).to_le_bytes());
+                out.extend_from_slice(s.as_bytes());
+            }
+        }
+    }
+    Some(out)
+}
+
+fn decode_state_names(bytes: &[u8]) -> Option<BTreeMap<u32, Result<String, String>>> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let count = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
+    let mut at = 4usize;
+    let mut map = BTreeMap::new();
+    for _ in 0..count {
+        if at + 9 > bytes.len() {
+            return None;
+        }
+        let id = u32::from_le_bytes(bytes[at..at + 4].try_into().ok()?);
+        let tag = bytes[at + 4];
+        let len = u32::from_le_bytes(bytes[at + 5..at + 9].try_into().ok()?) as usize;
+        at += 9;
+        if at + len > bytes.len() {
+            return None;
+        }
+        let s = std::str::from_utf8(&bytes[at..at + len]).ok()?.to_owned();
+        at += len;
+        let val = match tag {
+            0 => Ok(s),
+            1 => Err(s),
+            _ => return None,
+        };
+        map.insert(id, val);
+    }
+    (at == bytes.len()).then_some(map)
+}
+
 pub fn read_names(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Result<String, String>>> {
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("state_names/v1");
+    hasher.update_str("state_names_bin/v1");
     hasher.update_fixed(&layers.recorded_cache_digest());
     let key = hasher.finish();
-    layers.cached_serde("states", "names", 1, key, |layers| {
+    layers.cached_bytes("states", "names_bin", 1, key, |layers| {
         #[derive(Clone, Copy)]
         enum NameNode {
             Top,
@@ -821,7 +872,7 @@ pub fn read_names(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Result<St
             }
         }
         Ok(map)
-    })
+    }, encode_state_names, decode_state_names)
 }
 
 pub fn read_provinces(layers: &ResolvedLayers, province_count: u32) -> io::Result<BTreeMap<u32, Vec<u32>>> {

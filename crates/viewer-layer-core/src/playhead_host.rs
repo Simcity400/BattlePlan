@@ -2714,20 +2714,36 @@ impl<P: PlaybackProducts> MapSide<P> {
             return Ok(true);
         }
         for lay in [false, true] {
-            if self.vision_refused().is_some() {
-                return Ok(true);
+            let mut settled = false;
+            for _ in 0..4 {
+                if self.vision_refused().is_some() {
+                    return Ok(true);
+                }
+                self.post_makers();
+                let moved = self.export.moved().unwrap_or_default();
+                let asked = self.ask_overlay_step(true, lay, moved);
+                self.post_makers();
+                self.views.made();
+                if !self.makers_home() && !self.settle_makers()? {
+                    return Ok(false);
+                }
+                if !asked {
+                    if self.makers_home() {
+                        continue;
+                    }
+                    return Ok(false);
+                }
+                let joined = self.join_overlay(Settling::Whole);
+                self.post_makers();
+                if (!self.makers_home() || !self.head_products_reached(head)) && !self.settle_makers()? {
+                    return Ok(false);
+                }
+                if joined {
+                    settled = true;
+                    break;
+                }
             }
-            self.post_makers();
-            let moved = self.export.moved().unwrap_or_default();
-            let asked = self.ask_overlay_step(true, lay, moved);
-            self.post_makers();
-            if !self.makers_home() && !self.settle_makers()? {
-                return Ok(false);
-            }
-            if !asked || !self.join_overlay(Settling::Whole) {
-                return Ok(false);
-            }
-            if (!self.makers_home() || !self.head_products_reached(head)) && !self.settle_makers()? {
+            if !settled {
                 return Ok(false);
             }
         }

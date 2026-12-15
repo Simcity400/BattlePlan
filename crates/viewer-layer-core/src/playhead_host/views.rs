@@ -682,7 +682,6 @@ impl Kept {
                     && !held.told
                     && !self.gap
                     && !mirror.in_gap()
-                    && (held.built.is_none() || matches!(held.touched, Err(Whole::First | Whole::Reset)))
                 {
                     let want_bits = set.columns.count_ones();
                     for (idx, other) in self.views.iter().enumerate() {
@@ -1346,11 +1345,37 @@ impl Store {
             }
         }
         wanted.sort_by_key(|&(order, _, columns, cost)| (std::cmp::Reverse(cost), std::cmp::Reverse(columns.count_ones()), order));
-        let (mut queue, mut waiting, mut left) = (Vec::with_capacity(wanted.len()), Vec::new(), vec![0_usize; readers.len()]);
-        for (_, table, columns, _) in wanted {
+        let mut primary_wanted: Vec<(usize, usize, u64, u64)> = Vec::with_capacity(wanted.len());
+        let mut deferred_subsets: Vec<(usize, u64)> = Vec::new();
+        for &(order, table, columns, cost) in &wanted {
+            let can_reuse = kept[table].as_ref().is_some_and(|k| k.exact.is_none() && !k.tells(columns));
+            let has_superset = can_reuse
+                && wanted
+                    .iter()
+                    .any(|&(_, t2, c2, _)| t2 == table && c2 != columns && (c2 & columns) == columns);
+            if has_superset {
+                deferred_subsets.push((table, columns));
+            } else {
+                primary_wanted.push((order, table, columns, cost));
+            }
+        }
+        let mut covered_by: Vec<Vec<u64>> = vec![Vec::new(); primary_wanted.len()];
+        for (table, sub_cols) in deferred_subsets {
+            if let Some(idx) = primary_wanted
+                .iter()
+                .position(|&(_, t2, c2, _)| t2 == table && (c2 & sub_cols) == sub_cols)
+            {
+                covered_by[idx].push(sub_cols);
+            }
+        }
+        let (mut queue, mut waiting, mut left) = (Vec::with_capacity(primary_wanted.len()), Vec::new(), vec![0_usize; readers.len()]);
+        for (idx, (_, table, columns, _)) in primary_wanted.into_iter().enumerate() {
             let from = waiting.len();
+            let subs = &covered_by[idx];
             for &place in &places {
-                if readers[place].tables.contains(&(table, columns)) {
+                let needs_it = readers[place].tables.contains(&(table, columns))
+                    || (!subs.is_empty() && subs.iter().any(|&sub| readers[place].tables.contains(&(table, sub))));
+                if needs_it {
                     waiting.push(place);
                     left[place] += 1;
                 }
@@ -2393,16 +2418,28 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
     to_build.sort_unstable();
     to_build.dedup();
     let prebuilt_count = to_build.len();
-    if to_build.len() >= 4 {
-        to_build.sort_unstable_by(|a, b| {
+    if to_build.len() >= 2 {
+        let mut primary: Vec<(usize, u64)> = Vec::with_capacity(to_build.len());
+        let mut subsets: Vec<(usize, u64)> = Vec::new();
+        for &(table, cols) in &to_build {
+            let has_superset = to_build
+                .iter()
+                .any(|&(t2, c2)| t2 == table && c2 != cols && (c2 & cols) == cols);
+            if has_superset {
+                subsets.push((table, cols));
+            } else {
+                primary.push((table, cols));
+            }
+        }
+        primary.sort_unstable_by(|a, b| {
             let sa = mirrors.get(TableId::ALL[a.0]).map_or(0, Mirror::slots);
             let sb = mirrors.get(TableId::ALL[b.0]).map_or(0, Mirror::slots);
             sb.cmp(&sa)
         });
-        let workers = job_priority::usable_processors().min(12).min(to_build.len());
-        if workers > 1 {
+        let workers = job_priority::usable_processors().min(12).min(primary.len());
+        if primary.len() >= 4 && workers > 1 {
             let next = std::sync::atomic::AtomicUsize::new(0);
-            let work_ref = &to_build;
+            let work_ref = &primary;
             let origin = made.origin;
             let merged: Vec<Made> = std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(workers);
@@ -2425,6 +2462,17 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
             });
             for local in merged {
                 made.merge(local);
+            }
+        } else if !subsets.is_empty() {
+            for &(table, columns) in &primary {
+                if let Some(kept_table) = kept[table].as_ref() {
+                    let _ = kept_table.view_with_failure(table, columns, mirrors.get(TableId::ALL[table]), &mut order, &mut made);
+                }
+            }
+        }
+        for &(table, columns) in &subsets {
+            if let Some(kept_table) = kept[table].as_ref() {
+                let _ = kept_table.view_with_failure(table, columns, mirrors.get(TableId::ALL[table]), &mut order, &mut made);
             }
         }
     }

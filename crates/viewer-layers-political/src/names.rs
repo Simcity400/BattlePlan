@@ -203,7 +203,7 @@ fn nothing() -> Arc<Placements> {
     Arc::new(Placements { generation: next_generation(), ..Placements::default() })
 }
 
-const PLACERS: usize = 6;
+const PLACERS: usize = 12;
 
 struct Placing {
     slot: u32,

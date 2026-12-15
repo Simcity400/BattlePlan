@@ -266,7 +266,7 @@ pub fn portrait_cell(portraits: &In<'_>, col: usize, character: u32, kind: u8, s
 fn skill_icons(force: u8, definitions: &Definitions) -> [Option<Art>; 5] {
     let specs = if force == NAVY { NAVY_SKILL_ICONS } else { LAND_SKILL_ICONS };
     let labels = if force == NAVY { ["Skill", "Attack", "Defense", "Maneuvering", "Coordination"] } else { ["Skill", "Attack", "Defense", "Planning", "Logistics"] };
-    std::array::from_fn(|at| {
+    let lookup = |at: usize| {
         let (window, icon) = specs[at];
         definitions
             .gui_icon_sprite(window, icon)
@@ -274,7 +274,14 @@ fn skill_icons(force: u8, definitions: &Definitions) -> [Option<Art>; 5] {
             .flatten()
             .filter(|sprite| !sprite.is_empty())
             .map(|sprite| dataset::art::sprite(&sprite, labels[at]))
-    })
+    };
+    let (first, rest) = std::thread::scope(|scope| {
+        let h0 = scope.spawn(|| lookup(0));
+        let rest: [Option<Art>; 4] = std::array::from_fn(|i| lookup(i + 1));
+        (h0.join().unwrap_or(None), rest)
+    });
+    let [a, b, c, d] = rest;
+    [first, a, b, c, d]
 }
 
 fn skill_row_cells(key: &str, art: Art) -> Vec<Cell> {

@@ -1130,7 +1130,12 @@ pub fn read_enablers(
     }
     let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
     let t0 = prof.then(std::time::Instant::now);
-    let registry = match units::Registry::read(layers) {
+    let (reg_res, trig_res) = std::thread::scope(|scope| {
+        let t_trig = content_reader_layers::parallel::spawn(scope, || layers.trigger_key_names());
+        let reg = units::Registry::read(layers);
+        (reg, content_reader_layers::parallel::join(t_trig))
+    });
+    let registry = match reg_res {
         Ok(registry) => registry,
         Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
         Err(error) => {
@@ -1140,11 +1145,13 @@ pub fn read_enablers(
             return Ok(result);
         }
     };
+    let trig_opt = trig_res.ok();
+    let trig_ref = trig_opt.as_deref();
     let t1 = prof.then(std::time::Instant::now);
     let raw_paths: Vec<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
     let first: Vec<io::Result<Result<Vec<Template>, Result<Vec<u8>, String>>>> =
         match layers.scan_paths(&raw_paths, |bytes| {
-            match parse_with_registry_opt(bytes, &registry, None) {
+            match parse_with_registry_opt(bytes, &registry, trig_ref) {
                 Ok((definitions, _)) => Ok(definitions),
                 Err((_, _, _)) => Err(bytes.to_vec()),
             }
@@ -1157,7 +1164,7 @@ pub fn read_enablers(
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
                     Err(error) => return Ok(Err(Err(format!("{path}: {error}")))),
                 };
-                match parse_with_registry_opt(&bytes, &registry, None) {
+                match parse_with_registry_opt(&bytes, &registry, trig_ref) {
                     Ok((definitions, _)) => Ok(Ok(definitions)),
                     Err((_, _, _)) => Ok(Err(Ok(bytes.to_vec()))),
                 }
@@ -1165,41 +1172,19 @@ pub fn read_enablers(
         };
     let t2 = prof.then(std::time::Instant::now);
     let mut parsed: Vec<Result<Vec<Template>, String>> = Vec::with_capacity(paths.len());
-    let mut retry_trig: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut still_retry: Vec<(usize, Vec<u8>)> = Vec::new();
     for (idx, item) in first.into_iter().enumerate() {
         match item? {
             Ok(definitions) => parsed.push(Ok(definitions)),
             Err(Err(why)) => parsed.push(Err(why)),
             Err(Ok(bytes)) => {
                 parsed.push(Ok(Vec::new()));
-                retry_trig.push((idx, bytes));
+                still_retry.push((idx, bytes));
             }
         }
     }
-    let retry_n = retry_trig.len();
-    let mut trig_ms = 0.0f64;
-    let mut still_retry: Vec<(usize, Vec<u8>)> = Vec::new();
-    if !retry_trig.is_empty() {
-        let tt = prof.then(std::time::Instant::now);
-        if let Ok(trig) = layers.trigger_key_names() {
-            let retried: Vec<(usize, Result<Vec<Template>, Vec<u8>>)> =
-                content_reader_layers::parallel::map(&retry_trig, |(idx, bytes)| {
-                    match parse_with_registry_opt(bytes, &registry, Some(&trig)) {
-                        Ok((definitions, _)) => (*idx, Ok(definitions)),
-                        Err((_, _, _)) => (*idx, Err(bytes.clone())),
-                    }
-                });
-            for (idx, res) in retried {
-                match res {
-                    Ok(definitions) => parsed[idx] = Ok(definitions),
-                    Err(bytes) => still_retry.push((idx, bytes)),
-                }
-            }
-        } else {
-            still_retry = retry_trig;
-        }
-        trig_ms = tt.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-    }
+    let retry_n = 0usize;
+    let trig_ms = 0.0f64;
     let still_n = still_retry.len();
     let mut names_ms = 0.0f64;
     if !still_retry.is_empty() {

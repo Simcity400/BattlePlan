@@ -37,6 +37,31 @@ where
         .collect()
 }
 
+pub fn map_chunks_mut<T, U, R, F>(a: &mut [T], b: &mut [U], chunk_len: usize, work: F) -> Vec<R>
+where
+    T: Send,
+    U: Send,
+    R: Send,
+    F: Fn(usize, &mut [T], &mut [U]) -> R + Sync,
+{
+    use rayon::prelude::*;
+    let len = a.len().min(b.len());
+    let chunk_len = chunk_len.max(1);
+    if len <= chunk_len || usable_processors() <= 1 {
+        return vec![work(0, &mut a[..len], &mut b[..len])];
+    }
+    let context = job_priority::context();
+    a[..len]
+        .par_chunks_mut(chunk_len)
+        .zip(b[..len].par_chunks_mut(chunk_len))
+        .enumerate()
+        .map(|(chunk_idx, (sa, sb))| {
+            let start = chunk_idx * chunk_len;
+            job_priority::with_context(context, || work(start, sa, sb))
+        })
+        .collect()
+}
+
 pub fn usable_processors() -> usize {
     job_priority::usable_processors()
 }

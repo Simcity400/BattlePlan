@@ -1231,6 +1231,9 @@ impl Designs {
     }
 
     fn resolve_missing_slots(&mut self, at: &Hour<'_>, holders: &Holders, missing_slots: Vec<(u64, Option<u32>)>) {
+            let prof_rm = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+            let rm_t0 = prof_rm.then(std::time::Instant::now);
+            let rm_n = missing_slots.len();
             // Snapshot links and lightweight designer/owner digests ONCE before spawning workers.
             let defs = self.input(at, DEFINITIONS);
             let lexical = self.input(at, LEXICAL);
@@ -1326,6 +1329,7 @@ impl Designs {
             } else {
                 all_slow = missing_slots.into_iter().map(|(v, s)| (v, s, None)).collect();
             }
+            let rm_t1 = prof_rm.then(std::time::Instant::now);
             let mut all_missed: Vec<MissedItem> = Vec::new();
             if !all_slow.is_empty() {
                 let mut designer_map: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
@@ -1399,15 +1403,16 @@ impl Designs {
                     all_missed.extend(m);
                 }
             }
-            let mut extra_names: Vec<(NameQuery, TextValue)> = Vec::new();
-            let mut extra_cats: Vec<(String, Result<Option<Category>, String>)> = Vec::new();
-            let mut extra_icons: Vec<(VariantIconQuery, Result<Option<Picture>, String>)> = Vec::new();
+            let rm_t2 = prof_rm.then(std::time::Instant::now);
+            let mut made_names_map: FastMap<NameQuery, TextValue> = HashMap::with_hasher(FastHash);
+            let mut made_cats_map: FastMap<String, Result<Option<Category>, String>> = HashMap::with_hasher(FastHash);
+            let mut made_icons_map: FastMap<VariantIconQuery, Result<Option<Picture>, String>> = HashMap::with_hasher(FastHash);
             if !all_missed.is_empty() {
                 // Globally deduplicate unique NameQuery, equipment category, and VariantIconQuery
                 // across ALL missed variants by reference so we only clone once per unique miss.
-                let mut name_map: FastMap<NameQuery, TextValue> = HashMap::with_hasher(FastHash);
-                let mut cat_map: FastMap<String, Result<Option<Category>, String>> = HashMap::with_hasher(FastHash);
-                let mut icon_map: FastMap<VariantIconQuery, Result<Option<Picture>, String>> = HashMap::with_hasher(FastHash);
+                let mut hit_names: FastMap<NameQuery, TextValue> = HashMap::with_hasher(FastHash);
+                let mut hit_cats: FastMap<String, Result<Option<Category>, String>> = HashMap::with_hasher(FastHash);
+                let mut hit_icons: FastMap<VariantIconQuery, Result<Option<Picture>, String>> = HashMap::with_hasher(FastHash);
                 let mut need_names: Vec<NameQuery> = Vec::new();
                 let mut seen_names: HashSet<&NameQuery, FastHash> = HashSet::with_hasher(FastHash);
                 let mut need_cats: Vec<String> = Vec::new();
@@ -1423,7 +1428,7 @@ impl Designs {
                                 if names_ok
                                     && let Some(hit) = guard.name_cache.get(name)
                                 {
-                                    name_map.insert(name.clone(), hit.clone());
+                                    hit_names.insert(name.clone(), hit.clone());
                                 } else {
                                     need_names.push(name.clone());
                                 }
@@ -1434,7 +1439,7 @@ impl Designs {
                                         if names_ok
                                             && let Some(hit) = guard.icon_cache.get(icon_q.as_ref())
                                         {
-                                            icon_map.insert(icon_q.as_ref().clone(), hit.clone());
+                                            hit_icons.insert(icon_q.as_ref().clone(), hit.clone());
                                         } else {
                                             need_icons.push(icon_q.as_ref().clone());
                                         }
@@ -1442,7 +1447,7 @@ impl Designs {
                                     if !icon_q.capital && seen_cats.insert(icon_q.equipment.as_str()) {
                                         let key = (icon_q.equipment.clone(), false);
                                         if let Some(hit) = guard.category_cache.get(&key) {
-                                            cat_map.insert(key.0, hit.clone());
+                                            hit_cats.insert(key.0, hit.clone());
                                         } else {
                                             need_cats.push(key.0);
                                         }
@@ -1452,7 +1457,7 @@ impl Designs {
                                     if seen_cats.insert(equipment.as_str()) {
                                         let key = (equipment.clone(), false);
                                         if let Some(hit) = guard.category_cache.get(&key) {
-                                            cat_map.insert(key.0, hit.clone());
+                                            hit_cats.insert(key.0, hit.clone());
                                         } else {
                                             need_cats.push(key.0);
                                         }
@@ -1517,42 +1522,41 @@ impl Designs {
                         );
                     }
                 }
-                name_map.reserve(made_names.len());
-                extra_names.reserve(made_names.len());
+                made_names_map.reserve(made_names.len());
                 for (k, v) in made_names {
-                    extra_names.push((k.clone(), v.clone()));
-                    name_map.insert(k, v);
+                    made_names_map.insert(k, v);
                 }
-                cat_map.reserve(made_cats.len());
-                extra_cats.reserve(made_cats.len());
+                made_cats_map.reserve(made_cats.len());
                 for (k, v) in made_cats {
-                    extra_cats.push((k.clone(), v.clone()));
-                    cat_map.insert(k, v);
+                    made_cats_map.insert(k, v);
                 }
-                icon_map.reserve(made_icons.len());
-                extra_icons.reserve(made_icons.len());
+                made_icons_map.reserve(made_icons.len());
                 for (k, v) in made_icons {
-                    extra_icons.push((k.clone(), v.clone()));
-                    icon_map.insert(k, v);
+                    made_icons_map.insert(k, v);
                 }
-                let name_map_ref = &name_map;
-                let cat_map_ref = &cat_map;
-                let icon_map_ref = &icon_map;
+                let hit_names_ref = &hit_names;
+                let made_names_ref = &made_names_map;
+                let hit_cats_ref = &hit_cats;
+                let made_cats_ref = &made_cats_map;
+                let hit_icons_ref = &hit_icons;
+                let made_icons_ref = &made_icons_map;
                 let built_missed: Vec<BatchItem> = all_missed
                     .into_par_iter()
                     .map(|(variant, fp_opt, query, digest, token, slots, _designer_id, _owner_id)| {
                         let design = match &query {
                             DesignQuery::Missing(why) => Design::missing(why),
                             DesignQuery::Read { name: name_query, picture: picked } => {
-                                let name = name_map_ref
+                                let name = hit_names_ref
                                     .get(name_query)
+                                    .or_else(|| made_names_ref.get(name_query))
                                     .cloned()
                                     .unwrap_or_else(|| name_query.text(&this.names));
                                 let short = shown_text(&name).unwrap_or("Equipment").to_owned();
                                 let (picture, entry) = match picked {
                                     Picked::Asked(q) => {
-                                        let pic = icon_map_ref
+                                        let pic = hit_icons_ref
                                             .get(q.as_ref())
+                                            .or_else(|| made_icons_ref.get(q.as_ref()))
                                             .cloned()
                                             .unwrap_or_else(|| this.definitions.variant_icon(q));
                                         (pic.map(|p| p.ok_or_else(|| no_picture(&q.equipment))), &q.entry)
@@ -1564,8 +1568,9 @@ impl Designs {
                                         if q.capital {
                                             Ok(Some(Category::CapitalShips))
                                         } else {
-                                            cat_map_ref
+                                            hit_cats_ref
                                                 .get(&q.equipment)
+                                                .or_else(|| made_cats_ref.get(&q.equipment))
                                                 .cloned()
                                                 .unwrap_or_else(|| category_of(&this.definitions, &q.equipment, false))
                                         }
@@ -1574,8 +1579,9 @@ impl Designs {
                                         if *capital {
                                             Ok(Some(Category::CapitalShips))
                                         } else {
-                                            cat_map_ref
+                                            hit_cats_ref
                                                 .get(equipment)
+                                                .or_else(|| made_cats_ref.get(equipment))
                                                 .cloned()
                                                 .unwrap_or_else(|| category_of(&this.definitions, equipment, false))
                                         }
@@ -1601,23 +1607,24 @@ impl Designs {
                     .collect();
                 resolved.extend(built_missed);
             }
+            let rm_t3 = prof_rm.then(std::time::Instant::now);
             // Batch-insert all newly resolved entries under ONE single write lock.
-            let any_new = !extra_cats.is_empty()
-                || !extra_names.is_empty()
-                || !extra_icons.is_empty()
+            let any_new = !made_cats_map.is_empty()
+                || !made_names_map.is_empty()
+                || !made_icons_map.is_empty()
                 || resolved.iter().any(|(_, q, fp, ..)| q.is_some() || fp.is_some());
             if any_new {
                 let mut guard = cache.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.ensure_names(&self.names);
-                for (k, v) in extra_cats {
+                for (k, v) in made_cats_map {
                     guard.category_cache.entry((k, false)).or_insert(v);
                 }
-                for (k, v) in extra_icons {
+                for (k, v) in made_icons_map {
                     if guard.icon_cache.len() < SHARED_RESOLVED_LIMIT {
                         guard.icon_cache.entry(k).or_insert(v);
                     }
                 }
-                for (k, v) in extra_names {
+                for (k, v) in made_names_map {
                     if guard.name_cache.len() < SHARED_RESOLVED_LIMIT {
                         guard.name_cache.entry(k).or_insert(v);
                     }
@@ -1637,11 +1644,28 @@ impl Designs {
                     }
                 }
             }
+            let rm_t4 = prof_rm.then(std::time::Instant::now);
             resolved.sort_unstable_by_key(|(v, ..)| *v);
             self.memo.reserve(resolved.len());
             for (variant, _, _, entry, digest, token, slots) in resolved {
                 self.index_variant(variant, token, slots);
                 self.memo.insert(variant, (entry, digest));
+            }
+            if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (rm_t0, rm_t1, rm_t2, rm_t3, rm_t4) {
+                let tot = t0.elapsed().as_secs_f64() * 1000.0;
+                if tot >= 8.0 {
+                    eprintln!(
+                        "[PROF resolve-missing] {:.1}ms (prep/fast={:.1} slow={:.1} miss={:.1} wlock={:.1} memo={:.1}) n={} has_fast={}",
+                        tot,
+                        t1.duration_since(t0).as_secs_f64() * 1000.0,
+                        t2.duration_since(t1).as_secs_f64() * 1000.0,
+                        t3.duration_since(t2).as_secs_f64() * 1000.0,
+                        t4.duration_since(t3).as_secs_f64() * 1000.0,
+                        t4.elapsed().as_secs_f64() * 1000.0,
+                        rm_n,
+                        has_fast,
+                    );
+                }
             }
     }
 
@@ -2018,32 +2042,43 @@ pub fn warm_design_keys(names: &Arc<Names>, definitions: &Definitions, keys: &[N
             )
         },
     );
-    let mut extra_names = Vec::with_capacity(made_names.len());
+    let mut made_names_map: FastMap<NameQuery, TextValue> = HashMap::with_capacity_and_hasher(made_names.len(), FastHash);
     for (k, v) in made_names {
-        extra_names.push((k.clone(), v.clone()));
-        name_map.insert(k, v);
+        made_names_map.insert(k, v);
     }
-    let mut extra_cats = Vec::with_capacity(made_cats.len());
+    let mut made_cats_map: FastMap<String, Result<Option<Category>, String>> = HashMap::with_capacity_and_hasher(made_cats.len(), FastHash);
     for (k, v) in made_cats {
-        extra_cats.push((k.clone(), v.clone()));
-        cat_map.insert(k, v);
+        made_cats_map.insert(k, v);
     }
-    let mut extra_icons = Vec::with_capacity(made_icons.len());
+    let mut made_icons_map: FastMap<VariantIconQuery, Result<Option<Picture>, String>> = HashMap::with_capacity_and_hasher(made_icons.len(), FastHash);
     for (k, v) in made_icons {
-        extra_icons.push((k.clone(), v.clone()));
-        icon_map.insert(k, v);
+        made_icons_map.insert(k, v);
     }
+    let name_map_ref = &name_map;
+    let made_names_ref = &made_names_map;
+    let cat_map_ref = &cat_map;
+    let made_cats_ref = &made_cats_map;
+    let icon_map_ref = &icon_map;
+    let made_icons_ref = &made_icons_map;
     let built: Vec<(DesignQuery, Arc<ResolvedDesign>)> = queries
-        .into_iter()
+        .into_par_iter()
         .map(|query| {
             let design = match &query {
                 DesignQuery::Missing(why) => Design::missing(why),
                 DesignQuery::Read { name: name_query, picture: picked } => {
-                    let name = name_map.get(name_query).cloned().unwrap_or_else(|| name_query.text(names));
+                    let name = name_map_ref
+                        .get(name_query)
+                        .or_else(|| made_names_ref.get(name_query))
+                        .cloned()
+                        .unwrap_or_else(|| name_query.text(names));
                     let short = shown_text(&name).unwrap_or("Equipment").to_owned();
                     let (picture, entry) = match picked {
                         Picked::Asked(q) => {
-                            let pic = icon_map.get(q.as_ref()).cloned().unwrap_or_else(|| definitions.variant_icon(q));
+                            let pic = icon_map_ref
+                                .get(q.as_ref())
+                                .or_else(|| made_icons_ref.get(q.as_ref()))
+                                .cloned()
+                                .unwrap_or_else(|| definitions.variant_icon(q));
                             (pic.map(|p| p.ok_or_else(|| no_picture(&q.equipment))), &q.entry)
                         }
                         Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
@@ -2053,14 +2088,22 @@ pub fn warm_design_keys(names: &Arc<Names>, definitions: &Definitions, keys: &[N
                             if q.capital {
                                 Ok(Some(Category::CapitalShips))
                             } else {
-                                cat_map.get(&q.equipment).cloned().unwrap_or_else(|| category_of(definitions, &q.equipment, false))
+                                cat_map_ref
+                                    .get(&q.equipment)
+                                    .or_else(|| made_cats_ref.get(&q.equipment))
+                                    .cloned()
+                                    .unwrap_or_else(|| category_of(definitions, &q.equipment, false))
                             }
                         }
                         Picked::Unpictured { equipment, capital, .. } => {
                             if *capital {
                                 Ok(Some(Category::CapitalShips))
                             } else {
-                                cat_map.get(equipment).cloned().unwrap_or_else(|| category_of(definitions, equipment, false))
+                                cat_map_ref
+                                    .get(equipment)
+                                    .or_else(|| made_cats_ref.get(equipment))
+                                    .cloned()
+                                    .unwrap_or_else(|| category_of(definitions, equipment, false))
                             }
                         }
                         Picked::Unasked { why, .. } => Err(why.clone()),
@@ -2083,15 +2126,15 @@ pub fn warm_design_keys(names: &Arc<Names>, definitions: &Definitions, keys: &[N
         .collect();
     let mut guard = cache.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.ensure_names(names);
-    for (k, v) in extra_cats {
+    for (k, v) in made_cats_map {
         guard.category_cache.entry((k, false)).or_insert(v);
     }
-    for (k, v) in extra_icons {
+    for (k, v) in made_icons_map {
         if guard.icon_cache.len() < SHARED_RESOLVED_LIMIT {
             guard.icon_cache.entry(k).or_insert(v);
         }
     }
-    for (k, v) in extra_names {
+    for (k, v) in made_names_map {
         if guard.name_cache.len() < SHARED_RESOLVED_LIMIT {
             guard.name_cache.entry(k).or_insert(v);
         }

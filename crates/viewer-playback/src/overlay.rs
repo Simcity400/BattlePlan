@@ -156,6 +156,27 @@ fn overlay_learned() -> Vec<TableId> {
     lock(&OVERLAY_LEARNED).clone()
 }
 
+const TOOLTIP_ONLY_TABLES: &[TableId] = &[
+    TableId::DivisionStatus,
+    TableId::DivisionPanelStats,
+    TableId::OrdersGroupCounterInputs,
+    TableId::DivisionTemplateIcons,
+    TableId::MovementStateTerms,
+    TableId::CoreSupplyAccess,
+    TableId::CountryUnitSpeedEntries,
+    TableId::RiverRelations,
+    TableId::DivisionTransportSpeeds,
+    TableId::LeaderPortraitPaths,
+    TableId::RailCooldowns,
+    TableId::RailEdges,
+    TableId::WeatherProvinces,
+    TableId::WeatherRegions,
+    TableId::RaidAirScores,
+    TableId::NavalCombatDetails,
+    TableId::NavalCombatShips,
+    TableId::NavalMissionTaskForces,
+];
+
 fn is_conditional_family_table(table: TableId) -> bool {
     LAND_UNIT_COUNTERS.contains(&table)
         || GUN_COUNTERS.contains(&table)
@@ -167,6 +188,8 @@ fn is_conditional_family_table(table: TableId) -> bool {
         || NAVAL_LOOKUPS.contains(&table)
         || NAVAL_DEFERRED_BY_KEY.contains(&table)
         || AIR_DEFERRED_BY_KEY.contains(&table)
+        || ALWAYS_DEFERRED_BY_KEY.contains(&table)
+        || TOOLTIP_ONLY_TABLES.contains(&table)
 }
 
 fn remember_overlay_learned(missed: &[TableId]) {
@@ -1528,11 +1551,11 @@ impl Maker {
                 self.declared.clear();
             }
             self.learned.retain(|&t| {
-                !(left_out.has(Kinds::LAND) && (LAND_UNIT_COUNTERS.contains(&t) || ALWAYS_DEFERRED_BY_KEY.contains(&t)))
+                !(left_out.has(Kinds::LAND) && (LAND_UNIT_COUNTERS.contains(&t) || ALWAYS_DEFERRED_BY_KEY.contains(&t) || TOOLTIP_ONLY_TABLES.contains(&t)))
                     && !(left_out.has(Kinds::GUNS) && GUN_COUNTERS.contains(&t))
                     && !(left_out.has(Kinds::LAND_MARKERS) && LAND_COMBATS.contains(&t))
                     && !(left_out.has(Kinds::BASES) && (BASE_ICONS.contains(&t) || AIR_LOOKUPS.contains(&t) || AIR_DEFERRED_BY_KEY.contains(&t)))
-                    && !(left_out.has(Kinds::NAVAL_MARKERS) && NAVAL_MARKER_TABLES.contains(&t))
+                    && !(left_out.has(Kinds::NAVAL_MARKERS) && (NAVAL_MARKER_TABLES.contains(&t) || NAVAL_DEFERRED_BY_KEY.contains(&t)))
             });
         }
         let mut tables = declared_for(shown, by_key, left_radar, operatives, left_out);
