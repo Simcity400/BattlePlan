@@ -207,7 +207,7 @@ pub static DEFAULT: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN, ROLE, ARTWORK],
+    options: &[views::log::SEARCH, CHOSEN, ROLE, ARTWORK],
     choose: None,
-    program: Program::Log(LogProgram { project: operations_table, filter }),
+    program: Program::Log(LogProgram { project: operations_table, filter, sift: views::log::searched }),
 };

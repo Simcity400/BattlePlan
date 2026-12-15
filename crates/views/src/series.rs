@@ -2109,7 +2109,7 @@ pub struct MarkerSet {
 pub enum LogWindow {
     None,
     Without(widget_data::missing::Missing),
-    Page(dataset::log_read::Page),
+    Page(Box<dataset::log_read::Page>),
 }
 
 pub fn int_cell(cell: &Cell) -> Option<i64> {
@@ -2130,7 +2130,7 @@ pub fn log_window(beside: &Beside<'_>, descriptor: &Descriptor, hour: i32) -> Lo
         None => LogWindow::None,
         Some(WindowSide::Without(why)) => LogWindow::Without(why.clone()),
         Some(WindowSide::Read(slice)) => match crate::log::page(slice, hour) {
-            Ok(page) => LogWindow::Page(page),
+            Ok(page) => LogWindow::Page(Box::new(page)),
             Err(why) => LogWindow::Without(why.into()),
         },
     }

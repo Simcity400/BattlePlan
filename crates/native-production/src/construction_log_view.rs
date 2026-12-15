@@ -175,7 +175,7 @@ pub static CONSTRUCTION_LOG: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN, ARTWORK],
+    options: &[views::log::SEARCH, CHOSEN, ARTWORK],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: construction_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: construction_table, filter, sift: views::log::searched })),
 };

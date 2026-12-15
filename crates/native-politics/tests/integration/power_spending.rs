@@ -101,7 +101,7 @@ impl DefinitionSource for Content {
     }
 
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
-        Ok(matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_rally" | "synth_dec_toll" | "synth_dec_sweep").then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: false }))
+        Ok(matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_rally" | "synth_dec_toll" | "synth_dec_sweep").then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: false, cost: None }))
     }
 
     fn focus(&self, token: &str) -> Result<Option<definitions::Focus>, String> {

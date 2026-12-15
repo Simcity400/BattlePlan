@@ -905,3 +905,18 @@ fn a_flow_measure_counted_as_a_total_offers_whole_campaign_and_ranges_and_a_rate
     let whole = catalogue.changed(&totalled, Change::Time(TimeMode::Campaign)).unwrap();
     assert_eq!(catalogue.changed(&whole, Change::Option("measure".into(), OptionValue::Choice("units".into()))).unwrap().time, TimeMode::Follow, "and Whole Campaign becomes Live");
 }
+
+#[test]
+fn a_saved_factory_spending_equipment_choice_opens_as_its_scope() {
+    let scope = OptionEntry { name: "scope".into(), label: "Scope".into(), kind: OptionKind::Choice { choices: vec!["all".into(), "land".into(), "air".into()], default: "all".into() }, single_country: false, when: None };
+    let kind = "military-factory-spending";
+    let entry = ViewEntry { totals: None, view: view(kind), title: "Military Factory Spending".into(), category: "Production".into(), least_rows: 4, size: Size { w: tw(6), h: 8 }, options: vec![scope], times: vec![TimeKind::Follow], map: false };
+    let catalogue = Catalogue { views: vec![entry], presets: Vec::new(), pages: vec![DefaultPage { id: PageId("p".into()), label: "P".into(), views: vec![(view(kind), twelfths(0, 0, 6, 8))] }], ..Catalogue::default() };
+    let mut doc = catalogue.document();
+    let saved = &mut doc.pages[0].layouts[0].placements[0];
+    saved.options.remove("scope");
+    saved.options.insert("equipment".into(), OptionValue::Choice("air".into()));
+    let pages = Pages::new(catalogue, Some(doc));
+    let options = &pages.placements()[0].options;
+    assert_eq!((options.get("scope"), options.get("equipment")), (Some(&OptionValue::Choice("air".into())), None), "a layout saved before Equipment became Scope keeps its air choice");
+}

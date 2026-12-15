@@ -61,7 +61,7 @@ fn instance() -> dataset::Instance {
 }
 
 fn all() -> Ask {
-    Ask { offset: 0, limit: 10, filter: None }
+    Ask { offset: 0, limit: 10, filter: None, sift: Default::default() }
 }
 
 fn amount(raw: i64) -> Value {
@@ -140,7 +140,7 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
     assert_eq!(union.total, 3, "filtering on both seller and buyer counts each shared contract once");
     assert_eq!(union.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>(), vec![3, 2, 1]);
 
-    let window = baked.page(9, Ask { offset: 2, limit: 1, filter: None });
+    let window = baked.page(9, Ask { offset: 2, limit: 1, filter: None, sift: Default::default() });
     assert_eq!((window.total, window.rows.len(), window.rows[0].occurrence.born), (3, 1, 1), "a window below the newest row");
 }
 
@@ -160,7 +160,7 @@ fn table(page: &Page, labels: State, countries: &[&str]) -> widget_models::table
 #[test]
 fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gaps_and_a_count() {
     assert_eq!(LEDGER_VIEW.hosted(), Ok(()));
-    assert_eq!(LEDGER_VIEW.options, &[views::common::COUNTRIES], "the market ledger uses the standard multi-country option");
+    assert!(LEDGER_VIEW.options.contains(&views::common::COUNTRIES), "the market ledger uses the standard multi-country option");
     let campaign = campaign();
     let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(11, all());
@@ -175,6 +175,33 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Contracts"), "the count is plain: {:?}", model.spec().end_note);
     assert!(["date", "equipment", "status"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact ledger keeps what each contract trades and where it stands beside its date");
     let _ = request;
+
+    let mut accepted = page;
+    let contract = accepted.rows.iter().map(|row| &row.occurrence).find(|o| (o.born, o.id) == (2, 1)).expect("the contract").clone();
+    let mut want = contract.clone();
+    want.id = 9;
+    want.children.clear();
+    want.cells[ledger::DATE] = Cell::Int(i64::from(contract.born) - 1);
+    want.cells[ledger::EQUIPMENT] = Cell::Text(widget_data::TextValue::NotRecorded(dataset::rows::reason("terms unread")));
+    want.cells[ledger::ART] = Cell::Empty;
+    want.cells[ledger::CONTRACTED] = Cell::Value(Value::NotRecorded(dataset::rows::reason("terms unread")));
+    want.cells[ledger::STATUS] = Cell::Text(widget_data::TextValue::Known(widget_data::Text::new(ledger::REQUEST_ENDED).unwrap()));
+    accepted.rows.push(dataset::log_read::Row { position: 99, occurrence: want });
+    let sold = accepted.rows.iter_mut().map(|row| &mut row.occurrence).find(|o| (o.born, o.id) == (2, 1)).expect("the contract");
+    sold.cells[ledger::PAID] = Cell::Value(Value::Partial { value: Fixed::from_i64(250_000, 5).unwrap(), reason: dataset::rows::reason(ledger::START_UNSEEN), bound: Bound::AtLeast });
+    let model = table(&accepted, labels(&campaign, 9), &[]);
+    let paid = model.column("paid").unwrap();
+    assert_eq!(model.rows().cell(model.rows().position(&RowKey::from("2-1")).unwrap(), paid).value(), Some(&amount(250_000)), "a payment total read in part shows as recorded, with no lower-bound mark");
+    let equipment = model.column("equipment").unwrap();
+    let shown = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).unwrap(), equipment);
+    assert_eq!(shown("2-9"), shown("2-1"), "a request accepted the hour it was posted, its terms unread, shows the equipment of the contract born beside it, though it is dated the hour before");
+    let mut named_late = accepted.clone();
+    let held = named_late.rows.iter_mut().map(|row| &mut row.occurrence).find(|o| (o.born, o.id) == (2, 1)).expect("the contract");
+    held.cells[ledger::DATE] = Cell::Int(2);
+    held.born = 3;
+    let model = table(&named_late, labels(&campaign, 9), &[]);
+    let shown = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).unwrap(), equipment);
+    assert_eq!(shown("2-9"), shown("3-1"), "a contract started while designs were unavailable is born the next hour, when it is named, and the request it accepted still shows its equipment");
 
     let filtered = baked.page(11, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 0)), ..all() });
     let model = table(&filtered, labels(&campaign, 9), &["KRR#0"]);
@@ -244,6 +271,32 @@ fn a_contract_or_request_open_when_the_session_starts_is_read_whole_from_its_ter
     let want = page.rows.iter().map(|row| &row.occurrence).find(|o| named(&o.cells[ledger::STATUS]) == Some(ledger::REQUEST_POSTED)).expect("the request no event touched");
     assert_eq!(value(&want.cells[ledger::CONTRACTED]), &amount(200_000));
     assert_eq!(named(&want.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2"));
+}
+
+#[test]
+fn a_contract_first_seen_while_designs_are_unavailable_is_named_at_the_next_complete_hour() {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(0));
+        snapshot(synthetic, TableId::CountryLinks, &links());
+        snapshot(synthetic, TableId::LexicalTokens, &lexical());
+        snapshot(synthetic, TableId::CountryAppearance, &appearance());
+        if hour == 1 {
+            dataset::testing::unavailable::<replay_data::rows::VariantDefinitionRow>(synthetic, TableId::VariantDefinitions);
+        } else {
+            snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
+        }
+        let live = if hour >= 1 { vec![terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000)], &[])] } else { Vec::new() };
+        snapshot(synthetic, TableId::MarketContractTerms, &live);
+        let h = i32::try_from(hour).unwrap();
+        let events = if hour == 1 { vec![event(1, h, SALE, KRR, MNN, 11)] } else { Vec::new() };
+        snapshot(synthetic, TableId::MarketEvents, &events);
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 4)], span: Span::new(0, 4).unwrap(), witnessed: Default::default() };
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let page = baked.page(3, all());
+    let sale = page.rows.iter().map(|row| &row.occurrence).find(|o| named(&o.cells[ledger::STATUS]) == Some(ledger::CONTRACT_STARTED)).expect("the contract");
+    assert_eq!(named(&sale.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2"), "designs unavailable the hour the contract began are read again the next hour, never left unnamed: {:?}", sale.cells[ledger::EQUIPMENT]);
 }
 
 fn withdrawn_within_the_hour(copied: bool) -> Campaign {

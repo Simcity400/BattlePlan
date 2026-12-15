@@ -123,7 +123,7 @@ fn facts() -> Facts {
 }
 
 fn all() -> Ask {
-    Ask { offset: 0, limit: 20, filter: None }
+    Ask { offset: 0, limit: 20, filter: None, sift: Default::default() }
 }
 
 fn named(cell: &Cell) -> Option<&str> {
@@ -238,11 +238,11 @@ fn operations_log_records_lifecycle_completions_orphans_blind_and_gaps() {
     assert!(h7.bounded, "blind hour 6 makes count a lower bound");
     assert!(h7.rows.iter().any(|r| named(&r.occurrence.cells[operations_log::OUTCOME]) == Some("(Mannar) Signals intercepted · Detected")), "the game's colour, flag and icon codes and its line break are not shown as text");
 
-    let filtered = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::COUNTRY as u8, 0)) });
+    let filtered = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::COUNTRY as u8, 0)), sift: Default::default() });
     assert_eq!(filtered.total, 2, "Korr (slot 0) participated in op 10 and op 30");
-    let owned = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::OWNER as u8, 0)) });
+    let owned = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::OWNER as u8, 0)), sift: Default::default() });
     assert_eq!(owned.total, 1, "Korr owns op 10");
-    let targeted = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::TARGET as u8, 0)) });
+    let targeted = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::TARGET as u8, 0)), sift: Default::default() });
     assert_eq!(targeted.total, 1, "Korr is the target of op 30");
 
     let h12 = baked.page(12, all());
@@ -470,7 +470,7 @@ fn raid_log_records_phases_outcomes_targets_places_victims_restarts_blind_and_ga
     assert!(h6.bounded, "blind hour 5 makes count a lower bound");
     assert_eq!(named(&h6.rows[0].occurrence.cells[raid_log::STATUS]), Some(STATUS_CRITICAL_SUCCESS));
 
-    let filtered = baked.page(6, Ask { offset: 0, limit: 20, filter: Some(Filter::one(raid_log::COUNTRY as u8, 2)) });
+    let filtered = baked.page(6, Ask { offset: 0, limit: 20, filter: Some(Filter::one(raid_log::COUNTRY as u8, 2)), sift: Default::default() });
     assert_eq!(filtered.total, 1, "Peqq (slot 2) was target of raid 2");
 
     let h10 = baked.page(10, all());

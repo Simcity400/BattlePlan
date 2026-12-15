@@ -647,7 +647,7 @@ mod tests {
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
         let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
-        let at5 = baked.page(5, Ask { offset: 0, limit: 10, filter: None });
+        let at5 = baked.page(5, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         assert_eq!(at5.total, 2);
         assert!(at5.bounded);
         assert_eq!(at5.gaps.len(), 1);
@@ -664,12 +664,12 @@ mod tests {
         assert!(matches!(&oldest.cells[COL_ART], Cell::Art(_)));
         assert_eq!(oldest.cells[COL_CAUSE], Cell::Text(TextValue::Known(Text::new("Sunk by BNS Valkor").unwrap())));
 
-        let slot1 = baked.page(5, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 1)) });
-        let slot2 = baked.page(5, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)) });
+        let slot1 = baked.page(5, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 1)), sift: Default::default() });
+        let slot2 = baked.page(5, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)), sift: Default::default() });
         assert_eq!(slot1.total, 1);
         assert_eq!(slot2.total, 2);
 
-        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None });
+        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         assert_eq!(at9.total, 3);
         assert!(matches!(
             &at9.rows[0].occurrence.cells[COL_SEA_ZONE],
@@ -706,7 +706,7 @@ mod tests {
         let reg = Registration::Stream(&DATASET);
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
         let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
-        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None });
+        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         let ships: Vec<&Cell> = at9.rows.iter().map(|row| &row.occurrence.cells[COL_SHIP]).collect();
         let named = |name: &str| Cell::Text(TextValue::Known(Text::new(name).unwrap()));
         assert_eq!(ships, [&named("KNS Tarn"), &named("BNS Alden"), &named("KNS Solvik")], "the reload's table repeats the first run's sinkings; only the one sunk since is new");

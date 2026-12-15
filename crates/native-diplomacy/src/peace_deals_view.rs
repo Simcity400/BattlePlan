@@ -94,7 +94,7 @@ pub static DEFAULT: View = View {
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &PEACE_LOG, params: &[] }],
-    options: &[COUNTRIES],
+    options: &[views::log::SEARCH, COUNTRIES],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: peace_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: peace_table, filter, sift: views::log::searched })),
 };

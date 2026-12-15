@@ -4,6 +4,8 @@ use widget_data::missing::Missing;
 use dataset::Descriptor;
 use dataset::log::Filter;
 use dataset::log_read::Page;
+use dataset::log_sift::{Order, Search, Sift};
+use widget_data::Direction;
 use widget_data::model::Valid;
 use widget_data::{TextValue, Value};
 use widget_models::table::{TableBuilder, TableModel};
@@ -26,10 +28,60 @@ const PROMOTED_STEP: &str = "This log window gained a newly matching row on step
 
 pub type Project = fn(&Options, &Page, &Beside<'_>, i32) -> Result<Valid<TableModel>, crate::Blocked>;
 
+pub type Sifting = fn(&Options, &Beside<'_>) -> Sift;
+
 #[derive(Clone, Copy)]
 pub struct LogProgram {
     pub project: Project,
     pub filter: fn(&Options) -> Option<Filter>,
+    pub sift: Sifting,
+}
+
+pub const SEARCH: OptionSpec = OptionSpec { name: "search", label: "Search", kind: OptionKind::Text { max: 120 } };
+pub const ORDER: &str = "sort";
+pub const DATE: &str = "date";
+pub const REVERSED: OptionSpec = OptionSpec { name: "reversed", label: "Reverse Order", kind: OptionKind::Toggle { default: false } };
+
+pub fn searched(options: &Options, _: &Beside<'_>) -> Sift {
+    Sift { search: Search::new(options.text(SEARCH.name)), ..Sift::default() }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Sort {
+    pub choice: &'static str,
+    pub shown: &'static str,
+    pub stored: usize,
+    pub descending: bool,
+    pub countries: bool,
+}
+
+fn sort_of<'a>(sorts: &'a [Sort], options: &Options) -> Option<&'a Sort> {
+    let chosen = options.choice(ORDER);
+    sorts.iter().find(|sort| sort.choice == chosen)
+}
+
+pub fn ordered(sorts: &[Sort], options: &Options, beside: &Beside<'_>) -> Option<Order> {
+    let sort = sort_of(sorts, options)?;
+    let reversed = options.toggle(REVERSED.name);
+    if sort.choice == DATE && !reversed {
+        return None;
+    }
+    let order = Order::new(u8::try_from(sort.stored).ok()?, sort.descending != reversed);
+    Some(if sort.countries { order.ranked(crate::labels::Labels::of(beside).name_ranks()) } else { order })
+}
+
+pub fn stored(t: &mut TableBuilder, sorts: &[Sort], options: &Options) {
+    let reversed = options.toggle(REVERSED.name);
+    let sort = sort_of(sorts, options);
+    let direction = |descending: bool| if descending != reversed { Direction::Descending } else { Direction::Ascending };
+    let columns = sorts.iter().map(|sort| (Arc::from(sort.shown), Arc::from(sort.choice))).collect();
+    let stored = widget_models::table::Stored { option: Arc::from(ORDER), reverse: Arc::from(REVERSED.name), reversed, columns };
+    t.stored(stored, sort.map(|sort| (sort.shown, direction(sort.descending))));
+    t.by_date(sort.is_none_or(|sort| sort.choice == DATE));
+}
+
+pub fn sifted(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> Sift {
+    (program.sift)(options, beside)
 }
 
 fn logged(gains: &[(i32, Gain)]) -> impl Iterator<Item = (i32, &[dataset::log::Entry])> {
@@ -125,7 +177,7 @@ pub fn chosen(program: &LogProgram, specs: &[OptionSpec], options: &Options, bes
 pub fn ready(program: &LogProgram, specs: &[OptionSpec], options: &Options, slice: &Slice, answered: &Beside<'_>) -> bool {
     let Base::Log(base) = &slice.window.base else { return true };
     match chosen(program, specs, options, answered) {
-        Chosen::Ready(_, filter) => base.ask.filter == filter,
+        Chosen::Ready(_, filter) => base.ask.filter == filter && base.ask.sift == sifted(program, options, answered),
         Chosen::Waiting => false,
         Chosen::Refused(_) => true,
     }
@@ -153,6 +205,7 @@ pub fn project(program: &LogProgram, specs: &[OptionSpec], options: &Options, sl
 }
 
 pub const CLEAR_FILTER: &str = "Clear Filter";
+pub const CLEAR_SEARCH: &str = "Clear Search";
 
 fn clearing(program: &LogProgram, options: &Options) -> Option<(&'static str, Vec<Arc<str>>)> {
     let filtered = (program.filter)(options)?;
@@ -183,6 +236,13 @@ pub fn matched(program: &LogProgram, options: &Options, beside: &Beside<'_>, mod
         return Ok(model);
     }
     let Some(empty) = model.spec().empty.clone() else { return Ok(model) };
+    let sift = sifted(program, options, beside);
+    if sift.search.is_some() {
+        return Err(Blocked::NoMatch(Ask::titled(&empty.message).offering(Action::Pick(Pick::every(SEARCH.name, CLEAR_SEARCH)))));
+    }
+    if !sift.keep.is_empty() {
+        return Ok(model);
+    }
     match clearing(program, options) {
         Some((option, tags)) => {
             let ask = Ask::titled(&empty.message).offering(Action::Pick(Pick::every(option, CLEAR_FILTER)));
@@ -218,8 +278,12 @@ pub fn country(descriptor: &Descriptor, key: &str, options: &Options, option: &s
     Some(Filter::new(column, slots(options, options.country(option)?)))
 }
 
+pub fn narrowed(page: &Page) -> bool {
+    page.ask.sift.search.is_some() || !page.ask.sift.keep.is_empty()
+}
+
 pub fn none(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, of: impl Fn(&str) -> String, all: &str) -> Option<String> {
-    if !page.gaps.is_empty() {
+    if !page.gaps.is_empty() || narrowed(page) {
         return None;
     }
     match options.country(option) {
@@ -229,7 +293,7 @@ pub fn none(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, o
 }
 
 pub fn none_among(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, of: impl Fn(&str) -> String, all: &str) -> Option<String> {
-    if !page.gaps.is_empty() {
+    if !page.gaps.is_empty() || narrowed(page) {
         return None;
     }
     match options.countries(option) {
@@ -289,8 +353,8 @@ mod tests {
         Err(crate::not_recorded("these tests ask only for the filter".to_owned()))
     }
 
-    const ONE: LogProgram = LogProgram { project: unprojected, filter: |o| country(&LOG, "country", o, COUNTRY.name) };
-    const SEVERAL: LogProgram = LogProgram { project: unprojected, filter: |o| countries(&LOG, "country", o, COUNTRIES.name) };
+    const ONE: LogProgram = LogProgram { project: unprojected, filter: |o| country(&LOG, "country", o, COUNTRY.name), sift: super::searched };
+    const SEVERAL: LogProgram = LogProgram { project: unprojected, filter: |o| countries(&LOG, "country", o, COUNTRIES.name), sift: super::searched };
     const READS: &[crate::Read] = &[crate::series::HOLDERS];
 
     fn chooser(tag: &str) -> Options {

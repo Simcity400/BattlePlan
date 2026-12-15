@@ -217,6 +217,29 @@ fn collect(t: &Table, cols: &Columns, fallback: &str, by_parent: &HashMap<String
     out
 }
 
+pub fn since<'a>(end: &'a State, start: Option<&State>) -> std::borrow::Cow<'a, State> {
+    let Some(start) = start.filter(|start| start.missing.is_none()) else { return std::borrow::Cow::Borrowed(end) };
+    let (Some(at), Some(from)) = (end.table.column(VALUE), start.table.column(VALUE)) else { return std::borrow::Cow::Borrowed(end) };
+    let part = end.table.column(PART.key);
+    let mut out = Table::new(end.table.columns().to_vec());
+    for (row, held) in end.table.rows().iter().enumerate() {
+        let mut cells = held.cells.clone();
+        let spent = match (start.table.position(&held.key).and_then(|s| start.table.cell(s, from).value()), end.table.cell(row, at).value()) {
+            (Some(was), Some(now)) => now.difference(was).ok(),
+            _ => None,
+        };
+        if let Some(spent) = spent {
+            let whole = part.is_none_or(|c| text(&end.table, row, c).is_none());
+            if spent.exact().is_some_and(|v| v == widget_data::Fixed::ZERO) && !whole {
+                continue;
+            }
+            cells.make_mut()[at] = Cell::Value(spent);
+        }
+        let _ = out.push(held.key.clone(), cells);
+    }
+    std::borrow::Cow::Owned(State { table: out, missing: end.missing.clone(), population: end.population.clone() })
+}
+
 pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crate::Blocked> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or(NOT_PARTS);

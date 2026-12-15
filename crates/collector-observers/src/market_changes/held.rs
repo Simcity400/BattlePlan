@@ -822,6 +822,7 @@ fn apply(state: &mut State, event: &MarketEventRow) -> Result<(), &'static str> 
     if event.kind == AMENDMENT_COST
         || event.kind == CONTRACT_DELIVERED
         || event.kind == CONTRACT_PAYMENT
+        || event.kind == REQUEST_TERMS
     {
         return Ok(());
     }
@@ -970,7 +971,7 @@ fn event_domain(event: &MarketEventRow) -> usize {
         INVENTORY => 0,
         POOL_VALUE | POOL_END => pool_domain(event.mode),
         REQUEST_CREATED | CONTRACT_CREATED | CONTRACT_REMOVED | CONTRACT_DELIVERED
-        | CONTRACT_PAYMENT => 1,
+        | CONTRACT_PAYMENT | REQUEST_TERMS => 1,
         ROUTE_BEGIN..=ROUTE_OPERAND => 1,
         _ => 2,
     }
@@ -1139,7 +1140,7 @@ fn observe_interval(
                 apply_observed(state, event);
             }
         }
-        if event.kind != AMENDMENT_COST && event.kind < FINAL_BEGIN {
+        if event.kind != AMENDMENT_COST && (event.kind < FINAL_BEGIN || event.kind == REQUEST_TERMS) {
             observed.push(*event);
         }
     }
@@ -1680,6 +1681,24 @@ mod tests {
                 .contains("final totals witness")
         );
         worker::acquire_marked(&mut state, &NoNativeRead, 0, &mut Vec::new());
+    }
+
+    #[test]
+    fn a_request_ended_within_the_hour_publishes_its_copied_terms_between_its_birth_and_removal() {
+        let mut state = State::new(0);
+        let request = |kind, occurrence, ordinal| MarketEventRow { agreement: 81, flags: 0, ordinal, variant: 0x1234, amount_raw: 1_500_000, ..event(kind, occurrence) };
+        let rows = [
+            MarketEventRow { variant: 0, amount_raw: 0, ..request(REQUEST_CREATED, 1, 0) },
+            request(REQUEST_TERMS, 2, 0),
+            request(REQUEST_TERMS, 2, 1),
+            MarketEventRow { variant: 0, amount_raw: 0, ..request(CONTRACT_REMOVED, 2, 0) },
+        ];
+        let mut observed = Vec::new();
+        observe_interval(&mut state, &rows, 7, false, &mut observed);
+        crate::market_changes::publish(&mut observed).unwrap();
+        let kinds: Vec<u8> = observed.iter().map(|row| row.kind).collect();
+        assert_eq!(kinds, [REQUEST_CREATED, REQUEST_TERMS, REQUEST_TERMS, CONTRACT_REMOVED], "the copied terms survive observation and publication, ahead of the removal");
+        assert!(observed.windows(2).all(|pair| pair[0].id < pair[1].id), "in published order");
     }
 
     fn agreement() -> State {

@@ -358,7 +358,7 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
     };
     let page = dataset::log_read::Page {
         hour: 10,
-        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
+        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None, sift: Default::default() },
         total: 3,
         bounded: false,
         rows: vec![change(0, 4, 0, "kral_party"), change(1, 5, 1, "velor_party"), change(2, 8, 0, "zz_unlisted")],

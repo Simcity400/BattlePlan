@@ -65,6 +65,7 @@ pub enum OptionValue {
     Countries(Vec<String>),
     Row(Option<String>),
     Rows(Vec<String>),
+    Text(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +230,7 @@ pub enum OptionKind {
     Row { unset: Unset },
     Rows { unset: Unset },
     Keys,
+    Text { max: u16 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,6 +401,7 @@ impl OptionKind {
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row { .. } => OptionValue::Row(None),
             OptionKind::Rows { .. } | OptionKind::Keys => OptionValue::Rows(Vec::new()),
+            OptionKind::Text { .. } => OptionValue::Text(String::new()),
         }
     }
 
@@ -414,6 +417,7 @@ impl OptionKind {
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
             (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
             (OptionKind::Rows { .. } | OptionKind::Keys, OptionValue::Rows(keys)) => keys.iter().all(tag),
+            (OptionKind::Text { max }, OptionValue::Text(text)) => text.chars().count() <= usize::from(*max),
             _ => false,
         }
     }

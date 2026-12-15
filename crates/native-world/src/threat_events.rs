@@ -546,9 +546,9 @@ pub static EVENTS: View = View {
     label: "Threat Events",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN],
+    options: &[views::log::SEARCH, CHOSEN],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: events_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: events_table, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]
@@ -615,7 +615,7 @@ mod tests {
     }
 
     fn all() -> Ask {
-        Ask { offset: 0, limit: 20, filter: None }
+        Ask { offset: 0, limit: 20, filter: None, sift: Default::default() }
     }
 
     fn holders_state() -> Arc<State> {

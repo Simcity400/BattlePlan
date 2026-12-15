@@ -532,6 +532,10 @@ pub fn snapshot<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table
     synthetic.table(table, Input::Snapshot { rows, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
 }
 
+pub fn unavailable<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table: TableId) {
+    synthetic.table(table, Input::<R>::Unavailable { reason: WITHHELD, read: false, sample: Sample::FromReadBit }).unwrap();
+}
+
 pub fn snapshot_in_part<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R]) {
     synthetic.table(table, Input::Snapshot { rows, partial: Some(1), read: true, sample: Sample::FromReadBit }).unwrap();
 }

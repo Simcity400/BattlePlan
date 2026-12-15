@@ -148,6 +148,26 @@ pub fn sort_after_click(model: &TableModel, current: Option<(u16, Direction)>, c
     })
 }
 
+fn stored_order(model: &TableModel) -> Option<&widget_models::table::Stored> {
+    model.spec().stored.as_ref().filter(|_| model.spec().order == widget_models::table::Order::Stored)
+}
+
+pub fn stored_picks(model: &TableModel, stored: &widget_models::table::Stored, column: &Arc<str>) -> Vec<Intent> {
+    use widget_core::body::{Action, Pick};
+    let Some(choice) = stored.choice(column) else { return Vec::new() };
+    let label = model.column(column).map_or_else(|| column.to_string(), |at| model.columns()[at].label.to_string());
+    let current = model.spec().sort.and_then(|(at, _)| model.columns().get(usize::from(at))).is_some_and(|held| held.key == *column);
+    let reversed = current && !stored.reversed;
+    let mut picks = Vec::new();
+    if !current {
+        picks.push(Intent::State(Action::Pick(Pick::new(&stored.option, choice, &label))));
+    }
+    if reversed != stored.reversed {
+        picks.push(Intent::State(Action::Pick(Pick::toggle(&stored.reverse, reversed, &label))));
+    }
+    picks
+}
+
 pub use widget_models::table::exact_text;
 
 fn row_of(model: &TableModel, target: &TableTarget) -> Option<usize> {
@@ -232,9 +252,10 @@ fn page(l: &TableLayout, at: usize, down: bool) -> usize {
 fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &TableTarget, intents: &mut Vec<Intent>, cx: &Ctx<'_>) {
     match target {
         TableTarget::Head(c) => {
-            match model.spec().drill.as_ref().and_then(|d| d.part(c)) {
-                Some(into) => intents.push(Intent::Drill(into.clone())),
-                None => s.sort = sort_after_click(model, order::effective_sort(model.spec(), order::wanted(model, &s.sort)), c),
+            match (model.spec().drill.as_ref().and_then(|d| d.part(c)), stored_order(model)) {
+                (Some(into), _) => intents.push(Intent::Drill(into.clone())),
+                (None, Some(stored)) => intents.extend(stored_picks(model, stored, c)),
+                (None, None) => s.sort = sort_after_click(model, order::effective_sort(model.spec(), order::wanted(model, &s.sort)), c),
             }
         }
         TableTarget::Toggle(k) => toggle(model, l, s, k),
@@ -540,7 +561,13 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             continue;
         }
         let unit = crate::layout::head_unit(&model.columns()[column].label, look.unit.as_deref()).filter(|_| l.heads.iter().any(|h| h.column == column && !h.whole));
-        let tips = cell.tip_rows(focus, &title, whole && unit.is_none()).into_iter().map(|tip| tip.unit(unit)).filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || (tip.value.short().is_some() && !drawn.contains(&tip.value.printed().0)));
+        let unsaid = look.inapplicable.as_deref() == Some("");
+        let tips = cell
+            .tip_rows(focus, &title, whole && unit.is_none())
+            .into_iter()
+            .map(|tip| tip.unit(unit))
+            .filter(|tip| !(unsaid && matches!(tip.value, TipValue::NotApplicable(_))))
+            .filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || (tip.value.short().is_some() && !drawn.contains(&tip.value.printed().0)));
         listed.extend(tips.map(|tip| {
             let part = shown_whole && matches!(tip.value, TipValue::Partial { .. });
             tip.seen(part)

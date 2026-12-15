@@ -5,9 +5,10 @@ use widget_data::Direction;
 use widget_data::model::Valid;
 use widget_models::table::TableModel;
 
+use crate::parties::Party;
 use crate::requests::REQUESTS;
 
-const READS: &[Read] = &[Read { dataset: &REQUESTS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &REQUESTS, params: &[] }, views::series::LABELS];
 
 const LOOK: TableLook = TableLook {
     who: "Buyer",
@@ -21,11 +22,11 @@ const LOOK: TableLook = TableLook {
     hints: &[],
     noun: Some(("Request", "Requests")),
     words: &[],
-    why: Some("No country has an open request on the international market at this hour"),
+    why: None,
 };
 
 fn requests_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    table(&LOOK, options, state, population, beside, hour)
+    table(&LOOK, options, &crate::parties::kept(state, options, beside, &[Party::Own, Party::Partner { name: "seller", art: "seller-art" }]), population, beside, hour)
 }
 
 pub static REQUESTS_VIEW: View = View {
@@ -36,7 +37,7 @@ pub static REQUESTS_VIEW: View = View {
     label: "Requests",
     family: Family::Table,
     reads: READS,
-    options: &[],
+    options: &[views::common::COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(requests_table)),
 };

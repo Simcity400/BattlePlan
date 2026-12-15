@@ -494,9 +494,8 @@ fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> boo
             TableCell::Text(t, note) => t.text().map(|t| (t.as_str(), note.as_ref().map(|n| format!(" {}", n.as_str())), false)),
             _ => None,
         };
-        let mut lengths: Vec<(usize, usize)> = rows.iter().filter_map(|&row| named(row).map(|(name, note, _)| (row, name.len() + note.map_or(0, |n| n.len())))).collect();
         let (a, b) = c.inner(st.cell_pad_x);
-        widget_core::fit::longest_indices(&mut lengths, cx.styles.frame.label_sample_count as usize).iter().any(|&(row, _)| {
+        rows.iter().any(|&row| {
             let Some((name, note, pictured)) = named(row) else { return false };
             let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
             let art = if pictured && c.pictures { st.flag_w + st.flag_gap } else { 0.0 };
@@ -1114,8 +1113,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
-    let figures = fit.cols.iter().any(|c| model.look(c.column).kind.numeric());
-    let base = if feed.is_none() && !spec.media && !figures && names_cut(model, &fit, &fitted, cx) {
+    let base = if feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx) {
         let two = widget_core::list::whole(st.media_row_height.get(state.choices.density(model)));
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (two, 0.0), &heights);
@@ -2294,7 +2292,6 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         partial: false,
         sub_whole: false,
         drawn_value: None,
-        wraps: model.spec().media || !g.fit.cols.iter().any(|c| model.look(c.column).kind.numeric()),
     };
     if tree_cell {
         let lane = st.tree_indent;

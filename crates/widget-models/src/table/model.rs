@@ -201,9 +201,30 @@ pub enum Order {
     Sorted,
     Product,
     ProductTies,
+    Stored,
 }
 
-const ORDERS: &[Order] = &[Order::Sorted, Order::Product, Order::ProductTies];
+impl Order {
+    pub fn local(self) -> bool {
+        matches!(self, Order::Sorted | Order::ProductTies)
+    }
+}
+
+const ORDERS: &[Order] = &[Order::Sorted, Order::Product, Order::ProductTies, Order::Stored];
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Stored {
+    pub option: Arc<str>,
+    pub reverse: Arc<str>,
+    pub reversed: bool,
+    pub columns: Arc<[(Arc<str>, Arc<str>)]>,
+}
+
+impl Stored {
+    pub fn choice(&self, column: &str) -> Option<&Arc<str>> {
+        self.columns.iter().find(|(key, _)| &**key == column).map(|(_, choice)| choice)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Ranks {
@@ -313,6 +334,7 @@ pub struct TableSpec {
     pub total: Option<widget_data::frame::Total>,
     pub counts: Arc<[(Arc<str>, u64)]>,
     pub picks: Option<Arc<str>>,
+    pub stored: Option<Stored>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -353,6 +375,7 @@ impl Default for TableSpec {
             total: None,
             counts: Arc::from([]),
             picks: None,
+            stored: None,
         }
     }
 }
@@ -1523,6 +1546,15 @@ impl Codec for TableSpec {
             w.u64(*n);
         });
         opt_str(w, &self.picks);
+        w.opt(&self.stored, |w, s| {
+            w.str(&s.option);
+            w.str(&s.reverse);
+            w.bool(s.reversed);
+            w.list(&s.columns, |w, (key, choice)| {
+                w.str(key);
+                w.str(choice);
+            });
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1556,6 +1588,7 @@ impl Codec for TableSpec {
             total: r.opt(widget_data::frame::Total::decode)?,
             counts: r.list(|r| Ok((r.str()?, r.u64()?)))?.into(),
             picks: read_opt_str(r)?,
+            stored: r.opt(|r| Ok(Stored { option: r.str()?, reverse: r.str()?, reversed: r.bool()?, columns: r.list(|r| Ok((r.str()?, r.str()?)))?.into() }))?,
         })
     }
 }

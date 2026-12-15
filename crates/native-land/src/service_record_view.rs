@@ -37,7 +37,7 @@ const READS: &[Read] = &[
     HOLDERS,
 ];
 
-const OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, DIVISION_OPTION, SHOW_OPTION];
+const OPTIONS: &[OptionSpec] = &[views::log::SEARCH, views::common::COUNTRY, DIVISION_OPTION, SHOW_OPTION];
 
 fn filter(options: &Options) -> Option<Filter> {
     let column = match options.choice(SHOW_OPTION.name) {
@@ -264,7 +264,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: DIVISION_OPTION.name, prompt: CHOOSE }),
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: service_record_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: service_record_table, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]

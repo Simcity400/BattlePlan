@@ -768,24 +768,29 @@ fn live_forms(forms: &RecordedForms) -> Vec<&crate::Recorded> {
     forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).collect()
 }
 
-fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
-    let forms = RecordedForms::new(Facts::default());
-    let owns = todays_folds(recorded, &live_forms(&forms), |_| true);
-    check_with(recorded, owns, |_| true)
+#[derive(Default)]
+struct Coverage {
+    seeded: BTreeSet<&'static str>,
+    nonempty_series: BTreeSet<String>,
 }
 
-fn check_with(recorded: &Recorded, mut owns: Vec<Vec<Option<Hours>>>, wanted: impl Fn(&crate::Recorded) -> bool) -> Result<BTreeSet<&'static str>, TestCaseError> {
-    let mut seeded = BTreeSet::new();
+fn check(recorded: &Recorded) -> Result<Coverage, TestCaseError> {
+    let forms = RecordedForms::new(Facts::default());
+    let live = live_forms(&forms);
+    let owns = todays_folds(recorded, &live, |_| true);
+    check_with(recorded, &live, owns, |_| true)
+}
+
+fn check_with(recorded: &Recorded, live: &[&crate::Recorded], mut owns: Vec<Vec<Option<Hours>>>, wanted: impl Fn(&crate::Recorded) -> bool) -> Result<Coverage, TestCaseError> {
+    let mut coverage = Coverage::default();
     let file = match RecordingFile::open(Arc::new(recorded.bytes.clone())) {
         Ok(file) => file,
-        Err(recording_format::Refused::NoRevision) if recorded.stretches.is_empty() => return Ok(seeded),
+        Err(recording_format::Refused::NoRevision) if recorded.stretches.is_empty() => return Ok(coverage),
         Err(why) => panic!("the recording opens: {why}"),
     };
     SCANNED.with(|held| held.borrow_mut().clear());
     DIRS.with(|held| held.borrow_mut().clear());
-    let forms = RecordedForms::new(Facts::default());
     let reader = opened(recorded);
-    let live = live_forms(&forms);
     let prepared: Vec<(recording::Line, Arc<RunDir>, Lexicon)> = recorded
         .stretches
         .iter()
@@ -818,8 +823,12 @@ fn check_with(recorded: &Recorded, mut owns: Vec<Vec<Option<Hours>>>, wanted: im
             let charted = charted_over_time(&dataset.registration);
             let own = owns[index][at].take().expect("today's fold of every live dataset in every stretch");
             let form = if charted { format!("{name}{}", crate::SERIES) } else { name.to_owned() };
+            let table = table_of(&file, dir, &form);
+            if charted {
+                prop_assert!(table.is_some(), "{} is not written in run {}", form, stretch.run.0);
+            }
             if branch && stretch.run != recorded.stretches[0].run && real_at(&own, (stretch.first - from) as usize) {
-                seeded.insert(dataset.decl.name);
+                coverage.seeded.insert(dataset.decl.name);
             }
             let mut faults: Option<Vec<Option<String>>> = None;
             for hour in stretch.first..=stretch.last {
@@ -838,18 +847,21 @@ fn check_with(recorded: &Recorded, mut owns: Vec<Vec<Option<Hours>>>, wanted: im
                         }
                     },
                     Hours::Series(lines) => {
-                        let table = table_of(&file, &dir, &form).expect("the series is declared");
+                        let table = table.expect("the series is declared");
                         let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), stretch.run, &form) } else { series_at(&file, &dir, &lexicon, table, hour) };
+                        if charted && !got.is_empty() && !coverage.nonempty_series.contains(&form) {
+                            coverage.nonempty_series.insert(form.clone());
+                        }
                         let (want_light, want) = &lines[at];
                         prop_assert_eq!(&got, want, "{} at hour {}", name, hour);
                         prop_assert_eq!(dark_of(light), dark_of(want_light.0.clone()), "{} light at hour {}", name, hour);
                     }
                     Hours::History(states) => {
-                        let table = table_of(&file, &dir, name).expect("the history is declared");
+                        let table = table.expect("the history is declared");
                         prop_assert_eq!(history_at(&file, &dir, &lexicon, table, hour), states[at].clone(), "{} at hour {}, stretches (run, campaign run, first, last) {:?}", name, hour, recorded.stretches.iter().map(|held| (held.run.0, held.campaign, held.first, held.last)).collect::<Vec<_>>());
                     }
                     Hours::Log(hours, _) if dataset.decl.shape == crate::decl::Shape::Counts => {
-                        prop_assert!(table_of(&file, &dir, name).is_none(), "{} writes its counts and no log form", name);
+                        prop_assert!(table.is_none(), "{} writes its counts and no log form", name);
                         prop_assert_eq!(counts_at(&file, &dir, name, hour), counted(&hours[at].2.occurrences), "{}{} at hour {}", name, COUNTS, hour);
                     }
                     Hours::Log(hours, _) => {
@@ -864,7 +876,7 @@ fn check_with(recorded: &Recorded, mut owns: Vec<Vec<Option<Hours>>>, wanted: im
             }
         }
     }
-    Ok(seeded)
+    Ok(coverage)
 }
 
 fn short_plans() -> impl Strategy<Value = Plan> {
@@ -903,22 +915,15 @@ proptest! {
 #[test]
 fn every_chain_table_charted_over_time_writes_its_series_and_reads_it_back_as_the_bakes() {
     let charted: Vec<Registration> = crate::registrations().filter(charted_over_time).collect();
-    let mut held: BTreeMap<String, usize> = charted.iter().flat_map(|registration| crate::instances(registration.descriptor())).map(|instance| (format!("{}{}", crate::form_name(&instance), crate::SERIES), 0)).collect();
-    assert!(held.len() >= charted.len(), "every chain table charted over time has an instance the recorder writes: {held:?}");
+    let mut empty: BTreeSet<String> = charted.iter().flat_map(|registration| crate::instances(registration.descriptor())).map(|instance| format!("{}{}", crate::form_name(&instance), crate::SERIES)).collect();
+    assert!(empty.len() >= charted.len(), "every chain table charted over time has an instance the recorder writes: {empty:?}");
     for (case, (plan, seed)) in cases((plans(), any::<u64>())) {
         let recorded = record(&plan, &covering(seed), None, None);
-        check(&recorded).unwrap_or_else(|why| panic!("case {case}: {why}"));
-        let Ok(file) = RecordingFile::open(Arc::new(recorded.bytes.clone())) else { continue };
-        for stretch in &recorded.stretches {
-            let dir = file.run_dir(stretch.run).expect("the run directory reads");
-            let lexicon = file.lexicon(&dir).expect("the lexicon reads");
-            for (name, lines) in &mut held {
-                let table = table_of(&file, &dir, name).unwrap_or_else(|| panic!("case {case}: {name} is not written in run {}", stretch.run.0));
-                *lines += (stretch.first..=stretch.last).filter(|&hour| !series_at(&file, &dir, &lexicon, table, hour).1.is_empty()).count();
-            }
+        let coverage = check(&recorded).unwrap_or_else(|why| panic!("case {case}: {why}"));
+        for series in coverage.nonempty_series {
+            empty.remove(&series);
         }
     }
-    let empty: Vec<&String> = held.iter().filter(|(_, lines)| **lines == 0).map(|(name, _)| name).collect();
     assert!(empty.is_empty(), "these series held no line at any hour of any case, so their read-back compared nothing: {empty:?}");
 }
 
@@ -1059,23 +1064,30 @@ fn localised_text(name: &str, decl: &crate::decl::Decl, registration: Registrati
 fn a_stored_text_column_holds_no_name_the_reader_does_not_name_again() {
     let mut apart: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let forms = RecordedForms::new(Facts::default());
-    let live = live_forms(&forms);
+    let live: Vec<_> = live_forms(&forms).into_iter().filter(|dataset| {
+        dataset.decl.shape != crate::decl::Shape::Counts
+            && dataset.registration.descriptor().columns.iter().any(|spec| spec.kind == dataset::CellKind::Text && !named_again(dataset.decl, spec))
+    }).collect();
+    let wants: Vec<_> = live.iter().map(|dataset| Want {
+        registration: dataset.registration,
+        instance: &dataset.instance,
+        series: charted_over_time(&dataset.registration),
+        joins: None,
+    }).collect();
+    let folds = |campaign: &Campaign| {
+        campaign.stretches.iter().map(|stretch @ &(_, first, last)| {
+            dataset_fixtures::shapes::folds(campaign, &wants, std::slice::from_ref(stretch), first..=last)
+        }).collect::<Vec<_>>()
+    };
     for (_, (plan, seed)) in cases((plans(), any::<u64>())) {
-        let covering = covering(seed);
-        let plain = record(&plan, &covering, None, None);
-        let mut campaign = plan.write_seen_covering(&covering, &mut |_, _, _, _| {});
+        let mut campaign = plan.write_seen_covering(&covering(seed), &mut |_, _, _, _| {});
+        let plain = folds(&campaign);
         campaign.facts.names = Arc::new(dataset::Names::with_source(Arc::new(EveryKeyLocalised)));
-        let stretches = plain.stretches.iter().map(|held| Stretch { run: held.run, campaign: held.campaign, first: held.first, last: held.last }).collect();
-        let localised = Recorded { campaign: Arc::new(campaign), bytes: Vec::new(), stretches, carried: plain.carried };
-        let (plain, localised) = (todays_folds(&plain, &live, |_| true), todays_folds(&localised, &live, |_| true));
-        for (plain, localised) in plain.into_iter().zip(localised) {
+        for (plain, localised) in plain.into_iter().zip(folds(&campaign)) {
             for ((dataset, plain), localised) in live.iter().zip(plain).zip(localised) {
                 let (decl, registration) = (dataset.decl, dataset.registration);
-                if decl.shape == crate::decl::Shape::Counts {
-                    continue;
-                }
                 match (plain, localised) {
-                    (Some(Hours::Chain(plain)), Some(Hours::Chain(localised))) => {
+                    (Hours::Chain(plain), Hours::Chain(localised)) => {
                         for (plain, localised) in plain.iter().zip(&localised) {
                             let columns: Vec<&str> = plain.table.columns().iter().map(|column| &*column.key).collect();
                             let localised: HashMap<&str, &[Cell]> = localised.table.rows().iter().map(|row| (row.key.as_str(), row.cells.as_slice())).collect();
@@ -1086,7 +1098,7 @@ fn a_stored_text_column_holds_no_name_the_reader_does_not_name_again() {
                             }
                         }
                     }
-                    (Some(Hours::Log(plain, _)), Some(Hours::Log(localised, _))) => {
+                    (Hours::Log(plain, _), Hours::Log(localised, _)) => {
                         let columns: Vec<&str> = registration.descriptor().columns.iter().map(|spec| spec.key).collect();
                         let born = |entries: &[dataset::log::Entry]| -> HashMap<u64, Vec<Cell>> {
                             entries.iter().filter_map(|entry| if let dataset::log::Entry::Born(birth) = entry { Some((birth.id, birth.cells.clone())) } else { None }).collect()
@@ -1322,7 +1334,7 @@ fn a_land_battle_is_numbered_when_read_by_its_place_as_the_recordings_localisati
     let decl = crate::decl::written_of(name).expect("the land battles log is written");
     let instance = registration.descriptor().instance(registration.descriptor().defaults());
     let form = crate::windows::log_form(&reader, decl, registration, &instance, &facts).expect("the land battles log's form opens");
-    let page = |limit: u32| crate::windows::page(&reader, &line, &recording::Generation::new(0), &form, hours as i32 - 1, &dataset::log_read::Ask { offset: 0, limit, filter: None }).expect("the page reads");
+    let page = |limit: u32| crate::windows::page(&reader, &line, &recording::Generation::new(0), &form, hours as i32 - 1, &dataset::log_read::Ask { offset: 0, limit, filter: None, sift: Default::default() }).expect("the page reads");
     let shown = |page: &dataset::log_read::Page| -> Vec<(Option<String>, Cell)> {
         page.rows.iter().rev().map(|row| (row.occurrence.cells[native_land::battles_log::PLACE].text().and_then(widget_data::TextValue::text).map(|text| text.as_str().to_owned()), row.occurrence.cells[native_land::battles_log::NUMBER].clone())).collect()
     };
@@ -1335,6 +1347,13 @@ fn a_land_battle_is_numbered_when_read_by_its_place_as_the_recordings_localisati
         "each battle is numbered among the battles before it whose place reads the same in the recording's localisation, and a place with no name numbers none"
     );
     assert_eq!(shown(&page(2)), [(place("Province 40"), unnumbered), (place("Vorn Crossing"), n(3))], "a page of the newest battles still counts the battles before it");
+    let sift = dataset::log_read::Ask { offset: 0, limit: 10, filter: None, sift: dataset::log_sift::Sift { search: dataset::log_sift::Search::new("vorn"), ..Default::default() } };
+    let generation = recording::Generation::new(0);
+    let searched = crate::windows::page_with_cursor(&reader, &line, &generation, &form, hours as i32 - 1, &sift, None).expect("a searched page reads");
+    assert_eq!(shown(&searched.page), [(place("Vorn Crossing"), n(1)), (place("Vorn Crossing"), n(2)), (place("Vorn Crossing"), n(3))], "a search keeps each battle's number among every battle before it");
+    let next = dataset::log_read::Ask { offset: 1, limit: 1, ..sift };
+    let paged = crate::windows::page_with_cursor(&reader, &line, &generation, &form, hours as i32 - 1, &next, Some(&searched)).expect("the next searched page reads from the cursor");
+    assert_eq!(shown(&paged.page), [(place("Vorn Crossing"), n(2))], "a page read from an earlier searched cursor numbers its battles too");
 }
 
 #[test]
@@ -1502,8 +1521,8 @@ fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_t
         let own_owns = todays_folds(&recorded[1], &live, |at| carrying(live[at]));
         for (recorded, owns) in recorded.iter().zip([carried_owns, own_owns]) {
             let carried = recorded.carried == Some(true);
-            let real = check_with(recorded, owns, carrying).unwrap_or_else(|why| panic!("case {case}, carried {carried}: {why}"));
-            seeded.extend(real);
+            let coverage = check_with(recorded, &live, owns, carrying).unwrap_or_else(|why| panic!("case {case}, carried {carried}: {why}"));
+            seeded.extend(coverage.seeded);
         }
     }
     let twelve: BTreeSet<&'static str> = forms.datasets.iter().filter(|dataset| crate::carried(dataset.decl, dataset.registration)).map(|dataset| dataset.decl.name).collect();
@@ -2080,7 +2099,7 @@ fn a_log_cursor_patches_amendments_in_place_and_matches_fresh_pages() {
     let generation = recording::Generation::default();
 
     for filter in [None, Some(Filter::one(indexed, 3))] {
-        let ask = Ask { filter, offset: 0, limit: 10 };
+        let ask = Ask { filter, offset: 0, limit: 10, sift: Default::default() };
         let c100 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 100, &ask, None, true).expect("h100");
         let c101 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 101, &ask, Some(&c100), true).expect("h101");
         let c102 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 102, &ask, Some(&c101), true).expect("h102");
@@ -3626,8 +3645,8 @@ fn a_log_cursor_drops_rows_pushed_below_window_by_hidden_births_matching_fresh_p
     let country_col = reg.descriptor().columns.iter().position(|c| c.key == "country").expect("country col") as u8;
 
     for filter in [None, Some(dataset::log::Filter::one(country_col, 0))] {
-        let ask = dataset::log_read::Ask { offset: 0, limit: 2, filter: filter.clone() };
-        let next_ask = dataset::log_read::Ask { offset: 2, limit: 2, filter: filter.clone() };
+        let ask = dataset::log_read::Ask { offset: 0, limit: 2, filter: filter.clone(), sift: Default::default() };
+        let next_ask = dataset::log_read::Ask { offset: 2, limit: 2, filter: filter.clone(), sift: Default::default() };
         let mut held: Option<crate::windows::LogCursor> = None;
         for hour in 0..4 {
             let next = crate::windows::page_with_cursor(&reader, &line, &generation, &form, hour, &ask, held.as_ref()).expect("cursor page");
@@ -3689,7 +3708,7 @@ fn a_carried_log_amendment_invalidates_tally_and_never_numbers_zero() {
     let instance = reg.descriptor().instance(reg.descriptor().defaults());
     let form = crate::windows::log_form(&reader, decl, reg, &instance, &facts).expect("form");
     let generation = recording::Generation::new(0);
-    let ask = dataset::log_read::Ask { offset: 0, limit: 10, filter: None };
+    let ask = dataset::log_read::Ask { offset: 0, limit: 10, filter: None, sift: Default::default() };
 
     let c1 = crate::windows::page_with_cursor(&reader, &line, &generation, &form, 1, &ask, None).expect("hour 1");
     let c2 = crate::windows::page_with_cursor(&reader, &line, &generation, &form, 2, &ask, Some(&c1)).expect("hour 2");
@@ -4250,4 +4269,13 @@ fn backward_seek_steps_hour_only_datasets_and_rebuilds_forward_only_datasets() {
     assert_eq!((fwd.stepped, fwd.built), (1, 0), "Series stream steps forward");
     let (_, back) = read(series_stream, Some(kept), first + 2);
     assert_eq!((back.stepped, back.built), (0, 1), "Series stream rebuilds fresh on a backward seek");
+}
+
+#[test]
+fn a_parent_only_column_keeps_the_decisions_child_layout_released_recordings_hold() {
+    use native_politics::feed_logs::{DECISIONS, decision};
+    let decl = crate::decl::written_of(DECISIONS.name).expect("the decisions log is written");
+    let fields = crate::logs::child_fields(&DECISIONS, decl);
+    assert_eq!(fields[decision::PRICE], None, "the price is a parent's display column, never stored on a child");
+    assert_eq!((fields.iter().flatten().count(), crate::logs::key_field(&fields)), (14, 14), "a child keeps its fourteen stored cells and its name key after them, as released recordings wrote it");
 }
