@@ -64,7 +64,6 @@ def validate_manifest_against_spec(manifest: dict, spec: dict) -> list[str]:
     man_ids = [entry.get("id") for entry in man_entries]
     expected_ids = [entry["id"] for entry in spec["entries"]]
     if manifest.get("schema_version") == 1:
-        # Kept candidates from before shortcut selection listed only the two Start menu entries.
         expected_ids = [entry["id"] for entry in spec["entries"] if entry["location"] != "desktop"]
     if man_ids != expected_ids:
         problems.append(f"manifest entry IDs are {man_ids}, expected exactly {expected_ids}")

@@ -7,7 +7,6 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Test-MapCache([IO.FileInfo]$File) {
-    # Map cache names come from many readers. Both disk_cache frame versions start with BPCACHE.
     $stream = $File.OpenRead()
     try {
         $header = New-Object byte[] 8
@@ -91,7 +90,6 @@ Clear-Folder (Join-Path $Roaming 'BattlePlan') @{
 }
 
 if ($RemoveSettings -eq '1') {
-    # The November desktop and recorder shared a WebView profile. Only its app stores hold preferences.
     $levelDb = @{ Files = 'CURRENT|LOCK|LOG(\.old)?|MANIFEST-\d+|\d+\.(ldb|sst|log|dbtmp)' }
     $backdrops = @{ Children = @{
         '\d+' = @{ Children = @{ '[a-f0-9]{2}' = @{ Files = '[a-f0-9]+' } } }

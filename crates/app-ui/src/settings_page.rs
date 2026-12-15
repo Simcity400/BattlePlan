@@ -649,7 +649,7 @@ pub(crate) fn folder_setup(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut
             m.scroll(id.with("locations"), (size.y - header - footer).max(kit.row().height), |m| {
                 group(m, |m| {
                     for (folder, path, choose) in [
-                        (Folder::Game, folders.game, "Find game…"),
+                        (Folder::Game, folders.game, "Find Game…"),
                         (Folder::User, folders.user, "Browse…"),
                         (Folder::Recordings, folders.recordings, "Choose folder…"),
                     ] {

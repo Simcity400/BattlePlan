@@ -1077,7 +1077,6 @@ def taken_up(repo, tag, existing, chosen, packages, authenticode, dist):
             raise Refused(f"{tag}'s {path.name} is not the one its release records.")
         signatures[platform] = download(repo, tag, f"{path.name}.sig", dist)
     sums = download(repo, tag, "SHA256SUMS", dist).read_text(encoding="utf-8")
-    # Early releases listed the Debian package by its pre-upload name.
     for platform, path in packages.items():
         original = chosen["packages"][platform]["asset"]["name"]
         if original != path.name:

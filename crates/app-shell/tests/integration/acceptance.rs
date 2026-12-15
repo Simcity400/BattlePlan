@@ -4409,7 +4409,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
     let choose = vec![
         json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2),
-        json!({ "press": title }), frames(2), json!({ "press": "Jump to divergence" }), frames(2), json!({ "snapshot": run.path("fork.json") }),
+        json!({ "press": title }), frames(2), json!({ "press": "Jump To Divergence" }), frames(2), json!({ "snapshot": run.path("fork.json") }),
     ];
     let bakes = vec![json!("settle"), frames(2), json!("settle"), frames(2)];
     let steps = script([opened(&recording), hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("main.json") })], choose, hour_30, bakes.clone(), vec![json!({ "snapshot": run.path("chosen.json") }), app(json!({ "Go": "Map" })), frames(2), json!({ "snapshot": run.path("chosen-map.json") }), app(json!({ "Go": "Analytics" })), frames(2), app(json!({ "Leave": "Close" })), frames(2), json!("settle"), frames(2)]]);
@@ -4822,7 +4822,7 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     let end = run.play(steps, &[]);
     let setup = run.snapshot("setup.json");
     let start = run.snapshot("start.json");
-    for action in ["Find game…", "Browse…", "Change…", "Continue"] {
+    for action in ["Find Game…", "Browse…", "Change…", "Continue"] {
         assert!(find(&setup, action).is_some(), "missing {action}");
         assert!(find(&start, action).is_none(), "folder setup stayed open after Continue");
     }

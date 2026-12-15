@@ -2010,7 +2010,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
         });
         history_years(m, track_width, (first, last));
         if let Some(hour) = fork
-            && m.item_as(jump, &kit_ui::MenuItem::new("Jump to divergence")).clicked()
+            && m.item_as(jump, &kit_ui::MenuItem::new("Jump To Divergence")).clicked()
         {
             acts.push(Act::app(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))));
             m.scope.close();
@@ -2574,7 +2574,7 @@ pub fn map_failure<'a>(app: &App, why: &'a str) -> (kit_ui::Status<'a>, Act) {
     let recovery = crate::map::recovery(folders.game.is_some() && folders.user.is_some(), why);
     if recovery == crate::map::Recovery::Folders {
         if app.session().game.is_none() && (folders.game.is_none() || why.contains(dashboard_core::config::MISSING_GAME)) {
-            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Find game…", why), Act::PickFolder(Folder::Game));
+            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Find Game…", why), Act::PickFolder(Folder::Game));
         }
         if app.session().user.is_none() && (folders.user.is_none() || why.contains(dashboard_core::config::MISSING_USER)) {
             return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Browse…", why), Act::PickFolder(Folder::User));
@@ -3162,14 +3162,14 @@ pub(crate) mod tests {
             assert_eq!(drive.click(&shown, recorder), [Act::OpenRecorder]);
         }
         assert!(app.folders().game.is_none() && app.campaigns().shown().is_none(), "the test starts with no game folder and no campaign");
-        assert!(!has(&nodes, "Find game…"), "a returning user sees the regular workspace");
+        assert!(!has(&nodes, "Find Game…"), "a returning user sees the regular workspace");
         let mut first = app.settings().value().clone();
         first.review_folders = true;
         assert!(app.step(AppEvent::Settings(first)).applied());
         shown_for!(&app, shown);
         let nodes = drive.settle(&shown);
         use app_base::ui_types::Folder;
-        for (label, folder) in [("Find game…", Folder::Game), ("Browse…", Folder::User), ("Change…", Folder::Recordings)] {
+        for (label, folder) in [("Find Game…", Folder::Game), ("Browse…", Folder::User), ("Change…", Folder::Recordings)] {
             let button = centre_of(&nodes, label).unwrap_or_else(|| panic!("missing {label}"));
             assert_eq!(drive.click(&shown, button), [Act::PickFolder(folder)]);
         }
