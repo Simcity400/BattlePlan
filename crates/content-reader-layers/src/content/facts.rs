@@ -40,16 +40,22 @@ thread_local! {
 }
 
 fn decompress_fact(compressed: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(raw_len);
+    decompress_fact_into(compressed, raw_len, &mut out)?;
+    Ok(out)
+}
+
+fn decompress_fact_into(compressed: &[u8], raw_len: usize, out: &mut Vec<u8>) -> io::Result<()> {
     FACT_DECOMPRESSOR.with(|slot| {
         let mut guard = slot.borrow_mut();
         let decompressor = match guard.as_mut() {
             Some(existing) => existing,
             None => guard.insert(engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?),
         };
-        let mut out = vec![0u8; raw_len];
-        let len = decompressor.decompress(&mut out, compressed)?;
+        out.resize(raw_len, 0);
+        let len = decompressor.decompress(out, compressed)?;
         out.truncate(len);
-        Ok(out)
+        Ok(())
     })
 }
 
@@ -887,6 +893,35 @@ impl Pack {
             .get(index)
             .ok_or_else(|| invalid("fact pack chunk index is out of range"))?;
         self.decompressed(index, chunk, false)
+    }
+
+    pub(super) fn with_chunk_uncached<R>(
+        &self,
+        index: usize,
+        comp_buf: &mut Vec<u8>,
+        raw_buf: &mut Vec<u8>,
+        f: impl FnOnce(&[u8]) -> io::Result<R>,
+    ) -> io::Result<R> {
+        let chunk = *self
+            .chunks
+            .get(index)
+            .ok_or_else(|| invalid("fact pack chunk index is out of range"))?;
+        let keeps = self.keeps.load(Ordering::Acquire);
+        if keeps > 0 {
+            let kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
+                let raw = Arc::clone(&kept[at].1);
+                drop(kept);
+                return f(&raw);
+            }
+        }
+        comp_buf.resize(chunk.compressed as usize, 0);
+        self.source.read_at(chunk.at, comp_buf)?;
+        decompress_fact_into(comp_buf, chunk.raw as usize, raw_buf)?;
+        if raw_buf.len() != chunk.raw as usize {
+            return Err(invalid("a fact pack chunk is damaged"));
+        }
+        f(raw_buf)
     }
 
     pub(super) fn verify_slice(&self, file: u32, slice: &[u8], expected: [u8; 32]) -> io::Result<()> {

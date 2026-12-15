@@ -112,6 +112,12 @@ enum Unit<'a> {
     Wing(&'a AirWingRow),
 }
 
+struct PreparedEqReq {
+    empty: bool,
+    reject_divisions: bool,
+    admitted: Vec<bool>,
+}
+
 impl Unit<'_> {
     fn id(self) -> u64 {
         match self {
@@ -450,12 +456,15 @@ impl<'w, 'a> Launcher<'w, 'a> {
         hour: &super::paths::HourPaths<'_>,
         workers: &Workers,
     ) -> usize {
+        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let tp0 = prof.then(std::time::Instant::now);
         let Ok(context) = self
             .context
             .get_or_init(|| Context::new(self.assets, self.world, self.ours))
         else {
             return 0;
         };
+        let tp1 = prof.then(std::time::Instant::now);
         let mut done = self
             .prefetched
             .lock()
@@ -486,6 +495,7 @@ impl<'w, 'a> Launcher<'w, 'a> {
                 }
             }
         }
+        let tp2 = prof.then(std::time::Instant::now);
         drop(done);
         let moves = hour.moves(self.world);
         let mut starts: Vec<&StartingPoint> = Vec::new();
@@ -502,6 +512,7 @@ impl<'w, 'a> Launcher<'w, 'a> {
             .map(Prefetch::Reachable)
             .chain(first.into_iter().chain(rest).map(Prefetch::Prepare))
             .collect();
+        let tp3 = prof.then(std::time::Instant::now);
         let discovery = replay_frame::frame::Discovery::current();
         let discovered: Vec<OnceLock<_>> = (0..tasks.len()).map(|_| OnceLock::new()).collect();
         let ahead_discovered: OnceLock<_> = OnceLock::new();
@@ -532,6 +543,22 @@ impl<'w, 'a> Launcher<'w, 'a> {
             },
             ahead,
         );
+        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (tp0, tp1, tp2, tp3) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 4.0 {
+                eprintln!(
+                    "[PROF raids-pref] {:.1}ms (ctx={:.1} units={:.1} exfil={:.1} beside={:.1}) kinds={} leads={} tasks={}",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t3.elapsed().as_secs_f64() * 1000.0,
+                    kinds.len(),
+                    leads.len(),
+                    tasks.len(),
+                );
+            }
+        }
         for slot in discovered {
             if let Some(found) = slot.into_inner() {
                 replay_frame::frame::Discovery::credit(found);
@@ -1674,8 +1701,19 @@ impl<'w, 'a> Context<'w, 'a> {
                 .filter(|unit| !assigned.contains(&unit.id()))
                 .collect())
         })?;
+        let prepared_blocks: Vec<Vec<Result<PreparedEqReq, String>>> = kind
+            .unit_requirements
+            .iter()
+            .map(|block| {
+                block
+                    .equipment
+                    .iter()
+                    .map(|req| self.prepare_eq_req(req))
+                    .collect()
+            })
+            .collect();
         for &unit in units {
-            let matched = self.admits(kind, unit);
+            let matched = self.admits_prepared(kind, &prepared_blocks, unit);
             if matched != Eval::False {
                 out.push((unit, matched));
             }
@@ -1683,10 +1721,15 @@ impl<'w, 'a> Context<'w, 'a> {
         Ok(out)
     }
 
-    fn admits(&self, kind: &RaidType, unit: Unit<'a>) -> Eval {
+    fn admits_prepared(
+        &self,
+        kind: &RaidType,
+        prepared_blocks: &[Vec<Result<PreparedEqReq, String>>],
+        unit: Unit<'a>,
+    ) -> Eval {
         let mut result = Eval::False;
-        for block in &kind.unit_requirements {
-            result = result.or(|| self.block_admits(block, unit));
+        for (block, prep) in kind.unit_requirements.iter().zip(prepared_blocks) {
+            result = result.or(|| self.block_admits_prepared(block, prep, unit));
             if result == Eval::True {
                 break;
             }
@@ -1694,7 +1737,12 @@ impl<'w, 'a> Context<'w, 'a> {
         result
     }
 
-    fn block_admits(&self, block: &UnitRequirement, unit: Unit<'a>) -> Eval {
+    fn block_admits_prepared(
+        &self,
+        block: &UnitRequirement,
+        prepared: &[Result<PreparedEqReq, String>],
+        unit: Unit<'a>,
+    ) -> Eval {
         let mut result = Eval::True;
         if !block.battalions.is_empty() {
             let Unit::Division(division) = unit else {
@@ -1702,13 +1750,16 @@ impl<'w, 'a> Context<'w, 'a> {
             };
             result = self.battalions(block, division);
         }
-        for requirement in &block.equipment {
+        for (requirement, prep) in block.equipment.iter().zip(prepared) {
             if result == Eval::False {
                 break;
             }
-            result = result.and(|| match self.pool_matches(requirement, unit) {
-                Ok(value) => Eval::from_bool(value),
-                Err(reason) => Eval::unknown(reason),
+            result = result.and(|| match prep {
+                Ok(prep) => match self.pool_matches_prepared(requirement, prep, unit) {
+                    Ok(value) => Eval::from_bool(value),
+                    Err(reason) => Eval::unknown(reason),
+                },
+                Err(reason) => Eval::unknown(reason.clone()),
             });
         }
         result
@@ -1790,36 +1841,54 @@ impl<'w, 'a> Context<'w, 'a> {
         })
     }
 
-    fn pool_matches(
-        &self,
-        requirement: &EquipmentRequirement,
-        unit: Unit<'a>,
-    ) -> Result<bool, String> {
+    fn prepare_eq_req(&self, requirement: &EquipmentRequirement) -> Result<PreparedEqReq, String> {
         let (equipment, groups) = self.assets.equipment()?;
         let members = groups.expand(&requirement.types)?;
-        if matches!(unit, Unit::Division(_))
-            && !members.is_empty()
-            && let Ok(families) = engine_executable::executable_tables::auxiliary_part(|tables| &tables.category_families)
-        {
-            let non_division = families.air | families.naval;
-            let mut any_admitted = false;
-            let mut any_division = false;
-            for at in 0..equipment.equipment.len() {
+        let empty = members.is_empty();
+        let mut admitted = vec![false; equipment.equipment.len()];
+        let mut any_admitted = false;
+        let mut any_division = false;
+        if !empty {
+            let families = engine_executable::executable_tables::auxiliary_part(|tables| &tables.category_families).ok();
+            let non_division = families.map_or(0, |f| f.air | f.naval);
+            let land = families.map_or(0, |f| f.land);
+            for (at, slot) in admitted.iter_mut().enumerate() {
                 if equipment.group_admits(&members, at) {
+                    *slot = true;
                     any_admitted = true;
-                    let cat = equipment.category(&equipment.equipment[at]);
-                    if (cat & non_division) == 0 || (cat & families.land) != 0 {
+                    if families.is_some() {
+                        let cat = equipment.category(&equipment.equipment[at]);
+                        if (cat & non_division) == 0 || (cat & land) != 0 {
+                            any_division = true;
+                        }
+                    } else {
                         any_division = true;
-                        break;
                     }
                 }
             }
-            if any_admitted && !any_division {
-                return Ok(false);
-            }
         }
+        Ok(PreparedEqReq {
+            empty,
+            reject_divisions: !empty && any_admitted && !any_division,
+            admitted,
+        })
+    }
+
+    fn pool_matches_prepared(
+        &self,
+        requirement: &EquipmentRequirement,
+        prep: &PreparedEqReq,
+        unit: Unit<'a>,
+    ) -> Result<bool, String> {
+        if matches!(unit, Unit::Division(_)) && prep.reject_divisions {
+            return Ok(false);
+        }
+        let (equipment, _) = self.assets.equipment()?;
         let entries = self.pool(unit)?;
         let definitions = self.definitions()?;
+        if entries.is_empty() {
+            return Ok(false);
+        }
         let archetype_of = |variant: u64| {
             definitions
                 .get(&variant)
@@ -1842,13 +1911,10 @@ impl<'w, 'a> Context<'w, 'a> {
                 .map_err(|why| why.to_string())?
                 .and_then(|name| std::str::from_utf8(name).ok())
                 .ok_or("a pool archetype token has no literal")?;
-            let admits = members.is_empty()
-                || equipment.group_admits(
-                    &members,
-                    equipment
-                        .get(name)
-                        .ok_or_else(|| format!("archetype {name} is not in the content"))?,
-                );
+            let admits = prep.empty
+                || prep.admitted[equipment
+                    .get(name)
+                    .ok_or_else(|| format!("archetype {name} is not in the content"))?];
             if admits {
                 admitted.insert(token);
             }

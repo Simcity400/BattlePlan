@@ -3053,6 +3053,9 @@ impl<P: PlaybackProducts> MapSide<P> {
                 continue;
             }
             let spent = started.elapsed();
+            if spent >= Duration::from_millis(2) && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+                eprintln!("[PROF upload-layer] {:.1}ms layer={} dirty={}", spent.as_secs_f64() * 1000.0, layer.name(), dirty_before);
+            }
             let now = replay_frame::cpu::thread_cycles();
             let cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
             let written = |count: shader_pipeline::gpu::stats::Count| shader_pipeline::gpu::stats::peek()[count as usize].saturating_sub(counted[count as usize]);

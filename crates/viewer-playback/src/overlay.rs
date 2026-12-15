@@ -323,6 +323,7 @@ const RAILWAY_GUN_HOSTILITY: u64 =
     replay_data::rows::mask::<replay_data::rows::RailwayGunCounterInputRow>(&[
         "ordinary_path",
         "logical_owner",
+        "province",
     ]);
 
 fn overlay_need(table: TableId, weather_wide: bool, tooltips: bool, left_out: Kinds) -> RowNeed {

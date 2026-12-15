@@ -1668,10 +1668,15 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             parsed,
             decoded,
         });
-        if let (Some(cache_path), Some(witnesses)) = (cache_path, witnesses)
-            && let Some(payload) = encode_lazy_index(&inner)
-        {
-            content_reader_layers::disk_cache::write_witnessed(cache_path, 3, key, &witnesses, &payload);
+        if let (Some(cache_path), Some(witnesses)) = (cache_path, witnesses) {
+            let inner_for_write = Arc::clone(&inner);
+            content_reader_layers::disk_cache::write_witnessed_lazy(
+                cache_path,
+                3,
+                key,
+                witnesses,
+                move || encode_lazy_index(&inner_for_write),
+            );
         }
         if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4), Some(t5)) = (sl_t0, sl_t1, sl_t2, sl_t3, sl_t4, sl_t5) {
             let tot = t0.elapsed().as_secs_f64() * 1000.0;

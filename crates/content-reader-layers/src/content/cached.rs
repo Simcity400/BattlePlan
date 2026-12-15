@@ -54,8 +54,8 @@ impl ResolvedLayers {
             version,
             key,
             build,
-            |value| rmp_serde::to_vec(value).ok(),
-            |payload| rmp_serde::from_slice(payload).ok(),
+            |value| disk_cache::encode_serde(value).ok(),
+            |payload| disk_cache::decode_serde(payload),
         )
     }
 

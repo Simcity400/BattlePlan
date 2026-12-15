@@ -1932,11 +1932,6 @@ impl ResolvedLayer {
             .is_some_and(|facts| fact_class_lower(lower) && !facts.pack.is_art_lower(lower))
     }
 
-    fn fact_lookup(&self, path: &[u8]) -> io::Result<Option<(LayerPath, u32)>> {
-        let lower = path.to_ascii_lowercase();
-        self.fact_lookup_lower(path, &lower)
-    }
-
     fn fact_lookup_lower(&self, path: &[u8], lower: &[u8]) -> io::Result<Option<(LayerPath, u32)>> {
         let Some(facts) = self.facts.as_ref().filter(|_| self.fact_path_lower(lower)) else {
             return Ok(None);
@@ -3675,9 +3670,11 @@ impl ResolvedLayers {
         let mut hidden: Vec<(LayerPath, bool)> = Vec::new();
         for layer in self.layers.iter().rev() {
             for path in layer.listed_keys() {
+                if path.len() < prefix.len() || !path[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+                    continue;
+                }
                 let lower = path.to_ascii_lowercase();
-                if lower.starts_with(&prefix)
-                    && !self.hides(layer, &lower)
+                if !self.hides(layer, &lower)
                     && !hidden.iter().any(|(root, overlay)| {
                         below(&lower, root) && (!overlay || self.overlay_sees(&lower))
                     })
@@ -4354,42 +4351,64 @@ impl ResolvedLayers {
         let mut kept_multi: std::collections::HashMap<(usize, usize), Arc<Vec<u8>>> =
             std::collections::HashMap::with_capacity(multi_chunks.len());
         if n_chunks >= 8 {
-            // LPT ordering: start chunks with the most files first to avoid tail stragglers.
+            // LPT ordering + dynamic work-stealing across reusable per-worker scratch buffers
+            // so we avoid 30+ 2 MiB VirtualAlloc/VirtualFree zero-page faults and tail stragglers.
             groups.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
-            let group_results: Vec<io::Result<(Vec<(usize, T)>, Option<((usize, usize), Arc<Vec<u8>>)>)>> =
-                crate::parallel::map(&groups, |((layer_idx, chunk_idx), items)| {
-                    let facts = self.layers[*layer_idx]
-                        .facts
-                        .as_ref()
-                        .expect("carried fact layer");
-                    let raw = facts.pack.decompress_chunk_uncached(*chunk_idx)?;
-                    let mut out = Vec::with_capacity(items.len());
-                    for item in items {
-                        let slice = &raw[item.from..item.to];
-                        facts.pack.verify_slice(item.fact, slice, item.digest)?;
-                        if trace_on {
-                            self.trace_read(
-                                &item.real,
-                                Some(item.layer),
-                                ReadOutcome::Bytes {
-                                    length: item.length,
-                                    digest: item.digest,
-                                },
-                            );
-                        }
-                        out.push((item.out_idx, f(slice)));
+            let next_group = std::sync::atomic::AtomicUsize::new(0);
+            let n_workers = n_chunks.min(12);
+            let worker_ids: Vec<usize> = (0..n_workers).collect();
+            let worker_results: Vec<io::Result<(Vec<(usize, T)>, Vec<((usize, usize), Arc<Vec<u8>>)>)>> =
+                crate::parallel::map(&worker_ids, |_| {
+                    let mut comp_buf = Vec::new();
+                    let mut raw_buf = Vec::new();
+                    let mut out = Vec::new();
+                    let mut kept_local = Vec::new();
+                    loop {
+                        let idx = next_group.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(((layer_idx, chunk_idx), items)) = groups.get(idx) else {
+                            break;
+                        };
+                        let facts = self.layers[*layer_idx]
+                            .facts
+                            .as_ref()
+                            .expect("carried fact layer");
+                        let need_keep = multi_chunks.contains(&(*layer_idx, *chunk_idx));
+                        facts.pack.with_chunk_uncached(
+                            *chunk_idx,
+                            &mut comp_buf,
+                            &mut raw_buf,
+                            |raw| {
+                                out.reserve(items.len());
+                                for item in items {
+                                    let slice = &raw[item.from..item.to];
+                                    facts.pack.verify_slice(item.fact, slice, item.digest)?;
+                                    if trace_on {
+                                        self.trace_read(
+                                            &item.real,
+                                            Some(item.layer),
+                                            ReadOutcome::Bytes {
+                                                length: item.length,
+                                                digest: item.digest,
+                                            },
+                                        );
+                                    }
+                                    out.push((item.out_idx, f(slice)));
+                                }
+                                if need_keep {
+                                    kept_local.push(((*layer_idx, *chunk_idx), Arc::new(raw.to_vec())));
+                                }
+                                Ok(())
+                            },
+                        )?;
                     }
-                    let keep = multi_chunks
-                        .contains(&(*layer_idx, *chunk_idx))
-                        .then(|| ((*layer_idx, *chunk_idx), raw));
-                    Ok((out, keep))
+                    Ok((out, kept_local))
                 });
-            for part in group_results {
-                let (vals, keep) = part?;
+            for part in worker_results {
+                let (vals, kept_local) = part?;
                 for (out_idx, val) in vals {
                     slots[out_idx] = Some(val);
                 }
-                if let Some((k, raw)) = keep {
+                for (k, raw) in kept_local {
                     kept_multi.insert(k, raw);
                 }
             }
@@ -5694,9 +5713,21 @@ fn listed_files(
     let mut paths = BTreeSet::new();
     let mut folded = BTreeSet::new();
     let overlay = layer.listed_as_game();
+    let matches_filter = |relative: &[u8]| -> bool {
+        let below_ok = relative.len() >= prefix.len()
+            && relative[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && (relative.len() == prefix.len() || relative[prefix.len()] == b'/');
+        if !below_ok {
+            return false;
+        }
+        extensions.iter().any(|e| {
+            let eb = e.as_bytes();
+            relative.len() >= eb.len() && relative[relative.len() - eb.len()..].eq_ignore_ascii_case(eb)
+        })
+    };
     let mut admit = |relative: LayerPath| -> io::Result<()> {
-        let lower = relative.to_ascii_lowercase();
-        if below(&lower, prefix) && extensions.iter().any(|e| lower.ends_with(e.as_bytes())) {
+        if matches_filter(&relative) {
+            let lower = relative.to_ascii_lowercase();
             if !folded.insert(lower) && !overlay {
                 return Err(invalid(format!(
                     "layer holds case-ambiguous paths: {}",
@@ -5714,7 +5745,9 @@ fn listed_files(
         && let Ok(carried) = facts.layer().paths()
     {
         for path in carried {
-            admit(path.to_vec())?;
+            if matches_filter(path) {
+                admit(path.to_vec())?;
+            }
         }
     }
     match &layer.source {
@@ -5733,7 +5766,7 @@ fn listed_files(
                 && let Some(inventory_paths) = &layer.inventory_paths
             {
                 for relative in inventory_paths.iter() {
-                    if !layer.fact_path(relative) {
+                    if matches_filter(relative) && !layer.fact_path(relative) {
                         admit(relative.to_vec())?;
                     }
                 }

@@ -279,12 +279,22 @@ impl SharedDesignInner {
     }
 }
 
+const RESOLVED_SHARDS: usize = 8;
+
+#[inline]
+fn query_shard(query: &DesignQuery) -> usize {
+    use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
+    let mut h = FastHash.build_hasher();
+    query.hash(&mut h);
+    (h.finish() as usize) & (RESOLVED_SHARDS - 1)
+}
+
 #[derive(Default)]
 pub(crate) struct SharedDesignCache {
     facts: RwLock<SharedFactsInner>,
     fast: RwLock<SharedFastInner>,
     aux: RwLock<SharedAuxInner>,
-    inner: RwLock<SharedDesignInner>,
+    inner: [RwLock<SharedDesignInner>; RESOLVED_SHARDS],
 }
 
 fn design_pool() -> &'static rayon::ThreadPool {
@@ -300,19 +310,24 @@ fn design_pool() -> &'static rayon::ThreadPool {
 }
 
 const SHARED_RESOLVED_LIMIT: usize = 16_384;
+const SHARD_RESOLVED_LIMIT: usize = SHARED_RESOLVED_LIMIT / RESOLVED_SHARDS;
 
 impl SharedDesignCache {
     pub(crate) fn clear(&self) {
         let should_clear = {
-            let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let resolved_len: usize = self
+                .inner
+                .iter()
+                .map(|s| s.read().unwrap_or_else(std::sync::PoisonError::into_inner).resolved.len())
+                .sum();
             let aux = self.aux.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.resolved.len() > 4_096 || aux.name_cache.len() > 4_096
+            resolved_len > 4_096 || aux.name_cache.len() > 4_096
         };
         if !should_clear {
             return;
         }
-        {
-            let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for shard in &self.inner {
+            let mut guard = shard.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.resolved.clear();
             guard.resolved.shrink_to(0);
         }
@@ -481,17 +496,17 @@ impl SharedDesignCache {
     }
 
     fn get_resolved(&self, names: &Arc<Names>, query: &DesignQuery) -> Option<Arc<ResolvedDesign>> {
-        let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.inner[query_shard(query)].read().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.matches_names(names).then(|| guard.resolved.get(query).cloned()).flatten()
     }
 
     fn put_resolved(&self, names: &Arc<Names>, query: DesignQuery, entry: Arc<ResolvedDesign>) -> Arc<ResolvedDesign> {
-        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.inner[query_shard(&query)].write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.ensure_names(names);
         if let Some(existing) = guard.resolved.get(&query) {
             return Arc::clone(existing);
         }
-        if guard.resolved.len() >= SHARED_RESOLVED_LIMIT {
+        if guard.resolved.len() >= SHARD_RESOLVED_LIMIT {
             guard.resolved.clear();
         }
         guard.resolved.insert(query, Arc::clone(&entry));
@@ -1463,10 +1478,14 @@ impl Designs {
                                     (variant, fp_opt, query, digest, token, slots, designer_id, owner_id)
                                 })
                                 .collect();
-                            let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let names_ok = guard.matches_names(&this.names);
+                            let guards: Vec<_> = cache
+                                .inner
+                                .iter()
+                                .map(|s| s.read().unwrap_or_else(std::sync::PoisonError::into_inner))
+                                .collect();
                             for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in queries {
-                                if names_ok
+                                let guard = &guards[query_shard(&query)];
+                                if guard.matches_names(&this.names)
                                     && let Some(hit) = guard.resolved.get(&query)
                                 {
                                     out.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
@@ -1775,21 +1794,32 @@ impl Designs {
                             if !any_resolved {
                                 return;
                             }
-                            let new_resolved = resolved.iter().filter(|(_, q, ..)| q.is_some()).count();
-                            let mut guard = cache.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            guard.ensure_names(&self.names);
-                            if guard.resolved.len() + new_resolved > SHARED_RESOLVED_LIMIT {
-                                guard.resolved.clear();
-                            }
-                            guard.resolved.reserve(new_resolved.min(SHARED_RESOLVED_LIMIT));
+                            let mut buckets: [Vec<(DesignQuery, Arc<ResolvedDesign>)>; RESOLVED_SHARDS] =
+                                std::array::from_fn(|_| Vec::new());
                             for (_, query_opt, _, entry, _, _, _) in &mut resolved {
                                 if let Some(query) = query_opt.take() {
-                                    if guard.resolved.len() >= SHARED_RESOLVED_LIMIT {
-                                        guard.resolved.clear();
-                                    }
-                                    guard.resolved.entry(query).or_insert_with(|| Arc::clone(entry));
+                                    let sh = query_shard(&query);
+                                    buckets[sh].push((query, Arc::clone(entry)));
                                 }
                             }
+                            use rayon::prelude::*;
+                            buckets.into_par_iter().enumerate().for_each(|(sh, items)| {
+                                if items.is_empty() {
+                                    return;
+                                }
+                                let mut guard = cache.inner[sh].write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                guard.ensure_names(&self.names);
+                                if guard.resolved.len() + items.len() > SHARD_RESOLVED_LIMIT {
+                                    guard.resolved.clear();
+                                }
+                                guard.resolved.reserve(items.len().min(SHARD_RESOLVED_LIMIT));
+                                for (query, entry) in items {
+                                    if guard.resolved.len() >= SHARD_RESOLVED_LIMIT {
+                                        guard.resolved.clear();
+                                    }
+                                    guard.resolved.entry(query).or_insert(entry);
+                                }
+                            });
                         },
                         || {
                             rayon::join(
@@ -2160,14 +2190,19 @@ pub fn warm_design_keys(names: &Arc<Names>, definitions: &Definitions, keys: &[N
     let mut queries: Vec<DesignQuery> = Vec::with_capacity(keys.len());
     let mut seen_q: HashSet<DesignQuery, FastHash> = HashSet::with_hasher(FastHash);
     {
-        let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let names_ok = guard.matches_names(names);
+        let guards: Vec<_> = cache
+            .inner
+            .iter()
+            .map(|s| s.read().unwrap_or_else(std::sync::PoisonError::into_inner))
+            .collect();
         for key in keys {
-            if let Some(q) = DesignQuery::of_key(key)
-                && !(names_ok && guard.resolved.contains_key(&q))
-                && seen_q.insert(q.clone())
-            {
-                queries.push(q);
+            if let Some(q) = DesignQuery::of_key(key) {
+                let guard = &guards[query_shard(&q)];
+                if !(guard.matches_names(names) && guard.resolved.contains_key(&q))
+                    && seen_q.insert(q.clone())
+                {
+                    queries.push(q);
+                }
             }
         }
     }
@@ -2392,18 +2427,30 @@ pub fn warm_design_keys(names: &Arc<Names>, definitions: &Definitions, keys: &[N
     design_pool().install(|| {
         rayon::join(
             || {
-                let mut guard = cache.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.ensure_names(names);
-                if guard.resolved.len() + built.len() > SHARED_RESOLVED_LIMIT {
-                    guard.resolved.clear();
-                }
-                guard.resolved.reserve(built.len().min(SHARED_RESOLVED_LIMIT));
+                let mut buckets: [Vec<(DesignQuery, Arc<ResolvedDesign>)>; RESOLVED_SHARDS] =
+                    std::array::from_fn(|_| Vec::new());
                 for (query, entry) in built {
-                    if guard.resolved.len() >= SHARED_RESOLVED_LIMIT {
+                    let sh = query_shard(&query);
+                    buckets[sh].push((query, entry));
+                }
+                use rayon::prelude::*;
+                buckets.into_par_iter().enumerate().for_each(|(sh, items)| {
+                    if items.is_empty() {
+                        return;
+                    }
+                    let mut guard = cache.inner[sh].write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.ensure_names(names);
+                    if guard.resolved.len() + items.len() > SHARD_RESOLVED_LIMIT {
                         guard.resolved.clear();
                     }
-                    guard.resolved.entry(query).or_insert(entry);
-                }
+                    guard.resolved.reserve(items.len().min(SHARD_RESOLVED_LIMIT));
+                    for (query, entry) in items {
+                        if guard.resolved.len() >= SHARD_RESOLVED_LIMIT {
+                            guard.resolved.clear();
+                        }
+                        guard.resolved.entry(query).or_insert(entry);
+                    }
+                });
             },
             || {
                 if made_cats.is_empty() && made_icons.is_empty() && made_names.is_empty() {
