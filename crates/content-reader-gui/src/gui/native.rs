@@ -1802,6 +1802,124 @@ fn contains_ascii_icase(haystack: &[u8], needle: &[u8]) -> bool {
     false
 }
 
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct GuiWindowIndex {
+    paths: Vec<Vec<u8>>,
+    by_name: std::collections::HashMap<Vec<u8>, Vec<u32>>,
+}
+
+fn collect_gui_names(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut found: Vec<Vec<u8>> = Vec::new();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < len && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < len {
+                i += 1;
+            }
+            continue;
+        }
+        if (b == b'n' || b == b'N')
+            && i + 4 <= len
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"name")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_')
+            && (i + 4 == len || !bytes[i + 4].is_ascii_alphanumeric() && bytes[i + 4] != b'_')
+        {
+            let mut j = i + 4;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < len && bytes[j] == b'=' {
+                j += 1;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < len {
+                    let value = if bytes[j] == b'"' {
+                        let start = j + 1;
+                        j = start;
+                        while j < len && bytes[j] != b'"' && bytes[j] != b'\n' {
+                            j += 1;
+                        }
+                        let s = &bytes[start..j];
+                        if j < len && bytes[j] == b'"' {
+                            j += 1;
+                        }
+                        s
+                    } else {
+                        let start = j;
+                        while j < len
+                            && !bytes[j].is_ascii_whitespace()
+                            && !matches!(bytes[j], b'{' | b'}' | b'#' | b'=')
+                        {
+                            j += 1;
+                        }
+                        &bytes[start..j]
+                    };
+                    if !value.is_empty() {
+                        found.push(value.to_ascii_lowercase());
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWindowIndex>> {
+    layers.retained_recorded_product("gui window index", 1, &[], |layers| {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("gui_window_index/v1");
+        hasher.update_fixed(&layers.context_digest());
+        let key = hasher.finish();
+        layers.cached_serde("gui", "window_index", 1, key, |layers| {
+            let listed = layers.listed_layer_paths(b"interface/")?;
+            let paths: Vec<Vec<u8>> = content_reader_defines::defines::load_order_paths(
+                b"interface/",
+                b".gui",
+                listed.iter().map(Vec::as_slice),
+            )
+            .into_iter()
+            .filter(|path| path != LOAD_SCREEN.as_bytes())
+            .collect();
+            let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
+                content_reader_layers::parallel::map(&paths, |path| {
+                    let bytes = layers.read_path(path)?;
+                    Ok(collect_gui_names(&bytes))
+                });
+            let mut by_name: std::collections::HashMap<Vec<u8>, Vec<u32>> =
+                std::collections::HashMap::new();
+            for (idx, names) in per_file.into_iter().enumerate() {
+                let idx = idx as u32;
+                for name in names? {
+                    by_name.entry(name).or_default().push(idx);
+                }
+            }
+            Ok(GuiWindowIndex { paths, by_name })
+        })
+    })
+}
+
 pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<Guis> {
     let mut context = Context::new();
     let mut files: Vec<(String, Gui)> = Vec::new();
@@ -1813,40 +1931,42 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
         files.push((LOAD_SCREEN.to_owned(), context.read(&bytes)));
     }
     let lower = window.as_bytes().to_ascii_lowercase();
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("gui_window_paths/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_bytes(&lower);
-    let key = hasher.finish();
-    let cache_name = format!("win_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
     let mut miss_texts: Option<Vec<content_reader_layers::content::Bytes>> = None;
-    let matched_paths: Vec<Vec<u8>> = layers.cached_serde("gui", &cache_name, 1, key, |layers| {
-        let listed = layers.listed_layer_paths(b"interface/")?;
-        let paths: Vec<Vec<u8>> =
-            content_reader_defines::defines::load_order_paths(b"interface/", b".gui", listed.iter().map(Vec::as_slice))
-                .into_iter()
-                .filter(|path| path != LOAD_SCREEN.as_bytes())
-                .collect();
-        let scanned: Vec<io::Result<Option<(Vec<u8>, content_reader_layers::content::Bytes)>>> =
-            content_reader_layers::parallel::map(&paths, |path| {
-                let bytes = layers.read_path(path)?;
-                if contains_ascii_icase(&bytes, needle) {
-                    Ok(Some((path.clone(), bytes)))
-                } else {
-                    Ok(None)
+    let index = gui_window_index(layers)?;
+    let matched_paths: Vec<Vec<u8>> = if let Some(indices) = index.by_name.get(&lower) {
+        indices
+            .iter()
+            .filter_map(|&idx| index.paths.get(idx as usize).cloned())
+            .collect()
+    } else {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("gui_window_paths/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_bytes(&lower);
+        let key = hasher.finish();
+        let cache_name = format!("win_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
+        layers.cached_serde("gui", &cache_name, 1, key, |layers| {
+            let scanned: Vec<io::Result<Option<(Vec<u8>, content_reader_layers::content::Bytes)>>> =
+                content_reader_layers::parallel::map(&index.paths, |path| {
+                    let bytes = layers.read_path(path)?;
+                    if contains_ascii_icase(&bytes, needle) {
+                        Ok(Some((path.clone(), bytes)))
+                    } else {
+                        Ok(None)
+                    }
+                });
+            let mut out_paths = Vec::new();
+            let mut out_texts = Vec::new();
+            for item in scanned {
+                if let Some((path, bytes)) = item? {
+                    out_paths.push(path);
+                    out_texts.push(bytes);
                 }
-            });
-        let mut out_paths = Vec::new();
-        let mut out_texts = Vec::new();
-        for item in scanned {
-            if let Some((path, bytes)) = item? {
-                out_paths.push(path);
-                out_texts.push(bytes);
             }
-        }
-        miss_texts = Some(out_texts);
-        Ok(out_paths)
-    })?;
+            miss_texts = Some(out_texts);
+            Ok(out_paths)
+        })?
+    };
     let matched_texts: Vec<content_reader_layers::content::Bytes> = match miss_texts {
         Some(texts) => texts,
         None if matched_paths.is_empty() => Vec::new(),

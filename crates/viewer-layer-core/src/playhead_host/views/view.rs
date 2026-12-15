@@ -209,7 +209,7 @@ fn direct_fast_rows(
         TableId::ResearchTechnologies if declared == 1 => {
             let col0 = mirror.resolve(0);
             let mut rows = vec![ResearchTechnologyRow::default(); order.len()];
-            let workers = job_priority::usable_processors().min(8).min(order.len() / 8_192);
+            let workers = job_priority::usable_processors().min(4).min(order.len() / 65_536);
             if workers > 1 {
                 let chunk = order.len().div_ceil(workers);
                 std::thread::scope(|scope| {
@@ -244,58 +244,23 @@ fn direct_fast_rows(
         }
         TableId::LexicalTokens if declared == 1 => {
             let col0 = mirror.resolve(0);
-            let workers = job_priority::usable_processors().min(8).min(order.len() / 4_096);
-            if workers > 1 {
-                let chunk = order.len().div_ceil(workers);
-                let parts: Vec<(Vec<LexicalTokenRow>, u64)> = std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(workers);
-                    for ord_slice in order.chunks(chunk) {
-                        handles.push(job_priority::spawn_in(scope, move || {
-                            let mut part = Vec::with_capacity(ord_slice.len());
-                            let mut local_untold = 0u64;
-                            for &(key, slot) in ord_slice {
-                                let literal = match col0.bits(slot) {
-                                    Cell::Value(id) => match mirror.string(id as u32) {
-                                        Some(text) => text.to_vec(),
-                                        None => {
-                                            local_untold += 1;
-                                            Vec::new()
-                                        }
-                                    },
-                                    _ => Vec::new(),
-                                };
-                                part.push(LexicalTokenRow { token: key as u32, literal, ..LexicalTokenRow::default() });
-                            }
-                            (part, local_untold)
-                        }));
-                    }
-                    handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
-                });
-                let mut rows = Vec::with_capacity(order.len());
-                for (part, local_untold) in parts {
-                    made.untold += local_untold;
-                    rows.extend(part);
-                }
-                Some(TableRows::LexicalTokens(rows))
-            } else {
-                let mut rows = vec![LexicalTokenRow::default(); order.len()];
-                let mut untold = 0u64;
-                for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
-                    out.token = key as u32;
-                    out.literal = match col0.bits(slot) {
-                        Cell::Value(id) => match mirror.string(id as u32) {
-                            Some(text) => text.to_vec(),
-                            None => {
-                                untold += 1;
-                                Vec::new()
-                            }
-                        },
-                        _ => Vec::new(),
-                    };
-                }
-                made.untold += untold;
-                Some(TableRows::LexicalTokens(rows))
+            let mut rows = vec![LexicalTokenRow::default(); order.len()];
+            let mut untold = 0u64;
+            for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
+                out.token = key as u32;
+                out.literal = match col0.bits(slot) {
+                    Cell::Value(id) => match mirror.string(id as u32) {
+                        Some(text) => text.to_vec(),
+                        None => {
+                            untold += 1;
+                            Vec::new()
+                        }
+                    },
+                    _ => Vec::new(),
+                };
             }
+            made.untold += untold;
+            Some(TableRows::LexicalTokens(rows))
         }
         TableId::Projects if declared == 0x9 => {
             let col0 = mirror.resolve(0);
@@ -337,10 +302,8 @@ fn rows(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), keep
     if let Some(fast) = direct_fast_rows(table, mirror, declared, order, made) {
         return Ok(fast);
     }
-    let active_cols = (declared & replay_data::rows::full_mask(kinds.len())).count_ones() as usize;
-    let work_units = order.len().saturating_mul(active_cols.max(1));
-    if (order.len() >= 1_024 || work_units >= 12_000) && can_merge_parallel(table) {
-        let workers = job_priority::usable_processors().min(8).min((order.len() / 256).max(1));
+    if order.len() >= 100_000 && can_merge_parallel(table) {
+        let workers = job_priority::usable_processors().min(4).min((order.len() / 32_768).max(1));
         if workers > 1 {
             let chunk_size = order.len().div_ceil(workers);
             let parts: Vec<io::Result<(TableRows, u64)>> = std::thread::scope(|scope| {

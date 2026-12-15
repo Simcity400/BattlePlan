@@ -910,7 +910,26 @@ impl Rails {
         }
         if held.edges {
             let mut changed_edges: Vec<u128> = Vec::new();
-            let mut seen_edges: HashSet<(u32, u32)> = HashSet::with_capacity(self.network.graph.len() * 4);
+            #[derive(Default)]
+            struct FastHash(u64);
+            impl std::hash::Hasher for FastHash {
+                fn finish(&self) -> u64 { self.0 }
+                fn write(&mut self, bytes: &[u8]) {
+                    let mut h = self.0;
+                    for &b in bytes {
+                        h = (h ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+                    }
+                    self.0 = h;
+                }
+                fn write_u64(&mut self, i: u64) {
+                    self.0 = (self.0 ^ i).wrapping_mul(0x517cc1b727220a95);
+                }
+                fn write_u32(&mut self, i: u32) {
+                    self.0 = (self.0 ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+                }
+            }
+            type FastBuild = std::hash::BuildHasherDefault<FastHash>;
+            let mut seen_edges: HashSet<u64, FastBuild> = HashSet::with_capacity_and_hasher(self.network.graph.len() * 4, FastBuild::default());
             if let Some(edges) = mirrors.get(TableId::RailEdges) {
                 let level_col = self.columns().level;
                 for slot in edges.rows() {
@@ -919,7 +938,7 @@ impl Rails {
                     let level = edges.number(level_col, slot).value();
                     let want = level.filter(|&l| l > 0 && from != to);
                     if want.is_some() {
-                        seen_edges.insert((from, to));
+                        seen_edges.insert(key as u64);
                     }
                     let have = self.network.graph.get(&from).and_then(|n| n.get(&to)).copied();
                     if want != have {
@@ -928,9 +947,11 @@ impl Rails {
                 }
             }
             for (&from, neighbours) in &self.network.graph {
+                let hi = u64::from(from) << 32;
                 for &to in neighbours.keys() {
-                    if !seen_edges.contains(&(from, to)) {
-                        changed_edges.push((u128::from(from) << 32) | u128::from(to));
+                    let packed = hi | u64::from(to);
+                    if !seen_edges.contains(&packed) {
+                        changed_edges.push(u128::from(packed));
                     }
                 }
             }
@@ -939,7 +960,17 @@ impl Rails {
             }
         }
         if held.supply {
-            let mut seen_sources: HashSet<u32> = HashSet::new();
+            #[derive(Default)]
+            struct FastU32(u64);
+            impl std::hash::Hasher for FastU32 {
+                fn finish(&self) -> u64 { self.0 }
+                fn write(&mut self, _bytes: &[u8]) {}
+                fn write_u32(&mut self, i: u32) {
+                    self.0 = u64::from(i).wrapping_mul(0x517cc1b727220a95);
+                }
+            }
+            type FastU32Build = std::hash::BuildHasherDefault<FastU32>;
+            let mut seen_sources: HashSet<u32, FastU32Build> = HashSet::with_capacity_and_hasher(self.network.sources.len() * 2, FastU32Build::default());
             if let Some(supply) = mirrors.get(TableId::ProvinceSupply) {
                 for slot in supply.rows() {
                     let Some(key) = supply.key(slot) else { continue };
@@ -1008,10 +1039,13 @@ impl Layer for Rails {
     }
 
     fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         let marked = self.marked;
+        let mut did_diff = false;
         if self.shown {
             let held = Self::read_held(mirrors);
             if self.held == Some(held) && held.naval_whole {
+                did_diff = true;
                 self.frame += 1;
                 self.diff_compose(mirrors, held);
                 self.frame -= 1;
@@ -1019,7 +1053,23 @@ impl Layer for Rails {
                 self.held = None;
             }
         }
+        let prof_t1 = prof_t0.map(|_| Instant::now());
+        let n_edges = self.edge_keys.len();
         self.settle_dirty(mirrors)?;
+        if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 8.0 {
+                eprintln!(
+                    "[PROF rails-compose] {:.1}ms (diff={:.1} settle={:.1}) did_diff={} edges={} runs={}",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t1.elapsed().as_secs_f64() * 1000.0,
+                    did_diff,
+                    n_edges,
+                    self.runs.len(),
+                );
+            }
+        }
         self.marked = marked;
         Ok(())
     }

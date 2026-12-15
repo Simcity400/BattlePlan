@@ -1461,7 +1461,7 @@ pub fn hour_tables_profiled(
             let abilities = spans.measure(
                 "overlay.tables.counters.movement_actions.abilities",
                 |_| match carry {
-                    _ if !need.shown.units => Ok(AbilityInputs::default()),
+                    _ if !divisions => Ok(AbilityInputs::default()),
                     Some(carry) => carry
                         .abilities
                         .get_or_build(
@@ -1635,7 +1635,7 @@ pub fn hour_tables_profiled(
         )
     })?;
     let mut tables = spans.measure("overlay.tables.counters.remaining_hour_base", |spans| {
-        let hq_providers = if need.shown.units {
+        let hq_providers = if divisions {
             rows::<tables::OrdersGroups>(frame)?
                 .rows()
                 .iter()
@@ -1755,7 +1755,7 @@ pub fn hour_tables_profiled(
             portraits: spans.measure(
                 "overlay.tables.counters.remaining_hour_base.portraits",
                 |_| {
-                    if need.shown.units {
+                    if divisions {
                         hq_portraits(frame, &native)
                     } else {
                         Ok(BTreeMap::new())
@@ -1765,7 +1765,7 @@ pub fn hour_tables_profiled(
             hq_providers,
             icon_inputs: spans.measure(
                 "overlay.tables.counters.remaining_hour_base.icon_inputs",
-                |_| match (need.shown.units, need.by_key) {
+                |_| match (divisions, need.by_key) {
                     (false, _) => Ok(land::IconInputs::default()),
                     (true, true) => land::IconInputs::read_by_key(&shared, lookups.clone()),
                     (true, false) => land::IconInputs::read(frame),
@@ -1782,7 +1782,7 @@ pub fn hour_tables_profiled(
             order,
             native,
             orders: spans.measure("overlay.tables.counters.remaining_hour_base.orders", |_| {
-                if need.shown.units {
+                if divisions {
                     counter_inputs::OrdersIndex::read(frame)
                 } else {
                     Ok(counter_inputs::OrdersIndex::default())
@@ -1791,7 +1791,7 @@ pub fn hour_tables_profiled(
             icons: spans.measure(
                 "overlay.tables.counters.remaining_hour_base.template_icons",
                 |_| {
-                    if need.shown.units {
+                    if divisions {
                         content.template_icons.read(frame)
                     } else {
                         Ok(Arc::default())
@@ -1800,7 +1800,7 @@ pub fn hour_tables_profiled(
             )?,
             status: spans.measure(
                 "overlay.tables.counters.remaining_hour_base.status",
-                |_| match (need.shown.units, need.by_key) {
+                |_| match (divisions, need.by_key) {
                     (false, _) => Ok(DivisionStatuses::default()),
                     (true, true) => DivisionStatuses::read_by_key(&shared, lookups.clone()),
                     (true, false) => DivisionStatuses::read(frame),

@@ -61,6 +61,17 @@ impl Clock {
     }
 }
 
+static SCRIPTS_LEARNED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
+
+fn scripts_learned() -> Vec<Need> {
+    SCRIPTS_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+fn remember_scripts_learned(missed: &[(TableId, u64)]) {
+    let mut held = SCRIPTS_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    joined(&mut held, missed.iter().copied());
+}
+
 fn joined(needs: &mut Vec<Need>, missed: impl IntoIterator<Item = (TableId, u64)>) {
     for (table, fields) in missed {
         match needs.iter_mut().find(|need| need.table == table) {
@@ -641,6 +652,7 @@ impl Scripts {
             (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
             (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
         ]);
+        joined(&mut needs, scripts_learned().into_iter().map(|need| (need.table, need.columns)));
         Self::with(held, needs)
     }
 
@@ -809,6 +821,7 @@ impl Scripts {
         let done = done.into_inner();
         *self.stats.evaluations.entry(tenths).or_default() += 1;
         self.stats.learning += 1;
+        remember_scripts_learned(&done.missed);
         joined(&mut self.needs, done.missed);
         let open = self.open.as_mut().expect("held above");
         open.reader.declare_only_needs(&self.needs);

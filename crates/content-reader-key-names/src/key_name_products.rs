@@ -166,17 +166,19 @@ impl KeyNameProducts {
     }
     pub fn read_trigger_names(layers: &ResolvedLayers) -> io::Result<KeyNames> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("trigger_key_names/v1");
+        hasher.update_str("trigger_key_names/v2");
         hasher.update_fixed(&layers.context_digest());
         let key = hasher.finish();
-        layers.cached_serde("key-names", "trigger_names", 1, key, |layers| {
+        layers.cached_serde("key-names", "trigger_names", 2, key, |layers| {
             use content_reader_layers::parallel::{join, spawn};
-            let (ideologies, resources, scripted, countries, aliases, characters) =
+            let (ideologies, resources, scripted, countries, aliases, sub_units, columns, characters) =
                 std::thread::scope(|scope| {
                     let ideologies = spawn(scope, || crate::ideologies::read(layers));
                     let resources = spawn(scope, || resources::read(layers));
                     let countries = spawn(scope, || country_tags(layers));
                     let aliases = spawn(scope, || crate::tag_aliases::names(layers));
+                    let sub_units = spawn(scope, || crate::unit_leader::sub_units(layers));
+                    let columns = spawn(scope, || template_columns(layers));
                     let scripted = spawn(scope, || crate::scripted_triggers::names(layers));
                     let characters = crate::characters::tokens(layers);
                     (
@@ -185,6 +187,8 @@ impl KeyNameProducts {
                         join(scripted),
                         join(countries),
                         join(aliases),
+                        join(sub_units),
+                        join(columns),
                         characters,
                     )
                 });
@@ -197,6 +201,8 @@ impl KeyNameProducts {
                 aliases: aliases?,
                 characters: characters?,
                 province_buildings: BTreeMap::new(),
+                sub_units: Some(sub_units?),
+                template_columns: Some(columns),
                 ..KeyNames::default()
             };
             if layers.paths()?.any(buildings::is_building_file) {

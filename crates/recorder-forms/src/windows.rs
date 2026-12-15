@@ -289,7 +289,7 @@ impl LogForm {
         let Some(resolver) = naming.resolver.filter(|r| r.pure) else {
             return self.occurrence(row, cells, asked, include_children);
         };
-        if naming.country.is_some() || (!include_children && naming.shallow.is_some()) {
+        if !include_children && naming.shallow.is_some() {
             return self.occurrence(row, cells, asked, include_children);
         }
         let cell = |at: u16| cells.get(usize::from(at)).ok_or_else(|| damaged(self.name, "a row shorter than its form"));
@@ -312,23 +312,32 @@ impl LogForm {
                 None => Err(damaged(self.name, "a column the form does not keep")),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let found: Option<Arc<[widget_data::model::Cell]>> = match self.raw_key(cells) {
-            None => None,
-            Some(raw) => {
-                if let Some(hit) = raw_cache.get(raw) {
-                    hit.clone()
-                } else {
-                    let name_key = NameKey::of(raw).map_err(|why| damaged(self.name, format!("a name key that does not read: {why:?}")))?;
-                    let resolved = self.facts.resolved.cells(naming.dataset, &name_key, || match (resolver.resolve)(&self.facts, "", Some(&name_key), asked) {
-                        Some(Named::Cells(found)) => Some(found),
-                        _ => None,
-                    });
-                    raw_cache.insert(Box::from(raw), resolved.clone());
-                    resolved
+        let id_str = if naming.country.is_some() { id.to_string() } else { String::new() };
+        let key_str = id_str.as_str();
+        let want_resolved = naming
+            .country
+            .is_none_or(|country| matches!((country.row)(key_str), crate::named::Row::Resolved | crate::named::Row::Both));
+        let found: Option<Arc<[widget_data::model::Cell]>> = if !want_resolved {
+            None
+        } else {
+            match self.raw_key(cells) {
+                None => None,
+                Some(raw) => {
+                    if let Some(hit) = raw_cache.get(raw) {
+                        hit.clone()
+                    } else {
+                        let name_key = NameKey::of(raw).map_err(|why| damaged(self.name, format!("a name key that does not read: {why:?}")))?;
+                        let resolved = self.facts.resolved.cells(naming.dataset, &name_key, || match (resolver.resolve)(&self.facts, key_str, Some(&name_key), asked) {
+                            Some(Named::Cells(found)) => Some(found),
+                            _ => None,
+                        });
+                        raw_cache.insert(Box::from(raw), resolved.clone());
+                        resolved
+                    }
                 }
             }
         };
-        columns.fill_pure_cached(naming, "", found.as_deref(), &mut out, asked, &self.facts, None);
+        columns.fill_pure_cached(naming, key_str, found.as_deref(), &mut out, asked, &self.facts, None);
         Ok(Occurrence { born: row.born, id, index, cells: out, children: Vec::new(), amended })
     }
 }
