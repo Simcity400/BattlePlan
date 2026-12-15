@@ -29,6 +29,8 @@ fn frame(hour: i32, amount: i64, produced: i64, level: i16, railway: bool) -> De
                 target_country: Recorded::Value((!railway).then_some(0)),
                 route_first: Recorded::Value(railway.then_some(7)),
                 route_last: Recorded::Value(railway.then_some(9)),
+                built_levels: Recorded::Value(None),
+                repaired_levels: Recorded::Value(None),
                 ..Default::default()
             },
         ]));
@@ -464,6 +466,39 @@ fn new_building_completions_and_railway_progress_pass_and_wrong_amount_fails() {
         output(&mut frames[1]).construction_raw += 1;
         assert_eq!(checked(&frames).differences.len(), 1);
     }
+}
+
+#[test]
+fn counted_levels_are_the_levels_the_remaining_count_completed() {
+    let mut frames = [frame(100, 0, 100, 1, false), frame(124, 1_000_350, 450, 2, false)];
+    output(&mut frames[0]).built_levels = Recorded::Value(Some(4));
+    for (built, differences) in [(5, 0), (4, 1), (6, 1)] {
+        output(&mut frames[1]).built_levels = Recorded::Value(Some(built));
+        let report = checked(&frames);
+        assert_eq!(report.differences.len(), differences, "{built}: {:?}", report.differences);
+        assert_eq!(report.compared_tables["ConstructionLineOutput counted levels"], 1 - differences);
+    }
+    let mut frames = [frame(100, 0, 0, 2, false), frame(124, 0, 0, 2, false)];
+    for f in &mut frames {
+        let TableView::Complete(TableRows::BuildingConstruction(rows)) = &mut *f.tables[TableId::BuildingConstruction.index()] else {
+            unreachable!()
+        };
+        rows[0].repair_levels = 1;
+        let TableView::Complete(TableRows::StateBuildings(rows)) = &mut *f.tables[TableId::StateBuildings.index()] else {
+            unreachable!()
+        };
+        rows[0].healthy_level = 1;
+        output(f).repaired_levels = Recorded::Value(Some(if f.hour == 100 { 0 } else { 1 }));
+    }
+    output(&mut frames[1]).repair_ticks = 1;
+    output(&mut frames[1]).repair_raw = 100;
+    let report = checked(&frames);
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(report.compared_tables["ConstructionLineOutput counted repairs"], 1);
+    output(&mut frames[1]).repair_ticks = 0;
+    output(&mut frames[1]).repair_raw = 0;
+    let report = checked(&frames);
+    assert!(report.differences.len() == 1 && report.differences[0].contains("repaired_levels"), "a repaired level needs a repair advance, though damage left net health unchanged: {:?}", report.differences);
 }
 
 #[test]

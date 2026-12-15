@@ -45,8 +45,14 @@ fn output(id: u64, construction: i64, ended: Option<Option<ConstructionCompletio
         building_type: Recorded::Value(Some(5)),
         target_state: Recorded::Value(Some(100)),
         observed_since_creation: true,
+        built_levels: Recorded::Value(None),
+        repaired_levels: Recorded::Value(None),
         ..Default::default()
     }
+}
+
+fn counted(id: u64, built: i64, ended: Option<Option<ConstructionCompletion>>) -> ConstructionLineOutputRow {
+    ConstructionLineOutputRow { built_levels: Recorded::Value(Some(built)), repaired_levels: Recorded::Value(Some(0)), ..output(id, 0, ended) }
 }
 
 fn idle(run: &mut Run, hour: &mut i32, next: i32) {
@@ -227,7 +233,8 @@ fn shared_and_lost_stretches_claim_nothing() {
 fn an_output_alone_line_is_a_project_settled_by_its_final_output() {
     let mut run = Run::new(writers, INPUTS);
     let mut edits = Edits::default();
-    edits.put(TableId::ConstructionLineOutput, output(9, 40, Some(Some(ConstructionCompletion { hour: 0, cancelled: false }))));
+    let finished = Some(Some(ConstructionCompletion { hour: 0, cancelled: false }));
+    edits.put(TableId::ConstructionLineOutput, ConstructionLineOutputRow { construction_raw: 40, repaired_levels: Recorded::Value(Some(1)), ..counted(9, 0, finished) });
     run.hour(&edits);
     let rows = run.rows::<P>(TableId::ConstructionProjects);
     assert_eq!(rows.len(), 1, "{}", run.why(TableId::ConstructionProjects));
@@ -236,6 +243,7 @@ fn an_output_alone_line_is_a_project_settled_by_its_final_output() {
     assert_eq!(row.census_read, None, "no queue read listed it");
     assert_eq!((row.country, row.building_type, row.target_state, row.first_read), (20, Some(5), Some(100), 0));
     assert_eq!((row.end, row.end_hour, row.end_known_at, row.construction_raw), (P::FINISHED, Some(0), Some(0), Recorded::Value(40)));
+    assert_eq!((row.built, row.repaired), (0, 1), "a repair begun and finished between two queue reads keeps the level it counted");
 }
 
 #[test]
@@ -273,4 +281,97 @@ fn a_resumed_construction_projects_writer_writes_the_table_of_one_never_stopped(
     resumed.hour(&edits);
     assert_eq!(projects(&unbroken), projects(&resumed));
     assert_eq!(projects(&resumed)[0].1.0, 1, "the level built at 24 is claimed after the resume");
+}
+
+fn shared(run: &mut Run, hour: &mut i32, until: i32) {
+    let script: [(i32, fn() -> Edits); 5] = [
+        (0, || {
+            let mut edits = Edits::default();
+            edits
+                .put(TableId::BuildingConstruction, line(3, 100, 7, 2))
+                .put(TableId::BuildingConstruction, line(4, 100, 7, 2))
+                .put(TableId::StateBuildings, building(100, 7, 1, 1))
+                .put(TableId::ConstructionLineOutput, counted(3, 0, None))
+                .put(TableId::ConstructionLineOutput, counted(4, 0, None));
+            edits
+        }),
+        (24, || {
+            let mut edits = Edits::default();
+            edits.put(TableId::StateBuildings, building(100, 7, 2, 2));
+            edits
+        }),
+        (27, || {
+            let mut edits = Edits::default();
+            edits
+                .put(TableId::BuildingConstruction, line(3, 100, 7, 1))
+                .put(TableId::BuildingConstruction, line(4, 100, 7, 1))
+                .put(TableId::ConstructionLineOutput, counted(3, 1, None));
+            edits
+        }),
+        (48, || {
+            let mut edits = Edits::default();
+            edits.put(TableId::StateBuildings, building(100, 7, 3, 3));
+            edits
+        }),
+        (51, || {
+            let mut edits = Edits::default();
+            edits
+                .delete(TableId::BuildingConstruction, 3)
+                .delete(TableId::BuildingConstruction, 4)
+                .put(TableId::ConstructionLineOutput, counted(3, 2, Some(Some(ConstructionCompletion { hour: 48, cancelled: false }))))
+                .put(TableId::ConstructionLineOutput, counted(4, 0, Some(None)));
+            edits
+        }),
+    ];
+    for (at, edits) in script {
+        if at < *hour || at >= until {
+            continue;
+        }
+        idle(run, hour, at);
+        step(run, hour, &edits());
+    }
+    idle(run, hour, until);
+}
+
+type Counts = Vec<(u64, i64, i64, i64, Recorded<i64>, u8)>;
+
+fn counts(run: &Run) -> Counts {
+    run.rows::<P>(TableId::ConstructionProjects).iter().map(|row| (row.line, row.built, row.unaccounted_new, row.possible, row.left_unbuilt.clone(), row.end)).collect()
+}
+
+#[test]
+fn counted_levels_tell_a_removal_from_a_completion_at_a_shared_building() {
+    let mut run = Run::new(writers, INPUTS);
+    let mut hour = 0;
+    shared(&mut run, &mut hour, 28);
+    assert_eq!(
+        counts(&run),
+        [(3, 1, 0, 0, Recorded::Value(0), P::OPEN), (4, 0, 0, 0, Recorded::Value(0), P::OPEN)],
+        "line 4's fall was a removal, not the shared building's rise"
+    );
+    shared(&mut run, &mut hour, 52);
+    let ended = [(3, 2, 0, 0, Recorded::Value(0), P::FINISHED), (4, 0, 0, 0, Recorded::Value(1), P::REMOVED)];
+    assert_eq!(counts(&run), ended);
+    let mut stopped = Run::new(writers, INPUTS);
+    let mut stopped_hour = 0;
+    shared(&mut stopped, &mut stopped_hour, 30);
+    let mut resumed = stopped.resumed();
+    shared(&mut resumed, &mut stopped_hour, 52);
+    assert_eq!(counts(&resumed), ended, "a resume keeps each line's counts");
+}
+
+#[test]
+fn an_observation_restart_adds_its_output_to_what_the_earlier_one_counted() {
+    let mut run = Run::new(writers, INPUTS);
+    let mut hour = 0;
+    let mut edits = Edits::default();
+    edits.put(TableId::BuildingConstruction, line(8, 100, 7, 2)).put(TableId::StateBuildings, building(100, 7, 1, 1)).put(TableId::ConstructionLineOutput, output(8, 100, None));
+    step(&mut run, &mut hour, &edits);
+    idle(&mut run, &mut hour, 30);
+    step(&mut run, &mut hour, Edits::default().unavailable(TableId::ConstructionLineOutput, b"lost"));
+    idle(&mut run, &mut hour, 51);
+    let restarted = ConstructionLineOutputRow { since_hour: 50, ..output(8, 30, None) };
+    step(&mut run, &mut hour, Edits::default().status(TableId::ConstructionLineOutput, Status::Complete).put(TableId::ConstructionLineOutput, restarted));
+    let row = &run.rows::<P>(TableId::ConstructionProjects)[0];
+    assert_eq!((row.output_reason, row.construction_raw), (P::OUTPUT_RESTARTED, Recorded::Value(130)));
 }

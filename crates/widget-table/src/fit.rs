@@ -105,13 +105,18 @@ fn sampled_text_width(model: &TableModel, column: usize, rows: impl ExactSizeIte
         return 0.0;
     }
     let mut lengths = Vec::with_capacity(rows.len());
+    let mut seen: std::collections::HashSet<(&str, &str, &str)> = std::collections::HashSet::with_capacity(rows.len());
     for i in rows {
-        let len = match model.rows.cell(i, column) {
-            TableCell::Text(tv, note) => tv.text().map_or(0, |t| t.as_str().len()) + note.as_ref().map_or(0, |t| t.as_str().len()),
-            TableCell::Who(w) => (w.name.text().map_or(0, |t| t.as_str().len()) + w.note.as_ref().map_or(0, |t| t.as_str().len())).max(w.sub.as_ref().and_then(TextValue::text).map_or(0, |t| t.as_str().len())),
-            TableCell::Status(s) => s.word.text().map_or(0, |t| t.as_str().len()),
-            _ => 0,
+        let shown = match model.rows.cell(i, column) {
+            TableCell::Text(tv, note) => (tv.text().map_or("", Text::as_str), note.as_ref().map_or("", Text::as_str), ""),
+            TableCell::Who(w) => (w.name.text().map_or("", Text::as_str), w.note.as_ref().map_or("", Text::as_str), w.sub.as_ref().and_then(TextValue::text).map_or("", Text::as_str)),
+            TableCell::Status(s) => (s.word.text().map_or("", Text::as_str), "", ""),
+            _ => ("", "", ""),
         };
+        if !seen.insert(shown) {
+            continue;
+        }
+        let len = (shown.0.len() + shown.1.len()).max(shown.2.len());
         if len > 0 {
             lengths.push((i, len));
         }

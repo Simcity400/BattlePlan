@@ -93,7 +93,7 @@ fn native_route_headers_size_empty_short_and_mod_sized_routes_without_payload_re
         };
         assert_eq!(
             events_per_pass(&memory, BASE, fixture.world.game_state()),
-            Ok(6 + provinces.saturating_sub(1) as usize + 1),
+            Ok(10 + provinces.saturating_sub(1) as usize + 1),
         );
         assert!(!memory.reads.borrow().contains(&fixture.route_data));
     }
@@ -102,13 +102,13 @@ fn native_route_headers_size_empty_short_and_mod_sized_routes_without_payload_re
 #[test]
 fn unchanged_country_population_uses_the_new_native_route_count() {
     let mut fixture = Fixture::new(1, 2);
-    assert_eq!(fixture.demand(), Ok(8));
+    assert_eq!(fixture.demand(), Ok(12));
     fixture.world.array(
         fixture.railway + crailway_production_line::ROUTE,
         fixture.route_data,
         100_003,
     );
-    assert_eq!(fixture.demand(), Ok(100_009));
+    assert_eq!(fixture.demand(), Ok(100_013));
 }
 
 #[test]
