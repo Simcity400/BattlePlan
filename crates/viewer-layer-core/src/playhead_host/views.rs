@@ -282,7 +282,7 @@ impl Columns {
                 }
             });
             if let Some((pages_id, ids)) = entry {
-                let ptr = (&*view as *const TableView) as usize;
+                let ptr = (&raw const *view) as usize;
                 self.lex_ids.retain(|&(p, _, _)| p != ptr);
                 if self.lex_ids.len() >= FRAMES_KEPT + 3 {
                     self.lex_ids.remove(0);
@@ -427,7 +427,7 @@ impl Columns {
                 self.spares.push((prev, Vec::new()));
             }
             if let Some(held) = candidate {
-                let old_ptr = (&*held as *const TableView) as usize;
+                let old_ptr = (&raw const *held) as usize;
                 let mut cached = self
                     .lex_ids
                     .iter()

@@ -134,7 +134,7 @@ impl HelperPool {
                 helper_dyn,
             )
         };
-        let active_ptr: *const AtomicUsize = &active;
+        let active_ptr: *const AtomicUsize = &raw const active;
 
         let job_id = {
             let mut q = self.mu.lock().unwrap_or_else(|e| e.into_inner());
@@ -214,7 +214,7 @@ pub fn par_sort_unstable_by<T: Send + Sync + Copy>(
     // SAFETY: each chunk index is claimed at most once via `next.fetch_add(1)`.
     unsafe impl<T: Send> Sync for SyncCells<'_, T> {}
     impl<T> SyncCells<'_, T> {
-        #[allow(clippy::mut_from_ref)]
+        #[expect(clippy::mut_from_ref, reason = "each chunk index is uniquely claimed via next.fetch_add(1) before get_mut")]
         unsafe fn get_mut(&self, idx: usize) -> &mut Vec<T> {
             unsafe { &mut *self.0[idx].get() }
         }

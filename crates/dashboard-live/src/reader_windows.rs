@@ -194,7 +194,7 @@ impl Buckets for FromForm<'_> {
             return Ok(None);
         }
         let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.name))?;
-        let coverage = coverages_of(&timeline, span, shift, buckets.clone());
+        let coverage = coverages_of(&timeline, span, shift, buckets);
         Ok(Some(ShutChunks { chunks, coverage }))
     }
 
@@ -825,7 +825,7 @@ impl Buckets for FromReader<'_> {
             return Ok(None);
         }
         let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.cells.instance))?;
-        let coverage = coverages_of(&timeline, span, shift, buckets.clone());
+        let coverage = coverages_of(&timeline, span, shift, buckets);
         Ok(Some(ShutChunks { chunks, coverage }))
     }
 

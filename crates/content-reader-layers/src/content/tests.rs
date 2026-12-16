@@ -1018,6 +1018,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
         defines_visible: false,
         overlay_reads: Default::default(),
         cache_dir: Default::default(),
+        archives_warmed: Default::default(),
     };
     assert_eq!(layers.read_uncovered("gfx/world/hoi.fnt").unwrap(), b"over");
     assert!(!layers.uncovered_from_base("gfx/world/hoi.fnt").unwrap());
@@ -1045,6 +1046,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
         defines_visible: false,
         overlay_reads: Default::default(),
         cache_dir: Default::default(),
+        archives_warmed: Default::default(),
     };
     assert_eq!(
         replacing

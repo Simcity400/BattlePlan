@@ -321,6 +321,7 @@ pub static LAND: View = View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use widget_data::RowKey;
     use widget_data::model::Column;
 
     #[test]

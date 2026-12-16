@@ -287,8 +287,8 @@ fn two_workers_share_the_recordings_two_recent_name_indexes() {
         first.join().unwrap() + second.join().unwrap()
     });
     assert_eq!(builds, 1);
-    assert_eq!(indexes.folded.lock().unwrap().len(), 1);
-    assert_eq!(indexes.variables.lock().unwrap().len(), 1);
+    assert_eq!(indexes.folded.read().unwrap().len(), 1);
+    assert_eq!(indexes.variables.read().unwrap().len(), 1);
 
     let other = frame(1, TableView::Complete(TableRows::LexicalTokens(Vec::new())));
     let latest = frame(2, TableView::Complete(TableRows::LexicalTokens(Vec::new())));
@@ -297,7 +297,7 @@ fn two_workers_share_the_recordings_two_recent_name_indexes() {
             assert_eq!(world.token_of(b"EXAMPLE_LEADER"), Ok(expected));
         });
     }
-    let held = indexes.folded.lock().unwrap();
+    let held = indexes.folded.read().unwrap();
     let table = TableId::LexicalTokens.index();
     assert_eq!(held.len(), 2);
     assert_eq!(held[0].0, Some(latest.tables[table].identity()));

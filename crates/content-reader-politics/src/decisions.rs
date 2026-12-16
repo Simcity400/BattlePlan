@@ -344,6 +344,18 @@ fn parse_decision_file(bytes: &[u8], names: &KeyNames) -> ParsedDecisionFile {
     ParsedDecisionFile { read, positions, undecided }
 }
 
+#[cfg(test)]
+fn append(
+    database: &mut Database,
+    file: usize,
+    bytes: &[u8],
+    source: &str,
+    names: &KeyNames,
+) {
+    let parsed = parse_decision_file(bytes, names);
+    append_parsed(database, file, bytes, source, parsed);
+}
+
 fn append_parsed(
     database: &mut Database,
     file: usize,

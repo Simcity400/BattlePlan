@@ -236,7 +236,6 @@ pub fn sync_research_technologies(
                 // SAFETY: each index is claimed at most once via atomic index in parallel::map.
                 unsafe impl Sync for SyncSlices<'_> {}
                 impl<'a> SyncSlices<'a> {
-                    #[expect(clippy::mut_from_ref, reason = "each index is claimed at most once by parallel::map")]
                     unsafe fn take(&self, idx: usize) -> (usize, &'a mut [std::mem::MaybeUninit<ResearchTechnologyRow>]) {
                         unsafe { (*self.0[idx].get()).take().unwrap() }
                     }

@@ -2121,7 +2121,7 @@ mod tests {
             ..KeyNames::default()
         };
         content.read_document(
-            &document(text, &names(), &key_names)?,
+            &document(text, &names(), Some(&key_names))?,
             &names(),
             "graphic_db/a.txt",
         )?;
@@ -2150,7 +2150,7 @@ mod tests {
         let items = document(
             b"default = { plane = { pool = { limit = { EST = { always = yes } } } } }",
             &names(),
-            &key_names,
+            Some(&key_names),
         )
         .unwrap();
         let mut fields = items.as_slice();
