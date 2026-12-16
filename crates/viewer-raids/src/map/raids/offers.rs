@@ -678,7 +678,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
     ) -> Vec<Evaluated> {
         let discovery = replay_frame::frame::Discovery::current();
         let mut asked = hour.asked();
-        let chunks: Vec<&[usize]> = rows.chunks(rows.len().div_ceil(parts * 4).max(32)).collect();
+        let chunks: Vec<&[usize]> = rows.chunks(rows.len().div_ceil(parts)).collect();
         let shown: Vec<OnceLock<(Vec<Shown>, _)>> = chunks.iter().map(|_| OnceLock::new()).collect();
         self.workers.run(chunks.len(), &|part| {
             let (items, found) = discovery.run(|| {

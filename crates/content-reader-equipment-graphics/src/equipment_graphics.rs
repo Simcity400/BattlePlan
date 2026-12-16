@@ -540,7 +540,7 @@ impl Content {
 
     fn read(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("equipment_graphics/pools_bin/v1");
+        hasher.update_str("equipment_graphics/pools_bin/v2");
         hasher.update_fixed(&layers.recorded_cache_digest());
         hasher.update_u8(u8::from(layers.shows_visual_mods()));
         for roster in [&names.countries, &names.continents] {
@@ -552,7 +552,7 @@ impl Content {
         let (buckets, pool_count) = layers.cached_bytes_lazy(
             "equipment_graphics",
             "pools_bin",
-            1,
+            2,
             hasher.finish(),
             |layers| {
                 let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
@@ -614,10 +614,14 @@ impl Content {
                 for part in partials.into_iter().flatten() {
                     match part {
                         FastOrSlow::Fast(entries, count) => {
+                            let base = pool_count;
                             pool_count += count;
                             for (bucket, eqs) in entries {
                                 let dst = merged.entry(bucket).or_default();
-                                for (eq, pools) in eqs {
+                                for (eq, mut pools) in eqs {
+                                    for pool in &mut pools {
+                                        pool.id += base;
+                                    }
                                     match dst.entry(eq) {
                                         std::collections::btree_map::Entry::Vacant(v) => {
                                             v.insert(pools);
@@ -630,11 +634,15 @@ impl Content {
                             }
                         }
                         FastOrSlow::Slow(part) => {
+                            let base = pool_count;
                             pool_count += part.pool_count;
                             let part_buckets = Arc::try_unwrap(part.buckets).unwrap_or_else(|arc| (*arc).clone());
                             for (bucket, eqs) in part_buckets {
                                 let dst = merged.entry(bucket).or_default();
-                                for (eq, pools) in eqs {
+                                for (eq, mut pools) in eqs {
+                                    for pool in &mut pools {
+                                        pool.id += base;
+                                    }
                                     match dst.entry(eq) {
                                         std::collections::btree_map::Entry::Vacant(v) => {
                                             v.insert(pools);
@@ -2807,5 +2815,66 @@ mod tests {
             missing_continent_asset.aircraft_override(&unknown, &(|_: &str| Some(true)), |_| false),
             Ok(None)
         );
+    }
+
+    #[test]
+    fn two_files_assign_distinct_pool_ids_for_opposite_limits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        content_reader_script::test_game::enter();
+        let unique = format!(
+            "bp-eq-gfx-pool-ids-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let root = std::env::temp_dir().join(unique);
+        let dir = root.join("gfx/interface/equipmentdesigner/graphic_db");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("00_first.txt"),
+            br#"
+            GER = {
+                tank_1 = {
+                    pool = {
+                        limit = { has_dlc = "dlc_a" }
+                        models = { model_a }
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("01_second.txt"),
+            br#"
+            GER = {
+                tank_1 = {
+                    pool = {
+                        limit = { has_dlc = "dlc_b" }
+                        models = { model_b }
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let layers = ResolvedLayers::from_folders(&[(root.as_path(), &[][..])]).unwrap();
+        let names = Names {
+            countries: ["GER".to_owned()].into(),
+            continents: Default::default(),
+        };
+        let loaded = Content::load(&layers, &names).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(loaded.pool_count, 2);
+        let pools = loaded
+            .buckets
+            .get(&Bucket::Country("GER".to_owned()))
+            .and_then(|eqs| eqs.get("tank_1"))
+            .expect("merged tank_1 pools");
+        assert_eq!(pools.len(), 2);
+        assert_ne!(pools[0].id, pools[1].id);
+        assert_eq!(pools[0].id, 0);
+        assert_eq!(pools[1].id, 1);
     }
 }

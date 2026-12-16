@@ -753,8 +753,6 @@ struct LookupIndex {
     #[cfg(windows)]
     short_names: BTreeMap<(String, String), String>,
     archive: Option<physfs_zip::Index>,
-    mounted_archive: Arc<std::sync::OnceLock<Arc<physfs_zip::Mounted>>>,
-    mount_lock: Arc<std::sync::Mutex<()>>,
 }
 
 fn display(path: &[u8]) -> String {
@@ -994,7 +992,6 @@ pub struct ResolvedLayers {
     uncovered_reads: std::sync::Arc<std::sync::Mutex<Option<BTreeSet<LayerPath>>>>,
     derived: std::sync::Arc<std::sync::Mutex<Derived>>,
     cache_dir: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
-    archives_warmed: Arc<std::sync::OnceLock<()>>,
 }
 
 #[derive(Default)]
@@ -1038,12 +1035,6 @@ struct OpenedArchive {
     archive: physfs_zip::Archive,
     entry: physfs_zip::Entry,
     password: Option<Vec<u8>>,
-}
-
-enum FolderProbe {
-    Missing,
-    HitNoHandle(LayerPath),
-    Fallback,
 }
 
 struct RecordedHit {
@@ -2672,57 +2663,18 @@ impl ResolvedLayer {
         }))
     }
 
-    fn cached_mounted_archive(&self) -> io::Result<Arc<physfs_zip::Mounted>> {
-        let LayerSource::Archive(path) = &self.source else {
-            return Err(invalid(format!("layer {} is not an archive", self.id)));
-        };
-        if self.verifies() {
-            let unchanged =
-                Stamp::read(path).is_ok_and(|stamp| self.archive_stamp.as_ref() == Some(&stamp));
-            if !unchanged {
-                return Err(invalid(format!(
-                    "archive changed since verification: {}",
-                    path.display()
-                )));
-            }
-        }
-        if let Some(mounted) = self.lookup.mounted_archive.get() {
-            return Ok(Arc::clone(mounted));
-        }
-        let _guard = self
-            .lookup
-            .mount_lock
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(mounted) = self.lookup.mounted_archive.get() {
-            return Ok(Arc::clone(mounted));
-        }
-        let mounted = if let Some(index) = self.lookup.archive.as_ref() {
-            Arc::new(index.mounted.clone())
-        } else {
-            let (_, mounted) = self.verified_archive()?;
-            Arc::new(mounted)
-        };
-        let _ = self.lookup.mounted_archive.set(Arc::clone(&mounted));
-        Ok(mounted)
-    }
-
     fn archive_scan_entry(
         &self,
         request: &[u8],
         observed: &ReadObservation,
     ) -> ObservedResult<Option<OpenedArchive>> {
-        let LayerSource::Archive(path) = &self.source else {
-            return Err(invalid(format!("layer {} is not an archive", self.id)).into());
-        };
-        let mounted = self.cached_mounted_archive()?;
+        let (mut archive, mounted) = self.verified_archive()?;
         match mounted.lookup(request) {
             Some((entry, _)) if entry.symlink => Err(unfollowed_link(request).into()),
             Some((entry, _)) if self.fact_path(&entry.name) => {
                 Err(fact_alias(request, &entry.name).into())
             }
             Some((entry, password)) => {
-                let mut archive = physfs_zip::Archive::open(path)?;
                 let opening = archive.opening(entry)?;
                 if self.verifies()
                     && self.files.contains_key(entry.name.as_slice())
@@ -2756,17 +2708,13 @@ impl ResolvedLayer {
     }
 
     fn archive_exists(&self, request: &[u8]) -> io::Result<bool> {
-        let LayerSource::Archive(path) = &self.source else {
-            return Err(invalid(format!("layer {} is not an archive", self.id)));
-        };
-        let mounted = self.cached_mounted_archive()?;
+        let (mut archive, mounted) = self.verified_archive()?;
         match mounted.lookup(request) {
             Some((entry, _)) if entry.symlink => Err(unfollowed_link(request)),
             Some((entry, _)) if self.fact_path(&entry.name) => {
                 Err(fact_alias(request, &entry.name))
             }
             Some((entry, password)) => {
-                let mut archive = physfs_zip::Archive::open(path)?;
                 let opening = archive.opening(entry)?;
                 if self.verifies()
                     && self.files.contains_key(entry.name.as_slice())
@@ -4938,8 +4886,7 @@ impl ResolvedLayers {
                         )?
                     }
                     None => {
-                        let mounted = layer.cached_mounted_archive()?;
-                        let mut archive = physfs_zip::Archive::open(path)?;
+                        let (mut archive, mounted) = layer.verified_archive()?;
                         self.generation
                             .witnesses
                             .record_file(path, archive.file())?;
@@ -5460,146 +5407,11 @@ impl ResolvedLayers {
         result
     }
 
-    #[cfg(windows)]
-    fn folder_dir_probe(
-        &self,
-        layer: &ResolvedLayer,
-        root: &Path,
-        relative: &[u8],
-    ) -> io::Result<FolderProbe> {
-        if !folder_opens(relative) {
-            return Ok(FolderProbe::Missing);
-        }
-        let (dir_bytes, name_bytes) = match relative.iter().rposition(|&b| b == b'/') {
-            Some(at) => (&relative[..at], &relative[at + 1..]),
-            None => (&[][..], relative),
-        };
-        if name_bytes.is_empty() || name_bytes.contains(&b'~') {
-            return Ok(FolderProbe::Fallback);
-        }
-        let Ok(dir_str) = std::str::from_utf8(dir_bytes) else {
-            return Ok(FolderProbe::Missing);
-        };
-        let dir_path = if dir_str.is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(dir_str)
-        };
-        let cached = {
-            let dirs = self
-                .generation
-                .folder_dirs
-                .read()
-                .unwrap_or_else(|error| error.into_inner());
-            dirs.get(&dir_path).cloned()
-        };
-        let entries = match cached {
-            Some(entries) => entries,
-            None => {
-                self.watch_directory(layer, relative)?;
-                let loaded = match std::fs::read_dir(&dir_path) {
-                    Ok(iter) => {
-                        let mut map = std::collections::HashMap::new();
-                        let mut ok = true;
-                        for entry in iter {
-                            let Ok(entry) = entry else {
-                                ok = false;
-                                break;
-                            };
-                            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                                ok = false;
-                                break;
-                            };
-                            let is_file = entry.file_type().is_ok_and(|ft| ft.is_file());
-                            let exact = name.into_bytes();
-                            let lower = exact.to_ascii_lowercase();
-                            map.insert(lower, (exact, is_file));
-                        }
-                        if !ok {
-                            return Ok(FolderProbe::Fallback);
-                        }
-                        Some(Arc::new(map))
-                    }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                        ) =>
-                    {
-                        None
-                    }
-                    Err(_) => return Ok(FolderProbe::Fallback),
-                };
-                self.generation
-                    .folder_dirs
-                    .write()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .insert(dir_path, loaded.clone());
-                loaded
-            }
-        };
-        let Some(map) = entries else {
-            if layer.verifies() && layer.covered_folder_entry(relative).is_some() {
-                return Ok(FolderProbe::Fallback);
-            }
-            return Ok(FolderProbe::Missing);
-        };
-        let name_lower = name_bytes.to_ascii_lowercase();
-        let Some((exact_name, is_file)) = map.get(&name_lower) else {
-            if layer.verifies() && layer.covered_folder_entry(relative).is_some() {
-                return Ok(FolderProbe::Fallback);
-            }
-            return Ok(FolderProbe::Missing);
-        };
-        if *is_file && !layer.verifies() {
-            let mut real = Vec::with_capacity(
-                dir_bytes.len() + usize::from(!dir_bytes.is_empty()) + exact_name.len(),
-            );
-            if !dir_bytes.is_empty() {
-                real.extend_from_slice(dir_bytes);
-                real.push(b'/');
-            }
-            real.extend_from_slice(exact_name);
-            if layer.fact_path(&real) {
-                return Ok(FolderProbe::Fallback);
-            }
-            return Ok(FolderProbe::HitNoHandle(real));
-        }
-        Ok(FolderProbe::Fallback)
-    }
-
-    #[cfg(not(windows))]
-    fn folder_dir_probe(
-        &self,
-        _layer: &ResolvedLayer,
-        _root: &Path,
-        _relative: &[u8],
-    ) -> io::Result<FolderProbe> {
-        Ok(FolderProbe::Fallback)
-    }
-
     fn scan_uncovered(
         &self,
         relative: &[u8],
         observed: &mut ReadObservation,
     ) -> ObservedResult<Option<RecordedHit>> {
-        self.archives_warmed.get_or_init(|| {
-            let unmounted: Vec<usize> = self
-                .layers
-                .iter()
-                .enumerate()
-                .filter(|(_, layer)| {
-                    matches!(layer.source, LayerSource::Archive(_))
-                        && layer.lookup.mounted_archive.get().is_none()
-                })
-                .map(|(i, _)| i)
-                .collect();
-            if unmounted.len() >= 2 {
-                let _ = crate::parallel::map(&unmounted, |&i| {
-                    let _ = self.layers[i].cached_mounted_archive();
-                });
-            }
-        });
         let lower = relative.to_ascii_lowercase();
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
@@ -5607,30 +5419,18 @@ impl ResolvedLayers {
             }
             observed.at(index);
             match &layer.source {
-                LayerSource::Folder(root) => match self.folder_dir_probe(layer, root, relative)? {
-                    FolderProbe::Missing => {}
-                    FolderProbe::HitNoHandle(path) => {
+                LayerSource::Folder(_) => {
+                    self.watch_directory(layer, relative)?;
+                    if let Some((path, file)) = layer.folder_lookup(relative)? {
                         return Ok(Some(RecordedHit {
                             layer: index,
                             path,
-                            folder: None,
+                            folder: Some(file),
                             archive: None,
                             fact: None,
                         }));
                     }
-                    FolderProbe::Fallback => {
-                        self.watch_directory(layer, relative)?;
-                        if let Some((path, file)) = layer.folder_lookup(relative)? {
-                            return Ok(Some(RecordedHit {
-                                layer: index,
-                                path,
-                                folder: Some(file),
-                                archive: None,
-                                fact: None,
-                            }));
-                        }
-                    }
-                },
+                }
                 LayerSource::Archive(_) => {
                     if let Some(opened) = layer.archive_scan_entry(relative, observed)? {
                         return Ok(Some(RecordedHit {
@@ -7223,7 +7023,6 @@ fn gather_selected(
             defines_visible: false,
             aircraft_catalogue_scope: false,
             overlay_reads: Default::default(),
-            archives_warmed: Default::default(),
         };
         let mut order_notes = Vec::new();
         if recorded.is_none() {

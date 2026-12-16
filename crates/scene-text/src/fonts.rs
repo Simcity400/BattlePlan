@@ -590,6 +590,11 @@ impl Fonts {
             return Some(i);
         }
         let (data, index, name) = Catalogue::shared(db, id)?;
+        if let Some(existing) = self.faces.iter().position(|f| f.name == name && f.index == index) {
+            let idx = u16::try_from(existing).ok()?;
+            self.loaded.insert((space, id), idx);
+            return Some(idx);
+        }
         let face = Face::load(data, index, name)?;
         self.faces.push(face);
         let idx = u16::try_from(self.faces.len() - 1).ok()?;
@@ -693,16 +698,14 @@ impl Fonts {
                     if path.is_file() {
                         let before = fast.db.len();
                         if fast.db.load_font_file(&path).is_ok() && fast.db.len() > before {
-                            let new_ids: Vec<fontdb::ID> = fast
+                            let mut new_ids: Vec<(u16, fontdb::ID)> = fast
                                 .db
                                 .faces()
                                 .filter(|f| f.style == fontdb::Style::Normal && !fast.ids.contains(&f.id))
                                 .map(|f| (f.weight.0.abs_diff(400), f.id))
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                                .map(|(_, id)| id)
                                 .collect();
-                            fast.ids.extend(new_ids);
+                            new_ids.sort_by_key(|&(diff, _)| diff);
+                            fast.ids.extend(new_ids.into_iter().map(|(_, id)| id));
                         }
                     }
                 }

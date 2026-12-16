@@ -1527,7 +1527,7 @@ impl Layer for Units {
 
     fn placed(&mut self, view: &View) -> Option<u64> {
         self.place(view);
-        Some(u64::from(self.showing) | (u64::from(self.models.is_some()) << 1))
+        Some(0)
     }
 
     fn views(&mut self, store: &viewer_layer_core::playhead_host::views::Store) -> io::Result<()> {
@@ -1543,13 +1543,6 @@ impl Layer for Units {
             inputs.after("vision");
         }
         self.place(view);
-        if !self.showing {
-            self.columns = None;
-            if self.models.is_some() {
-                inputs.table(TableId::Divisions, false)?;
-            }
-            return Ok(());
-        }
         for table in [TableId::Divisions, TableId::DivisionMovement, TableId::ArmyIconInputs, TableId::DivisionStatus, TableId::LandCombats, TableId::CountryLinks] {
             inputs.table(table, true)?;
         }

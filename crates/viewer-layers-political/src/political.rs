@@ -1404,6 +1404,8 @@ impl Layer for Political {
         if self.not_recorded.is_none() && self.count > 0 && self.classes.is_some() && self.core(mirrors).is_ok() {
             self.frame += 1;
             self.refresh_all(mirrors);
+            self.fill_changed = true;
+            self.void_hours();
         } else {
             self.not_recorded = Some("composing".into());
         }

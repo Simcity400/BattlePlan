@@ -176,7 +176,9 @@ fn with_index<T, R>(
 ) -> R {
     {
         let guard = indexes.read().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, index)) = guard.iter().find(|(held, _)| held == view) {
+        if let Some((held, index)) = guard.first()
+            && held == view
+        {
             return lookup(index);
         }
     }

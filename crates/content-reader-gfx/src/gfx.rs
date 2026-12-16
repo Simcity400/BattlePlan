@@ -402,6 +402,22 @@ fn scan_gfx_clean_plain(bytes: &[u8]) -> Result<(Vec<u8>, Vec<(u32, u32)>), (Vec
 }
 
 fn scan_gfx_file(bytes: &[u8]) -> (Vec<u8>, Vec<(u32, u32)>, bool) {
+    if bytes.contains(&b'@') {
+        let read = sprites::read_sprites_with(bytes, &Default::default());
+        let mut slab = Vec::new();
+        let mut spans = Vec::new();
+        for facts in &read.sprites {
+            if !facts.name.is_empty()
+                && std::str::from_utf8(&facts.name).is_ok()
+                && let (Ok(off), Ok(len)) =
+                    (u32::try_from(slab.len()), u32::try_from(facts.name.len()))
+            {
+                slab.extend_from_slice(&facts.name);
+                spans.push((off, len));
+            }
+        }
+        return (slab, spans, false);
+    }
     match scan_gfx_clean_plain(bytes) {
         Ok((slab, spans)) => (slab, spans, true),
         Err((slab, spans, resume_from)) => {
@@ -1487,13 +1503,13 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     }
     let cached = layers.product("sprite set lazy", 1, &[], |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("lazy_sprite_index/v3");
+        hasher.update_str("lazy_sprite_index/v4");
         hasher.update_fixed(&layers.recorded_cache_digest());
         let key = hasher.finish();
         let cache_path = layers.cache_entry_path_for("gfx", "lazy_sprites", key);
         if let Some(ref path) = cache_path
             && let Some((order, clean_files, data)) =
-                layers.cached_entry_at(path, 3, key, |bytes, at| {
+                layers.cached_entry_at(path, 4, key, |bytes, at| {
                     decode_lazy_index(bytes, at)
                 })
         {
@@ -1676,7 +1692,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             let inner_for_write = Arc::clone(&inner);
             content_reader_layers::disk_cache::write_witnessed_lazy(
                 cache_path,
-                3,
+                4,
                 key,
                 witnesses,
                 move || encode_lazy_index(&inner_for_write),

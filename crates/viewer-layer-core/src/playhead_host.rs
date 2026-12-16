@@ -504,6 +504,7 @@ const COMPOSE_CLASS: viewer_runtime::worker_priority::Class = viewer_runtime::wo
 struct DagReady {
     queue: Vec<usize>,
     remaining: usize,
+    aborted: bool,
 }
 
 struct ComposeBatch {
@@ -511,6 +512,7 @@ struct ComposeBatch {
     done: Vec<Mutex<Option<Box<dyn Layer>>>>,
     shared_vision: std::sync::OnceLock<(usize, crate::vision::Vision)>,
     results: Vec<std::sync::OnceLock<(io::Result<()>, u64, bool)>>,
+    panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
     ancestors: Vec<Vec<usize>>,
     dependents: Vec<Vec<usize>>,
     deps_left: Vec<AtomicUsize>,
@@ -528,6 +530,9 @@ impl ComposeBatch {
             let next = {
                 let mut ready = lock(&self.ready);
                 loop {
+                    if ready.aborted {
+                        break None;
+                    }
                     if let Some(at) = ready.queue.pop() {
                         break Some(at);
                     }
@@ -541,67 +546,86 @@ impl ComposeBatch {
             let mut layer = lock(&self.todo[at]).take().expect("ready layer is still pending");
             let wanted = self.compose[at] && !self.cancel.load(Ordering::Acquire);
             let started = Instant::now();
-            let result = if wanted {
-                if self.ancestors[at].is_empty() {
-                    layer.compose_with(&self.mirrors, &Upstream::from_refs(&[]))
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let result = if wanted {
+                    if self.ancestors[at].is_empty() {
+                        layer.compose_with(&self.mirrors, &Upstream::from_refs(&[]))
+                    } else {
+                        let shared_vision = self.shared_vision.get();
+                        let vision_match = shared_vision.and_then(|(idx, v)| self.ancestors[at].contains(idx).then_some((*idx, v)));
+                        let guards: Vec<_> = self.ancestors[at]
+                            .iter()
+                            .copied()
+                            .filter(|&u| vision_match.is_none_or(|(idx, _)| u != idx))
+                            .map(|u| lock(&self.done[u]))
+                            .collect();
+                        let refs: Vec<&dyn Layer> = guards
+                            .iter()
+                            .map(|guard| guard.as_ref().expect("ancestor finished before dependent").as_ref())
+                            .collect();
+                        layer.compose_with(&self.mirrors, &Upstream::from_refs_with_vision(&refs, vision_match.map(|(_, v)| v)))
+                    }
                 } else {
-                    let shared_vision = self.shared_vision.get();
-                    let vision_match = shared_vision.and_then(|(idx, v)| self.ancestors[at].contains(idx).then_some((*idx, v)));
-                    let guards: Vec<_> = self.ancestors[at]
-                        .iter()
-                        .copied()
-                        .filter(|&u| vision_match.is_none_or(|(idx, _)| u != idx))
-                        .map(|u| lock(&self.done[u]))
-                        .collect();
-                    let refs: Vec<&dyn Layer> = guards
-                        .iter()
-                        .map(|guard| guard.as_ref().expect("ancestor finished before dependent").as_ref())
-                        .collect();
-                    layer.compose_with(&self.mirrors, &Upstream::from_refs_with_vision(&refs, vision_match.map(|(_, v)| v)))
+                    Ok(())
+                };
+                let elapsed = started.elapsed().as_nanos() as u64;
+                if !self.dependents[at].is_empty()
+                    && let Some(vision) = layer.any_mut().and_then(|any| any.downcast_mut::<crate::vision::Vision>())
+                {
+                    let empty = vision.empty_placeholder();
+                    let moved = std::mem::replace(vision, empty);
+                    let _ = self.shared_vision.set((at, moved));
                 }
-            } else {
-                Ok(())
-            };
-            let elapsed = started.elapsed().as_nanos() as u64;
-            if !self.dependents[at].is_empty()
-                && let Some(vision) = layer.any_mut().and_then(|any| any.downcast_mut::<crate::vision::Vision>())
-            {
-                let empty = vision.empty_placeholder();
-                let moved = std::mem::replace(vision, empty);
-                let _ = self.shared_vision.set((at, moved));
-            }
-            *lock(&self.done[at]) = Some(layer);
-            let _ = self.results[at].set((result, elapsed, wanted));
+                (result, elapsed)
+            }));
+            match outcome {
+                Ok((result, elapsed)) => {
+                    *lock(&self.done[at]) = Some(layer);
+                    let _ = self.results[at].set((result, elapsed, wanted));
 
-            let mut unlocked = Vec::new();
-            for &dep in &self.dependents[at] {
-                if self.deps_left[dep].fetch_sub(1, Ordering::AcqRel) == 1 {
-                    unlocked.push(dep);
+                    let mut unlocked = Vec::new();
+                    for &dep in &self.dependents[at] {
+                        if self.deps_left[dep].fetch_sub(1, Ordering::AcqRel) == 1 {
+                            unlocked.push(dep);
+                        }
+                    }
+                    let mut ready = lock(&self.ready);
+                    ready.remaining -= 1;
+                    if !unlocked.is_empty() {
+                        for dep in unlocked {
+                            ready.queue.push(dep);
+                        }
+                        ready.queue.sort_unstable_by_key(|&idx| self.priority[idx]);
+                        self.ready_wake.notify_all();
+                    } else if ready.remaining == 0 {
+                        self.ready_wake.notify_all();
+                    }
                 }
-            }
-            let mut ready = lock(&self.ready);
-            ready.remaining -= 1;
-            if !unlocked.is_empty() {
-                for dep in unlocked {
-                    ready.queue.push(dep);
+                Err(payload) => {
+                    let mut slot = lock(&self.panic);
+                    if slot.is_none() {
+                        *slot = Some(payload);
+                    }
+                    drop(slot);
+                    let mut ready = lock(&self.ready);
+                    ready.aborted = true;
+                    ready.queue.clear();
+                    ready.remaining = 0;
+                    self.ready_wake.notify_all();
+                    break;
                 }
-                ready.queue.sort_unstable_by_key(|&idx| self.priority[idx]);
-                self.ready_wake.notify_all();
-            } else if ready.remaining == 0 {
-                self.ready_wake.notify_all();
             }
         }
     }
 }
 
-struct ComposeJob {
-    batch: Arc<ComposeBatch>,
+struct ComposeDone {
     remaining: Mutex<usize>,
     finished: std::sync::Condvar,
 }
 
 struct ComposePool {
-    pending: Mutex<VecDeque<Arc<ComposeJob>>>,
+    pending: Mutex<VecDeque<(Arc<ComposeBatch>, Arc<ComposeDone>)>>,
     wake: std::sync::Condvar,
     workers: usize,
 }
@@ -632,12 +656,13 @@ impl ComposePool {
                                 }
                                 pending.pop_front()
                             };
-                            if let Some(job) = job {
-                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.batch.drain()));
-                                let mut left = lock(&job.remaining);
+                            if let Some((batch, done)) = job {
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| batch.drain()));
+                                drop(batch);
+                                let mut left = lock(&done.remaining);
                                 *left -= 1;
                                 if *left == 0 {
-                                    job.finished.notify_one();
+                                    done.finished.notify_one();
                                 }
                             }
                         }
@@ -659,22 +684,22 @@ impl ComposePool {
             batch.drain();
             return;
         }
-        let job = Arc::new(ComposeJob {
-            batch: Arc::clone(&batch),
+        let done = Arc::new(ComposeDone {
             remaining: Mutex::new(helpers),
             finished: std::sync::Condvar::new(),
         });
         {
             let mut pending = lock(&self.pending);
             for _ in 0..helpers {
-                pending.push_back(Arc::clone(&job));
+                pending.push_back((Arc::clone(&batch), Arc::clone(&done)));
             }
             self.wake.notify_all();
         }
         batch.drain();
-        let mut left = lock(&job.remaining);
+        drop(batch);
+        let mut left = lock(&done.remaining);
         while *left > 0 {
-            left = job.finished.wait(left).unwrap_or_else(std::sync::PoisonError::into_inner);
+            left = done.finished.wait(left).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 }
@@ -730,11 +755,12 @@ fn compose_away(away: &mut Away) {
         done,
         shared_vision: std::sync::OnceLock::new(),
         results,
+        panic: Mutex::new(None),
         ancestors,
         dependents,
         deps_left,
         priority,
-        ready: Mutex::new(DagReady { queue: initial_ready, remaining: count }),
+        ready: Mutex::new(DagReady { queue: initial_ready, remaining: count, aborted: false }),
         ready_wake: std::sync::Condvar::new(),
         mirrors: Arc::clone(&away.mirrors),
         compose: Arc::from(away.compose.as_slice()),
@@ -742,6 +768,9 @@ fn compose_away(away: &mut Away) {
     });
     ComposePool::global().run(threads, Arc::clone(&batch));
     let batch = Arc::try_unwrap(batch).ok().expect("all compose workers finished");
+    if let Some(payload) = batch.panic.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        std::panic::resume_unwind(payload);
+    }
     let mut layers: Vec<Box<dyn Layer>> = batch
         .done
         .into_iter()

@@ -175,21 +175,8 @@ struct CustomisableKeys {
 }
 
 impl CustomisableKeys {
-    fn from_input(input: &In<'_>, variants_only: bool) -> Self {
+    fn from_input(input: &In<'_>) -> Self {
         let rows = input.rows();
-        if variants_only {
-            let mut counts: HashMap<u64, u32, KeyHash> =
-                HashMap::with_capacity_and_hasher(rows.len() / 4, KeyHash);
-            let mut last_v = u64::MAX;
-            for (_, key) in rows {
-                let v = (key >> 32) as u64;
-                if v != last_v {
-                    last_v = v;
-                    counts.insert(v, 1);
-                }
-            }
-            return Self { keys: HashSet::with_hasher(KeyHash), counts };
-        }
         let mut keys: HashSet<u128, KeyHash> =
             HashSet::with_capacity_and_hasher(rows.len(), KeyHash);
         let mut counts: HashMap<u64, u32, KeyHash> =
@@ -585,7 +572,7 @@ impl EquipmentDesigns {
         let defer_cust = !can_diff && next_customised_err.is_none();
         let (mod_up, speed_index, mut ordered) = std::thread::scope(|s| {
             let t_cust = (!defer_cust && next_customised_err.is_none()).then(|| {
-                s.spawn(|| (CustomisableKeys::from_input(&modules, at.fresh), CustomisableKeys::from_input(&upgrades, at.fresh)))
+                s.spawn(|| (CustomisableKeys::from_input(&modules), CustomisableKeys::from_input(&upgrades)))
             });
             let speed_index = self.speed_index();
             let def_rows = definitions.rows();
@@ -1118,12 +1105,11 @@ impl EquipmentDesigns {
             let ordered_ref = &ordered;
             let modules_ref = &modules;
             let upgrades_ref = &upgrades;
-            let fresh = at.fresh;
             let hour = at.hour;
             let designs_mut = &mut self.designs;
             let ((built_equip, orgs_out), deferred_cust, resolved_designs) = std::thread::scope(|scope| {
                 let cust_handle = defer_cust.then(|| {
-                    scope.spawn(|| (CustomisableKeys::from_input(modules_ref, fresh), CustomisableKeys::from_input(upgrades_ref, fresh)))
+                    scope.spawn(|| (CustomisableKeys::from_input(modules_ref), CustomisableKeys::from_input(upgrades_ref)))
                 });
                 let org_handle = scope.spawn(|| {
                     let mut local_equip: HashMap<u32, TextValue, KeyHash> = HashMap::with_hasher(KeyHash);
@@ -1362,8 +1348,8 @@ impl EquipmentDesigns {
             rows
         } else {
             if defer_cust {
-                self.module_keys = CustomisableKeys::from_input(&modules, at.fresh);
-                self.upgrade_keys = CustomisableKeys::from_input(&upgrades, at.fresh);
+                self.module_keys = CustomisableKeys::from_input(&modules);
+                self.upgrade_keys = CustomisableKeys::from_input(&upgrades);
             }
             let mut rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len());
             for (country_slot, variant, slot_row) in ordered {

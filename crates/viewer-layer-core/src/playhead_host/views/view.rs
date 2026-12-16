@@ -1013,16 +1013,17 @@ fn direct_fast_rows(
         ProvinceRow, Recorded, ResearchTechnologyRow, Retired, ScriptVariableEntry,
         ScriptVariablesRow, VariantDefinitionRow, WeatherDisplay, WeatherProvinceRow, Witnessed,
     };
-    let read_bytes = |col: Resolved<'_>, slot: u32, untold: &mut u64| -> Vec<u8> {
+    let _ = made;
+    let read_bytes = |col: Resolved<'_>, slot: u32| -> Option<Vec<u8>> {
         match col.bits(slot) {
-            Cell::Value(id) => match mirror.string(id as u32) {
-                Some(text) => text.to_vec(),
-                None => {
-                    *untold += 1;
-                    Vec::new()
-                }
-            },
-            _ => Vec::new(),
+            Cell::Value(id) => mirror.string(id as u32).map(<[u8]>::to_vec),
+            Cell::Missing | Cell::Unrecorded => None,
+        }
+    };
+    let read_bits = |col: Resolved<'_>, slot: u32| -> Option<u64> {
+        match col.bits(slot) {
+            Cell::Value(b) => Some(b),
+            Cell::Missing | Cell::Unrecorded => None,
         }
     };
     let read_u32_list = |col: Resolved<'_>, slot: u32| -> Option<Vec<u32>> {
@@ -1037,7 +1038,7 @@ fn direct_fast_rows(
                 }
                 Some(out)
             }
-            Cell::Missing | Cell::Unrecorded => Some(Vec::new()),
+            Cell::Missing | Cell::Unrecorded => None,
         }
     };
     match table {
@@ -1047,22 +1048,17 @@ fn direct_fast_rows(
             for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
                 out.country = (key >> 32) as u32;
                 out.database_index = key as u32 as i32;
-                out.classifier = match col0.bits(slot) {
-                    Cell::Value(bits) => bits as u32,
-                    _ => 0,
-                };
+                out.classifier = read_bits(col0, slot)? as u32;
             }
             Some(TableRows::ResearchTechnologies(rows))
         }
         TableId::LexicalTokens if declared == 1 => {
             let col0 = mirror.resolve(0);
             let mut rows = vec![LexicalTokenRow::default(); order.len()];
-            let mut untold = 0u64;
             for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
                 out.token = key as u32;
-                out.literal = read_bytes(col0, slot, &mut untold);
+                out.literal = read_bytes(col0, slot)?;
             }
-            made.untold += untold;
             Some(TableRows::LexicalTokens(rows))
         }
         TableId::Projects if declared == 0x9 => {
@@ -1072,14 +1068,8 @@ fn direct_fast_rows(
             for (&(key, slot), out) in order.iter().zip(rows.iter_mut()) {
                 out.owner = (key >> 32) as u32;
                 out.local_id = key as u32;
-                out.definition_id = match col0.bits(slot) {
-                    Cell::Value(bits) => bits as u32,
-                    _ => 0,
-                };
-                out.completed = match col3.bits(slot) {
-                    Cell::Value(bits) => bits as u8,
-                    _ => 0,
-                };
+                out.definition_id = read_bits(col0, slot)? as u32;
+                out.completed = read_bits(col3, slot)? as u8;
             }
             Some(TableRows::Projects(rows))
         }
@@ -1129,7 +1119,7 @@ fn direct_fast_rows(
             }
         }
         TableId::Characters => {
-            let decode_slice = |slice: &[(u128, u32)]| -> (Vec<CharacterRow>, u64) {
+            let decode_slice = |slice: &[(u128, u32)]| -> Option<Vec<CharacterRow>> {
                 let c0 = mirror.resolve(0);
                 let c1 = mirror.resolve(1);
                 let c2 = mirror.resolve(2);
@@ -1143,45 +1133,41 @@ fn direct_fast_rows(
                 let c10 = mirror.resolve(10);
                 let c11 = mirror.resolve(11);
                 let mut rows = Vec::with_capacity(slice.len());
-                let mut untold = 0u64;
                 for &(key, slot) in slice {
                     let mut row = CharacterRow { id: key as u32, ..Default::default() };
-                    if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.country = b as u32; }
-                    if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.name_token_id = b as u32 as i32; }
-                    if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.roster = b as u8; }
-                    if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.ordinal = b as u32; }
-                    if declared & (1 << 4) != 0 { row.name = read_bytes(c4, slot, &mut untold); }
-                    if declared & (1 << 5) != 0 { row.token = read_bytes(c5, slot, &mut untold); }
-                    if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.template_present = b as u8; }
-                    if declared & (1 << 7) != 0 && let Cell::Value(b) = c7.bits(slot) { row.template_tag = b as u32; }
-                    if declared & (1 << 8) != 0 { row.template_file = read_bytes(c8, slot, &mut untold); }
-                    if declared & (1 << 9) != 0 && let Cell::Value(b) = c9.bits(slot) { row.template_line = b as u32 as i32; }
-                    if declared & (1 << 10) != 0 && let Cell::Value(b) = c10.bits(slot) { row.template_generated = b as u8; }
-                    if declared & (1 << 11) != 0 && let Cell::Value(b) = c11.bits(slot) { row.gender = b as u32; }
+                    if declared & (1 << 0) != 0 { row.country = read_bits(c0, slot)? as u32; }
+                    if declared & (1 << 1) != 0 { row.name_token_id = read_bits(c1, slot)? as u32 as i32; }
+                    if declared & (1 << 2) != 0 { row.roster = read_bits(c2, slot)? as u8; }
+                    if declared & (1 << 3) != 0 { row.ordinal = read_bits(c3, slot)? as u32; }
+                    if declared & (1 << 4) != 0 { row.name = read_bytes(c4, slot)?; }
+                    if declared & (1 << 5) != 0 { row.token = read_bytes(c5, slot)?; }
+                    if declared & (1 << 6) != 0 { row.template_present = read_bits(c6, slot)? as u8; }
+                    if declared & (1 << 7) != 0 { row.template_tag = read_bits(c7, slot)? as u32; }
+                    if declared & (1 << 8) != 0 { row.template_file = read_bytes(c8, slot)?; }
+                    if declared & (1 << 9) != 0 { row.template_line = read_bits(c9, slot)? as u32 as i32; }
+                    if declared & (1 << 10) != 0 { row.template_generated = read_bits(c10, slot)? as u8; }
+                    if declared & (1 << 11) != 0 { row.gender = read_bits(c11, slot)? as u32; }
                     rows.push(row);
                 }
-                (rows, untold)
+                Some(rows)
             };
             if !in_parallel_views() && order.len() >= 4_096 && viewer_runtime::parallel::usable_processors() > 1 {
                 let workers = viewer_runtime::parallel::usable_processors().min(4);
                 let chunk_size = order.len().div_ceil(workers);
                 let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
-                let parts: Vec<(Vec<CharacterRow>, u64)> =
+                let parts: Vec<Option<Vec<CharacterRow>>> =
                     viewer_runtime::parallel::map(&chunks, |s| decode_slice(s));
                 let mut rows = Vec::with_capacity(order.len());
-                for (part, u) in parts {
-                    made.untold += u;
-                    rows.extend(part);
+                for part in parts {
+                    rows.extend(part?);
                 }
                 Some(TableRows::Characters(rows))
             } else {
-                let (rows, u) = decode_slice(order);
-                made.untold += u;
-                Some(TableRows::Characters(rows))
+                Some(TableRows::Characters(decode_slice(order)?))
             }
         }
         TableId::VariantDefinitions if declared & (1 << 15) == 0 => {
-            let decode_slice = |slice: &[(u128, u32)]| -> (Vec<VariantDefinitionRow>, u64) {
+            let decode_slice = |slice: &[(u128, u32)]| -> Option<Vec<VariantDefinitionRow>> {
                 let c0 = mirror.resolve(0);
                 let c1 = mirror.resolve(1);
                 let c2 = mirror.resolve(2);
@@ -1198,23 +1184,22 @@ fn direct_fast_rows(
                 let c13 = mirror.resolve(13);
                 let c14 = mirror.resolve(14);
                 let mut rows = Vec::with_capacity(slice.len());
-                let mut untold = 0u64;
                 for &(key, slot) in slice {
                     let mut row = VariantDefinitionRow { id: key as u64, ..Default::default() };
-                    if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.equipment_token = b as u32; }
-                    if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.creator_link = b as u32; }
-                    if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.origin_link = b as u32; }
-                    if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.append_variant_name = b as u8; }
-                    if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.obsolete = b as u8; }
-                    if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.classifier_flags = b; }
-                    if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.mission_mask = b as u32; }
-                    if declared & (1 << 7) != 0 { row.display_name = read_bytes(c7, slot, &mut untold); }
-                    if declared & (1 << 8) != 0 { row.variant_name = read_bytes(c8, slot, &mut untold); }
-                    if declared & (1 << 9) != 0 { row.explicit_entity = read_bytes(c9, slot, &mut untold); }
-                    if declared & (1 << 10) != 0 && let Cell::Value(b) = c10.bits(slot) { row.archetype_token = b as u32; }
-                    if declared & (1 << 11) != 0 && let Cell::Value(b) = c11.bits(slot) { row.icon_active = b as u8; }
-                    if declared & (1 << 12) != 0 && let Cell::Value(b) = c12.bits(slot) { row.icon_kind = b as u32; }
-                    if declared & (1 << 13) != 0 { row.icon = read_bytes(c13, slot, &mut untold); }
+                    if declared & (1 << 0) != 0 { row.equipment_token = read_bits(c0, slot)? as u32; }
+                    if declared & (1 << 1) != 0 { row.creator_link = read_bits(c1, slot)? as u32; }
+                    if declared & (1 << 2) != 0 { row.origin_link = read_bits(c2, slot)? as u32; }
+                    if declared & (1 << 3) != 0 { row.append_variant_name = read_bits(c3, slot)? as u8; }
+                    if declared & (1 << 4) != 0 { row.obsolete = read_bits(c4, slot)? as u8; }
+                    if declared & (1 << 5) != 0 { row.classifier_flags = read_bits(c5, slot)?; }
+                    if declared & (1 << 6) != 0 { row.mission_mask = read_bits(c6, slot)? as u32; }
+                    if declared & (1 << 7) != 0 { row.display_name = read_bytes(c7, slot)?; }
+                    if declared & (1 << 8) != 0 { row.variant_name = read_bytes(c8, slot)?; }
+                    if declared & (1 << 9) != 0 { row.explicit_entity = read_bytes(c9, slot)?; }
+                    if declared & (1 << 10) != 0 { row.archetype_token = read_bits(c10, slot)? as u32; }
+                    if declared & (1 << 11) != 0 { row.icon_active = read_bits(c11, slot)? as u8; }
+                    if declared & (1 << 12) != 0 { row.icon_kind = read_bits(c12, slot)? as u32; }
+                    if declared & (1 << 13) != 0 { row.icon = read_bytes(c13, slot)?; }
                     if declared & (1 << 14) != 0 {
                         row.version = match c14.bits(slot) {
                             Cell::Value(b) => Recorded::Value(b as u8),
@@ -1223,24 +1208,21 @@ fn direct_fast_rows(
                     }
                     rows.push(row);
                 }
-                (rows, untold)
+                Some(rows)
             };
             if !in_parallel_views() && order.len() >= 4_096 && viewer_runtime::parallel::usable_processors() > 1 {
                 let workers = viewer_runtime::parallel::usable_processors().min(6);
                 let chunk_size = order.len().div_ceil(workers);
                 let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
-                let parts: Vec<(Vec<VariantDefinitionRow>, u64)> =
+                let parts: Vec<Option<Vec<VariantDefinitionRow>>> =
                     viewer_runtime::parallel::map(&chunks, |s| decode_slice(s));
                 let mut rows = Vec::with_capacity(order.len());
-                for (part, u) in parts {
-                    made.untold += u;
-                    rows.extend(part);
+                for part in parts {
+                    rows.extend(part?);
                 }
                 Some(TableRows::VariantDefinitions(rows))
             } else {
-                let (rows, u) = decode_slice(order);
-                made.untold += u;
-                Some(TableRows::VariantDefinitions(rows))
+                Some(TableRows::VariantDefinitions(decode_slice(order)?))
             }
         }
         TableId::ProvinceBuildings | TableId::StateBuildings => {
@@ -1258,13 +1240,13 @@ fn direct_fast_rows(
                     building_type: key as u32,
                     ..Default::default()
                 };
-                if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.ordinal = b as u32; }
-                if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.status_flags = b as u32; }
-                if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.country = b as u32; }
-                if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.level = b as i16; }
-                if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.healthy_level = b as i16; }
-                if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.partial_health = b as i64; }
-                if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.active = b != 0; }
+                if declared & (1 << 0) != 0 { row.ordinal = read_bits(c0, slot)? as u32; }
+                if declared & (1 << 1) != 0 { row.status_flags = read_bits(c1, slot)? as u32; }
+                if declared & (1 << 2) != 0 { row.country = read_bits(c2, slot)? as u32; }
+                if declared & (1 << 3) != 0 { row.level = read_bits(c3, slot)? as i16; }
+                if declared & (1 << 4) != 0 { row.healthy_level = read_bits(c4, slot)? as i16; }
+                if declared & (1 << 5) != 0 { row.partial_health = read_bits(c5, slot)? as i64; }
+                if declared & (1 << 6) != 0 { row.active = read_bits(c6, slot)? != 0; }
                 rows.push(row);
             }
             Some(if table == TableId::ProvinceBuildings {
@@ -1284,24 +1266,22 @@ fn direct_fast_rows(
             let c7 = mirror.resolve(7);
             let c8 = mirror.resolve(8);
             let mut rows = Vec::with_capacity(order.len());
-            let mut untold = 0u64;
             for &(key, slot) in order {
                 let mut row = ModifierDefinitionRow { index: key as u32, ..Default::default() };
-                if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.token = b as u32; }
-                if declared & (1 << 1) != 0 { row.name_key = read_bytes(c1, slot, &mut untold); }
-                if declared & (1 << 2) != 0 { row.postfix_key = read_bytes(c2, slot, &mut untold); }
-                if declared & (1 << 3) != 0 { row.argument = read_bytes(c3, slot, &mut untold); }
-                if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.flags = b as u32; }
-                if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.category_mask = b as u32; }
-                if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.feature_selector = b as u32; }
-                if declared & (1 << 7) != 0 && let Cell::Value(b) = c7.bits(slot) { row.precision = b as i32; }
-                if declared & (1 << 8) != 0 && let Cell::Value(b) = c8.bits(slot) { row.eligibility = b as u8; }
+                if declared & (1 << 0) != 0 { row.token = read_bits(c0, slot)? as u32; }
+                if declared & (1 << 1) != 0 { row.name_key = read_bytes(c1, slot)?; }
+                if declared & (1 << 2) != 0 { row.postfix_key = read_bytes(c2, slot)?; }
+                if declared & (1 << 3) != 0 { row.argument = read_bytes(c3, slot)?; }
+                if declared & (1 << 4) != 0 { row.flags = read_bits(c4, slot)? as u32; }
+                if declared & (1 << 5) != 0 { row.category_mask = read_bits(c5, slot)? as u32; }
+                if declared & (1 << 6) != 0 { row.feature_selector = read_bits(c6, slot)? as u32; }
+                if declared & (1 << 7) != 0 { row.precision = read_bits(c7, slot)? as i32; }
+                if declared & (1 << 8) != 0 { row.eligibility = read_bits(c8, slot)? as u8; }
                 if row.eligibility > 1 {
                     return None;
                 }
                 rows.push(row);
             }
-            made.untold += untold;
             Some(TableRows::ModifierDefinitions(rows))
         }
         TableId::Provinces if declared >> 13 == 0 => {
@@ -1322,13 +1302,13 @@ fn direct_fast_rows(
             let mut rows = Vec::with_capacity(order.len());
             for &(key, slot) in order {
                 let mut row = ProvinceRow { id: key as u32, ..Default::default() };
-                if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.state = b as u32; }
-                if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.owner = b as u32; }
-                if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.controller = b as u32; }
-                if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.victory_points = b as u32 as i32; }
-                if declared & (1 << 4) != 0 && let Cell::Value(b) = c4.bits(slot) { row.fort_positive = b as u8; }
-                if declared & (1 << 5) != 0 && let Cell::Value(b) = c5.bits(slot) { row.move_gate = b as u8; }
-                if declared & (1 << 6) != 0 && let Cell::Value(b) = c6.bits(slot) { row.port_sea = b as u32 as i32; }
+                if declared & (1 << 0) != 0 { row.state = read_bits(c0, slot)? as u32; }
+                if declared & (1 << 1) != 0 { row.owner = read_bits(c1, slot)? as u32; }
+                if declared & (1 << 2) != 0 { row.controller = read_bits(c2, slot)? as u32; }
+                if declared & (1 << 3) != 0 { row.victory_points = read_bits(c3, slot)? as u32 as i32; }
+                if declared & (1 << 4) != 0 { row.fort_positive = read_bits(c4, slot)? as u8; }
+                if declared & (1 << 5) != 0 { row.move_gate = read_bits(c5, slot)? as u8; }
+                if declared & (1 << 6) != 0 { row.port_sea = read_bits(c6, slot)? as u32 as i32; }
                 if declared & (1 << 7) != 0 {
                     row.attack = match c7.list(slot) {
                         Cell::Value(bytes) => {
@@ -1440,10 +1420,10 @@ fn direct_fast_rows(
                 let mut rows = Vec::with_capacity(slice.len());
                 for &(key, slot) in slice {
                     let mut row = WeatherProvinceRow { id: key as u32, ..Default::default() };
-                    if declared & (1 << 0) != 0 && let Cell::Value(b) = c0.bits(slot) { row.snow = b as i64; }
-                    if declared & (1 << 1) != 0 && let Cell::Value(b) = c1.bits(slot) { row.permanent_snow = b as i64; }
-                    if declared & (1 << 2) != 0 && let Cell::Value(b) = c2.bits(slot) { row.display_snow = b as u8; }
-                    if declared & (1 << 3) != 0 && let Cell::Value(b) = c3.bits(slot) { row.display_mud = b as u8; }
+                    if declared & (1 << 0) != 0 { row.snow = read_bits(c0, slot)? as i64; }
+                    if declared & (1 << 1) != 0 { row.permanent_snow = read_bits(c1, slot)? as i64; }
+                    if declared & (1 << 2) != 0 { row.display_snow = read_bits(c2, slot)? as u8; }
+                    if declared & (1 << 3) != 0 { row.display_mud = read_bits(c3, slot)? as u8; }
                     if declared & (1 << 4) != 0 {
                         row.temperature.temperature = match c4.bits(slot) {
                             Cell::Value(b) => Recorded::Value(b as i64),

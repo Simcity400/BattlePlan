@@ -311,7 +311,7 @@ fn feed_entry_fast(
     Ok(Some(FeedEntry::from_parts(source, kind, hour, actor, target, dispatch)))
 }
 
-fn coalesced_pieces(births: &[(Stretch, Range<u64>)], wanted: &BTreeMap<usize, (u64, bool)>) -> Vec<Piece> {
+fn coalesced_pieces(births: &[(Stretch, Range<u64>)], wanted: &BTreeMap<usize, u64>) -> Vec<Piece> {
     const GAP: usize = 64;
     let mut ranges: Vec<(u64, u64)> = Vec::new();
     for &source in wanted.keys() {
@@ -460,25 +460,16 @@ pub fn feed_page(
     let rows = if page_reusable && let Some(cursor) = prev_match && cursor.page.ask == *ask {
         cursor.page.rows.clone()
     } else {
-        let is_recipient = |_event_hour: i32, _slot: u64| -> bool { true };
-        let mut wanted: BTreeMap<usize, (u64, bool)> = BTreeMap::new();
-        for (position, source, full) in index.page_plan(ask.offset, ask.limit, is_recipient) {
-            wanted
-                .entry(source)
-                .and_modify(|e| e.1 |= full)
-                .or_insert((position, full));
+        let mut wanted: BTreeMap<usize, u64> = BTreeMap::new();
+        for (position, source) in index.page(ask.offset, ask.limit) {
+            wanted.entry(source).or_insert(position);
         }
         let mut raw_full: Vec<(u64, RunId, recording::LogRow, Vec<Cell<'static>>)> = Vec::new();
-        let mut raw_shallow: Vec<(u64, RunId, recording::LogRow, Vec<Cell<'static>>)> = Vec::new();
         if !wanted.is_empty() {
             let scan_pieces = coalesced_pieces(&births, &wanted);
             read.scan(scan_pieces, |source, run, row, cells| {
-                if let Some(&(position, full)) = wanted.get(&source) {
-                    if full {
-                        raw_full.push((position, run, *row, cells.to_vec()));
-                    } else {
-                        raw_shallow.push((position, run, *row, cells.to_vec()));
-                    }
+                if let Some(&position) = wanted.get(&source) {
+                    raw_full.push((position, run, *row, cells.to_vec()));
                 }
                 Ok(())
             })?;
@@ -486,50 +477,10 @@ pub fn feed_page(
         if generation.load() != gen_start {
             return Err(Refusal::Cancelled);
         }
-        let shallow_found: Vec<(u64, RunId, u64, Occurrence)> = if raw_shallow.len() > 64 {
-            let chunk_size = raw_shallow.len().div_ceil(8).max(32);
-            let mut chunks = Vec::with_capacity(raw_shallow.len().div_ceil(chunk_size));
-            let mut rest = raw_shallow;
-            while !rest.is_empty() {
-                let take = rest.len().min(chunk_size);
-                let tail = rest.split_off(take);
-                chunks.push(rest);
-                rest = tail;
-            }
-            let parts = reader.spread(chunks, |chunk| {
-                chunk
-                    .into_iter()
-                    .map(|(position, run, row, cells)| {
-                        if generation.load() != gen_start {
-                            return Err(Refusal::Cancelled);
-                        }
-                        form.occurrence(&row, &cells, hour, false).map(|occ| (position, run, row.row, occ))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            });
-            let mut out = Vec::new();
-            for part in parts {
-                out.extend(part?);
-            }
-            out
-        } else {
-            raw_shallow
-                .into_iter()
-                .map(|(position, run, row, cells)| {
-                    if generation.load() != gen_start {
-                        return Err(Refusal::Cancelled);
-                    }
-                    form.occurrence(&row, &cells, hour, false).map(|occ| (position, run, row.row, occ))
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        if generation.load() != gen_start {
-            return Err(Refusal::Cancelled);
-        }
         if raw_full.len() > 4 {
             raw_full.sort_unstable_by_key(|(_, _, row, _)| row.born);
         }
-        let mut full_found: Vec<(u64, RunId, u64, Occurrence)> = if raw_full.len() > 4 {
+        let mut found: Vec<(u64, RunId, u64, Occurrence)> = if raw_full.len() > 4 {
             let chunk_size = raw_full.len().div_ceil(8).max(2);
             let mut chunks = Vec::with_capacity(raw_full.len().div_ceil(chunk_size));
             let mut rest = raw_full;
@@ -566,11 +517,9 @@ pub fn feed_page(
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
-        if !full_found.is_empty() {
-            children(reader, line, generation, form, hour, &mut full_found)?;
+        if !found.is_empty() {
+            children(reader, line, generation, form, hour, &mut found)?;
         }
-        let mut found = full_found;
-        found.extend(shallow_found);
         found.sort_by_key(|(position, ..)| *position);
         found.into_iter().rev().map(|(position, _, _, occurrence)| Row { position, occurrence }).collect()
     };

@@ -199,8 +199,6 @@ impl FeedEntry {
 }
 
 struct IndexGroup {
-    kind: &'static str,
-    hour: i32,
     rows: std::ops::Range<u32>,
     windows: std::ops::Range<u32>,
 }
@@ -483,7 +481,7 @@ fn build_groups(entries: &[FeedEntry], enabled: &[&str]) -> (Vec<IndexGroup>, Ve
             }
             let w_end = windows_arena.len() as u32;
 
-            visible.push(IndexGroup { kind: group.kind, hour, rows: r_start..r_end, windows: w_start..w_end });
+            visible.push(IndexGroup { rows: r_start..r_end, windows: w_start..w_end });
         }
 
         pos = end;
@@ -535,71 +533,6 @@ impl FeedIndex {
             let g_wins = &self.windows_arena[group.windows.start as usize..group.windows.end as usize];
             rows.extend(g_rows.iter().map(|&row| (at, row)));
             rows.extend(g_wins.iter().filter(|&&row| windows.insert(row)).map(|&row| (at, row)));
-        }
-        rows
-    }
-
-    pub fn page_plan(&self, offset: u64, limit: u32, is_recipient: impl Fn(i32, u64) -> bool) -> Vec<(u64, usize, bool)> {
-        let end = self.total().saturating_sub(offset) as usize;
-        let start = end.saturating_sub(limit as usize);
-        let slice = self.entries_slice();
-        let sorted = slice.is_sorted_by_key(|e| e.source);
-        let by_source: Option<HashMap<usize, Option<u64>>> = (!sorted).then(|| slice.iter().map(|e| (e.source, e.actor)).collect());
-        let actor_of = |source: usize| -> Option<u64> {
-            if let Some(map) = &by_source {
-                map.get(&source).copied().flatten()
-            } else {
-                slice.binary_search_by_key(&source, |e| e.source).ok().and_then(|i| slice[i].actor)
-            }
-        };
-        let mut rows = Vec::new();
-        let mut windows: HashMap<usize, usize> = HashMap::new();
-        for (position, group) in self.visible[start..end].iter().enumerate() {
-            let at = (start + position) as u64;
-            let g_rows = &self.rows_arena[group.rows.start as usize..group.rows.end as usize];
-            let g_wins = &self.windows_arena[group.windows.start as usize..group.windows.end as usize];
-            if group.kind == NEWS_EVENT {
-                let first_source = g_rows.first().copied();
-                let mut content_actors: Vec<Option<u64>> = Vec::with_capacity(2);
-                let mut recipient_found = false;
-                for &row in g_rows {
-                    let actor = actor_of(row);
-                    let is_first = Some(row) == first_source;
-                    let is_chosen = !recipient_found && actor.is_some_and(|slot| is_recipient(group.hour, slot));
-                    if is_chosen {
-                        recipient_found = true;
-                    }
-                    let full = is_first || is_chosen;
-                    if full && !content_actors.contains(&actor) {
-                        content_actors.push(actor);
-                    }
-                    rows.push((at, row, full));
-                }
-                for &win in g_wins {
-                    let actor = actor_of(win);
-                    if !content_actors.contains(&actor) {
-                        continue;
-                    }
-                    if let Some(&idx) = windows.get(&win) {
-                        rows[idx].2 = true;
-                    } else {
-                        windows.insert(win, rows.len());
-                        rows.push((at, win, true));
-                    }
-                }
-            } else {
-                for &row in g_rows {
-                    rows.push((at, row, true));
-                }
-                for &win in g_wins {
-                    if let Some(&idx) = windows.get(&win) {
-                        rows[idx].2 = true;
-                    } else {
-                        windows.insert(win, rows.len());
-                        rows.push((at, win, true));
-                    }
-                }
-            }
         }
         rows
     }

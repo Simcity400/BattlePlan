@@ -2751,7 +2751,7 @@ fn resolve_one_row(
                         };
                         filled.fill_pure_cached(naming, key.as_str(), slice, held, ctx.hour, ctx.facts, shared);
                     }
-                    return Ok(Some(!pure));
+                    return Ok(Some(false));
                 }
                 RawCacheMode::ProductionLines => {
                     let (cells_arc, is_scripted) = match native_production::lines::resolve_line(ctx.facts, &decoded, ctx.hour) {

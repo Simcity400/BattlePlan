@@ -200,7 +200,7 @@ pub struct Columns {
     pub touched: Result<Touched, Whole>,
     pub bound: usize,
     pub whole_read: bool,
-    pub spares: Vec<(SharedView, Vec<(u128, u64)>)>,
+    pub spares: Vec<(SharedView, Option<Vec<(u128, u64)>>)>,
     pub lex_ids: Vec<(usize, usize, Vec<u32>)>,
     pub pending_lex: Option<(usize, Vec<u32>)>,
     pub costs: Costs,
@@ -386,7 +386,7 @@ impl Columns {
                 if !self.spares.is_empty() {
                     self.spares.clear();
                 }
-                self.spares.push((prev, Vec::new()));
+                self.spares.push((prev, None));
             }
             let (mut rows, how) = match candidate.and_then(|held| held.try_unwrap().ok()) {
                 Some(TableView::Complete(replay_data::rows::TableRows::ResearchTechnologies(rows))) => (rows, Make::InPlace),
@@ -424,7 +424,7 @@ impl Columns {
                 if self.spares.len() >= FRAMES_KEPT + 2 {
                     self.spares.remove(0);
                 }
-                self.spares.push((prev, Vec::new()));
+                self.spares.push((prev, None));
             }
             if let Some(held) = candidate {
                 let old_ptr = (&raw const *held) as usize;
@@ -468,8 +468,12 @@ impl Columns {
         let mut made = view::Made::default();
         let mut spares = std::mem::take(&mut self.spares);
         let mut chosen: Option<(usize, f64)> = None;
-        let mut kept_spares: Vec<(SharedView, Vec<(u128, u64)>)> = Vec::with_capacity(spares.len());
+        let mut kept_spares: Vec<(SharedView, Option<Vec<(u128, u64)>>)> = Vec::with_capacity(spares.len());
         for (spare, since) in spares.drain(..) {
+            let Some(since) = since else {
+                kept_spares.push((spare, None));
+                continue;
+            };
             let anew = touched::merge(since.into_iter().chain(touched.iter().copied()).collect());
             let on_spare = self.costs.patching(anew.len(), 0);
             if on_spare >= rows as f64 {
@@ -478,10 +482,11 @@ impl Columns {
             if !spare.is_shared() && on_spare < on_newest && chosen.is_none_or(|(_, best)| on_spare < best) {
                 chosen = Some((kept_spares.len(), on_spare));
             }
-            kept_spares.push((spare, anew));
+            kept_spares.push((spare, Some(anew)));
         }
         if let Some((at, _)) = chosen {
             let (spare, anew) = kept_spares.remove(at);
+            let anew = anew.expect("incremental spare carries change history");
             self.spares = kept_spares;
             let started = Instant::now();
             let patched = spare.try_unwrap().map_err(|_| io::Error::other(format!("{table:?}'s spare is held"))).and_then(|held| self.patch(table, columns, held, &anew, from, &mut made));
@@ -534,7 +539,7 @@ impl Columns {
             if self.spares.len() >= FRAMES_KEPT {
                 self.spares.remove(0);
             }
-            self.spares.push((view, since.to_vec()));
+            self.spares.push((view, Some(since.to_vec())));
         }
     }
 }
@@ -1374,7 +1379,22 @@ impl Store {
         #[cfg(not(test))]
         let has_chosen = false;
         if !has_chosen && self.last_posted == Some((sig, true)) && lock(&self.shared.asked).is_empty() {
-            return;
+            let readers = lock(&self.shared.readers);
+            let kept = reading(&self.shared);
+            let all_current = readers.iter().all(|r| {
+                !r.open
+                    || (r.stands() == Some((hour, epoch))
+                        && r.frame().is_some_and(|frame| frame.branch == branch)
+                        && r.keyed.is_empty()
+                        && r.tables.iter().all(|&(t, c)| {
+                            t == SCRIPT_VALUES.index()
+                                || !matches!(self.shared.written[t], playhead::pages::TableWritten::Written)
+                                || kept[t].as_ref().is_some_and(|k| !k.stale(c))
+                        }))
+            });
+            if all_current {
+                return;
+            }
         }
         self.settled();
         {

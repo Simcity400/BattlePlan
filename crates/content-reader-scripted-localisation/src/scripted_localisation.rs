@@ -450,6 +450,7 @@ enum OnDemandFile {
         entries: HashMap<Vec<u8>, Arc<Entry>>,
         unknown: Option<String>,
     },
+    Unreadable(String),
 }
 
 impl OnDemandFile {
@@ -457,6 +458,7 @@ impl OnDemandFile {
         match self {
             Self::Lazy(spans) => spans.contains_key(name),
             Self::Eager { entries, .. } => entries.contains_key(name),
+            Self::Unreadable(_) => false,
         }
     }
 
@@ -464,7 +466,12 @@ impl OnDemandFile {
         match self {
             Self::Lazy(_) => None,
             Self::Eager { unknown, .. } => unknown.as_deref(),
+            Self::Unreadable(reason) => Some(reason.as_str()),
         }
+    }
+
+    fn unreadable(&self) -> bool {
+        matches!(self, Self::Unreadable(_))
     }
 }
 
@@ -687,8 +694,18 @@ impl OnDemand {
         let (bytes, witnesses) = match prefetched {
             Some(pair) => pair,
             None => {
-                let (bytes_opt, witnesses) = self.layers.witnessed(|layers| path.read(layers).ok());
-                (bytes_opt?, witnesses)
+                let (bytes_res, witnesses) = self.layers.witnessed(|layers| path.read(layers));
+                match bytes_res {
+                    Ok(bytes) => (bytes, witnesses),
+                    Err(err) => {
+                        let built = Arc::new(OnDemandFile::Unreadable(format!("{path_str}: {err}")));
+                        let mut guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Some(slot) = guard.get_mut(index) {
+                            return Some(Arc::clone(slot.get_or_insert_with(|| Arc::clone(&built))));
+                        }
+                        return Some(built);
+                    }
+                }
             }
         };
         let indexed = if let Some(fast) = index_file_parallel_opt(&bytes, self.tables.clone(), || self.trigger_names()) {
@@ -800,6 +817,7 @@ impl OnDemand {
                     content_reader_layers::content::Bytes,
                     content_reader_layers::disk_cache::Witnesses,
                 ),
+                Unreadable(String),
             }
             let mut floor = 0usize;
             let mut scan_hi = idx + 1;
@@ -855,13 +873,19 @@ impl OnDemand {
                                 let Some(path) = self.paths.get(i) else {
                                     return (offset, false, None);
                                 };
-                                let (bytes_opt, witnesses) =
-                                    self.layers.witnessed(|layers| path.read(layers).ok());
-                                let Some(bytes) = bytes_opt else {
-                                    return (offset, false, None);
-                                };
-                                let hit = contains_bytes(&bytes, name);
-                                (offset, hit, Some(ScannedEntry::NeedsNames(bytes, witnesses)))
+                                let (bytes_res, witnesses) =
+                                    self.layers.witnessed(|layers| path.read(layers));
+                                match bytes_res {
+                                    Ok(bytes) => {
+                                        let hit = contains_bytes(&bytes, name);
+                                        (offset, hit, Some(ScannedEntry::NeedsNames(bytes, witnesses)))
+                                    }
+                                    Err(err) => (
+                                        offset,
+                                        true,
+                                        Some(ScannedEntry::Unreadable(format!("{path}: {err}"))),
+                                    ),
+                                }
                             });
                         for (offset, hit, pre) in fallback {
                             results[offset] = (hit, pre);
@@ -951,6 +975,9 @@ impl OnDemand {
                     Some(ScannedEntry::NeedsNames(bytes, witnesses)) => {
                         to_index.push((i, Some((bytes, witnesses))));
                     }
+                    Some(ScannedEntry::Unreadable(reason)) => {
+                        ready_indexed.push((i, Arc::new(OnDemandFile::Unreadable(reason))));
+                    }
                     None => {
                         to_index.push((i, None));
                     }
@@ -970,6 +997,7 @@ impl OnDemand {
                     let _ = self.index_at_with_prefetched(*i, pre.clone(), false);
                 });
             }
+            let mut blocked = false;
             for i in (floor..=idx).rev() {
                 let Some(file) = self.index_at(i) else {
                     continue;
@@ -977,12 +1005,16 @@ impl OnDemand {
                 if let Some(u) = file.unknown() {
                     unknowns_rev.push(u.to_owned());
                 }
+                if file.unreadable() {
+                    blocked = true;
+                    break;
+                }
                 if file.contains(name) {
                     defined = Some(i);
                     break;
                 }
             }
-            if defined.is_some() {
+            if defined.is_some() || blocked {
                 break;
             }
             cursor = floor;
@@ -1001,6 +1033,7 @@ impl OnDemand {
         let index = defined?;
         let file = self.index_at(index)?;
         match &*file {
+            OnDemandFile::Unreadable(_) => None,
             OnDemandFile::Eager { entries, .. } => entries.get(name).cloned(),
             OnDemandFile::Lazy(spans) => {
                 let &(start, end) = spans.get(name)?;

@@ -183,9 +183,6 @@ struct WatchState {
     ready: bool,
 }
 
-pub(super) type FolderDirEntries =
-    Option<Arc<std::collections::HashMap<Vec<u8>, (Vec<u8>, bool)>>>;
-
 pub(super) struct Graph {
     state: Arc<Mutex<State>>,
     pub(super) product_selection: Arc<Mutex<()>>,
@@ -199,8 +196,6 @@ pub(super) struct Graph {
     scoped: Arc<AtomicBool>,
     pub stale: Arc<AtomicBool>,
     pub snapshots: Arc<Mutex<BTreeMap<std::path::PathBuf, super::generation::Snapshot>>>,
-    pub(super) folder_dirs:
-        Arc<std::sync::RwLock<std::collections::HashMap<std::path::PathBuf, FolderDirEntries>>>,
     users: Arc<Mutex<usize>>,
 }
 
@@ -219,7 +214,6 @@ impl Default for Graph {
             scoped: Arc::clone(&current.scoped),
             stale: Arc::clone(&current.stale),
             snapshots: Arc::clone(&current.snapshots),
-            folder_dirs: Arc::clone(&current.folder_dirs),
             users: Arc::clone(&current.users),
         })
     }
@@ -275,7 +269,6 @@ impl Graph {
             scoped: Arc::new(AtomicBool::new(false)),
             stale: Arc::new(AtomicBool::new(false)),
             snapshots: Arc::default(),
-            folder_dirs: Arc::default(),
             users: Arc::default(),
         }
     }
@@ -436,10 +429,6 @@ impl Graph {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
-        self.folder_dirs
-            .write()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
         let entries: Vec<_> = self
             .state
             .lock()
@@ -468,10 +457,6 @@ impl Graph {
         self.loading.store(false, Ordering::Release);
         self.snapshots
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
-        self.folder_dirs
-            .write()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
         let entries: Vec<_> = self

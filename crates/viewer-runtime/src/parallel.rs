@@ -47,7 +47,11 @@ where
     let len = slice.len();
     let chunk_len = chunk_len.max(1);
     if len <= chunk_len || usable_processors() <= 1 {
-        return vec![work(0, slice)];
+        return slice
+            .chunks_mut(chunk_len)
+            .enumerate()
+            .map(|(chunk_idx, sub)| work(chunk_idx * chunk_len, sub))
+            .collect();
     }
     let context = job_priority::context();
     slice
@@ -71,7 +75,12 @@ where
     let len = a.len().min(b.len());
     let chunk_len = chunk_len.max(1);
     if len <= chunk_len || usable_processors() <= 1 {
-        return vec![work(0, &mut a[..len], &mut b[..len])];
+        return a[..len]
+            .chunks_mut(chunk_len)
+            .zip(b[..len].chunks_mut(chunk_len))
+            .enumerate()
+            .map(|(chunk_idx, (sa, sb))| work(chunk_idx * chunk_len, sa, sb))
+            .collect();
     }
     let context = job_priority::context();
     a[..len]

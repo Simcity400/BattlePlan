@@ -794,85 +794,32 @@ impl Rails {
             }
         }
         let mut moved = std::mem::take(&mut self.unpublished);
-        let n_unsent = self.unsent.len();
-        if budget.is_none() && n_unsent > 1 {
-            let mut writes: Vec<(u32, u32)> = Vec::with_capacity(n_unsent);
-            let mut max_grow: Option<(u32, u32)> = None;
-            let total_live = || self.runs.values().map(|run| run.vertices.len() as u32).sum();
-            let unsent = std::mem::take(&mut self.unsent);
-            for province in unsent {
-                moved = true;
-                match self.runs.get(&province).filter(|run| !run.vertices.is_empty()) {
-                    Some(run) => {
-                        let (at, grow) = self.placed.place(province, run.vertices.len() as u32, total_live);
-                        if let Some(vertices) = grow {
-                            max_grow = Some(match max_grow {
-                                Some((_, prev_kept)) => (vertices, prev_kept),
-                                None => (vertices, at),
-                            });
-                        }
-                        writes.push((at, province));
+        let mut processed = 0usize;
+        while !self.unsent.is_empty() {
+            let Some(province) = self.unsent.pop_first() else { break };
+            moved = true;
+            match self.runs.get(&province).filter(|run| !run.vertices.is_empty()) {
+                Some(run) => {
+                    let runs = &self.runs;
+                    let (at, grow) = self.placed.place(province, run.vertices.len() as u32, || runs.values().map(|run| run.vertices.len() as u32).sum());
+                    if let Some(vertices) = grow {
+                        target.reserve(vertices, at)?;
                     }
-                    None => {
-                        self.placed.remove(province);
-                    }
+                    target.write(at, &run.vertices);
+                }
+                None => {
+                    self.placed.remove(province);
                 }
             }
-            if let Some((vertices, kept)) = max_grow {
-                target.reserve(vertices, kept)?;
-            }
-            writes.sort_unstable_by_key(|&(at, _)| at);
-            let mut batch_start: Option<u32> = None;
-            let mut batch_end: u32 = 0;
-            let mut batch_verts: Vec<[f32; 6]> = Vec::new();
-            for (at, province) in writes {
-                if let Some(run) = self.runs.get(&province) {
-                    let len = run.vertices.len() as u32;
-                    if let Some(start) = batch_start {
-                        if at == batch_end {
-                            batch_verts.extend_from_slice(&run.vertices);
-                            batch_end += len;
-                            continue;
-                        }
-                        target.write(start, &batch_verts);
-                        batch_verts.clear();
-                    }
-                    batch_start = Some(at);
-                    batch_end = at + len;
-                    batch_verts.extend_from_slice(&run.vertices);
-                }
-            }
-            if let Some(start) = batch_start {
-                target.write(start, &batch_verts);
-            }
-        } else {
-            let mut processed = 0usize;
-            while !self.unsent.is_empty() {
-                let Some(province) = self.unsent.pop_first() else { break };
-                moved = true;
-                match self.runs.get(&province).filter(|run| !run.vertices.is_empty()) {
-                    Some(run) => {
-                        let runs = &self.runs;
-                        let (at, grow) = self.placed.place(province, run.vertices.len() as u32, || runs.values().map(|run| run.vertices.len() as u32).sum());
-                        if let Some(vertices) = grow {
-                            target.reserve(vertices, at)?;
-                        }
-                        target.write(at, &run.vertices);
-                    }
-                    None => {
-                        self.placed.remove(province);
-                    }
-                }
-                processed += 1;
-                if let (Some(limit), Some(began)) = (budget, started)
-                    && processed % 8 == 0
-                    && !self.unsent.is_empty()
-                    && began.elapsed() >= limit
-                {
-                    target.flush();
-                    self.unpublished = moved;
-                    return Ok(());
-                }
+            processed += 1;
+            if let (Some(limit), Some(began)) = (budget, started)
+                && processed % 8 == 0
+                && !self.unsent.is_empty()
+                && began.elapsed() >= limit
+            {
+                target.flush();
+                self.unpublished = moved;
+                return Ok(());
             }
         }
         if self.placed.provinces.is_empty() && self.placed.end > 0 {
