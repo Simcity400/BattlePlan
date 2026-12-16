@@ -123,6 +123,15 @@ mod tests {
     use dataset::Arg;
 
     #[test]
+    fn a_table_whose_every_text_is_withheld_keeps_each_reason() {
+        let localisation = Localisation::default().withholding("GER", "the text GER is withheld: mod Translation defines it");
+        let names = super::recorded(Arc::new(localisation));
+        let refused = names.get("GER").unwrap_err();
+        assert!(refused.contains("Translation"), "{refused}");
+        assert_eq!(names.label("GER"), dataset::WITHHELD_LABEL);
+    }
+
+    #[test]
     fn recorded_names_fill_a_template_through_the_recorded_formatter() {
         let localisation: Localisation = [
             ("ZZ_HELD_BY".to_owned(), "Held by $WHO$".to_owned()),

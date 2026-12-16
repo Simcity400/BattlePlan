@@ -348,6 +348,14 @@ impl Names {
         entries.insert(key.into(), value.into());
     }
 
+    pub fn is_withheld(&self, key: &str) -> bool {
+        self.withheld(key).is_some()
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.is_withheld(key) || matches!(self.get(key), Ok(Some(_)))
+    }
+
     fn withheld(&self, key: &str) -> Option<String> {
         match &self.held().backing {
             Backing::Source(source) => source.withheld(key),

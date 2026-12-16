@@ -6558,7 +6558,15 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Resul
             if layer.hash == replay_identity::WITHHELD_LAYER_HASH {
                 return Ok(Err("the recording withheld its game facts".to_owned()));
             }
-            let found = candidates.remove(mod_id_key(&layer.id)).unwrap_or_default();
+            let found: Vec<(PathBuf, bool)> = candidates
+                .remove(mod_id_key(&layer.id))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(path, _)| {
+                    let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    !recorded.iter().any(|other| other.id != layer.id && other.id == file)
+                })
+                .collect();
             let path = match found.as_slice() {
                 [(path, _)] => path.clone(),
                 [] if files.contains_key(&layer.id) => files[&layer.id].clone(),
@@ -6765,7 +6773,8 @@ pub fn playback(
         ..ResolvedLayers::default()
     };
     let needs_mods = pack.layers.iter().any(|layer| layer.role == LayerRole::Mod);
-    let descriptors = Descriptors::installed(game_dir.as_deref(), user_dir.as_deref(), needs_mods);
+    let descriptors = Descriptors::installed(game_dir.as_deref(), user_dir.as_deref(), needs_mods)
+        .claiming(identity.mods.iter().map(|recorded| recorded.id.as_str()));
     let unproven = |recorded: &facts::PackLayer| {
         identity.verification.unproven().is_some_and(|unproven| match recorded.role {
             LayerRole::Dlc => unproven.dlc.contains(&recorded.id),
@@ -7142,6 +7151,7 @@ fn builtin_roots(game_dir: &Path) -> Vec<(LayerRole, String)> {
 struct Descriptors {
     dlc: BTreeMap<String, Vec<PathBuf>>,
     mods: Vec<visual::Candidate>,
+    claimed: BTreeSet<String>,
 }
 
 impl Descriptors {
@@ -7168,6 +7178,7 @@ impl Descriptors {
             return Self {
                 dlc: read_dlc(),
                 mods: Vec::new(),
+                claimed: BTreeSet::new(),
             };
         }
         let (dlc, mods) = std::thread::scope(|scope| {
@@ -7179,13 +7190,22 @@ impl Descriptors {
             let mods = crate::parallel::join(h_mods);
             (dlc, mods)
         });
-        Self { dlc, mods }
+        Self { dlc, mods, claimed: BTreeSet::new() }
+    }
+
+    fn claiming<'a>(mut self, ids: impl IntoIterator<Item = &'a str>) -> Self {
+        self.claimed = ids.into_iter().map(str::to_owned).collect();
+        self
     }
 
     fn find_mod(&self, id: &str) -> Result<(LayerSource, Option<PathBuf>), String> {
         let matched: Vec<&visual::Candidate> = self
             .mods
             .iter()
+            .filter(|candidate| {
+                let file = candidate.descriptor.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                !(file != id && self.claimed.contains(&file))
+            })
             .filter(|candidate| {
                 same_mod_id(&candidate.item.recorded_id, id)
                     || candidate.workshop_item.as_deref().is_some_and(|item| same_mod_id(item, id))
@@ -7600,10 +7620,17 @@ fn gather_selected(
             }
             let id = match (recorded_mod, &document) {
                 (Some(expected), _) => expected.id.clone(),
-                (None, Some(document)) => mod_id(document, Path::new(&descriptor)).unwrap_or_else(|error| {
-                    reason.get_or_insert_with(|| error.to_string());
-                    file.clone()
-                }),
+                (None, Some(document)) => match mod_id(document, Path::new(&descriptor)) {
+                    Ok(id) if replay_identity::layer_id_is_valid(&id) => id,
+                    Ok(id) => {
+                        reason.get_or_insert_with(|| format!("its remote_file_id {id:?} is not one identifier"));
+                        file.clone()
+                    }
+                    Err(error) => {
+                        reason.get_or_insert_with(|| error.to_string());
+                        file.clone()
+                    }
+                },
                 (None, None) => file.clone(),
             };
             let id = if keeper(&id).is_none_or(|keeper| keeper == index) && mod_ids.insert(mod_id_key(&id).to_owned()) {

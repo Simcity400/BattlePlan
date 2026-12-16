@@ -197,7 +197,7 @@ impl Localisation {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.len() == 0
+        self.entries.len() == 0 && self.withheld.is_empty()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -439,6 +439,10 @@ impl Localisation {
         out: &mut Output,
         required_arguments: &[&str],
     ) {
+        if let Some(why) = std::str::from_utf8(key).ok().and_then(|key| self.withheld(key)) {
+            out.cause.get_or_insert_with(|| Cause::Withheld(why.to_owned()));
+            return;
+        }
         let Some(text) = std::str::from_utf8(key)
             .ok()
             .and_then(|key| self.get(key))
@@ -527,6 +531,7 @@ pub enum Cause {
     CutInsideCharacter,
     NotText,
     Float32Precision { precision: u8 },
+    Withheld(String),
 }
 
 impl std::fmt::Display for Unlocalised {
@@ -537,6 +542,7 @@ impl std::fmt::Display for Unlocalised {
                 f.write_str(": the game's 0x1800-byte buffer ends inside a multi-byte character")
             }
             Cause::NotText => f.write_str(": its text is not UTF-8"),
+            Cause::Withheld(why) => write!(f, ": {why}"),
             Cause::Float32Precision { precision } => write!(
                 f,
                 ": Float32 precision {precision} selects an uninitialized native format"
@@ -1901,7 +1907,7 @@ mod tests {
             layer
         };
         let vanilla = layer("vanilla", LayerRole::Vanilla, &[
-            ("localisation/english/base_l_english.yml", "\u{feff}l_english:\n BASE:0 \"Base\"\n SHARED:0 \"Vanilla shared\"\n".as_bytes()),
+            ("localisation/english/base_l_english.yml", "\u{feff}l_english:\n BASE:0 \"Base\"\n SHARED:0 \"Vanilla shared\"\n ALIAS:0 \"Alias of $UTILITY$\"\n".as_bytes()),
             ("common/defines/base.txt", b"base"),
         ]);
         let utility = layer("utility", LayerRole::Mod, &[
@@ -1944,6 +1950,9 @@ mod tests {
         let why = localisation.withheld("SHARED").expect("a withheld text says why");
         assert!(why.contains("utility") && why.contains("did not prove"), "{why}");
         assert_eq!(localisation.withheld("BASE"), None);
+        let nested = localisation.localise(b"ALIAS").unwrap_err();
+        assert!(matches!(&nested.cause, super::Cause::Withheld(why) if why.contains("utility")), "a proven text naming a withheld one is withheld too: {nested}");
+        assert!(matches!(localisation.localise_with_deferred(b"ALIAS", &[], &[]), Ok(Err(_))), "deferred expansion refuses it the same way");
         let mut kept = Vec::new();
         localisation.keep(&mut kept);
         let (back, _) = super::Localisation::from_kept(&std::sync::Arc::new(kept), 0).unwrap();

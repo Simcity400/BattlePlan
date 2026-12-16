@@ -253,6 +253,10 @@ fn logical_id(value: &str) -> io::Result<()> {
     Ok(())
 }
 
+pub fn layer_id_is_valid(id: &str) -> bool {
+    logical_id(id).is_ok()
+}
+
 pub fn mod_id_key(id: &str) -> &str {
     if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
         let trimmed = id.trim_start_matches('0');

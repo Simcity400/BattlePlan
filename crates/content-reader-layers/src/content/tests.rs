@@ -4002,7 +4002,7 @@ fn a_mod_the_reader_cannot_prove_is_withheld_by_name_and_the_others_are_gathered
     write("user/settings.txt", b"language=l_english");
     write(
         "user/dlc_load.json",
-        br#"{"enabled_mods":["mod/both.mod","mod/keyed.mod","mod/remote.mod","mod/root.mod","mod/version.mod","mod/z_good.mod","mod/unnamed.mod"],"disabled_dlcs":[]}"#,
+        br#"{"enabled_mods":["mod/both.mod","mod/keyed.mod","mod/remote.mod","mod/root.mod","mod/slash.mod","mod/version.mod","mod/z_good.mod","mod/unnamed.mod"],"disabled_dlcs":[]}"#,
     );
     write("user/mod/both.mod", br#"name="Both" path="layers/both" archive="both.zip""#);
     write("user/mod/keyed.mod", br#"name="Keyed" path="layers/keyed" dependencies={ x = y }"#);
@@ -4010,8 +4010,9 @@ fn a_mod_the_reader_cannot_prove_is_withheld_by_name_and_the_others_are_gathered
     write("user/mod/version.mod", b"name=\"Version\" path=\"layers/version\" version=\"\xff\"");
     write("user/mod/unnamed.mod", br#"path="layers/unnamed""#);
     write("user/mod/remote.mod", b"name=\"Remote\" path=\"layers/remote\" remote_file_id=\"\xff\"");
+    write("user/mod/slash.mod", br#"name="Slash" path="layers/slash" remote_file_id="bad/id""#);
     write("user/mod/z_good.mod", br#"name="Good" remote_file_id="77" path="layers/good""#);
-    for folder in ["both", "keyed", "remote", "root", "version", "unnamed"] {
+    for folder in ["both", "keyed", "remote", "root", "slash", "version", "unnamed"] {
         write(&format!("user/layers/{folder}/common/{folder}.txt"), folder.as_bytes());
     }
     write("user/layers/good/common/good.txt", b"good");
@@ -4023,8 +4024,8 @@ fn a_mod_the_reader_cannot_prove_is_withheld_by_name_and_the_others_are_gathered
     };
     let gathered = gather(&options).expect("one unprovable mod must not refuse the session");
     let ids: Vec<_> = gathered.mods.iter().map(|layer| layer.id.as_str()).collect();
-    assert_eq!(ids, ["both.mod", "keyed.mod", "remote.mod", "root.mod", "unnamed.mod", "version.mod", "77"]);
-    assert_eq!(gathered.mod_descriptors, ["both.mod", "keyed.mod", "remote.mod", "root.mod", "unnamed.mod", "version.mod", "z_good.mod"]);
+    assert_eq!(ids, ["both.mod", "keyed.mod", "remote.mod", "root.mod", "slash.mod", "unnamed.mod", "version.mod", "77"]);
+    assert_eq!(gathered.mod_descriptors, ["both.mod", "keyed.mod", "remote.mod", "root.mod", "slash.mod", "unnamed.mod", "version.mod", "z_good.mod"]);
     let withheld: BTreeMap<&str, &str> = gathered
         .withheld
         .iter()
@@ -4045,6 +4046,7 @@ fn a_mod_the_reader_cannot_prove_is_withheld_by_name_and_the_others_are_gathered
     assert!(unproven("version.mod").contains("version"), "{:?}", gathered.order_notes);
     assert!(unproven("unnamed.mod").contains("lacks name"), "{:?}", gathered.order_notes);
     assert!(unproven("remote.mod").contains("remote_file_id"), "{:?}", gathered.order_notes);
+    assert!(unproven("slash.mod").contains("bad/id"), "{:?}", gathered.order_notes);
     assert!(
         gathered.expected_mounts.iter().any(|mount| mount.replace('\\', "/").ends_with("layers/both")),
         "a withheld mod's expected mount names the folders its descriptor could mean: {:?}",
@@ -4054,7 +4056,7 @@ fn a_mod_the_reader_cannot_prove_is_withheld_by_name_and_the_others_are_gathered
         assert_eq!(layer.hash == replay_identity::WITHHELD_LAYER_HASH, withheld.contains_key(layer.id.as_str()), "{}", layer.id);
     }
     assert_eq!(gathered.mods[0].display_name, "Both");
-    assert_eq!(gathered.mods[4].display_name, "unnamed.mod");
+    assert_eq!(gathered.mods[5].display_name, "unnamed.mod");
     assert_eq!(gathered.layers.read("common/good.txt").unwrap(), b"good");
     assert_eq!(gathered.layers.read("common/version.txt").unwrap(), b"version", "a readable mod keeps its content");
     let refused = gathered.layers.read("common/file.txt").unwrap_err().to_string();
@@ -4131,6 +4133,18 @@ fn a_local_copy_of_a_workshop_mod_leaves_the_workshop_item_its_id_names() {
     let (source, _) = installed.find_mod("copy.mod").expect("the local copy supplies its own art");
     let (LayerSource::Folder(found) | LayerSource::Archive(found)) = source;
     assert_eq!(found, fs::canonicalize(root.join("user/layers/copy")).unwrap());
+    fs::rename(root.join("user/mod/ugc_2777392649.mod"), root.join("user/ugc_2777392649.mod.away")).unwrap();
+    fs::rename(root.join("steamapps/workshop"), root.join("steamapps/workshop.away")).unwrap();
+    let unsubscribed = Descriptors::installed(Some(&fs::canonicalize(&options.game_dir).unwrap()), Some(&fs::canonicalize(&options.user_dir).unwrap()), true)
+        .claiming(["copy.mod", "2777392649"]);
+    assert!(unsubscribed.find_mod("2777392649").is_err(), "a copy another recorded mod is named by never stands in for the unsubscribed Workshop mod");
+    assert!(unsubscribed.find_mod("copy.mod").is_ok());
+    match resolve(&both, &options) {
+        Ok(resolved) => assert!(resolved.changed.is_empty(), "the local copy never resolves as the Workshop mod: {:?}", resolved.changed),
+        Err(error) => assert!(error.to_string().contains("2777392649") && error.to_string().contains("missing"), "{error}"),
+    }
+    fs::rename(root.join("steamapps/workshop.away"), root.join("steamapps/workshop")).unwrap();
+    fs::rename(root.join("user/ugc_2777392649.mod.away"), root.join("user/mod/ugc_2777392649.mod")).unwrap();
     write("user/dlc_load.json", r#"{"enabled_mods":["mod/ugc_2777392649.mod"],"disabled_dlcs":[]}"#);
 
     fs::remove_file(root.join("user/mod/ugc_2777392649.mod")).unwrap();

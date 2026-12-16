@@ -380,9 +380,11 @@ mod tests {
         fs::create_dir_all(&session).unwrap();
         let named = |state: serde_json::Value| {
             fs::write(session.join("content.json"), serde_json::json!({ "verification": state }).to_string()).unwrap();
-            let layers = super::super::naming_layers(&content.layers, &session, || false);
+            let layers = super::super::naming_layers(&content.layers, &session, || false).unwrap();
             content_reader_localisation::localisation::read(&layers, "english").unwrap()
         };
+        let unknown = super::super::naming_layers(&content.layers, &session, || false).err().unwrap_or_default();
+        assert!(unknown.contains("named by tag"), "with no verdict yet, no text names a recording: {unknown}");
         assert_eq!(named(serde_json::json!({ "state": "verified" })).get("GER"), Some("Changed Germany"));
         let partial = named(serde_json::json!({ "state": "partial", "reason": "mod changed.mod was not mounted", "unproven_dlc": [], "unproven_mods": ["changed.mod"] }));
         assert_eq!(partial.get("GER"), Some(content_reader_localisation::localisation::WITHHELD_TEXT), "a recording is never named from a mod the game did not prove it loaded");

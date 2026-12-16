@@ -13,9 +13,20 @@ pub fn gather(layers: &ResolvedLayers) -> Result<Vec<u8>, String> {
 }
 
 pub fn unproven_unit_definitions(layers: &ResolvedLayers) -> Option<String> {
-    let (_, index) = layers.unproven_paths().into_iter().find(|(path, _)| {
-        let lower = path.to_ascii_lowercase();
-        lower.starts_with(b"common/units/") || lower.starts_with(b"common/unit_tags/")
+    const UNITS: [&[u8]; 2] = [b"common/units/", b"common/unit_tags/"];
+    let touches = |path: &[u8]| {
+        let mut lower = path.to_ascii_lowercase();
+        lower.push(b'/');
+        UNITS.iter().any(|units| lower.starts_with(units) || units.starts_with(&lower))
+    };
+    let replacing = (0..layers.layers.len()).find(|&index| {
+        layers.unproven_layer(index).is_some() && layers.layers[index].replace_paths.iter().any(|path| touches(path))
+    });
+    let index = replacing.or_else(|| {
+        layers.unproven_paths().into_iter().find(|(path, _)| {
+            let lower = path.to_ascii_lowercase();
+            UNITS.iter().any(|units| lower.starts_with(units))
+        }).map(|(_, index)| index)
     })?;
     let layer = &layers.layers[index];
     Some(format!(
@@ -320,6 +331,30 @@ mod tests {
             crate::unit_leader::needs::SubUnitNeeds::read(&played.layers, &database).map(|_| ()).unwrap_err().to_string()
         });
         assert!(refused.contains("Utility") && refused.contains("withheld"), "{refused}");
+
+        let mut vanilla = folder_of(
+            "vanilla",
+            &root.join("vanilla"),
+            &[("common/units/equipment/infantry.txt", EQUIPMENT.as_bytes()), ("common/units/infantry.txt", UNITS.as_bytes())],
+        );
+        vanilla.role = LayerRole::Vanilla;
+        let mut replacing = folder_of("utility", &root.join("replacing"), &[("common/ideas/utility.txt", b"ideas = {}")]);
+        replacing.role = LayerRole::Mod;
+        replacing.replace_paths = vec![b"common/units/equipment".to_vec()];
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, replacing]).unwrap();
+        identity.verification = replay_identity::Verification::Unchecked;
+        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let bytes = write(&source, &identity, Err("no executable here".to_owned()), &options.cache_dir, &|| false, gather).unwrap().0;
+        let pack = Arc::new(opened(bytes));
+        identity.verification = replay_identity::Verification::Partial {
+            reason: "mod utility was not mounted".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+        };
+        let played = playback(&identity, Ok(Arc::clone(&pack)), &options).unwrap();
+        let refused = unproven_unit_definitions(&played.layers).expect("a replaced equipment folder the game did not prove withholds the needs");
+        assert!(refused.contains("Utility"), "{refused}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -503,23 +503,44 @@ fn differing_mounts<'a>(
         differing.whole = whole(format_args!("{}", Unlike(MountDifference::NoneExpected)))?;
         return Ok(differing);
     }
-    let mut taken = allocation::filled(expected.len(), false)?;
-    let mut matched: Vec<Option<usize>> = allocation::filled(observed.len(), None)?;
+    let names = |at: usize, mount: &Owned| {
+        expected[at]
+            .split('\n')
+            .any(|alternative| !alternative.is_empty() && same_mount_path(mount.as_bytes(), alternative))
+    };
+    let mut candidates: Vec<Vec<usize>> = allocation::vec(observed.len())?;
     for (position, mount) in observed.iter().enumerate() {
-        let wanted = |at: usize| {
-            !taken[at]
-                && expected[at]
-                    .split('\n')
-                    .any(|alternative| !alternative.is_empty() && same_mount_path(mount.as_bytes(), alternative))
-        };
-        let found = if position < expected.len() && wanted(position) {
-            Some(position)
+        let exact = position < expected.len() && !expected[position].contains('\n') && names(position, mount);
+        let found = if exact {
+            allocation::copy_vec(&[position])?
         } else {
-            (0..expected.len()).find(|&at| wanted(at))
+            allocation::collect_vec((0..expected.len()).filter(|&at| names(at, mount)))?
         };
-        if let Some(at) = found {
-            taken[at] = true;
-            matched[position] = Some(at);
+        candidates.push(found);
+    }
+    let mut owner: Vec<Option<usize>> = allocation::filled(expected.len(), None)?;
+    fn place(position: usize, candidates: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> bool {
+        for &at in &candidates[position] {
+            if std::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            if owner[at].is_none_or(|holder| place(holder, candidates, owner, seen)) {
+                owner[at] = Some(position);
+                return true;
+            }
+        }
+        false
+    }
+    let mut seen = allocation::filled(expected.len(), false)?;
+    for position in 0..observed.len() {
+        seen.iter_mut().for_each(|seen| *seen = false);
+        place(position, &candidates, &mut owner, &mut seen);
+    }
+    let taken: Vec<bool> = allocation::collect_vec(owner.iter().map(Option::is_some))?;
+    let mut matched: Vec<Option<usize>> = allocation::filled(observed.len(), None)?;
+    for (at, holder) in owner.iter().enumerate() {
+        if let Some(position) = holder {
+            matched[*position] = Some(at);
         }
     }
     if let Some(position) = matched.iter().position(Option::is_none) {
@@ -1344,6 +1365,13 @@ mod tests {
         either[1] = "D:/unnamed/middle\nD:/unnamed/middle.zip".into();
         roster.verify(&mut value, &either, &layers, &files, &[]).unwrap();
         assert!(matches!(value.verification, Verification::Verified { .. }), "{:?}", value.verification);
+
+        let (roster, mut value) = modded(&["C:/mods/base", "C:/mods/middle.zip", "C:/mods/top", "F:/game"]);
+        let mut overlapping = expected.clone();
+        overlapping[0] = "C:/mods/base\nC:/mods/middle.zip".into();
+        overlapping[1] = "C:/mods/top".into();
+        overlapping[2] = "C:/mods/base".into();
+        roster.verify(&mut value, &overlapping, &layers, &files, &[]).expect("a flexible mount gives way to one only it can explain");
 
         let (roster, mut value) = modded(&["C:/mods/top", "D:/unrelated", "C:/mods/base", "F:/game"]);
         let mut unknown = expected.clone();

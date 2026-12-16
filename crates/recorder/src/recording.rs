@@ -508,11 +508,11 @@ impl FinalizingAhead {
                         while facts_for_loc.load(Ordering::Acquire) && !stop_for_loc.load(Ordering::Acquire) {
                             std::thread::sleep(Duration::from_millis(50));
                         }
-                        let layers = naming_layers(&layers, &naming_session, || !stop_for_loc.load(Ordering::Acquire));
+                        let named = naming_layers(&layers, &naming_session, || !stop_for_loc.load(Ordering::Acquire));
                         let scratch = engine_allocation::Arena::new();
                         let raw_loc = {
                             let _g = scratch.enter();
-                            content_reader_localisation::localisation::read_cached(&layers, &language, &cache)
+                            named.map_err(std::io::Error::other).and_then(|layers| content_reader_localisation::localisation::read_cached(&layers, &language, &cache))
                         };
                         let loc = raw_loc
                             .and_then(|loc| loc.packed())
@@ -3371,16 +3371,18 @@ fn content_unproven(session: &Path) -> Option<Option<replay_data::identity::Rost
     }
 }
 
-fn naming_layers(layers: &content_reader_layers::ResolvedLayers, session: &Path, waiting: impl Fn() -> bool) -> content_reader_layers::ResolvedLayers {
+const NO_CONTENT_VERDICT: &str = "the collector's verdict on the loaded content is not available, so countries are named by tag";
+
+fn naming_layers(layers: &content_reader_layers::ResolvedLayers, session: &Path, waiting: impl Fn() -> bool) -> Result<content_reader_layers::ResolvedLayers, String> {
     loop {
         match content_unproven(session) {
             Some(Some(unproven)) => {
                 return layers
                     .with_unproven(&unproven, content_reader_layers::content::UNPROVEN_LAYER)
-                    .unwrap_or_else(|_| layers.clone());
+                    .map_err(|error| format!("the content the game did not prove cannot be set aside: {error}"));
             }
-            Some(None) => return layers.clone(),
-            None if !waiting() => return layers.clone(),
+            Some(None) => return Ok(layers.clone()),
+            None if !waiting() => return Err(NO_CONTENT_VERDICT.to_owned()),
             None => std::thread::sleep(Duration::from_millis(200)),
         }
     }
@@ -5597,13 +5599,17 @@ impl WaitingNames {
                 session.display()
             )
         })?;
-        if let Some(Some(unproven)) = content_unproven(session) {
-            identity.verification = replay_data::identity::Verification::Partial {
-                reason: content_reader_layers::content::UNPROVEN_LAYER.to_owned(),
-                launcher: identity.roster(),
-                memory: identity.roster(),
-                unproven,
-            };
+        match content_unproven(session) {
+            Some(Some(unproven)) => {
+                identity.verification = replay_data::identity::Verification::Partial {
+                    reason: content_reader_layers::content::UNPROVEN_LAYER.to_owned(),
+                    launcher: identity.roster(),
+                    memory: identity.roster(),
+                    unproven,
+                };
+            }
+            Some(None) => {}
+            None => return Err(format!("{}: {NO_CONTENT_VERDICT}", session.display())),
         }
         let installation = self
             .content
@@ -6126,6 +6132,12 @@ mod tests {
         let session = root.join("session");
         fs::create_dir_all(session.join("bin")).unwrap();
         let mut names = WaitingNames::new(Err(String::new()));
+        let mut bytes = Vec::new();
+        start.encode(&mut bytes).unwrap();
+        write_json(&session.join("bin/collector.json"), &json!({"session_start":bytes})).unwrap();
+        let unknown = names.localisation(&session).map(|_| ()).unwrap_err();
+        assert!(unknown.contains("named by tag"), "no country is named before the collector's verdict: {unknown}");
+        write_json(&session.join("content.json"), &json!({"verification": {"state": "verified"}})).unwrap();
         for language in ["l_sample", "sample"] {
             start.identity.language = language.into();
             let mut bytes = Vec::new();

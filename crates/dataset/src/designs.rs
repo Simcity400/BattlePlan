@@ -2236,11 +2236,16 @@ pub enum Picked {
 }
 
 fn localised(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
-    if let Some(tag) = tag
-        && let Ok(Some(name)) = names.get(&format!("{tag}_{token}"))
-        && let Ok(name) = Text::new(name)
-    {
-        return TextValue::Known(name);
+    if let Some(tag) = tag {
+        let qualified = format!("{tag}_{token}");
+        if names.is_withheld(&qualified) {
+            return names.text(&qualified);
+        }
+        if let Ok(Some(name)) = names.get(&qualified)
+            && let Ok(name) = Text::new(name)
+        {
+            return TextValue::Known(name);
+        }
     }
     names.text(token)
 }
@@ -3088,6 +3093,23 @@ mod tests {
 
     fn says(value: &TextValue, part: &str) -> bool {
         matches!(value, TextValue::NotRecorded(why) if why.as_str().contains(part))
+    }
+
+    #[test]
+    fn a_withheld_country_specific_name_never_falls_back_to_the_generic_one() {
+        struct Withheld;
+        impl crate::NameSource for Withheld {
+            fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+                Ok((key == "infantry_equipment").then(|| "Infantry Equipment".to_owned()))
+            }
+            fn withheld(&self, key: &str) -> Option<String> {
+                (key == "GER_infantry_equipment").then(|| "the text GER_infantry_equipment is withheld: mod Utility defines it".to_owned())
+            }
+            fn digest(&self, _: &mut blake3::Hasher) {}
+        }
+        let names = Names::with_source(std::sync::Arc::new(Withheld));
+        assert!(matches!(localised(&names, Some("GER"), "infantry_equipment"), TextValue::NotRecorded(_)));
+        assert!(matches!(localised(&names, Some("ENG"), "infantry_equipment"), TextValue::Known(_)));
     }
 
     #[test]
