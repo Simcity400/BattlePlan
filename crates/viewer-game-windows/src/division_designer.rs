@@ -69,6 +69,7 @@ const TABLES: &[TableId] = &[
     TableId::ModifierDefinitions,
     TableId::Divisions,
     TableId::StockByVariant,
+    TableId::CountryLocalSubunits,
 ];
 const NEW_SLOT: &str = "GFX_new_regiment_slot";
 const LOCKED_SLOT: &str = "GFX_locked_icon";
@@ -1024,7 +1025,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 stats_panel(plan, layout, root, guis, resources, path, &rows, loc_or(localisation, NO_STAT))?;
             }
             adjuster_panel(plan, layout, root, guis, resources, localisation, &panels.adjusters, &tag, state)?;
-            for (line, why) in [(RESOURCE_LINE, panels.resources.as_ref().err()), (PRODUCTION_LINE, panels.production.as_ref().err())] {
+            for (line, why) in [(RESOURCE_LINE, panels.resources.as_ref().err()), (PRODUCTION_LINE, panels.production.as_ref().err()), ("experience", panels.experience.as_ref().err())] {
                 if let Some(why) = why {
                     plan.warnings.push(format!("{line} is not drawn: {why}"));
                 }
@@ -1102,8 +1103,9 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     if !panels.edited {
         disable_by_name(instance, root, "reset_button");
     }
-    if let Ok(points) = &panels.experience {
-        set_text_by_name(instance, root, "experience", localised(localisation, "DESIGNER_ARMY_EXPERIENCE", &[("VALUE", Argument::Int32(i32::try_from(points / 100_000).unwrap_or(i32::MAX)))]));
+    match &panels.experience {
+        Ok(points) => set_text_by_name(instance, root, "experience", localised(localisation, "DESIGNER_ARMY_EXPERIENCE", &[("VALUE", Argument::Int32(i32::try_from(points / 100_000).unwrap_or(i32::MAX)))])),
+        Err(_) => hide_by_name(instance, root, "experience"),
     }
     if !picking {
         hide_by_name(instance, root, PICKER);

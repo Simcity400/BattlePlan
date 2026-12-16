@@ -1570,6 +1570,9 @@ fn made(
             add_sprite(&mut extra, "GFX_idea_unknown");
             extra.add_text(&CHANGE_ICONS.map(|icon| format!("{ICON}{icon} ")).concat());
             extra.add_text(&format!("{ICON}{} ", edit::Experience::of(data.category_mask).icon()));
+            if let Some(Err(why)) = &data.experience {
+                visuals.prep_warnings.push(format!("experience is not drawn: {why}"));
+            }
 
             if reads_upgrades(kind, guis.template(window_name.as_bytes())) {
                 if let RecordedUpgrades::Unavailable { reason, .. } = &data.upgrades {
@@ -2787,6 +2790,9 @@ fn configure_main_window(
     }
     if !data.editing.edit.edited() {
         disable_by_name(instance, root, "reset_button");
+    }
+    if !matches!(data.experience, Some(Ok(_))) {
+        hide_by_name(instance, root, "experience");
     }
     if let Some(Ok(points)) = &data.experience {
         let key = match edit::Experience::of(data.category_mask) {
