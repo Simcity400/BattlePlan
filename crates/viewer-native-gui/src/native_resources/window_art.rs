@@ -3,7 +3,7 @@ use crate::lazy_icons::PendingLoad;
 use std::cell::Cell;
 use std::sync::{
     Mutex, Once, OnceLock, Weak,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 thread_local! {
@@ -52,6 +52,7 @@ pub(super) struct WindowArt {
     items: [HashMap<Vec<u8>, Slot>; 3],
     queue: Mutex<Vec<(Kind, Vec<u8>)>>,
     loading: AtomicUsize,
+    version: AtomicU64,
     warnings: Mutex<BTreeSet<String>>,
     reader: Mutex<GuiResources>,
     layers: ResolvedLayers,
@@ -83,6 +84,7 @@ impl WindowArt {
             items,
             queue: Mutex::default(),
             loading: AtomicUsize::new(0),
+            version: AtomicU64::new(0),
             warnings: Mutex::default(),
             reader: Mutex::new(reader),
             layers,
@@ -94,6 +96,10 @@ impl WindowArt {
 
     pub(super) fn loading(&self) -> bool {
         self.loading.load(Ordering::Acquire) != 0
+    }
+
+    pub(super) fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
     }
 
     pub(super) fn warnings(&self) -> Vec<String> {
@@ -248,6 +254,7 @@ impl PendingLoad for WindowArt {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .extend(warnings);
+        self.version.fetch_add(1, Ordering::Release);
         self.textures.bump();
         self.loading.fetch_sub(count, Ordering::Release);
         true

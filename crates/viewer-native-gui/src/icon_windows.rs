@@ -156,7 +156,7 @@ pub struct Plan<'a, K = u32> {
 pub struct Drawn<K = u32> {
     pub owner: K,
     pub origin: [i32; 2],
-    pub layout: native_gui::Layout,
+    pub layout: std::sync::Arc<native_gui::Layout>,
 }
 
 pub fn visible_layout<K: Copy>(
@@ -177,7 +177,9 @@ pub fn visible_layout_kept<K: Copy>(
     notes: &mut BTreeMap<String, usize>,
     stamp: u64,
 ) -> Option<Drawn<K>> {
-    visible_layout_with(icon, name, notes, |instance| instance.layout_kept(root, resources, false, stamp))
+    visible_layout_with(icon, name, notes, |instance| {
+        instance.layout_kept_arc(root, resources, false, stamp)
+    })
 }
 
 pub fn visible_layout_stamped<K: Copy>(
@@ -189,9 +191,23 @@ pub fn visible_layout_stamped<K: Copy>(
     regions: bool,
     stamp: Option<u64>,
 ) -> Option<Drawn<K>> {
+    visible_layout_flagged(icon, root, name, resources, notes, regions, stamp, None)
+}
+
+#[expect(clippy::too_many_arguments, reason = "one visible window's layout inputs with optional flag stamp")]
+pub fn visible_layout_flagged<K: Copy>(
+    icon: &Visible<'_, K>,
+    root: &native::Element,
+    name: &str,
+    resources: &dyn native_gui::Resources,
+    notes: &mut BTreeMap<String, usize>,
+    regions: bool,
+    stamp: Option<u64>,
+    flag_stamp: Option<u64>,
+) -> Option<Drawn<K>> {
     match stamp {
         Some(stamp) => visible_layout_with(icon, name, notes, |instance| {
-            instance.layout_kept(root, resources, regions, stamp)
+            instance.layout_kept_arc_flagged(root, resources, regions, stamp, flag_stamp)
         }),
         None => visible_layout_regions(icon, root, name, resources, notes, regions),
     }
@@ -205,14 +221,18 @@ fn visible_layout_regions<K: Copy>(
     notes: &mut BTreeMap<String, usize>,
     regions: bool,
 ) -> Option<Drawn<K>> {
-    visible_layout_with(icon, name, notes, |instance| instance.layout_with_regions(root, resources, None, regions))
+    visible_layout_with(icon, name, notes, |instance| {
+        instance
+            .layout_with_regions(root, resources, None, regions)
+            .map(|layout| layout.map(std::sync::Arc::new))
+    })
 }
 
 fn visible_layout_with<K: Copy>(
     icon: &Visible<'_, K>,
     name: &str,
     notes: &mut BTreeMap<String, usize>,
-    layout: impl FnOnce(&Instance) -> Result<Option<native_gui::Layout>, native_gui::Refusals>,
+    layout: impl FnOnce(&Instance) -> Result<Option<std::sync::Arc<native_gui::Layout>>, native_gui::Refusals>,
 ) -> Option<Drawn<K>> {
     if let Some(why) = icon.withheld {
         *notes
@@ -319,6 +339,7 @@ pub struct PoolView<K = u32> {
     quiet: bool,
     cleaning: bool,
     resources_stamp: Option<u64>,
+    flag_stamp: Option<u64>,
     last_drawn: HashMap<K, ([i32; 2], [f32; 2])>,
 }
 
@@ -327,6 +348,8 @@ struct Kept<K> {
     keep: bool,
     whole: bool,
     resources_stamp: Option<u64>,
+    flag_stamp: Option<u64>,
+    read_flags: bool,
 }
 
 struct Shown<K> {
@@ -367,6 +390,7 @@ impl<K> Default for PoolView<K> {
             quiet: false,
             cleaning: false,
             resources_stamp: None,
+            flag_stamp: None,
             last_drawn: HashMap::new(),
         }
     }
@@ -415,6 +439,15 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
 
     pub fn set_resources_stamp(&mut self, stamp: Option<u64>) {
         self.resources_stamp = stamp;
+    }
+
+    pub fn set_flag_stamp(&mut self, stamp: Option<u64>) {
+        self.flag_stamp = stamp;
+    }
+
+    fn kept_resources_match(&self, kept: &Kept<K>) -> bool {
+        kept.resources_stamp == self.resources_stamp
+            && (!kept.read_flags || kept.flag_stamp == self.flag_stamp)
     }
 
     pub fn retry(&self) -> Option<Retry> {
@@ -503,6 +536,19 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 .is_some_and(|kept| kept.resources_stamp != self.resources_stamp)
         {
             self.records.clear();
+        } else if let Some(kept) = self.kept.as_ref()
+            && kept.read_flags
+            && kept.flag_stamp != self.flag_stamp
+        {
+            for window in &kept.windows {
+                if window
+                    .drawn
+                    .as_ref()
+                    .is_none_or(|drawn| drawn.layout.read_flags)
+                {
+                    self.records.remove(&window.owner);
+                }
+            }
         }
         let records = std::cell::RefCell::new(std::mem::take(&mut self.records));
         let kept = self.present_kept_regions_with_build(
@@ -590,13 +636,23 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
             viewer_runtime::redraws::note("pool.nothing_due", 1);
             return true;
         }
+        let resources_stamp = self.resources_stamp;
+        let flag_stamp = self.flag_stamp;
         let held = self
             .kept
             .take()
-            .filter(|kept| kept.keep && kept.resources_stamp == self.resources_stamp)
+            .filter(|kept| kept.keep && kept.resources_stamp == resources_stamp)
             .map(|kept| {
+                let flags_changed = kept.flag_stamp != flag_stamp;
                 kept.windows
                     .into_iter()
+                    .filter(|window| {
+                        !flags_changed
+                            || window
+                                .drawn
+                                .as_ref()
+                                .is_some_and(|drawn| !drawn.layout.read_flags)
+                    })
                     .map(|window| (window.slot, window))
                     .collect()
             });
@@ -623,11 +679,16 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         }
         count(plan.name, &tally);
         self.unkept = (!tally.kept).then(|| tally.why.unwrap_or("not kept by its caller"));
+        let read_flags = shown
+            .iter()
+            .any(|window| window.drawn.as_ref().is_none_or(|drawn| drawn.layout.read_flags));
         self.kept = Some(Kept {
             windows: shown,
             keep,
             whole: !self.quiet,
             resources_stamp: self.resources_stamp,
+            flag_stamp: self.flag_stamp,
+            read_flags,
         });
         tally.kept
     }
@@ -694,7 +755,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         let Some(kept) = self.kept.as_ref() else {
             return Some("pool.due.no_frame_kept");
         };
-        if kept.resources_stamp != self.resources_stamp {
+        if !self.kept_resources_match(kept) {
             return Some("pool.due.resources");
         }
         if !kept.keep {
@@ -824,10 +885,20 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
             if context.time.is_none() {
                 return Ok(false);
             }
-            let (generations, cleaning, resources_stamp) = (self.generations, self.cleaning, self.resources_stamp);
+            let (generations, cleaning, resources_stamp, flag_stamp) = (
+                self.generations,
+                self.cleaning,
+                self.resources_stamp,
+                self.flag_stamp,
+            );
             let painted = std::mem::take(&mut self.painted);
             *self = Self::default();
-            (self.generations, self.cleaning, self.resources_stamp) = (generations, cleaning, resources_stamp);
+            (
+                self.generations,
+                self.cleaning,
+                self.resources_stamp,
+                self.flag_stamp,
+            ) = (generations, cleaning, resources_stamp, flag_stamp);
             self.painted = painted;
             let pool = if build.is_some() || plan.kind == MapIconPool::AdjacencyRule {
                 Pool::new_for_build(
@@ -877,7 +948,16 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 }
             }
             for icon in pool.visible().filter(|icon| owners.contains_key(icon.owner)) {
-                shown.push(lay_out(&icon, root, plan.name, context.resources, regions, self.resources_stamp, &mut self.generations));
+                shown.push(lay_out(
+                    &icon,
+                    root,
+                    plan.name,
+                    context.resources,
+                    regions,
+                    self.resources_stamp,
+                    self.flag_stamp,
+                    &mut self.generations,
+                ));
                 tally.laid += 1;
             }
             return Ok(false);
@@ -886,6 +966,15 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         self.bypassed = false;
         let size = native_gui::container_frame(root, Some(context.viewport))?.size;
         for owner in plan.owners {
+            if !owner.dirty
+                && !rectangle_admitted(
+                    point(owner.screen, size, plan.alignment),
+                    size,
+                    context.viewport,
+                )
+            {
+                continue;
+            }
             if pool.request(owner.id).is_none() {
                 *notes
                     .entry(format!("{} is not drawn: {}", plan.name, POOL_EXHAUSTED))
@@ -920,7 +1009,16 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 pool.tick(root, context.resources, tick)?;
                 count_noted(notes, plan.name, &pool.take_diagnostics());
                 for icon in pool.visible().filter(|icon| owners.contains_key(icon.owner)) {
-                    shown.push(lay_out(&icon, root, plan.name, context.resources, regions, self.resources_stamp, &mut self.generations));
+                    shown.push(lay_out(
+                        &icon,
+                        root,
+                        plan.name,
+                        context.resources,
+                        regions,
+                        self.resources_stamp,
+                        self.flag_stamp,
+                        &mut self.generations,
+                    ));
                     tally.laid += 1;
                 }
                 self.active |= pool.active();
@@ -1004,7 +1102,16 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 }
                 None => {
                     on_screen_laid |= on_screen(icon.instance.position());
-                    shown.push(lay_out(&icon, root, plan.name, context.resources, regions, self.resources_stamp, &mut self.generations));
+                    shown.push(lay_out(
+                        &icon,
+                        root,
+                        plan.name,
+                        context.resources,
+                        regions,
+                        self.resources_stamp,
+                        self.flag_stamp,
+                        &mut self.generations,
+                    ));
                     tally.laid += 1;
                 }
             }
@@ -1140,6 +1247,15 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 self.bypassed = false;
                 let size = native_gui::container_frame(root, Some(context.viewport))?.size;
                 for owner in plan.owners {
+                    if !owner.dirty
+                        && !rectangle_inside(
+                            point(owner.screen, size, plan.alignment),
+                            size,
+                            context.viewport,
+                        )
+                    {
+                        continue;
+                    }
                     if pool.request(owner.id).is_none() {
                         *notes
                             .entry(format!("{} is not drawn: {}", plan.name, POOL_EXHAUSTED))
@@ -1227,6 +1343,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "one visible window's layout inputs, stamps and generation counter")]
 fn lay_out<K: Copy + PartialEq>(
     icon: &Visible<'_, K>,
     root: &native::Element,
@@ -1234,10 +1351,11 @@ fn lay_out<K: Copy + PartialEq>(
     resources: &dyn native_gui::Resources,
     regions: bool,
     stamp: Option<u64>,
+    flag_stamp: Option<u64>,
     generations: &mut u64,
 ) -> Shown<K> {
     let mut notes = BTreeMap::new();
-    let drawn = visible_layout_stamped(icon, root, name, resources, &mut notes, regions, stamp);
+    let drawn = visible_layout_flagged(icon, root, name, resources, &mut notes, regions, stamp, flag_stamp);
     *generations += 1;
     Shown {
         slot: icon.slot,
@@ -1310,6 +1428,7 @@ pub struct Painted<K, S> {
 struct Paint<S> {
     generation: u64,
     origin: [i32; 2],
+    shift: [i32; 2],
     stamp: S,
     painting: u64,
     quads: Vec<super::sprites::Quad>,
@@ -1345,27 +1464,31 @@ impl<K: Copy + Eq + std::hash::Hash, S: PartialEq> Painted<K, S> {
     ) -> Result<(), E> {
         self.passed += 1;
         let previous = self.held.remove(&owner);
-        if let Some(paint) = previous
+        if let Some(mut paint) = previous
             && paint.generation == generation
             && paint.stamp == stamp
         {
             let step = [origin[0] - paint.origin[0], origin[1] - paint.origin[1]];
+            if step != [0; 2] {
+                for quad in &mut paint.quads {
+                    crate::anchored::shift(quad, step);
+                }
+                paint.origin = origin;
+                paint.shift = [paint.shift[0] + step[0], paint.shift[1] + step[1]];
+            }
             batch.at_window_standing(
                 key,
                 super::sprites::WindowStamp { painting: paint.painting, taken: layer },
-                step,
+                paint.shift,
             );
             let first = batch.quads.len();
             batch.quads.extend_from_slice(&paint.quads);
             for quad in &mut batch.quads[first..] {
                 quad.layer = layer;
-                if step != [0; 2] {
-                    crate::anchored::shift(quad, step);
-                }
             }
             batch.no_window();
             self.counted[1] += 1;
-            self.counted[2] += u64::from(step != [0; 2]);
+            self.counted[2] += u64::from(paint.shift != [0; 2]);
             self.next.insert(owner, paint);
             return Ok(());
         }
@@ -1378,7 +1501,14 @@ impl<K: Copy + Eq + std::hash::Hash, S: PartialEq> Painted<K, S> {
         self.counted[0] += 1;
         self.next.insert(
             owner,
-            Paint { generation, origin, stamp, painting, quads: batch.quads[first..].to_vec() },
+            Paint {
+                generation,
+                origin,
+                shift: [0; 2],
+                stamp,
+                painting,
+                quads: batch.quads[first..].to_vec(),
+            },
         );
         Ok(())
     }
@@ -1653,7 +1783,7 @@ mod tests {
     ) -> Vec<(u32, [i32; 2], native_gui::Layout)> {
         drawn
             .into_iter()
-            .map(|drawn| (drawn.owner, drawn.origin, clock_aside(drawn.layout.clone())))
+            .map(|drawn| (drawn.owner, drawn.origin, clock_aside((*drawn.layout).clone())))
             .collect()
     }
 
@@ -1669,7 +1799,7 @@ mod tests {
     fn exact<'a>(drawn: impl IntoIterator<Item = &'a Drawn>) -> Vec<(u32, [i32; 2], native_gui::Layout)> {
         drawn
             .into_iter()
-            .map(|drawn| (drawn.owner, drawn.origin, drawn.layout.clone()))
+            .map(|drawn| (drawn.owner, drawn.origin, (*drawn.layout).clone()))
             .collect()
     }
 
@@ -2144,5 +2274,89 @@ mod tests {
         assert!(gen3 > gen2);
         assert_eq!(view.resources_stamp, Some(12), "resources_stamp survives pool rebuild");
         assert_eq!(view.kept.as_ref().unwrap().resources_stamp, Some(12));
+    }
+
+    #[test]
+    fn flag_stamp_only_invalidates_windows_whose_layout_read_flags() {
+        content_reader_script::test_game::enter();
+        let resources = fixture();
+        let windows = windows(
+            br#"guiTypes = {
+                containerWindowType = {
+                    name = "flag_mixed_icon"
+                    size = { width = 20 height = 10 }
+                    iconType = { name = "plain" spriteType = "GFX_even" }
+                    instantTextBoxType = {
+                        name = "flag_text"
+                        font = "Main_14"
+                        maxWidth = 40
+                        maxHeight = 16
+                    }
+                }
+            }"#,
+        );
+        let cloned = windows.clone();
+        assert_eq!(windows.identity(), cloned.identity());
+        let owners = [
+            Owner { id: 1, screen: [10., 10.], dirty: false },
+            Owner { id: 2, screen: [40., 10.], dirty: false },
+        ];
+        let mut view = PoolView::default();
+        let run = |view: &mut PoolView<u32>, time: f32, flag_stamp: u64| {
+            view.set_resources_stamp(Some(100));
+            view.set_flag_stamp(Some(flag_stamp));
+            let context = Context {
+                resources: &resources,
+                windows: &windows,
+                viewport: [640, 480],
+                time: Some(time),
+            };
+            let plan = Plan {
+                name: "flag_mixed_icon",
+                kind: MapIconPool::Ping,
+                alignment: 0x0A,
+                owners: &owners,
+            };
+            let mut updated = Vec::new();
+            view.present_recorded(
+                &context,
+                &plan,
+                Box::new(|_, _| Ok(())),
+                |owner, _, instance, root| {
+                    updated.push(owner);
+                    let label = root.find(native::Kind::TextBox, b"flag_text").unwrap();
+                    if owner == 2 {
+                        instance.show(root, label)?;
+                        instance.set_text(root, label, "\u{12}GER", &resources)?;
+                    } else {
+                        instance.hide(root, label)?;
+                    }
+                    Ok(())
+                },
+                |&id| id,
+                false,
+                &mut BTreeMap::new(),
+            );
+            let gens: BTreeMap<u32, (u64, bool)> = view
+                .kept
+                .as_ref()
+                .unwrap()
+                .windows
+                .iter()
+                .map(|w| (w.owner, (w.generation, w.drawn.as_ref().unwrap().layout.read_flags)))
+                .collect();
+            (updated, gens)
+        };
+        let (u0, g0) = run(&mut view, 1.0, 1);
+        assert_eq!(u0, vec![1, 2]);
+        assert!(!g0[&1].1);
+        assert!(g0[&2].1);
+        let (u1, g1) = run(&mut view, 1.1, 1);
+        assert!(u1.is_empty());
+        assert_eq!(g1, g0);
+        let (u2, g2) = run(&mut view, 1.2, 2);
+        assert_eq!(u2, vec![2]);
+        assert_eq!(g2[&1].0, g0[&1].0);
+        assert!(g2[&2].0 > g0[&2].0);
     }
 }

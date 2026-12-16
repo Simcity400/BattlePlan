@@ -986,12 +986,18 @@ pub const SOLID_TEXTURE: usize = usize::MAX - 1;
 
 type ClipBits = Option<[u32; 4]>;
 
-type PaintingKey = (WindowKey, WindowStamp);
+type PaintingKey = u64;
+
+type KeptWindowQuad = (
+    ClipBits,
+    Option<std::sync::Weak<super::native_shader::draw::Quad>>,
+    Option<shader_pipeline::gpu::batch::Data>,
+);
 
 struct KeptWindow {
     shift: [i32; 2],
     count: u32,
-    quads: Vec<(ClipBits, Option<std::sync::Weak<super::native_shader::draw::Quad>>, Option<shader_pipeline::gpu::batch::Data>)>,
+    range: std::ops::Range<usize>,
 }
 
 pub struct SpritePass {
@@ -1000,7 +1006,10 @@ pub struct SpritePass {
     retained_valid: bool,
     prepared_packets: Vec<Option<shader_pipeline::gpu::batch::Data>>,
     window_packets: HashMap<PaintingKey, Option<KeptWindow>>,
+    window_packet_quads: Vec<KeptWindowQuad>,
+    prev_window_packet_quads: Vec<KeptWindowQuad>,
     window_packets_key: Option<([u32; 2], u32, bool)>,
+    bounds_scratch: Vec<(f64, f64)>,
     changed_dynamic: HashSet<usize>,
     retained_diagnostics: content_reader_layers::content::diagnostics::Diagnostics,
     packets: packets::Cache,
@@ -1262,7 +1271,10 @@ impl SpritePass {
             retained_valid: false,
             prepared_packets: Vec::new(),
             window_packets: HashMap::new(),
+            window_packet_quads: Vec::new(),
+            prev_window_packet_quads: Vec::new(),
             window_packets_key: None,
+            bounds_scratch: Vec::new(),
             changed_dynamic: HashSet::new(),
             retained_diagnostics: Default::default(),
             packets: Default::default(),
@@ -1336,6 +1348,7 @@ impl SpritePass {
         self.retained = None;
         self.retained_valid = false;
         self.window_packets.clear();
+        self.window_packet_quads.clear();
         self.window_packets_key = None;
         self.changed_dynamic.clear();
     }
@@ -1725,6 +1738,7 @@ impl SpritePass {
         self.logged.clear();
         arena.reset();
         self.window_packets.clear();
+        self.window_packet_quads.clear();
         self.window_packets_key = None;
         self.changed_dynamic.clear();
         self.upload_changed(device, queue, arena, batch, size, ui_scale, None, false);
@@ -1808,6 +1822,7 @@ impl SpritePass {
         if batch.is_empty() || size[0] == 0 || size[1] == 0 {
             self.prepared_packets.clear();
             self.window_packets.clear();
+            self.window_packet_quads.clear();
             self.window_packets_key = None;
             self.changed_dynamic.clear();
             self.bakes.clear();
@@ -1841,6 +1856,25 @@ impl SpritePass {
         eligible_clip.clear();
         eligible_clip.resize(batch.quads.len(), None);
         let mut prev_windows = std::mem::take(&mut self.window_packets);
+        let reuse_kept_windows = keeps.is_some() && self.window_packets_key == Some(cache_key);
+        if reuse_kept_windows {
+            let stands = keeps.as_deref().expect("keeps is some");
+            for now in batch.windows() {
+                if now.stamp.painting == 0 {
+                    continue;
+                }
+                if let Some(Some(kept)) = prev_windows.get(&now.stamp.painting)
+                    && (kept.shift != now.shift || now.quads().any(|q| stands.get(q).copied().unwrap_or(false)))
+                {
+                    for entry in &mut self.window_packet_quads[kept.range.clone()] {
+                        entry.2 = None;
+                    }
+                }
+            }
+        } else {
+            std::mem::swap(&mut self.prev_window_packet_quads, &mut self.window_packet_quads);
+            self.window_packet_quads.clear();
+        }
         if keeps.is_none()
             && reuse_windows
             && self.window_packets_key == Some(cache_key)
@@ -1850,15 +1884,17 @@ impl SpritePass {
                 if now.stamp.painting == 0 {
                     continue;
                 }
-                let pkey = (now.key, now.stamp);
+                let pkey = now.stamp.painting;
                 if let Some(Some(prev)) = prev_windows.remove(&pkey)
                     && prev.count == now.count
-                    && prev.quads.len() == now.count as usize
+                    && prev.range.len() == now.count as usize
                 {
                     let moved = prev.shift != now.shift;
                     let first = now.first as usize;
-                    for (offset, (clip_bits, native_weak, data)) in prev.quads.into_iter().enumerate() {
-                        let Some(data) = data else {
+                    for (offset, (clip_bits, native_weak, data)) in
+                        self.prev_window_packet_quads[prev.range].iter_mut().enumerate()
+                    {
+                        let Some(data) = data.take() else {
                             continue;
                         };
                         let Some(quad) = batch.quads.get(first + offset) else {
@@ -1882,19 +1918,23 @@ impl SpritePass {
                             continue;
                         }
                         if let Some(slot) = reusable.get_mut(first + offset) {
-                            *slot = Some((moved, clip_bits, data));
+                            *slot = Some((moved, *clip_bits, data));
                         }
                     }
                 }
             }
         }
-        drop(prev_windows);
+        if !reuse_kept_windows {
+            prev_windows.clear();
+            self.prev_window_packet_quads.clear();
+        }
+        self.window_packets = prev_windows;
         {
             let _order = viewer_runtime::profiling::span("sprite_order");
             sort_order(batch, &mut order);
         }
         let emit = viewer_runtime::profiling::span("sprite_emit");
-        {
+        if keeps.is_none() {
             let _warm = viewer_runtime::profiling::thread_span("sprite_warm_static");
             self.textures.warm_pages(&batch.static_texture_indices());
         }
@@ -2073,39 +2113,68 @@ impl SpritePass {
             self.prepared = [0; 2];
         }
         let batching = viewer_runtime::profiling::span("sprite_batch");
-        self.window_packets.clear();
-        for now in batch.windows() {
-            if now.stamp.painting == 0 {
-                continue;
+        if reuse_kept_windows {
+            let stands = keeps.as_deref().expect("keeps is some");
+            for now in batch.windows() {
+                if now.stamp.painting == 0 {
+                    continue;
+                }
+                if let Some(Some(kept)) = self.window_packets.get_mut(&now.stamp.painting)
+                    && (kept.shift != now.shift
+                        || now.quads().any(|q| stands.get(q).copied().unwrap_or(false)))
+                {
+                    kept.shift = now.shift;
+                    for (entry, q) in self.window_packet_quads[kept.range.clone()]
+                        .iter_mut()
+                        .zip(now.quads())
+                    {
+                        entry.0 = eligible_clip[q].unwrap_or(None);
+                        entry.1 = eligible_clip[q].and_then(|_| {
+                            batch.quads[q]
+                                .exact
+                                .as_ref()
+                                .and_then(|e| e.native.as_ref().map(Arc::downgrade))
+                        });
+                        entry.2 = eligible_clip[q].and_then(|_| prepared[q].clone());
+                    }
+                }
             }
-            let pkey = (now.key, now.stamp);
-            if let Some(existing) = self.window_packets.get_mut(&pkey) {
-                *existing = None;
-                continue;
-            }
-            let range = now.quads();
-            if range.clone().any(|q| eligible_clip[q].is_some() && prepared[q].is_some()) {
-                let quads = range
-                    .map(|q| match eligible_clip[q] {
+        } else {
+            self.window_packets.clear();
+            self.window_packet_quads.clear();
+            for now in batch.windows() {
+                if now.stamp.painting == 0 {
+                    continue;
+                }
+                let pkey = now.stamp.painting;
+                if let Some(existing) = self.window_packets.get_mut(&pkey) {
+                    *existing = None;
+                    continue;
+                }
+                let range = now.quads();
+                if range.clone().any(|q| eligible_clip[q].is_some() && prepared[q].is_some()) {
+                    let start = self.window_packet_quads.len();
+                    self.window_packet_quads.extend(range.map(|q| match eligible_clip[q] {
                         Some(cb) => (
                             cb,
                             batch.quads[q].exact.as_ref().and_then(|e| e.native.as_ref().map(Arc::downgrade)),
                             prepared[q].clone(),
                         ),
                         None => (None, None, None),
-                    })
-                    .collect();
-                self.window_packets.insert(
-                    pkey,
-                    Some(KeptWindow {
-                        shift: now.shift,
-                        count: now.count,
-                        quads,
-                    }),
-                );
+                    }));
+                    let end = self.window_packet_quads.len();
+                    self.window_packets.insert(
+                        pkey,
+                        Some(KeptWindow {
+                            shift: now.shift,
+                            count: now.count,
+                            range: start..end,
+                        }),
+                    );
+                }
             }
+            self.window_packets_key = Some(cache_key);
         }
-        self.window_packets_key = Some(cache_key);
         self.prepared_packets = prepared;
         self.runs = batch_runs(
             std::mem::take(&mut self.runs),
@@ -2246,6 +2315,7 @@ impl SpritePass {
                         let viewport = super::native_shader::draw::gui_viewport(size, ui_scale);
                         let constants = buffer_zero(native, viewport, clip);
                         held.rebound(&*TRANSFORM_BINDINGS, bytemuck::cast_slice(&constants));
+                        held.ensure_bounds(size, &mut self.bounds_scratch);
                     }
                     prepared_packets[index] = Some(held.clone());
                     Some(held)
@@ -2258,12 +2328,13 @@ impl SpritePass {
                     Ok(shader_pipeline::gpu::batch::Packet::Batched(data))
                 }
                 None => {
-                    let prepared = self
+                    let mut prepared = self
                         .prepare_target((device, queue, arena), native, (size, ui_scale, clip), target);
                     add(Count::GuiPrepared, 1);
-                    prepared_packets[index] = match &prepared {
+                    prepared_packets[index] = match &mut prepared {
                         Ok(shader_pipeline::gpu::batch::Packet::Batched(data)) => {
                             if frame_reusable {
+                                data.ensure_bounds(size, &mut self.bounds_scratch);
                                 eligible_clip[index] = Some(clip_bits);
                             }
                             Some(data.clone())

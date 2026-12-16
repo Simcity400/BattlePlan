@@ -465,8 +465,9 @@ struct Laid {
     revision: u64,
     root: usize,
     stamp: u64,
+    flag_stamp: Option<u64>,
     regions: bool,
-    layout: Result<Option<Layout>, Refusals>,
+    layout: Result<Option<std::sync::Arc<Layout>>, Refusals>,
 }
 
 fn nested(element: &Element) -> impl DoubleEndedIterator<Item = (&Element, bool)> {
@@ -860,6 +861,12 @@ fn extended_button(holder: &Element, element: &Element) -> bool {
 }
 
 impl Instance {
+    pub fn clone_fresh(&self) -> Self {
+        let mut copy = self.clone();
+        copy.registration = Registration::next();
+        copy
+    }
+
     pub fn construct(
         root: &Element,
         viewport: [i32; 2],
@@ -3133,12 +3140,37 @@ impl Instance {
     }
 
     pub fn bindings(&self, root: &Element, resources: &dyn Resources) -> Result<Bindings, String> {
+        self.bindings_for(root, resources, false)
+    }
+
+    fn bindings_for(
+        &self,
+        root: &Element,
+        resources: &dyn Resources,
+        skip_hidden_children: bool,
+    ) -> Result<Bindings, String> {
         let empty = Bindings {
             viewport: Some(self.viewport),
             size_cornered_buttons: self.size_cornered_buttons,
             ..Bindings::default()
         };
         let objects = self.objects(root, resources, &empty)?;
+        let scrollable = skip_hidden_children.then(|| {
+            let mut inside = vec![false; objects.len()];
+            for (index, object) in objects.iter().enumerate() {
+                let scrolls = object.element.container().is_some_and(|container| {
+                    !container.backgrounds.is_empty()
+                        && (!content_reader_parser::parser::c_string(&container.vertical_scrollbar)
+                            .is_empty()
+                            || !content_reader_parser::parser::c_string(
+                                &container.horizontal_scrollbar,
+                            )
+                            .is_empty())
+                });
+                inside[index] = scrolls || object.parent.is_some_and(|parent| inside[parent]);
+            }
+            inside
+        });
         let mut bindings = Bindings {
             bound: HashMap::with_capacity(objects.len()),
             viewport: Some(self.viewport),
@@ -3149,6 +3181,24 @@ impl Instance {
         for (index, object) in objects.iter().enumerate() {
             let node = &self.nodes[index];
             let element = object.element;
+            let via = object
+                .built
+                .map(|(owner, role)| (std::ptr::from_ref::<Element>(objects[owner].element), role));
+            if skip_hidden_children
+                && object.child
+                && !object.part
+                && !node.shown.visible
+                && object.built.is_none()
+                && !matches!(element.fields, Fields::Scrollbar(_))
+                && !scrollable
+                    .as_ref()
+                    .is_some_and(|inside| object.parent.is_some_and(|parent| inside[parent]))
+            {
+                let mut bound = Bound::default();
+                bound.shown = Some(node.shown);
+                *bindings.bind_at(Site::new(element, via)) = bound;
+                continue;
+            }
             let kept = if index < self.count {
                 self.retained(index, element, resources)
             } else {
@@ -3246,9 +3296,6 @@ impl Instance {
             {
                 bound.triggers = Some(runtime.triggers.iter().map(|(start, _)| *start).collect());
             }
-            let via = object
-                .built
-                .map(|(owner, role)| (std::ptr::from_ref::<Element>(objects[owner].element), role));
             *bindings.bind_at(Site::new(element, via)) = bound;
         }
         Ok(bindings)
@@ -3272,7 +3319,7 @@ impl Instance {
     ) -> Result<Option<Layout>, Refusals> {
         let _profile = viewer_runtime::profiling::span("dc_layout");
         let mut bindings = self
-            .bindings(root, resources)
+            .bindings_for(root, resources, root.kind != Kind::Window)
             .map_err(|why| vec![Refusal::new(&root.path, RefusalKind::MissingInput, why)])?;
         bindings.pointer = pointer;
         bindings.regions = regions;
@@ -3296,18 +3343,51 @@ impl Instance {
         regions: bool,
         stamp: u64,
     ) -> Result<Option<Layout>, Refusals> {
+        self.layout_kept_arc(root, resources, regions, stamp)
+            .map(|layout| layout.map(|layout| (*layout).clone()))
+    }
+
+    pub fn layout_kept_arc(
+        &self,
+        root: &Element,
+        resources: &dyn Resources,
+        regions: bool,
+        stamp: u64,
+    ) -> Result<Option<std::sync::Arc<Layout>>, Refusals> {
+        self.layout_kept_arc_flagged(root, resources, regions, stamp, None)
+    }
+
+    pub fn layout_kept_arc_flagged(
+        &self,
+        root: &Element,
+        resources: &dyn Resources,
+        regions: bool,
+        stamp: u64,
+        flag_stamp: Option<u64>,
+    ) -> Result<Option<std::sync::Arc<Layout>>, Refusals> {
         let mut laid = self.laid.borrow_mut();
         if let Some(laid) = laid.as_ref()
             && laid.revision == self.revision
             && laid.root == std::ptr::from_ref(root) as usize
             && laid.stamp == stamp
             && laid.regions == regions
+            && (laid.flag_stamp == flag_stamp
+                || matches!(&laid.layout, Ok(Some(layout)) if !layout.read_flags))
         {
             return laid.layout.clone();
         }
-        let layout = self.layout_with_regions(root, resources, None, regions);
+        let layout = self
+            .layout_with_regions(root, resources, None, regions)
+            .map(|layout| layout.map(std::sync::Arc::new));
         let root = std::ptr::from_ref(root) as usize;
-        *laid = Some(Laid { revision: self.revision, root, stamp, regions, layout: layout.clone() });
+        *laid = Some(Laid {
+            revision: self.revision,
+            root,
+            stamp,
+            flag_stamp,
+            regions,
+            layout: layout.clone(),
+        });
         layout
     }
 
@@ -4681,5 +4761,75 @@ mod disabled_icon_tests {
         saved.settle_transitions();
         saved.tick(root, &resources, tick).unwrap();
         assert!(!saved.drawn(), "saved, its hide is complete");
+    }
+
+    #[test]
+    fn clone_fresh_gives_distinct_increasing_registration() {
+        content_reader_script::test_game::enter();
+        const GUI: &[u8] = br#"guiTypes={
+            containerWindowType={name=root size={width=40 height=20}}}"#;
+        let gui = native::read(GUI);
+        let root = gui.template("root").unwrap();
+        let resources = fixture();
+        let proto = Instance::construct(root, [800, 600], &resources).unwrap();
+        let first = proto.clone_fresh();
+        let second = proto.clone_fresh();
+        assert!(first.registration() > proto.registration());
+        assert!(second.registration() > first.registration());
+    }
+
+    #[test]
+    fn layout_kept_preserves_background_sprite_and_scrollable_hidden_child() {
+        content_reader_script::test_game::enter();
+        const GUI: &[u8] = br#"guiTypes={
+            extendedScrollbarType={
+                name=bar position={x=0 y=0} size={width=12 height=12}
+                tileSize={width=12 height=12} maxValue=1 minValue=0 stepSize=0.01
+                startValue=0 horizontal=no
+                slider={name=Slider quadTextureSprite=GFX_even position={x=0 y=0}}
+                track={name=Track quadTextureSprite=GFX_even position={x=0 y=0}}
+                decreaseButton={name=Decrease quadTextureSprite=GFX_even position={x=0 y=0}}
+                increaseButton={name=Increase quadTextureSprite=GFX_even position={x=0 y=0}}
+            }
+            containerWindowType={
+                name=root size={width=100 height=80}
+                verticalScrollbar=bar
+                background={name=bg quadTextureSprite=GFX_even}
+                containerWindowType={name=hidden_tall position={x=0 y=40} size={width=20 height=20}}
+            }
+        }"#;
+        let gui = native::read(GUI);
+        let root = gui.template("root").unwrap();
+        let bg = &root.container().unwrap().backgrounds[0];
+        let hidden = root.find(Kind::Container, "hidden_tall").unwrap();
+        let mut resources = fixture();
+        resources.sprites.insert(
+            "GFX_alt",
+            SpriteInfo {
+                texture: [64, 64],
+                ..resources.sprites["GFX_even"].clone()
+            },
+        );
+        resources.templates.push(gui.clone());
+        let mut instance = Instance::construct(root, [800, 600], &resources).unwrap();
+        instance.gui_show(root, root).unwrap();
+        instance.set_sprite(root, bg, b"GFX_alt", SpriteSetter::Icon).unwrap();
+        instance.set_position(root, hidden, [0, 140]).unwrap();
+        instance.hide(root, hidden).unwrap();
+        instance.synchronize_scroll(root, root, &resources, true).unwrap();
+        let mut full_bindings = instance.bindings(root, &resources).unwrap();
+        let kept_bindings = instance.bindings_for(root, &resources, true).unwrap();
+        assert_eq!(kept_bindings.bound, full_bindings.bound);
+        full_bindings.regions = true;
+        let full = super::super::layout(root, Some([800, 600]), &resources, &full_bindings)
+            .unwrap()
+            .unwrap();
+        let kept = instance.layout_kept_arc(root, &resources, true, 0).unwrap().unwrap();
+        assert_eq!(*kept, full);
+        assert!(kept.parts.iter().any(|part| {
+            part.path == "root.bg"
+                && matches!(&part.kind, super::super::PartKind::Sprite { sprite, .. } if sprite == b"GFX_alt")
+        }));
+        assert!(kept.parts.iter().any(|part| part.path == "bar.Track"));
     }
 }
