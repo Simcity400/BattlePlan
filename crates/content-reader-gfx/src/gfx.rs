@@ -211,20 +211,21 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn scan_gfx_clean_plain(bytes: &[u8]) -> Option<(Vec<u8>, Vec<(u32, u32)>)> {
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    if std::str::from_utf8(bytes).is_err() {
-        return None;
+fn scan_gfx_clean_plain(bytes: &[u8]) -> Result<(Vec<u8>, Vec<(u32, u32)>), (Vec<u8>, Vec<(u32, u32)>, usize)> {
+    let bom_len = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
+    let body = &bytes[bom_len..];
+    if !body.is_ascii() && std::str::from_utf8(body).is_err() {
+        return Err((Vec::new(), Vec::new(), 0));
     }
-    let len = bytes.len();
+    let len = body.len();
     let mut i = 0usize;
     let skip_ws = |i: &mut usize| {
         while *i < len {
-            let b = bytes[*i];
+            let b = body[*i];
             if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
                 *i += 1;
             } else if b == b'#' {
-                while *i < len && bytes[*i] != b'\n' {
+                while *i < len && body[*i] != b'\n' {
                     *i += 1;
                 }
             } else {
@@ -234,25 +235,25 @@ fn scan_gfx_clean_plain(bytes: &[u8]) -> Option<(Vec<u8>, Vec<(u32, u32)>)> {
     };
     let read_word = |i: &mut usize| -> Option<&[u8]> {
         let start = *i;
-        while *i < len && is_ident_byte(bytes[*i]) {
+        while *i < len && is_ident_byte(body[*i]) {
             *i += 1;
         }
-        (*i > start).then_some(&bytes[start..*i])
+        (*i > start).then_some(&body[start..*i])
     };
     let read_scalar = |i: &mut usize| -> Option<&[u8]> {
         if *i >= len {
             return None;
         }
-        if bytes[*i] == b'"' {
+        if body[*i] == b'"' {
             *i += 1;
             let start = *i;
             while *i < len {
-                let c = bytes[*i];
+                let c = body[*i];
                 if c == b'\\' {
                     return None;
                 }
                 if c == b'"' {
-                    let s = &bytes[start..*i];
+                    let s = &body[start..*i];
                     *i += 1;
                     return Some(s);
                 }
@@ -261,139 +262,169 @@ fn scan_gfx_clean_plain(bytes: &[u8]) -> Option<(Vec<u8>, Vec<(u32, u32)>)> {
             None
         } else {
             let start = *i;
-            while *i < len && !matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n' | b'#' | b'{' | b'}' | b'=') {
-                if bytes[*i] == b'@' {
+            while *i < len && !matches!(body[*i], b' ' | b'\t' | b'\r' | b'\n' | b'#' | b'{' | b'}' | b'=') {
+                if body[*i] == b'@' {
                     return None;
                 }
                 *i += 1;
             }
-            (*i > start).then_some(&bytes[start..*i])
+            (*i > start).then_some(&body[start..*i])
         }
     };
-    let mut slab = Vec::with_capacity(bytes.len() / 8);
-    let mut spans: Vec<(u32, u32)> = Vec::with_capacity(bytes.len() / 128);
+    let mut slab = Vec::with_capacity(body.len() / 8);
+    let mut spans: Vec<(u32, u32)> = Vec::with_capacity(body.len() / 128);
     loop {
         skip_ws(&mut i);
         if i >= len {
             break;
         }
-        let top = read_word(&mut i)?;
+        let top_start = i;
+        let Some(top) = read_word(&mut i) else {
+            return Err((slab, spans, bom_len + top_start));
+        };
         if !top.eq_ignore_ascii_case(b"spriteTypes") {
-            return None;
+            return Err((slab, spans, bom_len + top_start));
         }
         skip_ws(&mut i);
-        if i >= len || bytes[i] != b'=' {
-            return None;
+        if i >= len || body[i] != b'=' {
+            return Err((slab, spans, bom_len + top_start));
         }
         i += 1;
         skip_ws(&mut i);
-        if i >= len || bytes[i] != b'{' {
-            return None;
+        if i >= len || body[i] != b'{' {
+            return Err((slab, spans, bom_len + top_start));
         }
         i += 1;
         loop {
             skip_ws(&mut i);
             if i >= len {
-                return None;
+                return Err((slab, spans, bom_len + i));
             }
-            if bytes[i] == b'}' {
+            if body[i] == b'}' {
                 i += 1;
                 break;
             }
-            let kind = read_word(&mut i)?;
-            let is_animated = kind.eq_ignore_ascii_case(b"frameAnimatedSpriteType");
-            if !is_animated && !kind.eq_ignore_ascii_case(b"spriteType") {
-                return None;
+            let entry_start = i;
+            let Some(kind) = read_word(&mut i) else {
+                return Err((slab, spans, bom_len + entry_start));
+            };
+            let is_animated = kind.len() == 23 && kind.eq_ignore_ascii_case(b"frameAnimatedSpriteType");
+            if !is_animated && !(kind.len() == 10 && kind.eq_ignore_ascii_case(b"spriteType")) {
+                return Err((slab, spans, bom_len + entry_start));
             }
             skip_ws(&mut i);
-            if i >= len || bytes[i] != b'=' {
-                return None;
+            if i >= len || body[i] != b'=' {
+                return Err((slab, spans, bom_len + entry_start));
             }
             i += 1;
             skip_ws(&mut i);
-            if i >= len || bytes[i] != b'{' {
-                return None;
+            if i >= len || body[i] != b'{' {
+                return Err((slab, spans, bom_len + entry_start));
             }
             i += 1;
             let mut sprite_name: Option<&[u8]> = None;
             loop {
                 skip_ws(&mut i);
                 if i >= len {
-                    return None;
+                    return Err((slab, spans, bom_len + entry_start));
                 }
-                if bytes[i] == b'}' {
+                if body[i] == b'}' {
                     i += 1;
                     break;
                 }
-                let key = read_word(&mut i)?;
+                let Some(key) = read_word(&mut i) else {
+                    return Err((slab, spans, bom_len + entry_start));
+                };
                 skip_ws(&mut i);
-                if i >= len || bytes[i] != b'=' {
-                    return None;
+                if i >= len || body[i] != b'=' {
+                    return Err((slab, spans, bom_len + entry_start));
                 }
                 i += 1;
                 skip_ws(&mut i);
-                if i >= len || bytes[i] == b'{' {
-                    return None;
+                if i >= len || body[i] == b'{' {
+                    return Err((slab, spans, bom_len + entry_start));
                 }
-                let val = read_scalar(&mut i)?;
-                if key.eq_ignore_ascii_case(b"name") {
-                    sprite_name = Some(val);
-                } else if key.eq_ignore_ascii_case(b"noOfFrames") {
-                    let parsed = std::str::from_utf8(val).ok()?.parse::<i32>().ok()?;
-                    if parsed < 0 {
-                        return None;
+                let Some(val) = read_scalar(&mut i) else {
+                    return Err((slab, spans, bom_len + entry_start));
+                };
+                match key.len() {
+                    4 if key.eq_ignore_ascii_case(b"name") => {
+                        sprite_name = Some(val);
                     }
-                } else if key.eq_ignore_ascii_case(b"texturefile")
-                    || key.eq_ignore_ascii_case(b"legacy_lazy_load")
-                    || key.eq_ignore_ascii_case(b"transparencecheck")
-                    || key.eq_ignore_ascii_case(b"alwaystransparent")
-                    || key.eq_ignore_ascii_case(b"allwaystransparent")
-                    || key.eq_ignore_ascii_case(b"can_be_lowres")
-                    || key.eq_ignore_ascii_case(b"generate_mip_maps")
-                    || key.eq_ignore_ascii_case(b"norefcount")
-                    || key.eq_ignore_ascii_case(b"loadtype")
-                    || key.eq_ignore_ascii_case(b"effectfile")
-                    || key.eq_ignore_ascii_case(b"clicksound")
-                    || key.eq_ignore_ascii_case(b"flip_u")
-                    || key.eq_ignore_ascii_case(b"defaultanimationtime")
-                    || (is_animated
-                        && (key.eq_ignore_ascii_case(b"animation_rate_fps")
-                            || key.eq_ignore_ascii_case(b"animation_rate_spf")
-                            || key.eq_ignore_ascii_case(b"looping")
-                            || key.eq_ignore_ascii_case(b"play_on_show")
-                            || key.eq_ignore_ascii_case(b"pause_on_loop")))
-                {
-                    // Valid harmless scalar field for PlainSprite / FrameAnimated.
-                } else {
-                    return None;
+                    6 if key.eq_ignore_ascii_case(b"flip_u") => {}
+                    7 if is_animated && key.eq_ignore_ascii_case(b"looping") => {}
+                    8 if key.eq_ignore_ascii_case(b"loadtype") => {}
+                    10 if key.eq_ignore_ascii_case(b"noOfFrames") => {
+                        let Ok(s) = std::str::from_utf8(val) else {
+                            return Err((slab, spans, bom_len + entry_start));
+                        };
+                        let Ok(parsed) = s.parse::<i32>() else {
+                            return Err((slab, spans, bom_len + entry_start));
+                        };
+                        if parsed < 0 {
+                            return Err((slab, spans, bom_len + entry_start));
+                        }
+                    }
+                    10 if key.eq_ignore_ascii_case(b"norefcount")
+                        || key.eq_ignore_ascii_case(b"effectfile")
+                        || key.eq_ignore_ascii_case(b"clicksound") => {}
+                    11 if key.eq_ignore_ascii_case(b"texturefile") => {}
+                    12 if is_animated && key.eq_ignore_ascii_case(b"play_on_show") => {}
+                    13 if key.eq_ignore_ascii_case(b"can_be_lowres")
+                        || (is_animated && key.eq_ignore_ascii_case(b"pause_on_loop")) => {}
+                    16 if key.eq_ignore_ascii_case(b"legacy_lazy_load") => {}
+                    17 if key.eq_ignore_ascii_case(b"transparencecheck")
+                        || key.eq_ignore_ascii_case(b"alwaystransparent")
+                        || key.eq_ignore_ascii_case(b"generate_mip_maps") => {}
+                    18 if key.eq_ignore_ascii_case(b"allwaystransparent")
+                        || (is_animated
+                            && (key.eq_ignore_ascii_case(b"animation_rate_fps")
+                                || key.eq_ignore_ascii_case(b"animation_rate_spf"))) => {}
+                    20 if key.eq_ignore_ascii_case(b"defaultanimationtime") => {}
+                    _ => return Err((slab, spans, bom_len + entry_start)),
                 }
             }
             if let Some(name) = sprite_name
                 && !name.is_empty()
             {
-                let off = u32::try_from(slab.len()).ok()?;
-                let nlen = u32::try_from(name.len()).ok()?;
+                let Ok(off) = u32::try_from(slab.len()) else {
+                    return Err((slab, spans, bom_len + entry_start));
+                };
+                let Ok(nlen) = u32::try_from(name.len()) else {
+                    return Err((slab, spans, bom_len + entry_start));
+                };
                 slab.extend_from_slice(name);
                 spans.push((off, nlen));
             }
         }
     }
-    Some((slab, spans))
+    Ok((slab, spans))
 }
 
 fn scan_gfx_file(bytes: &[u8]) -> (Vec<u8>, Vec<(u32, u32)>, bool) {
-    if let Some((slab, spans)) = scan_gfx_clean_plain(bytes) {
-        return (slab, spans, true);
+    match scan_gfx_clean_plain(bytes) {
+        Ok((slab, spans)) => (slab, spans, true),
+        Err((slab, spans, resume_from)) => {
+            let (slab, spans) = scan_gfx_candidate_names_flat_from(bytes, resume_from, slab, spans);
+            (slab, spans, false)
+        }
     }
-    let (slab, spans) = scan_gfx_candidate_names_flat(bytes);
-    (slab, spans, false)
 }
 
-fn scan_gfx_candidate_names_flat(bytes: &[u8]) -> (Vec<u8>, Vec<(u32, u32)>) {
-    let mut slab = Vec::with_capacity(bytes.len() / 8);
-    let mut spans: Vec<(u32, u32)> = Vec::with_capacity(bytes.len() / 128);
+fn scan_gfx_candidate_names_flat_from(
+    bytes: &[u8],
+    start_at: usize,
+    mut slab: Vec<u8>,
+    mut spans: Vec<(u32, u32)>,
+) -> (Vec<u8>, Vec<(u32, u32)>) {
+    if slab.capacity() == 0 {
+        slab.reserve(bytes.len() / 8);
+    }
+    if spans.capacity() == 0 {
+        spans.reserve(bytes.len() / 128);
+    }
     let len = bytes.len();
-    let mut i = 0;
+    let mut i = start_at;
     while i < len {
         let b = bytes[i];
         if b == b'#' {

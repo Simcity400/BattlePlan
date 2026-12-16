@@ -6,7 +6,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_parser::{fields::invalid, parser::{self, Item}};
 use content_reader_script::{modifiers, native::{self, Field, Shape}};
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Registry {
     pub units: BTreeSet<Vec<u8>>,
     pub categories: BTreeSet<Vec<u8>>,
@@ -216,7 +216,7 @@ impl Registry {
         hasher.update_str("unit_registry_bin/v1");
         hasher.update_fixed(&layers.recorded_cache_digest());
         let key = hasher.finish();
-        layers.cached_bytes("military", "unit_registry_bin", 1, key, |layers| {
+        layers.cached_bytes_lazy("military", "unit_registry_bin", 1, key, |layers| {
             let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
             let t0 = prof.then(std::time::Instant::now);
             let (equipment, terrains, listed) = std::thread::scope(|scope| {
@@ -273,6 +273,9 @@ impl Registry {
                 );
             }
             Ok(registry)
-        }, Self::encode_bin, Self::decode_bin)
+        }, |registry: &Self| {
+            let cloned = registry.clone();
+            Some(move || Self::encode_bin(&cloned))
+        }, Self::decode_bin)
     }
 }

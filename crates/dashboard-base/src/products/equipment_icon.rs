@@ -301,7 +301,7 @@ impl LazyGeography {
                     hasher.update_fixed(&layers.context_digest());
                     let key = hasher.finish();
                     let res = layers
-                        .cached_serde("equipment-graphics", "context", 1, key, |layers| {
+                        .cached_serde_lazy("equipment-graphics", "context", 1, key, |layers| {
                             equipment_graphics::context::Content::load_fast(layers, default_map)
                         })
                         .map_err(|e| e.to_string());
@@ -515,7 +515,7 @@ fn load_enablers(
     hasher.update_str(language);
     let enablers_key = hasher.finish();
     let res = layers
-        .cached_bytes(
+        .cached_bytes_lazy(
             "military",
             "tech_enablers_bin",
             1,
@@ -544,7 +544,10 @@ fn load_enablers(
                         .decided()
                 })
             },
-            encode_enablers,
+            |enablers: &Enablers| {
+                let cloned = enablers.clone();
+                Some(move || encode_enablers(&cloned))
+            },
             decode_enablers,
         )
         .map_err(|error| format!("technology equipment enablers are unreadable: {error}"));

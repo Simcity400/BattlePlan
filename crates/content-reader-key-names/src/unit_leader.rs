@@ -59,7 +59,13 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         let key_bytes = terrain_key.to_le_bytes();
         let cache_name = format!("unit_leaders_detached-{terrain_key:016x}");
         let cached = layers.product("unit leaders detached", 1, &key_bytes, |layers| {
-            layers.cached_recorded_content("key-names", &cache_name, 1, |layers| {
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("key-names");
+            hasher.update_str(&cache_name);
+            hasher.update_u32(1);
+            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+            layers.cached_serde_lazy("key-names", &cache_name, 1, hasher.finish(), |layers| {
                 let loaded = Self::load_detached(layers, terrain)?;
                 Ok((loaded.traits, loaded.skills))
             })

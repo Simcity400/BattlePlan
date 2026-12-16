@@ -519,7 +519,15 @@ pub fn definition_paths(
 pub fn read_definitions(layers: &ResolvedLayers) -> io::Result<TerrainDefinitions> {
     layers
         .product("terrain definitions", 1, &[], |layers| {
-            layers.cached_recorded_content("key-names", "terrain_definitions", 1, read_terrain_definitions)
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("key-names");
+            hasher.update_str("terrain_definitions");
+            hasher.update_u32(1);
+            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+            layers
+                .cached_serde_arc_lazy("key-names", "terrain_definitions", 1, hasher.finish(), read_terrain_definitions)
+                .map(|arc| (*arc).clone())
         })
         .map(|definitions| definitions.as_ref().clone())
 }

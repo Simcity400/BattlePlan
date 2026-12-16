@@ -360,7 +360,7 @@ impl Names {
             hasher.update_fixed(&layers.recorded_cache_digest());
             hasher.update_str(&continent_file);
             let (countries, continents, warning): (BTreeSet<String>, BTreeSet<String>, Option<String>) =
-                layers.cached_bytes(
+                layers.cached_bytes_lazy(
                     "equipment_graphics",
                     "names_bin",
                     1,
@@ -382,24 +382,29 @@ impl Names {
                         let continents: BTreeSet<String> = continent_res?.into_iter().collect();
                         Ok((countries, continents, warning))
                     },
-                    |(countries, continents, warning)| {
-                        let mut out = Vec::with_capacity(countries.len() * 8 + continents.len() * 12 + 32);
-                        put_u32(&mut out, countries.len() as u32);
-                        for c in countries {
-                            put_str(&mut out, c);
-                        }
-                        put_u32(&mut out, continents.len() as u32);
-                        for c in continents {
-                            put_str(&mut out, c);
-                        }
-                        match warning {
-                            Some(w) => {
-                                out.push(1);
-                                put_str(&mut out, w);
+                    |(countries, continents, warning): &(BTreeSet<String>, BTreeSet<String>, Option<String>)| {
+                        let countries = countries.clone();
+                        let continents = continents.clone();
+                        let warning = warning.clone();
+                        Some(move || {
+                            let mut out = Vec::with_capacity(countries.len() * 8 + continents.len() * 12 + 32);
+                            put_u32(&mut out, countries.len() as u32);
+                            for c in &countries {
+                                put_str(&mut out, c);
                             }
-                            None => out.push(0),
-                        }
-                        Some(out)
+                            put_u32(&mut out, continents.len() as u32);
+                            for c in &continents {
+                                put_str(&mut out, c);
+                            }
+                            match &warning {
+                                Some(w) => {
+                                    out.push(1);
+                                    put_str(&mut out, w);
+                                }
+                                None => out.push(0),
+                            }
+                            Some(out)
+                        })
                     },
                     |bytes| {
                         let mut pos = 0;
@@ -441,21 +446,39 @@ impl Names {
             return Some(Bucket::Default);
         }
         let key = std::str::from_utf8(parser::c_string(key)).ok()?;
-        let folded = key.to_ascii_lowercase();
-        if self.continents.contains(&folded) {
-            return Some(Bucket::Continent(folded));
-        }
         if key.len() == 3 {
-            let tag = key.to_ascii_uppercase();
+            let b = key.as_bytes();
+            let lower_buf = [
+                b[0].to_ascii_lowercase(),
+                b[1].to_ascii_lowercase(),
+                b[2].to_ascii_lowercase(),
+            ];
+            if let Ok(folded) = std::str::from_utf8(&lower_buf)
+                && self.continents.contains(folded)
+            {
+                return Some(Bucket::Continent(folded.to_owned()));
+            }
+            let upper_buf = [
+                b[0].to_ascii_uppercase(),
+                b[1].to_ascii_uppercase(),
+                b[2].to_ascii_uppercase(),
+            ];
+            let tag = std::str::from_utf8(&upper_buf).ok()?;
             return self
                 .countries
-                .contains(&tag)
-                .then_some(Bucket::Country(tag));
+                .contains(tag)
+                .then(|| Bucket::Country(tag.to_owned()));
         }
-        match key.split('_').collect::<Vec<_>>()[..] {
-            ["FACTION", tag] if tag.len() == 3 => Some(Bucket::Faction(tag.to_owned())),
-            _ => None,
+        if let Some(tag) = key.strip_prefix("FACTION_")
+            && tag.len() == 3
+            && !tag.contains('_')
+        {
+            return Some(Bucket::Faction(tag.to_owned()));
         }
+        let folded = key.to_ascii_lowercase();
+        self.continents
+            .contains(&folded)
+            .then_some(Bucket::Continent(folded))
     }
 }
 
@@ -539,13 +562,17 @@ impl Content {
                 let t0 = prof.then(std::time::Instant::now);
                 let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
                 let raw_paths: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
-                let first: Vec<io::Result<Result<Self, content_reader_layers::content::Bytes>>> =
+                enum FastOrSlow {
+                    Fast(Vec<(Bucket, Vec<(String, Vec<Pool>)>)>, usize),
+                    Slow(Content),
+                    Retry(content_reader_layers::content::Bytes),
+                }
+                let first: Vec<io::Result<FastOrSlow>> =
                     layers.scan_paths_uncovered_indexed(&raw_paths, |idx, bytes| {
                         let path = &paths[idx];
                         let path_text = path.text();
-                        let mut local = Self::default();
-                        if local.try_read_fast(bytes, names, &path_text).is_some() {
-                            return Ok(Ok(local));
+                        if let Some((entries, count)) = Self::try_read_fast_flat(bytes, names, &path_text) {
+                            return Ok(FastOrSlow::Fast(entries, count));
                         }
                         match document(bytes, names, None) {
                             Ok(items) => {
@@ -553,21 +580,21 @@ impl Content {
                                 local
                                     .read_document(&items, names, &path_text)
                                     .map_err(|error| invalid(format!("{path}: {error}")))?;
-                                Ok(Ok(local))
+                                Ok(FastOrSlow::Slow(local))
                             }
-                            Err(_) => Ok(Err(content_reader_layers::content::Bytes::from(bytes.to_vec()))),
+                            Err(_) => Ok(FastOrSlow::Retry(content_reader_layers::content::Bytes::from(bytes.to_vec()))),
                         }
                     })?;
                 let t1 = prof.then(std::time::Instant::now);
-                let mut partials: Vec<Option<Self>> = Vec::with_capacity(paths.len());
+                let mut partials: Vec<Option<FastOrSlow>> = Vec::with_capacity(paths.len());
                 let mut retries: Vec<(usize, content_reader_layers::content::Bytes)> = Vec::new();
                 for (idx, item) in first.into_iter().enumerate() {
                     match item? {
-                        Ok(local) => partials.push(Some(local)),
-                        Err(bytes) => {
+                        FastOrSlow::Retry(bytes) => {
                             partials.push(None);
                             retries.push((idx, bytes));
                         }
+                        done => partials.push(Some(done)),
                     }
                 }
                 let retry_count = retries.len();
@@ -586,20 +613,48 @@ impl Content {
                         });
                     for entry in retried {
                         let (idx, local) = entry?;
-                        partials[idx] = Some(local);
+                        partials[idx] = Some(FastOrSlow::Slow(local));
                     }
                 }
                 let t2 = prof.then(std::time::Instant::now);
                 let mut merged: BTreeMap<Bucket, BTreeMap<String, Vec<Pool>>> = BTreeMap::new();
                 let mut pool_count = 0usize;
                 for part in partials.into_iter().flatten() {
-                    pool_count += part.pool_count;
-                    let part_buckets = Arc::try_unwrap(part.buckets).unwrap_or_else(|arc| (*arc).clone());
-                    for (bucket, eqs) in part_buckets {
-                        let dst = merged.entry(bucket).or_default();
-                        for (eq, pools) in eqs {
-                            dst.entry(eq).or_default().extend(pools);
+                    match part {
+                        FastOrSlow::Fast(entries, count) => {
+                            pool_count += count;
+                            for (bucket, eqs) in entries {
+                                let dst = merged.entry(bucket).or_default();
+                                for (eq, pools) in eqs {
+                                    match dst.entry(eq) {
+                                        std::collections::btree_map::Entry::Vacant(v) => {
+                                            v.insert(pools);
+                                        }
+                                        std::collections::btree_map::Entry::Occupied(mut o) => {
+                                            o.get_mut().extend(pools);
+                                        }
+                                    }
+                                }
+                            }
                         }
+                        FastOrSlow::Slow(part) => {
+                            pool_count += part.pool_count;
+                            let part_buckets = Arc::try_unwrap(part.buckets).unwrap_or_else(|arc| (*arc).clone());
+                            for (bucket, eqs) in part_buckets {
+                                let dst = merged.entry(bucket).or_default();
+                                for (eq, pools) in eqs {
+                                    match dst.entry(eq) {
+                                        std::collections::btree_map::Entry::Vacant(v) => {
+                                            v.insert(pools);
+                                        }
+                                        std::collections::btree_map::Entry::Occupied(mut o) => {
+                                            o.get_mut().extend(pools);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        FastOrSlow::Retry(_) => {}
                     }
                 }
                 if let (Some(t0), Some(t1), Some(t2)) = (t0, t1, t2) {
@@ -652,7 +707,11 @@ impl Content {
         Ok(content)
     }
 
-    fn try_read_fast(&mut self, input: &[u8], names: &Names, file: &str) -> Option<()> {
+    fn try_read_fast_flat(
+        input: &[u8],
+        names: &Names,
+        file: &str,
+    ) -> Option<(Vec<(Bucket, Vec<(String, Vec<Pool>)>)>, usize)> {
         // Fast direct streaming parser for ordinary graphic_db files with no `@` variables or `$`
         // macros; falls back to `document()` + `read_document()` on any edge case.
         if input.contains(&b'@') || input.contains(&b'$') {
@@ -816,11 +875,12 @@ impl Content {
             }
         }
 
-        let buckets = Arc::make_mut(&mut self.buckets);
+        let mut out_buckets: Vec<(Bucket, Vec<(String, Vec<Pool>)>)> = Vec::new();
+        let mut pool_count = 0usize;
         loop {
             skip_ws(bytes, &mut pos);
             if pos >= len {
-                return Some(());
+                return Some((out_buckets, pool_count));
             }
             let (bucket_tok, bucket_quoted) = read_atom(bytes, &mut pos)?;
             expect_eq(bytes, &mut pos)?;
@@ -832,7 +892,7 @@ impl Content {
                 continue;
             };
             expect_byte(bytes, &mut pos, b'{')?;
-            let definitions = buckets.entry(bucket).or_default();
+            let mut eqs: Vec<(String, Vec<Pool>)> = Vec::new();
             loop {
                 skip_ws(bytes, &mut pos);
                 if pos >= len {
@@ -854,7 +914,7 @@ impl Content {
                 }
                 pos += 1;
                 let eq_key = std::str::from_utf8(parser::c_string(eq_tok)).ok()?.to_ascii_lowercase();
-                let pools = definitions.entry(eq_key).or_default();
+                let mut pools: Vec<Pool> = Vec::new();
                 loop {
                     skip_ws(bytes, &mut pos);
                     if pos >= len {
@@ -945,11 +1005,17 @@ impl Content {
                         }
                     }
                     if !pool.models.is_empty() || !pool.icons.is_empty() {
-                        pool.id = self.pool_count;
-                        self.pool_count += 1;
+                        pool.id = pool_count;
+                        pool_count += 1;
                         pools.push(pool);
                     }
                 }
+                if !pools.is_empty() {
+                    eqs.push((eq_key, pools));
+                }
+            }
+            if !eqs.is_empty() {
+                out_buckets.push((bucket, eqs));
             }
         }
     }

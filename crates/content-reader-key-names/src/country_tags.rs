@@ -33,11 +33,118 @@ impl TagIndex {
 }
 
 pub fn country_tag_index(layers: &ResolvedLayers) -> io::Result<TagIndex> {
+    let paths = script_files::paths(layers, "common/country_tags/", Some(".txt"))?;
+    let raw_paths: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
+    let per_file: Vec<Result<TagIndex, Vec<u8>>> = layers.scan_paths(&raw_paths, |bytes| {
+        let mut local = TagIndex::default();
+        if try_add_tag_index_fast(bytes, &mut local).is_some() {
+            Ok(local)
+        } else {
+            Err(bytes.to_vec())
+        }
+    })?;
     let mut index = TagIndex::default();
-    for path in script_files::paths(layers, "common/country_tags/", Some(".txt"))? {
-        add_tag_index(&path.text(), &path.read(layers)?, &mut index)?;
+    for (path, part) in paths.iter().zip(per_file) {
+        let path_text = path.text();
+        match part {
+            Ok(local) => {
+                for (k, v) in local.files {
+                    index.files.entry(k).or_insert(v);
+                }
+                for key in local.skipped {
+                    index.skipped.push(format!("{path_text}: {key}"));
+                }
+            }
+            Err(bytes) => {
+                add_tag_index(&path_text, &bytes, &mut index)?;
+            }
+        }
     }
     Ok(index)
+}
+
+fn try_add_tag_index_fast(bytes: &[u8], index: &mut TagIndex) -> Option<()> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if bytes.contains(&b'@') || bytes.contains(&b'{') || bytes.contains(&b'}') || bytes.contains(&b'\\') {
+        return None;
+    }
+    let len = bytes.len();
+    let mut pos = 0usize;
+    let skip_ws = |pos: &mut usize| {
+        while *pos < len {
+            let b = bytes[*pos];
+            if b <= b' ' {
+                *pos += 1;
+            } else if b == b'#' {
+                *pos += 1;
+                while *pos < len && bytes[*pos] != b'\n' {
+                    *pos += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    };
+    let read_scalar = |pos: &mut usize| -> Option<&[u8]> {
+        skip_ws(pos);
+        if *pos >= len {
+            return None;
+        }
+        if bytes[*pos] == b'"' {
+            *pos += 1;
+            let start = *pos;
+            while *pos < len && bytes[*pos] != b'"' {
+                *pos += 1;
+            }
+            if *pos >= len {
+                return None;
+            }
+            let slice = &bytes[start..*pos];
+            *pos += 1;
+            Some(slice)
+        } else {
+            let start = *pos;
+            while *pos < len {
+                let c = bytes[*pos];
+                if c <= b' ' || matches!(c, b'#' | b'=' | b'<' | b'>' | b'!' | b'"') {
+                    break;
+                }
+                *pos += 1;
+            }
+            (*pos > start).then_some(&bytes[start..*pos])
+        }
+    };
+    loop {
+        skip_ws(&mut pos);
+        if pos >= len {
+            return Some(());
+        }
+        let key = read_scalar(&mut pos)?;
+        skip_ws(&mut pos);
+        if pos >= len || bytes[pos] != b'=' {
+            return None;
+        }
+        pos += 1;
+        if pos < len && matches!(bytes[pos], b'=' | b'?') {
+            return None;
+        }
+        let val = read_scalar(&mut pos)?;
+        if key.eq_ignore_ascii_case(b"dynamic_tags") {
+            continue;
+        }
+        if key.len() != 3 {
+            index
+                .skipped
+                .push(String::from_utf8_lossy(key).into_owned());
+            continue;
+        }
+        let val_str = std::str::from_utf8(val).ok()?;
+        let key_str = String::from_utf8_lossy(key).into_owned();
+        index
+            .files
+            .entry(key_str)
+            .or_insert_with(|| format!("common/{}", val_str.trim_matches('"')));
+    }
 }
 
 pub fn read_definitions(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, CountryTag>> {

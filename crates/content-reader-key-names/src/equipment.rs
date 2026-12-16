@@ -714,7 +714,7 @@ impl Database {
             hasher.update_str("equipment_db_direct/v1");
             hasher.update_fixed(&layers.recorded_cache_digest());
             let key = hasher.finish();
-            let db = layers.cached_serde("equipment", "db_direct", 1, key, |layers| {
+            let db = layers.cached_serde_lazy("equipment", "db_direct", 1, key, |layers| {
                 let db = Self::load_with_names_opt(layers, None)?;
                 Ok(db.lost.is_none().then_some(db))
             })?;

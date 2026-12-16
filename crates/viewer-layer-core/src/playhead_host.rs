@@ -2326,6 +2326,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
                 && self.vision_refused().is_none()
             {
+                self.post_makers();
                 self.export_overlay_preasked =
                     self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
             } else if overlay_at.is_some()

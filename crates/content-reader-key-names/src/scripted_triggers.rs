@@ -5,7 +5,10 @@ use content_reader_script::scripted_trigger_grammar::{ScriptedTriggers, Template
 use std::{
     collections::{BTreeSet, HashMap},
     io,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const DIRECTORY: &str = "common/scripted_triggers/";
@@ -258,12 +261,40 @@ pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
     Ok(index.keys().cloned().collect())
 }
 
+/// Fast zero-allocation ASCII case-insensitive substring check (`lower_needle` must be lowercase ASCII).
+#[inline]
+fn contains_ascii_ci(haystack: &[u8], lower_needle: &[u8]) -> bool {
+    let nlen = lower_needle.len();
+    if nlen == 0 {
+        return true;
+    }
+    if haystack.len() < nlen {
+        return false;
+    }
+    let first_lo = lower_needle[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let end = haystack.len() - nlen + 1;
+    let rest = &lower_needle[1..];
+    let mut i = 0usize;
+    while i < end {
+        let b = haystack[i];
+        if (b == first_lo || b == first_hi)
+            && haystack[i + 1..i + nlen].eq_ignore_ascii_case(rest)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// On-demand scripted trigger loader: lists `common/scripted_triggers/*.txt` in load order
 /// without parsing any bodies upfront, then locates and parses only the winning file & requested
-/// trigger name via a cached fast name index.
+/// trigger name via a cached fast name index (or a direct zero-alloc scan for the first few lookups).
 pub struct LazyScriptedTriggers {
     body_paths: Vec<content_reader_layers::script_files::ScriptPath>,
     name_index: OnceLock<Arc<LazyTriggerIndex>>,
+    direct_lookups: AtomicUsize,
     lookup_cache: Mutex<HashMap<Vec<u8>, Option<Arc<Template>>>>,
 }
 
@@ -273,12 +304,64 @@ impl LazyScriptedTriggers {
         Ok(Self {
             body_paths,
             name_index: OnceLock::new(),
+            direct_lookups: AtomicUsize::new(0),
             lookup_cache: Mutex::new(HashMap::new()),
         })
     }
 
     fn build_index(&self, layers: &ResolvedLayers) -> io::Result<Arc<LazyTriggerIndex>> {
         shared_lazy_index(layers)
+    }
+
+    fn direct_find(
+        &self,
+        layers: &ResolvedLayers,
+        folded: &[u8],
+    ) -> io::Result<Option<(usize, Vec<u8>, Option<(u32, u32)>, Vec<u8>)>> {
+        let raw_paths: Vec<&[u8]> = self.body_paths.iter().map(|p| p.as_bytes()).collect();
+        let per_file: Vec<Option<(Vec<u8>, Option<(u32, u32)>, Vec<u8>)>> =
+            layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| {
+                if !contains_ascii_ci(bytes, folded) && !bytes.contains(&b'\\') {
+                    return None;
+                }
+                if let Some(fast) = fast_top_level_spans(bytes) {
+                    let mut first_orig: Option<Vec<u8>> = None;
+                    let mut last_span: Option<(u32, u32)> = None;
+                    for (kf, orig, s, e) in fast {
+                        if kf == folded {
+                            if first_orig.is_none() {
+                                first_orig = Some(orig);
+                            }
+                            last_span = Some((s, e));
+                        }
+                    }
+                    return first_orig.map(|orig| (orig, last_span, bytes.to_vec()));
+                }
+                let read = ScriptedTriggers::parse_names(bytes);
+                let mut first_orig: Option<Vec<u8>> = None;
+                for item in &read.items {
+                    let orig = c_string(item.key.as_deref().unwrap_or_default());
+                    if orig.eq_ignore_ascii_case(folded) {
+                        first_orig = Some(orig.to_vec());
+                        break;
+                    }
+                }
+                first_orig.map(|orig| (orig, None, bytes.to_vec()))
+            })?;
+        let mut winning: Option<(usize, Vec<u8>, Option<(u32, u32)>, Vec<u8>)> = None;
+        for (file_idx, found) in per_file.into_iter().enumerate() {
+            if let Some((orig, span, bytes)) = found {
+                match &mut winning {
+                    None => winning = Some((file_idx, orig, span, bytes)),
+                    Some((slot, _, sp, raw)) => {
+                        *slot = file_idx;
+                        *sp = span;
+                        *raw = bytes;
+                    }
+                }
+            }
+        }
+        Ok(winning)
     }
 
     pub fn lookup(
@@ -293,20 +376,36 @@ impl LazyScriptedTriggers {
                 return Ok(hit.clone());
             }
         }
-        let index = match self.name_index.get() {
-            Some(idx) => idx,
-            None => {
+        let located: Option<(usize, Vec<u8>, Option<(u32, u32)>, Option<Vec<u8>>)> =
+            if let Some(index) = self.name_index.get() {
+                index
+                    .get(&folded)
+                    .map(|(file_idx, orig_name, span)| (*file_idx, orig_name.clone(), *span, None))
+            } else if self.direct_lookups.fetch_add(1, Ordering::Relaxed) < 4 {
+                self.direct_find(layers, &folded)?
+                    .map(|(file_idx, orig_name, span, bytes)| (file_idx, orig_name, span, Some(bytes)))
+            } else {
                 let built = self.build_index(layers)?;
-                self.name_index.get_or_init(|| built)
-            }
-        };
-        let found = match index.get(&folded) {
+                let index = self.name_index.get_or_init(|| built);
+                index
+                    .get(&folded)
+                    .map(|(file_idx, orig_name, span)| (*file_idx, orig_name.clone(), *span, None))
+            };
+        let found = match located {
             None => None,
-            Some((file_idx, orig_name, span)) => {
-                let path = &self.body_paths[*file_idx];
-                let bytes = path.read(layers)?;
+            Some((file_idx, orig_name, span, direct_bytes)) => {
+                let path = &self.body_paths[file_idx];
+                let owned_bytes;
+                let fetched_bytes;
+                let bytes: &[u8] = if let Some(raw) = direct_bytes {
+                    owned_bytes = raw;
+                    &owned_bytes
+                } else {
+                    fetched_bytes = path.read(layers)?;
+                    &fetched_bytes
+                };
                 let only_target = BTreeSet::from([folded.clone()]);
-                let read = if let Some((s, e)) = *span
+                let read = if let Some((s, e)) = span
                     && let Some(slice) = bytes.get(s as usize..e as usize)
                 {
                     let (fast_read, needs_names) =
@@ -325,7 +424,7 @@ impl LazyScriptedTriggers {
                         } else {
                             ScriptedTriggers::parse_bodies_for_known(
                                 &only_target,
-                                &bytes,
+                                bytes,
                                 &key_names,
                             )
                         }
@@ -333,16 +432,16 @@ impl LazyScriptedTriggers {
                         let key_names = layers.trigger_key_names()?;
                         ScriptedTriggers::parse_bodies_for_known(
                             &only_target,
-                            &bytes,
+                            bytes,
                             &key_names,
                         )
                     }
                 } else {
                     let (fast_read, needs_names) =
-                        ScriptedTriggers::parse_bodies_for_known_opt(&only_target, &bytes, None);
+                        ScriptedTriggers::parse_bodies_for_known_opt(&only_target, bytes, None);
                     if needs_names || fast_read.unsettled.is_some() {
                         let key_names = layers.trigger_key_names()?;
-                        ScriptedTriggers::parse_bodies_for_known(&only_target, &bytes, &key_names)
+                        ScriptedTriggers::parse_bodies_for_known(&only_target, bytes, &key_names)
                     } else {
                         fast_read
                     }
@@ -351,7 +450,7 @@ impl LazyScriptedTriggers {
                 mini.templates.insert(
                     folded.clone(),
                     Template {
-                        name: orig_name.clone(),
+                        name: orig_name,
                         body: Ok(Vec::new()),
                     },
                 );
