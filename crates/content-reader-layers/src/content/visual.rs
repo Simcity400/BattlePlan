@@ -464,13 +464,11 @@ fn not_shown(name: &str, id: &str, reason: &str) -> String {
     format!("Visual mod {name} ({id}) is not shown: {reason}.")
 }
 
-pub fn not_shown_reason<'a>(note: &'a str, name: &str, id: &str) -> Option<&'a str> {
-    note.strip_prefix("Visual mod ")?
-        .strip_prefix(name)?
-        .strip_prefix(" (")?
-        .strip_prefix(id)?
-        .strip_prefix(") is not shown: ")?
-        .strip_suffix('.')
+pub fn not_shown_reason<'a>(note: &'a str, id: &str) -> Option<&'a str> {
+    let (_, reason) = note
+        .strip_prefix("Visual mod ")?
+        .split_once(&format!(" ({id}) is not shown: "))?;
+    reason.strip_suffix('.')
 }
 
 fn choice(candidate: &Candidate) -> Choice {

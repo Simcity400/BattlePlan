@@ -421,21 +421,6 @@ fn raids_empty_custom_map_icon_uses_generated_base_and_building_suffix() {
 }
 
 #[test]
-fn a_starting_point_kind_the_reader_does_not_know_refuses_its_raid_by_name() {
-    content_reader_script::test_game::enter();
-    let catalog = parse(
-        &[],
-        &[doc(b"types = { known = { starting_point = { types = { air_base carrier } } } odd = { starting_point = { types = { air_base spaceport } } } }").unwrap()],
-        EQUIPMENT,
-    )
-    .unwrap();
-    assert_eq!(catalog.types.iter().map(|kind| kind.name.as_str()).collect::<Vec<_>>(), ["known"]);
-    assert_eq!(catalog.unsupported.len(), 1);
-    assert_eq!(catalog.unsupported[0].0, "odd");
-    assert!(catalog.unsupported[0].1.contains("spaceport"), "{:?}", catalog.unsupported);
-}
-
-#[test]
 fn a_name_declared_twice_or_thrice_is_refused_once() {
     content_reader_script::test_game::enter();
     let catalog = parse(

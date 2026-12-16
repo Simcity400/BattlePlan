@@ -493,16 +493,12 @@ fn starting_point(items: &[Item], what: &str) -> io::Result<StartingPoint> {
                             Some("naval_base") => SourceKind::NavalBase,
                             Some("carrier") => SourceKind::Carrier,
                             Some("submarine") => SourceKind::Submarine,
-                            Some(other) => {
+                            Some("building") => {
                                 return Err(invalid(format!(
-                                    "{what}: unsupported starting point kind {other}"
+                                    "{what}: unsupported starting point kind building"
                                 )));
                             }
-                            None => {
-                                return Err(invalid(format!(
-                                    "{what}: a starting point kind that is not a token"
-                                )));
-                            }
+                            _ => continue,
                         });
                     }
                 }

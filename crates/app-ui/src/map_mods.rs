@@ -70,17 +70,17 @@ pub struct Row {
 pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str, notes: &[String]) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let is_chosen = |id: &str| chosen.iter().any(|held| held.id == id);
-    let reason = |id: &str, name: &str| notes.iter().find_map(|note| not_shown_reason(note, name, id)).map(str::to_owned);
+    let reason = |id: &str| notes.iter().find_map(|note| not_shown_reason(note, id)).map(str::to_owned);
     let present = installed.iter().map(|found| {
         let chosen = is_chosen(&found.id);
-        Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone().map(Problem::Unreadable), chosen, not_shown: chosen.then(|| reason(&found.id, &found.name)).flatten() }
+        Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone().map(Problem::Unreadable), chosen, not_shown: chosen.then(|| reason(&found.id)).flatten() }
     });
     let gone = chosen.iter().filter(|held| !installed.iter().any(|found| found.id == held.id)).map(|held| Row { id: held.id.clone(), name: held.name.clone(), problem: Some(Problem::Gone), chosen: true, not_shown: None });
     present.chain(gone).filter(|row| row.name.to_lowercase().contains(&query)).collect()
 }
 
 pub fn unattached_notes<'a>(notes: &'a [String], chosen: &[VisualMod]) -> Vec<&'a str> {
-    notes.iter().filter(|note| !chosen.iter().any(|held| not_shown_reason(note, &held.name, &held.id).is_some())).map(String::as_str).collect()
+    notes.iter().filter(|note| !chosen.iter().any(|held| not_shown_reason(note, &held.id).is_some())).map(String::as_str).collect()
 }
 
 pub fn toggled(chosen: &[VisualMod], row: &Row) -> Vec<VisualMod> {
@@ -119,6 +119,10 @@ mod tests {
         let both = [VisualMod { id: "mod/b.mod".into(), name: "Twin".into() }, VisualMod { id: "mod/a.mod".into(), name: "Twin".into() }];
         let refused = ["Visual mod Twin (mod/b.mod) is not shown: another selected mod has that name, and the game mounts one mod of a name.".to_owned(), format!("Visual mod Twin (mod/a.mod) is not shown: {ANOTHER_MAP}.")];
         assert_eq!(rows(&twins, &both, "", &refused).iter().map(|row| (row.id.as_str(), row.not_shown.is_some())).collect::<Vec<_>>(), [("mod/a.mod", true), ("mod/b.mod", true)], "each namesake carries its own refusal");
+        let renamed = [VisualMod { id: "mod/b.mod".into(), name: "Old Name".into() }];
+        let installed_now = [found("mod/b.mod", "New Name", None)];
+        assert_eq!(rows(&installed_now, &renamed, "", &refused[..1]).iter().map(|row| row.not_shown.is_some()).collect::<Vec<_>>(), [true], "a renamed mod keeps its refusal");
+        assert!(unattached_notes(&refused[..1], &renamed).is_empty(), "and it is not repeated on its own");
         assert_eq!(rows(&twins, &both, "", &refused[..1]).iter().map(|row| (row.id.as_str(), row.not_shown.is_some())).collect::<Vec<_>>(), [("mod/a.mod", false), ("mod/b.mod", true)], "of two namesakes only the refused one is marked");
         assert_eq!(all.iter().map(|row| (row.name.as_str(), row.chosen, row.problem.as_ref().map(Problem::text))).collect::<Vec<_>>(), [
             ("Alpha Flags", false, None),

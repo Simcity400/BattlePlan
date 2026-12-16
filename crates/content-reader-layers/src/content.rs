@@ -245,6 +245,10 @@ fn aircraft_catalogue_path(path: &[u8]) -> bool {
 
 const OVERLAY_READS: &str = "Artwork from visual mods";
 
+pub fn is_overlay_refusal_line(line: &str) -> bool {
+    line.strip_prefix(OVERLAY_READS).is_some_and(|rest| rest.starts_with(" not shown: "))
+}
+
 pub fn overlay_refusal_line(refusals: &BTreeSet<String>) -> Option<String> {
     (!refusals.is_empty()).then(|| {
         format!(
@@ -2005,13 +2009,11 @@ impl ResolvedLayer {
             LayerSource::Archive(path) => {
                 let mut archive = physfs_zip::Archive::open(path)?;
                 let mounted = archive.mount()?;
-                let entry = mounted
-                    .entries
-                    .iter()
-                    .find(|entry| !entry.directory && entry.name.eq_ignore_ascii_case(relative.as_bytes()))
-                    .cloned();
-                match entry {
-                    Some(entry) => archive.read(&entry, None),
+                let found = mounted
+                    .lookup(relative.as_bytes())
+                    .map(|(entry, password)| (entry.clone(), password.map(<[u8]>::to_vec)));
+                match found {
+                    Some((entry, password)) => archive.read(&entry, password.as_deref()),
                     None => Ok(None),
                 }
             }

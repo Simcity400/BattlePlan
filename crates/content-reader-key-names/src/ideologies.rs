@@ -23,7 +23,7 @@ pub struct Ideologies {
 impl Ideologies {
     pub fn get(&self, token: &str) -> Result<Option<&Ideology>, &Gap> {
         let token = token.to_ascii_lowercase();
-        match self.coverage.unknown(&token) {
+        match self.coverage.before_first(&token) {
             Some(gap) => Err(gap),
             None => Ok(self
                 .groups
@@ -40,14 +40,14 @@ impl Ideologies {
                 .any(|kind| kind.eq_ignore_ascii_case(sub_ideology))
         });
         match found {
-            Some(group) => self.coverage.unknown(&group.token).map_or(Ok(Some(group)), Err),
+            Some(group) => self.coverage.before_first(&group.token).map_or(Ok(Some(group)), Err),
             None => self.coverage.any_gap().map_or(Ok(None), Err),
         }
     }
 
     pub fn frame(&self, token: &str) -> Result<Option<u32>, String> {
         let token = token.to_ascii_lowercase();
-        if let Some(gap) = self.coverage.unknown(&token) {
+        if let Some(gap) = self.coverage.before_first(&token) {
             return Err(gap.to_string());
         }
         Ok(self.frames.get(&token).map(|(frame, _)| *frame))

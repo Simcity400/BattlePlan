@@ -36,16 +36,20 @@ fn an_unreadable_group_refuses_only_what_it_could_declare() {
     let root = std::env::temp_dir().join(format!("content-reader-ideologies-one-gap-{}", std::process::id()));
     let directory = root.join("common/ideologies");
     std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join("00_mod.txt"), b"ideologies = { \"\xfe\" = { } }").unwrap();
-    std::fs::write(directory.join("01_kept.txt"), b"ideologies = { kept = { types = { kept_sub = { } } } }").unwrap();
+    std::fs::write(directory.join("00_kept.txt"), b"ideologies = { kept = { types = { kept_sub = { } } } }").unwrap();
+    std::fs::write(directory.join("01_mod.txt"), b"ideologies = { \"\xfe\" = { } }").unwrap();
+    std::fs::write(directory.join("02_late.txt"), b"ideologies = { late = { types = { late_sub = { } } } }").unwrap();
     let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
     let (ideologies, _) = read(&layers).unwrap();
     drop(layers);
     std::fs::remove_dir_all(root).unwrap();
     assert!(ideologies.groups().1.is_some(), "the unreadable group is a gap");
     assert_eq!(ideologies.get("kept").unwrap().unwrap().token, "kept");
-    assert_eq!(ideologies.frame("kept"), Ok(Some(1)), "a group declared after the gap keeps its frame");
+    assert_eq!(ideologies.frame("kept"), Ok(Some(1)), "a later gap cannot take a group its first file owns");
     assert_eq!(ideologies.group_of("kept_sub").unwrap().unwrap().token, "kept");
+    assert!(ideologies.get("late").is_err(), "the gap may have declared it first, which would refuse this later block");
+    assert!(ideologies.frame("late").is_err());
+    assert!(ideologies.group_of("late_sub").is_err());
     assert!(ideologies.group_of("elsewhere").is_err(), "a sub-ideology no known group holds may be in the gap");
     assert!(ideologies.frame("elsewhere").is_err());
 }

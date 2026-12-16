@@ -3209,6 +3209,15 @@ impl Viewer {
             warnings.extend(self.fly_refusals(document));
         }
         document.uncovered_reads.append_to(&mut warnings);
+        if self.capture.is_some() {
+            for note in document.content.visual_mod_notes() {
+                if !warnings.contains(&note) {
+                    warnings.push(note);
+                }
+            }
+        } else {
+            warnings.retain(|line| !content_reader_layers::content::is_overlay_refusal_line(line));
+        }
         warnings
     }
 

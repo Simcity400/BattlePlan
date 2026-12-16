@@ -1803,7 +1803,7 @@ mod tests {
         let plan = chosen(opened);
         assert!(plan.order.is_empty(), "{plan:?}");
         assert_eq!(
-            super::super::visual::not_shown_reason(&plan.warnings[0], "Look", "mod/look.mod"),
+            super::super::visual::not_shown_reason(&plan.warnings[0], "mod/look.mod"),
             Some(super::super::visual::ANOTHER_MAP),
             "{:?}",
             plan.warnings
