@@ -70,10 +70,13 @@ pub struct Row {
 pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str, notes: &[String]) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let is_chosen = |id: &str| chosen.iter().any(|held| held.id == id);
-    let reason = |name: &str| notes.iter().find_map(|note| not_shown_reason(note, name)).map(str::to_owned);
+    let namesakes = |name: &str| chosen.iter().filter(|held| held.name == name).count();
+    let reason = |id: &str, name: &str| {
+        notes.iter().filter_map(|note| not_shown_reason(note, name)).find(|reason| namesakes(name) < 2 || reason.contains(id)).map(str::to_owned)
+    };
     let present = installed.iter().map(|found| {
         let chosen = is_chosen(&found.id);
-        Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone().map(Problem::Unreadable), chosen, not_shown: chosen.then(|| reason(&found.name)).flatten() }
+        Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone().map(Problem::Unreadable), chosen, not_shown: chosen.then(|| reason(&found.id, &found.name)).flatten() }
     });
     let gone = chosen.iter().filter(|held| !installed.iter().any(|found| found.id == held.id)).map(|held| Row { id: held.id.clone(), name: held.name.clone(), problem: Some(Problem::Gone), chosen: true, not_shown: None });
     present.chain(gone).filter(|row| row.name.to_lowercase().contains(&query)).collect()
@@ -115,6 +118,10 @@ mod tests {
         let all = rows(&installed, &chosen, "", &notes);
         assert_eq!(all.iter().map(|row| row.not_shown.as_deref()).collect::<Vec<_>>(), [None, Some(ANOTHER_MAP), None]);
         assert_eq!(unattached_notes(&notes, &chosen), [notes[1].as_str()], "a note about no one chosen mod is listed on its own");
+        let twins = [found("mod/a.mod", "Twin", None), found("mod/b.mod", "Twin", None)];
+        let both = [VisualMod { id: "mod/b.mod".into(), name: "Twin".into() }, VisualMod { id: "mod/a.mod".into(), name: "Twin".into() }];
+        let refused = ["Visual mod Twin is not shown: another selected mod has that name (mod/b.mod is this one), and the game mounts one mod of a name.".to_owned()];
+        assert_eq!(rows(&twins, &both, "", &refused).iter().map(|row| (row.id.as_str(), row.not_shown.is_some())).collect::<Vec<_>>(), [("mod/a.mod", false), ("mod/b.mod", true)], "of two namesakes only the refused one is marked");
         assert_eq!(all.iter().map(|row| (row.name.as_str(), row.chosen, row.problem.as_ref().map(Problem::text))).collect::<Vec<_>>(), [
             ("Alpha Flags", false, None),
             ("Better Portraits", true, Some("Its folder is missing")),

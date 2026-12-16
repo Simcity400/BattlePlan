@@ -272,13 +272,14 @@ pub fn ability_grid(
         return Ok(None);
     };
     let (_, _, slot) = native_gui::grid_geometry(element, grid, parent).map_err(invalid)?;
+    let window = window_scale(land);
     Ok(Some(AbilityGrid {
-        at: [base[0] + at[0] as f32, base[1] + at[1] as f32],
-        slot: slot.map(|value| value as f32),
+        at: [base[0] + window * at[0] as f32, base[1] + window * at[1] as f32],
+        slot: slot.map(|value| value as f32 * window),
         order,
-        item_size: window_size(item, ABILITY_WINDOW)?,
-        icon_at: icon.position,
-        scale: icon.scale,
+        item_size: window_size(item, ABILITY_WINDOW)?.map(|side| side * window),
+        icon_at: icon.position.map(|value| value * window),
+        scale: icon.scale * window,
         from_centre,
         centred: icon.center_position,
     }))
@@ -367,6 +368,23 @@ mod tests {
         assert_eq!((layout.hq_badge.at, layout.hq_badge.scale), ([-10.0, 0.0], 0.5));
         assert_eq!(layout.hq_offset, [-10.0, 0.0]);
         assert_eq!((layout.count.at, layout.count.scale, layout.count.max_width), ([18.0, 3.0], 0.5, 20.0));
+        let abilities = |scale: &str| {
+            let source = format!(
+                r#"guiTypes={{containerWindowType={{name=unit_counter scale={scale} size={{width=80 height=24}}
+                gridBoxType={{name=active_abilities position={{x=56 y=-8}} slotsize={{width=26 height=26}} max_slots_vertical=1 format=UPPER_LEFT}}}}
+                containerWindowType={{name=active_ability_item size={{width=20 height=20}}
+                iconType={{name=active_ability spriteType=GFX_ability position={{x=2 y=4}} scale=0.8}}}}}}"#
+            );
+            let guis = native::Guis::new(vec![(MAPICONS_GUI.into(), native::read(source.as_bytes()))]);
+            let root = window(&guis, LAND_WINDOW).unwrap();
+            ability_grid(&guis, root, &mut Vec::new(), &mut Vec::new()).unwrap().unwrap()
+        };
+        let (whole, half) = (abilities("1"), abilities("0.5"));
+        assert_eq!(half.at, whole.at.map(|value| value * 0.5));
+        assert_eq!(half.slot, whole.slot.map(|value| value * 0.5));
+        assert_eq!(half.item_size, whole.item_size.map(|value| value * 0.5));
+        assert_eq!(half.icon_at, whole.icon_at.map(|value| value * 0.5));
+        assert_eq!(half.scale, whole.scale * 0.5);
     }
 
     #[test]

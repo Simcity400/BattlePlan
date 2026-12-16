@@ -120,6 +120,10 @@ fn a_mod_made_for_another_map_is_refused_by_name_and_shows_nothing() {
     );
     assert_eq!(not_shown_reason(&plan.warnings[0], "Conversion"), Some(ANOTHER_MAP));
     assert_eq!(not_shown_reason(&plan.warnings[0], "Look"), None);
+    let selected = [pick("mod/conversion.mod", "Conversion")];
+    let before = revision(&machine.options, &selected, &[], &never()).unwrap();
+    machine.write("conversion/MAP/Provinces.bmp", b"the recorded world, at last");
+    assert_ne!(before, revision(&machine.options, &selected, &[], &never()).unwrap(), "a new province map is a new compatibility decision");
     let presentation = layers.presentation();
     assert_eq!(text(presentation, "gfx/flags/GER.tga"), "recorded flag");
     assert_eq!(text(presentation, "gfx/flags/ITA.tga"), "look flag");

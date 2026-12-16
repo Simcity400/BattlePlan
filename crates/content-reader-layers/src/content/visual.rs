@@ -573,7 +573,8 @@ pub fn revision(
                     })
                 };
                 let walked = walk_folder(root, root, true, &kind, &mut |relative, entry| {
-                    if overlay_sees(true, &relative.to_ascii_lowercase()) {
+                    let lower = relative.to_ascii_lowercase();
+                    if overlay_sees(true, &lower) || lower == b"map/provinces.bmp" {
                         field(relative.as_slice());
                         field(stamp(&entry.path()).as_bytes());
                     }
