@@ -1058,11 +1058,7 @@ fn whole_port_cache_reuses_arc_across_cloned_windows_and_invalidates_on_table_or
                     tables: TableId::ALL
                         .map(|table| TableView::Complete(TableRows::empty(table)).into()),
                 };
-                let mut ports = PortTables {
-                    id: 101,
-                    rosters: [(7, vec![(1, 0)])].into(),
-                    ..Default::default()
-                };
+                let mut ports = PortTables::with_rosters([(7, vec![(1, 0)])].into()).with_fresh_id();
                 let mut memo = PortPlans::default();
                 inputs.camera.height = 50.0;
                 let mut out = CounterFrame::<(), crate::base_windows::PreparedBases, (), crate::naval_windows::Plan>::default();
@@ -1081,7 +1077,15 @@ fn whole_port_cache_reuses_arc_across_cloned_windows_and_invalidates_on_table_or
                 let second = port_items(&other_stack_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
                 assert!(Arc::ptr_eq(&first, &second));
 
-                ports.id = 102;
+                let selected = BTreeSet::from([Unit::TaskForce(1)]);
+                let selected_inputs = viewer_counter_kit::CounterInputs {
+                    selected: &selected,
+                    ..other_stack_inputs
+                };
+                let with_selection = port_items(&selected_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
+                assert!(!Arc::ptr_eq(&second, &with_selection));
+
+                ports = ports.with_fresh_id();
                 let third = port_items(&other_stack_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
                 assert!(!Arc::ptr_eq(&second, &third));
             });

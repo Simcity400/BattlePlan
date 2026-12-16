@@ -861,6 +861,12 @@ fn extended_button(holder: &Element, element: &Element) -> bool {
 }
 
 impl Instance {
+    pub fn clone_fresh(&self) -> Self {
+        let mut copy = self.clone();
+        copy.registration = Registration::next();
+        copy
+    }
+
     pub fn construct(
         root: &Element,
         viewport: [i32; 2],
@@ -3149,6 +3155,22 @@ impl Instance {
             ..Bindings::default()
         };
         let objects = self.objects(root, resources, &empty)?;
+        let scrollable = skip_hidden_children.then(|| {
+            let mut inside = vec![false; objects.len()];
+            for (index, object) in objects.iter().enumerate() {
+                let scrolls = object.element.container().is_some_and(|container| {
+                    !container.backgrounds.is_empty()
+                        && (!content_reader_parser::parser::c_string(&container.vertical_scrollbar)
+                            .is_empty()
+                            || !content_reader_parser::parser::c_string(
+                                &container.horizontal_scrollbar,
+                            )
+                            .is_empty())
+                });
+                inside[index] = scrolls || object.parent.is_some_and(|parent| inside[parent]);
+            }
+            inside
+        });
         let mut bindings = Bindings {
             bound: HashMap::with_capacity(objects.len()),
             viewport: Some(self.viewport),
@@ -3163,10 +3185,14 @@ impl Instance {
                 .built
                 .map(|(owner, role)| (std::ptr::from_ref::<Element>(objects[owner].element), role));
             if skip_hidden_children
-                && index > 0
+                && object.child
+                && !object.part
                 && !node.shown.visible
                 && object.built.is_none()
                 && !matches!(element.fields, Fields::Scrollbar(_))
+                && !scrollable
+                    .as_ref()
+                    .is_some_and(|inside| object.parent.is_some_and(|parent| inside[parent]))
             {
                 let mut bound = Bound::default();
                 bound.shown = Some(node.shown);
@@ -4735,5 +4761,68 @@ mod disabled_icon_tests {
         saved.settle_transitions();
         saved.tick(root, &resources, tick).unwrap();
         assert!(!saved.drawn(), "saved, its hide is complete");
+    }
+
+    #[test]
+    fn clone_fresh_gives_distinct_increasing_registration() {
+        content_reader_script::test_game::enter();
+        const GUI: &[u8] = br#"guiTypes={
+            containerWindowType={name=root size={width=40 height=20}}}"#;
+        let gui = native::read(GUI);
+        let root = gui.template("root").unwrap();
+        let resources = fixture();
+        let proto = Instance::construct(root, [800, 600], &resources).unwrap();
+        let first = proto.clone_fresh();
+        let second = proto.clone_fresh();
+        assert!(first.registration() > proto.registration());
+        assert!(second.registration() > first.registration());
+    }
+
+    #[test]
+    fn layout_kept_preserves_background_sprite_and_scrollable_hidden_child() {
+        content_reader_script::test_game::enter();
+        const GUI: &[u8] = br#"guiTypes={
+            extendedScrollbarType={
+                name=bar position={x=0 y=0} size={width=12 height=12}
+                tileSize={width=12 height=12} maxValue=1 minValue=0 stepSize=0.01
+                startValue=0 horizontal=no
+                slider={name=Slider quadTextureSprite=GFX_even position={x=0 y=0}}
+                track={name=Track quadTextureSprite=GFX_even position={x=0 y=0}}
+                decreaseButton={name=Decrease quadTextureSprite=GFX_even position={x=0 y=0}}
+                increaseButton={name=Increase quadTextureSprite=GFX_even position={x=0 y=0}}
+            }
+            containerWindowType={
+                name=root size={width=100 height=80}
+                verticalScrollbar=bar
+                background={name=bg quadTextureSprite=GFX_even}
+                iconType={name=hidden_tall spriteType=GFX_even position={x=0 y=140}}
+            }
+        }"#;
+        let gui = native::read(GUI);
+        let root = gui.template("root").unwrap();
+        let bg = &root.container().unwrap().backgrounds[0];
+        let hidden = root.find(Kind::Icon, "hidden_tall").unwrap();
+        let mut resources = fixture();
+        resources.sprites.insert(
+            "GFX_alt",
+            SpriteInfo {
+                texture: [64, 64],
+                ..resources.sprites["GFX_even"].clone()
+            },
+        );
+        resources.templates.push(gui.clone());
+        let mut instance = Instance::construct(root, [800, 600], &resources).unwrap();
+        instance.gui_show(root, root).unwrap();
+        instance.set_sprite(root, bg, b"GFX_alt", SpriteSetter::Icon).unwrap();
+        instance.set_sprite(root, hidden, b"GFX_alt", SpriteSetter::Icon).unwrap();
+        instance.hide(root, hidden).unwrap();
+        let full = instance
+            .layout_with_regions(root, &resources, None, true)
+            .unwrap()
+            .unwrap();
+        let kept = instance.layout_kept_arc(root, &resources, true, 0).unwrap().unwrap();
+        assert_eq!(*kept, full);
+        assert!(kept.parts.iter().any(|part| part.path == "root.bg"));
+        assert!(kept.parts.iter().any(|part| part.path == "bar.Track"));
     }
 }

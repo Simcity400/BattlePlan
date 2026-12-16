@@ -256,6 +256,10 @@ impl GuiResources {
         self.window.as_ref().map(|art| art.warnings()).unwrap_or_default()
     }
 
+    pub fn window_art_version(&self) -> u64 {
+        self.window.as_ref().map_or(0, |art| art.version())
+    }
+
     pub fn loaded_font_warnings(&self, names: &BTreeSet<Vec<u8>>) -> Vec<String> {
         let mut warnings = Vec::new();
         for name in names {

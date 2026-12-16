@@ -4025,6 +4025,9 @@ impl Walk<'_> {
             None,
         );
         self.refused.borrow_mut().extend(scratch.refused.take());
+        if scratch.read_flags.get() {
+            self.read_flags.set(true);
+        }
         let part = part?.ok_or_else(unknown)?;
         let PartKind::TextSprite { bake, .. } = &scratch.parts[part].kind else {
             unreachable!("a text sprite's part");

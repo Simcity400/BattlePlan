@@ -835,7 +835,7 @@ pub struct PortTables {
 impl Default for PortTables {
     fn default() -> Self {
         Self {
-            id: NEXT_PORT_TABLES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            id: 0,
             anchors: Vec::new(),
             unanchored: 0,
             rosters: BTreeMap::new(),
@@ -849,6 +849,12 @@ impl PortTables {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_rosters(rosters: BTreeMap<u32, Vec<(u64, u32)>>) -> Self {
         Self { rosters, ..Self::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_fresh_id(mut self) -> Self {
+        self.id = NEXT_PORT_TABLES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self
     }
 
     pub fn summary(&self) -> naval_members::PortSummary {
@@ -868,7 +874,10 @@ impl PortTables {
         context: &NavalContext<'_>,
         owner: &impl Fn(u32) -> Option<u32>,
     ) -> io::Result<Self> {
-        let mut out = Self::default();
+        let mut out = Self {
+            id: NEXT_PORT_TABLES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ..Self::default()
+        };
         let bases = rows::<tables::NavalBases>(frame)?;
         for base in bases.rows() {
             match content.port(base.province) {
@@ -1143,6 +1152,7 @@ fn port_items(
             std::ptr::from_ref(inputs.localisation) as usize,
             tables.countries.wings_fingerprint(),
             crate::naval_windows::flag_art(inputs),
+            inputs.assets.gui.window_art_version(),
             inputs.settings.color_mode as u8,
             inputs.settings.nato,
             inputs.viewport,

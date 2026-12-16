@@ -199,6 +199,7 @@ impl PreparedCombats {
                 countries.map(Countries::flags_fingerprint),
                 inputs.viewport,
                 inputs.ui_scale.to_bits(),
+                inputs.assets.gui.window_art_version(),
                 inputs.assets.flags.own_version(),
                 inputs.assets.large_flags.own_version(),
             )

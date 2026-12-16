@@ -3696,12 +3696,7 @@ impl Scene {
                 self.detail_laps.lap("poses_before_residency");
                 let streams_materials = matches!(
                     residency_lap,
-                    "poses_buildings"
-                        | "poses_cities"
-                        | "poses_bridges"
-                        | "poses_units"
-                        | "poses_trains"
-                        | "poses_aircraft",
+                    "poses_buildings" | "poses_cities" | "poses_bridges" | "poses_units",
                 );
                 if !self.settled_builds && streams_materials {
                     if !pass.make_live_field_resident(device, queue, &mut model_uploads_left)? {

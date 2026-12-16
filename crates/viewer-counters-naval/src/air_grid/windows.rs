@@ -155,7 +155,7 @@ impl View {
         }
         while entry.1.len() < values.len() {
             let instance = match prototype.as_ref() {
-                Some((_, _, held)) => held.clone(),
+                Some((_, _, held)) => held.clone_fresh(),
                 None => {
                     let built = Instance::construct(item, viewport, resources)?;
                     *prototype = Some((item_ptr, viewport, built.clone()));

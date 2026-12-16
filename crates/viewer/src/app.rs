@@ -755,6 +755,7 @@ pub struct Viewer {
     overlay_clock_unavailable: bool,
     overlay_drawn_fraction: Option<f32>,
     overlay_paced_skips: u8,
+    overlay_explicit_redraw: bool,
     overlay_moved_seq: u64,
     full_upload_seq: u64,
     full_paced_skips: u8,
@@ -1469,6 +1470,7 @@ impl Viewer {
 
             overlay_drawn_fraction: None,
             overlay_paced_skips: 0,
+            overlay_explicit_redraw: false,
             overlay_moved_seq: 0,
             full_upload_seq: 0,
             full_paced_skips: 0,
@@ -2210,6 +2212,7 @@ impl Viewer {
             return self.refused_frame(why, ctx);
         }
         self.overlay_fraction = None;
+        self.overlay_explicit_redraw = true;
         self.overlay_art_moved = true;
         Ok(())
     }
@@ -2304,6 +2307,7 @@ impl Viewer {
         self.drop_overlay_drawn();
         self.overlay_unpainted = true;
         self.overlay_fraction = None;
+        self.overlay_explicit_redraw = true;
         self.overlay_drawn_fraction = None;
         self.overlay_painted_at = None;
         self.overlay_paced_skips = 0;
@@ -2346,6 +2350,7 @@ impl Viewer {
                 self.overlay_placed = Some(camera);
                 self.overlay_placed_view = Some((pixels, ui_scale.to_bits()));
                 self.overlay_fraction = None;
+                self.overlay_explicit_redraw = true;
                 self.overlay_shifts.clear();
                 OverlayPlaced::Placed
             }
@@ -3067,6 +3072,7 @@ impl Viewer {
                 if !self.overlay_unpainted {
                     self.overlay_unpainted = true;
                     self.overlay_fraction = None;
+                    self.overlay_explicit_redraw = true;
                 }
             }
         }
@@ -3513,6 +3519,7 @@ impl Viewer {
         self.air_selection = Default::default();
         self.fleet_selection = Default::default();
         self.overlay_fraction = None;
+        self.overlay_explicit_redraw = true;
         self.overlay_placed = None;
         self.forget_overlay_builds();
         if let Some(dropper) = &self.dropper {
@@ -6068,12 +6075,14 @@ impl Viewer {
         if (self.counter_view.pressed, self.counter_view.plate_hovered) != was {
             viewer_runtime::redraws::note("asked.pointer", 1);
             self.overlay_fraction = None;
+            self.overlay_explicit_redraw = true;
         }
         if let Some(prepared) = self.prepared_overlay.as_mut() {
             let now = (self.counter_view.raid_details.clone(), self.counter_view.raid_hovered);
             if raid_details::redraws(&prepared.raid_view(), &now) {
                 prepared.set_raid_view(now);
                 self.overlay_fraction = None;
+                self.overlay_explicit_redraw = true;
             }
         }
         self.last_view = Some(View {
@@ -6110,6 +6119,7 @@ impl Viewer {
         {
             prepared.set_pointed_province(pointed_province);
             self.overlay_fraction = None;
+            self.overlay_explicit_redraw = true;
         }
         let hovered_name_province = pointed_province.filter(|_| !document.content.game_strategic_names);
         let hovered_name_region = hovered_name_province
@@ -6207,6 +6217,7 @@ impl Viewer {
             let clock_recovered = clock_speed.is_some() && self.overlay_clock_unavailable;
             if clock_lost || clock_recovered {
                 self.overlay_fraction = None;
+                self.overlay_explicit_redraw = true;
             }
             let saved = self.saves_a_frame();
             if saved
@@ -6215,6 +6226,7 @@ impl Viewer {
                     || self.overlay_placed_view != Some((pixels, ui_scale.to_bits())))
             {
                 self.overlay_fraction = None;
+                self.overlay_explicit_redraw = true;
             }
             let pace_overlay = (self.dashboard_map || self.tile_map || self.speed >= 720.0)
                 && self.shown_whole
@@ -6236,6 +6248,9 @@ impl Viewer {
                 && !(self.overlay_fraction.is_some_and(f32::is_nan)
                     && self.overlay_drawn_fraction == Some(document.hour_fraction));
             let allow_zoom_shift = (stepped || moved || overlay_camera.free().is_some()) && !saved;
+            let camera_moved_now = self
+                .overlay_camera_before
+                .is_some_and(|before| before != overlay_camera);
             let moved_now = !(clock_lost
                 || clock_recovered
                 || saved
@@ -6294,6 +6309,7 @@ impl Viewer {
             if layers_changed {
                 self.overlay_layers = layers;
                 self.overlay_fraction = None;
+                self.overlay_explicit_redraw = true;
             }
             drop(owners_span);
             let scene_span = viewer_runtime::profiling::span("overlay_scene_inputs");
@@ -6373,19 +6389,21 @@ impl Viewer {
             } else if self.overlay_fraction != Some(document.hour_fraction)
                 && let Some(prepared) = self.prepared_overlay.as_mut()
             {
-                let pace_moving = (self.dashboard_map || self.tile_map || self.speed >= 720.0)
-                    && self.shown_whole
-                    && self.playing
-                    && !saved
-                    && !self.scrubbing
-                    && moved_now
-                    && !placed_now
-                    && !layers_changed
-                    && !clock_lost
-                    && !clock_recovered
-                    && self.overlay.is_some()
-                    && self.overlay_drawn_fraction.is_some()
-                    && self.overlay_paced_skips < 3;
+                let pace_moving = should_pace_moving(
+                    self.dashboard_map || self.tile_map || self.speed >= 720.0,
+                    self.speed >= 120.0 || full_map_upload_busy,
+                    self.shown_whole,
+                    self.playing,
+                    saved,
+                    self.scrubbing,
+                    camera_moved_now,
+                    moved_now,
+                    placed_now,
+                    self.overlay_explicit_redraw || layers_changed,
+                    clock_lost || clock_recovered,
+                    self.overlay.is_some() && self.overlay_drawn_fraction.is_some(),
+                    self.overlay_paced_skips,
+                );
                 let pace_skip = (pace_overlay && !placed_now) || pace_moving;
                 let quiet = self.overlay_fraction.is_some_and(f32::is_nan)
                     && self.overlay_drawn_fraction == Some(document.hour_fraction);
@@ -6404,6 +6422,7 @@ impl Viewer {
                     self.overlay_painted_at = Some(at);
                 } else {
                     self.overlay_paced_skips = 0;
+                    self.overlay_explicit_redraw = false;
                     viewer_runtime::redraws::note("made.draw", 1);
                     painted_now = true;
                     self.overlay_written += 1;
@@ -8999,6 +9018,37 @@ fn builds_warnings(diagnostics: bool, capture: Option<&Capture>) -> bool {
     diagnostics || capture.is_some_and(|capture| capture.remaining == 0)
 }
 
+#[expect(clippy::too_many_arguments, reason = "the frame pacing flags read by the overlay loop")]
+fn should_pace_moving(
+    pacing_surface: bool,
+    high_speed_or_busy: bool,
+    shown_whole: bool,
+    playing: bool,
+    saved: bool,
+    scrubbing: bool,
+    camera_moved: bool,
+    moved_now: bool,
+    placed_now: bool,
+    explicit_redraw: bool,
+    clock_changed: bool,
+    has_drawn_overlay: bool,
+    paced_skips: u8,
+) -> bool {
+    pacing_surface
+        && high_speed_or_busy
+        && shown_whole
+        && playing
+        && !saved
+        && !scrubbing
+        && camera_moved
+        && moved_now
+        && !placed_now
+        && !explicit_redraw
+        && !clock_changed
+        && has_drawn_overlay
+        && paced_skips < 3
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     pub(crate) fn origin() -> std::time::Instant {
@@ -11102,6 +11152,37 @@ pub(crate) mod tests {
         assert!(
             sample_jumped(Some((1, 100)), sample(1, 400), true, false),
             "large interactive forward scrubs seek"
+        );
+    }
+
+    #[test]
+    fn pace_moving_requires_camera_motion_speed_and_no_explicit_redraw() {
+        assert!(should_pace_moving(
+            true, true, true, true, false, false, true, true, false, false, false, true, 0
+        ));
+        assert!(
+            !should_pace_moving(
+                true, true, true, true, false, false, true, true, false, true, false, true, 0
+            ),
+            "pointer or explicit invalidation must never be paced"
+        );
+        assert!(
+            !should_pace_moving(
+                true, true, true, true, false, false, false, true, false, false, false, true, 0
+            ),
+            "head-only advance without camera motion must not pace"
+        );
+        assert!(
+            !should_pace_moving(
+                true, false, true, true, false, false, true, true, false, false, false, true, 0
+            ),
+            "slow dashboard or tile maps without busy uploads must not pace"
+        );
+        assert!(
+            !should_pace_moving(
+                true, true, true, true, false, false, true, true, false, false, false, true, 3
+            ),
+            "pacing caps consecutive skipped overlay redraws"
         );
     }
 }

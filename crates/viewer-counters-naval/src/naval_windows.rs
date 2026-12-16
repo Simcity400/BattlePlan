@@ -1535,7 +1535,7 @@ fn counter_window(
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         std::collections::hash_map::Entry::Vacant(entry) => {
             let instance = match windows.navy_prototype.as_ref() {
-                Some(held) => held.clone(),
+                Some(held) => held.clone_fresh(),
                 None => {
                     let built = Instance::construct(navy, viewport, resources)?;
                     windows.navy_prototype = Some(built.clone());
@@ -2251,7 +2251,7 @@ fn update_item(
                 &mut windows.navy_prototype
             };
             let mut instance = match proto.as_ref() {
-                Some(held) => held.clone(),
+                Some(held) => held.clone_fresh(),
                 None => {
                     let built = Instance::construct(template, viewport, resources)?;
                     *proto = Some(built.clone());
@@ -3669,6 +3669,7 @@ pub(crate) fn base_resources_stamp(inputs: &CounterInputs<'_>) -> u64 {
         std::ptr::from_ref(inputs.localisation) as usize,
         inputs.viewport,
         inputs.ui_scale.to_bits(),
+        inputs.assets.gui.window_art_version(),
     )
         .hash(&mut hasher);
     hasher.finish()

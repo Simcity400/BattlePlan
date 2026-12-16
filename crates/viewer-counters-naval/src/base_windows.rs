@@ -83,6 +83,7 @@ struct Written {
 
 struct Reads {
     scale: u32,
+    window_art: u64,
     selected_air: Vec<u64>,
     selected_air_bases: Vec<u64>,
 }
@@ -91,6 +92,7 @@ impl Reads {
     fn of(inputs: &CounterInputs<'_>) -> Self {
         Self {
             scale: inputs.ui_scale.to_bits(),
+            window_art: inputs.assets.gui.window_art_version(),
             selected_air: inputs.selected_air.to_vec(),
             selected_air_bases: inputs.selected_air_bases.to_vec(),
         }
@@ -98,6 +100,7 @@ impl Reads {
 
     fn same(&self, inputs: &CounterInputs<'_>) -> bool {
         self.scale == inputs.ui_scale.to_bits()
+            && self.window_art == inputs.assets.gui.window_art_version()
             && self.selected_air == inputs.selected_air
             && self.selected_air_bases == inputs.selected_air_bases
     }
