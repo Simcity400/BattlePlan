@@ -1077,17 +1077,20 @@ fn whole_port_cache_reuses_arc_across_cloned_windows_and_invalidates_on_table_or
                 let second = port_items(&other_stack_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
                 assert!(Arc::ptr_eq(&first, &second));
 
+                ports = ports.with_fresh_id();
+                let third = port_items(&other_stack_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
+                assert!(!Arc::ptr_eq(&second, &third));
+
+                let fourth = port_items(&other_stack_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
+                assert!(Arc::ptr_eq(&third, &fourth));
+
                 let selected = BTreeSet::from([Unit::TaskForce(1)]);
                 let selected_inputs = viewer_counter_kit::CounterInputs {
                     selected: &selected,
                     ..other_stack_inputs
                 };
                 let with_selection = port_items(&selected_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
-                assert!(!Arc::ptr_eq(&second, &with_selection));
-
-                ports = ports.with_fresh_id();
-                let third = port_items(&other_stack_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
-                assert!(!Arc::ptr_eq(&second, &third));
+                assert!(!Arc::ptr_eq(&fourth, &with_selection));
             });
         },
     );

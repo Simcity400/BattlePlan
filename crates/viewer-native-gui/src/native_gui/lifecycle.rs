@@ -4795,13 +4795,13 @@ mod disabled_icon_tests {
                 name=root size={width=100 height=80}
                 verticalScrollbar=bar
                 background={name=bg quadTextureSprite=GFX_even}
-                iconType={name=hidden_tall spriteType=GFX_even position={x=0 y=140}}
+                containerWindowType={name=hidden_tall position={x=0 y=40} size={width=20 height=20}}
             }
         }"#;
         let gui = native::read(GUI);
         let root = gui.template("root").unwrap();
         let bg = &root.container().unwrap().backgrounds[0];
-        let hidden = root.find(Kind::Icon, "hidden_tall").unwrap();
+        let hidden = root.find(Kind::Container, "hidden_tall").unwrap();
         let mut resources = fixture();
         resources.sprites.insert(
             "GFX_alt",
@@ -4814,15 +4814,22 @@ mod disabled_icon_tests {
         let mut instance = Instance::construct(root, [800, 600], &resources).unwrap();
         instance.gui_show(root, root).unwrap();
         instance.set_sprite(root, bg, b"GFX_alt", SpriteSetter::Icon).unwrap();
-        instance.set_sprite(root, hidden, b"GFX_alt", SpriteSetter::Icon).unwrap();
+        instance.set_position(root, hidden, [0, 140]).unwrap();
         instance.hide(root, hidden).unwrap();
-        let full = instance
-            .layout_with_regions(root, &resources, None, true)
+        instance.synchronize_scroll(root, root, &resources, true).unwrap();
+        let mut full_bindings = instance.bindings(root, &resources).unwrap();
+        let kept_bindings = instance.bindings_for(root, &resources, true).unwrap();
+        assert_eq!(kept_bindings.bound, full_bindings.bound);
+        full_bindings.regions = true;
+        let full = super::super::layout(root, Some([800, 600]), &resources, &full_bindings)
             .unwrap()
             .unwrap();
         let kept = instance.layout_kept_arc(root, &resources, true, 0).unwrap().unwrap();
         assert_eq!(*kept, full);
-        assert!(kept.parts.iter().any(|part| part.path == "root.bg"));
+        assert!(kept.parts.iter().any(|part| {
+            part.path == "root.bg"
+                && matches!(&part.kind, super::super::PartKind::Sprite { sprite, .. } if sprite == b"GFX_alt")
+        }));
         assert!(kept.parts.iter().any(|part| part.path == "bar.Track"));
     }
 }
