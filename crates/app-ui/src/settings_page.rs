@@ -178,6 +178,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "widgets.country_colours", section: Section::Widgets, title: crate::settings_widgets::COUNTRY_COLOURS, keywords: "colors countries lines charts bars campaign widgets" },
     SettingEntry { id: "widgets.expanded_align", section: Section::Widgets, title: crate::settings_widgets::EXPANDED_WIDGETS, keywords: "expand expanded full screen centre center left align alignment layout widgets" },
     SettingEntry { id: "widgets.recorded_colours", section: Section::Widgets, title: crate::settings_widgets::RECORDED_COLOURS, keywords: "country colors raw adjusted readable lightness game map widgets" },
+    SettingEntry { id: "widgets.colour_saturation", section: Section::Widgets, title: crate::settings_widgets::COLOUR_SATURATION, keywords: "colors vivid vibrant intense muted contrast chroma charts bars lines heat slider widgets" },
     SettingEntry { id: "about.version", section: Section::About, title: "Version", keywords: "version release channel update stable nightly" },
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },

@@ -18,7 +18,7 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
     match m {
         Mark::Fill { key, rect, colour, radius, corners } => {
             out.eased(Eased::rect(key.child("eased"), within, (*rect).into()));
-            out.b.rect(*key, *rect, &RectStyle::fill(*colour).grained().radius(*radius).corners(*corners));
+            out.b.rect(*key, *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
             out.b.select_slot(within);
         }
         Mark::Hatch { key, rect, radius } => {
@@ -28,7 +28,7 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
         }
         Mark::Sector { key, centre, radii, angles, gap, colour } => {
             out.eased(Eased::sector(key.child("eased"), within, *radii, (*angles).into()));
-            out.b.grained_sector(*key, *centre, *radii, *angles, *gap, *colour);
+            out.b.sector(*key, *centre, *radii, *angles, *gap, *colour);
             out.b.select_slot(within);
         }
         Mark::Band { key, rect, colour, radius } => out.b.rect(*key, *rect, &RectStyle::fill(*colour).radius(*radius)),

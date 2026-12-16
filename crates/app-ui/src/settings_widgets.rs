@@ -29,9 +29,11 @@ pub const RESET_OVERRIDES: &str = "Reset Overrides";
 pub const RESET: &str = "Reset";
 pub const COUNTRY_COLOURS: &str = "Country Colours";
 pub const RECORDED_COLOURS: &str = "Recorded Colours";
-pub const RECORDED_COLOURS_NOTE: &str = "Raw draws each country as the game coloured it; Adjusted lightens or darkens it until it reads on this theme.";
+pub const RECORDED_COLOURS_NOTE: &str = "Raw keeps each country's lightness as the game coloured it; Adjusted lightens or darkens it until it reads on this theme. Colour Saturation applies to both.";
 pub const ADJUSTED: &str = "Adjusted";
 pub const RAW: &str = "Raw";
+pub const COLOUR_SATURATION: &str = "Colour Saturation";
+pub const COLOUR_SATURATION_NOTE: &str = "How vivid chart colours are, from muted to intense; 100% is the theme's own colours and 120% the default. Lightness stays the same, so text and contrast still read.";
 pub const EXPANDED_WIDGETS: &str = "Expanded Widgets";
 pub const EXPANDED_WIDGETS_NOTE: &str = "Where an expanded widget sits when its content is narrower than the screen: centred under its header, or against the left edge.";
 pub const TOP_CENTRE: &str = "Top Centre";
@@ -185,6 +187,16 @@ pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, countries: &[crate
                                 next.appearance.country_colours = picked;
                                 out.push(next);
                             });
+                        });
+                    });
+                    crate::settings_page::settings_row(m, "widgets.colour_saturation", false, crate::settings_page::Height::Row, |m| {
+                        m.labelled_noted(COLOUR_SATURATION, COLOUR_SATURATION_NOTE, |m| {
+                            let current = settings.appearance.colour_saturation;
+                            if let Some(picked) = crate::settings_page::slider(m, egui::Id::new("settings colour saturation"), COLOUR_SATURATION, current, app_state::settings::COLOUR_SATURATION) {
+                                let mut next = settings.clone();
+                                next.appearance.colour_saturation = picked;
+                                out.push(next);
+                            }
                         });
                     });
                 }

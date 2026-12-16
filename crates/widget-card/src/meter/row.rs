@@ -586,7 +586,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Opti
                 if let Some(slot) = within {
                     out.eased(Eased::rect(k.child("eased"), slot, *rect));
                 }
-                out.b.rect(k, *rect, &RectStyle::fill(*ink).grained().radius(*radius).corners(Corners::ROUND_RIGHT));
+                out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT));
                 if let Some(slot) = within {
                     out.b.select_slot(slot);
                 }
