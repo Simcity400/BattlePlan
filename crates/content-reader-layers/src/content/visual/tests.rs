@@ -420,7 +420,7 @@ fn selections_mount_in_the_engines_order_and_name_what_cannot_mount() {
         ]
     );
     assert_eq!(planned.warnings.len(), 2, "{:?}", planned.warnings);
-    assert!(planned.warnings[0].contains("Gone is not installed"));
+    assert_eq!(not_shown_reason(&planned.warnings[0], "Gone"), Some("it is not installed"));
     assert!(planned.warnings[1].starts_with("Visual mod Broken is not shown"));
     let mut layers = machine.recorded(&["base"]);
     let applied = apply(&mut layers, &machine.options, &selected, &[], &never()).unwrap();
@@ -974,7 +974,7 @@ fn one_mod_of_a_display_name_is_shown() {
     assert_eq!(planned.order, [pick("mod/a.mod", "Twin"), pick("mod/d.mod", "Numbered")], "{:?}", planned.warnings);
     assert_eq!(planned.warnings.len(), 2, "{:?}", planned.warnings);
     assert!(planned.warnings[0].contains("recording's mod of that name"));
-    assert!(planned.warnings[1].contains("(mod/b.mod)"));
+    assert!(not_shown_reason(&planned.warnings[1], "Twin").is_some_and(|reason| reason.contains("mod/b.mod is this one")), "{:?}", planned.warnings);
 }
 
 

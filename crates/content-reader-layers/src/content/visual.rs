@@ -726,7 +726,7 @@ fn mount(
                     ));
                     continue;
                 }
-                match layers.another_map(&layer) {
+                match if aircraft_catalogue_scope { Ok(false) } else { layers.another_map(&layer) } {
                     Ok(false) => {}
                     Ok(true) => {
                         plan.warnings.push(not_shown(&candidate.item.name, ANOTHER_MAP));

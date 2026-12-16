@@ -46,6 +46,7 @@ pub fn presented(
     let Some(root) = inputs.windows.guis.template(window) else {
         return Presented::default();
     };
+    let window_scale = root.container().map_or(1.0, |container| container.scale);
     let mut bounds = Vec::<(u64, [f32; 4])>::new();
     for quad in quads {
         let rect = quad.screen_bounds();
@@ -112,12 +113,12 @@ pub fn presented(
             rect = [
                 (origin[0] + layout.at[0]).trunc() + 1.0,
                 (origin[1] + layout.at[1]).trunc() + 1.0,
-                layout.max_width - 1.0,
+                (layout.max_width - 1.0) * window_scale,
                 if text.max_height == 0 {
                     199.0
                 } else {
                     text.max_height as i32 as f32 - 1.0
-                },
+                } * window_scale,
             ];
         } else {
             let Some(quad) = quads.iter().find(|quad| quad.layer == order) else {
@@ -138,7 +139,8 @@ pub fn presented(
                 .icon()
                 .map(|icon| icon.scale)
                 .or_else(|| element.button().map(|button| button.scale))
-                .unwrap_or(1.0);
+                .unwrap_or(1.0)
+                * window_scale;
             if let Some(icon) = element.icon() {
                 if element.is_named("bar_org") || element.is_named("bar_str") {
                     match container_frame(root, None) {
@@ -150,12 +152,10 @@ pub fn presented(
                             let base = [
                                 origin[0]
                                     + container.content_at[0] as f32
-                                    + icon.position[0]
-                                    + anchor[0] as f32,
+                                    + window_scale * (icon.position[0] + anchor[0] as f32),
                                 origin[1]
                                     + container.content_at[1] as f32
-                                    + icon.position[1]
-                                    + anchor[1] as f32,
+                                    + window_scale * (icon.position[1] + anchor[1] as f32),
                             ];
                             let fill = if element.is_named("bar_org") {
                                 counter_status::stack_fill(&stack.organisation)
@@ -344,8 +344,8 @@ fn clip(root: &native::Element, origin: [f32; 2], rect: &mut [f32; 4]) -> Result
         let frame = container_frame(root, None)?;
         let left = origin[0] + frame.content_at[0] as f32;
         let top = origin[1] + frame.content_at[1] as f32;
-        let right = (rect[0] + rect[2]).min(left + frame.content_size[0] as f32);
-        let bottom = (rect[1] + rect[3]).min(top + frame.content_size[1] as f32);
+        let right = (rect[0] + rect[2]).min(left + frame.content_size[0] as f32 * container.scale);
+        let bottom = (rect[1] + rect[3]).min(top + frame.content_size[1] as f32 * container.scale);
         rect[0] = rect[0].max(left);
         rect[1] = rect[1].max(top);
         rect[2] = right - rect[0];
