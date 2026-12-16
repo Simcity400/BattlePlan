@@ -573,7 +573,12 @@ pub const ATTACK_SNOW: usize = 0x3e0;
 const ATTACK_SPAN: usize = MOVEMENT_TERRAIN_ADJUSTERS + 16 - ATTACK_NIGHT;
 pub const UNIT_ADJUSTER_MOVEMENT: usize = 0x20;
 pub const UNIT_ADJUSTER_DEFENCE: usize = 0x18;
-pub const DESIGNER_ADJUSTERS: [usize; 5] = [0x330, 0x358, 0x380, 0x3a8, 0x3d0];
+pub const ADJUSTER_NIGHT: usize = 0x330;
+pub const ADJUSTER_FORT: usize = 0x358;
+pub const ADJUSTER_RIVER: usize = 0x380;
+pub const ADJUSTER_AMPHIBIOUS: usize = 0x3a8;
+pub const ADJUSTER_SNOW: usize = 0x3d0;
+pub const DESIGNER_ADJUSTERS: [usize; 5] = [ADJUSTER_NIGHT, ADJUSTER_FORT, ADJUSTER_RIVER, ADJUSTER_AMPHIBIOUS, ADJUSTER_SNOW];
 pub const MOVEMENT_ADJUSTERS: [usize; 3] = [0x358, 0x380, 0x3d0];
 pub const MOVEMENT_FUEL_RATE: usize = 0x120;
 

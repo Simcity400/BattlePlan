@@ -1602,7 +1602,7 @@ mod tests {
     #[test]
     fn a_hovered_tooltip_waits_the_games_show_delay_which_moving_between_regions_never_restarts() {
         let timing = [0.5, 1.0, 0.1];
-        let start = Instant::now();
+        let start = dashboard_base::stamps::start();
         let at = |seconds: f32| start + Duration::from_secs_f32(seconds);
         let (funds, cost) = ([0.0, 0.0, 10.0, 10.0], [20.0, 0.0, 10.0, 10.0]);
         let mut clock = TipClock::default();

@@ -2186,7 +2186,7 @@ mod tests {
         let country = Country { id: OWN, modifiers: Ok(&modifiers[..]) };
         assert_eq!(brigade_limits(&recorded, Some(4), Some(5), &country, Ok(())), [4, 4], "a recorded brigade height of zero keeps the fifth row shut");
         let limits = Limits { editable: true, hq: false, brigade_rows: edit::brigade_rows(&recorded, 4, 5), regimental: Some(vec![3]) };
-        let prices = Ok(cost::Defines { change: 500_000, group: 2_500_000, support: 1_000_000, regimental: 50_000 });
+        let prices = Ok(cost::Defines { change: 600_000, group: 3_000_000, support: 1_200_000, regimental: 70_000 });
         let mut editing = Editing {
             framed,
             raw: &raw,
@@ -2198,7 +2198,7 @@ mod tests {
             content: content_checks(None, &raw),
             country,
             prices,
-            funds: Ok(480_000),
+            funds: Ok(580_000),
         };
         let base = editing.figures(&recorded, &[]).expect("the recorded template computes");
         let edit = Edit::default().opened((LINE, 0, 3), None);
@@ -2213,16 +2213,16 @@ mod tests {
         assert_eq!(artillery.totals[0], Some((600_000, 800_000)), "the tooltip names the combat width the pick makes");
         assert_eq!(
             (open.choices[0].cost.clone(), artillery.cost.clone(), open.total.clone()),
-            (Some(Ok(475_000)), Some(Ok(500_000)), Ok(0)),
+            (Some(Ok(570_000)), Some(Ok(600_000)), Ok(0)),
             "each pick shows the army experience it adds, scaled by the country's factor for that sub-unit, a zero factor implied by the recorded brigade height"
         );
         let localisation: Localisation = [("DESIGNER_ADD_DESC".to_owned(), "Add: $VALUE|0$".to_owned())].into_iter().collect();
         let added = cost_text(&localisation, artillery, false, None).unwrap();
-        assert!(added.starts_with("Add: ") && added.contains('5'), "an empty slot's entry reads the game's add line: {added}");
+        assert!(added.starts_with("Add: ") && added.contains('6'), "an empty slot's entry reads the game's add line: {added}");
         assert_eq!(
             (cost_colour(&open.choices[0], &open), cost_colour(artillery, &open)),
             (Some(Ok('G')), Some(Ok('R'))),
-            "a pick the country's 4.8 army experience covers is green and one it does not is red"
+            "a pick the country's 5.8 army experience covers is green and one it does not is red"
         );
         assert_eq!(cost_text(&localisation, artillery, false, Some('R')), Some(format!("{COLOR}R{added}{COLOR}!")), "the cost is drawn in the game's colour, with the colour code the game's text layout reads");
         let unknown = Opened { funds: Err(NO_EXPERIENCE.to_owned()), ..open.clone() };

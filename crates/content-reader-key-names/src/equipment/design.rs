@@ -663,7 +663,7 @@ const THRUST_STAT: usize = 0x44;
 const NAVAL_STRIKE_ATTACK_STAT: usize = 0x34;
 const NAVAL_STRIKE_TARGETTING_STAT: usize = 0x35;
 const NAVAL_STRIKE_MISSION: u32 = 0x10;
-const PORT_STRIKE_MISSION: u32 = 0x100;
+const PORT_STRIKE_MISSION: u32 = 1 << 8;
 const WEAKEST_ARMAMENT: i64 = -0x53e2_d620_fb40;
 
 pub struct DesignParts<'a> {
