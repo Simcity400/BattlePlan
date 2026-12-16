@@ -401,12 +401,12 @@ fn ordered(
             .iter()
             .position(|candidate| candidate.item.id == choice.id)
         else {
-            warnings.push(not_shown(&choice.name, "it is not installed"));
+            warnings.push(not_shown(&choice.name, &choice.id, "it is not installed"));
             continue;
         };
         let mut candidate = catalogue.swap_remove(index);
         if let Some(problem) = &candidate.item.problem {
-            warnings.push(not_shown(&candidate.item.name, problem));
+            warnings.push(not_shown(&candidate.item.name, &candidate.item.id, problem));
             continue;
         }
         if recorded.iter().any(|recorded| {
@@ -414,6 +414,7 @@ fn ordered(
         }) {
             warnings.push(not_shown(
                 &candidate.item.name,
+                &candidate.item.id,
                 "the recording's mod of that name is mounted instead, as the game mounts one mod of a name",
             ));
             continue;
@@ -426,7 +427,7 @@ fn ordered(
             &mut Vec::new(),
         ) {
             Ok(_) => chosen.push((candidate.request.clone(), candidate, document)),
-            Err(error) => warnings.push(not_shown(&candidate.item.name, &error.to_string())),
+            Err(error) => warnings.push(not_shown(&candidate.item.name, &candidate.item.id, &error.to_string())),
         }
     }
     match native_mod_order(chosen, &mut Vec::new()) {
@@ -440,10 +441,8 @@ fn ordered(
                     if !first {
                         warnings.push(not_shown(
                             &candidate.item.name,
-                            &format!(
-                                "another selected mod has that name ({} is this one), and the game mounts one mod of a name",
-                                candidate.item.id
-                            ),
+                            &candidate.item.id,
+                            "another selected mod has that name, and the game mounts one mod of a name",
                         ));
                     }
                     first
@@ -461,14 +460,16 @@ fn ordered(
 
 pub const ANOTHER_MAP: &str = "it is made for a different map than this campaign";
 
-fn not_shown(name: &str, reason: &str) -> String {
-    format!("Visual mod {name} is not shown: {reason}.")
+fn not_shown(name: &str, id: &str, reason: &str) -> String {
+    format!("Visual mod {name} ({id}) is not shown: {reason}.")
 }
 
-pub fn not_shown_reason<'a>(note: &'a str, name: &str) -> Option<&'a str> {
+pub fn not_shown_reason<'a>(note: &'a str, name: &str, id: &str) -> Option<&'a str> {
     note.strip_prefix("Visual mod ")?
         .strip_prefix(name)?
-        .strip_prefix(" is not shown: ")?
+        .strip_prefix(" (")?
+        .strip_prefix(id)?
+        .strip_prefix(") is not shown: ")?
         .strip_suffix('.')
 }
 
@@ -723,27 +724,34 @@ fn mount(
                 if let Err(error) = layer.inventory() {
                     plan.warnings.push(not_shown(
                         &candidate.item.name,
+                        &candidate.item.id,
                         &format!("its files cannot be listed ({error})"),
                     ));
                     continue;
                 }
-                match if aircraft_catalogue_scope { Ok(false) } else { layers.another_map(&layer) } {
-                    Ok(false) => {}
-                    Ok(true) => {
-                        plan.warnings.push(not_shown(&candidate.item.name, ANOTHER_MAP));
-                        continue;
-                    }
-                    Err(error) => {
-                        plan.warnings.push(not_shown(
-                            &candidate.item.name,
-                            &format!("its map cannot be compared with this recording's ({error})"),
-                        ));
-                        continue;
-                    }
-                }
                 layer
             }
         };
+        let compared = if aircraft_catalogue_scope || layer.art_unmounted.is_some() {
+            Ok(false)
+        } else {
+            layers.another_map(&layer)
+        };
+        match compared {
+            Ok(false) => {}
+            Ok(true) => {
+                plan.warnings.push(not_shown(&candidate.item.name, &candidate.item.id, ANOTHER_MAP));
+                continue;
+            }
+            Err(error) => {
+                plan.warnings.push(not_shown(
+                    &candidate.item.name,
+                    &candidate.item.id,
+                    &format!("its map cannot be compared with this recording's ({error})"),
+                ));
+                continue;
+            }
+        }
         plan.order.push(choice(&candidate));
         overlays.push(layer);
     }
@@ -752,13 +760,15 @@ fn mount(
     }
     let (presentation, refused) = layers.with_overlays(overlays, aircraft_catalogue_scope);
     for (layer, error) in refused {
+        let id = layer.id.strip_prefix("visual:").unwrap_or(&layer.id).to_owned();
         let name = layer
             .overlay
             .map(|overlay| overlay.name)
             .unwrap_or_default();
-        plan.order.retain(|choice| choice.name != name);
+        plan.order.retain(|choice| choice.id != id);
         plan.warnings.push(not_shown(
             &name,
+            &id,
             &format!("it cannot be mounted with the others ({error})"),
         ));
     }

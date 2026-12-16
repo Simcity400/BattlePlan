@@ -1999,6 +1999,25 @@ impl ResolvedLayer {
             .chain(self.released_paths.iter().flat_map(|paths| paths.iter()))
     }
 
+    fn installed_file(&self, relative: &str) -> io::Result<Option<Vec<u8>>> {
+        match &self.source {
+            LayerSource::Folder(root) => folded_path(root, relative)?.map(fs::read).transpose(),
+            LayerSource::Archive(path) => {
+                let mut archive = physfs_zip::Archive::open(path)?;
+                let mounted = archive.mount()?;
+                let entry = mounted
+                    .entries
+                    .iter()
+                    .find(|entry| !entry.directory && entry.name.eq_ignore_ascii_case(relative.as_bytes()))
+                    .cloned();
+                match entry {
+                    Some(entry) => archive.read(&entry, None),
+                    None => Ok(None),
+                }
+            }
+        }
+    }
+
     fn release_files(&mut self) {
         if self.facts.is_none() || self.files.is_empty() {
             return;
@@ -4723,27 +4742,7 @@ impl ResolvedLayers {
 
     fn another_map(&self, mod_layer: &ResolvedLayer) -> io::Result<bool> {
         const LAYOUT: &str = "map/provinces.bmp";
-        if !mod_layer
-            .listed_keys()
-            .any(|path| path.eq_ignore_ascii_case(LAYOUT.as_bytes()))
-        {
-            return Ok(false);
-        }
-        let theirs = match &mod_layer.source {
-            LayerSource::Folder(_) => match mod_layer.folder_lookup(LAYOUT.as_bytes())? {
-                Some((_, mut file)) => {
-                    let mut bytes = Vec::new();
-                    io::Read::read_to_end(&mut file, &mut bytes)?;
-                    Some(bytes)
-                }
-                None => None,
-            },
-            LayerSource::Archive(_) => mod_layer
-                .archive_open_observed(LAYOUT.as_bytes(), &mut ReadObservation::default())
-                .map_err(|failure| failure.error)?
-                .map(ReadSuccess::into_value),
-        };
-        let Some(theirs) = theirs else {
+        let Some(theirs) = mod_layer.installed_file(LAYOUT)? else {
             return Ok(false);
         };
         let ours = self.read(LAYOUT)?;

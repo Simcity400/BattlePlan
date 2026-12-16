@@ -116,10 +116,10 @@ fn a_mod_made_for_another_map_is_refused_by_name_and_shows_nothing() {
     assert_eq!(plan.order, [pick("mod/look.mod", "Look")]);
     assert_eq!(
         plan.warnings,
-        ["Visual mod Conversion is not shown: it is made for a different map than this campaign."]
+        ["Visual mod Conversion (mod/conversion.mod) is not shown: it is made for a different map than this campaign."]
     );
-    assert_eq!(not_shown_reason(&plan.warnings[0], "Conversion"), Some(ANOTHER_MAP));
-    assert_eq!(not_shown_reason(&plan.warnings[0], "Look"), None);
+    assert_eq!(not_shown_reason(&plan.warnings[0], "Conversion", "mod/conversion.mod"), Some(ANOTHER_MAP));
+    assert_eq!(not_shown_reason(&plan.warnings[0], "Conversion", "mod/look.mod"), None);
     let selected = [pick("mod/conversion.mod", "Conversion")];
     let before = revision(&machine.options, &selected, &[], &never()).unwrap();
     machine.write("conversion/MAP/Provinces.bmp", b"the recorded world, at last");
@@ -424,8 +424,8 @@ fn selections_mount_in_the_engines_order_and_name_what_cannot_mount() {
         ]
     );
     assert_eq!(planned.warnings.len(), 2, "{:?}", planned.warnings);
-    assert_eq!(not_shown_reason(&planned.warnings[0], "Gone"), Some("it is not installed"));
-    assert!(planned.warnings[1].starts_with("Visual mod Broken is not shown"));
+    assert!(planned.warnings[0].starts_with("Visual mod Gone (") && planned.warnings[0].ends_with(") is not shown: it is not installed."), "{:?}", planned.warnings);
+    assert!(planned.warnings[1].starts_with("Visual mod Broken ("), "{:?}", planned.warnings);
     let mut layers = machine.recorded(&["base"]);
     let applied = apply(&mut layers, &machine.options, &selected, &[], &never()).unwrap();
     assert_eq!(
@@ -691,7 +691,7 @@ fn a_folder_mod_whose_junction_loops_is_refused_by_name() {
     assert!(plan.order.is_empty(), "{:?}", plan.order);
     assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
     assert!(
-        plan.warnings[0].starts_with("Visual mod Art is not shown")
+        plan.warnings[0].starts_with("Visual mod Art (")
             && plan.warnings[0].contains("leads back to"),
         "{:?}",
         plan.warnings
@@ -978,7 +978,8 @@ fn one_mod_of_a_display_name_is_shown() {
     assert_eq!(planned.order, [pick("mod/a.mod", "Twin"), pick("mod/d.mod", "Numbered")], "{:?}", planned.warnings);
     assert_eq!(planned.warnings.len(), 2, "{:?}", planned.warnings);
     assert!(planned.warnings[0].contains("recording's mod of that name"));
-    assert!(not_shown_reason(&planned.warnings[1], "Twin").is_some_and(|reason| reason.contains("mod/b.mod is this one")), "{:?}", planned.warnings);
+    assert!(not_shown_reason(&planned.warnings[1], "Twin", "mod/b.mod").is_some(), "{:?}", planned.warnings);
+    assert!(not_shown_reason(&planned.warnings[1], "Twin", "mod/a.mod").is_none(), "the mounted namesake is not the refused one");
 }
 
 

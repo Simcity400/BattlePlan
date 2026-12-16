@@ -1742,6 +1742,76 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_mod_updated_to_another_map_is_refused_as_a_visual_mod() {
+        let root = std::env::temp_dir().join(format!("hoi4_facts_recorded_mod_map_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (base, look, user, cache) = (root.join("base"), root.join("look"), root.join("user"), root.join("cache"));
+        std::fs::create_dir_all(&cache).unwrap();
+        let mut vanilla = super::super::fixtures::folder_of("vanilla", &base, &[("map/provinces.bmp", b"recorded provinces")]);
+        vanilla.role = LayerRole::Vanilla;
+        let mut recorded_mod = super::super::fixtures::folder_of(
+            "look.mod",
+            &look,
+            &[("gfx/flags/GER.tga", b"mod flag"), ("map/provinces.bmp", b"recorded provinces")],
+        );
+        recorded_mod.role = LayerRole::Mod;
+        let identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [1; 32],
+            exe_size: 1,
+            vanilla_hash: super::super::layer_hash(&vanilla.hashes).unwrap(),
+            dlc: Vec::new(),
+            mods: vec![replay_identity::Mod {
+                id: "look.mod".into(),
+                display_name: "Look".into(),
+                declared_version: "1.0".into(),
+                hash: super::super::layer_hash(&recorded_mod.hashes).unwrap(),
+            }],
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: replay_identity::Verification::Unchecked,
+        };
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, recorded_mod]).unwrap();
+        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+        drop(layers);
+        let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+        std::fs::create_dir_all(user.join("mod")).unwrap();
+        std::fs::write(
+            user.join("mod/look.mod"),
+            format!("name=\"Look\"\npath=\"{}\"\n", look.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let options = ResolveOptions { game_dir: base, user_dir: user, cache_dir: cache };
+        let chosen = |opened: Arc<Pack>| {
+            let mut played = super::super::playback(&identity, Ok(opened), &options).unwrap();
+            super::super::visual::apply(
+                &mut played.layers,
+                &options,
+                &[super::super::visual::Choice { id: "mod/look.mod".into(), name: "Look".into() }],
+                &[super::super::visual::RecordedMod { id: "look.mod".into(), name: "Look".into() }],
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let unchanged = chosen(Arc::clone(&opened));
+        assert_eq!(unchanged.order.len(), 1, "the recording's own mod, unchanged, is shown: {unchanged:?}");
+        assert!(unchanged.warnings.is_empty(), "{:?}", unchanged.warnings);
+        std::fs::write(look.join("map/provinces.bmp"), b"provinces of a later version").unwrap();
+        let plan = chosen(opened);
+        assert!(plan.order.is_empty(), "{plan:?}");
+        assert_eq!(
+            super::super::visual::not_shown_reason(&plan.warnings[0], "Look", "mod/look.mod"),
+            Some(super::super::visual::ANOTHER_MAP),
+            "{:?}",
+            plan.warnings
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn archive_over_folder_keeps_lower_folder_file_for_case_folded_lookups() {
         let root = std::env::temp_dir().join(format!(
             "hoi4_facts_archive_case_{}",

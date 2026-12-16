@@ -70,10 +70,7 @@ pub struct Row {
 pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str, notes: &[String]) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let is_chosen = |id: &str| chosen.iter().any(|held| held.id == id);
-    let namesakes = |name: &str| chosen.iter().filter(|held| held.name == name).count();
-    let reason = |id: &str, name: &str| {
-        notes.iter().filter_map(|note| not_shown_reason(note, name)).find(|reason| namesakes(name) < 2 || reason.contains(id)).map(str::to_owned)
-    };
+    let reason = |id: &str, name: &str| notes.iter().find_map(|note| not_shown_reason(note, name, id)).map(str::to_owned);
     let present = installed.iter().map(|found| {
         let chosen = is_chosen(&found.id);
         Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone().map(Problem::Unreadable), chosen, not_shown: chosen.then(|| reason(&found.id, &found.name)).flatten() }
@@ -83,7 +80,7 @@ pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str, notes
 }
 
 pub fn unattached_notes<'a>(notes: &'a [String], chosen: &[VisualMod]) -> Vec<&'a str> {
-    notes.iter().filter(|note| !chosen.iter().any(|held| not_shown_reason(note, &held.name).is_some())).map(String::as_str).collect()
+    notes.iter().filter(|note| !chosen.iter().any(|held| not_shown_reason(note, &held.name, &held.id).is_some())).map(String::as_str).collect()
 }
 
 pub fn toggled(chosen: &[VisualMod], row: &Row) -> Vec<VisualMod> {
@@ -114,14 +111,15 @@ mod tests {
     fn installed_mods_are_searched_chosen_and_a_chosen_mod_no_longer_installed_is_listed_by_its_name() {
         let installed = [found("mod/a.mod", "Alpha Flags", None), found("mod/b.mod", "Better Portraits", Some("Its folder is missing"))];
         let chosen = [VisualMod { id: "mod/b.mod".into(), name: "Better Portraits".into() }, VisualMod { id: "mod/gone.mod".into(), name: "Gone Fonts".into() }];
-        let notes = [format!("Visual mod Better Portraits is not shown: {ANOTHER_MAP}."), "Artwork from visual mods not shown: 1 file(s) could not be loaded, so the recorded artwork is drawn: flag GER.".to_owned()];
+        let notes = [format!("Visual mod Better Portraits (mod/b.mod) is not shown: {ANOTHER_MAP}."), "Artwork from visual mods not shown: 1 file(s) could not be loaded, so the recorded artwork is drawn: flag GER.".to_owned()];
         let all = rows(&installed, &chosen, "", &notes);
         assert_eq!(all.iter().map(|row| row.not_shown.as_deref()).collect::<Vec<_>>(), [None, Some(ANOTHER_MAP), None]);
         assert_eq!(unattached_notes(&notes, &chosen), [notes[1].as_str()], "a note about no one chosen mod is listed on its own");
         let twins = [found("mod/a.mod", "Twin", None), found("mod/b.mod", "Twin", None)];
         let both = [VisualMod { id: "mod/b.mod".into(), name: "Twin".into() }, VisualMod { id: "mod/a.mod".into(), name: "Twin".into() }];
-        let refused = ["Visual mod Twin is not shown: another selected mod has that name (mod/b.mod is this one), and the game mounts one mod of a name.".to_owned()];
-        assert_eq!(rows(&twins, &both, "", &refused).iter().map(|row| (row.id.as_str(), row.not_shown.is_some())).collect::<Vec<_>>(), [("mod/a.mod", false), ("mod/b.mod", true)], "of two namesakes only the refused one is marked");
+        let refused = ["Visual mod Twin (mod/b.mod) is not shown: another selected mod has that name, and the game mounts one mod of a name.".to_owned(), format!("Visual mod Twin (mod/a.mod) is not shown: {ANOTHER_MAP}.")];
+        assert_eq!(rows(&twins, &both, "", &refused).iter().map(|row| (row.id.as_str(), row.not_shown.is_some())).collect::<Vec<_>>(), [("mod/a.mod", true), ("mod/b.mod", true)], "each namesake carries its own refusal");
+        assert_eq!(rows(&twins, &both, "", &refused[..1]).iter().map(|row| (row.id.as_str(), row.not_shown.is_some())).collect::<Vec<_>>(), [("mod/a.mod", false), ("mod/b.mod", true)], "of two namesakes only the refused one is marked");
         assert_eq!(all.iter().map(|row| (row.name.as_str(), row.chosen, row.problem.as_ref().map(Problem::text))).collect::<Vec<_>>(), [
             ("Alpha Flags", false, None),
             ("Better Portraits", true, Some("Its folder is missing")),

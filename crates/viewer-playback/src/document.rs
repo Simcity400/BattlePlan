@@ -2027,7 +2027,6 @@ impl Document {
                     Err(error) => visual_notes.push(format!("Visual mods are not shown: {error}.")),
                 },
             }
-            warnings.extend(visual_notes.iter().cloned());
         }
         content_reader_layers::stop::check()?;
         if !options.cache_dir.as_os_str().is_empty() {
