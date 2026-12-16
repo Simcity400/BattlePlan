@@ -17,7 +17,7 @@ fn a_mixed_overhaul_shows_its_artwork_over_the_recorded_geometry() {
         "overhaul",
     );
     machine.write("overhaul/map/terrain/atlas0.dds", b"mod atlas");
-    machine.write("overhaul/map/provinces.bmp", b"mod provinces");
+    machine.write("overhaul/map/provinces.bmp", b"recorded provinces");
     machine.write("overhaul/common/countries/b.txt", b"mod country");
     machine.write("overhaul/interface/topbar.gui", b"mod gui");
     machine.write("overhaul/gfx/FX/pdxterrain.shader", b"mod shader");
@@ -95,6 +95,63 @@ fn a_mixed_overhaul_shows_its_artwork_over_the_recorded_geometry() {
 }
 
 #[test]
+fn a_mod_made_for_another_map_is_refused_by_name_and_shows_nothing() {
+    let machine = Machine::new("another-map");
+    machine.write("base/map/provinces.bmp", b"recorded provinces");
+    machine.write("base/gfx/flags/GER.tga", b"recorded flag");
+    machine.local("conversion.mod", "name=\"Conversion\"", "conversion");
+    machine.write("conversion/MAP/Provinces.bmp", b"another world");
+    machine.write("conversion/gfx/flags/GER.tga", b"conversion flag");
+    machine.local("look.mod", "name=\"Look\"", "look");
+    machine.write("look/gfx/flags/ITA.tga", b"look flag");
+    let mut layers = machine.recorded(&["base"]);
+    let plan = apply(
+        &mut layers,
+        &machine.options,
+        &[pick("mod/conversion.mod", "Conversion"), pick("mod/look.mod", "Look")],
+        &[],
+        &never(),
+    )
+    .unwrap();
+    assert_eq!(plan.order, [pick("mod/look.mod", "Look")]);
+    assert_eq!(
+        plan.warnings,
+        ["Visual mod Conversion (mod/conversion.mod) is not shown: it is made for a different map than this campaign."]
+    );
+    assert_eq!(not_shown_reason(&plan.warnings[0], "mod/conversion.mod"), Some(ANOTHER_MAP));
+    assert_eq!(not_shown_reason(&plan.warnings[0], "mod/look.mod"), None);
+    let selected = [pick("mod/conversion.mod", "Conversion")];
+    let before = revision(&machine.options, &selected, &[], &never()).unwrap();
+    machine.write("conversion/MAP/Provinces.bmp", b"the recorded world, at last");
+    assert_ne!(before, revision(&machine.options, &selected, &[], &never()).unwrap(), "a new province map is a new compatibility decision");
+    let presentation = layers.presentation();
+    assert_eq!(text(presentation, "gfx/flags/GER.tga"), "recorded flag");
+    assert_eq!(text(presentation, "gfx/flags/ITA.tga"), "look flag");
+}
+
+#[test]
+fn an_archive_mod_is_compared_by_the_member_the_game_opens() {
+    let machine = Machine::new("archive-map");
+    machine.write("base/map/provinces.bmp", b"recorded provinces");
+    let archive = machine.write(
+        "packed/art.zip",
+        &super::super::fixtures::raw_zip(&[
+            (b"map/Provinces.bmp", 0, b"another world"),
+            (b"map/provinces.bmp", 0, b"recorded provinces"),
+            (b"gfx/flags/ITA.tga", 0, b"mod flag"),
+        ]),
+    );
+    machine.write(
+        "user/mod/art.mod",
+        format!("name=\"Art\"\narchive=\"{}\"", archive.display().to_string().replace('\\', "/")).as_bytes(),
+    );
+    let mut layers = machine.recorded(&["base"]);
+    let plan = apply(&mut layers, &machine.options, &[pick("mod/art.mod", "Art")], &[], &never()).unwrap();
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert_eq!(plan.order, [pick("mod/art.mod", "Art")]);
+}
+
+#[test]
 fn replace_path_hides_recorded_artwork_in_lookups_and_listings() {
     let machine = Machine::new("replace");
     machine.write("base/map/terrain/atlas0.dds", b"recorded atlas");
@@ -139,7 +196,7 @@ fn replace_path_hides_recorded_artwork_in_lookups_and_listings() {
 
 #[test]
 fn consumers_observe_their_own_fallbacks_and_presentations_report_apart() {
-    use super::super::{credit_overlay_refusals, observe_overlay_refusals, overlay_refusal_line};
+    use super::super::{credit_overlay_refusals, is_overlay_refusal_line, observe_overlay_refusals, overlay_refusal_line};
     let machine = Machine::new("observe");
     machine.write("base/map/terrain/strait.dds", b"recorded strait");
     machine.local(
@@ -183,6 +240,10 @@ fn consumers_observe_their_own_fallbacks_and_presentations_report_apart() {
         overlay_refusal_line(&inner)
     );
     assert_eq!(recorded.read_warnings().overlay_refusals(), None);
+    assert!(is_overlay_refusal_line(&overlay_refusal_line(&inner).unwrap()));
+    assert!(!is_overlay_refusal_line(
+        "Artwork from visual mods: 1 file(s) shown from mods that are not part of the recording, not its recorded artwork: Art (1)."
+    ));
 }
 
 #[test]
@@ -389,8 +450,8 @@ fn selections_mount_in_the_engines_order_and_name_what_cannot_mount() {
         ]
     );
     assert_eq!(planned.warnings.len(), 2, "{:?}", planned.warnings);
-    assert!(planned.warnings[0].contains("Gone is not installed"));
-    assert!(planned.warnings[1].starts_with("Visual mod Broken is not shown"));
+    assert!(planned.warnings[0].starts_with("Visual mod Gone (") && planned.warnings[0].ends_with(") is not shown: it is not installed."), "{:?}", planned.warnings);
+    assert!(planned.warnings[1].starts_with("Visual mod Broken ("), "{:?}", planned.warnings);
     let mut layers = machine.recorded(&["base"]);
     let applied = apply(&mut layers, &machine.options, &selected, &[], &never()).unwrap();
     assert_eq!(
@@ -656,7 +717,7 @@ fn a_folder_mod_whose_junction_loops_is_refused_by_name() {
     assert!(plan.order.is_empty(), "{:?}", plan.order);
     assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
     assert!(
-        plan.warnings[0].starts_with("Visual mod Art is not shown")
+        plan.warnings[0].starts_with("Visual mod Art (")
             && plan.warnings[0].contains("leads back to"),
         "{:?}",
         plan.warnings
@@ -943,7 +1004,8 @@ fn one_mod_of_a_display_name_is_shown() {
     assert_eq!(planned.order, [pick("mod/a.mod", "Twin"), pick("mod/d.mod", "Numbered")], "{:?}", planned.warnings);
     assert_eq!(planned.warnings.len(), 2, "{:?}", planned.warnings);
     assert!(planned.warnings[0].contains("recording's mod of that name"));
-    assert!(planned.warnings[1].contains("(mod/b.mod)"));
+    assert!(not_shown_reason(&planned.warnings[1], "mod/b.mod").is_some(), "{:?}", planned.warnings);
+    assert!(not_shown_reason(&planned.warnings[1], "mod/a.mod").is_none(), "the mounted namesake is not the refused one");
 }
 
 

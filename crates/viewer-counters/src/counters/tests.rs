@@ -1693,6 +1693,19 @@ fn draw_land_action_fixture_with(
     abilities: &AbilityInputs,
     configure: impl FnOnce(&mut CounterAssets),
 ) -> (Batch, CounterReport) {
+    let (batch, report, _) = draw_land_controls_fixture(guis, members, coarse, abilities, configure);
+    (batch, report)
+}
+
+type Controls = Vec<(viewer_native_gui::counter_hovers::land::CounterControl, [f32; 4], Option<viewer_native_gui::counter_hovers::gui_authored::Authored>)>;
+
+fn draw_land_controls_fixture(
+    guis: native::Guis,
+    members: &[LandUnit<'_>],
+    coarse: bool,
+    abilities: &AbilityInputs,
+    configure: impl FnOnce(&mut CounterAssets),
+) -> (Batch, CounterReport, Controls) {
     with_counter_inputs_fixture(
         guis,
         configure,
@@ -1773,10 +1786,9 @@ fn draw_land_action_fixture_with(
                     &[false, true].map(|gun| super::land::PlateStyle::read(&inputs, gun)),
                 )
                 .unwrap()
-                .unwrap()
-                .batch
-                .clone();
-            (batch, report)
+                .unwrap();
+            let (batch, controls) = (batch.batch.clone(), batch.presented.controls.clone());
+            (batch, report, controls)
         },
     )
 }
@@ -1809,6 +1821,23 @@ pub(super) fn with_counter_inputs_and_content<R>(
     };
     configure_content(&mut content);
     with_inputs(&content, &assets, &fonts, |inputs| run(inputs, &content))
+}
+
+#[test]
+fn a_scaled_counter_window_scales_its_hover_areas() {
+    content_reader_script::test_game::enter();
+    let guis = layout_gui(
+        br#"guiTypes={
+        containerWindowType={name=unit_counter_navy}
+        containerWindowType={name=naval_combat_mapicon}
+        containerWindowType={name=unit_counter scale=0.5 size={width=81 height=29}
+            buttonType={name=count_bg spriteType=GFX_synthetic_plate}
+        }}"#,
+    );
+    let members = [land_unit(1, 1, 10, 10, true)];
+    let (_, _, controls) = draw_land_controls_fixture(guis, &members, false, &AbilityInputs::default(), |_| {});
+    let rects: Vec<_> = controls.iter().map(|(_, rect, _)| *rect).collect();
+    assert_eq!(rects, [[100.0, 200.0, 40.5, 14.5]], "the plate answers the pointer where it is drawn, at half size");
 }
 
 #[test]

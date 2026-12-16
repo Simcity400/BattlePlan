@@ -65,6 +65,15 @@ impl Coverage {
             .map(|(_, gap)| gap)
     }
 
+    pub fn through_first(&self, token: &str) -> Option<&Gap> {
+        let from = self.defined.get(token).copied();
+        self.gaps
+            .iter()
+            .rev()
+            .find(|(file, _)| from.is_none_or(|from| *file <= from))
+            .map(|(_, gap)| gap)
+    }
+
     pub fn file(&self) -> usize {
         self.file
     }

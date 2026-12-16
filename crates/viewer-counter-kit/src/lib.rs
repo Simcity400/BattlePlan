@@ -135,6 +135,7 @@ pub struct TextChild {
     pub font: Option<String>,
     pub order: u32,
     pub at: [f32; 2],
+    pub scale: f32,
     pub max_width: f32,
     pub align: text::Align,
     pub truncate: bool,
@@ -1652,18 +1653,31 @@ pub fn draw_text(
     value: &str,
     color: [f32; 4],
 ) {
-    if child.max_width <= 0.0 {
+    if child.max_width <= 0.0 || child.scale <= 0.0 {
         return;
     }
-    let glyphs = text::layout_truncated(
+    let at = [origin[0] + child.at[0], origin[1] + child.at[1]];
+    let laid_at = if child.scale == 1.0 { at } else { [0.0; 2] };
+    let mut glyphs = text::layout_truncated(
         font,
         value,
-        [origin[0] + child.at[0], origin[1] + child.at[1]],
+        laid_at,
         child.align,
         Some(child.max_width),
         child.truncate,
         color,
     );
+    if child.scale != 1.0 {
+        for glyph in &mut glyphs {
+            let [x, y, width, height] = glyph.rect;
+            glyph.rect = [
+                at[0] + x * child.scale,
+                at[1] + y * child.scale,
+                width * child.scale,
+                height * child.scale,
+            ];
+        }
+    }
     if !glyphs.is_empty() {
         batch.text(&glyphs);
     }

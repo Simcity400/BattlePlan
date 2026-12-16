@@ -2915,7 +2915,7 @@ pub(crate) mod tests {
         ($app:expr, $shown:ident) => {
             let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
             let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
-            let $shown = empty_shown($app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
+            let $shown = empty_shown($app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods, visual_notes: Vec::new() });
         };
     }
 
@@ -2974,7 +2974,7 @@ pub(crate) mod tests {
         app.step(AppEvent::Go(Location::Analytics));
         let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
         let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
-        let bare = || empty_shown(&app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
+        let bare = || empty_shown(&app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods, visual_notes: Vec::new() });
         assert!(crate::kept::Inputs::keepable(&bare()), "the page alone keeps its frame");
         let tree = |name: &str| {
             let mut root = Node::new(Role::Canvas);
@@ -3446,7 +3446,7 @@ pub(crate) mod tests {
         let spots = [spot(placements[0], 320.0), spot(placements[1], 720.0)];
         let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
         let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
-        let shown = Shown { spots: &spots, ..empty_shown(&app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods }) };
+        let shown = Shown { spots: &spots, ..empty_shown(&app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods, visual_notes: Vec::new() }) };
         let mut drive = Drive::new((1400.0, 900.0));
         drive.settle(&shown);
         let tabs = |drive: &mut Drive| drive.run(&shown, vec![key(egui::Key::Tab)]).0;

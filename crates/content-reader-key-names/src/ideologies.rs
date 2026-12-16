@@ -23,7 +23,7 @@ pub struct Ideologies {
 impl Ideologies {
     pub fn get(&self, token: &str) -> Result<Option<&Ideology>, &Gap> {
         let token = token.to_ascii_lowercase();
-        match self.coverage.unknown(&token) {
+        match self.coverage.through_first(&token) {
             Some(gap) => Err(gap),
             None => Ok(self
                 .groups
@@ -33,25 +33,24 @@ impl Ideologies {
     }
 
     pub fn group_of(&self, sub_ideology: &str) -> Result<Option<&Ideology>, &Gap> {
-        match self.coverage.any_gap() {
-            Some(gap) => Err(gap),
-            None => Ok(self.groups.iter().find(|group| {
-                group
-                    .types
-                    .iter()
-                    .any(|kind| kind.eq_ignore_ascii_case(sub_ideology))
-            })),
+        let found = self.groups.iter().find(|group| {
+            group
+                .types
+                .iter()
+                .any(|kind| kind.eq_ignore_ascii_case(sub_ideology))
+        });
+        match found {
+            Some(group) => self.coverage.through_first(&group.token).map_or(Ok(Some(group)), Err),
+            None => self.coverage.any_gap().map_or(Ok(None), Err),
         }
     }
 
     pub fn frame(&self, token: &str) -> Result<Option<u32>, String> {
-        if let Some(gap) = self.coverage.any_gap() {
+        let token = token.to_ascii_lowercase();
+        if let Some(gap) = self.coverage.through_first(&token) {
             return Err(gap.to_string());
         }
-        Ok(self
-            .frames
-            .get(&token.to_ascii_lowercase())
-            .map(|(frame, _)| *frame))
+        Ok(self.frames.get(&token).map(|(frame, _)| *frame))
     }
 
     pub fn groups(&self) -> (&[Ideology], Option<&Gap>) {

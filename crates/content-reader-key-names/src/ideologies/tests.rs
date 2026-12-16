@@ -32,6 +32,47 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> (Ideologies, Vec<String>) {
 
 #[cfg(feature = "test-support")]
 #[test]
+fn an_unreadable_group_refuses_only_what_it_could_declare() {
+    let root = std::env::temp_dir().join(format!("content-reader-ideologies-one-gap-{}", std::process::id()));
+    let directory = root.join("common/ideologies");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("00_kept.txt"), b"ideologies = { kept = { types = { kept_sub = { } } } }").unwrap();
+    std::fs::write(directory.join("01_mod.txt"), b"ideologies = { \"\xfe\" = { } }").unwrap();
+    std::fs::write(directory.join("02_late.txt"), b"ideologies = { late = { types = { late_sub = { } } } }").unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+    let (ideologies, _) = read(&layers).unwrap();
+    drop(layers);
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(ideologies.groups().1.is_some(), "the unreadable group is a gap");
+    assert_eq!(ideologies.get("kept").unwrap().unwrap().token, "kept");
+    assert_eq!(ideologies.frame("kept"), Ok(Some(1)), "a later gap cannot take a group its first file owns");
+    assert_eq!(ideologies.group_of("kept_sub").unwrap().unwrap().token, "kept");
+    assert!(ideologies.get("late").is_err(), "the gap may have declared it first, which would refuse this later block");
+    assert!(ideologies.frame("late").is_err());
+    assert!(ideologies.group_of("late_sub").is_err());
+    assert!(ideologies.group_of("elsewhere").is_err(), "a sub-ideology no known group holds may be in the gap");
+    assert!(ideologies.frame("elsewhere").is_err());
+    let root = std::env::temp_dir().join(format!("content-reader-ideologies-own-gap-{}", std::process::id()));
+    let directory = root.join("common/ideologies");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("00_own.txt"),
+        b"ideologies = { a = { color = { 1 0 0 } types = { a_sub = { } } } } ideologies = { b = { types = { b_sub = { } } } \"\xfe\" = { } a = { } }",
+    )
+    .unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+    let (own, _) = read(&layers).unwrap();
+    drop(layers);
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(own.get("a").is_err(), "the unread rest of its own file may reset it");
+    assert!(own.frame("a").is_err());
+    assert!(own.group_of("a_sub").is_err());
+    assert!(own.groups().0.iter().any(|group| group.types.iter().any(|kind| kind == "b_sub")), "b and its sub-ideology were read before the gap");
+    assert!(own.group_of("b_sub").is_err(), "a sub-ideology found in a group its own file leaves unread is unknown");
+}
+
+#[cfg(feature = "test-support")]
+#[test]
 fn duplicate_groups_keep_the_first_file_and_skip_the_later_body() {
     content_reader_script::test_game::enter();
     let (db, warnings) = fixture(

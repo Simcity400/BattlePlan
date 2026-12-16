@@ -214,6 +214,10 @@ fn named(failed: &[video_export::readiness::Failed]) -> String {
 }
 
 impl Surface {
+    pub(super) fn visual_mod_notes(&self) -> Vec<String> {
+        self.map.visual_mod_notes()
+    }
+
     fn new(run: &Run<'_>, placement: PlacementKey, rect: Rect, tokens: &Tokens, styles: &FamilyStyles) -> Result<Self, String> {
         let native = run.reader.native();
         let inputs = &run.recipe.inputs;
@@ -293,6 +297,10 @@ impl Surface {
 }
 
 impl Map {
+    pub(super) fn visual_mod_notes(&self) -> Vec<String> {
+        self.surface.visual_mod_notes()
+    }
+
     pub(super) fn new(run: &Run<'_>, region: Option<Rect>) -> Result<Self, String> {
         let inputs = &run.recipe.inputs;
         let job = &inputs.job;
