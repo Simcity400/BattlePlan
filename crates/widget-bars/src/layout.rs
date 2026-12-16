@@ -1885,6 +1885,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
         sample_name_width(t, cols.name, rows, sample, st.name_font, cx, name_widths).max(flag_width)
     };
     let names_w = if widest > 0.0 { widest + st.ordered_name_pad } else { 0.0 };
+    let mut split_least = None;
     let least_w = if flag_least > 0.0 { flag_least + st.ordered_name_pad } else { 0.0 };
     let wanted = |room: f32| {
         if flag_names && (!cx.names || names_w <= 0.0 || least_w.ceil() > room - named_keep(room)) {
@@ -1979,6 +1980,11 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
                     r += (rw - r).min(spare);
                 }
             }
+            let least = |name: Option<usize>, art: Option<usize>| {
+                let flagged: Vec<String> = rows.iter().copied().filter(|&i| !is_section(t, cols, i) && cell(t, i, art).art().is_some_and(Art::is_flag)).filter_map(|i| cell(t, i, name).text().map(|text| name_of(text).drawn)).collect();
+                cx.least_widths(&flagged.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max)
+            };
+            split_least = Some((least(cols.name, cols.art), least(cols.opp_name, cols.opp_art)));
             let plot = (room - f32::midpoint(l, r)).max(0.0);
             g.name_w = l;
             g.plot_left = after_name(l, st.split_gap);
@@ -2078,7 +2084,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     if reading && !matches!(spec.form, Form::Split | Form::Shares) {
         held_to_reading_width(&mut g, st.track_max_width);
     }
-    g.names = FlagSet::all(cx.names && flag_least <= g.name_w);
+    g.names = FlagSet::all(cx.names && split_least.map_or(flag_least <= g.name_w, |(left, right)| left <= g.name_w && right <= g.right_name_w));
     g.forms = column_forms(t, cols, rows, g.short);
     g.tips = !reading;
     g

@@ -237,7 +237,7 @@ pub fn flag(rect: Rect, a: &Art, cx: &Ctx<'_>) -> Vec<Mark> {
     pen.marks
 }
 
-pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model::CardModel>, key: &widget_core::model::RowKey, span: Rect, cx: &Ctx<'_>) -> Vec<Mark> {
+pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model::CardModel>, key: &widget_core::model::RowKey, (span, open): (Rect, bool), cx: &Ctx<'_>) -> Vec<Mark> {
     let st = &cx.styles.card;
     let cols = crate::meter::Cols::of(&model.meters.rows);
     let Some(j) = model.meters.rows.position(key) else { return Vec::new() };
@@ -252,7 +252,7 @@ pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model
         x = end + st.profile_gap;
     }
     let figure = crate::meter::row::figure_width(&facts, cx).ceil();
-    let mut row = place(&mut facts, later.as_ref(), (x, span.x1), &columns(0.0, figure, cy + cy), &model.meters.spec.0, cx);
+    let mut row = place(&mut facts, later.as_ref(), (x, span.x1), &Columns { open, ..columns(0.0, figure, cy + cy) }, &model.meters.spec.0, cx);
     item_meter(&mut row);
     pen.marks.push(Mark::Meter(row));
     pen.marks
@@ -689,7 +689,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let title_x1 = if let Some(m) = i.meter.as_mut() {
         if stacked {
             let bar_y = height - st.lead_pad_bottom;
-            let mut row = place(m, later, (x, right), &columns(0.0, geo.item_meter_figure, bar_y + bar_y), meter_spec, cx);
+            let mut row = place(m, later, (x, right), &Columns { open: geo.notes, ..columns(0.0, geo.item_meter_figure, bar_y + bar_y) }, meter_spec, cx);
             item_meter(&mut row);
             pen.said.extend(&row.said);
             if printed.is_empty() {
@@ -699,7 +699,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             right
         } else {
             let span = (right - geo.meter_w, right);
-            let mut row = place(m, later, span, &columns(0.0, geo.item_meter_figure, height), meter_spec, cx);
+            let mut row = place(m, later, span, &Columns { open: geo.notes, ..columns(0.0, geo.item_meter_figure, height) }, meter_spec, cx);
             item_meter(&mut row);
             pen.said.extend(&row.said);
             if printed.is_empty() {

@@ -1960,6 +1960,11 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
         Mark::Fill { rect, colour, is_bar: false, .. } if *colour == ground => Some(rect.to),
         _ => None,
     }).expect("an expanded track ground");
+    let open_tracks: Vec<Rect> = ["full", "most", "some"].iter().map(|key| open.layout.placed(&RowKey::from(*key)).unwrap().outs.iter().find(|o| o.column == training.index()).unwrap().marks.iter().find_map(|m| match m {
+        Mark::Fill { rect, colour, is_bar: false, .. } if *colour == ground => Some(rect.to),
+        _ => None,
+    }).unwrap()).collect();
+    assert!(open_tracks.iter().all(|r| (r.width() - open_tracks[0].width()).abs() < 0.5), "expanded, every row's track keeps one length whatever its figure prints: {open_tracks:?}");
     assert!(open_track.width() > 2.0 * track(&full).width() && (open_track.height() - st.track_open_height).abs() < 0.5, "expanded, a progress track takes its column's room at the open thickness, not the tile's short hairline: {open_track:?} against {:?}", track(&full));
     let rule = |key: &str| {
         let p = d.layout.placed(&RowKey::from(key)).unwrap();
@@ -2072,7 +2077,8 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     t.row("b").label(name, "Advisors").value(spent, known(5)).branch();
     t.row("b1").text(name, TextValue::NotRecorded(reason("The recording holds no name for this item."))).value(spent, known(5)).parent("b");
     let blank = t.build().unwrap().into_model();
-    assert_eq!(rows(&draw(&kit, &blank, None, &TableState::default(), body(1600.0, 900.0))), 1, "expanded, a group whose only child would draw nothing, its name unrecorded and its figure its parent's, stays shut rather than opening onto an empty band");
+    let open = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    assert_eq!(rows(&draw(&kit, &blank, None, &open, body(1600.0, 900.0))), 1, "expanded, a group whose only child would draw nothing, its name unrecorded and its figure its parent's, stays shut rather than opening onto an empty band");
     let state = TableState::default();
     let tile = draw(&kit, &m, None, &state, body(400.0, 200.0));
     assert_eq!(rows(&tile), 1, "a tile keeps the group as the view left it");

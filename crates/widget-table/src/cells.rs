@@ -461,7 +461,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     if progress && let Some(fill) = progress_fill(f.bar, f.value.value()) {
         let figure = cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font()));
         let room = right_edge - left - figure - st.bar_gap;
-        let tw = if cc.col.reach.is_infinite() { room } else { st.track_width.min(room) };
+        let tw = if cc.col.reach.is_infinite() { (right_edge - left - cc.col.slot.max(figure) - st.bar_gap).floor() } else { st.track_width.min(room) };
         if tw >= st.track_min_width {
             let colour = if f.alert { cc.ink(st.negative_mark) } else { cc.fill_tone(cc.model.look(cc.column).tone) };
             let later = cc.later_progress(fill);

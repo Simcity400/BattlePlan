@@ -651,6 +651,9 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     let d = draw_with(&kit, &cx, &m, None, &CardState::default(), Rect::new(0.0, 0.0, 640.0, 400.0));
     let kinds: Vec<RowKind> = d.layout.visible.iter().map(|p| p.kind).collect();
     assert_eq!(kinds, [RowKind::Item, RowKind::Item, RowKind::Section, RowKind::Item]);
+    let track = |d: &Drawn| placed(&d.layout, "current:armament").marks.iter().find_map(|mk| if let crate::Mark::Meter(row) = mk { row.marks.iter().find_map(|m| if let crate::meter::row::Mark::Track { rect, .. } = m { Some(rect.height()) } else { None }) } else { None });
+    let open = draw_with(&kit, &cx, &m, None, &CardState { every: true, ..CardState::default() }, Rect::new(0.0, 0.0, 640.0, 400.0));
+    assert_eq!((track(&d), track(&open)), (Some(kit.styles.meter.track_height), Some(kit.styles.meter.track_open_height)), "an item's own meter draws at the open thickness when expanded, as a meter row does");
     assert_eq!(placed(&d.layout, "__undated").spoken.spoken, "Date not recorded, 1");
     assert_eq!(shown_as(&m, &d.layout, "done:0", "date"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "done:1", "date"), Some(Shown::Missing), "an undated completion is hatched, never given a date");

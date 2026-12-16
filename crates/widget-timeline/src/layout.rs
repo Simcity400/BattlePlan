@@ -1542,8 +1542,11 @@ fn spread_points(c: &Context<'_, '_>, points: &mut [RunPoint]) {
         }
         groups.push((start, k + 1, sum / (k + 1 - start) as f32));
     }
+    let (base, width) = ((i64::from(c.window.start) - i64::from(c.origin)) as f32 * per, c.geo.plot.1 - c.geo.plot.0);
     for (from, to, mean) in groups.into_iter().filter(|&(from, to, _)| to - from > 1) {
-        let left = mean - f32::midpoint(0.0, spacing * (to - from - 1) as f32);
+        let span = spacing * (to - from - 1) as f32;
+        let left = mean - f32::midpoint(0.0, span);
+        let left = if span + half + half <= width { left.clamp(base + half, base + width - half - span) } else { left };
         for (k, p) in points[from..to].iter_mut().enumerate() {
             let to = left + spacing * k as f32 - xs[from + k];
             for mark in &mut p.marks {

@@ -762,7 +762,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
             let battles = battles_origin(model, &parts.heroes, parts.narrow, cx);
             let mut drawn = draw::profile(&p, rect, battles, parts.portrait, Size::of(body, cx), cx);
             if let (Some(span), Some(key)) = (parts.meter, p.meter) {
-                drawn.marks.extend(draw::profile_meter(model, next, key, span, cx));
+                drawn.marks.extend(draw::profile_meter(model, next, key, (span, state.every), cx));
             }
             (Some((rect, drawn)), Stamp::fresh())
         }
