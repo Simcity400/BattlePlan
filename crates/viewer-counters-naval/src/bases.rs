@@ -827,10 +827,33 @@ impl BaseIcons {
                 }
             }
             if !hq_tokens.is_empty() {
-                for (province, rows) in by_province.groups() {
-                    if !rows.iter().any(|row| row.level > 0 && hq_tokens.contains(&row.building_type)) {
-                        continue;
+                let all_rows = buildings.rows();
+                let matching_provinces: Vec<u32> = if all_rows.len() >= 16_384 {
+                    let chunk_len = all_rows.len().div_ceil(8).max(4096);
+                    let chunks: Vec<&[BuildingRow]> = all_rows.chunks(chunk_len).collect();
+                    let parts = viewer_runtime::parallel::map(&chunks, |slice| {
+                        let mut hit = Vec::new();
+                        for row in *slice {
+                            if row.level > 0 && hq_tokens.contains(&row.building_type) && hit.last() != Some(&row.location) {
+                                hit.push(row.location);
+                            }
+                        }
+                        hit
+                    });
+                    let mut out: Vec<u32> = parts.into_iter().flatten().collect();
+                    out.dedup();
+                    out
+                } else {
+                    let mut out = Vec::new();
+                    for row in all_rows {
+                        if row.level > 0 && hq_tokens.contains(&row.building_type) && out.last() != Some(&row.location) {
+                            out.push(row.location);
+                        }
                     }
+                    out
+                };
+                for province in matching_provinces {
+                    let rows = by_province.get(province);
                     let decided = icons
                         .headquarter_rows(rows.iter(), tokens)
                         .and_then(|found| {

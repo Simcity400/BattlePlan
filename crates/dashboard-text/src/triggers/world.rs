@@ -160,7 +160,7 @@ mod folds;
 use folds::Folds;
 
 type NameRows<'a, R> = (Option<ViewIdentity>, &'a [R]);
-type RecentIndexes<T> = Mutex<Vec<(Option<ViewIdentity>, T)>>;
+type RecentIndexes<T> = std::sync::RwLock<Vec<(Option<ViewIdentity>, T)>>;
 
 #[derive(Default)]
 pub struct NameIndexes {
@@ -174,20 +174,26 @@ fn with_index<T, R>(
     build: impl FnOnce() -> T,
     lookup: impl FnOnce(&T) -> R,
 ) -> R {
-    let mut indexes = indexes.lock().unwrap_or_else(PoisonError::into_inner);
-    match indexes.iter().position(|(held, _)| held == view) {
-        Some(0) => {}
-        Some(at) => indexes.swap(0, at),
-        None => {
-            const KEPT: usize = 2;
-            if indexes.len() == KEPT {
-                indexes.pop();
-            }
-            let _cpu = replay_frame::cpu::scope_phase("triggers:index");
-            indexes.insert(0, (view.clone(), build()));
+    {
+        let guard = indexes.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, index)) = guard.iter().find(|(held, _)| held == view) {
+            return lookup(index);
         }
     }
-    lookup(&indexes[0].1)
+    let mut guard = indexes.write().unwrap_or_else(PoisonError::into_inner);
+    match guard.iter().position(|(held, _)| held == view) {
+        Some(0) => {}
+        Some(at) => guard.swap(0, at),
+        None => {
+            const KEPT: usize = 2;
+            if guard.len() == KEPT {
+                guard.pop();
+            }
+            let _cpu = replay_frame::cpu::scope_phase("triggers:index");
+            guard.insert(0, (view.clone(), build()));
+        }
+    }
+    lookup(&guard[0].1)
 }
 type Linked<T> = (T, Option<Failure>);
 #[derive(Debug)]

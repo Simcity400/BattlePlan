@@ -1,6 +1,33 @@
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
+
+#[derive(Default)]
+struct FastIntHasher(u64);
+
+impl Hasher for FastIntHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u32 as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastIntHasher>>;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -457,7 +484,7 @@ const CROWDING_GAP: f32 = 2.0;
 const CROWDING_CELL: f32 = 128.0;
 
 fn uncrowded(boxes: &[Option<[f32; 4]>], dots: &[Option<[f32; 4]>], order: &[usize], shown_before: &dyn Fn(usize) -> bool) -> Vec<bool> {
-    type Cells = HashMap<(i32, i32), Vec<(usize, [f32; 4])>>;
+    type Cells = FastMap<(i32, i32), Vec<(usize, [f32; 4])>>;
     let span = |low: f32, high: f32| (low / CROWDING_CELL).floor() as i32..=(high / CROWDING_CELL).floor() as i32;
     let put = |cells: &mut Cells, at: usize, [x0, y0, x1, y1]: [f32; 4]| {
         for cx in span(x0, x1) {
@@ -475,7 +502,7 @@ fn uncrowded(boxes: &[Option<[f32; 4]>], dots: &[Option<[f32; 4]>], order: &[usi
             })
         })
     };
-    let mut taken = Cells::new();
+    let mut taken = Cells::default();
     let mut shown = vec![true; boxes.len()];
     for &at in order {
         if let Some([x0, y0, x1, y1]) = boxes[at] {
@@ -542,11 +569,23 @@ impl PreparedLabels {
             .map(|label| {
                 let name = label.text.as_deref()?;
                 let (_, text, font, _) = geometry[usize::from(label.capital)].as_ref()?;
-                let glyphs: Vec<_> = name.chars().filter_map(|ch| font.glyphs.glyphs.get(&u32::from(ch))).collect();
-                let advance: i32 = glyphs.iter().map(|glyph| glyph.xadvance).sum();
-                let inked = glyphs.iter().filter(|glyph| glyph.height > 0);
-                let top = inked.clone().map(|glyph| glyph.yoffset).min()?;
-                let bottom = inked.map(|glyph| glyph.yoffset + glyph.height).max()?;
+                let mut advance: i32 = 0;
+                let mut top = i32::MAX;
+                let mut bottom = i32::MIN;
+                let mut any_inked = false;
+                for ch in name.chars() {
+                    if let Some(glyph) = font.glyphs.glyphs.get(&u32::from(ch)) {
+                        advance += glyph.xadvance;
+                        if glyph.height > 0 {
+                            any_inked = true;
+                            top = top.min(glyph.yoffset);
+                            bottom = bottom.max(glyph.yoffset + glyph.height);
+                        }
+                    }
+                }
+                if !any_inked {
+                    return None;
+                }
                 let [x, y] = placed(label)?;
                 let [left, down] = [x + text.position[0] as f32, y + text.position[1] as f32];
                 Some([left, down + top as f32, left + (advance as f32).min(text.max_width as f32), down + bottom as f32])
@@ -591,7 +630,10 @@ impl PreparedLabels {
             }
             return;
         }
+        let prof_ld = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let ld_t0 = prof_ld.then(std::time::Instant::now);
         let names = self.uncrowded_names(context, pointed, view);
+        let ld_t1 = prof_ld.then(std::time::Instant::now);
         view.pointed = pointed;
         view.named = self.placed.iter().zip(&names).filter(|(_, name)| name.is_some()).map(|(label, _)| label.province).collect();
         view.drawn.clear();
@@ -699,6 +741,7 @@ impl PreparedLabels {
                 written.retain(|owner, _| live.contains(owner));
             }
         }
+        let ld_t2 = prof_ld.then(std::time::Instant::now);
         if view.pools[0].quiet() {
             view.report = Arc::new(report);
             return;
@@ -751,6 +794,20 @@ impl PreparedLabels {
             painted.finish();
         }
         view.shown.clone_from(&self.placed);
+        if let (Some(t0), Some(t1), Some(t2)) = (ld_t0, ld_t1, ld_t2) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 1.5 {
+                eprintln!(
+                    "[PROF labels-draw] {:.1}ms (uncrowd={:.1} pools={:.1} paint={:.1}) placed={} dirty={}",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                    self.placed.len(),
+                    dirty.iter().filter(|&&d| d).count(),
+                );
+            }
+        }
         view.shown_dirty.clear();
         view.shown_dirty.extend_from_slice(dirty);
         view.projected.clone_from(&self.report);

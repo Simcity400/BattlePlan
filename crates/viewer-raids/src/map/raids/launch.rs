@@ -400,16 +400,36 @@ enum LaunchCountry {
 
 type LaunchMembers = Option<Vec<Result<LaunchCountry, String>>>;
 
-#[derive(Default)]
-struct ProvinceBuildings {
-    counts: BTreeMap<u32, BTreeMap<u32, usize>>,
-    by_state: HashMap<u32, Vec<(u32, u32, usize)>>,
+fn count_province_buildings(
+    rows: &[replay_data::rows::BuildingRow],
+    province: u32,
+    tokens: &BTreeSet<u32>,
+) -> usize {
+    if tokens.is_empty() || rows.is_empty() {
+        return 0;
+    }
+    if rows.len() <= 256 {
+        return rows
+            .iter()
+            .filter(|row| row.location == province && tokens.contains(&row.building_type))
+            .count();
+    }
+    let start = rows.partition_point(|row| row.location < province);
+    let mut count = 0;
+    for row in &rows[start..] {
+        if row.location != province {
+            break;
+        }
+        if tokens.contains(&row.building_type) {
+            count += 1;
+        }
+    }
+    count
 }
 
 pub(crate) struct TableIndexes {
     naval_bases: Recent<TableKey, Owned>,
     owned_states: Recent<TableKey, Owned>,
-    province_buildings: Recent<TableKey, ProvinceBuildings>,
 }
 
 impl Default for TableIndexes {
@@ -417,7 +437,6 @@ impl Default for TableIndexes {
         Self {
             naval_bases: Recent::new(),
             owned_states: Recent::new(),
-            province_buildings: Recent::new(),
         }
     }
 }
@@ -1248,7 +1267,6 @@ struct Context<'w, 'a> {
     faction: Lazy<LaunchMembers>,
     reserved_launch: Lazy<&'a ReservedLaunchSources>,
     naval_bases: Lazy<Arc<Owned>>,
-    province_buildings: Lazy<Arc<ProvinceBuildings>>,
     owned_states: Lazy<Arc<Owned>>,
     orderly: Mutex<HashMap<u32, bool>>,
     air_sites: Lazy<Vec<&'a RaidAirSiteRow>>,
@@ -1310,7 +1328,6 @@ impl<'w, 'a> Context<'w, 'a> {
             faction: Lazy::new(),
             reserved_launch: Lazy::new(),
             naval_bases: Lazy::new(),
-            province_buildings: Lazy::new(),
             owned_states: Lazy::new(),
             orderly: Mutex::default(),
             air_sites: Lazy::new(),
@@ -2408,7 +2425,7 @@ impl<'w, 'a> Context<'w, 'a> {
         kind: &RaidType,
         faction: &LaunchMembers,
         visit: &mut impl FnMut(Source<'a>) -> bool,
-        indexed: bool,
+        _indexed: bool,
     ) -> Result<bool, String> {
         let own = [Ok(LaunchCountry::Linked(self.ours))];
         let countries = match faction {
@@ -2417,22 +2434,6 @@ impl<'w, 'a> Context<'w, 'a> {
         };
         let building_inputs = Lazy::new();
         let mut noted_unlinked = false;
-        let orderly = |state: u32| {
-            let known = self
-                .orderly
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .get(&state)
-                .copied();
-            known.unwrap_or_else(|| {
-                let ok = self.world.state_order(state).is_ok();
-                self.orderly
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(state, ok);
-                ok
-            })
-        };
         for country in countries {
             let states = match country {
                 Ok(LaunchCountry::Reserved) => match self.reserved_owned_states() {
@@ -2474,7 +2475,7 @@ impl<'w, 'a> Context<'w, 'a> {
                 }
                 continue;
             }
-            let (tokens, buildings, wanted) = lazy(&building_inputs, || {
+            let (tokens, building_rows) = lazy(&building_inputs, || {
                 let mut tokens = BTreeSet::new();
                 for name in &kind.starting_point.building_types {
                     if let Some(token) = self
@@ -2485,18 +2486,14 @@ impl<'w, 'a> Context<'w, 'a> {
                         tokens.insert(token);
                     }
                 }
-                let buildings = self.province_buildings()?;
-                let wanted: Vec<_> = tokens
-                    .iter()
-                    .filter_map(|token| buildings.counts.get(token))
-                    .collect();
-                Ok((tokens, buildings, wanted))
+                let rows = table::<tables::ProvinceBuildings>(self.world)?;
+                Ok((tokens, rows))
             })?;
             if matches!(country, Ok(LaunchCountry::Linked(_))) && !noted_unlinked {
                 for &(state, raw) in &self.owned_states()?.1 {
                     let holds = match self.world.state_order(state) {
-                        Ok(provinces) => provinces.iter().any(|province| {
-                            wanted.iter().any(|counts| counts.contains_key(province))
+                        Ok(provinces) => provinces.iter().any(|&province| {
+                            count_province_buildings(building_rows, province, tokens) > 0
                         }),
                         Err(_) => true,
                     };
@@ -2528,28 +2525,6 @@ impl<'w, 'a> Context<'w, 'a> {
                         continue;
                     }
                 }
-                if indexed && orderly(state) {
-                    let mut listed = buildings
-                        .by_state
-                        .get(&state)
-                        .into_iter()
-                        .flatten()
-                        .filter(|(_, kind, _)| tokens.contains(kind))
-                        .peekable();
-                    while let Some(&(province, _, mut count)) = listed.next() {
-                        while let Some((_, _, more)) =
-                            listed.next_if(|(next, _, _)| *next == province)
-                        {
-                            count += more;
-                        }
-                        for _ in 0..count {
-                            if !visit(path_source(5, province)) {
-                                return Ok(false);
-                            }
-                        }
-                    }
-                    continue;
-                }
                 let provinces = match self.world.state_order(state) {
                     Ok(provinces) => provinces,
                     Err(reason) => {
@@ -2560,10 +2535,7 @@ impl<'w, 'a> Context<'w, 'a> {
                     }
                 };
                 for &province in provinces {
-                    let count: usize = wanted
-                        .iter()
-                        .filter_map(|provinces| provinces.get(&province))
-                        .sum();
+                    let count = count_province_buildings(building_rows, province, tokens);
                     for _ in 0..count {
                         if !visit(path_source(5, province)) {
                             return Ok(false);
@@ -2604,47 +2576,6 @@ impl<'w, 'a> Context<'w, 'a> {
             })
         })
         .map(|owned| &**owned)
-    }
-
-    fn province_buildings(&self) -> Result<&ProvinceBuildings, String> {
-        lazy(&self.province_buildings, || {
-            let rows = table::<tables::ProvinceBuildings>(self.world)?;
-            let key = self.tables(&[TableId::ProvinceBuildings]);
-            let indexes = &self.assets.table_indexes;
-            indexes.province_buildings.get_or_insert_with(key, || {
-                let mut out = ProvinceBuildings::default();
-                for row in rows {
-                    *out.counts
-                        .entry(row.building_type)
-                        .or_default()
-                        .entry(row.location)
-                        .or_default() += 1;
-                }
-                let mut by_province: HashMap<u32, Vec<(u32, usize)>> = HashMap::new();
-                for (&kind, provinces) in &out.counts {
-                    for (&province, &count) in provinces {
-                        by_province.entry(province).or_default().push((kind, count));
-                    }
-                }
-                for (&state, provinces) in self.world.state_provinces().iter() {
-                    let listed: Vec<_> = provinces
-                        .iter()
-                        .flat_map(|&province| {
-                            by_province
-                                .get(&province)
-                                .into_iter()
-                                .flatten()
-                                .map(move |&(kind, count)| (province, kind, count))
-                        })
-                        .collect();
-                    if !listed.is_empty() {
-                        out.by_state.insert(state, listed);
-                    }
-                }
-                Ok(Arc::new(out))
-            })
-        })
-        .map(|buildings| &**buildings)
     }
 
     fn owned_states(&self) -> Result<&Owned, String> {

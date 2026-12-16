@@ -96,48 +96,43 @@ pub struct Sweep<'s, 'f> {
 
 const PART_ROWS: usize = 8;
 
-struct BuildingLevels {
-    province: Result<FastMap<(u32, u32), i16>, String>,
-    state: Result<FastMap<(u32, u32), i16>, String>,
+struct BuildingLevels<'f> {
+    province: Result<&'f [replay_data::rows::BuildingRow], String>,
+    state: Result<&'f [replay_data::rows::BuildingRow], String>,
 }
 
-impl BuildingLevels {
-    fn read(world: &World<'_>) -> Self {
+impl<'f> BuildingLevels<'f> {
+    fn read(world: &World<'f>) -> Self {
         let frame = world.frame();
         let province = frame
             .complete::<tables::ProvinceBuildings>()
-            .map(|rows| {
-                let mut map = FastMap::with_capacity_and_hasher(rows.len(), Default::default());
-                for row in rows {
-                    map.insert((row.location, row.building_type), row.level);
-                }
-                map
-            })
             .map_err(|error| error.to_string());
         let state = frame
             .complete::<tables::StateBuildings>()
-            .map(|rows| {
-                let mut map = FastMap::with_capacity_and_hasher(rows.len(), Default::default());
-                for row in rows {
-                    map.insert((row.location, row.building_type), row.level);
-                }
-                map
-            })
             .map_err(|error| error.to_string());
         Self { province, state }
     }
 
     fn level(&self, scope: &RaidScope) -> Result<i32, String> {
-        let map = if scope.building_flags & 1 != 0 {
+        let table = if scope.building_flags & 1 != 0 {
             &self.province
         } else {
             &self.state
         };
-        match map {
-            Ok(levels) => Ok(levels
-                .get(&(scope.building_location, scope.building_type))
-                .copied()
-                .map_or(0, i32::from)),
+        match table {
+            Ok(rows) => {
+                let target = (scope.building_location, scope.building_type);
+                let found = if rows.len() <= 256 {
+                    rows.iter()
+                        .rfind(|row| (row.location, row.building_type) == target)
+                        .map(|row| row.level)
+                } else {
+                    rows.binary_search_by_key(&target, |row| (row.location, row.building_type))
+                        .ok()
+                        .map(|at| rows[at].level)
+                };
+                Ok(found.map_or(0, i32::from))
+            }
             Err(reason) => Err(reason.clone()),
         }
     }
@@ -209,7 +204,7 @@ struct Status<'s, 'f> {
     unlocked: BTreeMap<usize, Eval>,
     unlocked_types: Vec<usize>,
     buildings: FastMap<u32, Result<&'s BuildingType, String>>,
-    levels: Option<BuildingLevels>,
+    levels: Option<BuildingLevels<'f>>,
     by_building: FastMap<u32, Vec<usize>>,
     by_province: FastMap<u32, Vec<usize>>,
     state_kinds: Vec<usize>,
@@ -899,7 +894,7 @@ fn shown_types(
     unlocked: &BTreeMap<usize, Eval>,
     unlocked_types: &[usize],
     buildings: &FastMap<u32, Result<&BuildingType, String>>,
-    levels: Option<&BuildingLevels>,
+    levels: Option<&BuildingLevels<'_>>,
     country_only_show: &[bool],
     country_show: &FastMap<(usize, Option<u32>), Eval>,
     memo: &mut FastMap<(usize, Option<u32>), Eval>,
@@ -1104,7 +1099,7 @@ fn matches<'a>(
     kind: &'a RaidType,
     scope: &RaidScope,
     building: Option<&Result<&BuildingType, String>>,
-    levels: Option<&BuildingLevels>,
+    levels: Option<&BuildingLevels<'_>>,
     cache: &mut RowMatchCache<'a>,
 ) -> Eval {
     let mut result = Eval::False;
@@ -1178,7 +1173,7 @@ fn building_matches(
     selector: &BuildingSelector,
     scope: &RaidScope,
     building: &Result<&BuildingType, String>,
-    levels: Option<&BuildingLevels>,
+    levels: Option<&BuildingLevels<'_>>,
     cache: &mut RowMatchCache<'_>,
 ) -> Eval {
     let building = match building {

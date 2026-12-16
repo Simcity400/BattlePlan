@@ -1522,8 +1522,75 @@ pub fn hour_tables_profiled(
             )?;
             Ok::<_, io::Error>((engagement_content, land_combats, naval_markers, engaged))
         })?;
-    let (native, order, base_icons) =
-        spans.measure("overlay.tables.counters.native_base_icons", |spans| {
+    let mut base_icons_spans = spans.fork();
+    let mut rem_pre_spans = spans.fork();
+    let (native_base_res, rem_pre_res) = std::thread::scope(|scope| {
+        let rem_handle = scope.spawn(job_priority::carry(|| {
+            let hq_providers = if divisions {
+                rows::<tables::OrdersGroups>(frame)?
+                    .rows()
+                    .iter()
+                    .filter(|group| group.leader != 0 && group.hq_provider != 0)
+                    .map(|group| group.hq_provider)
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            let type_tints = rem_pre_spans.measure(
+                "overlay.tables.counters.remaining_hour_base.type_tints",
+                |_| type_tint::Index::read(type_tints, frame, country_index.links(), vision.ours()),
+            );
+            let ideologies = rem_pre_spans.measure(
+                "overlay.tables.counters.remaining_hour_base.ideologies",
+                |_| {
+                    if !(need.shown.units || need.shown.bases) {
+                        return Ok::<_, io::Error>(BTreeMap::new());
+                    }
+                    let slots: BTreeSet<u32> = rows::<tables::TaskForces>(frame)?
+                        .rows()
+                        .iter()
+                        .filter_map(|force| country_index.links().get(&force.logical_owner).copied())
+                        .collect();
+                    if slots.is_empty() {
+                        return Ok::<_, io::Error>(BTreeMap::new());
+                    }
+                    let wars = dashboard_text::identity::CivilWars::new(frame);
+                    Ok::<_, io::Error>(
+                        slots
+                            .into_iter()
+                            .map(|slot| {
+                                let value = match &wars {
+                                    Ok(wars) => naval::ideology_frame_with(
+                                        frame,
+                                        wars,
+                                        &content.ideologies,
+                                        country_index.ids(),
+                                        slot,
+                                    ),
+                                    Err(error) => Err(error.clone()),
+                                };
+                                (slot, value)
+                            })
+                            .collect(),
+                    )
+                },
+            )?;
+            let native_relations = rem_pre_spans.measure(
+                "overlay.tables.counters.remaining_hour_base.native_relations",
+                |_| match carry {
+                    Some(carry) => carry.native_relations.get_or_build(
+                        frame,
+                        &[replay_data::rows::TableId::CountryLinks],
+                        (),
+                        || allegiance::NativeRelations::read(frame, country_index.links()),
+                    ),
+                    None => allegiance::NativeRelations::read(frame, country_index.links())
+                        .map(Arc::new),
+                },
+            )?;
+            Ok::<_, io::Error>((hq_providers, type_tints, ideologies, native_relations))
+        }));
+        let native_base = base_icons_spans.measure("overlay.tables.counters.native_base_icons", |spans| {
             let native = spans
                 .measure("overlay.tables.counters.native_base_icons.native", |_| {
                     if need.shown.units || need.shown.bases || need.shown.naval_missions {
@@ -1560,7 +1627,14 @@ pub fn hour_tables_profiled(
                 })?
             };
             Ok::<_, io::Error>((native, order, base_icons))
-        })?;
+        });
+        let rem_pre = rem_handle.join().expect("remaining hour base prefix");
+        (native_base, rem_pre)
+    });
+    spans.append(base_icons_spans);
+    spans.append(rem_pre_spans);
+    let (native, order, base_icons) = native_base_res?;
+    let (hq_providers, type_tints, ideologies, native_relations) = rem_pre_res?;
     let icons_shown = need.shown.naval_missions;
     let want_hovers = need.hovers;
     let missions = spans.measure("overlay.tables.counters.missions", |spans| {
@@ -1643,69 +1717,6 @@ pub fn hour_tables_profiled(
         )
     })?;
     let mut tables = spans.measure("overlay.tables.counters.remaining_hour_base", |spans| {
-        let hq_providers = if divisions {
-            rows::<tables::OrdersGroups>(frame)?
-                .rows()
-                .iter()
-                .filter(|group| group.leader != 0 && group.hq_provider != 0)
-                .map(|group| group.hq_provider)
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-        let type_tints = spans.measure(
-            "overlay.tables.counters.remaining_hour_base.type_tints",
-            |_| type_tint::Index::read(type_tints, frame, country_index.links(), vision.ours()),
-        );
-        let ideologies = spans.measure(
-            "overlay.tables.counters.remaining_hour_base.ideologies",
-            |_| {
-                if !(need.shown.units || need.shown.bases) {
-                    return Ok::<_, io::Error>(BTreeMap::new());
-                }
-                let slots: BTreeSet<u32> = rows::<tables::TaskForces>(frame)?
-                    .rows()
-                    .iter()
-                    .filter_map(|force| country_index.links().get(&force.logical_owner).copied())
-                    .collect();
-                if slots.is_empty() {
-                    return Ok::<_, io::Error>(BTreeMap::new());
-                }
-                let wars = dashboard_text::identity::CivilWars::new(frame);
-                Ok::<_, io::Error>(
-                    slots
-                        .into_iter()
-                        .map(|slot| {
-                            let value = match &wars {
-                                Ok(wars) => naval::ideology_frame_with(
-                                    frame,
-                                    wars,
-                                    &content.ideologies,
-                                    country_index.ids(),
-                                    slot,
-                                ),
-                                Err(error) => Err(error.clone()),
-                            };
-                            (slot, value)
-                        })
-                        .collect(),
-                )
-            },
-        )?;
-        let native_relations = spans.measure(
-            "overlay.tables.counters.remaining_hour_base.native_relations",
-            |_| match carry {
-                Some(carry) => carry.native_relations.get_or_build(
-                    frame,
-                    &[replay_data::rows::TableId::CountryLinks],
-                    (),
-                    || allegiance::NativeRelations::read(frame, country_index.links()),
-                ),
-                None => {
-                    allegiance::NativeRelations::read(frame, country_index.links()).map(Arc::new)
-                }
-            },
-        )?;
         let tables = HourBase {
             frame: Arc::clone(&shared),
             engagement_content,
