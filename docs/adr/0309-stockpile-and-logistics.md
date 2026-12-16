@@ -16,6 +16,16 @@ The live country walk keeps each country's own raw tag. The first eligible count
 
 [Logistics reader](../../crates/engine-land-inputs/src/clogistics_status.rs)
 
+## Record which archetypes every country has available
+
+`EquipmentAvailability` holds, for every country including AI-controlled ones, a row for each equipment archetype whose available stockpile (`Logistics_GetAvailableEquipmentStockpile`) is positive. It is what the division designer's sub-unit filter (the game's test of whether a country can field a sub-unit's equipment) tests, and only its sign matters there, so a country with nothing of an archetype available has no row for it. Rows are keyed by country and archetype index and carry the archetype's script token, so the table grows with what countries hold rather than with countries times archetypes, and an unchanged day writes no change.
+
+The collector computes the value as the game does, reading only. The game's archetype total takes the current daily record of stock series 15 at the archetype's stockpile index, which the daily pass writes for every country. For a convoy archetype (bit 0 of the normalised category mask, primary flags falling back to the archetype's) it instead takes the country's convoy pool cache (the country's `CConvoys`): whole convoys in the cache less those assigned, as whole units. A `supply_truck` archetype (the equipment type's flag set by the `supply_truck` script key) adds the supply system's allocated trucks and subtracts its required trucks; otherwise a train archetype (normalised bit 31) subtracts the supply companion's required trains. The total is clamped at zero. A convoy pool whose cache the game has not refreshed is not counted by the collector; its row is written as undecided, never as zero or as available.
+
+The read shares the logistics table's daily census: the same slot, the same forced refresh and the same pack, as a second table. It authenticates each country's logistics status, stock series, daily window and record as the logistics reader does, the supply system through its owners, and the convoy pool through its vtable and owning country. The archetype list's flags are read once per walk, in batches, at offsets that follow the inserted strength stat. A failure refuses the whole table by name.
+
+[Availability reader](../../crates/engine-land-inputs/src/clogistics_status/availability.rs)
+
 ## Preserve observation coverage in stockpile queries
 
 Read changed stock, production and logistics rows once per holder and timeline. Source page entries carry read dates without decoding every row. A daily read supplies no more than its stagger period under that holder, truncated by the next read or the end of the stretch. Older pages without a stockpile date use the production read date because both are sampled in the same daily slot. A complete logistics observation without the holder's rows is an AI-controlled observation. A missing observation leaves its values unknown. A row carrying zero retains that value. A design without a row holds no stock only in an observed, complete stock interval.

@@ -11,7 +11,7 @@ use replay_data::scope::{self, CaptureMode};
 use replay_data::{
     cadence::SKIPPED_REASON, cadence::should_walk, rows::AvailableEquipmentVariantRow, rows::CountryEquipmentModuleRow, rows::TableRows,
     rows::CountryLocalSubunitRow, rows::CountryUnitBonusRow, rows::LocalSubunitRequirement,
-    rows::ArchetypeWeight, rows::Recorded, rows::SubunitDesign, rows::SubunitDesignRow, rows::SubunitListing, rows::SubunitModuleNeed, rows::TableId, rows::UnitBonusGrant,
+    rows::ArchetypeWeight, rows::Recorded, rows::SubunitAdjuster, rows::SubunitAdjusters, rows::SubunitDesign, rows::SubunitDesignRow, rows::SubunitListing, rows::SubunitModuleNeed, rows::TableId, rows::UnitBonusGrant,
     rows::UnitBonusStat, rows::UnitBonusTarget, rows::tables,
 };
 use replay_frame::frame::{TableInput, TableView};
@@ -453,6 +453,7 @@ impl Captured {
                 && span(tokens, row.essentials).is_some()
                 && span(tokens, row.categories).is_some()
                 && span(requirements, row.weights).is_some()
+                && row.adjusters.is_none_or(|adjusters| span(values, adjusters).is_some())
                 && span(grants, row.battalion_mults)
                     .is_some_and(|grants| grants.iter().all(|grant| span(grant_stats, grant.stats).is_some()))
         };
@@ -502,6 +503,15 @@ impl Captured {
                     amount: need.amount,
                 })),
             }),
+            cost_modifier: Recorded::Value(row.cost_modifier),
+            adjusters: match row.adjusters.and_then(|adjusters| span(group.values, adjusters)).map(|values| values.as_chunks::<3>()) {
+                Some((all, [])) if all.len() >= SubunitAdjusters::FIXED => {
+                    let adjuster = |&[attack, defence, movement]: &[i64; 3]| SubunitAdjuster { attack, defence, movement };
+                    let (fixed, terrain) = all.split_at(SubunitAdjusters::FIXED);
+                    Recorded::Value(SubunitAdjusters { fixed: owned_vec(map_slice(fixed, adjuster)), terrain: owned_vec(map_slice(terrain, adjuster)) })
+                }
+                _ => Recorded::NotRecorded,
+            },
         })
     }
     fn local_table(&self) -> TableView {

@@ -16,7 +16,56 @@ value_struct!(VariantModuleMissionExclusion {
 });
 value_struct!(VariantMissionStats { mask: u32, stats: Vec<VariantStatEntry> });
 value_struct!(VariantNamedBonus { owner: u32, handle: u32, name: Vec<u8>, description: Vec<u8> });
-value_struct!(VariantBonusSource { named: Option<VariantNamedBonus>, idea: Option<Vec<u8>>, idea_token: Option<u32>, stats: Vec<VariantStatEntry>, terrain_attrition: Vec<i64> });
+macro_rules! stored_bonus_source {
+    ($($field:ident: $field_ty:ty),+) => {
+        impl crate::checkpoint::values::CheckpointValue for VariantBonusSource {
+            const MINIMUM_BYTES: usize = 0_usize $(.saturating_add(<$field_ty as crate::checkpoint::values::CheckpointValue>::MINIMUM_BYTES))+;
+            fn encode(&self, output: &mut Vec<u8>) -> std::io::Result<()> {
+                $(<$field_ty as crate::checkpoint::values::CheckpointValue>::encode(&self.$field, output)?;)+
+                Ok(())
+            }
+            fn decode(input: &mut crate::codec::Decoder<'_>) -> std::io::Result<Self> {
+                Ok(Self { $($field: <$field_ty as crate::checkpoint::values::CheckpointValue>::decode(input)?,)+ trait_name: None })
+            }
+        }
+        impl crate::value::Value for VariantBonusSource {
+            #[cfg(any(test, feature = "test-support"))]
+            const STRUCT_FIELDS: usize = [$(stringify!($field)),+].len();
+            const MINIMUM_ENCODED_BYTES: usize = 0_usize $(.saturating_add(<$field_ty as crate::value::Value>::MINIMUM_ENCODED_BYTES))+;
+            const HAS_STEPS: bool = crate::value::any(&[$(<$field_ty as crate::value::Value>::HAS_STEPS),+]);
+            fn heap_bytes(&self) -> usize {
+                0 $(+ <$field_ty as crate::value::Value>::heap_bytes(&self.$field))+ + <Option<Vec<u8>> as crate::value::Value>::heap_bytes(&self.trait_name)
+            }
+            fn round_display(&mut self) {
+                $(crate::value::round_field(&mut self.$field, None);)+
+            }
+            fn recorded_bytes(&self) -> std::io::Result<usize> {
+                let size = 0;
+                $(let size = crate::__allocation::add(size, <$field_ty as crate::value::Value>::recorded_bytes(&self.$field)?)?;)+
+                Ok(size)
+            }
+            fn encoded_bytes(&self) -> std::io::Result<usize> {
+                let size = 0;
+                $(let size = crate::__allocation::add(size, <$field_ty as crate::value::Value>::encoded_bytes(&self.$field)?)?;)+
+                Ok(size)
+            }
+            fn try_clone(&self) -> std::io::Result<Self> {
+                Ok(Self { $($field: <$field_ty as crate::value::Value>::try_clone(&self.$field)?,)+ trait_name: <Option<Vec<u8>> as crate::value::Value>::try_clone(&self.trait_name)? })
+            }
+            fn encode_reserved(&self, output: &mut Vec<u8>) -> std::io::Result<()> {
+                $(crate::value::encode_field::<$field_ty>(&self.$field, None, output)?;)+
+                Ok(())
+            }
+            fn decode(input: &mut crate::codec::Decoder<'_>) -> std::io::Result<Self> {
+                Ok(Self { $($field: <$field_ty as crate::value::Value>::decode(input)?,)+ trait_name: None })
+            }
+            fn visit_field_gaps(&self, visit: &mut dyn FnMut(&'static str)) {
+                $(<$field_ty as crate::value::Value>::visit_field_gaps(&self.$field, visit);)+
+            }
+        }
+    };
+}
+stored_bonus_source!(named: Option<VariantNamedBonus>, idea: Option<Vec<u8>>, idea_token: Option<u32>, stats: Vec<VariantStatEntry>, terrain_attrition: Vec<i64>);
 macro_rules! design_value {
     ($state:ty, $sources:ty) => { value_struct!($state {
     parent: Option<u64>, max_version: u8, is_frame: u8, manpower: i32,

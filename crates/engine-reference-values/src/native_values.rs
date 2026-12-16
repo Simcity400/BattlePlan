@@ -14,12 +14,14 @@ pub mod equipment_type {
     pub const PLANE_MASK: u64 = 0x0000_001f_0037_fc00;
     pub const TANK_MASK: u64 = 0x0000_0040_8000_003c;
     pub const SHIP_MASK: u64 = 0x0000_0080_0040_03c1;
+    pub const TRAIN_MASK: u64 = 0x0000_0000_8000_0000;
 }
 
 pub mod dlc_feature {
     pub const MAN_THE_GUNS: u32 = 0x0000_0010;
     pub const NO_STEP_BACK: u32 = 0x0000_0080;
     pub const BY_BLOOD_ALONE: u32 = 0x0000_0100;
+    pub const ARMS_AGAINST_TYRANNY: u32 = 1 << 10;
 }
 
 pub mod fuel_status {

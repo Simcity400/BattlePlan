@@ -256,10 +256,7 @@ fn cold_and_post_gap_keyframes_publish_fresh_designs_or_named_refusals() {
         captured.variants.baseline_admitted = true;
         captured.variants.dictionary =
             Some(Arc::new(rows::TableRows::VariantBonusSnapshots(vec![
-                rows::VariantBonusSnapshotRow {
-                    id: 1,
-                    source: Default::default(),
-                },
+                rows::VariantBonusSnapshotRow::new(1, Default::default()),
             ])));
         captured.variants.fog.snapshot =
             Some(Arc::new(rows::TableRows::DesignObserverContext(vec![

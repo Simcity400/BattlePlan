@@ -605,6 +605,9 @@ pub struct DesignCountryModifierRow {
     pub value: Option<i64>,
     pub failure: u8,
 }
+impl DesignCountryModifierRow {
+    pub const BRIGADE_HEIGHT: u32 = engine_reference_values::modifier_keys::DIVISION_BRIGADE_HEIGHT;
+}
 typed_codec!(DesignCountryModifierRow, 64,
 |row| (row.country as u128) << 32 | row.modifier as u128,
 |key| Self { country: (key >> 32) as u32, modifier: key as u32, ..Default::default() },
@@ -692,6 +695,10 @@ pub fn variant_bonus_snapshot_id(source: &VariantBonusSource) -> u64 {
     digest.word(source.terrain_attrition.len() as u64);
     for value in &source.terrain_attrition {
         digest.word(*value as u64);
+    }
+    if let Some(name) = &source.trait_name {
+        digest.word(name.len() as u64);
+        digest.bytes(name);
     }
     digest.0.max(1)
 }
@@ -1189,5 +1196,20 @@ mod design_contract_tests {
                 assert!(row.check_key_fields().is_err());
             }
         }
+        row.design.stats.resize(78, 0);
+        row.cost_modifier = Recorded::Value(0x2a7);
+        let delta = row.delta(None).unwrap().unwrap();
+        assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row, "the sub-unit's edit cost key rides its own trailing column");
+        row.cost_modifier = Recorded::NotRecorded;
+        assert_eq!(row.not_recorded_fields() & (1 << 2), 1 << 2, "a recording made before the column reads the key as not recorded");
+        row.cost_modifier = Recorded::Value(0x2a7);
+        let adjuster = |attack, movement| SubunitAdjuster { attack, defence: -1, movement };
+        row.adjusters = Recorded::Value(SubunitAdjusters { fixed: vec![adjuster(-10_000, 0); SubunitAdjusters::FIXED], terrain: vec![adjuster(5_000, -20_000), adjuster(0, 0)] });
+        let delta = row.delta(None).unwrap().unwrap();
+        assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row, "the sub-unit's own adjusters, country bonuses included, ride their own trailing column");
+        row.adjusters = Recorded::Value(SubunitAdjusters { fixed: vec![adjuster(0, 0); 4], terrain: Vec::new() });
+        assert!(row.check_key_fields().is_err(), "every sub-unit has all five fixed adjusters");
+        row.adjusters = Recorded::NotRecorded;
+        assert_eq!(row.not_recorded_fields() & (1 << 3), 1 << 3, "a recording made before the column reads the adjusters as not recorded");
     }
 }

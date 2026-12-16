@@ -66,3 +66,32 @@ fn the_designer_adds_a_subunits_own_figure_only_to_the_stats_the_game_adds_it_to
     assert_eq!(designer_stat(Subunit { support: true, ..tank }, HARDNESS, 80_000), 0, "a support company carries no hardness");
     assert_eq!(designer_stat(Subunit { fuel_factor: 50_000, ..tank }, FUEL_CONSUMPTION, 200_000), 100_000, "fuel use scales by the sub-unit's fuel factor");
 }
+
+#[test]
+fn a_sub_unit_bonus_adds_scaled_except_fuel_whole_and_keeps_the_games_limits() {
+    let limits = Limits { max_casualty_trickleback: 75_000 };
+    let mut block = stats(&[(0x16, 10_000), (0x22, STAT_LIMIT - 1), (CASUALTY_TRICKLEBACK, 70_000)]);
+    let added = std::collections::BTreeMap::from([
+        (0x16, 5_000),
+        (0x10, 1_000),
+        (FUEL_CONSUMPTION, 2_000),
+        (0x22, 10),
+        (CASUALTY_TRICKLEBACK, 10_000),
+        (0x41, -20_000),
+    ]);
+    add_scaled(&mut block, &added, 300_000, limits);
+    assert_eq!(block[0x16], 25_000, "a stat takes the bonus times the level");
+    assert_eq!((block[0x10], block[FUEL_CONSUMPTION]), (1_000, 2_000), "fuel capacity and fuel consumption take it once, whatever the level");
+    assert_eq!(block[0x22], STAT_LIMIT, "stat 0x22 takes it once, held within the game's limit");
+    assert_eq!(block[CASUALTY_TRICKLEBACK], 75_000, "casualty trickleback is held at NMilitary MAX_CASUALTY_TRICKLEBACK");
+    assert_eq!(block[0x41], 0, "reliability never falls below zero");
+    assert_eq!(block[0x4d], 10_000, "build cost is held at 0.1 even when the bonus does not touch it");
+    let mut untouched = stats(&[(0x4d, 50_000)]);
+    add_scaled(&mut untouched, &std::collections::BTreeMap::new(), 100_000, limits);
+    assert_eq!(untouched[0x4d], 50_000);
+}
+
+#[test]
+fn a_fixed5_value_rounds_to_the_nearest_whole_with_halves_away_from_zero() {
+    assert_eq!([rounded_whole(149_999), rounded_whole(150_000), rounded_whole(49_999), rounded_whole(-50_000), rounded_whole(-49_999)], [1, 2, 0, -1, 0]);
+}

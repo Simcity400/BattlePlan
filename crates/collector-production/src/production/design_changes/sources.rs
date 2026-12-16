@@ -807,6 +807,48 @@ mod tests {
         }
     }
     #[test]
+    fn a_trait_source_carries_its_own_name_into_its_snapshot_identity() {
+        let mut held = HashMap::from([(1, binding())]);
+        let mut output = Vec::new();
+        let mut ids = Vec::new();
+        for name in [b"Tank Expert".as_slice(), b"Air Expert".as_slice()] {
+            let mut bytes = vec![0; 0x100];
+            bytes[..8].copy_from_slice(&(native::TRAIT_BONUS_VTABLE_RVA.0 as u64).to_le_bytes());
+            bytes[native::BONUS_STATS..native::BONUS_STATS + 8]
+                .copy_from_slice(&((SOURCE + 0xc0) as u64).to_le_bytes());
+            bytes[native::BONUS_STATS + 8..native::BONUS_STATS + 12]
+                .copy_from_slice(&1_u32.to_le_bytes());
+            bytes[native::BONUS_STATS + 12..native::BONUS_STATS + 16]
+                .copy_from_slice(&1_u32.to_le_bytes());
+            bytes[0xc8..0xd0].copy_from_slice(&42_i64.to_le_bytes());
+            let header = native::TRAIT_BONUS_NAME;
+            bytes[header..header + name.len()].copy_from_slice(name);
+            bytes[header + 16..header + 24].copy_from_slice(&(name.len() as u64).to_le_bytes());
+            bytes[header + 24..header + 32].copy_from_slice(&15_u64.to_le_bytes());
+            let memory = engine_native_memory::memory::SliceMemory {
+                base: SOURCE,
+                bytes: &bytes,
+            };
+            let source = native::read_bonus_source(&memory, 0, SOURCE).unwrap();
+            assert_eq!(source.trait_name.as_deref(), Some(name));
+            let id = rows::variant_bonus_snapshot_id(&source);
+            decode_in(
+                &mut held,
+                &event(Kind::Source, SOURCE),
+                &memory,
+                0,
+                &mut output,
+            )
+            .unwrap();
+            assert_eq!(
+                output.last().unwrap().sources.as_ref().unwrap().direct,
+                [id, id]
+            );
+            ids.push(id);
+        }
+        assert_ne!(ids[0], ids[1], "two traits with the same stats are told apart by their names");
+    }
+    #[test]
     fn destruction_refuses_a_surviving_dependency_and_never_reads_destroyed_storage() {
         struct Dead;
         impl Memory for Dead {

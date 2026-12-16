@@ -2926,6 +2926,9 @@ impl Shell {
             self.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
         }
         self.details_pass(location);
+        if let Some(after) = self.games.due() {
+            self.due_for("game window tooltip", after.as_secs_f64());
+        }
         self.passes.end(Pass::Details);
         dashboard_base::stamps::first_span("first paint: frame scenes", || {
             self.paint_frame(dt);
@@ -3386,7 +3389,7 @@ impl Shell {
                     } else if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
                     } else if let Some(hit) = self.games.hit_of(id, key) {
-                        self.press_game(id, hit, None);
+                        self.press_game(id, hit, None, egui::Modifiers::NONE);
                     }
                 }
                 Act::Aircraft(action) => {
@@ -5354,14 +5357,19 @@ impl Shell {
             frames.insert(pane.id, (pane.widget, pane.clip, game, map));
         }
         let mut game_passes: Vec<(app_state::details::DetailId, crate::details::game::Pass<'_>, PixelClip)> = Vec::new();
+        let mut game_tips: Vec<(app_state::details::DetailId, crate::details::game::TipPass<'_>, PixelClip)> = Vec::new();
         let mut game_frames: BTreeMap<app_state::details::DetailId, (scene_render::WidgetId, PixelClip, Option<(scene_render::WidgetId, PixelClip)>)> = BTreeMap::new();
         for pane in if shown { self.games.panes(self.app.details(), size) } else { Vec::new() } {
             if let Some((pass, body)) = pane.body {
                 game_passes.push((pane.id, pass, body));
             }
+            if let Some((pass, body)) = pane.top {
+                game_tips.push((pane.id, pass, body));
+            }
             game_frames.insert(pane.id, (pane.widget, pane.clip, pane.front));
         }
         let mut game_pass_of: BTreeMap<app_state::details::DetailId, (&mut crate::details::game::Pass<'_>, PixelClip)> = game_passes.iter_mut().map(|(id, pass, body)| (*id, (pass, *body))).collect();
+        let mut game_tip_of: BTreeMap<app_state::details::DetailId, (&mut crate::details::game::TipPass<'_>, PixelClip)> = game_tips.iter_mut().map(|(id, pass, body)| (*id, (pass, *body))).collect();
         let mut pass_of: BTreeMap<app_state::details::DetailId, &mut Pass<'_>> = passes.iter_mut().map(|(id, pass)| (*id, pass)).collect();
         let mut lent_of = lent_pass.as_mut();
         let mut panes = Vec::new();
@@ -5376,7 +5384,8 @@ impl Shell {
                 panes.push(Pane::Battle { widget, clip, map, game });
             } else if let Some((widget, clip, front)) = game_frames.remove(&id) {
                 let body = game_pass_of.remove(&id).map(|(pass, body)| (pass as &mut dyn PreparedPass, body));
-                panes.push(Pane::Layered { widget, clip, body, front });
+                let top = game_tip_of.remove(&id).map(|(pass, body)| (pass as &mut dyn PreparedPass, body));
+                panes.push(Pane::Layered { widget, clip, body, front, top });
             }
         }
         for (widget, clip, ..) in std::mem::take(&mut frames).into_values() {
@@ -9869,13 +9878,14 @@ impl Shell {
         };
         let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
         let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
+        self.games.limit_designers(self.app.settings().value().windows.designers_unlocked_only);
         let steps = self.games.follow(self.app.details(), &mut self.renderer, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
         for step in steps {
             match step {
                 Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
                 Step::Move { id, dx, dy } => self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy })),
                 Step::Resize { id, rect } => self.act(AppEvent::Details(DetailsEvent::Resize { id, rect })),
-                Step::Compose(job) => self.compose_game(job, Arc::clone(&service)),
+                Step::Compose(job) => self.compose_game(*job, Arc::clone(&service)),
             }
         }
         self.games.panels(&device, &queue, format);
@@ -9920,13 +9930,13 @@ impl Shell {
         );
     }
 
-    fn press_game(&mut self, id: app_state::details::DetailId, hit: crate::details::game::Hit, at: Option<[f32; 2]>) {
+    fn press_game(&mut self, id: app_state::details::DetailId, hit: crate::details::game::Hit, at: Option<[f32; 2]>, modifiers: egui::Modifiers) {
         use crate::details::game::{Hit, Press};
         let pressed = self.games.get_mut(id).map_or(Press::Nothing, |held| {
             if hit != Hit::Body {
                 held.focus = Some(hit);
             }
-            held.press(hit, at)
+            held.press(hit, at, viewer::game_windows::Modifiers { shift: modifiers.shift, ctrl: modifiers.ctrl })
         });
         match pressed {
             Press::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -9949,7 +9959,7 @@ impl Shell {
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
         match event {
-            egui::Event::PointerButton { pos, button, pressed: true, .. } => {
+            egui::Event::PointerButton { pos, button, pressed: true, modifiers } => {
                 for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
                     self.act(AppEvent::Details(DetailsEvent::Close(popup)));
                 }
@@ -9960,12 +9970,12 @@ impl Shell {
                 let thumb = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.thumb_at(hit)));
                 let drags = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.drags(hit)));
                 match hit {
-                    Some(hit) if thumb && *button == egui::PointerButton::Primary => self.press_game(id, hit, at),
+                    Some(hit) if thumb && *button == egui::PointerButton::Primary => self.press_game(id, hit, at, *modifiers),
                     Some(_) if drags && *button == egui::PointerButton::Primary => self.routing.drag = Some((id, *pos)),
                     _ => {}
                 }
             }
-            egui::Event::PointerButton { pos, button, pressed: false, .. } => {
+            egui::Event::PointerButton { pos, button, pressed: false, modifiers } => {
                 self.routing.drag = None;
                 if let Some(held) = self.games.get_mut(id) {
                     held.release();
@@ -9980,7 +9990,7 @@ impl Shell {
                     && !thumb
                     && matches!(down, Hit::Close | Hit::Region(_))
                 {
-                    self.press_game(id, down, at);
+                    self.press_game(id, down, at, *modifiers);
                 }
             }
             egui::Event::PointerMoved(at) => {
@@ -10047,7 +10057,7 @@ impl Shell {
             Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
             Key::Enter | Key::Space if pressable => {
                 if let Some(hit) = focus {
-                    self.press_game(id, hit, None);
+                    self.press_game(id, hit, None, modifiers);
                 }
             }
             _ => {

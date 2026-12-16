@@ -21,6 +21,7 @@ pub const COUNTRY: usize = 0x78;
 pub const COMPANION: usize = 0x80;
 pub const ALLOCATED_TRAINS: usize = 0x120;
 pub const ALLOCATED_TRUCKS: usize = 0x138;
+pub const REQUIRED_TRUCKS: usize = 0xc8;
 pub const DISRUPTED_BUCKETS: usize = 0x90;
 pub const DISRUPTED_COUNT: usize = 0x98;
 pub const DISRUPTED_MASK: usize = 0x9c;

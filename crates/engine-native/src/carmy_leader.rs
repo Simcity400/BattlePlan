@@ -9,6 +9,7 @@ pub const LOGISTICS: usize = 0xf88;
 pub const FORMATION_REFERENCE: usize = 0x1048;
 pub const CAPTOR_COUNTRY: usize = 0x105c;
 pub const DEPLOYED_HQ: usize = 0x1068;
+pub const DEPLOYMENT_COMMAND_POWER_COST: usize = 0x1070;
 pub const SIZE: usize = 0x10b8;
 
 pub const MOVEMENT_TERRAIN_DATA: usize = 0x248;

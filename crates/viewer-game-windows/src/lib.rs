@@ -45,9 +45,13 @@ pub mod event_window;
 pub mod facts;
 pub mod industrial_organisation;
 mod panel;
+pub mod refusal;
+mod tooltip;
 
 pub use facts::{Art, Asked, Facts, View, Window};
-pub use panel::{Panel, PanelBytes};
+pub use panel::{Panel, PanelBytes, TipPanel};
+pub use tooltip::{Tip, TooltipArt};
+pub use viewer_native_gui::tooltip_state::{HoverState, TooltipDefines};
 
 pub const SETTLE_TICK: Tick = Tick {
     time: 10.0,
@@ -169,6 +173,20 @@ pub struct GameWindowText {
     pub missing: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Modifiers {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shift: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ctrl: bool,
+}
+
+impl Modifiers {
+    pub const SHIFT: Self = Self { shift: true, ctrl: false };
+    pub const CTRL: Self = Self { shift: false, ctrl: true };
+    pub const CTRL_SHIFT: Self = Self { shift: true, ctrl: true };
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameWindowRegion {
@@ -183,6 +201,10 @@ pub struct GameWindowRegion {
     pub passthrough: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modified_views: Vec<(Modifiers, String)>,
     pub tooltip: Option<GameWindowTooltip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_mask: Option<RegionAlphaMask>,
@@ -646,6 +668,15 @@ pub struct CachedWindow {
     base_assets: Assets,
     base_bytes: u64,
     dirty_textures: bool,
+    tooltip: Result<Arc<TooltipArt>, String>,
+    tooltip_defines: Result<TooltipDefines, String>,
+    tooltip_icons: BTreeSet<Vec<u8>>,
+}
+
+fn tooltip_defines(layers: &ResolvedLayers) -> Result<TooltipDefines, String> {
+    content_reader_defines::defines::for_layers(layers)
+        .and_then(|defines| TooltipDefines::read(&defines))
+        .map_err(|error| format!("The mod stack's tooltip defines fail to load ({error}): a tooltip opens at once and keeps no screen margin."))
 }
 
 fn resolve_map_size(recorded_layers: &ResolvedLayers, warnings: &mut Vec<String>) -> [u32; 2] {
@@ -687,11 +718,12 @@ impl CachedWindow {
         if let Some(recorded_registry) = &shared.recorded_registry {
             gui = gui.with_recorded_registry(Arc::clone(recorded_registry));
         }
-        let base_assets = native_gui::assets_in(
+        let mut base_assets = native_gui::assets_in(
             root,
             &|name| guis.template(name),
             localisation.as_ref(),
         );
+        base_assets.extend(TooltipArt::assets(guis.as_ref(), localisation.as_ref()));
         let mut images = Vec::new();
         gui.load(art_layers, &base_assets, &mut images).map_err(|error| {
             GameWindowError::failed(format!("Could not load assets for '{window_name}': {error}"))
@@ -724,6 +756,11 @@ impl CachedWindow {
         pass.set_layer(true);
         pass.warm(&gpu.device, gui.effects());
         let base_bytes = textures.resident_bytes();
+        let tooltip = TooltipArt::read(&gui, guis.as_ref(), Arc::clone(&localisation)).map(Arc::new);
+        let tooltip_defines = tooltip_defines(layers);
+        if let Err(why) = &tooltip_defines {
+            warnings.push(why.clone());
+        }
         Ok(Self {
             guis,
             gui,
@@ -742,7 +779,38 @@ impl CachedWindow {
             base_assets,
             base_bytes,
             dirty_textures: false,
+            tooltip,
+            tooltip_defines,
+            tooltip_icons: BTreeSet::new(),
         })
+    }
+
+    fn refresh_tooltip(&mut self) {
+        self.tooltip = TooltipArt::read(&self.gui, self.guis.as_ref(), Arc::clone(&self.localisation)).map(|art| Arc::new(art.with_icons(&self.gui, &self.tooltip_icons)));
+    }
+
+    pub fn ensure_tooltip_icons<'t>(
+        &mut self,
+        gpu: &GpuContext,
+        layers: &ResolvedLayers,
+        extra: &Assets,
+        texts: impl IntoIterator<Item = &'t str>,
+    ) -> Result<bool, GameWindowError> {
+        let mut wanted = Assets::default();
+        for text in texts {
+            wanted.add_text(text);
+        }
+        wanted.sprites.retain(|name| !self.tooltip_icons.contains(name));
+        if wanted.sprites.is_empty() {
+            return Ok(false);
+        }
+        self.tooltip_icons.extend(wanted.sprites.iter().cloned());
+        self.base_assets.sprites.extend(wanted.sprites.iter().cloned());
+        let mut asked = extra.clone();
+        asked.sprites.extend(wanted.sprites);
+        let loaded = self.ensure_assets(gpu, layers, &asked);
+        self.refresh_tooltip();
+        loaded.map(|()| true)
     }
 
     pub fn bytes(&self) -> u64 {
@@ -819,6 +887,7 @@ impl CachedWindow {
             pass.set_layer(true);
             pass.warm(&gpu.device, fresh.effects());
             self.gui = fresh;
+            self.refresh_tooltip();
             self.images = rebuilt;
             self.base_bytes = textures.resident_bytes();
             self.textures = textures;
@@ -1038,6 +1107,8 @@ pub struct ComposedPlan {
     pub art_label: Option<String>,
     pub view_links: BTreeMap<String, String>,
     pub view_labels: BTreeMap<String, String>,
+    pub previews: BTreeMap<String, String>,
+    pub modified_views: BTreeMap<String, Vec<(Modifiers, String)>>,
     pub covers: Vec<(usize, [f32; 4])>,
     scroll: BTreeMap<String, f32>,
     scrollbars: Vec<ComposedSubWindow>,
@@ -1073,8 +1144,8 @@ impl ComposedPlan {
         };
         self.text.push(GameWindowText {
             path: path.to_owned(),
-            label: label.to_owned(),
-            value,
+            label: strip_markup(label),
+            value: value.map(|value| strip_markup(&value)),
             missing,
         });
     }
@@ -1118,6 +1189,8 @@ impl ComposedPlan {
                 close: false,
                 passthrough: false,
                 view: None,
+                preview: None,
+                modified_views: Vec::new(),
                 tooltip: Some(tooltip),
                 alpha_mask: None,
                 scroll: None,
@@ -1175,6 +1248,8 @@ impl ComposedPlan {
                 close: false,
                 passthrough: true,
                 view: None,
+                preview: None,
+                modified_views: Vec::new(),
                 tooltip: None,
                 alpha_mask: None,
                 scroll: scroll(GameWindowScrollControl::List),
@@ -1207,6 +1282,8 @@ impl ComposedPlan {
                     close: false,
                     passthrough: false,
                     view: None,
+                    preview: None,
+                    modified_views: Vec::new(),
                     tooltip: None,
                     alpha_mask: None,
                     scroll: scroll(control),
@@ -1241,6 +1318,8 @@ impl ComposedPlan {
                 close: false,
                 passthrough: true,
                 view: None,
+                preview: None,
+                modified_views: Vec::new(),
                 tooltip: None,
                 alpha_mask: None,
                 scroll: Some(GameWindowScroll { list: path.to_owned(), vertical: true, position, range: top, step: 1.0, page: page.max(1) as f32, control: GameWindowScrollControl::List }),
@@ -1880,12 +1959,12 @@ pub fn regions_from_layout(
                 .and_then(|authored| {
                     let mut tip = Tooltip::default();
                     authored.fallback(localisation, &icons, &mut tip);
-                    let title = strip_markup(&tip.title);
-                    let body = strip_markup(&tip.body);
                     let missing: Vec<String> = tip.refused.keys().cloned().collect();
-                    if title.is_empty() && body.is_empty() {
+                    let [title, body] = [tip.title, tip.body].map(|text| text.trim_end_matches('\n').to_owned());
+                    let said = |text: &str| !strip_markup(text).is_empty();
+                    if !said(&title) && !said(&body) {
                         None
-                    } else if title.is_empty() {
+                    } else if !said(&title) {
                         Some(GameWindowTooltip {
                             title: body,
                             body: None,
@@ -1895,7 +1974,7 @@ pub fn regions_from_layout(
                     } else {
                         Some(GameWindowTooltip {
                             title,
-                            body: (!body.is_empty()).then_some(body),
+                            body: said(&body).then_some(body),
                             detail: None,
                             missing,
                         })
@@ -1903,7 +1982,7 @@ pub fn regions_from_layout(
                 })
         };
         let view = (!through && !close).then(|| views.get(&region.path).cloned()).flatten();
-        let label = labels.get(&region.path).cloned().or_else(|| element.and_then(|element| button_label(element, localisation)));
+        let label = labels.get(&region.path).map(|label| strip_markup(label)).or_else(|| element.and_then(|element| button_label(element, localisation)));
         if close || tooltip.is_some() || view.is_some() {
             out.push(GameWindowRegion {
                 label,
@@ -1914,6 +1993,8 @@ pub fn regions_from_layout(
                 close,
                 passthrough: through,
                 view,
+                preview: None,
+                modified_views: Vec::new(),
                 tooltip,
                 alpha_mask,
                 scroll: None,
@@ -2249,6 +2330,8 @@ pub struct Composition {
     pub text: Vec<GameWindowText>,
     pub placeholders: Vec<GameWindowPlaceholder>,
     pub withheld: Vec<(String, String)>,
+    pub tooltip: Result<Arc<TooltipArt>, String>,
+    pub tooltip_defines: Result<TooltipDefines, String>,
 }
 
 impl Composition {
@@ -3009,7 +3092,7 @@ impl Service {
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
         }
-        let (batch, [min_x, min_y, width, height]) = {
+        let (mut batch, [min_x, min_y, width, height]) = {
             let draw_assets = cached.gui_assets(physical_viewport);
             if plan.sub_windows.is_empty() {
                 compose_batch(&layout, &draw_assets)?
@@ -3058,10 +3141,38 @@ impl Service {
         let part_paths: Vec<&str> = layout.parts.iter().map(|part| part.path.as_str()).collect();
         let covers: Vec<(usize, [f32; 4])> = plan.covers.iter().map(|&(above, [x, y, w, h])| (above, [x - extent_origin[0], y - extent_origin[1], w, h])).collect();
         let mut regions = paint_ordered_regions(&part_paths, main_regions, sub_region_groups, &covers);
+        for region in &mut regions {
+            region.preview = plan.previews.get(&region.path).cloned();
+            if region.view.is_some() {
+                region.modified_views = plan.modified_views.get(&region.path).cloned().unwrap_or_default();
+            }
+        }
         for mut region in std::mem::take(&mut plan.extra_regions) {
             shift_region(&mut region, extent_origin);
             regions.push(region);
         }
+        let texts: Vec<&str> = regions
+            .iter()
+            .filter_map(|region| region.tooltip.as_ref())
+            .flat_map(|tip| [Some(tip.title.as_str()), tip.body.as_deref(), tip.detail.as_deref()])
+            .flatten()
+            .collect();
+        let before = (cached.bytes(), cached.textures.identity());
+        if self.with_gpu(|gpu| cached.ensure_tooltip_icons(gpu, layers, &extra_assets, texts))? {
+            let after = (cached.bytes(), cached.textures.identity());
+            if after != before {
+                self.reweigh_window(&key, &window_entry, after);
+            }
+            if after.1 != before.1 {
+                let draw_assets = cached.gui_assets(physical_viewport);
+                batch = if plan.sub_windows.is_empty() {
+                    compose_batch(&layout, &draw_assets)?.0
+                } else {
+                    compose_batch(&merge_composed_layout(&layout, &plan.sub_windows), &draw_assets)?.0
+                };
+            }
+        }
+        plan.title = plan.title.take().map(|title| strip_markup(&title));
         let withheld = withheld(&regions, &plan.text, &plan.art, plan.title.as_deref().unwrap_or(window_name));
         for placeholder in &mut placeholders {
             placeholder.rect[0] -= extent_origin[0];
@@ -3103,6 +3214,8 @@ impl Service {
             text: std::mem::take(&mut plan.text),
             placeholders,
             withheld,
+            tooltip: cached.tooltip.clone(),
+            tooltip_defines: cached.tooltip_defines.clone(),
         };
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);

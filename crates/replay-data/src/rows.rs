@@ -1040,6 +1040,7 @@ TemperatureContent = 532 => TemperatureContent(TemperatureContentRow),
 }
 recorded {
 CountryEquipmentModules = 533 => CountryEquipmentModule(CountryEquipmentModuleRow),
+EquipmentAvailability = 534 => EquipmentAvailability(EquipmentAvailabilityRow),
 }
 }
 

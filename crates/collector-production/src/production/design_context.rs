@@ -83,12 +83,254 @@ impl Owners {
     }
 }
 #[derive(Default)]
+struct Division {
+    keys: Vec<u32>,
+    countries: Vec<u32>,
+    content: Option<(usize, Vec<u32>)>,
+    censused: bool,
+    arrivals: Vec<u32>,
+}
+impl Division {
+    fn holds(&self, country: u32) -> bool {
+        self.countries.binary_search(&country).is_ok()
+    }
+    fn covers(&self, country: u32, key: u32) -> bool {
+        self.keys.binary_search(&key).is_ok() && self.holds(country)
+    }
+}
+fn implied_zero(division: &Division, row: &rows::DesignCountryModifierRow) -> bool {
+    row.failure == 0
+        && row.value == Some(0)
+        && row.modifier != rows::DesignCountryModifierRow::BRIGADE_HEIGHT
+        && division.keys.binary_search(&row.modifier).is_ok()
+        && division.countries.binary_search(&row.country).is_ok()
+}
+fn demand_keys(
+    division: &Division,
+    values: &BTreeMap<(u32, u32), rows::DesignCountryModifierRow>,
+    country: u32,
+    own: &HashMap<u32, usize>,
+    all: bool,
+    demanded: &mut Vec<u32>,
+) -> Result<(), &'static str> {
+    let census = if division.holds(country) { division.keys.as_slice() } else { &[] };
+    engine_allocation::reserve(demanded, own.len() + census.len())
+        .map_err(|_| "design context allocation failed")?;
+    let wanted = |key: u32| all || !values.contains_key(&(country, key));
+    demanded.extend(own.keys().copied().filter(|&key| wanted(key)));
+    demanded.extend(
+        census
+            .iter()
+            .copied()
+            .filter(|key| !own.contains_key(key) && wanted(*key)),
+    );
+    Ok(())
+}
+fn put_value(
+    division: &Division,
+    values: &mut BTreeMap<(u32, u32), rows::DesignCountryModifierRow>,
+    changed: &mut bool,
+    row: rows::DesignCountryModifierRow,
+) {
+    let key = (row.country, row.modifier);
+    if implied_zero(division, &row) {
+        *changed |= values.remove(&key).is_some();
+    } else if values.get(&key) != Some(&row) {
+        values.insert(key, row);
+        *changed = true;
+    }
+}
+fn subunit_cost_keys(memory: &impl Memory, base: usize) -> Result<Vec<u32>, &'static str> {
+    use engine_native_parts::csub_unit_definition as definition;
+    let vtable = engine_sites::at(base, definition::VTABLE_RVA)
+        .ok_or("design sub-unit definition vtable address overflow")? as u64;
+    let globals = definition::Database::read(memory, base)?.vector();
+    let mut keys = engine_allocation::vec(globals.count as usize)
+        .map_err(|_| "design context allocation failed")?;
+    engine_native_memory::cpdx_array::pointers(
+        memory,
+        globals,
+        "design sub-unit database entry unreadable",
+        |index, pointer| {
+            if index == 0 {
+                return Ok(());
+            }
+            if pointer == 0 {
+                return Err("design sub-unit database entry null");
+            }
+            let field = |offset: usize| {
+                pointer
+                    .checked_add(offset)
+                    .ok_or("design sub-unit definition address overflow")
+            };
+            if engine_native_memory::read::<u64>(memory, pointer) != Some(vtable)
+                || engine_native_memory::read::<u8>(memory, field(definition::IS_REAL)?) != Some(1)
+            {
+                return Err("design sub-unit definition identity mismatch");
+            }
+            let group = engine_native_memory::read::<u32>(
+                memory,
+                field(engine_sites::after_strength(definition::GROUP))?,
+            )
+            .ok_or("design sub-unit group unreadable")?;
+            if group != 0 {
+                keys.push(
+                    engine_native_memory::read::<u32>(
+                        memory,
+                        field(engine_sites::after_strength(definition::DESIGN_COST_MODIFIER))?,
+                    )
+                    .ok_or("design sub-unit edit cost modifier unreadable")?,
+                );
+            }
+            Ok(())
+        },
+    )?;
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(keys)
+}
+fn equipment_database(memory: &impl Memory, base: usize) -> Result<usize, &'static str> {
+    use engine_native_parts::cequipment_database as database;
+    let pointer = engine_sites::at(base, database::SINGLETON_RVA)
+        .and_then(|at| engine_native_memory::read::<u64>(memory, at))
+        .and_then(|at| usize::try_from(at).ok())
+        .filter(|at| *at != 0)
+        .ok_or("design equipment database pointer unreadable or null")?;
+    let vtable = engine_sites::at(base, database::VTABLE_RVA)
+        .ok_or("design equipment database vtable address overflow")? as u64;
+    if engine_native_memory::read::<u64>(memory, pointer) != Some(vtable) {
+        return Err("design equipment database identity mismatch");
+    }
+    Ok(pointer)
+}
+fn archetype_cost_keys(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    keys: &mut Vec<u32>,
+) -> Result<(), &'static str> {
+    use engine_native_parts::{cequipment_database as database, cequipment_type as equipment_type};
+    let archetypes = pointer
+        .checked_add(database::ARCHETYPES)
+        .and_then(|at| engine_native_memory::cpdx_array::Array::read(memory, at, database::ARCHETYPE_STRIDE))
+        .filter(|archetypes| archetypes.count > 0)
+        .ok_or("design equipment archetype list invalid")?;
+    let vtable = engine_sites::at(base, equipment_type::VTABLE_RVA)
+        .ok_or("design equipment type vtable address overflow")? as u64;
+    engine_allocation::reserve(keys, archetypes.count as usize)
+        .map_err(|_| "design context allocation failed")?;
+    engine_native_memory::cpdx_array::pointers(
+        memory,
+        archetypes,
+        "design equipment archetype entry unreadable",
+        |_, pointer| {
+            if pointer == 0 {
+                return Err("design equipment archetype entry null");
+            }
+            let field = |offset: usize| {
+                pointer
+                    .checked_add(engine_sites::after_strength(offset))
+                    .ok_or("design equipment archetype address overflow")
+            };
+            if engine_native_memory::read::<u64>(memory, pointer) != Some(vtable)
+                || engine_native_memory::read::<u8>(memory, field(equipment_type::IS_ARCHETYPE)?) != Some(1)
+            {
+                return Err("design equipment archetype identity mismatch");
+            }
+            let key = engine_native_memory::read::<u32>(memory, field(equipment_type::DESIGN_COST_MODIFIER)?)
+                .ok_or("design equipment archetype cost modifier unreadable")?;
+            if key != 0 {
+                keys.push(key);
+            }
+            Ok(())
+        },
+    )
+}
+fn module_cost_keys(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    keys: &mut Vec<u32>,
+) -> Result<(), &'static str> {
+    use engine_native_parts::{cequipment_database as database, cequipment_module as module};
+    let definitions = pointer
+        .checked_add(database::MODULE_DEFINITIONS)
+        .and_then(|at| engine_native_memory::cpdx_array::Array::read(memory, at, 8))
+        .filter(|definitions| definitions.count > 0)
+        .ok_or("design equipment module definitions invalid")?;
+    let vtable = engine_sites::at(base, module::VTABLE_RVA)
+        .ok_or("design equipment module vtable address overflow")? as u64;
+    engine_allocation::reserve(keys, definitions.count as usize)
+        .map_err(|_| "design context allocation failed")?;
+    engine_native_memory::cpdx_array::pointers(
+        memory,
+        definitions,
+        "design equipment module entry unreadable",
+        |index, pointer| {
+            if index == 0 {
+                return Ok(());
+            }
+            if pointer == 0 {
+                return Err("design equipment module entry null");
+            }
+            if engine_native_memory::read::<u64>(memory, pointer) != Some(vtable) {
+                return Err("design equipment module identity mismatch");
+            }
+            keys.push(
+                pointer
+                    .checked_add(module::DESIGN_COST_MODIFIER)
+                    .and_then(|at| engine_native_memory::read::<u32>(memory, at))
+                    .ok_or("design equipment module cost modifier unreadable")?,
+            );
+            Ok(())
+        },
+    )
+}
+fn census_content(memory: &impl Memory, base: usize) -> Result<Vec<u32>, &'static str> {
+    let mut keys = subunit_cost_keys(memory, base)?;
+    let database = equipment_database(memory, base)?;
+    module_cost_keys(memory, base, database, &mut keys)?;
+    archetype_cost_keys(memory, base, database, &mut keys)?;
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(keys)
+}
+fn division_census(
+    memory: &impl Memory,
+    base: usize,
+    division: &mut Division,
+) -> Result<(Vec<u32>, Vec<u32>), &'static str> {
+    if !matches!(&division.content, Some((content_base, _)) if *content_base == base) {
+        division.content = Some((base, census_content(memory, base)?));
+    }
+    let content = &division.content.as_ref().expect("sub-unit cost keys read above").1;
+    let mut keys = engine_allocation::vec(content.len() + 1)
+        .map_err(|_| "design context allocation failed")?;
+    keys.extend_from_slice(content);
+    keys.push(rows::DesignCountryModifierRow::BRIGADE_HEIGHT);
+    keys.sort_unstable();
+    keys.dedup();
+    let reader = country_reader(memory, base)?;
+    let mut countries = engine_allocation::vec(reader.count() as usize)
+        .map_err(|_| "design context allocation failed")?;
+    for slot in 1..reader.count() {
+        if let Some(country) = reader.at(slot)? {
+            countries.push(country.id);
+        }
+    }
+    countries.sort_unstable();
+    countries.dedup();
+    Ok((countries, keys))
+}
+#[derive(Default)]
 struct Cache {
+    division: Division,
     designs: HashMap<u64, Demand>,
     organisation_demands: HashMap<u64, u32>,
     template_demands: HashMap<u32, usize>,
     countries: HashMap<u32, HashMap<u32, usize>>,
     types: HashMap<u32, u32>,
+    production_caps: HashMap<u32, u32>,
     modules: HashMap<u32, u32>,
     upgrade_currencies: HashMap<u32, u32>,
     owners: Owners,
@@ -134,13 +376,80 @@ fn reserve<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) -> Result<(), &'
     engine_allocation::reserve_map(map, 1).map_err(|_| "design context allocation failed")
 }
 impl Cache {
+    fn seed_division(&mut self, countries: Vec<u32>, keys: Vec<u32>) -> Result<(), &'static str> {
+        let old_keys = std::mem::take(&mut self.division.keys);
+        let held = std::mem::take(&mut self.division.countries);
+        let rekeyed = old_keys != keys;
+        for &country in &held {
+            let stays = countries.binary_search(&country).is_ok();
+            if stays && !rekeyed {
+                continue;
+            }
+            let own = self.countries.get(&country);
+            for &key in &old_keys {
+                if (stays && keys.binary_search(&key).is_ok())
+                    || own.is_some_and(|own| own.contains_key(&key))
+                {
+                    continue;
+                }
+                self.changed |= self.values.remove(&(country, key)).is_some();
+            }
+            if !stays && own.is_some_and(|own| !own.is_empty()) {
+                self.dirty(country)?;
+            }
+        }
+        self.division.keys = keys;
+        self.division.countries = countries;
+        for &country in &held {
+            if !self.division.holds(country) {
+                self.prune_country(country);
+            }
+        }
+        for index in 0..self.division.countries.len() {
+            let country = self.division.countries[index];
+            if rekeyed || held.binary_search(&country).is_err() {
+                self.enter_division(country)?;
+            }
+        }
+        Ok(())
+    }
+    fn enter_division(&mut self, country: u32) -> Result<(), &'static str> {
+        reserve(&mut self.countries)?;
+        self.countries.entry(country).or_default();
+        reserve(&mut self.dirty)?;
+        self.dirty.entry(country).or_insert(false);
+        Ok(())
+    }
+    fn admit_division(&mut self, country: u32) -> Result<(), &'static str> {
+        let Err(at) = self.division.countries.binary_search(&country) else {
+            return Ok(());
+        };
+        engine_allocation::reserve(&mut self.division.countries, 1)
+            .map_err(|_| "design context allocation failed")?;
+        self.division.countries.insert(at, country);
+        self.enter_division(country)
+    }
+    fn census_division(&mut self, memory: &impl Memory, base: usize) -> Result<(), &'static str> {
+        self.division.censused = true;
+        self.division.arrivals.clear();
+        match division_census(memory, base, &mut self.division) {
+            Ok((countries, keys)) => self.seed_division(countries, keys),
+            Err(reason) => {
+                self.failures = self.failures.saturating_add(1);
+                self.last_refusal = Some(reason);
+                self.seed_division(Vec::new(), Vec::new())
+            }
+        }
+    }
     fn dirty(&mut self, country: u32) -> Result<(), &'static str> {
         reserve(&mut self.dirty)?;
         self.dirty.insert(country, true);
         Ok(())
     }
     fn prune_country(&mut self, country: u32) {
-        if self.countries.get(&country).is_some_and(HashMap::is_empty) {
+        if self.countries.get(&country).is_some_and(HashMap::is_empty)
+            && !self.division.holds(country)
+        {
             if let Some(keys) = self.countries.remove(&country) {
                 self.owner_key_bytes -= keys.capacity() * size_of::<(u32, usize)>();
             }
@@ -159,7 +468,9 @@ impl Cache {
         *count -= 1;
         if *count == 0 {
             counts.remove(&key);
-            self.values.remove(&(country, key));
+            if !self.division.covers(country, key) {
+                self.values.remove(&(country, key));
+            }
             self.changed = true;
         }
         self.prune_country(country);
@@ -237,7 +548,9 @@ impl Cache {
                     *count -= 1;
                     if *count == 0 {
                         counts.remove(key);
-                        self.values.remove(&(country, *key));
+                        if !self.division.covers(country, *key) {
+                            self.values.remove(&(country, *key));
+                        }
                         self.changed = true;
                     }
                 }
@@ -370,9 +683,19 @@ impl Cache {
             definition.archetype_pointer,
             engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
         )?;
-        engine_allocation::reserve(&mut keys, modules.len() + 1)
+        let cap = immutable_key(
+            memory,
+            &mut self.production_caps,
+            token,
+            definition.archetype_pointer,
+            engine_sites::after_strength(engine_native_parts::cequipment_type::PRODUCTION_COST_MAX_MODIFIER),
+        )?;
+        engine_allocation::reserve(&mut keys, modules.len() + 2)
             .map_err(|_| "design context allocation failed")?;
         keys.push(key);
+        if cap != 0 {
+            keys.push(cap);
+        }
         for module in modules {
             keys.push(immutable_key(
                 memory,
@@ -438,13 +761,7 @@ impl Cache {
                 )?;
             }
             demanded_keys.clear();
-            engine_allocation::reserve(&mut demanded_keys, keys.len())
-                .map_err(|_| "design context allocation failed")?;
-            for &key in keys.keys() {
-                if all || !self.values.contains_key(&(country, key)) {
-                    demanded_keys.push(key);
-                }
-            }
+            demand_keys(&self.division, &self.values, country, keys, all, &mut demanded_keys)?;
             if demanded_keys.is_empty() {
                 continue;
             }
@@ -468,10 +785,7 @@ impl Cache {
                     },
                 };
                 self.failures = self.failures.saturating_add(u64::from(value.is_err()));
-                if self.values.get(&(country, key)) != Some(&row) {
-                    self.values.insert((country, key), row);
-                    self.changed = true;
-                }
+                put_value(&self.division, &mut self.values, &mut self.changed, row);
             };
             match address {
                 Ok(address) => {
@@ -920,6 +1234,9 @@ fn seed_demands(
     for id in removed {
         cache.remove(id)?;
     }
+    if full || !cache.division.censused {
+        cache.census_division(memory, base)?;
+    }
     if full {
         cache.epoch = changes::Observer.take(changes::Table::Designs, &mut |_| {});
         let owners = engine_allocation::collect_vec(cache.countries.keys().copied())
@@ -1048,16 +1365,30 @@ fn capture_inner(
                 owners,
                 countries,
                 dirty,
+                division,
                 ..
             } = &mut *cache;
             if owners.mark(countries, dirty, id).is_err() {
                 allocation_failed = true;
+            }
+            if !division.keys.is_empty() && division.countries.binary_search(&id).is_err() {
+                if engine_allocation::reserve(&mut division.arrivals, 1).is_err() {
+                    allocation_failed = true;
+                } else {
+                    division.arrivals.push(id);
+                }
             }
         }
     });
     if allocation_failed {
         return Err("design context mark allocation failed");
     }
+    let mut arrivals = std::mem::take(&mut cache.division.arrivals);
+    for &country in &arrivals {
+        cache.admit_division(country)?;
+    }
+    arrivals.clear();
+    cache.division.arrivals = arrivals;
     let Some(epoch) = epoch else {
         cache.snapshot = None;
         return Err("design country modifier writer certificate unavailable");
@@ -1459,6 +1790,153 @@ mod tests {
     }
 
     #[test]
+    fn every_country_records_its_brigade_height_and_each_non_zero_sub_unit_module_and_archetype_design_cost_factor() {
+        use engine_native_parts::{cequipment_database, cequipment_module, cequipment_type, csub_unit_definition as definition};
+        const DATABASE: usize = 0x16000;
+        const GLOBALS: usize = 0x16100;
+        const UNITS: [(usize, u32, u32); 3] = [(0x17000, 7, 3), (0x18000, 0, 9), (0x19000, 8, 4)];
+        const EQUIPMENT: usize = 0x20000;
+        const MODULE_LIST: usize = 0x20100;
+        const MODULES: [(usize, u32); 3] = [(0x21000, 5), (0x22000, 3), (0x23000, 6)];
+        const ARCHETYPE_LIST: usize = 0x20200;
+        const ARCHETYPES: [(usize, u32); 3] = [(0x24800, 11), (0x25000, 0), (0x25800, 12)];
+        struct Units<'a>(&'a World);
+        impl Memory for Units<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if address == definition::DATABASE_RVA.0 && output.len() == 8 {
+                    output.copy_from_slice(&(DATABASE as u64).to_le_bytes());
+                    return true;
+                }
+                if address == cequipment_database::SINGLETON_RVA.0 && output.len() == 8 {
+                    output.copy_from_slice(&(EQUIPMENT as u64).to_le_bytes());
+                    return true;
+                }
+                self.0.copy(address, output)
+            }
+        }
+        let mut bytes = super::super::production_rest_test_kit::fixture();
+        bytes.resize(0x26000, 0);
+        let put = |bytes: &mut [u8], address: usize, value: &[u8]| {
+            bytes[address - 0x1000..address - 0x1000 + value.len()].copy_from_slice(value);
+        };
+        let accumulator = 0x3000 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR;
+        put(&mut bytes, accumulator, &0x13500_u64.to_le_bytes());
+        put(&mut bytes, accumulator + 8, &3_u32.to_le_bytes());
+        put(&mut bytes, accumulator + 12, &3_u32.to_le_bytes());
+        put(&mut bytes, 0x13500, &3_u32.to_le_bytes());
+        put(&mut bytes, 0x13508, &(-20_000_i64).to_le_bytes());
+        put(&mut bytes, 0x13510, &11_u32.to_le_bytes());
+        put(&mut bytes, 0x13518, &(-35_000_i64).to_le_bytes());
+        put(&mut bytes, 0x13520, &rows::DesignCountryModifierRow::BRIGADE_HEIGHT.to_le_bytes());
+        put(&mut bytes, 0x13528, &100_000_i64.to_le_bytes());
+        put(&mut bytes, DATABASE + definition::DATABASE_VECTOR, &(GLOBALS as u64).to_le_bytes());
+        put(&mut bytes, DATABASE + definition::DATABASE_VECTOR + 8, &4_u32.to_le_bytes());
+        put(&mut bytes, DATABASE + definition::DATABASE_VECTOR + 12, &4_u32.to_le_bytes());
+        for (index, (at, group, key)) in UNITS.into_iter().enumerate() {
+            put(&mut bytes, GLOBALS + (index + 1) * 8, &(at as u64).to_le_bytes());
+            put(&mut bytes, at, &(definition::VTABLE_RVA.0 as u64).to_le_bytes());
+            put(&mut bytes, at + definition::IS_REAL, &[1]);
+            put(&mut bytes, at + definition::GROUP, &group.to_le_bytes());
+            put(&mut bytes, at + definition::DESIGN_COST_MODIFIER, &key.to_le_bytes());
+        }
+        put(&mut bytes, EQUIPMENT, &(cequipment_database::VTABLE_RVA.0 as u64).to_le_bytes());
+        put(&mut bytes, EQUIPMENT + cequipment_database::MODULE_DEFINITIONS, &(MODULE_LIST as u64).to_le_bytes());
+        put(&mut bytes, EQUIPMENT + cequipment_database::MODULE_DEFINITIONS + 8, &4_u32.to_le_bytes());
+        put(&mut bytes, EQUIPMENT + cequipment_database::MODULE_DEFINITIONS + 12, &4_u32.to_le_bytes());
+        put(&mut bytes, MODULE_LIST, &0x24000_u64.to_le_bytes());
+        for (index, (at, key)) in MODULES.into_iter().enumerate() {
+            put(&mut bytes, MODULE_LIST + (index + 1) * 8, &(at as u64).to_le_bytes());
+            put(&mut bytes, at, &(cequipment_module::VTABLE_RVA.0 as u64).to_le_bytes());
+            put(&mut bytes, at + cequipment_module::DESIGN_COST_MODIFIER, &key.to_le_bytes());
+        }
+        put(&mut bytes, EQUIPMENT + cequipment_database::ARCHETYPES, &(ARCHETYPE_LIST as u64).to_le_bytes());
+        put(&mut bytes, EQUIPMENT + cequipment_database::ARCHETYPES + 8, &3_u32.to_le_bytes());
+        put(&mut bytes, EQUIPMENT + cequipment_database::ARCHETYPES + 12, &3_u32.to_le_bytes());
+        for (index, (at, key)) in ARCHETYPES.into_iter().enumerate() {
+            put(&mut bytes, ARCHETYPE_LIST + index * cequipment_database::ARCHETYPE_STRIDE, &(at as u64).to_le_bytes());
+            put(&mut bytes, at, &(cequipment_type::VTABLE_RVA.0 as u64).to_le_bytes());
+            put(&mut bytes, at + cequipment_type::IS_ARCHETYPE, &[1]);
+            put(&mut bytes, at + cequipment_type::DESIGN_COST_MODIFIER, &key.to_le_bytes());
+        }
+        let world = World {
+            bytes,
+            reads: Cell::new(0),
+        };
+        let memory = Units(&world);
+        let mut cache = Cache::default();
+        cache.census_division(&memory, 0).unwrap();
+        let first_census = world.reads.get();
+        assert_eq!(
+            cache.division.keys,
+            [3, 4, 5, 6, 11, 12, rows::DesignCountryModifierRow::BRIGADE_HEIGHT],
+            "the brigade height, the edit cost key of every sub-unit a template can hold (a plane's has no group), the design cost key of every equipment module and of every archetype that has one, whether or not a design fits or is of it"
+        );
+        assert!(cache.countries[&2].is_empty(), "the census is held once, not as a demand per country and key");
+        assert_eq!(cache.division.countries, [2], "every country, AI or not");
+        let shown = |cache: &mut Cache| {
+            cache
+                .refresh(&memory, 0)
+                .unwrap()
+                .unwrap()
+                .rows::<tables::DesignCountryModifiers>()
+                .unwrap()
+                .iter()
+                .map(|row| (row.country, row.modifier, row.value, row.failure))
+                .collect::<Vec<_>>()
+        };
+        let recorded = vec![
+            (2, 3, Some(-20_000), 0),
+            (2, 11, Some(-35_000), 0),
+            (2, rows::DesignCountryModifierRow::BRIGADE_HEIGHT, Some(100_000), 0),
+        ];
+        assert_eq!(
+            shown(&mut cache),
+            recorded,
+            "a zero cost factor is implied by the brigade height row, never written; the archetype's factor is held though the country has no design of it"
+        );
+        cache.replace(70, 2, vec![4]).unwrap();
+        assert_eq!(shown(&mut cache), recorded, "a design that also demands a sub-unit key leaves its zero implied");
+        cache.remove(70).unwrap();
+        let reads = world.reads.get();
+        cache.census_division(&memory, 0).unwrap();
+        assert!(
+            world.reads.get() - reads < first_census,
+            "the sub-unit content is read once per load, the countries at each full seed"
+        );
+        let reads = world.reads.get();
+        assert_eq!(shown(&mut cache), recorded);
+        assert_eq!(world.reads.get(), reads, "an unchanged census reads no country again");
+        let keys = cache.division.keys.clone();
+        cache.seed_division(Vec::new(), keys).unwrap();
+        assert_eq!(shown(&mut cache), [], "a departed country leaves the census and its rows");
+        assert!(cache.countries.is_empty());
+        cache.admit_division(2).unwrap();
+        assert_eq!(shown(&mut cache), recorded, "a country the input observer first marks joins with every key");
+        cache.admit_division(2).unwrap();
+        assert_eq!(cache.division.countries, [2], "admitting a held country adds no demand");
+        assert!(cache.countries[&2].is_empty());
+    }
+
+    #[test]
+    fn a_census_key_a_design_also_demands_keeps_its_value_while_either_holds_it() {
+        let mut cache = Cache::default();
+        cache.seed_division(vec![2], vec![3, 5]).unwrap();
+        cache.replace(70, 2, vec![5, 9]).unwrap();
+        for (key, value) in [(5, -10_000), (9, 0), (3, 20_000)] {
+            put_value(&cache.division, &mut cache.values, &mut cache.changed, rows::DesignCountryModifierRow { country: 2, modifier: key, value: Some(value), failure: 0 });
+        }
+        let mut demanded = Vec::new();
+        demand_keys(&cache.division, &cache.values, 2, &cache.countries[&2], true, &mut demanded).unwrap();
+        demanded.sort_unstable();
+        assert_eq!(demanded, [3, 5, 9], "a key both demand is read once");
+        cache.remove(70).unwrap();
+        assert!(cache.values.contains_key(&(2, 5)), "the census still holds the module factor a removed design fitted");
+        assert!(!cache.values.contains_key(&(2, 9)), "a key only the design demanded leaves with it");
+        cache.seed_division(Vec::new(), vec![3, 5]).unwrap();
+        assert!(cache.values.is_empty() && cache.countries.is_empty(), "a country that leaves the census and holds no design leaves every row");
+    }
+
+    #[test]
     fn variant_country_context_tracks_only_reached_upgrade_currency_and_revises_daily_demand() {
         let mut bytes = vec![0; 0x2000];
         let modifier = engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER;
@@ -1540,6 +2018,39 @@ mod tests {
         assert!(!cache.template_dirty.contains_key(&4_999));
         cache.track(&world, &definition, &[], None, None).unwrap();
         assert!(!cache.countries.contains_key(&4_999));
+    }
+
+    #[test]
+    fn a_design_demands_its_archetypes_production_cost_cap_only_when_the_archetype_has_one() {
+        let mut bytes = vec![0; 0x2000];
+        for (archetype, cost) in [(0x1000, 777_u32), (0x2000, 778)] {
+            let at = archetype - 0x1000 + engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER;
+            bytes[at..at + 4].copy_from_slice(&cost.to_le_bytes());
+        }
+        let cap = engine_native_parts::cequipment_type::PRODUCTION_COST_MAX_MODIFIER;
+        bytes[cap..cap + 4].copy_from_slice(&0x2c5_u32.to_le_bytes());
+        let world = World {
+            bytes,
+            reads: Cell::new(0),
+        };
+        let design = |id: u64, token: u32, archetype: usize| -> cequipment_variant::DefinitionRow<Arc<rows::VariantDesignState>> { cequipment_variant::DefinitionRow {
+            identity: cequipment_variant::Row {
+                id,
+                creator_link: 5_000,
+                archetype_token: token,
+                classifier_flags: engine_native_parts::cequipment_type::SHIP_MASK,
+                ..Default::default()
+            },
+            archetype_pointer: archetype,
+            ..Default::default()
+        } };
+        let mut cache = Cache::default();
+        cache.track(&world, &design(70, 1, 0x1000), &[], None, None).unwrap();
+        cache.track(&world, &design(71, 2, 0x2000), &[], None, None).unwrap();
+        assert!(cache.designs[&70].keys.contains(&0x2c5), "a ship hull's production_cost_max_ modifier is demanded for its designs");
+        assert!(!cache.designs[&71].keys.contains(&0), "an archetype without the modifier demands nothing for it");
+        assert_eq!(cache.designs[&71].keys.len() + 1, cache.designs[&70].keys.len());
+        assert!(cache.countries[&5_000].contains_key(&0x2c5));
     }
 
     #[test]
@@ -1765,6 +2276,14 @@ fn seed_operands(cache: &mut Cache, parts: &mut [CountryPart], memory: &impl Mem
                         input.definition.identity.archetype_token,
                         input.definition.archetype_pointer,
                         engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
+                    )?;
+                    seed_operand(
+                        memory,
+                        &mut cache.production_caps,
+                        &mut seed.cache.production_caps,
+                        input.definition.identity.archetype_token,
+                        input.definition.archetype_pointer,
+                        engine_sites::after_strength(engine_native_parts::cequipment_type::PRODUCTION_COST_MAX_MODIFIER),
                     )?;
                     for module in &seed.modules[input.modules.clone()] {
                         seed_operand(
@@ -2085,13 +2604,9 @@ impl Cache {
             let Some(keys) = self.countries.get(&country) else {
                 continue;
             };
-            let mut demanded = engine_allocation::vec(keys.len())
+            let mut demanded = Vec::new();
+            demand_keys(&self.division, &self.values, country, keys, all, &mut demanded)
                 .map_err(|_| "design context partition allocation failed")?;
-            demanded.extend(
-                keys.keys()
-                    .filter(|key| all || !self.values.contains_key(&(country, **key)))
-                    .copied(),
-            );
             demands.push(CountryDemand {
                 country,
                 keys: demanded,
@@ -2152,10 +2667,7 @@ impl Cache {
             }
             for row in part.modifiers {
                 self.failures = self.failures.saturating_add(u64::from(row.failure != 0));
-                if self.values.get(&(row.country, row.modifier)) != Some(&row) {
-                    self.values.insert((row.country, row.modifier), row);
-                    self.changed = true;
-                }
+                put_value(&self.division, &mut self.values, &mut self.changed, row);
             }
             for row in part.templates {
                 put_template(
@@ -2621,6 +3133,7 @@ mod cold_seed_tests {
         assert_eq!(cache.countries, expected.countries);
         assert_eq!(cache.template_demands, expected.template_demands);
         assert_eq!(cache.types, expected.types);
+        assert_eq!(cache.production_caps, expected.production_caps);
         assert_eq!(cache.modules, expected.modules);
         assert_eq!(cache.upgrade_currencies, expected.upgrade_currencies);
     }
