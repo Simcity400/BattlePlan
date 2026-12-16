@@ -79,6 +79,9 @@ pub fn resized(laid: &Laid, divider: usize, to: f32, least: f32) -> Option<Vec<S
         _ => return None,
     };
     let least = floor(room, laid.parts.len(), least);
+    if room - least * laid.parts.len() as f32 <= 0.0 {
+        return None;
+    }
     let at = to.clamp(above.rect.y0 + least, (below.rect.y1 - least).max(above.rect.y0 + least));
     let mut bodies = laid.heights();
     let moved = at - above.rect.y1;
@@ -139,6 +142,8 @@ mod tests {
         assert_eq!(moved.parts[0].rect, three.parts[0].rect, "a divider moves only the two views either side of it");
         let squeezed = lay(&stack(&[("race", 1), ("lines", 4000)]), Rect::new(0.0, 0.0, 400.0, 314.0), 96.0).expect("still a stack");
         assert!(squeezed.parts.iter().all(|part| part.rect.height() >= 96.0), "a split dragged to its edge on a tall expanded widget still leaves every view its least height back in a tile: {:?}", squeezed.parts);
+        let crowded = lay(&stack(&[("race", 1000), ("lines", 3000), ("bars", 1000), ("mix", 1000)]), Rect::new(0.0, 0.0, 400.0, 314.0), 96.0).expect("still a stack");
+        assert_eq!(resized(&crowded, 0, 200.0, 96.0), None, "a stack with no room past its views' least heights keeps its saved weights rather than taking new ones from rounding");
     }
 
     fn resized_to(laid: &Laid, to: f32) -> Vec<Stacked> {

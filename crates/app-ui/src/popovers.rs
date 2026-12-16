@@ -722,6 +722,7 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
     let views = own_views(&placement.view.kind);
     let rows_of = view_rows(&views, placement, drawn);
     let shown = placement.stacked().len();
+    let sole = rows_of.iter().filter(|row| row.stacked.is_some()).count() == 1;
     let ctx = m.ctx();
     let held = Id::new(("view stack drag", placement.id.0));
     let dragging: Option<(usize, f32)> = ctx.data(|data| data.get_temp(held));
@@ -766,7 +767,7 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
             if focus_target.is_none() || row.stacked.is_some() {
                 focus_target.get_or_insert(response.clone());
             }
-            if response.clicked() {
+            if response.clicked() && !(sole && row.stacked.is_some()) {
                 acts.push(set(Change::Stack(app_base::stack::toggled(placement, &row.view.view))));
             }
         });
@@ -1063,7 +1064,9 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             );
         }
         None => {
-            crate::table_choices::revealed(&m.ctx(), id);
+            if crate::catalogue::find(&placement.view).is_none_or(|view| view.family != views::Family::Table) {
+                crate::table_choices::revealed(&m.ctx(), id);
+            }
             for option in legend_first(chart) {
                 if let Some(value) = control(m, option) {
                     acts.push(set(Change::Option(option.name.clone(), value)));

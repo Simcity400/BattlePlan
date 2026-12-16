@@ -592,19 +592,36 @@ fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>
 }
 
 fn opening_lift(model: &CardModel, cols: &Cols, tops: &[Slot], start: f32, geo: &Geo, cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.card;
     let t = &model.rows;
     let Some(i) = (0..t.len()).find(|&i| tops[i].height > 0.0) else { return 0.0 };
-    if tops[i].top > start || kind(t, cols, i) != RowKind::Item || look(t, cols, i) != ItemLook::Row {
+    if tops[i].top > start || kind(t, cols, i) != RowKind::Item {
         return 0.0;
     }
+    let line = match look(t, cols, i) {
+        ItemLook::Row => row_line(model, cols, i, geo, cx),
+        ItemLook::Lead => Some(lead_line(model, cols, i, tops[i].height, geo, cx)),
+        _ => None,
+    };
+    line.map_or(0.0, |line| (start + line - cx.styles.frame.first_line_y).max(0.0))
+}
+
+fn lead_line(model: &CardModel, cols: &Cols, i: usize, height: f32, geo: &Geo, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    let t = &model.rows;
+    let bar = if meter_at(Some(model), meter_key(t, cols, i)).is_some() { st.lead_bar_gap + draw::lead_bar(geo, cx) } else { 0.0 };
+    let mid = st.lead_pad_top + f32::midpoint(height - st.lead_pad_top - st.lead_pad_bottom - bar, 0.0);
+    let under = !matches!(cell(t, i, cols.sub), Cell::Empty) || !matches!(cell(t, i, cols.state), Cell::Empty);
+    if under { mid - f32::midpoint(cx.ty(st.sub_font).line_height, 0.0) } else { mid }
+}
+
+fn row_line(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>) -> Option<f32> {
+    let st = &cx.styles.card;
     let shape = item_shape(model, cols, i, geo, cx);
     if shape.wrapped {
-        return 0.0;
+        return None;
     }
     let mid = f32::midpoint(shape.head, 0.0) - if shape.stacked { st.title_up } else { 0.0 };
-    let line = if shape.two { mid - st.title_up } else { mid };
-    (start + line - cx.styles.frame.first_line_y).max(0.0)
+    Some(if shape.two { mid - st.title_up } else { mid })
 }
 
 fn lead_height(geo: &Geo, cx: &Ctx<'_>) -> f32 {

@@ -2171,4 +2171,12 @@ fn a_meter_and_a_card_that_open_on_a_section_set_its_words_as_close_under_the_he
     let opening = placed(&drawn.layout, "civil");
     let item_line = opening.marks.iter().find_map(|m| if let crate::draw::Mark::Text { origin, .. } = m { Some(opening.slot.top + origin.y) } else { None }).expect("the item's title");
     assert!(item_line <= card_line + 0.5, "a card that opens on a two-line item sets its title no lower than a section's words would sit, not lower by the item's centring: {item_line} and {card_line}");
+    let mut l = CardBuilder::new(HOUR, "Held", percent());
+    l.item("axis", text("Axis")).look(widget_models::card::ItemLook::Lead).sub(text("7 Members"));
+    l.item("rule", text("Non-Communists Only"));
+    let leads = l.build().unwrap().into_model();
+    let drawn = draw(&kit, &leads, 600.0, 300.0);
+    let lead = placed(&drawn.layout, "axis");
+    let lead_line = lead.marks.iter().find_map(|m| if let crate::draw::Mark::Text { origin, .. } = m { Some(lead.slot.top + origin.y) } else { None }).expect("the lead's title");
+    assert!(lead_line <= card_line + 0.5, "a card that opens on a lead, a faction's name over its count, sets the name no lower than a section's words would sit: {lead_line} and {card_line}");
 }

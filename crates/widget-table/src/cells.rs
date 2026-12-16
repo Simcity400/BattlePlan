@@ -461,7 +461,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     let progress = crate::fit::progress(cc.model, cc.column);
     let percent = cc.model.rows.cell(cc.row, cc.column).figure().and_then(|own| own.format.as_ref()).is_none_or(widget_core::Format::is_percent);
     if progress && percent && let Some(fill) = progress_fill(f.bar, f.value.value()) {
-        let figure = cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font()));
+        let printed = crate::fit::drawn(cc.model, (cc.row, cc.column), v, f.value.value(), &cc.col.form);
+        let figure = cc.cx.text.width(&printed, &cc.cx.ty(cc.figure_font()));
         let room = right_edge - left - figure - st.bar_gap;
         let tw = if cc.col.reach.is_infinite() { (right_edge - left - cc.col.slot.max(figure) - st.bar_gap).floor() } else { st.track_width.min(room) };
         if tw >= st.track_min_width {
