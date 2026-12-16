@@ -1066,7 +1066,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             spare -= give;
         }
     }
-    let barred = |c: usize| draws_bar(model, choices, c, sorted) && model.look(c).kind == Kind::Figure && set(c).is_none() && !progress(model, c);
+    let barred = |c: usize| (draws_bar(model, choices, c, sorted) || progress(model, c)) && model.look(c).kind == Kind::Figure && set(c).is_none();
     if spare > 0.0 && !sized.is_empty() && choices.opened && sized.iter().any(|&(c, _)| barred(c)) {
         let bars: Vec<usize> = (0..sized.len()).filter(|&i| barred(sized[i].0)).collect();
         let even = ((bars.iter().map(|&i| sized[i].1).sum::<f32>() + spare) / bars.len() as f32).floor();
@@ -1130,7 +1130,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let was = held.get(&model.columns()[c].key).copied();
         let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, ((width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c)), was, cx) } else if look.kind.numeric() { set_form(model, c, compacted.contains(&c)) } else { column_form(model, c, compacted.contains(&c)) };
         let bars = draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure;
-        let slot = if bars { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
+        let slot = if bars || (choices.opened && progress(model, c)) { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
         let reach = if choices.opened { f32::INFINITY } else { st.behind_bar_max_width };
         let notes = if bars && choices.opened { widest_note(model, c, placed, cx) } else { 0.0 };
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, reach, notes, span: f32::INFINITY, least: Default::default() });

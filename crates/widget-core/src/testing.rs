@@ -970,7 +970,19 @@ mod tests {
         expanded.rebuild(&cx, scene_marks::Fades::NONE);
         expanded.rebuild(&cx, scene_marks::Fades::NONE);
         let body = expanded.body_rect().expect("a laid body");
-        assert!((body.x0 - tile.x0).abs() < 1.0 && body.width() <= width && body.x1 < 800.0 + f32::midpoint(width, 0.0), "the column starts at the plate's left edge under its header, as a page reads, never centred in the plate: {body:?} {tile:?}");
+        assert!((body.centre().x - 800.0).abs() < 1.0 && body.width() <= width, "by default the column sits centred across the plate under its header: {body:?}");
+        let left = Tokens::resolve(&Theme::built_in(Mode::Dark).clone().with_centred(false), Scale::ONE);
+        let left_cx = Ctx::new(&left, &styles, &text, 90_006);
+        let mut aligned: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        aligned.set_body(Body::Picture);
+        aligned.set_state(5);
+        aligned.set_model(crate::model::Valid::new(()).unwrap(), None);
+        aligned.set_plate(Some(plate));
+        for _ in 0..3 {
+            aligned.rebuild(&left_cx, scene_marks::Fades::NONE);
+        }
+        let at_left = aligned.body_rect().expect("a laid body");
+        assert!((at_left.x0 - tile.x0).abs() < 1.0 && at_left.width() <= width, "set to Top Left, the column starts at the plate's left edge instead: {at_left:?} {tile:?}");
         assert_eq!(expanded.plate(room), Some(plate), "laid in its column it measures the same plate again, so it never flips");
         assert_eq!(expanded.rows_in(), Some(1600), "a program that cuts its rows to the room is offered the plate's room, not its column's, so a matrix can still grow");
         expanded.set_state(0);

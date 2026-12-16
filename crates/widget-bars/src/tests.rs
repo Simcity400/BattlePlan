@@ -1025,10 +1025,23 @@ fn split_names_take_what_they_need_while_the_bars_between_keep_their_least() {
     let m = b.build().unwrap();
     let need = cx.text.width(long, &cx.ty(st.name_font));
     let wide = layout_of(&kit, &m, None, 1600.0, 300.0).geo;
-    assert!(wide.name_w >= need && wide.right_name_w >= need, "both sides show the longest name whole: {} and {} for {need}", wide.name_w, wide.right_name_w);
+    let short = cx.text.width("Nationalist Spain", &cx.ty(st.name_font));
+    assert!(wide.name_w >= need && wide.right_name_w >= short, "each side shows its own names whole: {} and {} for {need} and {short}", wide.name_w, wide.right_name_w);
     assert!(wide.name_w <= (need + st.ordered_name_pad).ceil(), "and no more than they need: {}", wide.name_w);
+    let halves = |g: &crate::layout::Geo| ((g.plot_right - g.plot_left) - (g.right_plot_right - g.right_plot_left)).abs();
+    assert!(halves(&wide) < 0.5, "both bars keep one length, so the two sides share one scale: {wide:?}");
+    let mid = layout_of(&kit, &m, None, 760.0, 200.0).geo;
+    assert!(mid.name_w >= need && mid.right_name_w < need && halves(&mid) < 0.5, "where both sides cannot hold the longest name, the side with the shorter one gives its room to the other, so a long name shows whole and both bars keep one length: {} and {} for {need}", mid.name_w, mid.right_name_w);
     let tile = layout_of(&kit, &m, None, 540.0, 200.0).geo;
     assert!(tile.plot_right - tile.plot_left >= kit.styles.frame.plot_least - 1.0, "in a tile the bars keep their least while the names take the rest: {} beside {}", tile.plot_right - tile.plot_left, tile.name_w);
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = BarsBuilder::opponents(1, "Equipment Destroyed", Format::Integer);
+    b.pair_row("r", Some((who("Italy", 1).art(flag("ITA")), known(40))), Some(("E", who("Ethiopia", 2).art(flag("ETH")), known(60))));
+    let flagged = b.build().unwrap();
+    for w in [640.0, 900.0, 1600.0] {
+        let g = layout_of(&kit, &flagged, None, w, 200.0).geo;
+        assert!(g.names.named(), "at {w} a short name on one side never hides both sides' names while each fits its own side: {} and {}", g.name_w, g.right_name_w);
+    }
 }
 
 fn bar_rects(p: &crate::Placed) -> Vec<scene_marks::Tween<Rect>> {

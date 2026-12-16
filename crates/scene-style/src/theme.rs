@@ -377,6 +377,11 @@ impl Theme {
         self
     }
 
+    pub fn with_centred(mut self, centred: bool) -> Self {
+        self.appearance.centred = centred;
+        self
+    }
+
     pub(crate) fn tints(&self) -> [[f32; 2]; GlassSurface::COUNT] {
         self.tints
     }
